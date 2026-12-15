@@ -12,7 +12,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/_web/brand/favicon-32-dark.png?v=adbeaa7141" media="(prefers-color-scheme: dark)">
     <link rel="apple-touch-icon" sizes="180x180" href="/_web/brand/apple-touch-icon.png?v=edebfa3825">
     <title>syntax — lexical structure &amp; the shell/Mix classifier — MixViu</title>
-    <link rel="canonical" href="https://mixos.dev/mix/syntax/">
+    <link rel="canonical" href="https://mixviu.ai/mix/syntax/">
     <link rel="alternate" type="text/markdown" href="/mix/syntax.md" title="Markdown source">
     <meta name="mixos-build" content="7af43e1ca197">
     <link rel="preload" href="/_web/fonts/sans.woff2?v=22f05185ef" as="font" type="font/woff2" crossorigin>
@@ -100,7 +100,7 @@
         <div class="carousel-nav">
             <button class="carousel-chevron" data-sidebar="left" data-dir="prev"><i data-lucide="chevron-left"></i></button>
             <div class="carousel-dots">
-                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="MixOS"></button>
+                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="Mix"></button>
             </div>
             <button class="carousel-chevron" data-sidebar="left" data-dir="next"><i data-lucide="chevron-right"></i></button>
         </div>
@@ -245,7 +245,7 @@
                         <a href="https://mixos.au/"><i data-lucide="globe"></i> mixos.au</a>
                         <a href="https://mixos.nexus/"><i data-lucide="share-2"></i> mixos.nexus</a>
                         <div class="sidebar-divider"></div>
-                        <a href="mailto:mc@mixos.dev"><i data-lucide="mail"></i> mc@mixos.dev</a>
+                        <a href="mailto:mc@mixviu.ai"><i data-lucide="mail"></i> mc@mixviu.ai</a>
                     </nav>
                 </div>
             </div>
@@ -650,7 +650,7 @@ env prefixes).</p>
 <li><strong><code>$</code>-led line</strong> → <strong>Mix</strong> (with a shell-chain fallback). A line beginning with <code>$</code> is your variable work.</li>
 <li><strong>First word is a Mix keyword</strong> (<code>if for while loop function fn return select print eprint die try parse export alias break continue send address emit source sh label</code>) → <strong>Mix</strong>. Note <code>true</code>/<code>false</code>/<code>nil</code> are deliberately <strong>not</strong> in this list: as a line <em>head</em> they are shell commands, so a bare <code>false</code> at the prompt runs <code>/usr/bin/false</code> and exits <strong>1</strong> like every shell. The lexer still owns the literals inside Mix source (<code>$x = true</code>, <code>if $a == nil</code>); <code>nil</code> has no external binary, so it falls through to the Mix parse anyway.</li>
 <li><strong>First word is a REPL shell builtin</strong> (<code>cd pushd popd history exit which type unalias jobs fg bg mix</code>) → <strong>external command</strong>. (A plain foreground <code>cd</code> also works inside <code>&amp;&amp;</code>/<code>||</code>/<code>;</code> chains — <code>cd /tmp &amp;&amp; pwd</code> is intercepted in-process; see <a href="/mix/shell-mode/">shell-mode</a>.)</li>
-<li><strong>First word is a tight-hyphenated command shape</strong> (<code>mixos-comp</code>, <code>systemd-nspawn</code>, <code>weston-simple-dmabuf-egl</code>) → <strong>external command</strong>, whether or not it is on <code>$PATH</code>. This applies only to the statement head: it must start with an ASCII letter or <code>_</code>, contain a <code>-</code> with no surrounding whitespace, end with an ASCII letter/digit/<code>_</code>, and otherwise contain only ASCII letters/digits/<code>_</code>/<code>-</code>.</li>
+<li><strong>First word is a tight-hyphenated command shape</strong> (<code>mix-comp</code>, <code>systemd-nspawn</code>, <code>weston-simple-dmabuf-egl</code>) → <strong>external command</strong>, whether or not it is on <code>$PATH</code>. This applies only to the statement head: it must start with an ASCII letter or <code>_</code>, contain a <code>-</code> with no surrounding whitespace, end with an ASCII letter/digit/<code>_</code>, and otherwise contain only ASCII letters/digits/<code>_</code>/<code>-</code>.</li>
 <li><strong>First word is found on <code>$PATH</code> or is a path</strong> (<code>/</code>, <code>./</code>, <code>~/…</code>) → <strong>external command</strong> (the shell-first principle). If the head is a real program but the command line is malformed (e.g. a bad redirect), the shell tokenizer's error is surfaced.</li>
 <li><strong>Otherwise</strong> → try to parse as <strong>Mix</strong>. If that parse succeeds it's Mix code; if it fails, a tie-break decides whether to surface the real Mix lex/parse error or report "command not found".</li>
 </ol>
@@ -673,7 +673,7 @@ hello from shell
 <p>A tight hyphen keeps a command name whole before the Mix parser can read it as
 subtraction. PATH membership is not required, so a typo still names the complete
 command and exits 127:</p>
-<pre><code class="language-text">$ mix -c 'mixos-comp --nested'       # runs one command named mixos-comp
+<pre><code class="language-text">$ mix -c 'mix-comp --nested'       # runs one command named mix-comp
 $ mix -c 'alpha-no-such-command'
 mix: alpha-no-such-command: No such file or directory (os error 2)
 </code></pre>
@@ -777,16 +777,16 @@ and a valid Mix literal, so the parse reaches the assignment and condition 2
 fails. Once the parser has typed this error no head rule may reclassify the
 line; the same holds for a tight-hyphenated head (<code>zqx-foo &amp;&amp; …</code>) and for
 <code>cd</code>. Those head rules still decide every line that does <em>not</em> carry a
-rejected assignment, so <code>mixos-comp --nested</code> and <code>true &amp;&amp; cmd</code> remain shell
+rejected assignment, so <code>mix-comp --nested</code> and <code>true &amp;&amp; cmd</code> remain shell
 as before. In a mixed sourced file, earlier shell lines execute normally
 before a later line's rejection aborts the <code>source</code>.</p>
 <p>One asymmetry predates this rule and is unchanged by it: the tight-hyphen head
 discriminator exists only in the <code>mix -c</code>/REPL classifier. A <code>source</code>d file
-reads <code>mixos-comp --nested</code> as the subtraction <code>"mixos" - "comp"</code> (the
-option becomes a comment) and fails with <code>cannot use 'mixos' as number</code> —
+reads <code>mix-comp --nested</code> as the subtraction <code>"mix" - "comp"</code> (the
+option becomes a comment) and fails with <code>cannot use 'mix' as number</code> —
 whether the file parses whole or falls back to per-line handling. Give such a
-head its full path (<code>/usr/bin/mixos-comp --nested</code>). Quoting it does <strong>not</strong>
-work: <code>"mixos-comp" --nested</code> is a discarded string followed by a comment, so
+head its full path (<code>/usr/bin/mix-comp --nested</code>). Quoting it does <strong>not</strong>
+work: <code>"mix-comp" --nested</code> is a discarded string followed by a comment, so
 the command silently never runs.</p>
 <pre><code class="language-mix">$ok = $a.ok and $b.ok       -- logical value: valid
 $value = primary() ?? fallback() -- nil fallback: valid

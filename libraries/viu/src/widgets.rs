@@ -157,6 +157,22 @@ impl Widget {
         self.properties = properties;
         self
     }
+    fn slider_range(&self) -> Result<std::ops::RangeInclusive<f64>, String> {
+        let number = |key: &str, fallback| {
+            self.properties.get(key).map_or(Ok(fallback), |v| {
+                v.as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| format!("slider {key} must be finite"))
+            })
+        };
+        let min = number("min", 0.0)?;
+        let max = number("max", 100.0)?;
+        let step = number("step", 0.0)?;
+        if min >= max || step < 0.0 || step > max - min {
+            return Err("invalid slider range or step".into());
+        }
+        Ok(min..=max)
+    }
     fn combo_width(&self, ui: &egui::Ui) -> f32 {
         let minimum = self.properties["width"].as_f64().unwrap_or(96.0) as f32;
         if self.properties["measure_choices"] != true {
@@ -336,6 +352,9 @@ impl Widget {
             let chrome = toolkit::chrome::Chrome::of(ui.ctx());
             return Ok(n as f32 * chrome.style.icon_button as f32
                 + n.saturating_sub(1) as f32 * chrome.style.title_control_spacing as f32);
+        }
+        if self.kind == "button" && self.text("style") == "icon" {
+            return Ok(toolkit::button::icon_button_of(ui.ctx()));
         }
         if self.kind == "button" && ["primary", "secondary"].contains(&self.text("style")) {
             let chrome = toolkit::chrome::Chrome::of(ui.ctx());
@@ -547,7 +566,10 @@ impl Widget {
                     .is_some_and(|items| items.iter().any(|i| i["id"] == v && i["enabled"] == true))
             }),
             "checkbox" | "toggle" | "collapse" | "dialog" => value.is_boolean(),
-            "slider" | "number" | "progress" | "split" => value
+            "slider" => value.as_f64().is_some_and(|v| {
+                v.is_finite() && self.slider_range().is_ok_and(|range| range.contains(&v))
+            }),
+            "number" | "progress" | "split" => value
                 .as_f64()
                 .is_some_and(|v| v.is_finite() && (0.0..=100.0).contains(&v)),
             "radio" | "combo" | "tabs" | "menu" => {
@@ -878,6 +900,12 @@ impl Widget {
         model["values"].get(&self.id).unwrap_or(&self.initial)
     }
     pub fn validate_model(&self, model: &Value) -> Result<(), String> {
+        if self.kind == "button"
+            && self.text("style") == "icon"
+            && crate::icons::Icon::from_name(self.text("icon")).is_none()
+        {
+            return Err("icon button requires a catalogue icon".into());
+        }
         if self
             .properties
             .get("enabled")
@@ -1900,7 +1928,17 @@ impl Widgets {
                         .vline(x, rect.y_range(), (3.0, Color32::LIGHT_BLUE));
                     r
                 } else {
-                    ui.add(egui::Slider::new(&mut number, 0.0..=100.0).suffix(" %"))
+                    let range = widget.slider_range().expect("validated slider bounds");
+                    let percentage = range == (0.0..=100.0);
+                    let mut slider = egui::Slider::new(&mut number, range);
+                    let step = widget.properties["step"].as_f64().unwrap_or(0.0);
+                    if step > 0.0 {
+                        slider = slider.step_by(step);
+                    }
+                    if percentage {
+                        slider = slider.suffix(" %");
+                    }
+                    ui.add(slider)
                 };
                 if r.changed() || r.dragged() {
                     changed = Some(json!(number));
@@ -2479,3 +2517,29 @@ fn label_text(ui: &egui::Ui, widget: &Widget, value: &Value) -> egui::RichText {
 #[cfg(test)]
 #[path = "row_motion_tests.rs"]
 mod row_motion_tests;
+
+#[cfg(test)]
+mod unit_slider_tests {
+    use super::*;
+    #[test]
+    fn unit_slider_admission_matches_its_native_range() {
+        let definition = json!({"id":"tint","kind":"slider","label":"Tint","initial":0,"properties":{"min":0,"max":1,"step":0.01}});
+        let widget = Widget::decode(&definition).unwrap();
+        assert_eq!(widget.slider_range().unwrap(), 0.0..=1.0);
+        for value in [0.0, 0.55, 1.0] {
+            assert!(widget.admit(&json!({}), "set", &json!(value)).is_ok());
+        }
+        for value in [-0.01, 1.01] {
+            assert!(widget.admit(&json!({}), "set", &json!(value)).is_err());
+        }
+        for properties in [
+            json!({"max":"1"}),
+            json!({"min":1,"max":0}),
+            json!({"step":-1}),
+        ] {
+            let mut bad = definition.clone();
+            bad["properties"] = properties;
+            assert!(Widget::decode(&bad).is_err());
+        }
+    }
+}

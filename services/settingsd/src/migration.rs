@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Format 4 to the current format: the store's half of the migration whose
 //! table is [`settings::migrate`]. On open, after the seal verifies, the
 //! format-4 primary is kept byte for byte as [`KEPT`], `migration.mx`

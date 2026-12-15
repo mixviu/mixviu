@@ -12,8 +12,13 @@ fn house_form_dump_is_byte_equal_to_main_tokens() {
     )
     .unwrap();
     let mut before = after.clone();
-    before.v1.families.style =
-        Some(strict::from_str(include_str!("../src/defaults/legacy-styles.conf.mix")).unwrap());
+    before.v1.families.style = Some(
+        strict::from_str(
+            &include_str!("../src/defaults/legacy-styles.conf.mix")
+                .replace("\"mixos\":", "\"mix\":"),
+        )
+        .unwrap(),
+    );
     for scheme in Scheme::REVISION_ONE {
         for mode in Mode::ALL {
             for contrast in [Contrast::Normal, Contrast::High] {

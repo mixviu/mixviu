@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Wire contracts shared by the legacy text tools. Typed/native handlers keep
 //! their own schemas. Human-readable content remains alongside typed results.

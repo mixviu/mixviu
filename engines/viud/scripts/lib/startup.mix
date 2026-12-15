@@ -52,6 +52,8 @@ fn restore_place($r, $ordinal, $workspace_count, $outputs)
   -- An old workspace (or unavailable topology) must never prevent a launch.
   if type($r.workspace) != "number" or $r.workspace < 1 or $r.workspace > $workspace_count then return nil end
   $p = {workspace: $r.workspace, placement: $r.placement, geometry: $r.float_geometry, ordinal: $ordinal}
+  $p.keep_above = $r.keep_above ?? false
+  $p.all_workspaces = $r.all_workspaces ?? false
   if $r.output != nil and contains($outputs, $r.output) then $p.output = $r.output end
   if $r.slot != nil then $p.slot = $r.slot end
   return $p

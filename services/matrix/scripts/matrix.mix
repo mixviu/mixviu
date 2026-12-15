@@ -37,13 +37,13 @@ fn answer($id, $params)
     $actions.check_params($id, $params)
     -- Match existing disclosure citizens: history is for the local operator,
     -- whose origin is stamped by noded, never supplied in the request body.
-    if $id == "history" and ($event.headers ?? {}).broker_origin != "local" then raise("FORBIDDEN", "history requires the local operator") end
+    $actions.check_origin($id, $event.headers ?? {})
     if not $verified and not contains(["status", "rooms"], $id) then raise("UNAVAILABLE", "waiting for Matrix identity verification") end
     if $id == "dm" and $S.since == nil then raise("UNAVAILABLE", "waiting for the initial m.direct account data") end
     $out = $client.perform($C, $S, $id, $params)
     if $id == "status" then $out.result.logged_in = $verified end
     $S = $out.state
-    if not contains(["status", "rooms", "history"], $id) then $client.save($STATE, $S) end
+    if not contains(["status", "rooms", "history", "timeline", "read"], $id) then $client.save($STATE, $S) end
     if $out.direct_pending == true then
       $client.direct_put($C, $S)
       $S.pending_direct = {}
@@ -66,7 +66,7 @@ on matrix.actions desc "typed Matrix actions (Bus application contract 1.0)"
   reply(0, json_encode({actions: $actions.list()}))
 end
 on app.describe
-  reply(0, json_encode({name: "matrix", contract: "1.0.0", actions: $actions.list(), limits: ["Plain-text rooms only", "History contains metadata only", "Invites require explicit join"]}))
+  reply(0, json_encode({name: "matrix", contract: "1.0.0", actions: $actions.list(), limits: ["Plain-text rooms only", "History contains metadata only", "Timeline and read receipts require the local operator", "Invites require explicit join"]}))
 end
 on matrix.execute desc "run an action {id, params?}; same implementation as direct commands"
   $b = $event.args
@@ -97,6 +97,12 @@ end
 on matrix.react desc "{room, event, key}; m.annotation reaction"
   answer("react", $event.args ?? {})
 end
+on matrix.timeline desc "{room, limit?:1..100, before?}; local-only message bodies, oldest first"
+  answer("timeline", $event.args ?? {})
+end
+on matrix.read desc "{room, event}; local-only m.read receipt"
+  answer("read", $event.args ?? {})
+end
 on matrix.status desc "logged-in user, sync state, last sync time and last error"
   answer("status", $event.args ?? {})
 end
@@ -109,8 +115,12 @@ on matrix.poll async
     if $attempt > 0 then $C.wait($retry_delay) end
     if not $verified then $client.verify($C) end
     $verified = true
-    $poll_direct = json_encode($S.direct)
-    $POLL = merge($client.poll($C, $S.since), {verified: true})
+    if $S.recovery != nil then
+      $POLL = merge($client.recover($C, $S.recovery), {verified: true})
+    else
+      $poll_direct = $S.direct
+      $POLL = merge($client.poll($C, $S.since), {verified: true})
+    end
   catch $message, $err
     $POLL = {status: 0, data: {}, headers: {}, error: $err.code ?? "HTTP_TRANSPORT", verified: false}
   end
@@ -119,17 +129,33 @@ on matrix.poll
   local_task()
   try
     $verified = $POLL.verified
+    if $POLL.recovery != nil then
+      $S.recovery = $POLL.recovery
+      $client.save($STATE, $S)
+    end
     if $POLL.status != 200 then
       $retry_delay = $client.delay($POLL, $attempt)
       $S.last_error = $client.error_code($POLL)
       $S.sync_state = "backoff"
       $attempt = min(5, $attempt + 1)
     else
-      $batch = $POLL.data
-      if $poll_direct != json_encode($S.direct) then $batch.account_data = {} end
-      $next = $client.batch($S, $batch, $C.user_id, fn($command, $value) = announce($command, $value))
-      $client.save($STATE, $next)
-      $S = $next
+      if $S.recovery == nil then
+        -- Retain remote DM entries before any later action can PUT the map,
+        -- even when timeline delivery must wait for recovery or a Bus retry.
+        $old_direct = $S.direct
+        $S = $client.account_data($S, $POLL.data, $poll_direct)
+        $S.recovery = $client.recovery($S, $POLL.data, $poll_direct)
+        if $S.recovery != nil or not deep_eq($old_direct, $S.direct) then $client.save($STATE, $S) end
+      end
+      if $S.recovery != nil and len(keys($S.recovery.gaps)) > 0 then
+        $S.sync_state = "recovering"
+      else
+        $batch = if $S.recovery != nil then $S.recovery.batch else $POLL.data end
+        $before = if $S.recovery != nil then $S.recovery.direct_before else $poll_direct end
+        $next = $client.batch($S, $batch, $C.user_id, fn($command, $value) = announce($command, $value), $before)
+        $client.save($STATE, $next)
+        $S = $next
+      end
       $attempt = 0
     end
   catch $message, $err

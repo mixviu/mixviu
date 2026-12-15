@@ -6,18 +6,18 @@
 --   mix share/brand/install.mix [--root /absolute/share]
 --   mix share/brand/install.mix --check    validate the sources; write nothing
 --
---   icons/{mixos,hicolor}/scalable/apps/dev.mixos.svg
+--   icons/{mix,hicolor}/scalable/apps/dev.mix.svg
 --     The launcher icon (logos/alien-cyclops.svg), full colour. It is not
 --     *-symbolic on purpose: a symbolic icon is drawn in the theme ink and
---     would lose the red eye. The panel and the top bar ask for dev.mixos first.
---   icons/{mixos,hicolor}/symbolic/apps/dev.mixos-symbolic.svg
+--     would lose the red eye. The panel and the top bar ask for dev.mix first.
+--   icons/{mix,hicolor}/symbolic/apps/dev.mix-symbolic.svg
 --     The transparent M. A *-symbolic icon is drawn in the theme's ink,
 --     so it follows light and dark mode from this one file.
 --   icons/hicolor/index.theme (hicolor-index.theme), when none exists
---   icons/mixos/index.theme (../icons/index.theme), when none exists
+--   icons/mix/index.theme (../icons/index.theme), when none exists
 --
 -- Either order with share/icons/install.mix works: that installer publishes
--- the same mixos index.theme (which lists scalable/apps and symbolic/apps) and
+-- the same mix index.theme (which lists scalable/apps and symbolic/apps) and
 -- never touches files it does not own, so it leaves these icons in place.
 -- The session must have the root in XDG_DATA_DIRS for icon lookup to find it.
 
@@ -64,14 +64,14 @@ fn check_index($name, $text, $want)
 end
 
 $icons = {
-  "icons/hicolor/scalable/apps/dev.mixos.svg": "logos/alien-cyclops.svg",
-  "icons/mixos/scalable/apps/dev.mixos.svg": "logos/alien-cyclops.svg",
-  "icons/hicolor/symbolic/apps/dev.mixos-symbolic.svg": "logos/mixos-black-transparent.svg",
-  "icons/mixos/symbolic/apps/dev.mixos-symbolic.svg": "logos/mixos-black-transparent.svg"
+  "icons/hicolor/scalable/apps/dev.mix.svg": "logos/alien-cyclops.svg",
+  "icons/mix/scalable/apps/dev.mix.svg": "logos/alien-cyclops.svg",
+  "icons/hicolor/symbolic/apps/dev.mix-symbolic.svg": "logos/mix-black-transparent.svg",
+  "icons/mix/symbolic/apps/dev.mix-symbolic.svg": "logos/mix-black-transparent.svg"
 }
 $INDEX_DIRS = ["scalable/apps", "symbolic/apps"]
 -- The mascot is pinned: a changed file must change this hash on purpose.
-$PINNED = {"logos/alien-cyclops.svg": "1a71179b840af4820057d4f23389e1f64ae772dd5c37c18f78bc6bac81c5dae9"}
+$PINNED = {"logos/alien-cyclops.svg": "f034dad45735711bd60239477347b884dcdb223c0b01a40fd03c03d0ff60adf2"}
 $hicolor_src = read_file($brand .. "/hicolor-index.theme")
 $mix_src = read_file($brand .. "/../icons/index.theme")
 check_index("hicolor-index.theme", $hicolor_src, $INDEX_DIRS)
@@ -101,7 +101,7 @@ if not is_file($hicolor_index) or read_file($hicolor_index) == $old_hicolor then
   write_atomic($hicolor_index,$hicolor_src,{mode:0o644})
   print("installed " .. $hicolor_index)
 end
-$native_theme=$root .. "/icons/mixos"
+$native_theme=$root .. "/icons/mix"
 if not is_file($native_theme .. "/index.theme") then
   mkdir($native_theme,{parents:true})
   write_atomic($native_theme .. "/index.theme",$mix_src,{mode:0o644})

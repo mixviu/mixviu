@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Release closure checks need Cargo metadata and the fetched platform crates.
 //! Run under ci/test_pool.mix's long test-binary budget, outside the standalone
 //! Mix fixture tests. ci.mix fetches the locked dependencies before this pool.

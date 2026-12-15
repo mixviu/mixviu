@@ -23,32 +23,13 @@ pub struct Editors {
 }
 
 struct Theme<'a>(&'a Ui);
+
 impl editor::palette::Theme for Theme<'_> {
     fn surface_pair(&self) -> (Color32, Color32) {
-        if let (Some(bg), Some(fg)) = (
-            crate::appearance::colour(self.0.ctx(), "surface.background"),
-            crate::appearance::colour(self.0.ctx(), "surface.foreground"),
-        ) {
-            return (bg, fg);
-        }
-        let theme = crate::appearance::session_theme(self.0.ctx());
-        editor::palette::Theme::surface_pair(&theme)
+        editor::palette::Theme::surface_pair(crate::appearance::roles(self.0.ctx()).as_ref())
     }
     fn editor_colour(&self, role: &str) -> Color32 {
-        crate::appearance::colour(self.0.ctx(), role).unwrap_or_else(|| {
-            let v = self.0.visuals();
-            match role {
-                "field" => v.extreme_bg_color,
-                "text_dim" | "text_faint" | "palette.foreground.muted" => v.weak_text_color(),
-                "accent" | "palette.accent.hover" => v.selection.bg_fill,
-                "selection" => v.selection.bg_fill,
-                "hover" => v.widgets.hovered.bg_fill,
-                "separator" => v.widgets.noninteractive.bg_stroke.color,
-                "warning" => v.warn_fg_color,
-                "danger" => v.error_fg_color,
-                _ => v.text_color(),
-            }
-        })
+        editor::palette::Theme::editor_colour(crate::appearance::roles(self.0.ctx()).as_ref(), role)
     }
 }
 
@@ -273,24 +254,5 @@ pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
         return palette;
     }
 
-    if widget.properties["light"] == true {
-        static LIGHT: std::sync::OnceLock<editor::Palette> = std::sync::OnceLock::new();
-        LIGHT
-            .get_or_init(|| {
-                let resolved = crate::appearance::resolve(
-                    &serde_json::json!({"scheme":"mixos","mode":"light"}),
-                )
-                .expect("embedded light design");
-                struct Light(std::collections::BTreeMap<String, Color32>);
-                impl editor::palette::Theme for Light {
-                    fn editor_colour(&self, role: &str) -> Color32 {
-                        self.0.get(role).copied().unwrap_or(Color32::BLACK)
-                    }
-                }
-                editor::Palette::from_theme(&Light(resolved.colours))
-            })
-            .clone()
-    } else {
-        editor::Palette::from_theme(&Theme(ui))
-    }
+    editor::Palette::from_theme(&Theme(ui))
 }

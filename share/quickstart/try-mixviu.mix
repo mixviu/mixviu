@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version-flag: script
 -- Try MixViu on a spare VT of an x86_64 systemd Wayland desktop.
 -- Host: one Arch machine, one nspawn file, one unit drop-in and a state
 -- directory. No host packages, user files, boot services or firewall changes.
@@ -83,7 +84,7 @@ if contains(args(), "--self-test") then
   write_file($fake .. "/sys/class/tty/tty0/active","tty1\n")
   show_plan($p, 6)
   if exists($p.state) or exists($p.root) then raise("TEST", "dry plan mutated root") end
-  $first = run_argv([env("MIX_TEST_MIX_EXE",which("mix")),realpath(script_path()),"--dry-run","--test-root",$fake],{timeout:5})
+  $first = run_argv([env("MIX_TEST_MIX_EXE",which("mix")),realpath(script_path()),"--version","1.0.0-preview.1","--dry-run","--test-root",$fake],{timeout:5})
   if not $first.ok or not contains($first.stdout,"VT2") or exists($p.state) then raise("TEST","fresh CLI dry run: " .. $first.stderr) end
   if not contains($first.stdout,"43942652 bytes (41.9 MiB) extra download") then raise("TEST","browser library download missing from dry run") end
   mkdir($p.state, {parents:true})

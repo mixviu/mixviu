@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run the shipped card policy with a controlled clock and RPC spies.
+$root = realpath(dirname(script_path()) .. "/../..")
+$src = read_file($root .. "/share/scenes/notes/behaviour.mix")
+$code = "fn disarm()" .. before(after($src, "fn disarm()"), "\non notes.arm_end async")
+$code = $code .. "\nfn snapshot()" .. before(after($src, "fn snapshot()"), "\non refresh async")
+$code = replace(replace($code, "time()", "clock()"), "task_start(", "start_timer(")
+$setup = '
+$now = 100
+$calls = []
+$timers = []
+$NOTIFY = "notify"
+$ctx = {host: "shell"}
+$panel = {visible: true, page: "scene-notes"}
+$listing = []
+$spy = {model: nil}
+$state = {notes: [{id: 1, summary: "Question", actions: [{id: "yes", label: "Yes", confirm: true}, {id: "no", label: "No"}]}], live: true, armed: nil, arm_token: 0, settle_until: 101}
+fn clock() = $now
+fn schedule() end
+fn start_timer($name, $body)
+  push($timers, json_parse($body))
+end
+fn check($ok, $why)
+  if not $ok then raise("NOTES_GUARD", $why) end
+end
+fn rpc($to, $command, $body)
+  if $command == "notify.list" then return {ok: true, value: $listing} end
+  if $command == "shell.panel.state" then return {ok: true, value: $panel} end
+  push($calls, {command: $command, body: $body})
+  check(not $state.live, "input blocked during yielding RPC")
+  return {ok: false, rc: 15}
+end
+fn publish_model($ctx, $model)
+  check(not $state.live, "input blocked during publish")
+  $spy.model = $model
+  return {ok: true}
+end
+$r = {call: fn($to, $c, $b) = rpc($to, $c, $b), failure: fn($c, $m) = {ok: false, code: $c}, ensure_ready: fn($ctx, $ready) = true, publish_model: fn($ctx, $model) = publish_model($ctx, $model)}
+'
+$checks = '
+press("1", 0)
+check($state.armed == nil and length($calls) == 0, "settle ignores moving buttons")
+$now = 101
+close_note("1", true)
+check(length($calls) == 0, "question body never settles")
+press("1", 0)
+check($state.armed.index == 0 and not $state.live, "confirm arms and invalidates input")
+press("1", 0, 103)
+check(length($calls) == 0, "unpublished confirm cannot answer")
+$state.live = true
+$now = 101.5
+press("1", 0)
+check(length($calls) == 0, "Confirm label settles")
+$now = 102
+$out = press("1", 0)
+check($out.ok and length($calls) == 1 and $calls[0].body.action == "yes", "second press answers; already answered is success")
+$state.live = true
+$state.notes = [{id: 2, body: "passive"}]
+close_note("2", true)
+check($calls[1].command == "notify.dismiss", "passive body retains dismissal")
+$state.live = true
+$state.notes = [{id: 2, outcome: {kind: "dismissed"}}]
+close_note("2")
+check($calls[2].command == "notify.forget", "history cross forgets")
+$m = require("' .. $root .. '/share/scenes/lib/models.mix")
+$question = {id: 3, summary: "<b>Question</b>", body: "one\ntwo &amp; three", actions: [{id: "a", label: "A"}, {id: "b", label: "B"}, {id: "c", label: "C"}, {id: "d", label: "D"}]}
+$model = $m.notes([$question], {id: "3", index: 3})
+check($model.rows[0].cells[1] == "Question" and $model.rows[0].cells[2] == "one\ntwo & three", "shared plain preserves paragraphs")
+check($model.rows[0].shown[3] and $model.rows[0].labels[3] == "Confirm: D", "four buttons and own confirm label")
+$question.outcome = {kind: "dismissed"}
+$model = $m.notes([$question])
+check($model.history[0].cells[2] == "one\ntwo & three" and not $model.history[0].shown[0], "history keeps body without buttons")
+$question.outcome = nil
+$listing = [$question]
+$state = {ready: true, sequence: 0, notes: [], snapshot: "", rendered: "", armed: nil, arm_token: 0, live: false, panel_visible: false, settle_until: 0}
+refresh()
+check($state.live and $state.settle_until == 103, "new open list starts settle after publication")
+$now = 103
+refresh()
+check($state.settle_until == 103, "unchanged refresh does not extend settle")
+$listing[0].actions[3].confirm = true
+refresh()
+$now = 104
+press("3", 3)
+refresh()
+check($spy.model.rows[0].labels[3] == "Confirm: D", "real refresh publishes fourth Confirm label")
+$panel.visible = false
+refresh()
+check($state.armed == nil and not $state.live, "panel exit disarms and blocks actions")
+$panel.visible = true
+refresh()
+check($state.armed == nil and $spy.model.rows[0].labels[3] == "D", "no Confirm crosses surfaces")
+print("notes guard: OK")
+'
+$tmp = env("TMPDIR", "/tmp") .. "/notes-guard-" .. uuid() .. ".mix"
+try
+  write_file($tmp, $setup .. $code .. $checks)
+  require($tmp)
+finally
+  remove($tmp)
+end

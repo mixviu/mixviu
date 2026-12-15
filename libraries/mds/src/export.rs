@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Per-set export to a tar archive.
 //!
 //! Phase 5.7 deliverable backing `mds export <SET_UUID>
@@ -27,7 +27,7 @@
 //!
 //! ```json
 //! {
-//!   "format": "mixos-mds-set-export",
+//!   "format": "mix-mds-set-export",
 //!   "format_version": 1,
 //!   "set_id": "<uuid>",
 //!   "schema_version": 1,
@@ -84,7 +84,7 @@ use std::time::Instant;
 /// Importers MUST verify this string matches before trusting any
 /// other field — it's how we distinguish a v1 MDS export from
 /// some other tarball that happened to land at this path.
-pub const FORMAT_TAG: &str = "mixos-mds-set-export";
+pub const FORMAT_TAG: &str = "mix-mds-set-export";
 
 /// Wire format version of the export envelope (the manifest +
 /// archive layout). Bumped if the layout, manifest fields, or the

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::display::output;
 use crate::display::output::backend::Backend;
 use smithay::backend::input::{InputBackend, InputEvent};

@@ -27,6 +27,8 @@ the direct verbs use the same validation and implementation:
 | `matrix.join` / `join` | `room` |
 | `matrix.leave` / `leave` | `room` |
 | `matrix.history` / `history` | `room, limit?` (1–100, default 20) |
+| `matrix.timeline` / `timeline` | `room, limit?, before?` (1–100, default 30) |
+| `matrix.read` / `read` | `room, event` |
 | `matrix.react` / `react` | `room, event, key` |
 | `matrix.status` / `status` | none |
 
@@ -38,6 +40,15 @@ restricted to broker-stamped local callers, like `apps.history`.
 in M2a. `app.describe` also states these limits. Errors return rc 10 with
 `{error_code, message}`; remote error bodies and transport diagnostics are
 never forwarded.
+
+Timeline is a local-operator-only display query for joined rooms. It returns
+`{rows, before}` with message rows oldest first within the page, each containing
+`event_id, sender, text, ts, own` and optional `thread, reply_to`. The `before`
+cursor goes back as `before` on the next call. Encrypted rooms return
+`{encrypted: true, rows: []}` without decryption or a message request. The read
+action is also local-only: it posts an `m.read` receipt and returns `{}`.
+`matrix.rooms` includes `unread`, `last_ts` and `topic` when supplied by sync;
+these fields cause no extra requests.
 
 Events use matching topic and command names:
 
@@ -61,6 +72,17 @@ repeated timeline events. The service keeps one poll in flight and retries
 with 1–30 second exponential backoff; 429 honours `retry_after_ms` (or numeric
 `Retry-After`). Action requests make at most three attempts, retaining the
 same transaction ID. Ambiguous POST failures are not replayed.
+
+A failed Bus publication leaves the delivery cursor unchanged for retry.
+Limited incremental timelines are recovered backwards through `/messages`
+to the previous sync cursor before publication, then delivered oldest first.
+Recovery fetches at most four pages of 100 events per continuation. The exact
+batch and recovery cursors are checkpointed between continuations and on HTTP
+errors; a restart resumes recovery before fetching another sync. Buffered
+events, including their bodies, stay in the protected state file until delivery
+completes. Initial sync still imports only its recent snapshot.
+Returned `m.direct` entries are reconciled before later actions can write the
+map, preserving room additions made locally during the poll or pending a PUT.
 
 `mix services/matrix/tests/service_test.mix` uses checkout-built `mix` and
 `noded` (or existing `MIX_TEST_MIX_EXE` / `MIX_TEST_NODED_EXE` overrides).

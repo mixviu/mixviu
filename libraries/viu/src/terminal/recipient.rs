@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Verified native pane control. Mix owns the layout adapter; this recipient
 //! owns admission, replay and the final PTY write permit.
 use super::metadata::Metadata;

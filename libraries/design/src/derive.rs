@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The COSMIC-model theme derivation: from the builder's seeds, one palette
 //! and the frosted settings to the full derived theme of one mode (six
 //! containers, the button family, accent text and shade).

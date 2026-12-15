@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The region, agent-control and agent-seat argument parsers, the engine-free
 // request tests, and the classify, error_code and key-order tests at the end.
 // The long-admission test reads `LongOp::admission_timeout` directly.
@@ -1649,7 +1649,7 @@ fn refused_reply_carries_code_and_detail() {
 fn window_wait_accepts_a_pid_filter() {
     let parsed = parse_window_command(
         "comp.window.wait",
-        &json!({"match":{"app_id":"dev.mixos.example","pid":123},"until":"mapped"}),
+        &json!({"match":{"app_id":"dev.mix.example","pid":123},"until":"mapped"}),
     )
     .unwrap();
     let WindowCommand::Long(LongOp::Wait(spec)) = parsed else {
@@ -2159,4 +2159,59 @@ fn remember_and_restore_arguments_are_closed_and_bounded() {
         )
         .is_ok()
     );
+}
+#[test]
+fn placement_flags_have_closed_toggle_contracts_and_discovery_schemas() {
+    assert!(matches!(
+        classify("comp.window.placement_menu", &json!({"id":7}), false),
+        Ok(Request::Window(WindowOp::PlacementMenu { id: 7 }))
+    ));
+    let record = crate::observation::ObservationRecord::PlacementRequested {
+        payload: json!({"id":7,"keep_above":true,"all_workspaces":false,"anchor":{"x":42,"y":80,"output":"o_test"}}), event_seq:0,
+    }.with_event_seq(9);
+    assert_eq!(record.topic_suffix(), "window.placement_requested");
+    let wire = record.wire();
+    let body: serde_json::Value = serde_json::from_str(&wire.body).unwrap();
+    assert_eq!(body["keep_above"], true);
+    assert_eq!(body["anchor"]["x"], 42);
+    assert_eq!(body["event_seq"], 9);
+    for (command, above) in [
+        ("comp.window.keep_above", true),
+        ("comp.window.all_workspaces", false),
+    ] {
+        for on in [None, Some(true), Some(false)] {
+            let mut args = json!({"id":7});
+            if let Some(on) = on {
+                args["on"] = json!(on);
+            }
+            assert!(
+                matches!(classify(command, &args, false), Ok(Request::Window(WindowOp::PlacementFlag { id:7, keep_above, on: actual })) if keep_above == above && actual == on)
+            );
+        }
+        for bad in [
+            json!({}),
+            json!({"id":0}),
+            json!({"id":7,"on":null}),
+            json!({"id":7,"on":1}),
+            json!({"id":7,"typo":true}),
+        ] {
+            assert!(classify(command, &bad, false).is_err());
+        }
+        let actions = crate::catalogue::actions();
+        let action = actions["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == command)
+            .unwrap();
+        assert_eq!(action["schema"]["required"], json!(["id"]));
+    }
+    let Ok(Request::Window(WindowOp::Expect(spec))) = classify(
+        "comp.window.expect",
+        &json!({"app_id":"app","keep_above":true,"all_workspaces":true}),
+        false,
+    ) else {
+        panic!("restore flags")
+    };
+    assert!(spec.keep_above && spec.all_workspaces);
 }

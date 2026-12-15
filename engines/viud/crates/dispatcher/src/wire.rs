@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 // Façade re-exports: keep the old module paths working for any caller.
 /// Re-export the old `pub mod delegate` path (callers used ::delegate::).
@@ -136,6 +136,7 @@ pub fn new_dispatch(
         _,
     >(display_handle, Some(&primary_selection), |_| true);
     Dispatch {
+        hover: Default::default(),
         primary_selection,
         wlr_data_control,
         ext_data_control,

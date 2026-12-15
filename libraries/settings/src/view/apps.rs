@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `apps_default.*` (xdg-export), `apps_startup.*` (apps-startup), and X11.
 use super::{Reader, View};
 use crate::registry::CATEGORIES;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! CalDAV (RFC 4791) + CardDAV (RFC 6352) server face for maild.
 //!
@@ -211,7 +211,7 @@ pub(super) fn bad_request() -> Response {
 /// Opaque prefix for DAV sync-tokens (RFC 6578). The token is this prefix
 /// plus the changelog state integer; clients store it verbatim and echo
 /// it back. A URI form maximises client compatibility.
-pub(super) const SYNC_TOKEN_PREFIX: &str = "https://mixos.invalid/ns/sync/";
+pub(super) const SYNC_TOKEN_PREFIX: &str = "https://mix.invalid/ns/sync/";
 
 /// Render a changelog state as a DAV sync-token.
 pub(super) fn sync_token_string(state: &str) -> String {
@@ -230,7 +230,10 @@ pub(super) fn parse_sync_token(token: Option<&str>) -> Option<i64> {
             if t.is_empty() {
                 return Some(0);
             }
-            let num = t.strip_prefix(SYNC_TOKEN_PREFIX).unwrap_or(t);
+            let num = t
+                .strip_prefix(SYNC_TOKEN_PREFIX)
+                .or_else(|| t.strip_prefix("https://mixos.invalid/ns/sync/"))
+                .unwrap_or(t);
             num.parse::<i64>().ok()
         }
     }
@@ -257,4 +260,15 @@ fn not_found() -> Response {
 /// `500` — an internal error (DB failure); detail is logged, never leaked.
 fn server_error() -> Response {
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+#[cfg(test)]
+mod legacy_sync_token {
+    #[test]
+    fn old_sync_uri_is_read() {
+        assert_eq!(
+            super::parse_sync_token(Some("https://mixos.invalid/ns/sync/42")),
+            Some(42)
+        );
+    }
 }

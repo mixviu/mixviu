@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The scene view through a real (headless) egui runtime: one pass lays a
 //! scene out at a surface size, and the tests read back the rectangles the
 //! scene was drawn and hit-tested at.
@@ -326,6 +326,60 @@ fn padding_scene(family: &str, ports: serde_json::Value, child: serde_json::Valu
 }
 
 #[test]
+fn filled_field_grows_on_main_axis_and_stretches_with_parent_on_cross_axis() {
+    for width in [320, 640] {
+        let natural = runtime(
+            &padding_scene(
+                "column",
+                json!({"padding":12}),
+                json!({"widget":"field", "value":""}),
+            ),
+            (width, 200),
+        );
+        let natural_height = rect_of(&natural, "child").height();
+        assert!(natural_height > 0.0 && natural_height < 176.0);
+        for axis in ["column", "row"] {
+            for fill in [None, Some(false), Some(true)] {
+                let mut field = json!({"widget":"field", "value":""});
+                if let Some(fill) = fill {
+                    field["fill"] = json!(fill);
+                }
+                let source = padding_scene(axis, json!({"padding":12}), field);
+                let rt = runtime(&source, (width, 200));
+                let column = rect_of(&rt, "root");
+                let field = rect_of(&rt, "child");
+                let expected = if fill == Some(true) {
+                    column.width() - 24.0
+                } else {
+                    160.0
+                };
+                assert!(
+                    (field.width() - expected).abs() < 0.1,
+                    "{width}/{fill:?}: {field:?}"
+                );
+                let expected_height = if axis == "row" || fill == Some(true) {
+                    column.height() - 24.0
+                } else {
+                    natural_height
+                };
+                assert!(
+                    (field.height() - expected_height).abs() < 0.1,
+                    "{axis}/{width}/{fill:?}: {field:?}"
+                );
+            }
+        }
+        // A search row shares its main-axis space with the submit button.
+        let source = "---\nscene: 1\nname: search\ncitizen: test\n---\n```mix\nroot: {widget: \"row\", fill: true, align: \"stretch\", padding: 12, gap: 8, children: [\"child\", \"go\"]}\nchild: {widget: \"field\", value: \"\", fill: true}\ngo: {widget: \"button\", label: \"Go\"}\n```\n";
+        let rt = runtime(source, (width, 200));
+        let parent = rect_of(&rt, "root");
+        let field = rect_of(&rt, "child");
+        let button = rect_of(&rt, "go");
+        assert!((field.width() - (parent.width() - 24.0 - 8.0 - button.width())).abs() < 0.1);
+        assert!((field.height() - (parent.height() - 24.0)).abs() < 0.1);
+    }
+}
+
+#[test]
 fn axis_padding_shrinks_the_flex_content_box_and_sides_override_axes() {
     for family in ["column", "row"] {
         for (ports, [left, right, top, bottom]) in [
@@ -599,6 +653,60 @@ c: {widget: "button", label: "C", width: 80, height: 20}
 }
 
 #[test]
+fn wrapping_footer_stays_on_one_line_at_exact_fit() {
+    // Regression case from craft-libs crates/ui-contract/src/layout/body.rs@fb54776be.
+    const GAP: f32 = 8.0;
+    let source = format!(
+        r#"---
+scene: 1
+name: export-footer
+citizen: test
+---
+```mix
+root: {{widget: "column", align: "stretch", children: ["footer"]}}
+footer: {{widget: "row", wrap: true, gap: {GAP}, justify: "end", children: ["cancel", "export"]}}
+cancel: {{widget: "button", label: "Cancel"}}
+export: {{widget: "button", label: "Export", tone: "primary"}}
+```
+"#
+    );
+    for font_size in [None, Some(settings::model::FONT_SIZE_MAX)] {
+        let mut desktop = settings::Desktop::default();
+        desktop.appearance.font_size = font_size;
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        for scale in [1.25, 1.5, 2.0] {
+            let mut scene = SceneUi::with_look(content(&source, None, true), look.clone());
+            let ctx = egui::Context::default();
+            scene.setup(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let mut layout_at = |width| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 100.0),
+                    )),
+                    ..Default::default()
+                };
+                ctx.run_ui(raw, |ui| scene.show(ui, &mut Vec::new()))
+                    .drop_without_applying_deltas();
+                assert_eq!(ctx.pixels_per_point(), scale);
+                let rects = &scene.layout.nodes;
+                (rects["footer"], rects["cancel"], rects["export"])
+            };
+            let (_, measured_cancel, measured_export) = layout_at(480.0);
+            let width = measured_cancel.width() + GAP + measured_export.width();
+            let (footer, cancel, export) = layout_at(width);
+            let case = format!("scale {scale}, UI font {font_size:?}, row width {width}");
+            assert_eq!(footer.width(), width, "{case}");
+            assert_eq!(cancel.top(), footer.top(), "{case}: Cancel");
+            assert_eq!(export.top(), footer.top(), "{case}: Export");
+            assert_eq!(cancel.width() + GAP + export.width(), width, "{case}");
+        }
+    }
+}
+
+#[test]
 fn narrowing_an_auto_grid_adds_an_overlay_bar_only_on_overflow() {
     let source = responsive_grid_source(json!("auto"), 7).replace(
         "\"root\":{",
@@ -776,6 +884,7 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
             .into_bytes()
             .into(),
         symbolic: true,
+        catalogue: None,
     };
     let glyph = crate::images::rasterise(&svg, 16, 16).unwrap();
     let mut min = egui::pos2(16.0, 16.0);
@@ -916,6 +1025,66 @@ fn long_toast_keeps_controls_visible_and_clickable() {
             }
         }
         assert_eq!(*seen.lock().unwrap(), ["toast.dismiss", "toast.press0"]);
+    }
+}
+
+#[test]
+fn notification_card_buttons_fit_and_keep_their_item_routes() {
+    let row = json!({"id":"42", "cells":["App", "Question", "Long body with paragraphs.\n".repeat(30)],
+        "shown":[true,true,true,true], "labels":["First","Second","Third","Confirm: Fourth"],
+        "question":true, "history":false});
+    let source = include_str!("../../../../share/scenes/notes/scene.mix")
+        .replace("\"empty\":true", "\"empty\":false")
+        .replace("\"rows\":[]", &format!("\"rows\":[{row}]"));
+    for width in [260, 380] {
+        let mut rt = runtime(&source, (width, 700));
+        let card = row_of(&rt, "n_list", "42");
+        for id in [
+            "n_body",
+            "n_button0",
+            "n_button1",
+            "n_button2",
+            "n_button3",
+            "n_dismiss",
+        ] {
+            let rect = text_in_row(&rt, "n_list", "42", id);
+            assert!(
+                card.contains_rect(rect),
+                "{width}: {id} {rect:?} outside {card:?}"
+            );
+            assert!(rect.is_positive(), "{id}: {rect:?}");
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        rt.set_message_handler(move |message: &SceneMessage| {
+            if let Some((_, handler, body)) = event_of(message) {
+                sink.lock().unwrap().push((handler.to_owned(), body));
+            }
+        });
+        for (id, handler) in [
+            ("n_button0", "notes.press0"),
+            ("n_button1", "notes.press1"),
+            ("n_button2", "notes.press2"),
+            ("n_button3", "notes.press3"),
+            ("n_dismiss", "note_close"),
+            ("n_body", "note_body"),
+        ] {
+            let at = text_in_row(&rt, "n_list", "42", id).center();
+            rt.queue_input(Input::PointerMoved { x: at.x, y: at.y });
+            rt.tick();
+            for pressed in [true, false] {
+                rt.queue_input(Input::Button {
+                    code: 0x110,
+                    pressed,
+                });
+                rt.tick();
+            }
+            let events = seen.lock().unwrap();
+            let event = events.last().expect("click routed");
+            assert_eq!(event.0, handler);
+            assert_eq!(event.1["item"]["id"], "42");
+        }
+        assert_eq!(seen.lock().unwrap().len(), 6);
     }
 }
 
@@ -1206,39 +1375,295 @@ fn theme_switch_same_stroke_refreshes_all_open_scenes() {
 }
 
 #[test]
-fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() {
-    let mut ui = SceneUi::new(content(
-        "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
-        None,
-        true,
-    ));
-    let id = |ui: &SceneUi| match &ui.images[&crate::images::key("root", None)] {
-        crate::images::Asset::Svg(svg) => svg.id,
-        _ => panic!("SVG"),
+fn shipped_panel_uploads_resolved_icon_stroke_at_fractional_output_scale() {
+    use crate::images::{Asset, key};
+    use egui::{Rect, vec2};
+    let source = include_str!("../../../../share/scenes/panel/scene.mix");
+    let icons = [
+        ("st_notes_i", toolkit::Icon::Bell),
+        ("st_net_i", toolkit::Icon::EthernetPort),
+        ("st_settings_i", toolkit::Icon::Settings),
+    ];
+    for stroke in [None, Some(2.5)] {
+        let mut desktop = settings::Desktop::default();
+        desktop.appearance.scheme = "crimson".into();
+        desktop.appearance.mode = "dark".into();
+        desktop.appearance.icon_stroke = stroke;
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        let resolved = toolkit::icons::stroke_width(&look.theme);
+        assert_eq!(resolved, stroke.unwrap_or(1.5) as f32);
+        let mut document = scene::parse(source).unwrap();
+        let model = document.model.as_mut().unwrap();
+        model["network"]["icon"] = json!("icon:ethernet-port");
+        model["tray_empty"] = json!(false);
+        model["tray"] = json!([{"id":"bell", "cells":[], "has_icon":true, "icon":"icon:bell"}]);
+        let tree = scene::resolve(&document).unwrap();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let mut scene = SceneUi::with_look(
+            Arc::new(Content {
+                tree,
+                lists,
+                revision: 1,
+                frame: None,
+                dialog: false,
+            }),
+            look,
+        );
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(2.5);
+        scene.setup(&ctx);
+        let mut uploaded = BTreeMap::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1536.0, 52.0))),
+                    ..Default::default()
+                },
+                |ui| scene.show(ui, &mut Vec::new()),
+            );
+            assert_eq!(ctx.pixels_per_point(), 2.5);
+            for (id, deltas) in &output.textures_delta.set {
+                for delta in deltas {
+                    let egui::ImageData::Color(image) = &delta.image;
+                    uploaded.insert(*id, image.clone());
+                }
+            }
+            output.textures_delta.clear();
+        }
+        for (id, icon) in icons
+            .into_iter()
+            .chain([("tray_icon", toolkit::Icon::Bell)])
+        {
+            let placed = scene.layout.placed.iter().find(|p| p.id == id).unwrap();
+            assert_eq!(placed.rect.size(), vec2(24.0, 24.0), "{id}");
+            let image_key = if id == "tray_icon" {
+                ("tray".into(), "bell".into(), id.into())
+            } else {
+                key(id, None)
+            };
+            let Asset::Svg(svg) = &scene.images[&image_key] else {
+                panic!("{id}: SVG")
+            };
+            assert_eq!(
+                &*svg.bytes,
+                toolkit::icons::source(icon, resolved).as_bytes(),
+                "{id}"
+            );
+            let texture = &scene.textures[&(svg.id, 60, 60, 24.0_f32.to_bits())];
+            let actual = &uploaded[&texture.id()];
+            let reference = crate::images::Svg {
+                id: 0,
+                bytes: viu::icons::source_sized(icon, resolved, 24.0)
+                    .into_bytes()
+                    .into(),
+                symbolic: true,
+                catalogue: None,
+            };
+            assert_eq!(
+                **actual,
+                crate::images::rasterise(&reference, 60, 60).unwrap(),
+                "{id}"
+            );
+            let heavy = crate::images::Svg {
+                bytes: toolkit::icons::source(icon, if resolved == 1.5 { 2.0 } else { 1.5 })
+                    .into_bytes()
+                    .into(),
+                ..reference
+            };
+            assert_ne!(
+                **actual,
+                crate::images::rasterise(&heavy, 60, 60).unwrap(),
+                "{id}: wrong weight"
+            );
+            println!("PANEL_STROKE {id} resolved={resolved} logical=24 physical=60 scale=2.5");
+        }
+    }
+}
+
+#[test]
+fn topbar_and_panel_upload_equal_physical_line_widths() {
+    // Measure coverage perpendicular to isolated straight edges, away from
+    // corners/intersections: bell's baseline (y=17), ethernet's left (x=2).
+    // Alpha integration includes antialiasing instead of counting faint pixels.
+    let line_width = |image: &egui::ColorImage, edge: f32| -> f32 {
+        let size = image.size[0];
+        let centre = edge * size as f32 / 24.0;
+        let radius = (size as f32 / 12.0).ceil() as usize + 2;
+        let y = centre.round() as usize;
+        // The bell's centre column also intersects its clapper below the
+        // baseline; sample at viewBox x=8 to isolate the straight line.
+        let x = if edge == 17.0 { size / 3 } else { size / 2 };
+        (y.saturating_sub(radius)..=(y + radius).min(size - 1))
+            .map(|coordinate| {
+                let index = if edge == 17.0 {
+                    coordinate * size + x
+                } else {
+                    (size / 2) * size + coordinate
+                };
+                f32::from(image.pixels[index].a()) / 255.0
+            })
+            .sum()
     };
-    let before = id(&ui);
-    let ctx = egui::Context::default();
-    ui.textures.insert(
-        (before, 20, 20),
-        ctx.load_texture(
-            "old",
-            egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
-            Default::default(),
-        ),
-    );
-    ui.apply_appearance(crate::appearance::fixture("light", 1.0));
-    assert_eq!(before, id(&ui));
-    assert_eq!(ui.textures.len(), 1);
-    let mut desktop = settings::Desktop::default();
-    desktop.appearance.icon_stroke = Some(2.5);
-    let look =
-        Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
-    ui.apply_appearance(look.clone());
-    assert_ne!(before, id(&ui));
-    assert!(ui.textures.is_empty());
-    let after = id(&ui);
-    ui.apply_appearance(look);
-    assert_eq!(after, id(&ui));
+    for scale in [1.0, 1.25, 2.5] {
+        for stroke in [1.5, 2.5] {
+            let mut widths = Vec::new();
+            for (source, side) in [
+                (
+                    include_str!("../../../../share/scenes/topbar/scene.mix"),
+                    16.0,
+                ),
+                (
+                    include_str!("../../../../share/scenes/panel/scene.mix"),
+                    24.0,
+                ),
+            ] {
+                let mut desktop = settings::Desktop::default();
+                desktop.appearance.icon_stroke = Some(stroke);
+                let look = Arc::new(
+                    crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap(),
+                );
+                let mut document = scene::parse(source).unwrap();
+                let model = document.model.as_mut().unwrap();
+                for (role, icon) in [("notes", "bell"), ("network", "ethernet-port")] {
+                    model[role]["icon"] = json!(format!("icon:{icon}"));
+                    model[role]["has_icon"] = json!(true);
+                }
+                let tree = scene::resolve(&document).unwrap();
+                let lists = crate::templates::validate_templates(&tree).unwrap();
+                let mut scene = SceneUi::with_look(
+                    Arc::new(Content {
+                        tree,
+                        lists,
+                        revision: 1,
+                        frame: None,
+                        dialog: false,
+                    }),
+                    look,
+                );
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(scale);
+                scene.setup(&ctx);
+                let mut uploaded = BTreeMap::new();
+                for _ in 0..2 {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1536.0, 52.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| scene.show(ui, &mut Vec::new()),
+                    );
+                    assert_eq!(ctx.pixels_per_point(), scale);
+                    for (id, deltas) in &output.textures_delta.set {
+                        for delta in deltas {
+                            let egui::ImageData::Color(image) = &delta.image;
+                            uploaded.insert(*id, image.clone());
+                        }
+                    }
+                    output.textures_delta.clear();
+                }
+                let mut measured = Vec::new();
+                for (id, edge) in [("st_notes_i", 17.0), ("st_net_i", 2.0)] {
+                    let placed = scene.layout.placed.iter().find(|p| p.id == id).unwrap();
+                    assert_eq!(placed.rect.size(), egui::Vec2::splat(side));
+                    let crate::images::Asset::Svg(svg) =
+                        &scene.images[&crate::images::key(id, None)]
+                    else {
+                        panic!("SVG")
+                    };
+                    let physical = (side * scale).ceil() as u32;
+                    let texture = &scene.textures[&(svg.id, physical, physical, side.to_bits())];
+                    let image = &uploaded[&texture.id()];
+                    let width = line_width(image, edge);
+                    assert!(width > 0.5, "must measure a painted line");
+                    // Original 16 pt appearance: stroke * 16 / 24 logical px.
+                    let expected = stroke as f32 * 16.0 / 24.0 * scale;
+                    assert!(
+                        (width - expected).abs() <= 1.0,
+                        "{id} side={side} scale={scale} stroke={stroke}: {width}, expected {expected}"
+                    );
+                    println!(
+                        "MEASURED_STROKE {id} logical={side} scale={scale} stroke={stroke} physical_width={width:.3}"
+                    );
+                    if scale == 2.5 && stroke == 1.5 && side == 24.0 {
+                        let icon = if id == "st_notes_i" {
+                            toolkit::Icon::Bell
+                        } else {
+                            toolkit::Icon::EthernetPort
+                        };
+                        let old = crate::images::Svg {
+                            id: 0,
+                            bytes: toolkit::icons::source(icon, 1.5).into_bytes().into(),
+                            symbolic: true,
+                            catalogue: None,
+                        };
+                        let old = crate::images::rasterise(&old, physical, physical).unwrap();
+                        assert!(
+                            line_width(&old, edge) - width > 1.0,
+                            "must reject the old size-scaled stroke"
+                        );
+                    }
+                    measured.push(width);
+                }
+                widths.push(measured);
+            }
+            for (top, panel) in widths[0].iter().zip(&widths[1]) {
+                assert!(
+                    (top - panel).abs() <= 1.0,
+                    "scale={scale} stroke={stroke}: top={top}, panel={panel}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() {
+    crate::images::with_isolated_embedded_cache(|| {
+        let mut ui = SceneUi::new(content(
+            "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
+            None,
+            true,
+        ));
+        let id = |ui: &SceneUi| match &ui.images[&crate::images::key("root", None)] {
+            crate::images::Asset::Svg(svg) => svg.id,
+            _ => panic!("SVG"),
+        };
+        let before = id(&ui);
+        let ctx = egui::Context::default();
+        ui.textures.insert(
+            (before, 20, 20, 20.0_f32.to_bits()),
+            ctx.load_texture(
+                "old",
+                egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
+                Default::default(),
+            ),
+        );
+        ui.apply_appearance(crate::appearance::fixture("light", 1.0));
+        assert_eq!(before, id(&ui));
+        assert_eq!(ui.textures.len(), 1);
+        let mut desktop = settings::Desktop::default();
+        desktop.appearance.icon_stroke = Some(2.5);
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        ui.apply_appearance(look.clone());
+        assert_ne!(before, id(&ui));
+        assert!(ui.textures.is_empty());
+        let after = id(&ui);
+        // A different scene can evict the shared cache's current stroke variant.
+        let competing_content = ui.authored.clone();
+        std::thread::spawn(move || {
+            let mut other = SceneUi::new(competing_content);
+            other.apply_appearance(crate::appearance::fixture("light", 1.0));
+        })
+        .join()
+        .unwrap();
+        ui.apply_appearance(look);
+        assert_eq!(after, id(&ui));
+    });
 }
 
 #[test]
@@ -1386,6 +1811,26 @@ fn crowded_horizontal_cells_keep_their_floors_and_never_overlap() {
             let cell = row_of(&rt, "list", id);
             assert!(cell.width() <= 20.5, "{surface}: {id} {cell:?}");
         }
+    }
+}
+
+#[test]
+fn wrapping_list_keeps_tile_floors_and_gaps_on_both_axes() {
+    let source = "---\nscene: 1\nname: wrap\ncitizen: c\n---\n```mix\nroot: {widget: \"column\", children: [\"tiles\"]}\ntiles: {widget: \"list\", flow: \"wrap\", scroll: false, fill: true, gap: 8, row: \"tile\", row_height: 30, rows: [{id: \"a\", cells: []}, {id: \"b\", cells: []}, {id: \"c\", cells: []}, {id: \"d\", cells: []}]}\ntile: {widget: \"image\", src: \"icon:copy\", w: 30, h: 30}\n```\n";
+    let narrow = runtime(source, (80, 200));
+    let wide = runtime(source, (200, 200));
+    let a = row_of(&narrow, "tiles", "a");
+    let b = row_of(&narrow, "tiles", "b");
+    let c = row_of(&narrow, "tiles", "c");
+    assert_eq!(a.size(), egui::vec2(30., 30.));
+    assert_eq!(b.left() - a.right(), 8.);
+    assert_eq!(c.top() - a.bottom(), 8.);
+    for id in ["a", "b", "c", "d"] {
+        assert!(row_of(&narrow, "tiles", id).right() <= 80.);
+        assert_eq!(
+            row_of(&wide, "tiles", id).top(),
+            row_of(&wide, "tiles", "a").top()
+        );
     }
 }
 
@@ -1782,6 +2227,248 @@ fn a_list_shows_at_most_max_rows_before_it_scrolls() {
     );
 }
 
+#[test]
+fn gallery_colours_expands_every_real_role_into_the_page_scroll() {
+    use std::{sync::mpsc, time::Duration};
+    use viu::runtime::{Program, Runtime};
+
+    let document = design::parse_design_source(
+        design::SourceIdentity::new("gallery-colours-test"),
+        design::EMBEDDED_DEFAULT_SOURCE,
+    )
+    .unwrap();
+    let palette = design::palette::detail_palette(
+        &document,
+        &design::DesignContext::default(),
+        &design::geometry::Geometry::default(),
+        &design::derive::FrostedGlass::default(),
+        true,
+    )
+    .unwrap();
+    let detail = palette.detail.unwrap();
+    assert!(detail.roles.len() >= 28);
+    let (tx, rx) = mpsc::channel();
+    let mut controller = Runtime::new(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+    );
+    let completed = |controller: &Runtime| {
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let result = controller.try_completion().unwrap();
+        assert!(result.error.is_none(), "{:?}", result.error);
+        result
+    };
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/gallery");
+    controller
+        .load(viu::bundle::Bundle::load(&root, &[]).unwrap().program)
+        .unwrap();
+    completed(&controller);
+    controller.event("gallery.state".into(), json!({})).unwrap();
+    let mut model = completed(&controller).reply.unwrap().body;
+    // Exercise the real Mix presentation policy, including duplicate ordering
+    // and the many pair badges on surface, rather than synthetic one-row data.
+    controller.load(Program {
+        path: root.join("colours-render-probe.mix"),
+        scene: "colours-test".into(), citizen: "colours-test".into(),
+        source: "$c=require(\"colours.mix\")\non probe\nreply(0,json_encode($c.rows($event.args)))\nend\n".into(),
+    }).unwrap();
+    completed(&controller);
+    controller
+        .event("probe".into(), serde_json::to_value(&detail).unwrap())
+        .unwrap();
+    let rows = completed(&controller).reply.unwrap().body;
+    assert_eq!(rows.as_array().unwrap().len(), detail.roles.len());
+    let last_name = rows.as_array().unwrap().last().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    model["values"]["motion-pages"] = json!("Colours");
+    model["colours"]["rows"] = rows;
+    let mut doc = scene::parse(include_str!("../../../../apps/gallery/scene.mix")).unwrap();
+    doc.model = Some(model);
+    let tree = scene::resolve(&doc).unwrap();
+    let lists = crate::templates::validate_templates(&tree).unwrap();
+    let mut native = SceneUi::new(Arc::new(Content {
+        tree,
+        lists,
+        revision: 1,
+        frame: None,
+        dialog: false,
+    }));
+    let ctx = egui::Context::default();
+    native.setup(&ctx);
+    let mut painted_last = false;
+    for frame in 0..5 {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(frame as f64),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 900.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                native.show(ui, &mut Vec::new());
+            },
+        );
+        let list = native
+            .layout
+            .lists
+            .get("root")
+            .expect("Gallery page must scroll");
+        assert!(!native.layout.lists.contains_key("colours-list"));
+        assert!(list.max_scroll() > 0.);
+        let last = native.layout.placed.iter().find(|p| {
+            p.id == "colours-name" && matches!(&p.source, flex::Source::Row { list, item } if list == "colours-list" && item == &last_name)
+        }).expect("last real role is laid out");
+        let (rect, clip) =
+            last.scrolled(&native.layout, &native.scroll, native.layout.nodes["root"]);
+        if frame > 1 {
+            assert!(
+                clip.contains_rect(rect),
+                "last role must be visible after scrolling: {rect:?} in {clip:?}"
+            );
+            painted_last |= output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().starts_with(&last_name) && shape.clip_rect.contains_rect(rect))
+            });
+        }
+        native.scroll.insert("root".into(), list.max_scroll());
+        output.drop_without_applying_deltas();
+    }
+    assert!(
+        painted_last,
+        "last canonical role must actually be painted inside its clip"
+    );
+}
+
+fn fit_rows_source() -> String {
+    format!(
+        r#"---
+scene: 1
+name: fit-rows
+citizen: test
+---
+```mix
+root: {{widget: "column", scroll: true, children: ["list"]}}
+list: {{widget: "list", scroll: false, row_fit: true, row_height: 24, gap: 5, max_rows: 1, row: "item", on_click: "choose", rows: [{{id: "short", cells: ["Short"]}}, {{id: "long", cells: ["{}"]}}, {{id: "hidden", cells: ["Hidden"]}}, {{id: "last", cells: ["Last"]}}]}}
+item: {{widget: "column", fill: true, padding: 4, hidden: '= $item.id == "hidden"', children: ["label"]}}
+label: {{widget: "text", text: "{{cells[0]}}", wrap: true, max_lines: 3, line_height: 18, fill: true}}
+```
+"#,
+        "Many words to wrap at the actual row width. ".repeat(20)
+    )
+}
+
+#[test]
+fn fit_rows_measure_content_and_scroll_and_hit_test_at_fractional_scale() {
+    for scale in [1.0, 2.5] {
+        let source = fit_rows_source();
+        let mut scene = SceneUi::new(content(&source, None, false));
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        ctx.set_pixels_per_point(scale);
+        let raw = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(180., 80.),
+            )),
+            events,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            ctx.run_ui(raw(vec![]), |ui| scene.show(ui, &mut Vec::new()))
+                .drop_without_applying_deltas();
+        }
+        assert_eq!(ctx.pixels_per_point(), scale);
+        let rows = &scene.layout.instances["list"];
+        let short = rows["short"];
+        let long = rows["long"];
+        let last = rows["last"];
+        assert!(!rows.contains_key("hidden"));
+        assert!((short.height() - 26.).abs() < 1.);
+        assert!((long.height() - 62.).abs() < 1., "{scale}: {long:?}");
+        assert_eq!(long.top(), short.bottom() + 5.);
+        assert_eq!(last.top(), long.bottom() + 5.);
+        assert_eq!(long.width(), 180.);
+        assert_eq!(scene.layout.nodes["list"].bottom(), last.bottom());
+        assert!(!scene.layout.lists.contains_key("list"));
+        assert_eq!(scene.layout.lists["root"].content_height, last.bottom());
+        let output = ctx.run_ui(raw(vec![]), |ui| scene.show(ui, &mut Vec::new()));
+        assert!(
+            output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.ends_with('…'))
+            )
+        );
+        assert!(!ctx.tessellate(output.shapes, scale).is_empty());
+        ctx.run_ui(raw(wheel_at(egui::pos2(90., 50.), 100.)), |ui| {
+            scene.show(ui, &mut Vec::new())
+        })
+        .drop_without_applying_deltas();
+        assert!(scene.scrolled("root") > 0.);
+        let cell = scene
+            .layout
+            .placed
+            .iter()
+            .find(|p| {
+                p.cell
+                    && p.source
+                        == (flex::Source::Row {
+                            list: "list".into(),
+                            item: "last".into(),
+                        })
+            })
+            .unwrap();
+        let (rect, clip) = cell.scrolled(&scene.layout, &scene.scroll, ctx.content_rect());
+        let pos = rect.intersect(clip).center();
+        let mut messages = Vec::new();
+        for pressed in [true, false] {
+            ctx.run_ui(
+                raw(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: Default::default(),
+                    },
+                ]),
+                |ui| scene.show(ui, &mut messages),
+            )
+            .drop_without_applying_deltas();
+        }
+        let events: Vec<_> = messages.iter().filter_map(event_of).collect();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].1, "choose");
+        assert_eq!(events[0].2["item"]["id"], "last");
+    }
+}
+
+#[test]
+fn fit_rows_respect_minimum_and_resize_while_fixed_rows_stay_fixed() {
+    let source = fit_rows_source().replace("max_lines: 3", "max_lines: 6");
+    let narrow = runtime(&source, (180, 400));
+    let wide = runtime(&source, (4000, 400));
+    assert!(row_of(&narrow, "list", "long").height() > row_of(&wide, "list", "long").height());
+    let minimum = runtime(
+        &source.replace("row_height: 24", "row_height: 150"),
+        (180, 800),
+    );
+    assert_eq!(row_of(&minimum, "list", "short").height(), 150.);
+    for source in [
+        source.replace("row_fit: true, ", ""),
+        source.replace("row_fit: true", "row_fit: false"),
+        source.replace("scroll: false", "scroll: true"),
+    ] {
+        let rt = runtime(&source, (180, 400));
+        assert_eq!(row_of(&rt, "list", "short").height(), 24.);
+        assert_eq!(row_of(&rt, "list", "long").height(), 24.);
+    }
+}
+
 /// A scrolled list that shrinks keeps its surviving rows in view: the
 /// offset is clamped to the new content on the next pass, without a wheel.
 #[test]
@@ -2146,6 +2833,89 @@ fn desk_snapshot_scroll_bars_are_solid_and_quiet_at_rest() {
             if r.fill == old_handle && r.rect.width() == scene.theme().style().scroll_width as f32)));
         output.drop_without_applying_deltas();
     }
+}
+
+#[test]
+fn scene_scroll_bar_drag_tracks_total_travel_and_owns_row_presses() {
+    let mut scene = SceneUi::new(content(&scroll_column_source(100.0), None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    let draw = |scene: &mut SceneUi, events| {
+        let mut messages = Vec::new();
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                scene.show(ui, &mut messages);
+            },
+        )
+        .drop_without_applying_deltas();
+        messages
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    draw(&mut scene, vec![]);
+    let area = scene.layout.lists["pane"].clone();
+    let style = toolkit::style::scroll_style(&scene.theme().style());
+    let bar = super::paint::scroll_bar(
+        area.rect,
+        area.content_height,
+        0.0,
+        &style,
+        (true, false),
+        egui::Color32::WHITE,
+    );
+    let start = bar.thumb.center();
+    draw(&mut scene, vec![egui::Event::PointerMoved(start)]);
+    assert!(draw(&mut scene, vec![button(start, true)]).is_empty());
+    let scale = area.max_scroll() / (area.rect.height() - bar.thumb.height());
+    // Cross the click-to-drag threshold before the small movement frames.
+    draw(
+        &mut scene,
+        vec![egui::Event::PointerMoved(start + egui::vec2(0.0, 8.0))],
+    );
+    for step in 1..=6 {
+        let at = start + egui::vec2(0.0, 8.0 + step as f32 * 3.0);
+        assert!(draw(&mut scene, vec![egui::Event::PointerMoved(at)]).is_empty());
+        assert!(
+            (scene.scrolled("pane") - (8.0 + step as f32 * 3.0) * scale).abs() < 0.01,
+            "step={step} offset={} scale={scale}",
+            scene.scrolled("pane")
+        );
+    }
+    assert!(draw(&mut scene, vec![]).is_empty());
+    assert!((scene.scrolled("pane") - 26.0 * scale).abs() < 0.01);
+    assert!(
+        draw(
+            &mut scene,
+            vec![button(start + egui::vec2(0.0, 26.0), false)]
+        )
+        .is_empty()
+    );
+
+    // A track click over the second row jumps without selecting that row.
+    scene.scroll.insert("pane".into(), 0.0);
+    draw(&mut scene, vec![]);
+    let track = egui::pos2(start.x, area.rect.bottom() - 2.0);
+    draw(&mut scene, vec![egui::Event::PointerMoved(track)]);
+    assert!(draw(&mut scene, vec![button(track, true)]).is_empty());
+    assert!(draw(&mut scene, vec![button(track, false)]).is_empty());
+    assert_eq!(scene.scrolled("pane"), area.max_scroll());
+
+    scene.scroll.insert("pane".into(), 0.0);
+    draw(&mut scene, vec![]);
+    let row = area.rect.min + egui::vec2(20.0, 20.0);
+    draw(&mut scene, vec![egui::Event::PointerMoved(row)]);
+    draw(&mut scene, vec![button(row, true)]);
+    let messages = draw(&mut scene, vec![button(row, false)]);
+    assert_eq!(messages.len(), 1);
+    assert!(matches!(&messages[0], SceneMessage::Click(_)));
 }
 
 #[test]

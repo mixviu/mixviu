@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Term
+Name=Terminal
 Comment=Mix terminal
 Exec=/opt/mix/bin/term
-Icon=utilities-terminal
+Icon=dev.mix.term-symbolic
 Terminal=false
 Categories=System;TerminalEmulator;
 StartupWMClass=mixviu.term

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Toolkit adapter over egui-free theme values.
 use design::{CaptionSide, DesignContext, RequestedDecorations};
 use std::path::Path;
@@ -68,31 +68,18 @@ impl Theme {
 }
 impl editor::palette::Theme for Theme {
     fn surface_pair(&self) -> (egui::Color32, egui::Color32) {
-        let (_, background, foreground) =
-            design::surface::shared(&self.dictionary().colours, self.mode());
+        let roles = crate::style::roles(self);
         (
-            crate::style::colour(background),
-            crate::style::colour(foreground),
+            crate::style::colour(roles.colour("surface").unwrap()),
+            crate::style::colour(roles.colour("ink").unwrap()),
         )
     }
     fn editor_colour(&self, role: &str) -> egui::Color32 {
-        let chrome = crate::chrome::Chrome::for_theme(self);
-        if role == "selection" {
-            return chrome.palette.selection(&chrome.style);
-        }
-        if let Some(colour) = chrome.palette.get(role) {
-            return colour;
-        }
-        self.dictionary()
-            .colours
-            .primitives
-            .get(role)
-            .map(|value| crate::style::colour(*value))
-            .unwrap_or(if role == "palette.accent.hover" {
-                chrome.palette.accent
-            } else {
-                chrome.palette.text
-            })
+        crate::style::colour(
+            crate::style::roles(self)
+                .colour(role)
+                .expect("editor semantic role"),
+        )
     }
 }
 
@@ -148,5 +135,63 @@ mod tests {
                 .title_bar_height,
             38.0
         );
+    }
+
+    #[test]
+    fn custom_source_selection_repairs_every_context() {
+        let mut document = embedded_document();
+        document.v1.families.style = None;
+        for scheme in design::Scheme::ALL {
+            for mode in design::Mode::ALL {
+                for contrast in [design::Contrast::Normal, design::Contrast::High] {
+                    let theme = Theme::compile(
+                        &document,
+                        DesignContext {
+                            scheme,
+                            mode,
+                            contrast,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    let roles = crate::style::roles(&theme);
+                    let selected = roles.selection;
+                    assert!(
+                        selected.diagnostic.is_none(),
+                        "{scheme:?}/{mode:?}/{contrast:?}"
+                    );
+                    let strict = design::roles::selection(
+                        &roles.scale,
+                        mode,
+                        contrast,
+                        roles.colour("hover").unwrap(),
+                    )
+                    .unwrap();
+                    assert!(strict.diagnostic.is_none());
+                    let floor = if contrast == design::Contrast::High {
+                        7.0
+                    } else {
+                        4.5
+                    };
+                    for fill in [selected.fill, selected.hover] {
+                        assert!(design::roles::ratio(selected.ink.colour, fill.colour) >= floor);
+                    }
+                    assert!(
+                        design::roles::ratio(roles.scale.neutral[0], selected.fill.colour) >= 1.2
+                    );
+                    for pair in design::roles::PAIRS {
+                        assert!(
+                            pair.measure(
+                                roles.colour(pair.foreground).unwrap(),
+                                roles.colour(pair.background).unwrap()
+                            ) >= pair.floor_at(contrast),
+                            "{scheme:?}/{mode:?}/{contrast:?} {}/{}",
+                            pair.foreground,
+                            pair.background
+                        );
+                    }
+                }
+            }
+        }
     }
 }

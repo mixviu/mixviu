@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run only on CBC. Return rustfmt's diff and restore only this job's edits.
+$paths=["libraries/scene/src/schema.rs","libraries/viu/src/app_host.rs","libraries/viu/src/view.rs","libraries/viu/src/view_list_scroll_tests.rs","libraries/viu/tests/chat_host.rs"]
+try
+  $out=run_argv(["cargo","fmt","-p","scene","-p","lib-viu"],{timeout:120,stderr:"stdout"})
+  print($out.stdout)
+  if not $out.ok then exit(1) end
+  print("CHAT_FMT_BEGIN")
+  print(run_argv_must(concat(["git","diff","--"],$paths)))
+  print("CHAT_FMT_END")
+finally
+  print(run_argv_must(concat(["git","checkout","-q","--"],$paths)))
+end
+for $argv in [["cargo","test","--locked","-p","scene","--all-targets"],
+  ["cargo","test","--locked","-p","lib-viu","--lib","list_scroll_tests","--","--nocapture"],
+  ["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","chat_host","--","--nocapture"]]
+  $out=run_argv($argv,{timeout:1800,stderr:"stdout",max_output:16000000})
+  print($out.stdout)
+  if not $out.ok then exit($out.exit_code ?? 124) end
+end

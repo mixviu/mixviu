@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Wayland input as egui sees it: buttons, keys, modifiers, wheel deltas,
 //! and egui's cursor as a `wp_cursor_shape_v1` shape.
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Validated blobd references. No DB lock survives an HTTP await. Concurrent
 //! exporters converge on one row; blobd's owner/hash pin is idempotent too.

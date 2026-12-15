@@ -46,7 +46,18 @@ try
   if read_file($tmp .. "/assets/SHA256SUMS") != read_file($tmp .. "/again/SHA256SUMS") then raise("TEST","non-deterministic release") end
   $install = [$tmp .. "/assets/install.mix","--from",$tmp .. "/assets","--trust",$tmp .. "/allowed_signers","--prefix",$tmp .. "/prefix","--yes"]
   $sums = read_file($tmp .. "/assets/SHA256SUMS")
-  if not contains($sums,hash_file($tmp .. "/bin/mix-static","sha256") .. "  mix-static-1.0.0-preview.1-x86_64-linux\n") or not contains($sums,hash_file("share/quickstart/try-mixviu.mix","sha256") .. "  try-mixviu.mix\n") then raise("TEST","quickstart assets absent from signed checksums") end
+  $manifest = load_data($tmp .. "/assets/MANIFEST.conf.mix")
+  for $asset in [{name:"mix-static-1.0.0-preview.1-x86_64-linux",src:$tmp .. "/bin/mix-static"},
+                 {name:"try-mixviu.mix",src:"share/quickstart/try-mixviu.mix"}]
+    $hash = hash_file($asset.src,"sha256")
+    $rows = filter($manifest.members,fn($m)= $m.path == $asset.name)
+    if len($rows) != 1 or $rows[0].archive != nil or $rows[0].sha256 != $hash then
+      raise("TEST","Invalid standalone manifest entry for " .. $asset.name)
+    end
+    if not contains($sums,$hash .. "  " .. $asset.name .. "\n") then
+      raise("TEST","Missing signed checksum for " .. $asset.name)
+    end
+  end
   $sig = read_file($tmp .. "/assets/SHA256SUMS.sig")
   -- A changed checksum list must fail before creating any installation.
   write_file($tmp .. "/assets/SHA256SUMS", $sums .. "tampered\n")

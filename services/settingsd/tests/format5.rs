@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Store format 5 end to end (design §4.2-§4.4, S6): a format-4 profile as
 //! today's binary writes it migrates on open with its record kept, serves,
 //! and downgrades by the reverse conversion and by `--from-kept`, each

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use mix::evaluator::{Evaluator, SharedBuf};
 use mix::lexer::Lexer;
 use mix::parser::Parser;
@@ -4959,9 +4959,9 @@ async fn send_timeout_invalid_values_raise_runtime_error() {
 /// `tokio::time::timeout` is only as cancellation-safe as the inner
 /// future: if dropping the inner future fails to release the Bus
 /// client's pending-correlation entry (the real
-/// `mixos-lib-client::NodedClient::call` case), each elapsed timeout
+/// `mix-lib-client::NodedClient::call` case), each elapsed timeout
 /// would leak a pending slot. The fix landed
-/// `mixos-lib-client::PendingGuard` (RAII-removes the pending entry
+/// `mix-lib-client::PendingGuard` (RAII-removes the pending entry
 /// on drop). This test pins the upstream evaluator side of that
 /// contract: the inner future MUST be dropped on elapsed (so any RAII
 /// guard inside it actually fires) rather than parked alive until a

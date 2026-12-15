@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Selection provenance (the compositor side of the smithay selection hook).
 //!
 //! The `SelectionHandler::SelectionUserData` every compositor-owned selection

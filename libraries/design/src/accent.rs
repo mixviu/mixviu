@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The resolved accent colour, as a renderer draws it: one accessor for every
 //! consumer (the toolkit's selection and accent fills, a desktop portal's
 //! accent colour), so they cannot drift apart.
@@ -112,7 +112,7 @@ pub fn resolved_accent(design: &UnstampedResolvedDesign) -> Option<SrgbColour> {
 pub fn resolved_accent_of(dictionary: &ResolvedDictionary) -> Option<SrgbColour> {
     let widgets = dictionary
         .style
-        .map_or(Widgets::Pairs, |style| style.widgets);
+        .map_or(Widgets::Chrome, |style| style.widgets);
     accent_for(dictionary, widgets)
 }
 
@@ -121,7 +121,6 @@ pub fn resolved_accent_of(dictionary: &ResolvedDictionary) -> Option<SrgbColour>
 pub fn accent_for(dictionary: &ResolvedDictionary, widgets: Widgets) -> Option<SrgbColour> {
     let chrome = match widgets {
         Widgets::Chrome => dictionary.chrome.as_ref().and_then(|c| c.get("accent")),
-        Widgets::Pairs => None,
     };
     chrome
         .or_else(|| {

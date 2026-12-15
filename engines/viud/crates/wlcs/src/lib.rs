@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // Callback structure informed by Smithay 0.7 wlcs_anvil (MIT),
 // Copyright (c) 2017 Victor Berger, Victoria Brekenfeld and contributors.
 // Client/surface lookup in the viud adapter follows that reference. The C ABI

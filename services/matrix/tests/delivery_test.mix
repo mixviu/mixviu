@@ -1,0 +1,122 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$client = require("../scripts/lib/client.mix")
+-- In-memory homeserver and publication failures; no network or credentials.
+
+fn delivery_event($id)
+  return {type: "m.room.message", event_id: $id, sender: "@remote:example.org", content: {body: "synthetic message"}}
+end
+fn delivery_notice($command, $value)
+  global $matrix_delivery_delivered
+  push($matrix_delivery_delivered, $value.event_id ?? $command)
+  return 0
+end
+fn delivery_http($method, $url, $body, $headers, $opts)
+  global $matrix_delivery_requests, $matrix_delivery_put
+  push($matrix_delivery_requests, $url)
+  if $method == "PUT" then
+    $matrix_delivery_put = $body
+    return {status: 200, body: "{}"}
+  end
+  if $matrix_delivery_fail then return {status: 503, body: json_encode({error: "remote secret"})} end
+  $p = if contains($url, "from=page-4") then {chunk: [delivery_event("$four"), delivery_event("$three")], end: "page-3"}
+    elif contains($url, "from=page-3") then {chunk: [], end: "page-2"}
+    elif contains($url, "from=page-2") then {chunk: [delivery_event("$two")], end: "page-1"}
+    elif contains($url, "from=page-1") then {chunk: [delivery_event("$one")], end: "last-page"}
+    else {chunk: [delivery_event("$old")], end: "previous"} end
+  return {status: 200, body: json_encode($p)}
+end
+
+fn run_delivery_checks($check, $tmp)
+  global $matrix_delivery_delivered, $matrix_delivery_requests, $matrix_delivery_fail, $matrix_delivery_put
+  $matrix_delivery_delivered = []
+  $matrix_delivery_requests = []
+  $matrix_delivery_fail = false
+  $matrix_delivery_put = nil
+  $s = $client.initial()
+  $s.since = "previous"
+  $s.seen = ["$old"]
+  $b = {next_batch: "next", rooms: {join: {"!room:example.org": {timeline: {events: [delivery_event("$new")]}}}}}
+  $before = $s
+  $code = nil
+  $error_text = nil
+  try
+    $s = $client.batch($s, $b, "@agent:example.org", fn($c, $v) = 10)
+  catch $message, $err
+    $code = $err.code
+    $error_text = $message
+  end
+  $check("failed publication is scrubbed and leaves cursor, seen and rooms unchanged", $code == "BUS_PUBLISH" and $error_text == "Matrix event publication failed" and deep_eq($s, $before))
+  $matrix_delivery_delivered = []
+  $s = $client.batch($s, $b, "@agent:example.org", fn($c, $v) = delivery_notice($c, $v))
+  $check("publication retry delivers before checkpoint", $s.since == "next" and contains($s.seen, "$new") and deep_eq($matrix_delivery_delivered, ["$new"]))
+  $inv = {next_batch: "invited", rooms: {invite: {"!invite:example.org": {invite_state: {events: [
+    {type: "m.room.member", state_key: "@agent:example.org", sender: "@remote:example.org", content: {membership: "invite"}}
+  ]}}}}}
+  $before = $s
+  $code = nil
+  try
+    $s = $client.batch($s, $inv, "@agent:example.org", fn($c, $v) = 10)
+  catch $message, $err
+    $code = $err.code
+  end
+  $check("failed invitation leaves membership and cursor unchanged", $code == "BUS_PUBLISH" and deep_eq($s, $before))
+  $s = $client.batch($s, $inv, "@agent:example.org", fn($c, $v) = delivery_notice($c, $v))
+  $check("invitation retry publishes before membership commit", $s.rooms["!invite:example.org"].membership == "invite" and $matrix_delivery_delivered[1] == "matrix.invite")
+
+  $s = $before
+  $s.since = "previous"
+  $s.seen = ["$old"]
+  $b.rooms.join["!room:example.org"].timeline = {limited: true, prev_batch: "page-4", events: [delivery_event("$new"), delivery_event("$latest")]}
+  $code = nil
+  try
+    $unused = $client.batch($s, $b, "@agent:example.org", fn($c, $v) = delivery_notice($c, $v))
+  catch $message, $err
+    $code = $err.code
+  end
+  $check("unrecovered incremental gap cannot be reduced", $code == "SYNC_GAP")
+  $c = {homeserver: "https://matrix.example.org", token: "synthetic", user_id: "@agent:example.org",
+    http: fn($m, $u, $b, $h, $o) = delivery_http($m, $u, $b, $h, $o)}
+  $matrix_delivery_requests = []
+  $matrix_delivery_delivered = []
+  $s.recovery = $client.recovery($s, $b, $s.direct)
+  $r = $client.recover($c, $s.recovery)
+  $s.recovery = $r.recovery
+  $client.save($tmp .. "/gap.json", $s)
+  $s = $client.restore($tmp .. "/gap.json")
+  $check("page bound durably retains the gap without claiming delivery", len($matrix_delivery_requests) == 4 and $s.since == "previous" and $s.recovery.gaps["!room:example.org"] == "last-page" and len($matrix_delivery_delivered) == 0)
+  $matrix_delivery_fail = true
+  $r = $client.recover($c, $s.recovery)
+  $check("page failure retains recovery progress", $r.status == 503 and deep_eq($r.recovery, $s.recovery))
+  $matrix_delivery_fail = false
+  $r = $client.recover($c, $r.recovery)
+  $s = $client.batch($s, $r.recovery.batch, $c.user_id, fn($c, $v) = delivery_notice($c, $v), $r.recovery.direct_before)
+  $s = $client.batch($s, $r.recovery.batch, $c.user_id, fn($c, $v) = delivery_notice($c, $v))
+  $check("recovered events publish once in timeline order", deep_eq($matrix_delivery_delivered, ["$one", "$two", "$three", "$four", "$new", "$latest"]) and $s.since == "next" and $s.recovery == nil)
+  $check("backfill stops at the previous sync cursor", len(filter($matrix_delivery_requests, fn($u) = contains($u, "&to=previous"))) == len($matrix_delivery_requests))
+  $initial = $client.initial()
+  $check("initial limited snapshot needs no history recovery", $client.recovery($initial, $b, {}) == nil)
+  $matrix_delivery_delivered = []
+  $initial = $client.batch($initial, $b, $c.user_id, fn($c, $v) = delivery_notice($c, $v))
+  $check("initial snapshot remains truncated", deep_eq($matrix_delivery_delivered, ["$new", "$latest"]))
+
+  $s = $client.initial()
+  $before_direct = {"@old:example.org": ["!old:example.org"], "@shared:example.org": ["!base:example.org"]}
+  $s.direct = merge($before_direct, {"@local:example.org": ["!local:example.org"]})
+  $s.direct["@shared:example.org"] = concat($s.direct["@shared:example.org"], ["!local-shared:example.org"])
+  -- Simulate a successful local PUT while the older sync was outstanding:
+  -- pending_direct is already clear, so only the per-room delta protects it.
+  $remote = {"@remote:example.org": ["!remote:example.org"], "@shared:example.org": ["!base:example.org", "!remote-shared:example.org"]}
+  $s = $client.batch($s, {next_batch: "direct", account_data: {events: [{type: "m.direct", content: $remote}]}}, $c.user_id, fn($c, $v) = delivery_notice($c, $v), $before_direct)
+  $client.direct_put($c, $s)
+  $check("concurrent local and remote DM users survive the next PUT", deep_eq($matrix_delivery_put["@local:example.org"], ["!local:example.org"]) and deep_eq($matrix_delivery_put["@remote:example.org"], ["!remote:example.org"]))
+  $check("same-user DM additions merge per room without undoing remote removals", deep_eq(sort($matrix_delivery_put["@shared:example.org"]), sort(["!base:example.org", "!remote-shared:example.org", "!local-shared:example.org"])) and not has_key($matrix_delivery_put, "@old:example.org"))
+end
+
+
+$tmp = env("TMPDIR", "/tmp") .. "/matrix-delivery-test-" .. uuid()
+mkdir($tmp)
+try
+  run_delivery_checks(fn($name, $ok); if not $ok then raise("TEST", $name) end; print("PASS " .. $name); end, $tmp)
+finally
+  remove_dir($tmp)
+end

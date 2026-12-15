@@ -2,7 +2,7 @@
 
 **ACCEPTED for the lab integration handoff.** Tested runtime source
 `0124e5c58c889f1d93c730b92993e2e74b707464`, branch `lab/gold-parity`.
-This combines Monitor, Ced, Prefs, Screenshot, Backdrop, Workshop and the
+This combines Monitor, Ced, prefs, Screenshot, Backdrop, Workshop and the
 bulk primitives from `4c1d715`. Later documentation receipts do not change
 the tested code or binaries. No installation or desktop/VT work occurred.
 
@@ -66,11 +66,11 @@ all sixteen native groups, byte identity and these capture counts:
 | App | Final release evidence | Raw comparison sets / exact sets |
 | --- | --- | ---: |
 | Monitor | Quick Bus **46/46**, Processes and every Performance page; ten 1040×680 pairs, whole/header/options/content/status SSIM and RMSE all **0** | 10 / 10 |
-| Ced | All **eleven** suites: actions with stable caller and cross-caller undo refusal, native input, files/prompts, mail, notices, recovery, 16/64 MiB and live Prefs | 35 / 31 |
-| Prefs | Ten groups; **69/69** aggregate checks including the **40-case** functional matrix; all **42 pages**, drawers/catalogues, events, mutations, CLI and live authority | 91 / 88 |
-| Screenshot | **55/55** Bus cases, all **eleven** suites, native input/export/clipboard/lifecycle/CLI/deferred replies and live Prefs | 47 / 42 |
+| Ced | All **eleven** suites: actions with stable caller and cross-caller undo refusal, native input, files/prompts, mail, notices, recovery, 16/64 MiB and live prefs | 35 / 31 |
+| prefs | Ten groups; **69/69** aggregate checks including the **40-case** functional matrix; all **42 pages**, drawers/catalogues, events, mutations, CLI and live authority | 91 / 88 |
+| Screenshot | **55/55** Bus cases, all **eleven** suites, native input/export/clipboard/lifecycle/CLI/deferred replies and live prefs | 47 / 42 |
 | Backdrop | Four groups: main, scale 1.5, settled scenes and CLI; placement/click-through, image formats/fits, slides, refusals and appearance authority | 44 / 35 |
-| Workshop | **99/99** protocol and **25/25** macro replies; native menus/clipboard, agents/permissions, mesh, editor, persistence, live Prefs and authority loss | 66 / 39 |
+| Workshop | **99/99** protocol and **25/25** macro replies; native menus/clipboard, agents/permissions, mesh, editor, persistence, live prefs and authority loss | 66 / 39 |
 
 Raw counts include overlay crops and the explicit startup/scroll/blink
 diagnostics below. They are not a claim that every raw frame is a matched
@@ -96,10 +96,10 @@ seconds, answer 73 intervening pings, deliver the original reply and return
 its ordinary ten-second response deadline. Application operation deadlines
 and cancellation policy remain unchanged.
 
-Live Prefs captures cover mode/scheme/style/accent/density/roundness, fonts,
+Live prefs captures cover mode/scheme/style/accent/density/roundness, fonts,
 weight/size/mono family, text scale/stroke, app overrides, auto-mode, title
 controls and authority loss/recovery on unchanged PIDs. Monitor's final run
-is the requested quick recheck; its earlier complete 19-state live-Prefs
+is the requested quick recheck; its earlier complete 19-state live-prefs
 acceptance remains the reference. The other final native suites repeat their
 live settings matrices. Background appearance retention is opt-in for
 Backdrop. Ordinary windows recover gold's file palette; Workshop and
@@ -132,7 +132,7 @@ RMSE distortion**; unlisted regions are zero.
   with the **current release capture** reproduces the accepted C1 figures.
   Output/Problems retain their separator raster edge; light/large/compact
   retains Search-icon and separator raster edges. No new C1 repair is claimed.
-- **Prefs:** three nonzero states, only the Macros header glyph raster;
+- **prefs:** three nonzero states, only the Macros header glyph raster;
   sidebar/content 0. All 42 pages and remaining pairs exact.
 - **Screenshot:** About shows its true own source stamp (S2), with matching
   format/position. Two header glyph raster cases and the guide edge remain.
@@ -143,9 +143,9 @@ RMSE distortion**; unlisted regions are zero.
   seven populated/train/pipeline pairs retain trace/legend raster edges.
   Scene geometry is 0, including main pipeline-clear. All scale-1.5 and all
   three settled scene pairs are **0 / 0**. Its recorded Mark-mandated live
-  Prefs/new-output improvement remains where gold ignores the setting.
+  prefs/new-output improvement remains where gold ignores the setting.
 - **Workshop:** macro open/saved/typed/panel differences are the destination
-  combo **chevron** raster, not editor carets. Two live-Prefs cases retain
+  combo **chevron** raster, not editor carets. Two live-prefs cases retain
   Macros glyph/button-edge raster. Mesh differs only at the S2 live scrollbar;
   static details and other regions 0. Command/About/Shortcuts/Agents, final
   menus, Tabbed New/title, restored selection/raw70 and authority loss are
@@ -299,7 +299,7 @@ All 16 release-native groups pass with unchanged assertions/deadlines. Ced large
 | prefs | 91 | 88 | 69 checks including 40 functional and 42 pages |
 | screenshot | 47 | 42 | 55/55 Bus; 11 suites |
 | backdrop | 44 | 35 | 4 native groups; scale 1/1.5; settled states |
-| workshop | 66 | 37 | 99/99 protocol; 25/25 macros; editor, panels, live Prefs and persistence |
+| workshop | 66 | 37 | 99/99 protocol; 25/25 macros; editor, panels, live prefs and persistence |
 
 All 293 paired sets, 40 contact sheets and the 50 non-zero difference images were inspected. No threshold waiver or new deviation. Monitor whole and every region are 0. Screenshot Open-dialog is 0. Workshop Tabbed New, restored/raw70, authority loss and both empty Traffic docks are 0. Help phase 5 is exact; the other blink phases remain diagnostics. Populated Traffic bottom whole/data SSIM is 0.0187951/0.0840832; right 0.00597892/0.02519; header/static content/controls/status are 0. Backdrop settled pipeline-clear/train pairs close the temporal diagnostic.
 

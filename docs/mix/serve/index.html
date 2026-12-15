@@ -12,7 +12,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/_web/brand/favicon-32-dark.png?v=adbeaa7141" media="(prefers-color-scheme: dark)">
     <link rel="apple-touch-icon" sizes="180x180" href="/_web/brand/apple-touch-icon.png?v=edebfa3825">
     <title>Serving as a Bus citizen — MixViu</title>
-    <link rel="canonical" href="https://mixos.dev/mix/serve/">
+    <link rel="canonical" href="https://mixviu.ai/mix/serve/">
     <link rel="alternate" type="text/markdown" href="/mix/serve.md" title="Markdown source">
     <meta name="mixos-build" content="7af43e1ca197">
     <link rel="preload" href="/_web/fonts/sans.woff2?v=22f05185ef" as="font" type="font/woff2" crossorigin>
@@ -100,7 +100,7 @@
         <div class="carousel-nav">
             <button class="carousel-chevron" data-sidebar="left" data-dir="prev"><i data-lucide="chevron-left"></i></button>
             <div class="carousel-dots">
-                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="MixOS"></button>
+                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="Mix"></button>
             </div>
             <button class="carousel-chevron" data-sidebar="left" data-dir="next"><i data-lucide="chevron-right"></i></button>
         </div>
@@ -210,7 +210,7 @@
                     <nav id="toc-nav">
                         <a href="#native-events-and-generation-lifetime">Native events and generation lifetime</a>
                         <a href="#first-substrate">First, &quot;substrate&quot;</a>
-                        <a href="#what-citizen-means-in-mixos">What &quot;citizen&quot; means in MixViu</a>
+                        <a href="#what-citizen-means-in-mix">What &quot;citizen&quot; means in MixViu</a>
                         <a href="#what-mix---serve-does">What mix --serve does</a>
                         <a href="#one-handler-is-a-whole-service">One handler is a whole service</a>
                         <a href="#service-name-derivation">Service-name derivation</a>
@@ -245,7 +245,7 @@
                         <a href="https://mixos.au/"><i data-lucide="globe"></i> mixos.au</a>
                         <a href="https://mixos.nexus/"><i data-lucide="share-2"></i> mixos.nexus</a>
                         <div class="sidebar-divider"></div>
-                        <a href="mailto:mc@mixos.dev"><i data-lucide="mail"></i> mc@mixos.dev</a>
+                        <a href="mailto:mc@mixviu.ai"><i data-lucide="mail"></i> mc@mixviu.ai</a>
                     </nav>
                 </div>
             </div>
@@ -340,7 +340,7 @@ is chosen over "OS" or "desktop" on purpose — it is meant to be <em>legible,
 modifiable, and reconstructible</em> by an AI agent, the ground the system is built
 on rather than a feature bolted onto one. <strong>Citizens (below) are the live
 services the substrate is made of.</strong></p>
-<h2 id="what-citizen-means-in-mixos">What "citizen" means in MixViu</h2>
+<h2 id="what-citizen-means-in-mix">What "citizen" means in MixViu</h2>
 <p>A <strong>citizen</strong> is a process that is a first-class, named member of the MixViu
 substrate — not a throwaway script but a resident participant on the Bus. A plain
 <code>mix script.mix</code> run is anonymous and one-shot: nothing can address it and it
@@ -439,7 +439,7 @@ mix --serve /usr/local/lib/mix/statecache.mix   # → "statecache"
 </code></pre>
 <p>Two normalization rules apply (from <code>derive_serve_name</code> in <code>main.rs</code>):</p>
 <ul>
-<li><strong>A leading <code>mixos-</code> is stripped</strong> from either source. The system user is <code>mixos-&lt;svc&gt;</code> but the Bus namespace uses the bare <code>&lt;svc&gt;</code> token, so a script (or <code>--name</code>) accidentally named after the POSIX user still yields the canonical Bus identity: <code>mix-statecache.mix</code> → <code>statecache</code>, <code>--name mixos-foo</code> → <code>foo</code>. Surrounding whitespace is trimmed.</li>
+<li><strong>A leading <code>mix-</code> is stripped</strong> from either source. The system user is <code>mix-&lt;svc&gt;</code> but the Bus namespace uses the bare <code>&lt;svc&gt;</code> token, so a script (or <code>--name</code>) accidentally named after the POSIX user still yields the canonical Bus identity: <code>mix-statecache.mix</code> → <code>statecache</code>, <code>--name mix-foo</code> → <code>foo</code>. Surrounding whitespace is trimmed.</li>
 <li><strong>An anonymous citizen is rejected.</strong> If no name can be derived — an empty path, a root path, a dotfile-only stem (<code>.foo</code>, whose <code>file_stem()</code> is the whole <code>.</code>-led name), or a <code>--name</code> that resolves empty or to a leading dot — <code>--serve</code> is a launch error and exits non-zero. There is no nameless citizen.</li>
 </ul>
 <pre><code class="language-text">$ mix --serve            # no script path
@@ -666,7 +666,7 @@ that never fires.</p>
 </tbody></table>
 <p>This is the same Ch07 L0 + L1 daemon conformance a Rust daemon owes — a Mix
 citizen is exactly as legible as a compiled one. The props surface reuses the
-same <code>mixos_props</code> encoder the Rust daemons use, so a citizen's <code>props.get</code>
+same <code>mix_props</code> encoder the Rust daemons use, so a citizen's <code>props.get</code>
 output is byte-consistent with theirs.</p>
 <p><strong>Live</strong> (captured from a running <code>statecache</code> citizen):</p>
 <pre><code class="language-mix">send statecache HELP
@@ -687,7 +687,7 @@ need not match a newer <code>mix --version</code> you may have locally.</p>
 </blockquote>
 <h3 id="the-lifecycle-property-tree">The lifecycle property tree</h3>
 <p>The L1 <code>props.*</code> surface exposes a runtime-owned lifecycle tree. Five leaves,
-queryable like any mixos daemon's properties:</p>
+queryable like any mix daemon's properties:</p>
 <pre><code class="language-mix">send statecache statecache.props.get
 print("" .. $result)
 </code></pre>
@@ -874,9 +874,9 @@ characters, <code>[a-z][a-z0-9-]*</code>), an uncaught init error, and a reverte
 no terminal, no journal capture) therefore never exits 1 silently.</p>
 <hr />
 <h2 id="running-under-systemd">Running under systemd</h2>
-<p>A resident citizen is a normal SPEC-10 daemon: a <code>sysusers.d</code> <code>u mixos-&lt;svc&gt;</code>
+<p>A resident citizen is a normal SPEC-10 daemon: a <code>sysusers.d</code> <code>u mix-&lt;svc&gt;</code>
 entry in the citizen UID band and a unit whose <code>ExecStart</code> runs the script under
-<code>--serve</code>. The shape is identical to <code>mixos-{noded,maild,webd}.service</code>:</p>
+<code>--serve</code>. The shape is identical to <code>mix-{noded,maild,webd}.service</code>:</p>
 <pre><code class="language-ini"># /etc/systemd/system/mix-statecache.service  (illustrative)
 [Unit]
 Description=statecache Mix citizen
@@ -942,7 +942,7 @@ resident <code>--serve</code> daemon is what requires the broker to be up.</p>
 <h2 id="quick-reference">Quick reference</h2>
 <table><thead><tr><th>Thing</th><th>Value</th></tr></thead><tbody>
 <tr><td>Start a citizen</td><td><code>mix --serve &lt;script&gt; [--name &lt;svc&gt;] [--no-prelude]</code></td></tr>
-<tr><td>Service name</td><td><code>--name</code>, else the script file stem; leading <code>mixos-</code> stripped; the script reads it with <code>serve_name()</code></td></tr>
+<tr><td>Service name</td><td><code>--name</code>, else the script file stem; leading <code>mix-</code> stripped; the script reads it with <code>serve_name()</code></td></tr>
 <tr><td>Command under the serve name</td><td><code>on @.command</code> registers <code>&lt;svc&gt;.command</code>; outside <code>--serve</code> it raises <code>SERVE_PREFIX_OUTSIDE_SERVE</code></td></tr>
 <tr><td>Anonymous serve</td><td>a launch error — no nameless citizen</td></tr>
 <tr><td>Init</td><td>top-level body runs <strong>once</strong>, then the pump runs forever</td></tr>

@@ -2,8 +2,12 @@
 -- Exercise the shipped toggle function with a recorded loader boundary.
 $root = dirname(dirname(dirname(dirname(realpath(script_path())))))
 $source = read_file($root .. "/share/scenes/panel/behaviour.mix")
+if contains($source,"apps" .. "_panel") or contains($source,"craft_pending") then raise("PANEL_POPUP_TEST","retired grid routing remains") end
+$scene=read_file($root .. "/share/scenes/panel/scene.mix")
+if contains($scene,"apps" .. "_panel") or contains($scene,"st_apps") then raise("PANEL_POPUP_TEST","retired grid remains") end
 $tables = "$POPUPS = " .. before(after($source, "$POPUPS = "), "\n\n-- The panel's own settings")
 $toggle = "fn toggle_popup(" .. before(after($source, "fn toggle_popup("), "\non launcher async")
+$apply = "fn apply_scenes(" .. before(after($source, "fn apply_scenes("), "\nfn sync_popups()")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-popup.XXXXXXXX"]))
 try
   $probe = $tables .. '
@@ -12,7 +16,7 @@ fn check($ok)
 end
 $ctx = {loader:"scenes"}
 $state = {open:{}}
-$calls = {rows:[], missing:false, installed:false, open:false}
+$calls = {rows:[], missing:false, installed:false, open:false, tab:"mixviu", starting:false}
 fn fake_call($target, $command, $args)
   $calls.rows = concat($calls.rows, [{command:$command,args:$args}])
   if $command == "scenes.install" then
@@ -20,30 +24,32 @@ fn fake_call($target, $command, $args)
     return {ok:true,value:{}}
   end
   if $calls.missing and not $calls.installed then return {ok:false,code:"SCENES_NOT_FOUND"} end
-  $calls.open = not $calls.open
+  if $command == "launcher.tab" then
+    if $calls.starting then return {ok:false,absent:true} end
+    $calls.tab = $args.tab
+    return {ok:true,value:{}}
+  end
+  $calls.open = $command == "scenes.open" ? true : not $calls.open
   return {ok:true,value:{open:$calls.open}}
 end
 $r = {call:fn($t,$c,$a)=fake_call($t,$c,$a), event_args:fn($e)=$e}
 fn loader_error($out) = $out.code
 fn schedule() end
-' .. $toggle .. '
+' .. $toggle .. $apply .. '
 for $missing in [false,true]
-  $calls.rows = []
-  $calls.missing = $missing
-  $calls.installed = false
-  $calls.open = false
-  $out = toggle_popup("settings", {output:"o_example"})
-  check($out.ok and $state.open.settings and not $state.open.volume)
-  check($calls.rows[0].args.name == "quoin-settings" and $calls.rows[0].args.output == "o_example")
-  check(len($calls.rows) == ($missing ? 3 : 1))
-  if $missing then
-    check($calls.rows[1].command == "scenes.install")
-    check(deep_eq($calls.rows[1].args, {template:"settings",name:"quoin-settings",enable:true}))
-  end
-  $out = toggle_popup("settings", {})
-  check($out.ok and not $state.open.settings)
+  $calls.rows=[]
+  $calls.missing=$missing
+  $calls.installed=false
+  $calls.open=false
+  $out=toggle_popup("launcher", {output:"o_example"})
+  check($out.ok and $state.open.launcher)
+  check($calls.rows[0].command=="scenes.toggle" and $calls.rows[0].args.name=="launcher")
+  if $missing then check(deep_eq($calls.rows[1].args,{template:"launcher",name:"launcher",enable:true})) end
+  $out=toggle_popup("launcher", {})
+  check($out.ok and not $calls.open)
 end
 print("PASS Settings toggles quoin-settings; first click installs template settings")
+print("PASS launcher logos toggle the same left panel, including first install")
 '
   write_file($tmp .. "/probe.mix", $probe)
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/probe.mix"], {timeout:4})

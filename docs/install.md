@@ -121,6 +121,14 @@ Preferences › Software. `--extra photocraft --remove` removes the app and its
 links. Releasesd keeps the previous version for a one-step rollback. These
 apps have no typed MixViu Bus actions yet.
 
+Firefox is one click away under Applications, Other: click its download icon
+to install and open it. Thunderbird uses the same path. No browser is installed
+by default. The Mozilla kind uses the desktop-role edge tools `gpg` (signed
+hash verification), `xz` (decompression) and `ldd` (runtime library checks).
+Missing system libraries block activation and name the required sonames and
+known Arch packages. Install those packages yourself, then retry; automatic
+system package installation through hostd is planned after Solstice.
+
 To let AI agents use an app, each user opts in from a terminal inside their
 desktop session:
 
@@ -149,10 +157,11 @@ It builds only `mix` for `x86_64-unknown-linux-musl` with
 `-C target-feature=+crt-static`, rejects ELF interpreter/shared-library entries,
 prints `ldd`, and places `mix-static` beside the normal release binaries.
 The worker needs that Rust target and a musl C compiler (bundled SQLite and
-ring compile for musl). `release_stage_check.mix` includes this build;
-`release_stage.mix` requires the resulting binary and adds both it and
-`try-mixviu.mix` to the manifest and SHA256SUMS before the existing signing
-call. It does not publish or possess release signing keys.
+ring compile for musl). `release_stage_check.mix` includes this build.
+When staging from a fetched release set, supply the CBC-built `mix-static`
+from the same commit alongside the Arch binaries in `--bin DIR`.
+`release_stage.mix` adds the versioned bootstrap and `try-mixviu.mix`
+to the manifest and SHA256SUMS before invoking the signer.
 
 After release verification, the installer checks the selected profile's packages
 with `pacman -T`. Root installs print missing packages and ask for confirmation

@@ -89,7 +89,7 @@ for $i = 0 to 2
   check("description route exception " .. to_string($i), starts_with($x.SCPDURL, "/dlna/") and starts_with($x.controlURL, "/ctl/") and starts_with($x.eventSubURL, "/evt/"))
 end
 -- Exception: local branding and DMS marker describe dlnad, not VuIO.
-check("branding exception", $desc.device.manufacturer == "MixOS" and $rd.device.manufacturer == "VuIO" and $desc.device.X_DLNADOC == "DMS-1.50")
+check("branding exception", $desc.device.manufacturer == "Mix" and $rd.device.manufacturer == "VuIO" and $desc.device.X_DLNADOC == "DMS-1.50")
 for $pair in [["cds_scpd", $D.content_directory_scpd()], ["cms_scpd", $D.connection_manager_scpd()]]
   $r = xml_parse(fixture($pair[0])).scpd
   $a = xml_parse($pair[1]).scpd

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! X11's side of the workspace and minimise policy.
 //!
 //! - The root `_NET_NUMBER_OF_DESKTOPS` / `_NET_CURRENT_DESKTOP` are the
@@ -85,7 +85,11 @@ pub fn sync_windows(lp: &Loop, ids: impl IntoIterator<Item = SurfaceId>) {
                 *window_id,
                 (
                     record.workspace()?.saturating_sub(1),
-                    policy::workspaces::x11_suspended(record, comp.current_workspace()),
+                    policy::workspaces::x11_suspended(
+                        &comp.registry,
+                        record,
+                        comp.current_workspace(),
+                    ),
                 ),
             ))
         })

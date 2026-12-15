@@ -235,7 +235,7 @@ mix --serve /usr/local/lib/mix/statecache.mix   # → "statecache"
 
 Two normalization rules apply (from `derive_serve_name` in `main.rs`):
 
-- **A leading `mixos-` is stripped** from either source. The system user is `mixos-<svc>` but the Bus namespace uses the bare `<svc>` token, so a script (or `--name`) accidentally named after the POSIX user still yields the canonical Bus identity: `mix-statecache.mix` → `statecache`, `--name mixos-foo` → `foo`. Surrounding whitespace is trimmed.
+- **A leading `mix-` is stripped** from either source. The system user is `mix-<svc>` but the Bus namespace uses the bare `<svc>` token, so a script (or `--name`) accidentally named after the POSIX user still yields the canonical Bus identity: `mix-statecache.mix` → `statecache`, `--name mix-foo` → `foo`. Surrounding whitespace is trimmed.
 - **An anonymous citizen is rejected.** If no name can be derived — an empty path, a root path, a dotfile-only stem (`.foo`, whose `file_stem()` is the whole `.`-led name), or a `--name` that resolves empty or to a leading dot — `--serve` is a launch error and exits non-zero. There is no nameless citizen.
 
 ```text
@@ -516,7 +516,7 @@ that never fires.
 
 This is the same Ch07 L0 + L1 daemon conformance a Rust daemon owes — a Mix
 citizen is exactly as legible as a compiled one. The props surface reuses the
-same `mixos_props` encoder the Rust daemons use, so a citizen's `props.get`
+same `mix_props` encoder the Rust daemons use, so a citizen's `props.get`
 output is byte-consistent with theirs.
 
 **Live** (captured from a running `statecache` citizen):
@@ -547,7 +547,7 @@ print("" .. $result)
 ### The lifecycle property tree
 
 The L1 `props.*` surface exposes a runtime-owned lifecycle tree. Five leaves,
-queryable like any mixos daemon's properties:
+queryable like any mix daemon's properties:
 
 ```mix
 send statecache statecache.props.get
@@ -771,9 +771,9 @@ no terminal, no journal capture) therefore never exits 1 silently.
 
 ## Running under systemd
 
-A resident citizen is a normal SPEC-10 daemon: a `sysusers.d` `u mixos-<svc>`
+A resident citizen is a normal SPEC-10 daemon: a `sysusers.d` `u mix-<svc>`
 entry in the citizen UID band and a unit whose `ExecStart` runs the script under
-`--serve`. The shape is identical to `mixos-{noded,maild,webd}.service`:
+`--serve`. The shape is identical to `mix-{noded,maild,webd}.service`:
 
 ```ini
 # /etc/systemd/system/mix-statecache.service  (illustrative)
@@ -854,7 +854,7 @@ resident `--serve` daemon is what requires the broker to be up.
 | Thing | Value |
 |---|---|
 | Start a citizen | `mix --serve <script> [--name <svc>] [--no-prelude]` |
-| Service name | `--name`, else the script file stem; leading `mixos-` stripped; the script reads it with `serve_name()` |
+| Service name | `--name`, else the script file stem; leading `mix-` stripped; the script reads it with `serve_name()` |
 | Command under the serve name | `on @.command` registers `<svc>.command`; outside `--serve` it raises `SERVE_PREFIX_OUTSIDE_SERVE` |
 | Anonymous serve | a launch error — no nameless citizen |
 | Init | top-level body runs **once**, then the pump runs forever |

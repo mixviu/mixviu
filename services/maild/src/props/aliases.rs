@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Local aliases in `maild.aliases`. Targets are real accounts, so resolution
 //! is single-hop and cannot forward off-site. Legacy `target` stores the first

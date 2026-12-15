@@ -35,12 +35,12 @@ change the human pointer's output or next crossing. Camera edge-panning is
 currently disabled for both seats because the engine pins its camera to
 identity; the active edge behaviour is monitor crossing or clamping.
 
-Prefs → Applications → Agent seat offers the global switch and per-executable
+prefs → Applications → Agent seat offers the global switch and per-executable
 Allowed, Denied or Follow the default choices. Add a basename in the text field;
 remove clears both list overrides. Refused drafts stay available for retry or
 revert, and uncertain writes check their operation receipt before another apply.
 Window records currently expose PID and app ID, but no executable basename, so
-Prefs lists configured entries and names added in this session only.
+prefs lists configured entries and names added in this session only.
 
 For direct Bus access, use settingsd's `settings.get`
 with `{binding:{instance:"desktop",profile:"default"},view:"values"}`, then

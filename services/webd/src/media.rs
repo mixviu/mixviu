@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Filesystem-backed image storage for the CMS `media` library.
 //!
 //! CMS handler `.mix` scripts run in a Pure+FsRead Mix sandbox
@@ -24,7 +24,7 @@
 //!     the file (refcount by physical path, so an identical image uploaded in
 //!     a different month — a different file — is never orphaned).
 //!
-//! Auth is the **unified maild session**: unseal the `mixos_session` cookie
+//! Auth is the **unified maild session**: unseal the `mix_session` cookie
 //! for the email, then require an `author`+ role in the per-vhost cms.db
 //! `users` table (`cms_author`) — the same identity+role model the Mix
 //! handlers use via `$SESSION`. (The old `sid`/`sessions` CMS login is
@@ -66,7 +66,7 @@ pub(crate) struct UploadForm {
 
 /// Authorise a media mutation via the UNIFIED maild session + CMS role
 /// (the login-unification slice — NOT the retired `sid`/`sessions` auth).
-/// Unseals the `mixos_session` cookie for the email, reads the role from the
+/// Unseals the `mix_session` cookie for the email, reads the role from the
 /// per-vhost `users` table (`conn`), and returns true for `author`+ (the role
 /// allowed to manage media). Sync — the caller already holds the db lock.
 fn cms_author(
@@ -739,7 +739,7 @@ mod tests {
         headers.insert(
             "cookie",
             format!(
-                "mixos_session={}",
+                "mix_session={}",
                 crate::shares::tests::cookie(&node, "maild", 0)
             )
             .parse()
@@ -848,7 +848,7 @@ mod tests {
         headers.insert(
             "cookie",
             format!(
-                "mixos_session={}",
+                "mix_session={}",
                 crate::shares::tests::cookie(&node, "maild", 0)
             )
             .parse()
@@ -879,7 +879,7 @@ mod tests {
         headers.insert(
             "cookie",
             format!(
-                "mixos_session={}",
+                "mix_session={}",
                 crate::shares::tests::cookie(&node, "maild", 0)
             )
             .parse()

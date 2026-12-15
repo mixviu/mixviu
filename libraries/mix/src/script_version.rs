@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Script provenance — the Mix-script half of the fleet `--version` contract
 //! (Mark 2026-09-25: "ALL binaries and mix script should emit a --version with
 //! build details").

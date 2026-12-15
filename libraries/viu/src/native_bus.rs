@@ -37,7 +37,7 @@ pub struct Notice {
     pub args: Value,
     pub headers: BTreeMap<String, String>,
 }
-type SharedClient = Arc<Mutex<Option<Arc<SupervisedClient>>>>;
+type SharedClient = tokio::sync::watch::Sender<Option<Arc<SupervisedClient>>>;
 fn passive_frame_stats(
     contexts: &Mutex<BTreeMap<String, egui::Context>>,
     args: &Value,
@@ -252,7 +252,7 @@ impl Endpoint {
             notices,
             close_requested: Arc::new(AtomicBool::new(false)),
             dropped_notices: Arc::new(AtomicU64::new(0)),
-            client: Arc::new(Mutex::new(None)),
+            client: tokio::sync::watch::channel(None).0,
             runtime_handle: Arc::default(),
             stats: Arc::default(),
             hints,
@@ -339,7 +339,7 @@ impl Endpoint {
 
         let dropped_notices = Arc::new(AtomicU64::new(0));
         let dropped = dropped_notices.clone();
-        let client: SharedClient = Arc::new(Mutex::new(None));
+        let client: SharedClient = tokio::sync::watch::channel(None).0;
         let shared = client.clone();
         let runtime_handle = Arc::new(Mutex::new(None));
         let worker_handle = runtime_handle.clone();
@@ -369,7 +369,7 @@ impl Endpoint {
                     (name.clone(),native)
                 };
                 let Some(mut incoming)=native.incoming_bounded()else{return;};
-                *shared.lock().unwrap_or_else(|e|e.into_inner())=Some(native.clone());
+                shared.send_replace(Some(native.clone()));
                 let mut state=native.subscribe_state();
                 let post=|notice:Notice|{if notice_tx.try_send(notice).is_err(){dropped.fetch_add(1,Ordering::Relaxed);}wake();};
                 post(Notice{command:"bus.connected".into(),args:json!({"service":registered}),headers:BTreeMap::new()});
@@ -440,7 +440,7 @@ impl Endpoint {
                 }
                 responses.abort_all();while responses.join_next().await.is_some(){}
                 drop(publishing);
-                *shared.lock().unwrap_or_else(|e|e.into_inner())=None;
+                shared.send_replace(None);
                 native.close().await;
             });
         }).expect("start native Bus owner");
@@ -473,20 +473,19 @@ impl Endpoint {
     /// it creates no broker, socket, dispatcher or secondary service identity.
     pub fn backend(&self) -> crate::runtime::BackendFactory {
         let client = self.client.clone();
-        Box::new(move || Rc::new(Bridge { client }))
+        let enabled = self.thread.is_some();
+        Box::new(move || Rc::new(Bridge { client, enabled }))
     }
     pub fn backend_maker(&self) -> crate::runtime::BackendMaker {
         let shared = self.client.clone();
+        let enabled = self.thread.is_some();
         Arc::new(move || {
             let client = shared.clone();
-            Box::new(move || Rc::new(Bridge { client }))
+            Box::new(move || Rc::new(Bridge { client, enabled }))
         })
     }
     pub fn client(&self) -> Option<Arc<SupervisedClient>> {
-        self.client
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.client.borrow().clone()
     }
     pub(crate) fn runtime_handle(&self) -> Option<tokio::runtime::Handle> {
         self.runtime_handle.lock().unwrap().clone()
@@ -608,14 +607,67 @@ impl SendOnly {
 }
 pub struct Bridge {
     client: SharedClient,
+    enabled: bool,
 }
 impl Bridge {
     fn native(&self) -> MixResult<Arc<SupervisedClient>> {
         self.client
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .borrow()
             .clone()
             .ok_or_else(|| failure("native Bus not connected"))
+    }
+    /// Behaviour loading runs alongside initial registration. Subscriptions
+    /// are declarations, so wait for that registration (or a reconnect) rather
+    /// than permanently poisoning the evaluator on a transient transport edge.
+    /// Ordinary RPCs retain their existing fail-fast semantics.
+    async fn subscription(&self, topic: &str, subscribe: bool) -> MixResult<()> {
+        // An explicitly offline host has no registration to await. Apps such
+        // as OSD rely on this immediate refusal to arm their own retry timer.
+        if !self.enabled {
+            return Err(failure("native Bus not connected"));
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut ready = self.client.subscribe();
+            let native = loop {
+                if let Some(native) = ready.borrow_and_update().clone() {
+                    break native;
+                }
+                ready.changed().await.map_err(failure)?;
+            };
+            let mut state = native.subscribe_state();
+            loop {
+                use ::bus::{ClientError, ConnState, SupervisedError};
+                let current = *state.borrow_and_update();
+                match current {
+                    ConnState::Fatal | ConnState::ShuttingDown => {
+                        return Err(failure("native Bus subscription stopped"));
+                    }
+                    ConnState::Connected => {}
+                    _ => {
+                        state.changed().await.map_err(failure)?;
+                        continue;
+                    }
+                }
+                let result = if subscribe {
+                    native.subscribe_topic(topic).await
+                } else {
+                    native.unsubscribe_topic(topic).await
+                };
+                match result {
+                    Ok(()) => return Ok(()),
+                    Err(SupervisedError::Disconnected) => {}
+                    Err(SupervisedError::Transport(ClientError::Closed | ClientError::Send(_))) => {
+                    }
+                    Err(error) => return Err(failure(error)),
+                }
+                // The failed socket can precede the supervisor's state edge.
+                // Wait for it; successful subscriptions are already replayed
+                // transactionally by the supervised client on the next dial.
+                state.changed().await.map_err(failure)?;
+            }
+        })
+        .await
+        .map_err(|_| failure("native Bus subscription timed out"))?
     }
     fn payload(
         command: &str,
@@ -809,15 +861,10 @@ impl BusHandler for Bridge {
         Box::pin(async { None })
     }
     fn subscribe_topic<'a>(&'a self, topic: &'a str) -> BusFuture<'a, MixResult<()>> {
-        Box::pin(async move { self.native()?.subscribe_topic(topic).await.map_err(failure) })
+        Box::pin(async move { self.subscription(topic, true).await })
     }
     fn unsubscribe_topic<'a>(&'a self, topic: &'a str) -> BusFuture<'a, MixResult<()>> {
-        Box::pin(async move {
-            self.native()?
-                .unsubscribe_topic(topic)
-                .await
-                .map_err(failure)
-        })
+        Box::pin(async move { self.subscription(topic, false).await })
     }
 }
 
@@ -914,6 +961,30 @@ pub fn activate_existing_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicitly_offline_subscriptions_fail_without_waiting_for_registration() {
+        let endpoint = Endpoint::offline();
+        let bridge = endpoint.backend()();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for subscribe in [true, false] {
+                let result = tokio::time::timeout(Duration::from_millis(100), async {
+                    if subscribe {
+                        bridge.subscribe_topic("offline.topic").await
+                    } else {
+                        bridge.unsubscribe_topic("offline.topic").await
+                    }
+                })
+                .await
+                .expect("offline host has no registration to wait for");
+                let message = result.unwrap_err().to_string();
+                assert!(message.contains("native Bus not connected"));
+            }
+        });
+    }
     #[test]
     fn passive_stats_native_loop_plain_namespaced_and_multi_instance() {
         use ::bus::native_client::{NodedClient, UnixConnectOutcome};

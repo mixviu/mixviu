@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A [`Document`] drawn into egui, every colour and size from the theme.
 //!
 //! Each run of inline text is laid out as one galley and added as one
@@ -577,7 +577,7 @@ mod tests {
     const SAMPLE: &str = "\
 # Title
 
-Some **strong** and _slanted_ text with `code` and a [link](https://mixos.dev/).
+Some **strong** and _slanted_ text with `code` and a [link](https://mixviu.ai/).
 
 - one
 - [x] done
@@ -675,18 +675,18 @@ let x = 1;
 
     #[test]
     fn a_click_on_the_link_reports_and_opens_it() {
-        let mut h = harness(Document::parse("see [docs](https://mixos.dev/) here"));
+        let mut h = harness(Document::parse("see [docs](https://mixviu.ai/) here"));
         let rect = h.get_by_label("see docs here").rect();
         // "docs" is characters 4 to 8 of 13: the middle of the label.
         let at = egui::pos2(rect.left() + rect.width() * 0.45, rect.center().y);
         click_at(&mut h, at);
-        assert_eq!(h.state().clicked.as_deref(), Some("https://mixos.dev/"));
-        assert_eq!(h.state().opened, ["https://mixos.dev/"]);
+        assert_eq!(h.state().clicked.as_deref(), Some("https://mixviu.ai/"));
+        assert_eq!(h.state().opened, ["https://mixviu.ai/"]);
     }
 
     #[test]
     fn a_click_off_the_link_reports_nothing() {
-        let mut h = harness(Document::parse("see [docs](https://mixos.dev/) here"));
+        let mut h = harness(Document::parse("see [docs](https://mixviu.ai/) here"));
         let rect = h.get_by_label("see docs here").rect();
         click_at(&mut h, egui::pos2(rect.left() + 2.0, rect.center().y));
         assert_eq!(h.state().clicked, None);

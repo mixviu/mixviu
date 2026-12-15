@@ -1,6 +1,6 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- peersd_test: peer sessions over a real Bus. A private noded and the real
 -- peersd, driven through the real Claude Code hook (hook JSON on stdin) and
 -- the real CLI:
@@ -207,8 +207,8 @@ try
     $tg = run_argv([$mix, "-c", "$t = require(\"" .. $scripts .. "/lib/target.mix\")\nprint($t.service(\"n1\") .. \" \" .. $t.service(\"hubnode\"))"],
       {env: merge($env, {PEERS_TARGET: ""}), timeout: 10})
     check("no conf: this node's own peers", trim($tg.stdout) == "peers peers")
-    mkdir($tmp .. "/config/mixos", {parents: true})
-    write_file($tmp .. "/config/mixos/peers.conf.mix", data_encode({hub: "hubnode"}))
+    mkdir($tmp .. "/config/mix", {parents: true})
+    write_file($tmp .. "/config/mix/peers.conf.mix", data_encode({hub: "hubnode"}))
     $tg = run_argv([$mix, "-c", "$t = require(\"" .. $scripts .. "/lib/target.mix\")\nprint($t.service(\"n1\") .. \" \" .. $t.service(\"hubnode\"))"],
       {env: merge($env, {PEERS_TARGET: ""}), timeout: 10})
     check("a hub conf: the hub's peers from every other node", trim($tg.stdout) == "peers.hubnode.bus peers")

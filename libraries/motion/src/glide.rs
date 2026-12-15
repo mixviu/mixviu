@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A glide: one point travelling a route over a timeline. Easing acts on
 //! distance travelled (the plan's rule), so speed stays smooth through
 //! waypoints. Pure: the caller passes the time and gets a point back.

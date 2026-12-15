@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The snapshot and occlusion types are this crate's; the prop helpers and
 // `queue_prop_change` are `crate::observation`'s; `collect_snapshot_diff` is
 // public (the engine runs it).
@@ -517,6 +517,16 @@ fn diff_surface_row(
             PropValue::Bool(new.minimized),
         ),
         (
+            "keep_above",
+            PropValue::Bool(old.keep_above),
+            PropValue::Bool(new.keep_above),
+        ),
+        (
+            "all_workspaces",
+            PropValue::Bool(old.all_workspaces),
+            PropValue::Bool(new.all_workspaces),
+        ),
+        (
             "workspace",
             prop_opt_u32(old.workspace),
             prop_opt_u32(new.workspace),
@@ -694,6 +704,16 @@ fn diff_window_row(
             "minimized",
             PropValue::Bool(old.minimized),
             PropValue::Bool(new.minimized),
+        ),
+        (
+            "keep_above",
+            PropValue::Bool(old.keep_above),
+            PropValue::Bool(new.keep_above),
+        ),
+        (
+            "all_workspaces",
+            PropValue::Bool(old.all_workspaces),
+            PropValue::Bool(new.all_workspaces),
         ),
         (
             "output",

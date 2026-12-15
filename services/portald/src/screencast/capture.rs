@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The compositor side of a cast: a Wayland client of viud's
 //! `zwlr_screencopy_manager_v1` (version 3, shm only). One capture thread
 //! owns one connection, asks for a damage copy of its output, hands each

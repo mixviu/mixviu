@@ -7,6 +7,25 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+/// Read-only catalogue names, in catalogue order. Composition and sorting
+/// belong to the Mix caller; there is no gallery-specific native policy.
+pub(crate) fn icon_names() -> mix::evaluator::ExtFn {
+    mix::sync_ext(|args| {
+        if !args.is_empty() {
+            return Err(MixError::RuntimeError {
+                msg: "viu_icons expects no arguments".into(),
+                span: None,
+            });
+        }
+        Ok(Value::list(
+            icons::Icon::ALL
+                .iter()
+                .map(|icon| Value::String(icon.name().into()))
+                .collect(),
+        ))
+    })
+}
+
 /// Numeric metadata for flat JSON envelopes. Mix owns validation and policy;
 /// this keeps serde's integer/float distinction and full decimal precision
 /// alongside the evaluator's ordinary f64 values.
@@ -840,11 +859,24 @@ pub(crate) fn token() -> mix::evaluator::ExtFn {
 
 pub(crate) fn settings_values() -> mix::evaluator::ExtFn {
     mix::sync_ext(move |args| {
-        let fail = || MixError::RuntimeError {
-            msg: "viu_settings expects default/path or apply|admit/values/changes/reset".into(),
+        let fail = || {
+            MixError::RuntimeError {
+            msg: "viu_settings expects describe, default/path, gaps/values or apply|admit/values/changes/reset".into(),
             span: None,
+        }
         };
         match args.as_slice() {
+            [Value::String(op), values] if op == "gaps" => {
+                use settings::view::View;
+                let values =
+                    serde_json::from_value(crate::runtime::to_json(values)?).map_err(|_| fail())?;
+                let window = settings::view::Window::of(&values);
+                let panels = settings::view::Panels::of(&values);
+                crate::runtime::from_json(serde_json::json!({
+                    "window": window.gaps, "panel": panels.bottom.gap,
+                    "panel_px": panels.bottom.gap_px,
+                }))
+            }
             [Value::String(op)] if op == "describe" => {
                 crate::runtime::from_json(settings::registry::describe(None))
             }

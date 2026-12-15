@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.3.0
 -- private_bus.mix — a throwaway, owned noded broker for tests of Bus citizens
 -- written in Mix (component tests/*_test.mix). The noded binary defaults to
@@ -164,6 +164,12 @@ end
 fn client_env($bus)
   return {MIX_NODED_URL: $bus.url, MIX_NODE_CONFIG: $bus.conf, MIX_RUN: $bus.dir .. "/run",
     MIX_ETC: $bus.dir .. "/etc", MIX_VAR: $bus.dir .. "/var"}
+end
+
+-- Desk-like local transport: noded stamps Unix peers local, TCP peers mesh.
+-- Keep client_env's TCP default for tests that exercise mesh provenance.
+fn client_env_unix($bus)
+  return merge(client_env($bus), {MIX_NODED_URL: "unix://" .. $bus.dir .. "/run/noded/bus.sock"})
 end
 
 -- One noded.info through this process's client: "yes" (this broker), "no"

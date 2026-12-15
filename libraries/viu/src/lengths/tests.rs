@@ -104,8 +104,15 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
     fn before(value: &Value, style: &ResolvedStyle) -> Value {
         match value.as_str() {
             Some("design.tool_margin") => json!(style.tool_margin),
+            Some("design.tool_bar") => json!(style.tool_bar),
+            Some("design.body_size") => json!(style.body_size),
             Some("design.bar_inset") => json!(style.bars_bar_inset),
             Some("design.bar_padding_y") => json!(style.bar_padding_y),
+            Some("design.space_lg") => json!(style.space_lg),
+            Some("design.space_md") => json!(style.space_md),
+            Some("design.space_sm") => json!(style.space_sm),
+            Some("design.radius_sm") => json!(f64::from(style.radius_sm)),
+            Some("design.icon_button") => json!(style.icon_button),
             Some("design.spacing_none") => json!(0.0),
             Some("design.edge_gap") => json!(6.0),
             Some("design.interact") => json!(24.0),

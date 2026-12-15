@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The pure migration from format 4 to key space v2 (design §4.1, §4.2).
 //!
 //! [`migrate`] turns the format-4 [`Desktop`] record, with its terminal,
@@ -218,6 +218,8 @@ fn appearance(b: &mut Builder, appearance: &Appearance) {
     // The legacy style is consumed below for roundness before it is retired.
     b.set("appearance.mode", json!(appearance.mode));
     b.set("appearance.contrast", json!(appearance.contrast));
+    b.set("appearance.ink_tint", json!(appearance.ink_tint));
+    b.set("appearance.border_tint", json!(appearance.border_tint));
     // Radii now come from roundness: a named style maps by its own name, a
     // null style by the scheme's own (F2).
     let style = appearance
@@ -256,7 +258,7 @@ fn appearance(b: &mut Builder, appearance: &Appearance) {
 
 /// The style a scheme draws in when the profile names none: the design's
 /// `style.schemes` binding (checked against it in the tests). Format 4 cannot
-/// name `mixos`, so it has no arm here.
+/// name `mix`, so it has no arm here.
 fn scheme_style(scheme: &str) -> Option<&'static str> {
     Some(match scheme {
         "ocean" | "crimson" | "stone" | "forest" | "sunset" | "mono" => "plain",
@@ -314,7 +316,7 @@ fn shell(b: &mut Builder, shell: &Shell) {
             "shell.page_order",
             json!(shell.page_order),
             RETIRED,
-            "Prefs-internal; COSMIC's order is fixed",
+            "prefs-internal; COSMIC's order is fixed",
         );
     }
     for (id, panel) in &shell.panels {

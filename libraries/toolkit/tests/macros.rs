@@ -44,7 +44,7 @@ fn harness(render: bool) -> Harness<'static, Model> {
     toolkit::install(
         &h.ctx,
         &toolkit::Theme::for_context(design::DesignContext {
-            scheme: design::Scheme::Studio,
+            scheme: design::Scheme::Forest,
             ..Default::default()
         }),
     );

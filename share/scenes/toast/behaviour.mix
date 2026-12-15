@@ -9,12 +9,13 @@
 -- (notify.dismiss, never an answer) and only hides a non-critical passive one.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
 $r = require($LIB .. "/runtime.mix")
+$p = require($LIB .. "/plain.mix")
 $ctx = $r.scene_context("toast")
 $NOTIFY = env("NOTIFY_SERVICE", "notify")
 $FLASH_S = 6
 -- flash: the passive notification on show and when it hides (time()).
 $state = {ready: false, queued: false, sequence: 0, shown_id: 0, actions: [], visible: false,
-  flash: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
+  panel_visible: false, flash: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
 
 fn schedule()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
@@ -93,12 +94,6 @@ end
 -- Notification bodies may carry freedesktop body markup (<b>, <i>, <a>)
 -- and entities; mail clients also send one line per message. Strip the tags,
 -- decode the common entities, and keep newlines as hard breaks.
-fn plain($text)
-  $t = replace(replace(replace(to_string($text), "\r\n", "\n"), "\r", "\n"), "\t", " ")
-  $t = re_replace($t, "<[^>]*>", "")
-  $t = replace(replace(replace(replace(replace($t, "&lt;", "<"), "&gt;", ">"), "&quot;", "\""), "&apos;", "'"), "&#39;", "'")
-  return replace($t, "&amp;", "&")
-end
 
 -- Wrap each paragraph on its own so a newline never lands inside a line.
 fn wrap_paragraphs($text, $limit, $count)
@@ -133,8 +128,8 @@ fn model_of($note, $more)
     end
     $i = $i + 1
   end
-  $body = plain($note.body ?? "")
-  $summary = plain($note.summary ?? "")
+  $body = $p.plain($note.body ?? "")
+  $summary = $p.plain($note.summary ?? "")
   $summary_wrapped = wrap_paragraphs($summary, $SUMMARY_LINE_CHARS, $SUMMARY_LINES)
   $summary_lines = ["", "", ""]
   $summary_shown = [false, false, false]
@@ -179,7 +174,14 @@ fn refresh()
   if not $out.ok then return $out end
   if type($out.value) != "list" then return $r.failure("notify_invalid_reply", "notify.list must return a list") end
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer notification event replaced this snapshot") end
-  $choice = pick($out.value, $state.flash, time())
+  -- Events are hints only; make every decision from authoritative state.
+  $panel = $r.call($ctx.host, "shell.panel.state", {edge: "right"})
+  if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
+  $absorbed = $panel.ok and $panel.value.visible == true and $panel.value.page == "scene-notes"
+  if $absorbed then $state.flash = nil end
+  if $absorbed != $state.panel_visible then disarm() end
+  $state.panel_visible = $absorbed
+  $choice = $absorbed ? nil : pick($out.value, $state.flash, time())
   if $choice == nil then
     disarm()
     $state.snapshot = ""
@@ -347,6 +349,7 @@ fn press($index, $now = time())
   $state.actions = []
   $out = $r.call($NOTIFY, "notify.action", {id: $id, action: $action.id})
   schedule()
+  if $out.rc == 15 then return {ok: true, rc: 0, value: {}} end
   return $out
 end
 
@@ -393,6 +396,10 @@ on bus.connected
   schedule()
 end
 
+on shell.panel.changed
+  schedule()
+end
+subscribe($ctx.host .. ".panel.changed")
 subscribe($NOTIFY .. ".changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 $ready = $r.ready($ctx)

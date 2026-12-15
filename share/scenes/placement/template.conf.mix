@@ -1,0 +1,7 @@
+schema: 1
+name: "placement"
+title: "Window placement"
+behaviour: "behaviour.mix"
+description: "Keep a window above ordinary windows or on all workspaces"
+hidden: true
+requires: ["comp"]

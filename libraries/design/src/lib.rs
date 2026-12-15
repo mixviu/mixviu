@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The MixViu design-token system: the closed family schemas, the resolved
 //! design model, and the compiler that turns a strict-data design source into
 //! a resolved design for one scheme, mode and contrast.
@@ -57,6 +57,7 @@ pub mod geometry;
 mod mapping;
 mod mapping_model;
 pub mod palette;
+pub mod palette_recipe;
 mod projection;
 mod recipe;
 mod recipe_compiler;
@@ -104,6 +105,7 @@ pub use context::{
     Mode, RequestedDecorations, Scheme, Style, Swatch, Tints, WindowStyle,
 };
 pub use context::{ActionsAlign, ActionsPlace, TitleAlign};
+pub mod role_tint;
 pub use design_model::{
     AuthoredMetric, DesignApplyDecision, DesignApplyTransition, DesignCompileFailure,
     DesignCompileOutcome, DesignCompileResult, DesignCompileStatus, DesignCompileSuccess,

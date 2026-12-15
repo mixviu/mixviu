@@ -32,11 +32,11 @@ fn capture_image($a)
     while monotonic()<$deadline check_cancelled();sleep(min(0.05,max(0,$deadline-monotonic()))) end
     check_cancelled()
     if $a.hide then
-      send $a.comp "comp.window.wait" body={match:{app_id:"dev.mixos.screenshot"},until:"mapped",timeout_ms:10000} timeout=12
+      send $a.comp "comp.window.wait" body={match:{app_id:"dev.mix.screenshot"},until:"mapped",timeout_ms:10000} timeout=12
       if $rc!=0 then raise("FAILED",to_string($result)) end
       send $a.comp "comp.windows.list" body={} timeout=5
       if $rc!=0 then raise("FAILED",to_string($result)) end
-      $rows=filter($reply.windows,fn($w)=$w.app_id=="dev.mixos.screenshot" and $w.pid==$a.pid)
+      $rows=filter($reply.windows,fn($w)=$w.app_id=="dev.mix.screenshot" and $w.pid==$a.pid)
       if len($rows)!=1 then raise("FAILED","own window is not mapped") end
       $own={id:$rows[0].id,generation:$rows[0].generation}
       send $a.comp "comp.window.minimize" body=$own timeout=5
@@ -82,11 +82,11 @@ on job.run
       $opened=viu_document("open",{path:$a.path})
       $out={op:"open",rc:0,path:$a.path,handle:$opened.handle,document:$opened.document}
     elif $a.op=="show" then
-      send $a.comp "comp.window.wait" body={match:{app_id:"dev.mixos.screenshot"},until:"mapped",timeout_ms:10000} timeout=15
+      send $a.comp "comp.window.wait" body={match:{app_id:"dev.mix.screenshot"},until:"mapped",timeout_ms:10000} timeout=15
       if $rc!=0 then raise("FAILED",to_string($result)) end
       send $a.comp "comp.windows.list" body={} timeout=5
       if $rc!=0 then raise("FAILED",to_string($result)) end
-      $rows=filter($reply.windows,fn($w)=$w.app_id=="dev.mixos.screenshot" and $w.pid==$a.pid)
+      $rows=filter($reply.windows,fn($w)=$w.app_id=="dev.mix.screenshot" and $w.pid==$a.pid)
       if len($rows)!=1 then raise("FAILED","own window is not mapped") end
       $target={id:$rows[0].id,generation:$rows[0].generation}
       send $a.comp "comp.window.restore" body=$target timeout=5

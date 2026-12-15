@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Grayscale SSIM: uniform sliding 8x8 valid windows, population covariance,
 //! Rec.601 luma (alpha ignored), L=255, K1=0.01, K2=0.03. No padding.
 //! PNG inputs, or tightly packed RGBA bytes when --size WxH is supplied.

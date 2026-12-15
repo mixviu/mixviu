@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Pure `files.choose` request engine (docs/docs/spec/files/README.md).
 //!
 //! The host supplies time, an incarnation, translated defaults and a presenter.

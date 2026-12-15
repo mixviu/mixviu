@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! D1 (TODO-mix 2026-09-24): the `-c`/stdin pre-execution lint gate —
 //! a hard-safe diagnostic (arity, dead mutation, push-assign-back,
 //! literal-type) refuses to run with exit 2 BEFORE any line executes;
@@ -18,7 +18,8 @@ fn mix_bin() -> Command {
 fn hard_safe_diagnostic_refuses_with_exit_2_before_running() {
     // E1201: remove() with 2 args — provable, refused, and the marker
     // file is NOT created (nothing ran).
-    let marker = std::env::temp_dir().join(format!("d1-marker-{}", std::process::id()));
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let marker = dir.path().join("marker");
     let src = format!(
         "remove({}, \"k\")\nprint(\"ran\")\n",
         serde_json::to_string(&marker).unwrap()

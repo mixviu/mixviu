@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `on @.command`: the serve-name placeholder.
 //!
 //! Parser half: `@` (unquoted) is accepted only as the whole first segment

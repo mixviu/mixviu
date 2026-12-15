@@ -64,6 +64,8 @@ pub fn prepare(comp: &mut CompState, space: &Space<Window>, window: &Window, pid
     let Some(id) = comp.registry.id_for_handle(&handle) else {
         return;
     };
+    let _ = comp.registry.set_keep_above(id, spec.keep_above);
+    let _ = comp.registry.set_all_workspaces(id, spec.all_workspaces);
     if let Some(ws) = spec.workspace.filter(|ws| *ws <= comp.workspaces.count) {
         comp.expected_workspaces.insert(id, ws);
         let _ = comp.registry.set_workspace(id, ws);
@@ -136,6 +138,8 @@ mod tests {
     use super::*;
     fn spec() -> ExpectPlacement {
         ExpectPlacement {
+            keep_above: false,
+            all_workspaces: false,
             pid: Some(1),
             app_id: Some("app".into()),
             workspace: None,

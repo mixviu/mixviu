@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.4 `shell.panels.<panel>.*` (Desktop › Panel, Dock): `top` is COSMIC's
 //! Panel, `bottom` its Dock and Quoin's panel.
 use super::{DefaultValue as D, Domain::*, Grammar, KeyDef as K, Kind, Kind::*};
@@ -73,7 +73,17 @@ pub(super) const KEYS: &[K] = &[
         D::Text("all"),
     )
     .constraints(&["C7"]),
-    k("shell.panels.<panel>.gap", Bool, D::Bool(false)),
+    k(
+        "shell.panels.<panel>.gap",
+        Bool,
+        D::ByCapture(&[
+            ("top", D::Bool(false)),
+            ("bottom", D::Null),
+            ("left", D::Null),
+            ("right", D::Null),
+        ]),
+    )
+    .tier("main"),
     k("shell.panels.<panel>.extend", Bool, D::Bool(true)),
     k(
         "shell.panels.<panel>.appearance",

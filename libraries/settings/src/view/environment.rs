@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The stored halves of `sound.*` and `power.*` (their devices and levels
 //! are live, hostd's and the audio service's), and `time.*`, `region.*`.
 use super::{Reader, View};

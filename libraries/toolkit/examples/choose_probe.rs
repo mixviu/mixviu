@@ -186,7 +186,7 @@ async fn simultaneous_and_busy(bus: Arc<SupervisedClient>) -> Result<()> {
     let mut handles = ["parallel-one", "parallel-two"].map(|correlation| {
         toolkit::choose(
             toolkit::choose::request(
-                &json!({"correlation":correlation,"on_behalf_of":"dev.mixos.example"}).to_string(),
+                &json!({"correlation":correlation,"on_behalf_of":"dev.mix.example"}).to_string(),
             )
             .unwrap(),
         )

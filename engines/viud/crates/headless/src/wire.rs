@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Render-node assembly and the virtual output's renderer contract.
 
 use std::{cell::RefCell, fs::OpenOptions, os::fd::OwnedFd, rc::Rc};
@@ -276,9 +276,9 @@ pub fn install(
             (mode.size.w, mode.size.h).into(),
         )?,
     ];
-    decor::window::install(decor::ChromeTheme::load(
+    decor::window::initialise(
         decor::ChromeStyle::from_name(&state.inner.preference.chrome_style).unwrap_or_default(),
-    ));
+    );
     let context = Rc::new(RefCell::new(crate::frame::Context::new(
         output.clone(),
         contract.renderer,
@@ -310,7 +310,7 @@ fn virtual_output(index: usize) -> Output {
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "MixOS".into(),
+            make: "Mix".into(),
             model: "Headless".into(),
             serial_number: name,
         },

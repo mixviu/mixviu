@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Gold's ordered pointer gestures, adapted to a reusable compound surface.
 //! Application focus/clipboard effects return to Mix as widget intents.
 use super::{

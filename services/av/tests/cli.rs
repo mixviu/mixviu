@@ -1,8 +1,8 @@
 use std::process::Command;
 #[test]
 fn fifo_timeline_returns_promptly() {
-    let dir = std::env::temp_dir().join(format!("av-fifo-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let input = dir.join("timeline.json");
     let name = std::ffi::CString::new(input.as_os_str().as_encoded_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
@@ -27,7 +27,6 @@ fn fifo_timeline_returns_promptly() {
     let result = child.wait_with_output().unwrap();
     assert_eq!(result.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&result.stderr).contains("not a regular file"));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn av_errors_are_clean() {
@@ -53,8 +52,8 @@ fn av_errors_are_clean() {
 fn refusal_paths_size_and_atomic_outputs() {
     use media_audio::{Audio, WavFormat};
     use serde_json::{Value, json};
-    let dir = std::env::temp_dir().join(format!("av-review-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let input = dir.join("timeline.json");
     let out = dir.join("out.webm");
     let wav = dir.join("out.wav");
@@ -160,7 +159,7 @@ fn refusal_paths_size_and_atomic_outputs() {
     assert_eq!(undelivered.code(), Some(3));
     assert!(!out.exists());
     assert_eq!(
-        std::fs::read_dir(&dir).unwrap().count(),
+        std::fs::read_dir(dir).unwrap().count(),
         2,
         "temporary files must be removed"
     );
@@ -173,7 +172,7 @@ fn refusal_paths_size_and_atomic_outputs() {
     assert_eq!(o.status.code(), Some(2));
     assert_eq!(std::fs::read(&out).unwrap(), b"keep");
     assert!(!wav.exists());
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 3);
     std::fs::remove_file(&out).unwrap();
     let lost = Command::new(env!("CARGO_BIN_EXE_av"))
         .arg("audio")
@@ -229,13 +228,13 @@ fn refusal_paths_size_and_atomic_outputs() {
             .unwrap()
             .contains("sources[0].mix: non-finite sum")
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn timeline_symlink_uses_opened_files_real_directory() {
     use media_audio::{Audio, WavFormat};
-    let dir = std::env::temp_dir().join(format!("av-timeline-link-{}", std::process::id()));
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let real = dir.join("real");
     let alias = dir.join("alias");
     std::fs::create_dir_all(&real).unwrap();
@@ -276,5 +275,4 @@ fn timeline_symlink_uses_opened_files_real_directory() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(out.is_file());
-    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -2,7 +2,7 @@
 -- Host configuration only: none of these settings come from Bus parameters.
 fn defaults()
   return {av:["/opt/mix/bin/av"], runner:["systemd-run"], control:["systemctl"],
-    roots:[path_join(env("HOME"),".viu/media/runs")], cpu:1, mem:"8G", max_cpu:1, max_mem:"8G",
+    roots:[mix_path("var","av/runs",{tier:"user"})], cpu:1, mem:"8G", max_cpu:1, max_mem:"8G",
     max_output_bytes:68719476736, decode_max_bytes:"64G", max_jobs:1}
 end
 fn check_fields($a,$allowed)

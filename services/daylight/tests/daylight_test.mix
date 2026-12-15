@@ -1,6 +1,6 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- daylight_test: the sun maths, the zone table, and the real citizen.
 -- - Sunrise and sunset against published times (Brisbane, London, New
 --   York); Tromsø's first and last polar days and a year of three-hourly

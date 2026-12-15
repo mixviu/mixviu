@@ -1,4 +1,4 @@
-Current integrated acceptance: **ACCEPTED** at runtime `e1bbea99071c2fa8793a7e0e52aed381707d536f` on `lab/gold-parity`. All eight apps passed exact-release revalidation; see [eight-app integration acceptance](eight-app-integration-acceptance.md) for the complete gate, native/Bus/live-Prefs/deadline results, all 405 raw comparisons and matched supplements, performance and the four-engine hashes. Historical records below retain their original sources and results.
+Current integrated acceptance: **ACCEPTED** at runtime `e1bbea99071c2fa8793a7e0e52aed381707d536f` on `lab/gold-parity`. All eight apps passed exact-release revalidation; see [eight-app integration acceptance](eight-app-integration-acceptance.md) for the complete gate, native/Bus/live-prefs/deadline results, all 405 raw comparisons and matched supplements, performance and the four-engine hashes. Historical records below retain their original sources and results.
 
 The current four-engine set is on the build farm at source `e1bbea99071c2fa8793a7e0e52aed381707d536f`, with SHA256SUMS `d108f8cc91af9fe650017265bd349c8324f468d673e562c3bd3921e4e698e545`. All four engine hashes and the inspected region register are in the linked record. Full CI, P2 furniture, Track A, all 42 native groups, 510 same-worker correctness samples and the release callback profile pass. Historical ACK timings are materially slower and are explicitly reported. The 22 inherited import-hash mismatches remain provenance debt before production derivation.
 
@@ -13,8 +13,8 @@ PR/CI `cutover/four-engines` owns renamed executables and `apps.tar` after mergi
 Use the single four-engine set for tested runtime
 `0124e5c58c889f1d93c730b92993e2e74b707464` on `lab/gold-parity`, together
 on the build farm at source `0124e5c58c889f1d93c730b92993e2e74b707464`.
-Monitor, Ced, Prefs, Screenshot, Backdrop and Workshop release revalidation
-is **ACCEPTED**. Exact hashes, whole/region figures, native/deferred/live-Prefs
+Monitor, Ced, prefs, Screenshot, Backdrop and Workshop release revalidation
+is **ACCEPTED**. Exact hashes, whole/region figures, native/deferred/live-prefs
 results, same-worker 2,000-row measurements and all remaining differences are
 in [six-app-integration-acceptance.md](six-app-integration-acceptance.md).
 
@@ -45,7 +45,7 @@ f7c4f97ca82c989340ba7060ad1130aa164de3b0d986dc9ae7680db8d7796a7b  viu
 
 CI gate completed fmt, both isolated-profile Clippy runs, all workspace/shell test stages (10,649 passed, zero failed, 100 existing ignores), four Monitor Mix tests and explicit bulk profiles. It was interrupted during the furniture-oracle build; it is not recorded as an entirely successful job. The continuation returned BUILD_RC=0: oracle build, the previously ignored P2 furniture test, Track A SMOKE_FAILS=0, and SHA256SUMS. No tests were weakened.
 
-Monitor's exact release SHA256 is the viu entry above. All 12 native runs pass: 55 visual comparison sets, 46/46 matched structured Bus replies, complete actions/macros/native hosting, disposable-child signals and real daemon, 19 live Prefs states on unchanged PIDs, authority recovery and cleanup. Processes and all seven Performance pages retain whole/header/options/content/status SSIM and RMSE distortion 0; resource rail/dashboard, command line and CPU charts/grids also remain 0. Two Prefs raster cases reproduce the accepted node-chevron/Close antialiasing exactly (maximum whole SSIM distortion 9.74852e-8); content/status remain exact. P1 remains the sole approved non-visual deviation. The previous Monitor acceptance's region rectangles and figures remain applicable. Private receipt: `gold-parity-20261107/integration/9643f9235819d33fc8e398ea0abfcc29d84192cf`.
+Monitor's exact release SHA256 is the viu entry above. All 12 native runs pass: 55 visual comparison sets, 46/46 matched structured Bus replies, complete actions/macros/native hosting, disposable-child signals and real daemon, 19 live prefs states on unchanged PIDs, authority recovery and cleanup. Processes and all seven Performance pages retain whole/header/options/content/status SSIM and RMSE distortion 0; resource rail/dashboard, command line and CPU charts/grids also remain 0. Two prefs raster cases reproduce the accepted node-chevron/Close antialiasing exactly (maximum whole SSIM distortion 9.74852e-8); content/status remain exact. P1 remains the sole approved non-visual deviation. The previous Monitor acceptance's region rectangles and figures remain applicable. Private receipt: `gold-parity-20261107/integration/9643f9235819d33fc8e398ea0abfcc29d84192cf`.
 
 ### Same-worker 2,000-row comparison
 
@@ -75,18 +75,18 @@ f3b3b5d7b22f2c2cfca9ad5a28e5fd5653cdd5ed5bc62964242db9a422e9a659  mixd
 
 CI gate passed fmt, normal Clippy, 59 scoped Rust tests, four Monitor Mix tests, the four locked release builds and clean worker diff. The complete saved log is archived. Ced's release-byte acceptance passes 11 native suites and 35 paired captures: 31 exact, three unchanged raster-edge cases and Fable C1 Replace. The full [revalidation record](ced-acceptance.md#release-byte-revalidation-after-integration) includes every nonzero region and the gold caret-phase distinction.
 
-Monitor quick recheck on these same release bytes passes 46/46 structured replies and 10 comparison sets covering Processes and every Performance page. Whole/header/options/content/status SSIM and RMSE distortion are zero. This is a quick recheck, not a claim to have repeated the first set's entire live Prefs matrix on the editor merge. All owned services/apps/brokers are stopped. Private archive: `gold-parity-20261107/editor-integration/4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0`.
+Monitor quick recheck on these same release bytes passes 46/46 structured replies and 10 comparison sets covering Processes and every Performance page. Whole/header/options/content/status SSIM and RMSE distortion are zero. This is a quick recheck, not a claim to have repeated the first set's entire live prefs matrix on the editor merge. All owned services/apps/brokers are stopped. Private archive: `gold-parity-20261107/editor-integration/4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0`.
 
 Use the second set for the integrated Ced/bulk/Monitor handoff; the first set is retained as a separately verified checkpoint. No installation, desktop or VT work was performed.
 
 
-## Prefs and Screenshot close-out: gate interrupted
+## prefs and Screenshot close-out: gate interrupted
 
 Tested source awaiting completion: `1804bb98a5ab305111bd35412bf6f3902bc24013`. The CI gate records **cancelled, rc 143**, detail `cancel requested`. This is not rc 75 and is not a passing gate. The complete saved 823,451-byte, 14,422-line log was read; its SHA256 is `ab8bea10e5e302071cdb137e726bc91e84a693882b5236803b63c728fc96d11a`. It records 397 completed test batches, including preparation, with 8,444 passes and no reported test failure before cancellation. The remaining workspace tests, release build, furniture and Track A stages did not complete. These totals do not imply a full workspace pass.
 
 The latest brief permits requeueing only for rc 75. No replacement job was submitted after establishing rc 143; resuming this cancelled gate requires that instruction to be clarified. No four-engine release acceptance is claimed for 1804bb9. Its release-byte app suites and same-worker performance comparison remain pending.
 
-The previous 4755e9e checkpoint has an available four-engine set on the build farm at source `4755e9e10bd2071cded1d18c7865c29d754a1009`, SHA256SUMS `9a70a839e3b4629c8a6ab8ccd6fa7748dd1c403fe4935bd8e37878b5e165c199`. This is historical evidence, not the final repaired integration. Its Monitor, ced and Prefs rechecks passed; Screenshot exposed menu-ID and authority-loss regressions subsequently fixed at 36a65f4/4083f51 and verified in native debug preflight.
+The previous 4755e9e checkpoint has an available four-engine set on the build farm at source `4755e9e10bd2071cded1d18c7865c29d754a1009`, SHA256SUMS `9a70a839e3b4629c8a6ab8ccd6fa7748dd1c403fe4935bd8e37878b5e165c199`. This is historical evidence, not the final repaired integration. Its Monitor, ced and prefs rechecks passed; Screenshot exposed menu-ID and authority-loss regressions subsequently fixed at 36a65f4/4083f51 and verified in native debug preflight.
 
 | Historical 4755e9e engine | SHA256 |
 | --- | --- |

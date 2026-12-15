@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `inputd`, the input broker: keys become Bus commands.
 //!
 //! It registers the `inputd` Bus service and answers the `input.*` commands

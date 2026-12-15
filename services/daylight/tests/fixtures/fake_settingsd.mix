@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- fake_settingsd: a stand-in settingsd for daylight_test.mix, for the cases
 -- a real one cannot be made to show on one private Bus: a mirror's role, and
 -- a commit landing between daylight's read and its write. It answers

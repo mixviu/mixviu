@@ -12,6 +12,8 @@
   port: 8200,
   -- The friendly name; dlnad.identity.rotate appends four hex digits.
   name: "MixViu Media",
+  -- Answer searches only from private, link-local, listen's /24 or listed
+  -- renderers. Set false to turn discovery off.
   ssdp: true,
   -- Renderers that never join the SSDP multicast group (some TVs) still see
   -- the server if their address is listed: every advert is also unicast.

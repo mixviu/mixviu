@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Error type for the corpus core.
 
 use thiserror::Error;
 
-/// Errors raised by `mixos-lib-files`.
+/// Errors raised by `mix-lib-files`.
 #[derive(Debug, Error)]
 pub enum FilesError {
     /// The document has no `---`-fenced frontmatter block where one was required.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The test client's clipboard: `wl_data_device` on every bound seat, sources
 //! that serve a fixed payload, and offers a test can read back through a pipe.
 //!

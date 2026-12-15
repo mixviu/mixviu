@@ -23,6 +23,7 @@ mv mix-static-1.0.0-preview.1-x86_64-linux mix-static
 <p>The whole script is below. Read it before running it.</p>
 <label for="script">try-mixviu.mix — complete script, read only</label>
 <textarea id="script" readonly spellcheck="false" aria-label="Complete Try MixViu script">-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version-flag: script
 -- Try MixViu on a spare VT of an x86_64 systemd Wayland desktop.
 -- Host: one Arch machine, one nspawn file, one unit drop-in and a state
 -- directory. No host packages, user files, boot services or firewall changes.
@@ -107,7 +108,7 @@ if contains(args(), &quot;--self-test&quot;) then
   write_file($fake .. &quot;/sys/class/tty/tty0/active&quot;,&quot;tty1\n&quot;)
   show_plan($p, 6)
   if exists($p.state) or exists($p.root) then raise(&quot;TEST&quot;, &quot;dry plan mutated root&quot;) end
-  $first = run_argv([env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path()),&quot;--dry-run&quot;,&quot;--test-root&quot;,$fake],{timeout:5})
+  $first = run_argv([env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path()),&quot;--version&quot;,&quot;1.0.0-preview.1&quot;,&quot;--dry-run&quot;,&quot;--test-root&quot;,$fake],{timeout:5})
   if not $first.ok or not contains($first.stdout,&quot;VT2&quot;) or exists($p.state) then raise(&quot;TEST&quot;,&quot;fresh CLI dry run: &quot; .. $first.stderr) end
   if not contains($first.stdout,&quot;43942652 bytes (41.9 MiB) extra download&quot;) then raise(&quot;TEST&quot;,&quot;browser library download missing from dry run&quot;) end
   mkdir($p.state, {parents:true})

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! FETCH and UID FETCH: metadata, ENVELOPE, extensible BODYSTRUCTURE and
 //! non-extensible BODY, macros, MIME section paths and octet partials. BODY

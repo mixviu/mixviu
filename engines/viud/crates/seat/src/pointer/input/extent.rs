@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Screen-extent policy: what a push past the output's physical bounds does.
 //!
 //! Both seats resolve their extents here. The live engine pins its camera to

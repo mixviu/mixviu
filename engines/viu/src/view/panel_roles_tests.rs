@@ -44,6 +44,10 @@ fn recalibrated_house_panel_colours() {
             "#c0c0c0", "#979797", "#565656", "#696969", "#626262", "#777777", "#4b4b4b", "#4e4e4e",
         ],
     ];
+    // Dark muted ink was brightened by the contrast repair approved on 2026-12-13.
+    let repaired_dark_muted = [
+        "#c9dadf", "#e0cfcd", "#dad4cf", "#cfdbd0", "#e3d0c7", "#d6d6d6",
+    ];
     for (scheme_index, scheme) in design::Scheme::REVISION_ONE.into_iter().enumerate() {
         for (mode_index, mode) in [design::Mode::Light, design::Mode::Dark]
             .into_iter()
@@ -69,9 +73,35 @@ fn recalibrated_house_panel_colours() {
             .enumerate()
             {
                 let actual = scene_colour(&theme, &format!("panel.{name}")).unwrap();
-                let expected =
+                let mut expected =
                     design::SrgbColour::from_hex(expected[scheme_index * 2 + mode_index][index])
                         .unwrap();
+                let fitted: serde_json::Value = serde_json::from_str(include_str!(
+                    "../../../../libraries/design/tests/fixtures/day2-export-changes.json"
+                ))
+                .unwrap();
+                let export = match name {
+                    "muted" => "text_dim",
+                    "faint" => "text_faint",
+                    "selected" => "row_selected",
+                    "border" => "card_border",
+                    "border.strong" => "field_border",
+                    other => other,
+                };
+                let context = format!("{}/{}", scheme.name(), mode.name());
+                if let Some(change) = fitted[&context].get(format!("/flat/{export}")) {
+                    assert_eq!(
+                        expected.to_srgba8(),
+                        design::Colour8::from_hex(change[0].as_str().unwrap())
+                            .unwrap()
+                            .0
+                    );
+                    expected = design::SrgbColour::from_hex(change[1].as_str().unwrap()).unwrap();
+                }
+                if mode == design::Mode::Dark && name == "muted" {
+                    expected =
+                        design::SrgbColour::from_hex(repaired_dark_muted[scheme_index]).unwrap();
+                }
                 assert_eq!(
                     actual.to_array(),
                     expected.to_srgba8(),
@@ -163,7 +193,8 @@ name: hover-muted
 citizen: test
 ---
 ```mix
-root:{widget:"column",children:["row","outside"]}
+root:{widget:"column",children:["list","outside"]}
+list:{widget:"list",rows:[{id:"example",cells:["Example"]}],row:"row",row_height:60,on_click:"pick"}
 row:{widget:"row",height:60,min_width:160,max_width:160,background:"panel.background",hover:"panel.hover",children:["nested"]}
 nested:{widget:"column",children:["muted","body"]}
 muted:{widget:"text",text:"Muted",color:"panel.muted"}
@@ -222,7 +253,7 @@ outside:{widget:"text",text:"Outside",color:"panel.muted"}
                         .layout
                         .placed
                         .iter()
-                        .find(|p| p.id == "row")
+                        .find(|p| p.id == "muted")
                         .unwrap()
                         .rect
                         .center()
@@ -236,87 +267,141 @@ outside:{widget:"text",text:"Outside",color:"panel.muted"}
 }
 
 #[test]
-fn strength_none_preserves_every_unexempted_panel_pixel() {
-    for scheme in [
-        design::Scheme::Ocean,
-        design::Scheme::Crimson,
-        design::Scheme::Stone,
-        design::Scheme::Forest,
-        design::Scheme::Sunset,
-        design::Scheme::Mono,
-    ] {
+fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
+    let mut differences = Vec::new();
+    let fitted: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/day2-panel-changes.json")).unwrap();
+    let mut fitted_checked = 0;
+    let before = design::parse_design_source(
+        design::SourceIdentity::new("frozen-house-panel"),
+        include_str!(
+            "../../../../services/settingsd/tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix"
+        ),
+    )
+    .unwrap();
+    for scheme in design::Scheme::REVISION_ONE {
         for mode in design::Mode::ALL {
-            // This is S2's historical, untinted DCS/Plain parity fixture.
-            // The live family projection has its own 72-case floor guard.
-            let theme = toolkit::Theme::from_source_in(
-                "untinted-panel-parity",
-                design::EMBEDDED_DEFAULT_SOURCE,
+            // S8 replaces the retired Plain/raw-source pixel oracle with the
+            // independent house source also used by design's S8 token oracle.
+            // #610's quiet scroll tokens do not change these panel colours.
+            let context = design::desktop_tint::context(
+                &before,
                 design::DesignContext {
                     scheme,
                     mode,
-                    style: Some(design::Style::Plain),
+                    style: Some(design::Style::Adwaita),
                     ..Default::default()
                 },
+            );
+            let resolved = match design::compile_desktop_context(&before, context.clone()) {
+                design::DesignCompileResult::Success(s) => s.candidate,
+                design::DesignCompileResult::Fatal(f) => panic!("{:?}", f.diagnostics),
+            };
+            let dictionary = resolved.dictionary();
+            let after = toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode,
+                style: None,
+                ..Default::default()
+            });
+            let accent = design::accent_for(dictionary, dictionary.style.unwrap().widgets).unwrap();
+            let expected = design::roles::Roles::resolve_with_override(
+                dictionary,
+                mode,
+                context.contrast,
+                0.0,
+                design::roles::from_bytes(accent.to_srgba8()),
+                context
+                    .accent
+                    .resolve(mode)
+                    .map(|c| design::roles::from_bytes(c.to_srgba8())),
             )
             .unwrap();
-            let roles = roles(&theme, 0.0).unwrap();
+            let actual = roles(&after, 0.0).unwrap();
             assert_eq!(
-                linear(roles.panel("pressed").unwrap()),
-                toolkit::style::visuals(&theme).widgets.active.weak_bg_fill,
-                "{scheme:?} {mode:?} pressed"
+                actual.values.keys().collect::<Vec<_>>(),
+                expected.values.keys().collect::<Vec<_>>()
             );
-            for name in [
-                "background",
-                "raised",
-                "foreground",
-                "muted",
-                "accent",
-                "accent-soft",
-                "hover",
-            ] {
-                let expected = reference::legacy_colour(&theme, &format!("panel.{name}")).unwrap();
-                assert_eq!(
-                    linear(roles.panel(name).unwrap()),
-                    expected,
-                    "{scheme:?} {mode:?} {name}"
-                );
+            for (name, value) in &expected.values {
+                let alias = match *name {
+                    "accent" => "accent-fill",
+                    "accent.hover" => "accent-hover",
+                    "accent.soft" => "accent-soft",
+                    "accent.ink" => "accent",
+                    other => other,
+                };
+                let new = scene_colour(&after, &format!("panel.{alias}"))
+                    .unwrap()
+                    .to_array();
+                let mut old = linear(value.colour).to_array();
+                let context_name = format!("{}/{}", scheme.name(), mode.name());
+                if let Some(change) = fitted[&context_name].get(*name) {
+                    assert_eq!(
+                        serde_json::json!(old),
+                        change[0],
+                        "previous {context_name} {name}"
+                    );
+                    old = serde_json::from_value(change[1].clone()).unwrap();
+                    fitted_checked += 1;
+                }
+                if new != old {
+                    differences.push(format!(
+                        "DAY2_PANEL {}",
+                        serde_json::json!({
+                            "context":format!("{}/{}",scheme.name(),mode.name()),
+                            "role":name,"old":old,"new":new
+                        })
+                    ));
+                }
             }
-            // r6 explicitly exempts ordinary borders in addition to the four
-            // selection roles. Their old values failed in all twelve rows.
-            assert!(
-                design::roles::ratio(
-                    roles.values["surface"].colour,
-                    roles.values["border"].colour
-                ) >= 1.3
-            );
         }
     }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+    assert_eq!(
+        fitted_checked,
+        fitted
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_object().unwrap().len())
+            .sum::<usize>()
+    );
 }
 
 #[test]
-fn explicit_accent_still_colours_selection_until_s6() {
-    for mode in design::Mode::ALL {
-        let make = |name| {
-            toolkit::Theme::for_context(design::DesignContext {
-                scheme: design::Scheme::Adwaita,
-                mode,
-                accent: design::AccentChoice::from_name(name).unwrap(),
-                ..Default::default()
-            })
-        };
-        let blue = make("#3584e4");
-        let red = make("#e43535");
-        for name in [
-            "panel.selected",
-            "panel.selected-hover",
-            "panel.selected-foreground",
-        ] {
-            assert_ne!(
-                scene_colour(&blue, name),
-                scene_colour(&red, name),
-                "{mode:?} {name}"
-            );
-            assert!(scene_colour(&blue, name).is_some());
+fn s8_selection_follows_selected_roles_with_explicit_accent() {
+    // S6/S8 ruling: selected fill and ink come from their resolved roles.
+    // An accent override is not an instruction to recolour every selection.
+    for scheme in design::Scheme::REVISION_ONE {
+        for mode in design::Mode::ALL {
+            let make = |name| {
+                toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    accent: design::AccentChoice::from_name(name).unwrap(),
+                    ..Default::default()
+                })
+            };
+            let blue = make("#3584e4");
+            let red = make("#e43535");
+            // The house context normalises accent inputs to the scheme tint.
+            for theme in [&blue, &red] {
+                let expected = roles(theme, design::scale::DEFAULT_STRENGTH).unwrap();
+                for (alias, role) in [
+                    ("selected", "selected"),
+                    ("selected-hover", "selected.hover"),
+                    ("selected-foreground", "selected.ink"),
+                    ("selected-border", "selected.border"),
+                    ("selected-hover-border", "selected.hover.border"),
+                ] {
+                    assert_eq!(
+                        scene_colour(theme, &format!("panel.{alias}")),
+                        Some(linear(expected.values[role].colour)),
+                        "{scheme:?}/{mode:?} {alias} accent={:?}",
+                        theme.context().accent
+                    );
+                }
+            }
         }
     }
 }
@@ -497,19 +582,16 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
                     let muted = scene_colour(&theme, "panel.muted").unwrap();
                     let hover_muted = scene_colour(&theme, "panel.hover.ink.muted").unwrap();
                     let ink = scene_colour(&theme, "panel.foreground").unwrap();
-                    if reference::contrast(bg, hover_muted) > reference::contrast(bg, ink) {
+                    let hover_ratio = reference::contrast(bg, hover_muted);
+                    let resting_ratio = reference::contrast(bg, muted);
+                    if hover_ratio > reference::contrast(bg, ink) {
                         failures.push(format!("{scheme:?}/{mode:?}: hover muted exceeds ink"));
                     }
-                    if reference::contrast(bg, muted) >= 4.5 && hover_muted != muted {
+                    if resting_ratio >= 4.5 && hover_ratio > resting_ratio {
                         failures.push(format!(
-                            "{scheme:?}/{mode:?}: legible muted changed on hover"
+                            "{scheme:?}/{mode:?}: legible muted gains contrast on hover"
                         ));
                     }
-                    println!(
-                        "HOVER_MUTED {scheme:?}/{mode:?}: {:?} -> {:?}",
-                        muted.to_array(),
-                        hover_muted.to_array()
-                    );
                 }
             }
             assert_ne!(

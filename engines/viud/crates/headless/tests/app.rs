@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Build viud (backend-headless), noded, editd, testkit bins and
 //! `cargo build -p ced --example ced-headless-probe` before this GPU target.
 #[path = "support/bus.rs"]

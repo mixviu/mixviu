@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Exactly one profile writer. Accepted state and receipts share one synced
 //! replacement. Invalid candidates never occupy the accepted path.
 use crate::format4::Record;
@@ -207,10 +207,15 @@ impl Accepted {
                 &table,
             )
             .map_err(anyhow::Error::msg)?;
-            crate::design_transition::compile_historical(
-                &registry::transitions::historical(&self.values, &steps),
-                &self.embedded_source,
-            )
+            let historical = registry::transitions::historical(&self.values, &steps);
+            // The frozen compiler belongs to records before the registry-7
+            // theming cutover. Later default transitions keep the current
+            // compiler while reconstructing their previous registry inputs.
+            if self.registry_version < 7 {
+                crate::design_transition::compile_historical(&historical, &self.embedded_source)
+            } else {
+                crate::design_transition::compile(&historical, &self.embedded_source)
+            }
         } else {
             registry::validate(&self.values)
                 .map_err(|e| anyhow::anyhow!("invalid accepted values: {e:?}"))?;

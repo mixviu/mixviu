@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `wl_touch` forwarding. When the first finger of a sequence lands on a client
 //! surface (window or layer), the whole sequence is delivered to that client as
 //! native multi-touch via smithay's `TouchHandle`. Compositor UI (UI) and empty
@@ -93,7 +93,7 @@ pub fn down(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) {
     // A tap raises + activates + keyboard-focuses the surface, exactly like a
     // click — `TouchHandle::down` alone only sets *touch* focus.
     let keyboard = _loop.state.seat.seat.get_keyboard().unwrap();
-    crate::pointer::input::native_press::press::apply_focus(_loop, &hit, &keyboard, serial);
+    crate::pointer::input::native_press::press::apply_focus(_loop, &hit, &keyboard, serial, world);
     let focus = focus_of(&hit);
     // The X STACK too, before the down goes out — the touch counterpart of the raise the
     // pointer rim does on a crossing (`native_motion`): the X server hit-tests its own

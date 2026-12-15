@@ -22,7 +22,7 @@ mod_module_files = "deny"
 default = ["core"]
 core = []
 dnsbl = ["dep:hickory-resolver"]
-mixos = ["dep:bus", "dnsbl"]
+mix = ["dep:bus", "dnsbl"]
 
 [dependencies]
 buildinfo.workspace = true

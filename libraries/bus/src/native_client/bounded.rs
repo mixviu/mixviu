@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Opt-in bounded incoming lane for supervised subscription consumers.
 
@@ -32,14 +32,14 @@ pub(crate) enum BoundedSendResult {
 }
 
 #[derive(Default)]
-struct OverflowState {
+pub(crate) struct OverflowState {
     total: AtomicU64,
-    pending: std::sync::Mutex<u64>,
-    wake: tokio::sync::Notify,
+    pub(crate) pending: std::sync::Mutex<u64>,
+    pub(crate) wake: tokio::sync::Notify,
 }
 
 impl OverflowState {
-    fn record(&self, count: u64) {
+    pub(crate) fn record(&self, count: u64) {
         saturating_add(&self.total, count);
         let mut pending = self
             .pending
@@ -50,7 +50,7 @@ impl OverflowState {
         self.wake.notify_one();
     }
 
-    fn take_pending(&self) -> u64 {
+    pub(crate) fn take_pending(&self) -> u64 {
         std::mem::take(
             &mut *self
                 .pending

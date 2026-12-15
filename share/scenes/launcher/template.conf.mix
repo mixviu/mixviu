@@ -2,7 +2,7 @@ schema: 1
 name: "launcher"
 title: "Applications"
 behaviour: "behaviour.mix"
-description: "Searchable application launcher"
+description: "Applications: MixViu, Craft and Other; launch and manage Craft releases"
 recommended: true
 order: 20
 requires: ["apps"]

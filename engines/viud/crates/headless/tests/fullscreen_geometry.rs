@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Renderer-free real Wayland client, exercising the production geometry transaction.
 use testkit::Harness;
 use world::camera::transform::translate::slot;

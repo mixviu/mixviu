@@ -3,10 +3,14 @@
 The scene renderer embeds the canonical `share/brand/logos/alien-cyclops.svg`
 directly using `include_bytes!`; there is no copied brand original or runtime
 filesystem lookup. It retains full colour (`symbolic: false`). The current canonical source has SHA-256
-`1a71179b840af4820057d4f23389e1f64ae772dd5c37c18f78bc6bac81c5dae9`
+`f034dad45735711bd60239477347b884dcdb223c0b01a40fd03c03d0ff60adf2`
 (the 4 px outline and `#FF0000` eye from PR #51, which replaced #23).
 PR #401 changes only the accessible title and description from MixOS to MixViu;
-the geometry and colours are unchanged. Before that metadata change the source
+the geometry and colours are unchanged. PR #587 changes only the copyright
+contact to mc@mixviu.ai; immediately before that contact edit
+the source hash was
+`1a71179b840af4820057d4f23389e1f64ae772dd5c37c18f78bc6bac81c5dae9`.
+Before the PR #401 metadata change the source
 hash was `e83ab64cd4cfb160c680bcc3261a447812f84ba88565a09d5dee4c0e6d6b7c4e`.
 The SVG carries Mark Constable's 2026 copyright and MIT OR Apache-2.0 licence.
 Future changes to the canonical brand source are picked up at build time;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A path-only, multi-file chooser. The caller owns it until it answers.
 //! All filesystem work runs on detached workers; abandoning a slow directory
 //! never waits for its worker or lets its eventual answer replace a newer one.

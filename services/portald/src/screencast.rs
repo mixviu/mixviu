@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The `org.freedesktop.portal.ScreenCast` interface (version 5): monitor
 //! sources from viud's screencopy, delivered as PipeWire video nodes.
 //!

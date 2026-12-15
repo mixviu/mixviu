@@ -4,7 +4,7 @@
 # systemd and the Bus are read only when the popup asks for a snapshot.
 [Unit]
 Description=MixViu tray data service (mixtrayd)
-Documentation=https://mixos.dev/
+Documentation=https://mixviu.ai/
 After=noded.service
 Wants=noded.service
 

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.3.0
 -- claude_code_hook: the Claude Code hook for Bus peer sessions (peersd).
 -- One script, registered for SessionStart, UserPromptSubmit, PostToolUse
@@ -22,7 +22,7 @@
 $t = require("lib/target.mix")
 $MAX = 9000
 $LIMIT = 20
-$STATE = env("XDG_STATE_HOME", env("HOME") .. "/.local/state") .. "/mixos/peers/" .. hostname()
+$STATE = env("XDG_STATE_HOME", env("HOME") .. "/.local/state") .. "/mix/peers/" .. hostname()
 
 fn out($v)
   print(json_encode($v))

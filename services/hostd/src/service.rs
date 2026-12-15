@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The command table and dispatch. Every command is closed and typed: no command runs
 //! a caller-supplied command, script or shell string.
 use crate::{
@@ -24,7 +24,7 @@ pub enum Tier {
     Read,
     /// The kill switch: local callers only, with rules of its own.
     Control,
-    /// Changes the host: any local caller, while not frozen.
+    /// Changes the host: uid 0 or group hostd, while not frozen.
     Write,
 }
 
@@ -57,12 +57,12 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "hostd.freeze",
-        summary: "Refuse every write until a local caller thaws hostd",
+        summary: "Refuse every write until a granted caller thaws hostd",
         tier: Tier::Control,
     },
     Command {
         name: "hostd.thaw",
-        summary: "Accept writes again (any local caller)",
+        summary: "Accept writes again (socket uid 0 or group hostd)",
         tier: Tier::Control,
     },
     Command {
@@ -263,6 +263,11 @@ async fn serve(
     };
     if command_name.tier != Tier::Read && !origin.is_local() {
         return Err(refuse("local_only", name));
+    }
+    // Refuse ungranted writes before decoding their bodies. The writer still
+    // checks the grant before queueing and again with its lock held.
+    if command_name.tier == Tier::Write {
+        gate(host, name, origin, false)?;
     }
     match name {
         "host.info" => {
@@ -513,6 +518,9 @@ fn freeze_command(host: &Host, body: &Value, origin: &Origin) -> Result<Value, V
 }
 
 fn thaw_command(host: &Host, body: &Value, origin: &Origin) -> Result<Value, Value> {
+    if !origin.authorised(&host.root) {
+        return Err(refuse("not_authorised", "hostd.thaw"));
+    }
     let _: Empty = decode(body)?;
     control_rate(host, "hostd.thaw", origin)?;
     freeze::thaw(&host.state)
@@ -534,8 +542,7 @@ fn control_rate(host: &Host, command: &str, origin: &Origin) -> Result<(), Value
     }
 }
 
-/// Only origin, freeze and rate constrain writes. Identity is for rate
-/// accounting and audit, never for permission.
+/// Writes require the local uid/group grant as well as origin, freeze and rate.
 fn gate(host: &Host, command_name: &str, origin: &Origin, count: bool) -> Result<(), Value> {
     if !origin.is_local() {
         return Err(refuse(
@@ -546,6 +553,9 @@ fn gate(host: &Host, command_name: &str, origin: &Origin, count: bool) -> Result
             },
             command_name,
         ));
+    }
+    if !origin.authorised(&host.root) {
+        return Err(refuse("not_authorised", command_name));
     }
     if freeze::blocks_writes(&host.state) {
         return Err(refuse("frozen", command_name));
@@ -596,11 +606,20 @@ mod tests {
     fn local_bus() -> Origin {
         Origin::LocalBus {
             from: "arbitrary-agent".into(),
+            uid: None,
+            gid: None,
         }
     }
 
     fn fixture() -> (tempfile::TempDir, Host) {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("etc")).unwrap();
+        std::fs::write(
+            dir.path().join("etc/passwd"),
+            "user:x:1000:1000::/:/bin/false\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("etc/group"), "hostd:x:123:user\n").unwrap();
         let host = Host::fixture(dir.path());
         (dir, host)
     }
@@ -650,8 +669,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bus_and_socket_writes_need_no_grant_or_verified_process() {
-        for origin in [local_bus(), socket_caller()] {
+    async fn granted_socket_and_verified_bus_write() {
+        for origin in [
+            socket_caller(),
+            Origin::LocalBus {
+                from: "agent".into(),
+                uid: Some(1000),
+                gid: Some(1000),
+            },
+        ] {
             let (_dir, host) = fixture();
             let result = write(
                 &host,
@@ -670,6 +696,99 @@ mod tests {
             .unwrap();
             let receipt = Receipt::load(&host.state, result["receipt"].as_str().unwrap()).unwrap();
             assert_eq!(receipt.origin, origin);
+        }
+    }
+
+    #[tokio::test]
+    async fn ungranted_socket_and_bus_writes_are_refused() {
+        let (_dir, host) = fixture();
+        let mut ungranted = socket_caller();
+        if let Origin::Local(caller) = &mut ungranted {
+            caller.uid = 1001;
+        }
+        for origin in [
+            ungranted,
+            local_bus(),
+            Origin::LocalBus {
+                from: "agent".into(),
+                uid: Some(1001),
+                gid: Some(1001),
+            },
+        ] {
+            for command in COMMANDS.iter().filter(|c| c.tier == Tier::Write) {
+                let error = dispatch(&host, command.name, &json!({}), &origin)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error["status"], "not_authorised", "{}", command.name);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bus_thaw_uses_fresh_grant_and_verified_uid_rate() {
+        let (dir, host) = fixture();
+        let granted = Origin::LocalBus {
+            from: "one".into(),
+            uid: Some(1000),
+            gid: Some(1000),
+        };
+        let same_uid = Origin::LocalBus {
+            from: "two".into(),
+            uid: Some(1000),
+            gid: Some(1000),
+        };
+        assert_eq!(granted.rate_key(), same_uid.rate_key());
+        dispatch(&host, "hostd.freeze", &json!({}), &local_bus())
+            .await
+            .unwrap();
+        assert_eq!(
+            dispatch(&host, "hostd.thaw", &json!({}), &granted)
+                .await
+                .unwrap()["thawed"],
+            true
+        );
+        std::fs::write(dir.path().join("etc/group"), "hostd:x:123:\n").unwrap();
+        assert_eq!(
+            dispatch(&host, "hostd.thaw", &json!({}), &granted)
+                .await
+                .unwrap_err()["status"],
+            "not_authorised"
+        );
+        assert_eq!(
+            dispatch(&host, "hostd.thaw", &json!({}), &local_bus())
+                .await
+                .unwrap_err()["status"],
+            "not_authorised"
+        );
+    }
+
+    #[tokio::test]
+    async fn forged_principal_in_unverified_local_delivery_never_grants() {
+        let (_dir, host) = fixture();
+        let delivery = bus::SupervisedDelivery::legacy(bus::IncomingCommand {
+            generation: 0,
+            from: "forged".into(),
+            command: "net.link.apply".into(),
+            id: Some("forged".into()),
+            args: json!({"unix_uid":0,"unix_gid":123}),
+            body: r#"{"unix_uid":0,"unix_gid":123}"#.into(),
+            headers: [
+                ("broker_origin".into(), "local".into()),
+                (
+                    "broker_principal".into(),
+                    r#"{"unix_uid":0,"unix_gid":123}"#.into(),
+                ),
+            ]
+            .into(),
+        });
+        let origin = Origin::from_delivery(&delivery);
+        for name in ["net.link.apply", "hostd.thaw"] {
+            assert_eq!(
+                dispatch(&host, name, &json!({}), &origin)
+                    .await
+                    .unwrap_err()["status"],
+                "not_authorised"
+            );
         }
     }
 
@@ -695,22 +814,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn any_local_caller_can_freeze_and_thaw() {
+    async fn any_local_caller_freezes_only_granted_socket_thaws() {
         let (_dir, host) = fixture();
         for origin in [local_bus(), socket_caller()] {
             dispatch(&host, "hostd.freeze", &json!({"reason":"stop"}), &origin)
                 .await
                 .unwrap();
             assert_eq!(
-                gate(&host, "net.link.apply", &origin, true).unwrap_err()["status"],
+                gate(&host, "net.link.apply", &socket_caller(), true).unwrap_err()["status"],
                 "frozen"
             );
-            let other = local_bus();
+            assert_eq!(
+                dispatch(&host, "hostd.thaw", &json!({}), &local_bus())
+                    .await
+                    .unwrap_err()["status"],
+                "not_authorised"
+            );
+            let mut denied = socket_caller();
+            if let Origin::Local(caller) = &mut denied {
+                caller.uid = 1001;
+            }
+            assert_eq!(
+                dispatch(&host, "hostd.thaw", &json!({}), &denied)
+                    .await
+                    .unwrap_err()["status"],
+                "not_authorised"
+            );
+            let other = socket_caller();
             let thawed = dispatch(&host, "hostd.thaw", &json!({}), &other)
                 .await
                 .unwrap();
             assert_eq!(thawed["thawed"], true);
-            assert!(gate(&host, "net.link.apply", &origin, true).is_ok());
+            assert!(gate(&host, "net.link.apply", &other, true).is_ok());
         }
     }
 
@@ -718,13 +853,13 @@ mod tests {
     fn write_rates_still_apply() {
         let (_dir, host) = fixture();
         for _ in 0..crate::rate::COUNT {
-            gate(&host, "net.link.apply", &local_bus(), true).unwrap();
+            gate(&host, "net.link.apply", &socket_caller(), true).unwrap();
         }
         assert_eq!(
-            gate(&host, "net.link.apply", &local_bus(), true).unwrap_err()["status"],
+            gate(&host, "net.link.apply", &socket_caller(), true).unwrap_err()["status"],
             "rate_limited"
         );
-        assert!(gate(&host, "net.link.apply", &socket_caller(), true).is_ok());
+        assert!(gate(&host, "net.wg.apply", &socket_caller(), true).is_ok());
     }
 
     #[tokio::test]
@@ -734,7 +869,7 @@ mod tests {
             &host,
             "unit.control",
             &json!({"unit":"--job-mode=replace-irreversibly","action":"restart"}),
-            &local_bus(),
+            &socket_caller(),
         )
         .await;
         assert_eq!(result.unwrap_err()["status"], "bad_request");
@@ -743,7 +878,7 @@ mod tests {
     #[tokio::test]
     async fn freeze_and_thaw_share_the_host_write_cap_even_when_frozen() {
         let (_dir, host) = fixture();
-        dispatch(&host, "hostd.freeze", &json!({}), &local_bus())
+        dispatch(&host, "hostd.freeze", &json!({}), &socket_caller())
             .await
             .unwrap();
         for i in 1..crate::rate::COUNT * 4 {
@@ -754,7 +889,7 @@ mod tests {
             ));
         }
         for name in ["hostd.freeze", "hostd.thaw"] {
-            let error = dispatch(&host, name, &json!({}), &local_bus())
+            let error = dispatch(&host, name, &json!({}), &socket_caller())
                 .await
                 .unwrap_err();
             assert_eq!(error["status"], "rate_limited", "{name}");
@@ -765,7 +900,7 @@ mod tests {
     #[tokio::test]
     async fn receipts_never_return_file_contents() {
         let (_dir, host) = fixture();
-        let mut receipt = Receipt::new("net.link.apply", &local_bus(), json!({"link":"hd0"}));
+        let mut receipt = Receipt::new("net.link.apply", &socket_caller(), json!({"link":"hd0"}));
         receipt.files.push(receipt::FileChange {
             path: "/etc/systemd/network/50-hostd-hd0.network".into(),
             previous: Some("PrivateKey=secret".into()),
@@ -809,7 +944,7 @@ mod tests {
                 &host,
                 "hostd.undo",
                 &json!({"receipt":receipt.id}),
-                &local_bus()
+                &socket_caller()
             )
             .await
             .unwrap_err()["status"],
@@ -831,7 +966,7 @@ mod tests {
             &host,
             "hostd.undo",
             &json!({"receipt":receipt.id}),
-            &local_bus(),
+            &socket_caller(),
         )
         .await
         .unwrap_err();
@@ -846,9 +981,13 @@ mod tests {
         let queued = {
             let host = host.clone();
             tokio::spawn(async move {
-                write(&host, &local_bus(), None, "net.link.apply", |_, _| async {
-                    Ok(json!({"ran":true}))
-                })
+                write(
+                    &host,
+                    &socket_caller(),
+                    None,
+                    "net.link.apply",
+                    |_, _| async { Ok(json!({"ran":true})) },
+                )
                 .await
             })
         };
@@ -861,10 +1000,14 @@ mod tests {
     #[tokio::test]
     async fn status_reports_origin_and_freeze() {
         let (_dir, host) = fixture();
-        let result = dispatch(&host, "hostd.status", &json!({}), &local_bus())
+        let result = dispatch(&host, "hostd.status", &json!({}), &socket_caller())
             .await
             .unwrap();
-        assert_eq!(result["caller"], json!(local_bus()));
+        assert_eq!(result["caller"], json!(socket_caller()));
         assert!(result["frozen"].is_null());
+        let bus_status = dispatch(&host, "hostd.status", &json!({}), &local_bus())
+            .await
+            .unwrap();
+        assert_eq!(bus_status["caller"], json!(local_bus()));
     }
 }

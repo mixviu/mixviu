@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A prose surface (an email body, a composer, an editor) drawn with its own
 //! [`settings::content::Content`]: its padding, font family and size, and
 //! whether it shows light whatever the app's mode is. The app's other regions

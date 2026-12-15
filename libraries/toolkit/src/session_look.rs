@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The session's look as settingsd holds it, turned into a [`Theme`]. Pure:
 //! no Bus and no I/O. The app reads the desktop profile (for example with
 //! `settings::follow::Follower`) and hands its appearance here.
@@ -37,6 +37,7 @@ pub fn theme(appearance: &Appearance) -> Option<Theme> {
         Some(name) => Some(Style::from_name(name)?),
     };
     let context = DesignContext {
+        role_tints: design::role_tint::Controls::new(appearance.ink_tint, appearance.border_tint)?,
         scheme: Scheme::from_name(&appearance.scheme)?,
         mode: Mode::from_name(&appearance.mode)?,
         contrast: Contrast::from_name(&appearance.contrast)?,
@@ -361,7 +362,7 @@ mod tests {
     fn live_corner_style_updates_fields_and_client_mask_on_the_same_context() {
         use settings::view::View;
         let ctx = egui::Context::default();
-        for scheme in ["breeze", "mixos"] {
+        for scheme in ["breeze", "mix"] {
             for roundness in ["round", "square", "round"] {
                 let values = std::collections::BTreeMap::from([
                     ("appearance.scheme".into(), scheme.into()),
@@ -387,6 +388,8 @@ mod tests {
     #[test]
     fn every_axis_reaches_the_theme() {
         let a = Appearance {
+            ink_tint: 0.0,
+            border_tint: 0.0,
             scheme: "forest".into(),
             style: Some("pro".into()),
             mode: "light".into(),
@@ -443,9 +446,9 @@ mod tests {
     }
 
     #[test]
-    fn the_frozen_format_four_default_is_studio() {
+    fn the_retired_format_four_default_selects_mono() {
         let theme = theme(&Appearance::default()).expect("drawable");
-        assert_eq!(theme.scheme(), Scheme::Studio);
+        assert_eq!(theme.scheme(), Scheme::Mono);
         assert_eq!(theme.mode(), Mode::Dark);
     }
 

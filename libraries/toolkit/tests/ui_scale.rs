@@ -17,7 +17,7 @@ fn close(actual: f32, expected: f32) {
 
 #[test]
 fn larger_text_scales_roles_buttons_and_content_without_spacing() {
-    for scheme in [design::Scheme::Studio, design::Scheme::Ocean] {
+    for scheme in [design::Scheme::Forest, design::Scheme::Ocean] {
         let base = Theme::for_context(design::DesignContext {
             scheme,
             ..Default::default()

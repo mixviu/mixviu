@@ -1,0 +1,257 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Both sections hash the exact line content from git grep, excluding its LF separator.
+-- Repeated fixture hashes record the number of occurrences allowed per path and rule.
+-- Escaped, encoded and backslash path forms are outside this check. For a version-shaped
+-- match, reword the text or add a fixture line entry.
+{
+  fixtures: [
+    {path: "engines/viu/src/dev_loop.rs", rule: "home-path",
+      reason: "Dev-loop diagnostic formatting test uses a synthetic home directory.",
+      lines: [
+        "7c8df2ae612dadcad186b441f89527c548bdf312b78357b35de6f60935ddd4f6"
+      ]},
+    {path: "engines/viud/tests/scene_template_test.mix", rule: "rfc1918",
+      reason: "WireGuard form fixtures exercise paired addresses and endpoints.",
+      lines: [
+        "bb030b94d29f6ced9abc194ff669ae9d7e454392ec8832d9c39d4b3033fb7ebb",
+        "bcfb22586310926c510437d46568fbb38ffd428894b67f8de5c36e5536d427d8",
+        "716eb4f0bb6333c2ca70663a7efca08609596b3e2910f3a346aafbcb1e27b7ec",
+        "29cf076dec705b951b16c33045a9131b5f22317901fd9ce405fab4b883b12084",
+        "e24ae649b79acdae830a964ccf0505f7a2cc40c3e73312036ec466cdff28686f"
+      ]},
+    {path: "libraries/bus/src/client/locate.rs", rule: "rfc1918",
+      reason: "Bus discovery tests parse node configs and derive WebSocket URLs.",
+      lines: [
+        "79417476ba27e21183bd2a966a741c4bba0ff58c6dae6d4add0e3059a1e78a01",
+        "292dadcbf107aff0e6708c3ff68693f11fb3a6006f4a0b9a6644eee5e1ff5ae7",
+        "9f0d487bbae48f9632e90e234707e7091ac41057773b05431ea1cbca11d9a4c9",
+        "ec8a0d8f68ecebfeb3acf1d3d336bb2e0535ba7b93b5edbc747343f86b2edd77",
+        "c987187c3b5bbbe2e1b1576608caefa61d4e5e876eed884a66a9751fa5f4288c",
+        "3d1e5c0bda168c151faa663430b02f9826495bb9b9c908ea71c0393b98bbba57",
+        "87f76078635aa9da37c56ff1136745bddcd69348de51c273068460e0691b4663",
+        "a3aaeff3fc6fcbc5dbf7484d659f4c8a4e467d6da14cb9911c94418d1507eb8d"
+      ]},
+    {path: "libraries/config/src/node.rs", rule: "home-path",
+      reason: "Node config lookup test uses a synthetic home directory.",
+      lines: [
+        "a9ccd76e9570ff4072b83afb61a73783459fc35fdbff0d832cd86c4b7f202ffe",
+        "c9813b8b067cf9b11d7b51f5f00d08dbc6abae5ae7678b9b9e3243d2135a2373"
+      ]},
+    {path: "libraries/daemon/src/listen/guard.rs", rule: "rfc1918",
+      reason: "Listener ACL tests exercise CIDR membership and rejection.",
+      lines: [
+        "464d4a5c2e25349609933738fc2b0dba5f559d556354c3bada5887c4afd1a22d",
+        "281c027577e1b594139f5dd542c3be4e260df11b2aceaa3ccfcf9c1b74106e9b",
+        "887b0a95f9fb8a09f45a64753273409fba35261f55a2584b8b0cfed8ef63e608",
+        "23460d08c5a60514f3ee44463a7f4d8e736809ae822e16a22effdd8cf07d35e6",
+        "a65b67371f96b4d5325eebfeebe953fb0d97dd3e21702f96a4073f740de0813c",
+        "07cb47da51df701c8529fc8c9a94a971f00bccd57791a4c854aee6fa363713a6",
+        "39a5cc73936ef7e69a61f341ab3b9cbbee639927e6895f1646810fd08418ec89",
+        "d8366e89daf8d3558de3949b95adee563f165610fab3d6686ec7e41efc070bba",
+        "edfdc71583a5c4c032d9edae9c9559a545acd96093789c5d3260dcf709914d44",
+        "7f50a0defd19a00e1a3f1157c88234d41300ebffc8cdf9ace3569a7122cc41e1",
+        "80cadb8505f3c5e612293030a67eb51d8abb0d4846e93e6e5c39a75524eafd2c",
+        "253ec2cdddb2d6b3de8a957f744e6291e87b0a5fb1c83100a169e25b21d90dda"
+      ]},
+    {path: "libraries/mix-shell/src/meta.rs", rule: "home-path",
+      reason: "Man page lookup tests use synthetic home directories.",
+      lines: [
+        "45c68006f1dc9f4d540b7d9f043c02b8c684fe20dbfdaebb304f8be4a0496106",
+        "35f13fe2b3e298dbab7c561752befbdff33c78539d09cea723b9a1bd11665afb",
+        "973beb595ddc42bdaf8408b766d89ff71d37684b36b0ee429af064abee149661",
+        "c33c79a572a3bb10e4cedadfdc99eccca4ebe4f5d5baf940ab5d7bbd7d0ed23a",
+        "aae560d01ed720d131c26f18a0e583380f63a80676f636160b23e46332c346c5",
+        "4667cbc7fc2e742d737bcee454118d80a2e9f4324e9cc0076192fb7fcb1bebfa",
+        "c33c79a572a3bb10e4cedadfdc99eccca4ebe4f5d5baf940ab5d7bbd7d0ed23a",
+        "4667cbc7fc2e742d737bcee454118d80a2e9f4324e9cc0076192fb7fcb1bebfa"
+      ]},
+    {path: "libraries/mix/tests/scripts/tilde_expansion.mix", rule: "hub-path",
+      reason: "Tilde expansion test compares a hub path with explicit home concatenation.",
+      lines: [
+        "970b9b4e5b41393426949b1a385998a5f9190e1fbf8f1cdf4a7ec5bb60e5be2a",
+        "5bfe07c3ce40a70b915745b9dc9c370f5f314f11d4a86d87242ae4d37988e711",
+        "6468c7d150f7c9c989a7fb5ba1af513e2f8287e229fe98915af5bbf037f6239d",
+        "278baf03b844d6f933bc0e3b433807835763f81721d8e8643dee9cde276468ea"
+      ]},
+    {path: "libraries/paths/src/layout_tests.rs", rule: "home-path",
+      reason: "Path layout tests exercise a non-UTF-8 home path.",
+      lines: [
+        "158c77c33d4c1131a67cf6261aaaa892ce709cc39432538a3b7c942e2a768726"
+      ]},
+    {path: "libraries/toolkit/tests/choose_bus_test.mix", rule: "home-path",
+      reason: "Chooser tests populate a synthetic home directory.",
+      lines: [
+        "11c3add92f0c70694c167778308b0b65f05d7613a3b809080f6afd3ca59cf1de"
+      ]},
+    {path: "services/blobd/src/citizen.rs", rule: "rfc1918",
+      reason: "Blob citizen tests assert byte-lane addresses and URLs.",
+      lines: [
+        "3c4084e3dc62920acdaa62fcf440cddbfe7f1246acaa661399f42cb905b9b0e0",
+        "41b8da44a28db57dc7e3b36baf3c2e9cb1b4be5d64ddae42ce3234fd768a2961",
+        "db953a5beaa9b90af9ad62da967d31ea4f373aa539569d0746ac0bea6552776d"
+      ]},
+    {path: "services/blobd/src/core/config.rs", rule: "rfc1918",
+      reason: "Blob config tests exercise byte-lane bind parsing.",
+      lines: [
+        "dfdafa6a56dcd36ea7ebfce2e1aa03638af1bab0bdaac31e85d93b38b9e722df",
+        "487f2afa48f1506c66a3fe152f8e9b73a103872192a1c89a8b54e034f75016a4",
+        "8aa4a5b148f4d956af925a3a61b8218fcef02b3b078b3914ab5a45b1f020ebd6"
+      ]},
+    {path: "services/blobd/src/fetch.rs", rule: "rfc1918",
+      reason: "Blob fetch tests verify the byte-lane bind in replies.",
+      lines: [
+        "8bb30402af0f83ed670d61ede1dba303ee015607ccc7b4ddc96a3e359850c2eb",
+        "1e67716feeff177ff8ac32f70e2777c738f82bdee66bc4ad940a9c0a57a5b080"
+      ]},
+    {path: "services/blobd/src/lane.rs", rule: "rfc1918",
+      reason: "Byte-lane bind tests distinguish mesh and other addresses.",
+      lines: [
+        "39f1c3c0684bdff2988bdfc6c017598c6e6c72bb5b04f42a40fbbbb77f789b0a",
+        "5bc13fb09a981164da9e7b8261933d404f9f8badfa88ea93cf8cadd20ba0a670",
+        "71cb5602c978e0f532a4a3d61dd5ab614614d8888c08980ee538f06445a6c69a",
+        "58df7713473117581d98b16752ea1dfcd4e7fb309e1cf9302e34d408260c3fad",
+        "17519cbf19600c0097468c3a7b312439d696a4f267dec56f6d55527f196c6929",
+        "609a819812e71ca594d64929cbc6b8b271ba34d06dfd36b2d693427659ffa44b",
+        "4c364ba733656e1335a470ea101563ed6f475343a6024f97bc0107365198e2f8"
+      ]},
+    {path: "services/blobd/src/props.rs", rule: "rfc1918",
+      reason: "Blob property tests report a fixture byte-lane bind.",
+      lines: [
+        "119d3120f483fc47c393f254077318fff65cc6f16b7e23e61eafad39d12b0205",
+        "bedd6472c44ebc52bcc91aa75cf37758c7343acbfc4fdf3242dbb07240cd01ec"
+      ]},
+    {path: "services/blobd/src/refusal.rs", rule: "rfc1918",
+      reason: "Blob refusal tests assert rendered byte-lane diagnostics.",
+      lines: [
+        "aec46890a8082a9b1bd8961747e89e6ac040869432845e764faa11e8ac4fb24e",
+        "683c7e557b34a3d28fd654f6f5e04d3d58c7d95555521b4411c9d299618ec710",
+        "7a915b1fc8739bdef75c5c0dda0da4407f00e7dccd752e90b609570e13f6a76d",
+        "cff3a4de9c8929170d447e09e9e8468f00abd5c02cc32b39f1ccb3c3072ebadf"
+      ]},
+    {path: "services/dlnad/tests/dlna_test.mix", rule: "rfc1918",
+      reason: "DLNA address tests cover LAN classification and invalid inputs.",
+      lines: [
+        "24467e8ac716a088767c38755da313909c0c17c0f7376a037bd3dc16a2d83ddd",
+        "2e1fe86c80f411ad1e5227e8cfa8d3a10492d9b33f5af458e2a714ec51c2f19a"
+      ]},
+    {path: "services/dnsd/crates/dns-core/tests/candidate_path.rs", rule: "rfc1918",
+      reason: "DNS tests adopt and validate candidate records.",
+      lines: [
+        "8e6d7cd8cb57f69ccad0756873a201240d20d98a5d969de2ae281e7afc3506ee",
+        "be5e5799eef29fe69f438f1ec8ba3a461df7f52e30c65939f7eb94c16f0fbe9d",
+        "eb2f71d49898f9c7fc8a6a13a597247a7c8f9f5cff87ca9b3adc02c47232d28e",
+        "083a331479831931f9ee1444f674cbb1710c7ee1b1548980c389999698bc9a1e",
+        "24e9a874078fd24b74079922c9c6ee68b2738b053455145d84134ab7e949b3cb",
+        "da08d2a1b23300577fc43ecc1e97ab3133efb1dec5ec4a04dc7815b9fd17ab36",
+        "025c6bae371809f81b4dfd12cf4bf16ceeaa7213c681c9cb07b7f7348e6056e5",
+        "fad7abd20abc462686fa6405ae8f7183411e33a716b3684bd723b94988ebebe8",
+        "e3b382e28efa1f5220ecd9b0cb06324b485d75a03906c753ea6820c65936320b",
+        "025c6bae371809f81b4dfd12cf4bf16ceeaa7213c681c9cb07b7f7348e6056e5",
+        "2ff5814827e5ee23418774e6d819d8cb6e1119b3143c0ddc86fb0d18bbcc4a2c",
+        "221a2487acff0bc21f20886c59e5be0d4b75d8d3a82ed8e72b88b1a630d39eba",
+        "1b852800fc53f58a8025b5c003b3d3f6a286e38330af0c37d814291885e8e238",
+        "26f3525a4b2571b7f19c4eba3afa0eff9f850a6dc30f0d430e0bed089cfce255",
+        "ff41f9ab68497aef3d77a2f379732bf565b2f9fbe70774b828f551270639a215",
+        "367ff32b1caa459f07f59c2746521b27c7afdfc180c224d33c4527147b0244bc",
+        "f642ec2629b97dfadb340c9bcc811b466d0f2c8453574fd0682cf69e4364d992",
+        "4f3c6b839276ec3c37deea481f50eb93d0b98557228e9190201f831ce22212b7",
+        "eb2727f114743d0e8de7eb5a7bde9ddd359854611adb0f2519244bda84b4170e",
+        "88b6bb735b5a3a37ab4617d132f46701465b1b6c359d1c3b8fce73ada6797b30"
+      ]},
+    {path: "services/dnsd/src/citizen.rs", rule: "rfc1918",
+      reason: "DNS citizen test classifies a synthetic mesh address.",
+      lines: [
+        "53f78b691b702dde1da63def3075344b252acae4acaca632ff0c69d600bb5fe8"
+      ]},
+    {path: "services/editd/tests/recovery.rs", rule: "home-path",
+      reason: "Recovery directory tests use synthetic home paths.",
+      lines: [
+        "2637f7df0c03701ace7047808097e5b7b3a0d99d5bc31efc64d66c11f4b656a6",
+        "85ce6f8ad29e501a0b684127771495b2e2fe53d7ebfafbe5986ba874d1362477",
+        "609c751e030b4760fd63d54eebc21f8658a0905b01c93cc7b711b6a538573936",
+        "fa65cf0548739360920c400245b4ac293f4577babbb33cddf90feecd7e8a13fa"
+      ]},
+    {path: "services/hostd/src/wg.rs", rule: "rfc1918",
+      reason: "WireGuard tests cover validation, rendered units and probe targets.",
+      lines: [
+        "de0d6462b00085a4296164327140c014a9dcd4e15a084032a359d4e2843d340e",
+        "6b76baacff1e8e42ad4b4a13e2196f60e65ce43a5d91fa8b916ed042d8d5e0fd",
+        "765bd40f8cc608a1348035ccf4b88adc0a12911c6d7aaad33d87487298230742",
+        "a5680012fe51889a94f8f504d0d645479aaf15a341175fafb8204003736a80a9",
+        "5dbb401cafa1985f49dbbf3e8c5bc3ead7d436f0b97855786c61bc67cbd97f06",
+        "abfa849949377120dabcbdc3688e2e9d33406fd649fb945fee98498126150d6e",
+        "e8c09cc10d310dc63865e67ce1123c68e050304fc16b01d1438efa0af0f8b138",
+        "9dc3b81437c924056cdec1882578e084f5c9a5af6f2fe4ad93aab0334f813f20",
+        "da90a0377fcbff7c68598791e8b3d1bc2dcac223807639b2f359c8ee51db67ab",
+        "7a143b80c65f07974abf85a690432e5584db8efd431c7907de9bafc297a8fa23",
+        "48ef81b94c7066aeefebac5b0268ef4f35d243a6737b0e362fff3df1b3ff1d27",
+        "475f9ff3f35ba6f5a8b37971e2044e2ad422ac1ed9abf1ced54fbe0efe2922d7",
+        "b57b8155f6fc19a737c8ed13339b5475b497b7ce6dde04b5dd1a3d68454f01b7",
+        "52e765fcfd44f962c5dc6f2a33924f343b8f2715f0fb905fd613722672060953",
+        "40eac928fd985214872c360d53b545d10a8478db9be21306c882a463dfebfc0e",
+        "6ff3d9fc363b9bcdcdbcd2e63ebcac1cbd1a2e1eb3902bfeca388cd13251e7bc",
+        "2ff86dded312e75fcb9a46dd6fe487e98be1c2eaca908da0f1e86b1ee2f58300",
+        "6b86f5cd0de56470d797fd2d14ec2e1d382b452a889bbf635faa5b9f34367d60",
+        "2e614cf8d2b2d25fe34a3566f9f6df717a7232f0946da5ff0a0d850df4249faa",
+        "43aff1153df96fbb0107c11158bbd051fa3eb56a99515621299d95fa317defdd",
+        "86f1abe64f72e281722eaf2720ce59f7a5388082549ae277da94e33eefc3ba3a",
+        "e777ae91ac6385d0875909ed732ea9401c3bb7f5ef3bdf56de4c0519bad75753",
+        "763b9bb3fb85599b568e1b21f3c94342c26e8ceb47a333db467abf25629adbbf",
+        "4073fac7140a5d73ac1c1e0be2c8c5e51972e9472d93582caf1a85d74f2c7e06",
+        "6db462bf4ad91ced71e5f67abbc64c6285f752f39df649317a2fe1d35adc5438",
+        "c7b329708f47cee3df04e389a6096ac60a66d327535d075de684e7911aa22e70",
+        "48268983969a4ce4eb703ad6718a4fe2185f655dd640a4c8d38e445111461c1d",
+        "f63f1e6cc5ba54440099f653918471a96d8e3c167040a729b1f02eaf02e38466",
+        "f79ef6b01a659ddcb555f2d3ce92b7d089093f0d2992a983d00e553292e10477",
+        "69057d3570a579880242c2d868d1c054ddd4c2a4f1ff6e39595e962704c38179",
+        "faea6f8f089a7045fcd4a13ca6e0b059af11a2954ad5810cffc23b1c8e6338ec",
+        "159eed57b34b371f91964e1ac11207e2eb001e3deeefd6f8cc4f9e8dc487ec9b",
+        "c6626654488e98529343a63a6814963a5453c019aaca0f1fbcf2995a0c6c1ec6",
+        "4cca022087c980bc8e0d67153ec98e81ebec481866d0b2971c5349834e059e8b",
+        "803448c3b581c7f47e02966a5f351930ae5cf6f242780244e9d919f4c256ecc0",
+        "1aeb9e60c2397a89d54899f9b7004d554f6b61a6196189a4b620a4182b540299",
+        "4a7095f3217041874f3b124c1fdf24b2c839aee95520f079c2731d4dcf5dbbf7",
+        "6cdc35805763ec903203e628fb7a87dc03295a6b7cc0238c70e1eda114a5d3cb",
+        "fac842db0081be809ac7b8875bd3eca0d36cfe3c853e1cb487e73eecc0854408"
+      ]},
+    {path: "services/maild/crates/maild-rules/src/dnsbl.rs", rule: "rfc1918",
+      reason: "DNSBL test checks reversed IPv4 query labels.",
+      lines: [
+        "4e87117db4444dbc7fe920324aa99f435c6c47b6750e0ee04a465165471bb31a"
+      ]},
+    {path: "services/portald/tests/chooser_bus_test.mix", rule: "home-path",
+      reason: "Portal chooser tests populate a synthetic home directory.",
+      lines: [
+        "a389fed2136f58c6a96ab853ef38e0107f6707ca459c3ad0c60db03ffa6bd148"
+      ]},
+    {path: "services/toolsd/tests/egress_test.mix", rule: "rfc1918",
+      reason: "Egress tests use private hosts as blocked input.",
+      lines: [
+        "93efbe5bbe766d26fd9c6f696f9573e78fd62aecfeba2a971c975eed47af0bf0"
+      ]},
+    {path: "services/toolsd/tests/trace_test.mix", rule: "rfc1918",
+      reason: "Trace tests use synthetic restricted endpoints.",
+      lines: [
+        "1d75ef5163f81c75442008fce63cd8487ec97a1f20b68b5eb639bd519eb79ec3",
+        "0d98d4d595355932c6b0aa2686cb46721cb89e89a24533a193df3ccaf22ecb2c"
+      ]},
+    {path: "services/webd/src/lib.rs", rule: "rfc1918",
+      reason: "Web listener tests recognise addresses from each private range.",
+      lines: [
+        "edc33e5ced8cf082e4577427257ed762e2d9d524922eb3036b9c51a31aa2dda5",
+        "782d717311e6c2c5b80fee38f289447d0a0c3aba79cd6c47d0f6a962ddf52a4c",
+        "ddedf4133a72fd3c08837fa11266d56960218983be8bf1254c578b265cb52e4b"
+      ]}
+  ],
+  debt: [
+    {path: "engines/mix/src/mesh.rs", sha256: "066bab60803a29081589923b627b512d319e0c1be9ef6899713aa54f79e78ee8",
+      reason: "Module documentation describes where the mesh secrets database lives.",
+      exit: "move the default out of the public tree (separate PR)"},
+    {path: "engines/mix/src/mesh.rs", sha256: "f60a6d7f5275c473e7b5c8a7747abfa0ddd3c644736eadd0c5d2275787bc68b0",
+      reason: "The mesh CLI uses this constant as its secrets database default.",
+      exit: "move the default out of the public tree (separate PR)"},
+    {path: "engines/mix/README.md", sha256: "d0e452ecf46f4d17e5e4f484984704d1292097eb695fb37a591e7b3e44786b77",
+      reason: "The CLI reference documents the mesh secrets database default.",
+      exit: "move the default out of the public tree (separate PR)"}
+  ]
+}

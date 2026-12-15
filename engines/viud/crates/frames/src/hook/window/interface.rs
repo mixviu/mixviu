@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use dispatcher::state::RedrawReason;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use protocols::window::find;
@@ -481,8 +481,22 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
             .and_then(|uuid| state.inner.comp.registry.id_for_uuid(uuid))
             .and_then(|id| state.inner.comp.registry.get(id))
             .is_none_or(|r| r.workspace() == Some(current));
-        if visible {
+        // Under pointer focus, mapping must not steal an existing keyboard
+        // target. The new drawable still maps on top. Explicit activations
+        // continue through activate_window independently of this map policy.
+        let pointer_focus = decor::window::focus_policy().follows
+            && state.state.seat.seat.get_pointer().is_some()
+            && state
+                .state
+                .seat
+                .seat
+                .get_keyboard()
+                .and_then(|k| k.current_focus())
+                .is_some();
+        if visible && !pointer_focus {
             activate_window(state, window.clone());
+        } else if visible {
+            world::state::raise_window(state, &window, false);
         }
     }
 

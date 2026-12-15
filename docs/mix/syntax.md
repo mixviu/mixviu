@@ -520,7 +520,7 @@ The order of checks (from `shell.rs`):
 2. **`$`-led line** → **Mix** (with a shell-chain fallback). A line beginning with `$` is your variable work.
 3. **First word is a Mix keyword** (`if for while loop function fn return select print eprint die try parse export alias break continue send address emit source sh label`) → **Mix**. Note `true`/`false`/`nil` are deliberately **not** in this list: as a line *head* they are shell commands, so a bare `false` at the prompt runs `/usr/bin/false` and exits **1** like every shell. The lexer still owns the literals inside Mix source (`$x = true`, `if $a == nil`); `nil` has no external binary, so it falls through to the Mix parse anyway.
 4. **First word is a REPL shell builtin** (`cd pushd popd history exit which type unalias jobs fg bg mix`) → **external command**. (A plain foreground `cd` also works inside `&&`/`||`/`;` chains — `cd /tmp && pwd` is intercepted in-process; see [shell-mode](shell-mode.md).)
-5. **First word is a tight-hyphenated command shape** (`mixos-comp`, `systemd-nspawn`, `weston-simple-dmabuf-egl`) → **external command**, whether or not it is on `$PATH`. This applies only to the statement head: it must start with an ASCII letter or `_`, contain a `-` with no surrounding whitespace, end with an ASCII letter/digit/`_`, and otherwise contain only ASCII letters/digits/`_`/`-`.
+5. **First word is a tight-hyphenated command shape** (`mix-comp`, `systemd-nspawn`, `weston-simple-dmabuf-egl`) → **external command**, whether or not it is on `$PATH`. This applies only to the statement head: it must start with an ASCII letter or `_`, contain a `-` with no surrounding whitespace, end with an ASCII letter/digit/`_`, and otherwise contain only ASCII letters/digits/`_`/`-`.
 6. **First word is found on `$PATH` or is a path** (`/`, `./`, `~/…`) → **external command** (the shell-first principle). If the head is a real program but the command line is malformed (e.g. a bad redirect), the shell tokenizer's error is surfaced.
 7. **Otherwise** → try to parse as **Mix**. If that parse succeeds it's Mix code; if it fails, a tie-break decides whether to surface the real Mix lex/parse error or report "command not found".
 
@@ -556,7 +556,7 @@ subtraction. PATH membership is not required, so a typo still names the complete
 command and exits 127:
 
 ```text
-$ mix -c 'mixos-comp --nested'       # runs one command named mixos-comp
+$ mix -c 'mix-comp --nested'       # runs one command named mix-comp
 $ mix -c 'alpha-no-such-command'
 mix: alpha-no-such-command: No such file or directory (os error 2)
 ```
@@ -680,17 +680,17 @@ and a valid Mix literal, so the parse reaches the assignment and condition 2
 fails. Once the parser has typed this error no head rule may reclassify the
 line; the same holds for a tight-hyphenated head (`zqx-foo && …`) and for
 `cd`. Those head rules still decide every line that does *not* carry a
-rejected assignment, so `mixos-comp --nested` and `true && cmd` remain shell
+rejected assignment, so `mix-comp --nested` and `true && cmd` remain shell
 as before. In a mixed sourced file, earlier shell lines execute normally
 before a later line's rejection aborts the `source`.
 
 One asymmetry predates this rule and is unchanged by it: the tight-hyphen head
 discriminator exists only in the `mix -c`/REPL classifier. A `source`d file
-reads `mixos-comp --nested` as the subtraction `"mixos" - "comp"` (the
-option becomes a comment) and fails with `cannot use 'mixos' as number` —
+reads `mix-comp --nested` as the subtraction `"mix" - "comp"` (the
+option becomes a comment) and fails with `cannot use 'mix' as number` —
 whether the file parses whole or falls back to per-line handling. Give such a
-head its full path (`/usr/bin/mixos-comp --nested`). Quoting it does **not**
-work: `"mixos-comp" --nested` is a discarded string followed by a comment, so
+head its full path (`/usr/bin/mix-comp --nested`). Quoting it does **not**
+work: `"mix-comp" --nested` is a discarded string followed by a comment, so
 the command silently never runs.
 
 ```mix

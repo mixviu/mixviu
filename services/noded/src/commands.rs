@@ -328,6 +328,25 @@ mod tests {
     }
 
     #[test]
+    fn hyphenated_service_props_manifest_is_retained() {
+        let names = [
+            "scene-chat.props.get",
+            "scene-chat.props.list",
+            "scene-chat.props.describe",
+            "example-rpc",
+        ];
+        let mut manifest = Manifest::default();
+        assert_eq!(
+            manifest.replace(&serde_json::to_string(&names).unwrap()),
+            "0"
+        );
+        assert_eq!(manifest.names.len(), names.len());
+        for name in names {
+            assert!(manifest.names.contains(name));
+        }
+    }
+
+    #[test]
     fn limits_refuse_whole_set_with_distinct_rc() {
         for (names, rc) in [
             (serde_json::json!(vec!["example.read"; 513]), "21"),
@@ -335,7 +354,6 @@ mod tests {
             (serde_json::json!(["a.b.c.d.e.f.g"]), "23"),
             (serde_json::json!(["example@invalid"]), "24"),
             (serde_json::json!(["example..read"]), "24"),
-            (serde_json::json!(["example-rpc"]), "24"),
             (serde_json::json!([""]), "24"),
             (serde_json::json!(["é"]), "24"),
             (serde_json::json!({}), "20"),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `zones.mix` loader (`strict_data.rs`) — the **pinned P1 schema**.
 //!
 //! Parsed via `mix::parse_data` (the mandated substrate

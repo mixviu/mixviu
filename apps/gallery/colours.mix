@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Pure inspector and coalesced write state; the host owns timers and Bus jobs.
+fn initial()
+  return {serial:0,owner:nil,pending:false,mode:nil,rows:[],status:"Open Colours to read the live palette.",identity:nil,tint:{serial:0,owner:nil,queue:{},inflight:{},intent:{},confirmed:{ink_tint:0,border_tint:0},status:"Live tint · contrast floors take priority."}}
+end
+fn changed($s,$effective,$mode)
+  $s.serial=$s.serial+1
+  -- Follow session is normally nil; also accept the action's session label.
+  $resolved=if $mode=="session" then $effective.mode else $mode ?? $effective.mode end
+  $s.mode=if contains(["dark","light"],$resolved) then $resolved else nil end
+  $s.pending=true;$s.rows=[];$s.identity=nil
+  $s.status="Reading colours…"
+  return $s
+end
+fn request($s,$binding)
+  $body={binding:$binding,detail:true}
+  if $s.mode!=nil then $body.mode=$s.mode end
+  return $body
+end
+fn decimal($n)
+  return to_string(round($n*1000)/1000)
+end
+fn badge($pair)
+  $unit=if $pair.kind=="lightness_delta" then "ΔL " else "ratio " end
+  return $pair.foreground.." / "..$pair.background.." "..$unit..decimal($pair.value).." ≥ "..to_string($pair.floor).." "..if $pair.pass then "PASS" else "FAIL" end
+end
+fn rows($detail)
+  $order=[];$grouped={};$labels={}
+  for $group in $detail.duplicates
+    $labels[$group[0]]="Identical: "..join($group,", ")
+    for $name in $group
+      push($order,$name);$grouped[$name]=true
+    end
+  end
+  for $name in sort(keys($detail.roles))
+    if not ($grouped[$name] ?? false) then push($order,$name) end
+  end
+  $out=[]
+  for $name in $order
+    $role=$detail.roles[$name]
+    $lch=$role.oklch
+    $badges=join(map($role.pairs,fn($p)=badge($p)),"   ·   ")
+    if $role.held ?? false then $badges="HELD · contrast or gamut limited the tint   ·   "..$badges end
+    push($out,{id:$name,cells:[],hex:$role.hex,name:$name.."   "..$role.hex.."   "..$role.origin,lch:"L "..decimal($lch[0]).."   C "..decimal($lch[1]).."   H "..decimal($lch[2]).."   α "..decimal($role.alpha),group:$labels[$name] ?? "",badges:$badges,failed:any($role.pairs,fn($p)=not $p.pass)})
+  end
+  return $out
+end
+fn complete($s,$owner,$rc,$answer)
+  if $s.owner!=$owner then return $s end
+  $s.owner=nil
+  -- A change during a read invalidates that reply; the caller starts the
+  -- one pending read after completion. No stale colours are published.
+  if $owner!=$s.serial then return $s end
+  if $rc!=0 then
+    $s.status="Colours unavailable: "..to_string($answer.message ?? $answer.status ?? "settingsd read failed")
+    return $s
+  end
+  $mode=$s.mode ?? "dark"
+  $palettes=$answer.palette
+  $palette=if type($palettes)=="map" then $palettes[$mode] else nil end
+  if type($palette)!="map" or type($palette.detail)!="map" then
+    $s.status="Colours unavailable: settingsd has no palette detail."
+    return $s
+  end
+  $s.rows=rows($palette.detail)
+  $s.tint.confirmed={ink_tint:$palette.detail.ink_tint ?? 0,border_tint:$palette.detail.border_tint ?? 0}
+  $s.identity={incarnation:$answer.incarnation,revision:$answer.revision}
+  $s.status=$palette.scheme.." / "..$palette.mode.." / "..$palette.contrast.." · "..to_string(len($s.rows)).." roles"
+  return $s
+end
+fn controls($s)
+  $out=$s.tint.confirmed
+  for $key in keys($s.tint.intent) $out[$key]=$s.tint.intent[$key] ?? 0 end
+  return $out
+end
+fn queue_tint($s,$key,$value)
+  if $key=="reset" then
+    $s.tint.queue={ink_tint:nil,border_tint:nil};$s.tint.intent={ink_tint:0,border_tint:0}
+  else
+    if not contains(["ink_tint","border_tint"],$key) or type($value)!="number" or $value<0 or $value>1 then raise("TINT_VALUE","Tint must be a number in 0..1") end
+    $current=controls($s)
+    if $current[$key]==$value then return $s end
+    $flying=contains(keys($s.tint.inflight),$key)
+    $settling=if $flying then $s.tint.inflight[$key] ?? 0 else $s.tint.confirmed[$key] end
+    if $value==$settling then
+      $s.tint.queue=delete($s.tint.queue,$key)
+      if $flying then $s.tint.intent[$key]=$value else $s.tint.intent=delete($s.tint.intent,$key) end
+    else
+      $s.tint.queue[$key]=$value;$s.tint.intent[$key]=$value
+    end
+  end
+  $s.tint.status=if $s.tint.owner!=nil or len(keys($s.tint.queue))>0 then "Applying tint…" else "Live tint · contrast floors take priority." end
+  return $s
+end
+fn take_write($s)
+  if $s.tint.owner!=nil or len(keys($s.tint.queue))==0 then return $s end
+  $s.tint.serial=$s.tint.serial+1;$s.tint.owner=$s.tint.serial
+  $s.tint.inflight=$s.tint.queue;$s.tint.queue={}
+  return $s
+end
+fn write_request($s,$binding,$operation)
+  $changes={};$reset=[]
+  for $key in keys($s.tint.inflight)
+    $path="appearance."..$key
+    if $s.tint.inflight[$key]==nil then push($reset,$path) else $changes[$path]=$s.tint.inflight[$key] end
+  end
+  return {binding:$binding,operation_id:$operation,changes:$changes,reset:$reset}
+end
+fn written($s,$owner,$rc,$answer)
+  if $s.tint.owner!=$owner then return $s end
+  for $key in keys($s.tint.inflight)
+    if $rc==0 then $s.tint.confirmed[$key]=$s.tint.inflight[$key] ?? 0 end
+    if not contains(keys($s.tint.queue),$key) then $s.tint.intent=delete($s.tint.intent,$key) end
+  end
+  $s.tint.owner=nil;$s.tint.inflight={}
+  $s.tint.status=if $rc==0 then "Live tint · contrast floors take priority." else "Tint refused: "..to_string($answer.message ?? $answer.status ?? "settingsd write failed") end
+  return $s
+end

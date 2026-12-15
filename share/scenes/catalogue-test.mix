@@ -83,7 +83,7 @@ try
   check(not has_file($groups, "lib", "popup-menu-test.mix"), "lib tests stay out of the catalogue")
   check(not has_file($groups, "panel", "status-test.mix"), "scene tests stay out of the catalogue")
   $dirs = map($groups, fn($g) = $g[0])
-  for $d in ["apps", "editor", "panel", "settings", "topbar", "volume"]
+  for $d in ["launcher", "editor", "panel", "settings", "topbar", "volume"]
     check(contains($dirs, $d), $d .. " is a catalogue scene")
   end
 

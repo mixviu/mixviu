@@ -5,7 +5,7 @@
 --
 --   MIX_DAILY_MEDIA   the media/ directory (default: the checkout's, ../../../media
 --                     from the entry script)
---   MIX_DAILY_HUB     the private hub (default: the defaults' hub, ~/.viu)
+--   MIX_DAILY_HUB     the private hub (default: the defaults' hub, ~/.local/share/mix/daily)
 --   MIX_DAILY_CONFIG  the override file (default: <hub>/media/config.conf.mix;
 --                     an explicitly named file must exist)
 $u = require("util.mix")

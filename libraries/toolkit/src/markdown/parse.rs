@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! pulldown-cmark's event stream folded into a [`Document`].
 //!
 //! Each container (quote, list item, table cell) is read by a recursive

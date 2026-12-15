@@ -1,4 +1,6 @@
 -- Selected-theme aliases, using only a temporary fixture tree.
+-- Keep the app catalogue data check on the existing CI icon-test path.
+require("app_icons_test.mix")
 $a = require("../scripts/lib/apps.mix")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-outline-icons.XXXXXXXX"]))
 fn fixture($path, $content)

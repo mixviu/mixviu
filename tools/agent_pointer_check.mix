@@ -1,6 +1,6 @@
 #!/usr/bin/env mix
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
 -- Focused native agent-pointer regression checks. Run on a CBC worker only.
 $packages = ["-p", "policy-host", "-p", "comp-model", "-p", "world", "-p", "viud", "-p", "headless", "-p", "comp-service"]

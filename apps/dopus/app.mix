@@ -383,9 +383,9 @@ on dopus.show
   if $state.headless then reply(10,json_encode({error_code:"UNAVAILABLE",message:"a headless instance has no window",reason:"headless"}));return end
   try
     $comp=$app_launch.comp ?? env("MIX_COMP_SERVICE","comp")
-    dp_comp_call($comp,"comp.window.wait",{match:{app_id:"dev.mixos.dopus"},until:"mapped",timeout_ms:10000})
+    dp_comp_call($comp,"comp.window.wait",{match:{app_id:"dev.mix.dopus"},until:"mapped",timeout_ms:10000})
     $windows=dp_comp_call($comp,"comp.windows.list",{}).windows
-    $own=filter($windows,fn($w)=$w.app_id=="dev.mixos.dopus" and $w.pid==viu_context().pid)
+    $own=filter($windows,fn($w)=$w.app_id=="dev.mix.dopus" and $w.pid==viu_context().pid)
     if len($own)==0 then raise("ACTIVATION","window not known to viud") end
     $target={id:$own[0].id,generation:$own[0].generation}
     $restored=dp_comp_call($comp,"comp.window.restore",$target)

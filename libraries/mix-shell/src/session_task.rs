@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Isolated supervised tasks (P4) — the second §5.2 execution mode.
 //!
 //! An interactive evaluation runs INSIDE the shell: it sees the shell's
@@ -171,7 +171,7 @@ impl SpawnFailed {
 static BASE_ENV: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
 
 /// Names carried through from the shell's startup environment, plus the fixed
-/// `TERM=dumb`. The MIXOS entries are the ones a child Mix needs to resolve
+/// `TERM=dumb`. The MIX entries are the ones a child Mix needs to resolve
 /// its own root, source and binaries; without them a source task could not find
 /// its prelude.
 const BASE_NAMES: &[&str] = &[
@@ -179,7 +179,7 @@ const BASE_NAMES: &[&str] = &[
     "USER",
     "PATH",
     "LANG",
-    "MIXOS",
+    "MIX",
     "MIX_SRC",
     "MIX_BIN",
     "MIX_ETC",

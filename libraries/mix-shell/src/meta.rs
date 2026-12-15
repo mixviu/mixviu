@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::env;
 use std::io::{Read, Write};
 use std::net::ToSocketAddrs;
@@ -456,7 +456,7 @@ Run `mix builtins` for the full remit of all {count} built-in functions
 - `mix builtins`        every builtin — name, signature, capability, description
 - `mix what <name>`     one-line lookup for any builtin or keyword
 - `mix man <topic>`     full manual page (built into this binary)
-- Manual online: https://mixos.dev/mix/
+- Manual online: https://mixviu.ai/mix/
 ",
         version = version,
         count = builtin_count(),
@@ -589,12 +589,12 @@ pub fn version_line(version: &str) -> String {
 /// The version line plus this build's provenance:
 /// `mix 0.89.0 (a1b2c3d4e5f6, built 2026-09-25T00:00:00Z)`, the sha suffixed
 /// `-dirty` when the tree was modified at compile time — the same shape as
-/// every other mixos binary (`buildinfo::BuildInfo::line`), except
+/// every other mix binary (`buildinfo::BuildInfo::line`), except
 /// that it names the binary `mix` rather than the crate.
 ///
 /// A semver alone is too weak a "what build is this?" signal — a forgotten
 /// bump hides a real change (the 2026-06-01 stale-binary incident, which is
-/// why `mixos-lib-buildinfo` exists). `--version` is the one place every
+/// why `mix-lib-buildinfo` exists). `--version` is the one place every
 /// operator and deploy gate looks, so it carries the hash.
 ///
 /// `build_info!()` must expand in THIS crate so the sha is mix-shell's own
@@ -1890,7 +1890,7 @@ fn cmd_help_overview() {
     println!("  mix logs SVC [-f]   Show service logs (journalctl, -f to follow)");
     println!();
     println!("Claude Bus port:");
-    println!("  mix claude-start    Start mixos-claude daemon (claude.sock)");
+    println!("  mix claude-start    Start mix-claude daemon (claude.sock)");
     println!("  mix claude-stop     Stop the Claude Bus port");
     println!("  mix claude-status   Check Claude port status");
 }
@@ -2304,11 +2304,11 @@ fn cmd_claude_port(action: &str) {
                 return;
             }
 
-            // Find mixos-claude binary
+            // Find mix-claude binary
             let candidates = [
-                format!("{}/target/release/mixos-claude", mix_src_str()),
-                format!("{}/target/debug/mixos-claude", mix_src_str()),
-                "mixos-claude".to_string(),
+                format!("{}/target/release/mix-claude", mix_src_str()),
+                format!("{}/target/debug/mix-claude", mix_src_str()),
+                "mix-claude".to_string(),
             ];
 
             let binary = candidates.iter().find(|p| {
@@ -2327,13 +2327,13 @@ fn cmd_claude_port(action: &str) {
                         .spawn()
                     {
                         Ok(child) => println!("Claude port started (pid {})", child.id()),
-                        Err(e) => eprintln!("Failed to start mixos-claude: {}", e),
+                        Err(e) => eprintln!("Failed to start mix-claude: {}", e),
                     }
                 }
                 None => {
-                    eprintln!("mixos-claude binary not found");
+                    eprintln!("mix-claude binary not found");
                     eprintln!(
-                        "Build it: cd {} && cargo build -p mixos-claude --release",
+                        "Build it: cd {} && cargo build -p mix-claude --release",
                         mix_src_str()
                     );
                 }
@@ -2594,7 +2594,7 @@ fn cmd_ping(service: &str) {
     }
 }
 
-const DEFAULT_MAN_URL: &str = "https://mixos.dev/mix";
+const DEFAULT_MAN_URL: &str = "https://mixviu.ai/mix";
 const MAN_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAN_CLOCK_SKEW_ALLOWANCE: Duration = Duration::from_secs(60);
 const MAN_CONNECT_TIMEOUT: Duration = Duration::from_millis(750);
@@ -2653,7 +2653,7 @@ fn man_page_url(base_url: &str, filename: &str) -> String {
 }
 
 /// The manual's source of truth lives in the checkout at
-/// `$MIX_ROOT/docs/mix` (also what mixos.dev/mix/ serves). With a known
+/// `$MIX_ROOT/docs/mix` (also what mixviu.ai/mix/ serves). With a known
 /// root that is the only candidate; without one, the documented default
 /// clone location is tried.
 fn man_dir_candidates(home: Option<&Path>, root: Option<&Path>) -> Vec<PathBuf> {
@@ -2682,7 +2682,7 @@ fn resolve_man_dir() -> PathBuf {
         .unwrap_or_else(|| {
             dirs.into_iter()
                 .next()
-                .unwrap_or_else(|| PathBuf::from(".mixos/mix"))
+                .unwrap_or_else(|| PathBuf::from(".mix/mix"))
         })
 }
 
@@ -2884,9 +2884,9 @@ fn print_man_not_found(topic: Option<&str>, base_url: &str) {
     topics.dedup();
     if topics.is_empty() {
         eprintln!("Browse the manual at {base_url}/");
-        eprintln!("Local fallback looked in $MIX_ROOT/docs/mix (default root ~/Projects/mixos).");
+        eprintln!("Local fallback looked in $MIX_ROOT/docs/mix (default root ~/Projects/mix).");
         eprintln!(
-            "Use MIX_MAN_SOURCE=local, or clone: git clone https://github.com/markc/mixos ~/Projects/mixos"
+            "Use MIX_MAN_SOURCE=local, or clone: git clone https://github.com/mixviu/mixviu ~/Projects/mixviu"
         );
     } else {
         eprintln!("Available topics: {}", topics.join(", "));
@@ -3491,7 +3491,7 @@ mod man_resolver_tests {
         // no root: the documented default clone location
         assert_eq!(
             man_dir_candidates(Some(Path::new("/home/tester")), None),
-            vec![PathBuf::from("/home/tester/Projects/mixos/docs/mix")]
+            vec![PathBuf::from("/home/tester/Projects/mix/docs/mix")]
         );
         assert!(man_dir_candidates(None, None).is_empty());
     }
@@ -3770,7 +3770,7 @@ mod builtins_introspection_tests {
         let h = help_overview_string("9.9.9");
         assert!(h.contains("mix builtins"), "must signpost `mix builtins`");
         assert!(h.contains("9.9.9"), "must show the version");
-        assert!(h.contains("mixos.dev/mix"), "must link the manual");
+        assert!(h.contains("mixviu.ai/mix"), "must link the manual");
         // The builtin *function* list is delegated to `mix builtins`, not
         // inlined here: a representative one-line description must be absent.
         assert!(

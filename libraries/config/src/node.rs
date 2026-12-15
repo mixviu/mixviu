@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Typed node and broker configuration over strict data. NodeConfigSearch
 //! supplies the same file search and read for URL, socket and account readers.
 pub use crate::webd::*;
@@ -240,7 +240,7 @@ pub struct TlsIdentityConfig {
 }
 
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 /// SPEC 13 §9a D2 broker-admission posture (slice 2-c-1). Per-node operator
 /// policy, set in `node.conf.mix` `[noded] admission`. **Default `off`** — a
@@ -516,7 +516,7 @@ pub struct ObserveConfig {
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 const ENV_VAR: &str = "MIX_NODE_CONFIG";
 
@@ -1122,7 +1122,7 @@ mod transplanted_tests {
     }
 
     #[test]
-    fn build_search_paths_mixos_etc_set_isolates() {
+    fn build_search_paths_mix_etc_set_isolates() {
         // The MIX_ETC isolation case — the original Medium finding.
         // When the caller has explicitly overridden the etc dir, we
         // do NOT silently fall through to the host's <system etc>.
@@ -1302,9 +1302,8 @@ mod transplanted_tests {
     fn load_from_reads_conf_mix() {
         // C11: `.conf.mix` is the only format; load_from reads it
         // directly with no upgrade-write.
-        let dir = std::env::temp_dir().join(format!("mix-node-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let conf_mix_path = dir.join("node.conf.mix");
         std::fs::write(
             &conf_mix_path,
@@ -1315,19 +1314,16 @@ mod transplanted_tests {
         let cfg = load_from(&conf_mix_path).expect("conf.mix load");
         assert_eq!(cfg.node, "alpha");
         assert_eq!(cfg.mesh_addr, "192.0.2.5");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn load_from_toml_is_hard_error() {
         // A `.toml` path now fails to parse as strict-data (no fallback).
-        let dir = std::env::temp_dir().join(format!("mix-node-toml-err-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let toml_path = dir.join("node.toml");
         std::fs::write(&toml_path, "node = \"alpha\"\nmesh_addr = \"192.0.2.5\"\n").unwrap();
         assert!(load_from(&toml_path).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1336,7 +1332,7 @@ mod transplanted_tests {
         // `letsencrypt_staging` (no underscore between *lets* and
         // *encrypt*) per every reference in
         // `_doc/planned/webd-vhosts*.md`, every in-source comment in
-        // `mixos-lib-daemon::tls`, and the on-disk meta-file names
+        // `mix-lib-daemon::tls`, and the on-disk meta-file names
         // (`account.letsencrypt_prod.meta.json`) the Phase 2 plan
         // reserves. Pinned here so a future refactor that swaps
         // the per-variant `#[serde(rename = ...)]` back to a

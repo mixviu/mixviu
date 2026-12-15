@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::*;
 use crate::{AppOverride, Desktop};
 use serde_json::{Value, json};
@@ -514,26 +514,26 @@ fn a_tunable_s_number_seals_in_one_form() {
     }
 }
 
-/// The default scheme is the derived `mixos`, compiled as `design` compiles
+/// The default scheme is the derived `mix`, compiled as `design` compiles
 /// it, and it is not today's `studio`.
 #[test]
-fn the_default_scheme_is_the_derived_mixos() {
+fn the_default_scheme_is_the_derived_mix() {
     let next = resolved(&Values::new());
     let desktop = &next["desktop"];
-    assert_eq!(desktop.scheme, "mixos");
+    assert_eq!(desktop.scheme, "mix");
     let doc = crate::resolve::parsed(design::EMBEDDED_DEFAULT_SOURCE).unwrap();
-    let mixos = match design::compile_design(
+    let mix = match design::compile_design(
         &doc,
         design::DesignContext {
-            scheme: design::Scheme::Mixos,
+            scheme: design::Scheme::Mix,
             ..Default::default()
         },
     ) {
         design::DesignCompileResult::Success(success) => success.candidate,
         design::DesignCompileResult::Fatal(f) => panic!("{:?}", f.diagnostics),
     };
-    assert_eq!(desktop.design, mixos.read_projection());
-    assert_eq!(desktop.accent, design::resolved_accent(&mixos));
+    assert_eq!(desktop.design, mix.read_projection());
+    assert_eq!(desktop.accent, design::resolved_accent(&mix));
     let today = crate::v1::resolve(&Desktop::default()).unwrap();
     assert_ne!(desktop.design, today["desktop"].design);
 }
@@ -541,10 +541,10 @@ fn the_default_scheme_is_the_derived_mixos() {
 /// Under an authored scheme the tints have no slot: they move nothing.
 #[test]
 fn tints_under_an_authored_scheme_change_nothing() {
-    let studio = [("appearance.scheme", json!("studio"))];
+    let studio = [("appearance.scheme", json!("mono"))];
     let base = crate::digest(&resolved(&values(&studio))).unwrap();
     let tinted = values(&[
-        ("appearance.scheme", json!("studio")),
+        ("appearance.scheme", json!("mono")),
         ("appearance.window_bg", json!("#20242aff")),
         ("appearance.text_tint", json!("#c0ffee")),
     ]);
@@ -557,7 +557,7 @@ fn tints_under_an_authored_scheme_change_nothing() {
 fn the_sealed_accent_is_the_chosen_one() {
     for mode in ["dark", "light"] {
         let swatch = resolved(&values(&[
-            ("appearance.scheme", json!("studio")),
+            ("appearance.scheme", json!("mono")),
             ("appearance.accent", json!("green")),
             ("appearance.mode", json!(mode)),
         ]));
@@ -569,7 +569,7 @@ fn the_sealed_accent_is_the_chosen_one() {
         );
     }
     let custom = resolved(&values(&[
-        ("appearance.scheme", json!("studio")),
+        ("appearance.scheme", json!("mono")),
         ("appearance.accent", json!("#3a7f2c")),
     ]));
     for (context, e) in &custom {

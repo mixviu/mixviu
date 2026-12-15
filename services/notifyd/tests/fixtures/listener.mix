@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- listener: a test citizen that records every notify.changed delivery as one
 -- line "<command> <id> <outcome kind or ->" in $NOTIFY_EVENTS.
 $file = env("NOTIFY_EVENTS")

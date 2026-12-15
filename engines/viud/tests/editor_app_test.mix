@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Real loader reducer + shipped planner, with explicit injected boundary I/O.
 $root=dirname(dirname(dirname(dirname(realpath($0)))))
 $loader=require("../scripts/lib/scenes.mix")
@@ -89,8 +89,8 @@ try
   check($s.rc==10 and $s.response.error_code=="SCENES_ARGUMENT","invalid view refused")
   $s.editor_app=true;$s.editor_frontend=$app;$s.services=["apps"]
   $s=$loader.request($s,"editor.open",{view:"arrange",scene:"panel",first_run:true})
-  check($s.rc==0 and $s.response.source=="application" and $s.response.launch.args.id=="dev.mixos.scene-editor","cold activation routes apps.launch")
-  check($s.response.launch.args.uris[0]=="mixos-scene-editor:arrange/panel" and $s.editor_first_run_pending and not $s.scenes.editor.dismissed,"cold activation preserves selection and waits for actual activation")
+  check($s.rc==0 and $s.response.source=="application" and $s.response.launch.args.id=="dev.mix.scene-editor","cold activation routes apps.launch")
+  check($s.response.launch.args.uris[0]=="mix-scene-editor:arrange/panel" and $s.editor_first_run_pending and not $s.scenes.editor.dismissed,"cold activation preserves selection and waits for actual activation")
   $s.services=["apps","scene-editor"]
   $s=$loader.request($s,"editor.open",{view:"installed",scene:"panel",first_run:true})
   check($s.rc==0 and $s.response.shown and $s.response.args.scene=="panel","warm activation forwards selection")

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Mix Scenes: the renderer-neutral document core.
 //!
 //! A scene is a `---` envelope of headers (`scene`, `name`, `citizen` and
@@ -351,6 +351,13 @@ fn check_window_declaration<'a>(
 // ambiguous author intent, so the legacy shorthand must go first.
 fn check_layout_declarations(id: &str, node: &RawNode, out: &mut Vec<Diagnostic>) {
     let ports = &node.ports;
+    if node.widget == "field" && ports.contains_key("fill") && ports.contains_key("width") {
+        out.push(Diagnostic::error(
+            "layout-conflict",
+            node.line,
+            format!("{id}: choose field fill or an explicit width"),
+        ));
+    }
     let explicit = ["grow", "shrink", "basis"]
         .iter()
         .any(|p| ports.contains_key(*p));
@@ -1071,7 +1078,11 @@ fn check_template(
     if !seen.insert(id.to_owned()) {
         return;
     }
-    if !["row", "column", "text", "spacer", "image", "list"].contains(&n.widget.as_str()) {
+    if ![
+        "row", "column", "text", "spacer", "image", "list", "control",
+    ]
+    .contains(&n.widget.as_str())
+    {
         o.push(Diagnostic::error(
             "invalid-template",
             n.line,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! P1 of the mix tokenizer fuzz/property corpus
-//! (_doc/planned/mix-tokenizer-fuzz-corpus.md in the mixos hub): property-based
+//! (_doc/planned/mix-tokenizer-fuzz-corpus.md in the mix hub): property-based
 //! coverage of the Mix LANGUAGE lexer and parser (distinct from the shell-dispatch
 //! tokenizer covered by P0 in `mix-shell`).
 //!

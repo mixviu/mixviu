@@ -52,7 +52,7 @@ run notifies nobody. The outcome is recorded in `status.json`.
 ## Configuration
 
 Public defaults are `media/config.default.conf.mix`. The real file is
-`<hub>/media/config.conf.mix` (hub from `MIX_DAILY_HUB`, default `~/.viu`) or
+`<hub>/media/config.conf.mix` (hub from `MIX_DAILY_HUB`, default `~/.local/share/mix/daily`) or
 whatever `MIX_DAILY_CONFIG` names; it is deep-merged over the defaults.
 `MIX_DAILY_MEDIA` names the `media/` directory when the service is
 installed away from a checkout. Pushing cut tags (`cut.push_tags`) is off by

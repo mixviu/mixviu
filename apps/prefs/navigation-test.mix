@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $n=require("navigation.mix")
-$s={values:{},ui:$n.initial_ui(),nav:$n.initial_nav(),section:"appearance",apps:[{app:"demo",category:"creative"},{app:"server",category:"mixos-server"}],notes:nil,notes_error:nil,notes_owner:nil,releases:"available",release_status:"",release_failed:false,release_busy:false,quitting:false}
+$s={values:{},ui:$n.initial_ui(),nav:$n.initial_nav(),section:"appearance",apps:[{app:"demo",category:"creative"},{app:"server",category:"mix-server"}],notes:nil,notes_error:nil,notes_owner:nil,releases:"available",release_status:"",release_failed:false,release_busy:false,quitting:false}
 $before=$s
 $hits=$n.search_view($s,"DENSITY")
 if $hits.query!="DENSITY" or not any($hits.hits,fn($h)=$h.page=="appearance" and $h.row=="density") then raise("SEARCH","Gold page-row target missing") end
@@ -14,7 +14,7 @@ $pages=require("pages.mix")
 $offline=$pages.open_page($s,"accessibility",nil)
 if $offline.nav.page!="appearance" or $offline.nav.drawer!="advanced" then raise("ALIAS","Legacy Accessibility must open Advanced before the catalogue arrives") end
 $s=$n.select_app($s,"server")
-if $s.ui.section!="software" or $s.nav.page!="software" or $s.ui.software_group!="mixos-server" or $s.ui.selected!="server" then raise("SELECT","Software selection did not open the app's group") end
+if $s.ui.section!="software" or $s.nav.page!="software" or $s.ui.software_group!="mix-server" or $s.ui.selected!="server" then raise("SELECT","Software selection did not open the app's group") end
 $v=$n.apps_view($s)
 if len($v.visible)!=1 or $v.visible[0].app!="server" then raise("GROUP","Software group filtering failed") end
 $s=$n.set_section($s,{name:"apps_term"})

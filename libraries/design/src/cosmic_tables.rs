@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The fixed tables of the COSMIC theme model: the two built-in 32-colour
 //! palettes, the accent swatch row, the density and roundness presets with
 //! their read-back rules, and the frosted-glass alpha map with its slider.

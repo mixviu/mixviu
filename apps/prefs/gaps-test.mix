@@ -1,0 +1,48 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix")
+$pages=require("pages.mix")
+$s=$core.initial("example")
+$s.catalog_all=viu_settings("describe").keys
+$s.catalog=filter($s.catalog_all,fn($k)=not contains($k.path,"<"))
+$s.role="authority";$s.stale=false;$s.incarnation="gaps";$s.revision="1";$s.nav.page="appearance"
+for $case in [{density:"compact",window:"0",panel:"Off"},{density:"comfortable",window:"0",panel:"Off"},{density:"spacious",window:"8",panel:"On"}]
+  $s.values=viu_settings("apply",{},{"appearance.density":$case.density},[]).values
+  $p=$pages.page_view($s,"appearance")
+  for $entry in [{id:"window_gaps",key:"window.gaps",auto:$case.window,values:[nil,0,4,8,12,16]},{id:"panel_gaps",key:"shell.panels.bottom.gap",auto:$case.panel,values:[nil,false,true]}]
+    $row=filter($p.sections[0].rows,fn($r)=$r.id==$entry.id)[0]
+    if $row==nil or $row.title==nil then raise("GAPS","Missing gap row") end
+    $browser=$pages.browser_row($s,$p,$row)
+    if $browser.kind!="choice" or not deep_eq(map($browser.choices,fn($c)=$c.value),$entry.values) then raise("GAPS","Gap options lost") end
+    if $browser.choices[0].label!="Auto ("..$entry.auto..")" or $browser.value!=nil then raise("GAPS","Auto must show the effective value") end
+    for $value in $entry.values
+      $write=$core.admitted($s,$entry.key,$value)
+      $keys=if $entry.id=="panel_gaps" then ["shell.panels.bottom.gap","shell.panels.left.gap","shell.panels.right.gap"] else [$entry.key] end
+      if $value==nil then
+        if not deep_eq($write.reset,$keys) or len(keys($write.changes))!=0 then raise("GAPS","Reset must return all row keys to Auto") end
+      else
+        if len($write.reset)!=0 or len(keys($write.changes))!=len($keys) then raise("GAPS","Write must be one transaction") end
+        for $key in $keys if not deep_eq($write.changes[$key],$value) then raise("GAPS","Explicit zero/false lost") end end
+      end
+      $applied=viu_settings("apply",$s.values,$write.changes,$write.reset)
+      if not $applied.ok then raise("GAPS","Write refused") end
+      $after=$s;$after.values=$applied.values
+      if not deep_eq($pages.stored($after,$entry.key),$value) then raise("GAPS","Choice did not survive settings apply") end
+    end
+  end
+end
+-- An authored value keeps Auto's label tied to density; queued density updates
+-- change it immediately, without an app restart or a second table in Mix.
+$s.values={"appearance.density":"compact","window.gaps":12,"shell.panels.bottom.gap":true}
+$s.nav.page="desktop"
+for $value in [true,nil]
+  $search=$core.admitted($s,"shell.panels.bottom.gap",$value,"appearance")
+  if len(keys($search.changes))+len($search.reset)!=3 then raise("GAPS","The Look row must group writes from search results too") end
+end
+$single=$core.admitted($s,"shell.panels.bottom.gap",false,"dock")
+if len(keys($single.changes))!=1 then raise("GAPS","The Dock page must retain its individual panel write") end
+$s.queue_changes={"appearance.density":"spacious"}
+if $pages.described_choices($s,"window.gaps")[0].label!="Auto (8)" then raise("GAPS","Auto label ignored queued density") end
+$s.queue_changes={"appearance.density":nil}
+if $pages.described_choices($s,"window.gaps")[0].label!="Auto (0)" then raise("GAPS","Reset density must restore comfortable") end
+print("prefs gaps: rows, density Auto labels, explicit writes and grouped resets pass")

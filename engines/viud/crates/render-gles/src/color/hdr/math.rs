@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The colour maths the HDR shaders run, in Rust: the transfer functions,
 //! primaries matrices and the BT.2390 tone-mapping curve. The GLSL in
 //! [`super::glsl`] is a transcription of these; the tests here are the oracle

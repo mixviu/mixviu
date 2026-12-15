@@ -120,6 +120,6 @@ fn missing_service_launches_once_and_never_retries_a_delivered_compose() {
     assert_eq!(calls.len(), 3);
     assert_eq!(calls[1].0, "apps");
     assert_eq!(calls[1].1, "apps.launch");
-    assert_eq!(calls[1].2["body"]["id"], "dev.mixos.email");
+    assert_eq!(calls[1].2["body"]["id"], "dev.mix.email");
     assert_eq!(calls[0].2, calls[2].2);
 }

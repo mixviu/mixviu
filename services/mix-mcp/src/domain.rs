@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Domain detection — resolves workspace paths to domain keys.
 //!
@@ -85,8 +85,8 @@ mod tests {
         let home = PathBuf::from("/home/user");
 
         assert_eq!(
-            path_to_domain(&PathBuf::from("/home/user/.mixos"), &home),
-            "mixos"
+            path_to_domain(&PathBuf::from("/home/user/.mix"), &home),
+            "mix"
         );
         assert_eq!(
             path_to_domain(&PathBuf::from("/home/user/.example"), &home),

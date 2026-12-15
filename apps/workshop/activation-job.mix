@@ -3,11 +3,11 @@
 on job.run
   $a=$event.args
   try
-    send $a.comp "comp.window.wait" body={match:{app_id:"dev.mixos.workshop"},until:"mapped",timeout_ms:10000} timeout=12
+    send $a.comp "comp.window.wait" body={match:{app_id:"dev.mix.workshop"},until:"mapped",timeout_ms:10000} timeout=12
     if $rc!=0 then raise("ACTIVATION",to_string($result)) end
     send $a.comp "comp.windows.list" body={}
     if $rc!=0 then raise("ACTIVATION",to_string($result)) end
-    $windows=filter($reply.windows ?? [],fn($w)=$w.app_id=="dev.mixos.workshop" and $w.pid==$a.pid)
+    $windows=filter($reply.windows ?? [],fn($w)=$w.app_id=="dev.mix.workshop" and $w.pid==$a.pid)
     if len($windows)==0 then raise("ACTIVATION","window not known to viud") end
     $window=$windows[0];$target={id:$window.id,generation:$window.generation}
     send $a.comp "comp.window.restore" body=$target

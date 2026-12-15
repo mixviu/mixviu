@@ -5,7 +5,7 @@
 # Plasma session; another desktop sharing the same home does not start it.
 [Unit]
 Description=MixViu settings export to KDE Plasma (exportd kde)
-Documentation=https://mixos.dev/exportd/
+Documentation=https://mixviu.ai/exportd/
 # The broker is the system noded.service, which a user unit cannot order
 # after; `mix --serve` is supervised and keeps retrying until it answers.
 After=noded.service graphical-session.target

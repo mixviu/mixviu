@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The evdev reader, on its own blocking thread. Two modes:
 //!
 //! - **observe** (safe): no grab, no re-emit, nothing fired; logs what each

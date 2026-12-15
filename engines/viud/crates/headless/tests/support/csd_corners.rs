@@ -12,10 +12,14 @@ impl Drop for Child {
 }
 
 fn request(bus: &Bus, command: &str, args: Value) -> Value {
+    service_request(bus, "settingsd", command, args)
+}
+
+fn service_request(bus: &Bus, service: &str, command: &str, args: Value) -> Value {
     let output = helper(
         "call",
         &bus.root,
-        &[command, &args.to_string(), "settingsd"],
+        &[command, &args.to_string(), service],
         Some(&bus.url),
     );
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -24,6 +28,31 @@ fn request(bus: &Bus, command: &str, args: Value) -> Value {
         Value::String(body) => serde_json::from_str(body).unwrap(),
         body => body.clone(),
     }
+}
+
+fn viu_command(bus: &Bus, process: &process::Process, label: &str) -> Command {
+    let log = fs::File::create(process.root.join(format!("{label}.log"))).unwrap();
+    let mut command = Command::new(binary("viu"));
+    command
+        .env("XDG_RUNTIME_DIR", &process.root)
+        .env("WAYLAND_DISPLAY", "wayland-headless-test")
+        .env("XDG_CONFIG_HOME", process.root.join("config"))
+        .env("XDG_STATE_HOME", process.root.join("state"))
+        .env(
+            "MIX_NODED_URL",
+            format!("unix://{}", bus.root.join("run/noded/bus.sock").display()),
+        )
+        .env("MIX_RUN", bus.root.join("run"))
+        .env("MIX_ETC", bus.root.join("etc"))
+        .env("MIX_VAR", bus.root.join("var"))
+        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+        .env("MIX_VIU_COMP_SERVICE", "comp-headless")
+        .env("MIX_INSTANCE", "headless-test")
+        .env("MIX_SETTINGS_INSTANCE", "headless-test")
+        .env("WGPU_BACKEND", "vulkan")
+        .stdout(log.try_clone().unwrap())
+        .stderr(log);
+    command
 }
 
 pub(super) fn apply(bus: &Bus, changes: Value) {
@@ -100,6 +129,168 @@ pub(super) fn settings(bus: &Bus) -> Child {
 }
 
 #[test]
+fn session_csd_outline_matches_panel_edge_pixels() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("csd-session-outline");
+    let _settings = settings(&bus);
+    apply(
+        &bus,
+        json!({"appearance.scheme":"crimson", "appearance.mode":"dark"}),
+    );
+    fs::write(
+        bus.root.join("etc/theme.conf.mix"),
+        design::EMBEDDED_DEFAULT_SOURCE,
+    )
+    .unwrap();
+    let scale = 2.5;
+    let mut process = process::spawn_session_transitions_size(
+        "csd-session-outline",
+        &bus.url,
+        &bus.root,
+        "3840x2160",
+        scale,
+    );
+    process.extend_watchdog(Duration::from_secs(90));
+    drop(connect(&mut process));
+    bus.ready();
+    let _host = Child(
+        viu_command(&bus, &process, "panel-outline")
+            .arg("--host")
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let ready = helper(
+            "call",
+            &bus.root,
+            &["shell.ping", "{}", "shell"],
+            Some(&bus.url),
+        );
+        if serde_json::from_slice::<Value>(&ready.stdout).is_ok_and(|r| r["rc"] == 0) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "panel host did not register");
+        thread::sleep(Duration::from_millis(20));
+    }
+    service_request(
+        &bus,
+        "shell",
+        "shell.scene.load",
+        json!({"source":
+            "---\nscene: 1\nname: outline-panel\ncitizen: headless-outline\nwindow: {\"kind\":\"edge\",\"edge\":\"top\",\"h\":40}\n---\n```mix\nroot: {widget: text, text: 'Panel edge reference'}\n```\n"
+        }),
+    );
+    service_request(
+        &bus,
+        "shell",
+        "shell.panel.mode",
+        json!({"edge":"top", "mode":"docked"}),
+    );
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/term");
+    let mut viu = Child(
+        viu_command(&bus, &process, "viu-outline")
+            .arg("run")
+            .arg(app)
+            .spawn()
+            .unwrap(),
+    );
+    let row = bus.window_for("mixviu.term", &mut []);
+    bus.call(
+        "comp.window.place",
+        place_args(&row, json!({"x":100,"y":100,"width":800,"height":500})),
+    );
+    bus.call("comp.window.focus", target(&row));
+    thread::sleep(Duration::from_millis(1500));
+    assert!(viu.0.try_wait().unwrap().is_none());
+    let row = bus.window_for("mixviu.term", &mut []);
+    let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
+    let surface = surfaces
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|s| s["app_id"] == "mixviu.term")
+        .expect("Term surface");
+    assert_eq!(
+        surface["decoration"], "client",
+        "must exercise CSD: {surface}"
+    );
+    let x = (row["window_x"].as_f64().unwrap() * scale).round() as usize;
+    let y = (row["window_y"].as_f64().unwrap() * scale).round() as usize;
+    let height = (row["window_height"].as_f64().unwrap() * scale).round() as usize;
+    for (scheme, mode, attach) in [
+        ("crimson", "dark", false),
+        ("crimson", "dark", true),
+        ("ocean", "light", false),
+    ] {
+        if attach {
+            let control = process.control.as_ref().unwrap();
+            control.send(b"A").unwrap();
+            let mut ack = [0];
+            control.recv(&mut ack).unwrap();
+            assert_eq!(ack, *b"A");
+        }
+        if mode == "light" {
+            apply(
+                &bus,
+                json!({"appearance.scheme":scheme, "appearance.mode":mode}),
+            );
+        }
+        let theme = theme::theme::Theme::for_context(design::DesignContext {
+            scheme: design::Scheme::from_name(scheme).unwrap(),
+            mode: design::Mode::from_name(mode).unwrap(),
+            ..Default::default()
+        });
+        let roles = design::roles::Roles::resolve(
+            theme.dictionary(),
+            theme.mode(),
+            theme.contrast(),
+            design::scale::DEFAULT_STRENGTH,
+            theme.accent().unwrap().to_linear(),
+        )
+        .unwrap();
+        let border = roles.panel("border").unwrap().to_srgba8();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let (w, _, pixels) = ppm(
+                &bus,
+                &process,
+                &format!("session-outline-{scheme}-{mode}-{attach}"),
+                None,
+            );
+            let outline = &pixels[((y + height / 2) * w + x) * 3..][..3];
+            let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
+            let top = surfaces
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|s| {
+                    s["role"] == "layer"
+                        && s["mapped"] == true
+                        && s["y"] == 0
+                        && s["height"].as_f64().is_some_and(|h| h > 10.0 && h < 200.0)
+                })
+                .expect("mapped top panel");
+            let panel_y = (top["height"].as_f64().unwrap() * scale).round() as usize - 1;
+            let panel = &pixels[(panel_y * w + 1000) * 3..][..3];
+            if outline == &border[..3] && panel == outline {
+                eprintln!(
+                    "SESSION_OUTLINE {scheme}/{mode} attached={attach} outline={outline:?} panel={panel:?}"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{scheme}/{mode} attached={attach}: outline={outline:?}, panel={panel:?}, border={border:?}; {row}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[test]
 fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     if !process::record_available() {
         return;
@@ -115,7 +306,22 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     let row = bus.window_for("csd-live-opaque", &mut [&mut opaque]);
     let x = row["window_x"].as_u64().unwrap() as usize;
     let y = row["window_y"].as_u64().unwrap() as usize;
-    // #549: the square outer pixel is the full Mono/light border (154);
+    let theme = theme::theme::Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::Mono,
+        mode: design::Mode::Light,
+        ..Default::default()
+    });
+    let roles = design::roles::Roles::resolve(
+        theme.dictionary(),
+        theme.mode(),
+        theme.contrast(),
+        design::scale::DEFAULT_STRENGTH,
+        theme.accent().unwrap().to_linear(),
+    )
+    .unwrap();
+    let [r, g, b, _] = roles.panel("border").unwrap().to_srgba8();
+    let square_border = [r, g, b];
+    // #549: the square outer pixel uses the panel edge's border role;
     // the rounded-away pixel exposes the shadow (15,17,21), not the client.
     // Same already-running compositor and client throughout both applies.
     for roundness in ["square", "round"] {
@@ -126,7 +332,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             let (w, _, pixels) = ppm(&bus, &process, roundness, None);
             let corner = &pixels[(y * w + x) * 3..][..3];
             if (roundness == "round" && super::osd::close_pixel(corner, [15, 17, 21]))
-                || (roundness == "square" && corner == [154, 154, 154])
+                || (roundness == "square" && corner == square_border)
             {
                 break;
             }

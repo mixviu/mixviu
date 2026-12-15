@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! mix-mcp — MCP server bridging Claude Code to the MixViu Bus.
 //!
@@ -652,7 +652,7 @@ struct LogSearchParams {
 struct ContextSearchParams {
     /// Natural language description of what you need context for
     query: String,
-    /// Project domain filter (e.g. "mixos", "example"). Empty = auto-detect from PWD.
+    /// Project domain filter (e.g. "mix", "example"). Empty = auto-detect from PWD.
     /// Set to "all" to search across all domains.
     #[serde(default)]
     domain: Option<String>,

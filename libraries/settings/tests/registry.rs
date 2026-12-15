@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The generated `settings.describe` against its golden: one key per line.
 //! A change to a key's kind, default, class, page or label shows here as a
 //! one-line diff. To accept a change, replace the golden with the text this
@@ -152,8 +152,8 @@ fn page_order_is_bounded_unique_and_retains_uninstalled_identifiers() {
 fn decorations_defaults_follow_registry() {
     let value = settings::registry::effective(&Default::default(), "window.decorations").unwrap();
     assert_eq!(value, design::RequestedDecorations::default().name());
-    // Prefs takes its defaults from settings.describe (#357), so the
-    // registry default above is the one Prefs shows; describe-test.mix
+    // prefs takes its defaults from settings.describe (#357), so the
+    // registry default above is the one prefs shows; describe-test.mix
     // covers that path.
 }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The mix shell. The `mix` engine (`engines/mix`) runs [`main`] with the shell
 //! profile; the `mixd` engine runs it with the service profile.
 
@@ -432,7 +432,7 @@ pub(crate) fn build_runtime() -> tokio::runtime::Runtime {
 /// killed evaluation as a successful nil.
 ///
 /// Inlined here so mix has no dependency on the cos-side
-/// `mixos-lib-daemon` crate; behaviour-parity with that crate's
+/// `mix-lib-daemon` crate; behaviour-parity with that crate's
 /// `shutdown_signal()`.
 async fn shutdown_signal() -> i32 {
     #[cfg(unix)]
@@ -703,7 +703,7 @@ fn print_help() {
 /// tests independent of their executable. An explicit override fails closed.
 fn resolve_term(
     override_bin: Option<std::ffi::OsString>,
-    mixos: Option<std::ffi::OsString>,
+    mix: Option<std::ffi::OsString>,
     installed_bin: impl FnOnce() -> std::path::PathBuf,
     mut lookup: impl FnMut(&Path) -> Option<std::path::PathBuf>,
 ) -> Result<std::path::PathBuf, String> {
@@ -715,7 +715,7 @@ fn resolve_term(
     // The Term frontend is searched in the development, installed
     // and PATH tiers. An explicit MIX_TERM_EXE still overrides them.
     for name in TERM_FRONTENDS {
-        if let Some(root) = &mixos
+        if let Some(root) = &mix
             && let Some(path) = lookup(&Path::new(root).join("bin").join(name))
         {
             return Ok(path);
@@ -1550,7 +1550,10 @@ fn run_command_line(
 /// uses the bare `<d>` token (SPEC-10 / SPEC 18 §3.1); `mix-` is the
 /// system-user prefix only.
 fn strip_mix_prefix(s: &str) -> String {
-    s.strip_prefix("mix-").unwrap_or(s).to_string()
+    s.strip_prefix("mix-")
+        .or_else(|| s.strip_prefix("mixos-"))
+        .unwrap_or(s)
+        .to_string()
 }
 
 /// Derive the Bus service name for `mix --serve`.
@@ -1632,7 +1635,7 @@ enum ServeOutcome {
 }
 
 /// Initialize serve-mode logging via the shared `logging` core
-/// (the bus logging crate every mixos daemon now uses): native
+/// (the bus logging crate every mix daemon now uses): native
 /// **journald** with correct PRIORITY + structured fields, and an
 /// automatic **stderr fallback** when no journal socket is present
 /// (dev / non-systemd). `RUST_LOG`-overridable. Replaces the old
@@ -1648,7 +1651,7 @@ enum ServeOutcome {
 ///
 /// Returns the `LogHandle`, which the caller MUST hold for the serve
 /// lifetime — it owns the subscriber guards and the live-reload handle;
-/// dropping it flushes. (Mix has no `mixos-lib-props-store`, so the
+/// dropping it flushes. (Mix has no `mix-lib-props-store`, so the
 /// live SPEC-12 `<svc>.log` swap that webd/maild get is not wired here;
 /// `RUST_LOG` + restart is the control surface until a Mix-native Bus
 /// command drives the reload handle via props-core.)
@@ -1663,9 +1666,9 @@ fn init_serve_tracing() -> logging::LogHandle {
     //     whichever binary runs the shell;
     //   * `mix` has `[lib] name = "mix"` → the WS6
     //     §3.4 panic marker + pump lines log under `mix::…`;
-    //   * `mixos-lib-client` has `[lib] name = "::bus::native_client"` → the
+    //   * `mix-lib-client` has `[lib] name = "::bus::native_client"` → the
     //     §3.3 `supervised_reconnect` replay marker;
-    //   * `mixos-lib-bus` has `[lib] name = "::bus"`.
+    //   * `mix-lib-bus` has `[lib] name = "::bus"`.
     // Verified end-to-end against the WS8 acceptance harness — do not
     // "tidy" these back to package names. `RUST_LOG` overrides it.
     //
@@ -1789,7 +1792,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
     // pump body therefore MUST execute inside a `LocalSet`; otherwise
     // the first async-handler arrival panics at the spawn site.
     let local = tokio::task::LocalSet::new();
-    rt.block_on(local.run_until(async {
+    let exit_code = rt.block_on(local.run_until(async {
         let stmts = {
             let mut lexer = mix::lexer::Lexer::new(&source);
             let tokens = match lexer.tokenize() {
@@ -2230,6 +2233,11 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
             }
         };
 
+        // Long-poll HTTP is cancellable process work, not a reason to spend
+        // the reply-drain grace waiting for a remote server. Leave the
+        // evaluator interruption flag alone so handler cleanup/replies work.
+        eval.cancel_http_for_shutdown();
+
         // Fence ordinary outbound work and reconnect publication, then remove
         // the registration while retaining the delivery-generation transport.
         // The bounded reply drain below completes before explicit socket close.
@@ -2369,7 +2377,14 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
             stats_io::flush_batch(stats);
         }
         exit_code
-    }))
+    }));
+    drop(local);
+    // ureq workers own Rust records only and cannot be aborted mid-syscall.
+    // Their evaluator waits are cancelled above; joining the blocking pool
+    // here would keep a cleanly stopped citizen alive until HTTP timeout.
+    // run_serve returns directly to process exit, which closes their sockets.
+    rt.shutdown_background();
+    exit_code
 }
 
 fn check_syntax(source: &str, filename: &str) -> i32 {
@@ -2992,8 +3007,8 @@ mod gui_tests {
     fn require_executable_image_rejects_non_elf_non_shebang() {
         use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("mix-gui-image-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let write_exec = |name: &str, bytes: &[u8]| {
             let p = dir.join(name);
             let mut f = fs::File::create(&p).unwrap();
@@ -3014,7 +3029,6 @@ mod gui_tests {
         assert!(require_executable_image(&bare).is_err());
         // A missing path is not launchable.
         assert!(require_executable_image(&dir.join("nope")).is_err());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The PATH tier's candidates must reach `which` as BARE names.
@@ -3150,6 +3164,16 @@ mod serve_name_tests {
         // Only the FIRST `mix-` is stripped (single strip_prefix).
         assert_eq!(strip_mix_prefix("mix-mix-x"), "mix-x");
         assert_eq!(strip_mix_prefix("mix-"), "");
+        assert_eq!(strip_mix_prefix("mixos-statecache"), "statecache");
+        assert_eq!(strip_mix_prefix("mixos-mixos-x"), "mixos-x");
+        assert_eq!(
+            derive_serve_name(Some("mixos-foo"), "/x/statecache.mix").unwrap(),
+            "foo"
+        );
+        assert_eq!(
+            derive_serve_name(None, "/opt/mix/mixos-statecache.mix").unwrap(),
+            "statecache"
+        );
     }
 
     #[test]

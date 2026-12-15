@@ -81,7 +81,7 @@ try
     'if len($state.failed) > 0 or not all(values($m.snapshots), fn($s) = len($s.comparisons) == 1 and $s.comparisons[0].matched and deep_eq($s.fixtures, $s.comparisons[0].fixtures)) then raise("TEST", "fresh/resumed build snapshots differ") end;' .. "\n" ..
     'print("fresh/resumed sampling after setup, test and atomic builds: PASS")'
   write_file($tmp .. "/sampling.mix", $sampling)
-  $result = run_argv([$mix, $tmp .. "/sampling.mix"], {cwd: $tmp, stderr: "stdout", timeout: 3})
+  $result = run_argv([$mix, $tmp .. "/sampling.mix"], {cwd: $tmp, env: {TEST_POOL_RETRY_REPORT: ""}, stderr: "stdout", timeout: 3})
   check($result.ok, "sampling point failed: " .. $result.stdout)
   print($result.stdout)
   -- Same-sized writes in the same second must invalidate the metadata cache.

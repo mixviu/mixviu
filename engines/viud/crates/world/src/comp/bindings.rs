@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Compositor key bindings, with independent key ownership on each seat.
 //!
 //! The filter ([`policy::bindings`]) runs in seat's keyboard path,

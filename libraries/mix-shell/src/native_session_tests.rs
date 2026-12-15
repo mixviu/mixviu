@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::*;
 use std::io::{Seek, Write};
 use std::os::unix::process::CommandExt;
@@ -833,7 +833,7 @@ async fn real_broker_challenge_expiry_recovers_without_a_lifecycle_notice() {
 /// ownership and peer-credential verification are unchanged by it.
 struct SlowEndpoint {
     path: std::path::PathBuf,
-    root: std::path::PathBuf,
+    _root: tempfile::TempDir,
     delay_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -843,18 +843,12 @@ impl SlowEndpoint {
         // The broker's own root is 0755 for the same reason: a 0700 ancestor
         // fails endpoint verification outright, which would look like a
         // profile problem rather than a fixture one.
-        let unique = format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(format!("mix-slow-session-{unique}"));
-        std::fs::create_dir(&root).unwrap();
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = root.join("bus.sock");
+        let root = tempfile::Builder::new()
+            .prefix("mix-slow-session-")
+            .tempdir()
+            .expect("create temporary test directory");
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = root.path().join("bus.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         listener.set_nonblocking(true).unwrap();
         let listener = tokio::net::UnixListener::from_std(listener).unwrap();
@@ -881,7 +875,7 @@ impl SlowEndpoint {
         });
         Self {
             path,
-            root,
+            _root: root,
             delay_ms,
         }
     }
@@ -893,12 +887,6 @@ impl SlowEndpoint {
             delay.as_millis() as u64,
             std::sync::atomic::Ordering::Release,
         );
-    }
-}
-
-impl Drop for SlowEndpoint {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

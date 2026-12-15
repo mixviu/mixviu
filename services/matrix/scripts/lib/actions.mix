@@ -13,6 +13,8 @@ fn list()
     spec("join", ["room"], {room: $TEXT}, false),
     spec("leave", ["room"], {room: $TEXT}, false),
     spec("history", ["room"], {room: $TEXT, limit: {type: "integer", minimum: 1, maximum: 100}}, true),
+    spec("timeline", ["room"], {room: $TEXT, limit: {type: "integer", minimum: 1, maximum: 100}, before: $TEXT}, true),
+    spec("read", ["room", "event"], {room: $TEXT, event: $TEXT}, false),
     spec("react", ["room", "event", "key"], {room: $TEXT, event: $TEXT, key: $TEXT}, false),
     spec("status", [], {}, true)
   ]
@@ -34,4 +36,10 @@ fn check_params($id, $params)
     if not has_key($params, $k) then raise("ARGUMENT", "required action parameter missing") end
   end
   if $id == "dm" and (not starts_with($params.user, "@") or not contains($params.user, ":")) then raise("ARGUMENT", "user must be a Matrix user ID") end
+end
+
+fn check_origin($id, $headers)
+  if contains(["history", "timeline", "read"], $id) and $headers.broker_origin != "local" then
+    raise("FORBIDDEN", "action requires the local operator")
+  end
 end

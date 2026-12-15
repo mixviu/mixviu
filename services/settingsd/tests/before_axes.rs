@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The sealed-profile upgrade rule (`format4::Record::upgrade`, then the
 //! format-5 migration), against a format-1 profile written by the settingsd
 //! before the style and framing keys (fixtures: a primary and its backup

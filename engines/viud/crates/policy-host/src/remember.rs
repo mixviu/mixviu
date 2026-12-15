@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! End-of-session capture only. No hooks, timers or topic publication.
+//! Existing session memory; also saved when user placement flags change.
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::{Value, json};
 use smithay::wayland::seat::WaylandFocus;
@@ -102,7 +102,7 @@ pub fn capture_windows(
                 world::comp::Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
             }
         };
-        rows.push(json!({"app_id":app_id,"title":record.title(),"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
+        rows.push(json!({"keep_above":record.keep_above(),"all_workspaces":record.all_workspaces(),"app_id":app_id,"title":record.title(),"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
     }
     Value::Object(apps)
 }

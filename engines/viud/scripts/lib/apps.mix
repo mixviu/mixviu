@@ -83,7 +83,10 @@ end
 
 fn place_valid($p)
   if type($p) != "map" then return false end
-  if len(filter(keys($p), fn($k) = not contains(["workspace", "placement", "slot", "output", "geometry", "ordinal"], $k))) > 0 then return false end
+  if len(filter(keys($p), fn($k) = not contains(["workspace", "placement", "slot", "output", "geometry", "ordinal", "keep_above", "all_workspaces"], $k))) > 0 then return false end
+  for $key in ["keep_above", "all_workspaces"]
+    if has_key($p, $key) and type($p[$key]) != "bool" then return false end
+  end
   if has_key($p, "ordinal") and (not is_int($p.ordinal) or $p.ordinal < 1 or $p.ordinal > 8) then return false end
   if has_key($p, "geometry") then
     $g = $p.geometry
@@ -377,7 +380,7 @@ fn default_theme()
   -- The self-contained image supplies its own default; explicit preferences
   -- above still win when the registry runs beside an existing desktop.
   for each $directory in icon_dirs()
-    if is_file($directory .. "/mixos/index.theme") then return "mixos" end
+    if is_file($directory .. "/mix/index.theme") then return "mix" end
   end
   if is_dir("/usr/share/icons/breeze") then return "breeze" end
   return "hicolor"
@@ -465,8 +468,18 @@ fn find_app($apps, $id)
   return nil
 end
 
+-- Menu policy is separate from desktop parsing and direct launch lookup.
+fn menu_visible($entry, $hidden)
+  return not $entry.no_display and not contains($hidden, $entry.id)
+end
+
 -- Keep in step with config::app_id: identity aliases, never launch policy.
+-- The old dev.mixos generation is an alias only: never rename it to dev.mix
+-- here, or the alias maps a name onto itself with the wrong offset.
+$BRAND_TAILS = ["", "-symbolic", ".svg", ".png", "-symbolic.svg"]
 fn canonical_app_id($id)
+  -- The brand mark: dev.mixos[tail] -> dev.mix[tail].
+  if starts_with($id, "dev.mixos") and contains($BRAND_TAILS, substr($id, 9)) then return "dev.mix" .. substr($id, 9) end
   -- The reference gallery's mixviu.gallery.<mode> is a different application.
   if starts_with($id, "mixviu.gallery.") and not contains(["desktop", "svg", "png"], substr($id, 15)) then return $id end
   if starts_with($id, "dev.mixos.") then return "dev.mix." .. substr($id, 10) end
@@ -488,6 +501,7 @@ end
 fn app_id_candidates($id)
   $key = canonical_app_id($id)
   $out = [$key]
+  if starts_with($key, "dev.mix") and contains($BRAND_TAILS, substr($key, 7)) then push($out, "dev.mixos" .. substr($key, 7)) end
   if starts_with($key, "dev.mix.") then
     $rest = substr($key, 8)
     push($out, "dev.mixos." .. $rest)
@@ -517,6 +531,7 @@ fn mimeapps_paths()
     for $desktop in split(env("XDG_CURRENT_DESKTOP"), ":")
       -- Desktop names are filenames, never paths supplied by a caller.
       if re_match($desktop, "^[A-Za-z0-9_-]+$") then push($paths, $dir .. "/" .. lower($desktop) .. "-mimeapps.list") end
+      if lower($desktop) == "mix" then push($paths, $dir .. "/mixos-mimeapps.list") end
     end
     push($paths, $dir .. "/mimeapps.list")
   end

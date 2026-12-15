@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The authoritative resolver (`resolver.rs`) — plan §4 / prompt §5.
 //!
 //! `resolve(&ZoneSnapshot, &Message) -> Message` — **exactly two

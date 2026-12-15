@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shm test client: four opaque quadrants. Cursor tests use the agent arrow.
 macro_rules! mapping_trace {
     ($($arg:tt)*) => {
@@ -97,6 +97,7 @@ pub struct State {
     pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
     pub keyboard_focus: Option<WlSurface>,
+    pub activated: bool,
     pub popup_done: u64,
     last_press: Option<(u32, WlSeat)>,
     last_enter: Option<(u32, WlPointer)>,
@@ -753,6 +754,30 @@ impl Pattern {
         self.buffer = buffer(&self.shm, &self.queue.handle(), w, h, |_, _| colour);
     }
 
+    #[allow(dead_code)] // Shared client; only the placement capture uses dialogs.
+    pub fn dialog(&mut self, name: &str, colour: u32) -> (WlSurface, XdgSurface, XdgToplevel) {
+        let qh = self.queue.handle();
+        let surface = self.compositor.create_surface(&qh, ());
+        let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
+        let top = xdg.get_toplevel(&qh, ());
+        top.set_app_id(name.into());
+        top.set_parent(Some(&self._top));
+        top.set_min_size(200, 160);
+        top.set_max_size(200, 160);
+        surface.commit();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.state.configured_surface.as_ref() != Some(&xdg) {
+            self.queue.roundtrip(&mut self.state).unwrap();
+            assert!(Instant::now() < deadline, "dialog configure timed out");
+        }
+        let buffer = buffer(&self.shm, &qh, 200, 160, |_, _| colour);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, 200, 160);
+        surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+        (surface, xdg, top)
+    }
+
     pub fn remap(&mut self) {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
@@ -841,6 +866,38 @@ impl Pattern {
         self._top.set_max_size(0, 0);
         self.surface.commit();
         self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
+    pub fn commit_configured_size(&mut self) {
+        let (width, height) = self.state.size;
+        self.xdg.set_window_geometry(0, 0, width, height);
+        self.buffer = buffer(&self.shm, &self.queue.handle(), width, height, |_, _| {
+            0xff336699
+        });
+        self.commit(true);
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
+    /// Offset zero names the live press; a nonzero offset is a stale-serial control.
+    pub fn request_move(&mut self, offset: u32) {
+        let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
+        self._top._move(&seat, serial.wrapping_add(offset));
+        self.conn.flush().unwrap();
+    }
+    pub fn request_foreign_move(&mut self, other: &Pattern) {
+        let serial = other.state.last_press.as_ref().expect("foreign press").0;
+        let seat = self.state.last_press.as_ref().expect("own seat").1.clone();
+        self._top._move(&seat, serial);
+        self.conn.flush().unwrap();
+    }
+    pub fn request_resize(&mut self, offset: u32) {
+        let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
+        self._top.resize(
+            &seat,
+            serial.wrapping_add(offset),
+            wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge::BottomRight,
+        );
+        self.conn.flush().unwrap();
     }
 
     pub fn fullscreen(&mut self, on: bool) {
@@ -1021,6 +1078,10 @@ impl Dispatch<XdgToplevel, ()> for State {
             states,
         } = event
         {
+            state.activated = states.chunks_exact(4).any(|bytes| {
+                u32::from_ne_bytes(bytes.try_into().unwrap())
+                    == xdg_toplevel::State::Activated as u32
+            });
             state.log_scale(ScaleEvent::Configure(
                 width,
                 height,

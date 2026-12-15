@@ -6,7 +6,7 @@ publish = false
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Shared infrastructure for mixos daemon services"
+description = "Shared infrastructure for mix daemon services"
 
 [package.metadata.mixviu]
 component = "daemon"

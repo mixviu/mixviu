@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Exec stdio routing that only tells the truth OUT OF PROCESS.
 //!
 //! Two claims here are about the *real* file descriptors 1 and 2 of the Mix
@@ -14,17 +14,10 @@
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-fn script_path(label: &str) -> std::path::PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock before epoch")
-        .as_nanos();
-    std::env::temp_dir().join(format!(
-        "mix-exec-stdio-{label}-{}-{nonce}.mix",
-        std::process::id()
-    ))
+fn script_path(dir: &std::path::Path, label: &str) -> std::path::PathBuf {
+    dir.join(format!("{label}.mix"))
 }
 
 /// Run `source` as a script and return `(stdout, stderr)`, failing rather than
@@ -49,7 +42,8 @@ fn run_script_with_setup_and_action(
     setup: impl FnOnce(&mut Command),
     after_spawn: impl FnOnce(&mut std::process::Child),
 ) -> (String, String) {
-    let path = script_path(label);
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let path = script_path(dir.path(), label);
     {
         let mut file = std::fs::File::create(&path).expect("write test script");
         file.write_all(source.as_bytes())
@@ -73,14 +67,12 @@ fn run_script_with_setup_and_action(
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = std::fs::remove_file(&path);
                 panic!("`{label}` did not finish within {guard:?} — it wedged");
             }
             None => std::thread::sleep(Duration::from_millis(20)),
         }
     }
     let out = child.wait_with_output().expect("collect output");
-    let _ = std::fs::remove_file(&path);
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -97,7 +89,8 @@ fn run_script_after_stdout_stall(
     guard: Duration,
     returned_marker: &std::path::Path,
 ) -> (String, String, bool) {
-    let path = script_path(label);
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let path = script_path(dir.path(), label);
     {
         let mut file = std::fs::File::create(&path).expect("write test script");
         file.write_all(source.as_bytes())
@@ -162,7 +155,6 @@ fn run_script_after_stdout_stall(
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = std::fs::remove_file(&path);
                 panic!("`{label}` did not finish within {guard:?} — it wedged");
             }
             None => std::thread::sleep(Duration::from_millis(20)),
@@ -171,14 +163,11 @@ fn run_script_after_stdout_stall(
     let _ = child.wait();
     let stdout = stdout_reader.join().expect("stdout reader panicked");
     let stderr = stderr_reader.join().expect("stderr reader panicked");
-    let _ = std::fs::remove_file(&path);
-    let output = (
+    (
         String::from_utf8_lossy(&stdout).into_owned(),
         String::from_utf8_lossy(&stderr).into_owned(),
         returned_while_stdout_stalled,
-    );
-    let _ = std::fs::remove_file(returned_marker);
-    output
+    )
 }
 
 fn fifo(path: &std::path::Path) {
@@ -250,7 +239,8 @@ fn stdin_writer_cannot_outlive_the_deadline() {
 /// PIPELINE_STDIO value has an empty `.stages` list.
 #[test]
 fn pipeline_pipe_setup_failure_cannot_run_an_earlier_stage() {
-    let witness = script_path("pipeline-preflight-witness");
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let witness = script_path(dir.path(), "pipeline-preflight-witness");
     let mut stages = vec![format!("[\"sh\", \"-c\", \"touch {}\"]", witness.display())];
     stages.extend((0..80).map(|_| "[\"cat\"]".to_string()));
     let source = format!(
@@ -291,8 +281,9 @@ fn pipeline_pipe_setup_failure_cannot_run_an_earlier_stage() {
 /// write-side opens with no reader fail promptly rather than blocking.
 #[test]
 fn fifo_route_opening_is_bounded_for_argv_and_pipeline() {
-    let input = script_path("route-input-fifo");
-    let output = script_path("route-output-fifo");
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let input = script_path(dir.path(), "route-input-fifo");
+    let output = script_path(dir.path(), "route-output-fifo");
     fifo(&input);
     fifo(&output);
     let source = format!(
@@ -310,8 +301,6 @@ fn fifo_route_opening_is_bounded_for_argv_and_pipeline() {
         output.to_string_lossy(),
     );
     let (stdout, stderr) = run_script("fifo-route-deadline", &source, Duration::from_secs(4));
-    let _ = std::fs::remove_file(&input);
-    let _ = std::fs::remove_file(&output);
     assert_eq!(
         stdout,
         "argv-in PROCESS_STDIO\npipeline-in PIPELINE_STDIO\nargv-out PROCESS_STDIO\npipeline-out PIPELINE_STDIO\n",
@@ -320,8 +309,9 @@ fn fifo_route_opening_is_bounded_for_argv_and_pipeline() {
 }
 
 fn fifo_eof_ack_case(label: &str, pipeline: bool) {
-    let route = script_path(&format!("{label}-fifo"));
-    let ack = script_path(&format!("{label}-ack"));
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let route = script_path(dir.path(), &format!("{label}-fifo"));
+    let ack = script_path(dir.path(), &format!("{label}-ack"));
     fifo(&route);
     let mut reader = Command::new("sh")
         .args([
@@ -361,8 +351,6 @@ fn fifo_eof_ack_case(label: &str, pipeline: bool) {
         let _ = reader.kill();
     }
     let _ = reader.wait();
-    let _ = std::fs::remove_file(&route);
-    let _ = std::fs::remove_file(&ack);
     assert_eq!(stdout, "true false\n", "stderr={stderr:?}");
 }
 
@@ -404,9 +392,10 @@ fn argv_without_deadline_waits_for_capture_eof() {
 /// later descendant output into the Mix process's real fd 1.
 #[test]
 fn abandoned_stream_reader_stops_teeing_after_return() {
-    let ready = script_path("abandoned-reader-ready");
-    let release = script_path("abandoned-reader-release");
-    let emitted = script_path("abandoned-reader-emitted");
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let ready = script_path(dir.path(), "abandoned-reader-ready");
+    let release = script_path(dir.path(), "abandoned-reader-release");
+    let emitted = script_path(dir.path(), "abandoned-reader-emitted");
     let command = format!(
         "setsid timeout 10 sh -c 'touch {}; while [ ! -e {} ]; do sleep 0.01; done; echo LATE; touch {}' & sleep 5",
         ready.display(),
@@ -430,9 +419,6 @@ fn abandoned_stream_reader_stops_teeing_after_return() {
         emitted = emitted.to_string_lossy(),
     );
     let (stdout, stderr) = run_script("argv-abandoned-live-tee", &source, Duration::from_secs(8));
-    for path in [&ready, &release, &emitted] {
-        let _ = std::fs::remove_file(path);
-    }
     assert_eq!(stdout, "AFTER true\nDONE\n", "stderr={stderr:?}");
 }
 
@@ -445,7 +431,8 @@ fn abandoned_stream_reader_stops_teeing_after_return() {
 #[test]
 #[cfg(target_os = "linux")]
 fn abandoned_in_flight_stream_write_cannot_follow_return() {
-    let returned_marker = script_path("argv-in-flight-returned");
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let returned_marker = script_path(dir.path(), "argv-in-flight-returned");
     let mut source = String::from(
         "run_argv([\"sh\", \"-c\", \"dd if=/dev/zero bs=131072 count=1 2>/dev/null; setsid sleep 2 & sleep 5\"], \
              {timeout: 0.5, stream: true})\n",
@@ -494,8 +481,9 @@ fn abandoned_in_flight_stream_write_cannot_follow_return() {
 /// on the replacement FIFO or a lost wake of the original reader into failure.
 #[test]
 fn input_fifo_wake_survives_path_replacement() {
-    let input = script_path("route-input-renamed-fifo");
-    let original = script_path("route-input-original-fifo");
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let input = script_path(dir.path(), "route-input-renamed-fifo");
+    let original = script_path(dir.path(), "route-input-original-fifo");
     fifo(&input);
     let source = format!(
         "$r = run_argv([\"true\"], {{stdin: {{file: {:?}}}, timeout: 0.3}})\n\
@@ -513,8 +501,6 @@ fn input_fifo_wake_survives_path_replacement() {
             fifo(&input);
         },
     );
-    let _ = std::fs::remove_file(&input);
-    let _ = std::fs::remove_file(&original);
     assert_eq!(stdout, "PROCESS_STDIO\n", "stderr={stderr:?}");
 }
 
@@ -524,7 +510,8 @@ fn input_fifo_wake_survives_path_replacement() {
 #[cfg(target_os = "linux")]
 #[test]
 fn timed_out_input_fifo_opens_do_not_leak_threads() {
-    let input = script_path("route-input-thread-count-fifo");
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let input = script_path(dir.path(), "route-input-thread-count-fifo");
     fifo(&input);
     let count =
         "run_argv([\"sh\", \"-c\", \"awk '/^Threads:/ {print $2}' /proc/$PPID/status\"]).stdout";
@@ -540,7 +527,6 @@ fn timed_out_input_fifo_opens_do_not_leak_threads() {
     ));
 
     let (stdout, stderr) = run_script("fifo-route-thread-count", &source, Duration::from_secs(4));
-    let _ = std::fs::remove_file(&input);
     let counts: Vec<usize> = stdout
         .lines()
         .filter(|line| !line.is_empty())

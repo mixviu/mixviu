@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The `mix` engine: the Mix shell profile. The service profile and the
 //! headless daemons are the `mixd` engine; the shell itself is the
 //! `mix-shell` library's `main`.

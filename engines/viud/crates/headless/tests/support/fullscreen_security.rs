@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::*;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
@@ -33,6 +33,14 @@ fn click(bus: &Bus, receiver: &mut Pattern, other: &mut Pattern) {
     assert_eq!(receiver.state.pointer_buttons, before + 2);
 }
 
+/// The compositor fixture reads this file on any loop turn and parses it at
+/// once, so it must appear whole: write beside it, then rename into place.
+fn put_request(path: &std::path::Path, request: &Value) {
+    let staged = path.with_extension("staged");
+    fs::write(&staged, serde_json::to_vec(request).unwrap()).unwrap();
+    fs::rename(&staged, path).unwrap();
+}
+
 pub(super) fn authority_fixture(
     process: &process::Process,
     app: &mut Pattern,
@@ -43,7 +51,7 @@ pub(super) fn authority_fixture(
         .join(format!("fullscreen-gap-{}", process.child.id()));
     let ack = path.with_extension("ack");
     let _ = fs::remove_file(&ack);
-    fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+    put_request(&path, &request);
     app.commit(false);
     let deadline = Instant::now() + Duration::from_secs(5);
     while !ack.exists() {
@@ -495,11 +503,7 @@ fn foreign_fullscreen_activation_is_refused_under_session_lock() {
             .join(format!("fullscreen-gap-{}", process.child.id()));
         let ack = path.with_extension("ack");
         let _ = fs::remove_file(&ack);
-        fs::write(
-            &path,
-            serde_json::to_vec(&json!({"id":row["id"],"activate":true})).unwrap(),
-        )
-        .unwrap();
+        put_request(&path, &json!({"id":row["id"],"activate":true}));
         app.commit(false);
         let deadline = Instant::now() + Duration::from_secs(5);
         while !ack.exists() {
@@ -614,14 +618,10 @@ fn output_gap_defers_then_main_loop_service_applies_and_list_agrees() {
         let path = process
             .root
             .join(format!("fullscreen-gap-{}", process.child.id()));
-        fs::write(
+        put_request(
             &path,
-            serde_json::to_vec(
-                &json!({"id":row["id"],"unset":mode == "unset","bus_unset":mode == "bus-unset"}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+            &json!({"id":row["id"],"unset":mode == "unset","bus_unset":mode == "bus-unset"}),
+        );
         app.commit(false); // Wake the real Wayland dispatch / output-outage fixture.
         let ack = path.with_extension("ack");
         let deadline = Instant::now() + Duration::from_secs(5);

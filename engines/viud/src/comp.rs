@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The native `comp` Bus service.
 //!
 //! comp-service owns the transport: a worker thread ("viud-port") with its own
@@ -493,7 +493,7 @@ impl Bus {
                     .all_world_spaces()
                     .iter()
                     .flat_map(|space| space.state.elements())
-                    .filter_map(decor::window::action_service)
+                    .filter_map(decor::window::chrome_service)
                     .collect(),
             );
         }

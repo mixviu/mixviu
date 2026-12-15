@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 #[path = "account.rs"]
 mod account;
 
@@ -235,6 +235,7 @@ struct Options<'a> {
     preferences: Option<serde_json::Value>,
     osd: bool,
     native_root: Option<&'a std::path::Path>,
+    keymap: Option<&'a std::path::Path>,
 }
 
 impl Default for Options<'_> {
@@ -253,6 +254,7 @@ impl Default for Options<'_> {
             preferences: None,
             osd: false,
             native_root: None,
+            keymap: None,
         }
     }
 }
@@ -272,6 +274,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         preferences,
         osd,
         native_root,
+        keymap,
     } = options;
     assert!(
         !label.is_empty(),
@@ -329,6 +332,9 @@ fn spawn_options(options: Options<'_>) -> Process {
     let log = root.join("viud.log");
     let stderr = fs::File::create(&log).unwrap();
     let mut command = Command::new(binary);
+    if let Some(keymap) = keymap {
+        command.env(world::comp::bindings::USER_KEYMAP_ENV, keymap);
+    }
     if label.starts_with("record-privacy-") || label.starts_with("fractional-") {
         command.env(paths::env::test::TEST_RECORD_FIXTURE, &root);
     }
@@ -438,7 +444,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         command
             .args(["--kms", "--kms-confirm", "--bus-service", "comp-headless"])
             .env("MIX_TEST_VIUD_SEAT_INACTIVE", seat.unwrap_or("1"))
-            .env("MIX_VIUD_OFFSCREEN_SIZE", "1280x720")
+            .env("MIX_VIUD_OFFSCREEN_SIZE", size)
             .env("MIX_VIUD_XWAYLAND", "0");
     } else {
         command.args(["--headless", "--size", size]);
@@ -651,6 +657,46 @@ pub fn spawn_native_size(label: &str, bus: &str, root: &std::path::Path, size: &
         bus: Some(bus),
         native_root: Some(root),
         size,
+        ..Options::default()
+    })
+}
+
+pub fn spawn_focus_policy(
+    label: &str,
+    bus: &str,
+    root: &std::path::Path,
+    keymap: &std::path::Path,
+    size: &str,
+    scale: f64,
+) -> Process {
+    spawn_options(Options {
+        label,
+        bus: Some(bus),
+        native_root: Some(root),
+        keymap: Some(keymap),
+        seat: Some("transitions"),
+        osd: label == "focus_background",
+        size,
+        scale,
+        ..Options::default()
+    })
+}
+
+#[allow(dead_code)]
+pub fn spawn_session_transitions_size(
+    label: &str,
+    bus: &str,
+    root: &std::path::Path,
+    size: &str,
+    scale: f64,
+) -> Process {
+    spawn_options(Options {
+        label,
+        bus: Some(bus),
+        native_root: Some(root),
+        seat: Some("transitions"),
+        size,
+        scale,
         ..Options::default()
     })
 }
