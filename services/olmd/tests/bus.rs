@@ -140,7 +140,8 @@ async fn every_verb_refuses_tcp_even_with_a_forged_principal_and_fences_other_na
     tokio::time::timeout(std::time::Duration::from_secs(2),async {
         while server.connection_generation()==generation || !server.is_connected() { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
     }).await.unwrap();
-    assert_ne!(server.native_context().await.unwrap().1,epoch);
+    let current_epoch = server.native_context().await.unwrap().1;
+    assert_ne!(current_epoch,epoch);
     let reconnected=native(&broker,"").await;
     let (rc,body,_)=reconnected.client().call_with_headers_raw("olm","olm.sync",&BTreeMap::new(),"{}").await.unwrap();
     assert_eq!(rc,10);assert!(body.contains("NOT_OWNER"));
@@ -154,9 +155,9 @@ async fn every_verb_refuses_tcp_even_with_a_forged_principal_and_fences_other_na
     reconnected.client().close().await;
     task.abort();
     let _ = task.await;
-    let epoch=server.native_context().await.unwrap().1;
-    let mut fresh=Registry::new(Config{token_file:secrets.join("token"),passphrase_file:passphrase,caller:"uid".into(),max_machines:1},root.clone(),uid,"test-node".into(),epoch).unwrap();
-    let principal=bus::native_session::BrokerPrincipal{version:bus::native_session::PrincipalVersion::V1,assurance:bus::native_session::Assurance::LocalUnix,owner_node:"test-node".into(),unix_uid:uid,unix_gid:uid,peer_pid:std::process::id(),broker_epoch:epoch,connection_id:HexBytes([42;16]),session:None};
+    // Dropping the receiver closes the supervisor; reuse the verified epoch.
+    let mut fresh=Registry::new(Config{token_file:secrets.join("token"),passphrase_file:passphrase,caller:"uid".into(),max_machines:1},root.clone(),uid,"test-node".into(),current_epoch).unwrap();
+    let principal=bus::native_session::BrokerPrincipal{version:bus::native_session::PrincipalVersion::V1,assurance:bus::native_session::Assurance::LocalUnix,owner_node:"test-node".into(),unix_uid:uid,unix_gid:uid,peer_pid:std::process::id(),broker_epoch:current_epoch,connection_id:HexBytes([42;16]),session:None};
     let (rc,body)=fresh.handle("olm.open",json!({"user_id":"@fixture:example.test","device_id":"FIRST"}),Some(&principal)).await;
     assert_eq!(rc,10);assert_eq!(body["error_code"],"NEW_DEVICE_REQUIRED");
     assert!(!olmd::store::machine_dir(&root,"@fixture:example.test","FIRST").exists());
