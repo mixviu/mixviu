@@ -17,8 +17,8 @@ Credit lines the authors ask for on their Commons pages (checked 2026-12-15):
 - `nepal-chola-lake.jpg`: "© Vyacheslav Argenberg".
 - `yosemite-mirror-lake.jpg`: Dietmar Rabich / Wikimedia Commons /
   "Yosemite National Park (CA, USA), Yosemite Valley, Mirror Lake -- 2022 -- 2814" /
-  CC BY-SA 4.0, with a link to the source page. The page also offers the
-  Free Art License 1.3; this set uses CC BY-SA 4.0.
+  CC BY-SA 4.0. The page also appreciates a link to the source page (given
+  in the table) and offers the Free Art License 1.3; this set uses CC BY-SA 4.0.
 - `zanskar-shila-tsarap.jpg`: name Timothy A. Gonsalves as the author.
 
 Notes:
