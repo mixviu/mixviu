@@ -421,16 +421,56 @@ fn mismatches_print_copyable_commands_and_receipts() {
 fn render_audio_options_offer_a_working_audio_command() {
     let root = fixture();
     refusal_hint(
-        run(root.path(), &["render", "audio.json", "--out", "mix.mp4", "--title", "Coast"]),
+        run(
+            root.path(),
+            &[
+                "render",
+                "audio.json",
+                "--out",
+                "mix.mp4",
+                "--title",
+                "Coast",
+            ],
+        ),
         "av audio audio.json --out mix.mp3 --title Coast",
     );
-    receipt(run(root.path(), &["audio", "audio.json", "--out", "mix.mp3", "--title", "Coast"]));
+    receipt(run(
+        root.path(),
+        &[
+            "audio",
+            "audio.json",
+            "--out",
+            "mix.mp3",
+            "--title",
+            "Coast",
+        ],
+    ));
 
-    let invalid = run(root.path(), &["audio", "audio.json", "--out", "mix.webm", "--aac-kbps", "999"]);
+    let invalid = run(
+        root.path(),
+        &[
+            "audio",
+            "audio.json",
+            "--out",
+            "mix.webm",
+            "--aac-kbps",
+            "999",
+        ],
+    );
     assert_eq!(invalid.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("--aac-kbps"));
     assert!(invalid.stdout.is_empty());
-    receipt(run(root.path(), &["audio", "audio.json", "--out", "mix.mp4", "--aac-kbps", "192"]));
+    receipt(run(
+        root.path(),
+        &[
+            "audio",
+            "audio.json",
+            "--out",
+            "mix.mp4",
+            "--aac-kbps",
+            "192",
+        ],
+    ));
 }
 
 #[test]
@@ -445,7 +485,10 @@ fn av_opus_extension_probes_and_decodes_as_webm() {
     );
     let probe = receipt(run(root, &["probe", "out.opus"]));
     assert_eq!(probe["tracks"][0]["codec"], "A_OPUS");
-    refusal_hint(run(root, &["decode", "out.opus"]), "av decode out.opus --wav out.wav");
+    refusal_hint(
+        run(root, &["decode", "out.opus"]),
+        "av decode out.opus --wav out.wav",
+    );
     receipt(run(root, &["decode", "out.opus", "--wav", "out.wav"]));
     assert_eq!(
         hound::WavReader::open(root.join("out.wav"))
@@ -465,7 +508,9 @@ fn foreign_ogg_opus_names_the_unsupported_format() {
     fs::write(root.path().join("foreign.ogg"), bytes).unwrap();
     for verb in ["probe", "decode"] {
         let result = run(root.path(), &[verb, "foreign.ogg"]);
-        assert!(String::from_utf8_lossy(&result.stderr).contains("Ogg Opus reading is unsupported"));
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("Ogg Opus reading is unsupported")
+        );
         refusal_hint(result, "ffmpeg -i foreign.ogg foreign.wav");
     }
 }
@@ -476,16 +521,23 @@ fn lame_fixture_keeps_head_alignment_and_sample_count() {
     let mp3 = include_bytes!("fixtures/lame-chirp.mp3");
     assert_eq!(&mp3[162..165], &[0x24, 0x04, 0xe0]); // 576 encoder delay, 1248 padding
     fs::write(root.path().join("lame.mp3"), mp3).unwrap();
-    receipt(run(root.path(), &["decode", "lame.mp3", "--wav", "lame.wav"]));
+    receipt(run(
+        root.path(),
+        &["decode", "lame.mp3", "--wav", "lame.wav"],
+    ));
     let wav = hound::WavReader::open(root.path().join("lame.wav")).unwrap();
     let samples: Vec<_> = wav.into_samples::<f32>().map(Result::unwrap).collect();
     assert_eq!(samples.len(), 12_000);
     let error = |offset: i32| {
-        samples[..2048].iter().enumerate().map(|(i, &actual)| {
-            let i = i as f64 + f64::from(offset);
-            let expected = (0.6 + 0.067 * i + 0.000005 * i * i).sin() * (15000.0 / 32768.0);
-            (f64::from(actual) - expected).powi(2)
-        }).sum::<f64>()
+        samples[..2048]
+            .iter()
+            .enumerate()
+            .map(|(i, &actual)| {
+                let i = i as f64 + f64::from(offset);
+                let expected = (0.6 + 0.067 * i + 0.000005 * i * i).sin() * (15000.0 / 32768.0);
+                (f64::from(actual) - expected).powi(2)
+            })
+            .sum::<f64>()
     };
     assert!(error(0) / 2048.0 < 0.002);
     assert!(error(0) < error(-1) && error(0) < error(1));

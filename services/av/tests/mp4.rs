@@ -528,8 +528,20 @@ fn audio_m4a_masters_probes_and_decodes() {
     );
     assert!(!root.join("segments.wav").exists());
     // Supply the rewritten media directly so this test needs no ffmpeg binary.
-    fs::copy(root.join("master.M4A"), nested.join("segments.m4a.rewritten.mp4")).unwrap();
-    receipt(&run(root, &["decode", "nested/segments.m4a.rewritten.mp4", "--wav", "segments.wav"]));
+    fs::copy(
+        root.join("master.M4A"),
+        nested.join("segments.m4a.rewritten.mp4"),
+    )
+    .unwrap();
+    receipt(&run(
+        root,
+        &[
+            "decode",
+            "nested/segments.m4a.rewritten.mp4",
+            "--wav",
+            "segments.wav",
+        ],
+    ));
 }
 
 #[test]

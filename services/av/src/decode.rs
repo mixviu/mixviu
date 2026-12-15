@@ -93,7 +93,11 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
                 let wav = Path::new(&input).with_extension("wav");
                 return Err(refusal(
                     error.to_string(),
-                    format!("ffmpeg -i {} {}", quote_arg(&input), quote_arg(wav.as_os_str())),
+                    format!(
+                        "ffmpeg -i {} {}",
+                        quote_arg(&input),
+                        quote_arg(wav.as_os_str())
+                    ),
                 ));
             }
             result => result?.ok_or("invalid audio input")?,
