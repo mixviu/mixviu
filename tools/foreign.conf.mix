@@ -44,6 +44,9 @@ foreign: {
   admitted: {
     "rav1d": {kind: "asm", via: "nasm", exit: "asm feature off (pure-Rust fallback)", only: ["media-av1", "av"], by: "Mark", on: "2026-11-14"},
     "rav1e": {kind: "asm", via: "nasm", exit: "asm feature off (pure-Rust fallback)", only: ["media-av1", "av"], by: "Mark", on: "2026-11-14"},
+    "craft-video": {kind: "rust", via: "av H.264 encoder and decoder", exit: "replace with an in-tree implementation or retire MP4 support", only: ["av"], by: "Mark", on: "2026-12-15"},
+    "craft-media": {kind: "rust", via: "av ISO BMFF muxer and demuxer", exit: "replace with an in-tree implementation or retire MP4 support", only: ["av"], by: "Mark", on: "2026-12-15"},
+    "craft-audio": {kind: "rust", via: "av AAC-LC encoder and decoder", exit: "replace with an in-tree implementation or retire MP4 support", only: ["av"], by: "Mark", on: "2026-12-15"},
     "pipewire-sys": {kind: "system", via: "pipewire (portald ScreenCast and media-out playback)", exit: "a pure-Rust PipeWire native-protocol client", only: ["portald", "media-out"], by: "Mark", on: "2026-12-03"},
     "libspa-sys": {kind: "vendored", via: "pipewire (portald ScreenCast and media-out playback); runs bindgen; compiles generated SPA inline shims and src/{type-info,command,node-command,meta}.c", exit: "a pure-Rust PipeWire native-protocol client", only: ["portald", "media-out"], by: "Mark", on: "2026-12-03"},
     "libspa": {kind: "vendored", via: "pipewire (portald ScreenCast and media-out playback); compiles upstream tests/pod.c", exit: "a pure-Rust PipeWire native-protocol client", only: ["portald", "media-out"], by: "Mark", on: "2026-12-03"}

@@ -72,4 +72,5 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # error-cleanup fix is unreleased. Switch to the crates.io release containing
 # the fix (1.1.1 or later) and remove this allow-git entry.
 # MailCraft: test-only dev-dependency of maild, pinned by rev.
-allow-git = ["https://github.com/UCSLabs/mailcraft", "https://github.com/markc/spamlite", "https://github.com/raphamorim/rio", "https://github.com/memorysafety/rav1d"]
+# craft-libs: av's pure-Rust H.264, AAC and MP4 dependencies, pinned by rev.
+allow-git = ["https://github.com/UCSLabs/mailcraft", "https://github.com/markc/spamlite", "https://github.com/raphamorim/rio", "https://github.com/memorysafety/rav1d", "https://github.com/storytold/craft-libs"]
