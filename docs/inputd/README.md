@@ -47,8 +47,11 @@ changed while a key is held applies from that key's next press.
 Use `--grab-keyboards --vt N` to intercept physical keyboards on VT N.
 inputd follows `/dev/input` changes and grabs keyboard interfaces, including
 the separate consumer-control or keyboard interfaces on composite devices.
-Pointer nodes and secondary interfaces with relative or absolute axes
-stay with the compositor. `--grab DEVICE` selects a specific event node.
+Standalone pointer nodes stay with the compositor. A grabbed node with
+relative, absolute or miscellaneous capabilities gets an
+`inputd passthrough <original name>` companion device. It forwards those
+events in their original report frames and disappears when the grab ends.
+`--grab DEVICE` selects a specific event node.
 `--grab-name NAME` selects the first available event node with that exact
 name. Both accept virtual keyboards such as keyd's. If the explicit device
 is missing or unavailable, inputd logs the reason and waits for it.
@@ -83,11 +86,10 @@ inputd logs a warning and sends one desktop notification through the Bus.
 
 ## Known limits
 
-The re-emitter carries keys. A full keyboard or explicitly selected mixed
-interface can also produce axes or scan codes that the re-emitter drops
-while grabbed. A secondary interface left with the compositor sends its
-keys there too. Automatic sibling detection needs a shared physical path
-or a recognised interface name.
+Automatic sibling detection needs a shared physical path or a recognised
+interface name. The companion carries axis and miscellaneous events,
+and key events use the shared virtual keyboard. Software consuming the
+companion sees its events on a separate evdev node.
 
 - **A key can stay down in the compositor.** If a key is pressed before the
   grab and released in the brief window while inputd checks, grabs and

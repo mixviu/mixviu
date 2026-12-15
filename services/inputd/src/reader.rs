@@ -666,7 +666,7 @@ fn log_devices(report: &Report, previous: Option<&Report>, devices: &[Candidate]
                         Some(
                             SkipReason::NotKeyboard
                                 | SkipReason::NotSelected
-                                | SkipReason::OwnKeyboard
+                                | SkipReason::OwnOutput
                         )
                     ))
         }) {
@@ -708,6 +708,7 @@ mod tests {
     struct FakeDevice {
         grabbed: bool,
         refuse_grab: bool,
+        passthrough: Option<Rc<RefCell<Vec<PassthroughAction>>>>,
     }
 
     impl GrabDevice for FakeDevice {
@@ -726,6 +727,35 @@ mod tests {
         fn drain(&mut self) -> io::Result<()> {
             Ok(())
         }
+
+        fn open_passthrough(&self) -> io::Result<Option<Box<dyn Emit>>> {
+            Ok(self.passthrough.as_ref().map(|log| {
+                log.borrow_mut().push(PassthroughAction::Opened);
+                Box::new(FakePassthrough(Rc::clone(log))) as Box<dyn Emit>
+            }))
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum PassthroughAction {
+        Opened,
+        Event(u16, u16, i32),
+        Closed,
+    }
+
+    struct FakePassthrough(Rc<RefCell<Vec<PassthroughAction>>>);
+
+    impl Emit for FakePassthrough {
+        fn emit(&mut self, kind: u16, code: u16, value: i32) -> io::Result<()> {
+            self.0.borrow_mut().push(PassthroughAction::Event(kind, code, value));
+            Ok(())
+        }
+    }
+
+    impl Drop for FakePassthrough {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push(PassthroughAction::Closed);
+        }
     }
 
     #[derive(Default)]
@@ -739,6 +769,67 @@ mod tests {
     }
 
     #[test]
+    fn desk4_composites_keep_wheel_frames_and_drop_companions_on_vt_switch() {
+        use crate::devices::tests::fixture_caps;
+        use crate::grab::{EV_ABS, EV_MSC, EV_REL, EV_SYN, SYN_DROPPED, SYN_REPORT};
+        use PassthroughAction::{Closed, Event, Opened};
+
+        let now = Instant::now();
+        let mut readers = Readers::new(FakeOutput::default(), Some(vec![5]), Some(5));
+        let inventory = discovery::parse(FIXTURE);
+        let resolver = inputd_core::Resolver::new(inputd_core::default_keymap());
+        let mouse = Rc::new(RefCell::new(Vec::new()));
+        let flow = Rc::new(RefCell::new(Vec::new()));
+        let nodes = discovery::candidates(&inventory, Some(&Selection::Keyboards), fake_node);
+        readers.update(nodes, now, |node| {
+            let passthrough = match node {
+                "/dev/input/event15" => Some(Rc::clone(&mouse)),
+                "/dev/input/event5" => Some(Rc::clone(&flow)),
+                _ => None,
+            };
+            if passthrough.is_some() {
+                let caps = fixture_caps(node);
+                assert_eq!(caps.rel, 1 << 6 | 1 << 12);
+                assert_eq!(caps.msc, 1 << 4);
+            }
+            Ok(FakeDevice { passthrough, ..FakeDevice::default() })
+        }).unwrap();
+        for node in ["/dev/input/event15", "/dev/input/event5"] {
+            assert!(readers.report().grabbed.iter().any(|d| d.node == node));
+            let grabber = &mut readers.live.get_mut(node).unwrap().grabber;
+            grabber.events(&resolver, &[
+                (EV_MSC, 4, 0x70004),
+                (EV_KEY, 30, 1),
+                (EV_REL, 6, 1),
+                (EV_REL, 12, 120),
+                (EV_ABS, 32, 2),
+                (EV_SYN, SYN_REPORT, 0),
+                (EV_REL, 6, 7),
+                (EV_SYN, SYN_DROPPED, 0),
+                (EV_SYN, SYN_REPORT, 0),
+            ]).unwrap();
+            grabber.events(&resolver, &[(EV_REL, 6, 8)]).unwrap();
+        }
+        readers.console(Some(4), now).unwrap();
+        assert!(readers.report().grabbed.is_empty());
+        for (node, log) in [("/dev/input/event15", mouse), ("/dev/input/event5", flow)] {
+            let grabber = &mut readers.live.get_mut(node).unwrap().grabber;
+            grabber.events(&resolver, &[(EV_REL, 6, 9), (EV_SYN, SYN_REPORT, 0)]).unwrap();
+            assert_eq!(*log.borrow(), [
+                Opened, Event(EV_MSC, 4, 0x70004), Event(EV_REL, 6, 1), Event(EV_REL, 12, 120),
+                Event(EV_ABS, 32, 2), Event(EV_SYN, SYN_REPORT, 0), Closed,
+            ]);
+            grabber.console(Some(5), now).unwrap();
+            assert_eq!(log.borrow().last(), Some(&Opened));
+            grabber.shutdown().unwrap();
+            assert_eq!(log.borrow().last(), Some(&Closed));
+        }
+        assert_eq!(readers.out.0.borrow().device.0.iter().filter(|e| e.0 == EV_KEY).copied().collect::<Vec<_>>(), [
+            (EV_KEY, 30, 1), (EV_KEY, 30, 0),
+        ]);
+    }
+
+    #[test]
     fn without_a_vt_filter_the_grab_is_taken_and_held() {
         let now = Instant::now();
         let mut readers = Readers::new(FakeOutput::default(), None, None);
@@ -746,7 +837,7 @@ mod tests {
         let devices = || {
             discovery::candidates(
                 &inventory,
-                Some(&Selection::Path("/dev/input/event3".into())),
+                Some(&Selection::Path("/dev/input/event1".into())),
                 fake_node,
             )
         };
@@ -758,11 +849,11 @@ mod tests {
         readers
             .update(devices(), now, |_| panic!("already open"))
             .unwrap();
-        assert_eq!(readers.report().grabbed[0].node, "/dev/input/event3");
+        assert_eq!(readers.report().grabbed[0].node, "/dev/input/event1");
         assert!(
             readers
                 .live
-                .get_mut("/dev/input/event3")
+                .get_mut("/dev/input/event1")
                 .unwrap()
                 .grabber
                 .device_mut()
@@ -774,7 +865,7 @@ mod tests {
     fn open_and_grab_failures_recover_on_retry_deadlines() {
         let now = Instant::now();
         let inventory = discovery::parse(FIXTURE);
-        let selection = Selection::Path("/dev/input/event3".into());
+        let selection = Selection::Path("/dev/input/event1".into());
         let devices = || discovery::candidates(&inventory, Some(&selection), fake_node);
         let mut readers = Readers::new(FakeOutput::default(), None, None);
         readers
@@ -818,7 +909,7 @@ mod tests {
         let now = Instant::now();
         let mut readers = Readers::new(FakeOutput::default(), None, None);
         let inventory = discovery::parse(FIXTURE);
-        let selection = Selection::Path("/dev/input/event3".into());
+        let selection = Selection::Path("/dev/input/event1".into());
         let resolver = inputd_core::Resolver::new(inputd_core::default_keymap());
         let devices = discovery::candidates(&inventory, Some(&selection), fake_node);
         readers
@@ -826,7 +917,7 @@ mod tests {
             .unwrap();
         readers
             .live
-            .get_mut("/dev/input/event3")
+            .get_mut("/dev/input/event1")
             .unwrap()
             .grabber
             .event(&resolver, EV_KEY, 30, 1)
@@ -858,7 +949,7 @@ mod tests {
                 "no event node named",
             ),
             (
-                Selection::Path("/dev/input/event20".into()),
+                Selection::Path("/dev/input/event16".into()),
                 "inputd re-emitter",
             ),
         ] {
@@ -884,7 +975,7 @@ mod tests {
         let inventory = discovery::parse(FIXTURE);
         let at = inventory
             .iter()
-            .find(|d| d.node == "/dev/input/event3")
+            .find(|d| d.node == "/dev/input/event1")
             .unwrap()
             .clone();
         let flow = inventory

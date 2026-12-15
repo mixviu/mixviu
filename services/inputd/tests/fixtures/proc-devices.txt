@@ -1,63 +1,63 @@
-I: Bus=0003 Vendor=0000 Product=0000 Version=0111
+I: Bus=0003 Vendor=18f8 Product=0f97 Version=0110
 N: Name="USB OPTICAL MOUSE "
-P: Phys=usb-0000:00:14.0-2/input0
-S: Sysfs=/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.0/0003:0000:0000.0001/input/input7
+P: Phys=usb-0000:bd:00.4-1.2/input0
+S: Sysfs=/devices/pci0000:00/0000:00:08.1/0000:bd:00.4/usb3/3-1/3-1.2/3-1.2:1.0/0003:18F8:0F97.0009/input/input26
 U: Uniq=
-H: Handlers=mouse2 event7
+H: Handlers=mouse2 event7 
 B: PROP=0
 B: EV=17
-B: KEY=70000 0 0 0 0
-B: REL=103
+B: KEY=1f0000 0 0 0 0
+B: REL=903
 B: MSC=10
 
-I: Bus=0003 Vendor=0000 Product=0000 Version=0111
+I: Bus=0003 Vendor=18f8 Product=0f97 Version=0110
 N: Name="USB OPTICAL MOUSE  Keyboard"
-P: Phys=usb-0000:00:14.0-2/input1
-S: Sysfs=/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.1/0003:0000:0000.0002/input/input15
+P: Phys=usb-0000:bd:00.4-1.2/input1
+S: Sysfs=/devices/pci0000:00/0000:00:08.1/0000:bd:00.4/usb3/3-1/3-1.2/3-1.2:1.1/0003:18F8:0F97.000A/input/input27
 U: Uniq=
-H: Handlers=sysrq kbd event15
+H: Handlers=sysrq kbd event15 
 B: PROP=0
 B: EV=10001f
-B: KEY=1000000000000 0 10000000
-B: REL=40
+B: KEY=733eff 0 0 483ffff17aff32d bfd4444600000000 1 130ff38b17c000 677bfad9415fed e09effdf01cfffff fffffffffffffffe
+B: REL=1040
 B: ABS=100000000
 B: MSC=10
 
 I: Bus=0003 Vendor=05ac Product=024f Version=0111
 N: Name="Compx Flow84@Lofree"
-P: Phys=usb-0000:00:14.0-3/input0
-S: Sysfs=/devices/pci0000:00/0000:00:14.0/usb1/1-3/1-3:1.0/0003:05AC:024F.0003/input/input4
+P: Phys=usb-0000:bd:00.4-1.4/input0
+S: Sysfs=/devices/pci0000:00/0000:00:08.1/0000:bd:00.4/usb3/3-1/3-1.4/3-1.4:1.0/0003:05AC:024F.0017/input/input42
 U: Uniq=
-H: Handlers=sysrq kbd event4 leds
+H: Handlers=sysrq kbd event4 leds 
 B: PROP=0
 B: EV=120013
-B: KEY=10000 7 ff80000000000000 fffffffffffffffe
+B: KEY=10000 0 0 0 101007b02001007 ff9f207ac14057ff ffbeffdfffefffff fffffffffffffffe
 B: MSC=10
-B: LED=1f
+B: LED=7
 
 I: Bus=0003 Vendor=05ac Product=024f Version=0111
 N: Name="Compx Flow84@Lofree"
-P: Phys=usb-0000:00:14.0-3/input1
-S: Sysfs=/devices/pci0000:00/0000:00:14.0/usb1/1-3/1-3:1.1/0003:05AC:024F.0004/input/input5
+P: Phys=usb-0000:bd:00.4-1.4/input1
+S: Sysfs=/devices/pci0000:00/0000:00:08.1/0000:bd:00.4/usb3/3-1/3-1.4/3-1.4:1.1/0003:05AC:024F.0018/input/input43
 U: Uniq=
-H: Handlers=kbd event5
+H: Handlers=kbd event5 
 B: PROP=0
 B: EV=10001f
-B: KEY=1 0 0 0 48000 4000000100000000 0
-B: REL=40
-B: ABS=100000000
+B: KEY=3f00733fff 0 0 483ffff17aff32d bfd4444600000000 1 130ff38b17d007 ffe77bfad941dfff 9fbeffcdffefffff febffbffdffffffe
+B: REL=1040
+B: ABS=10100000000
 B: MSC=10
 
 I: Bus=0003 Vendor=05ac Product=024f Version=0111
 N: Name="Compx Flow84@Lofree"
-P: Phys=usb-0000:00:14.0-3/input2
-S: Sysfs=/devices/pci0000:00/0000:00:14.0/usb1/1-3/1-3:1.2/0003:05AC:024F.0005/input/input6
+P: Phys=usb-0000:bd:00.4-1.4/input2
+S: Sysfs=/devices/pci0000:00/0000:00:08.1/0000:bd:00.4/usb3/3-1/3-1.4/3-1.4:1.2/0003:05AC:024F.0019/input/input44
 U: Uniq=
-H: Handlers=mouse1 event6
+H: Handlers=mouse1 event6 
 B: PROP=0
 B: EV=17
-B: KEY=70000 0 0 0 0
-B: REL=103
+B: KEY=1f0000 0 0 0 0
+B: REL=1943
 B: MSC=10
 
 I: Bus=0019 Vendor=0fac Product=0ade Version=0001
@@ -72,12 +72,12 @@ B: KEY=fffffffffffffffe
 B: MSC=10
 B: LED=7
 
-I: Bus=0011 Vendor=0001 Product=0001 Version=ab83
-N: Name="AT Translated Set 2 keyboard"
+I: Bus=0011 Vendor=0001 Product=0002 Version=ab41
+N: Name="AT Raw Set 2 keyboard"
 P: Phys=isa0060/serio0/input0
-S: Sysfs=/devices/platform/i8042/serio0/input/input3
+S: Sysfs=/devices/platform/i8042/serio0/input/input1
 U: Uniq=
-H: Handlers=sysrq kbd event3 leds
+H: Handlers=sysrq kbd event1 leds 
 B: PROP=0
 B: EV=120013
 B: KEY=402000007 ff803078f800d001 feffffdfffcfffff fffffffffffffffe
@@ -87,19 +87,19 @@ B: LED=7
 I: Bus=0003 Vendor=1d5b Product=0001 Version=0001
 N: Name="inputd virtual keyboard"
 P: Phys=
-S: Sysfs=/devices/virtual/input/input20
+S: Sysfs=/devices/virtual/input/input48
 U: Uniq=
-H: Handlers=sysrq kbd event20
+H: Handlers=sysrq rfkill kbd event16 
 B: PROP=0
 B: EV=3
-B: KEY=fffffffffffffffe
+B: KEY=ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff fffffffffffffffe
 
 I: Bus=0019 Vendor=0000 Product=0001 Version=0000
 N: Name="Power Button"
 P: Phys=PNP0C0C/button/input0
-S: Sysfs=/devices/platform/PNP0C0C:00/input/input21
+S: Sysfs=/devices/platform/PNP0C0C:00/input/input0
 U: Uniq=
-H: Handlers=kbd event21
+H: Handlers=kbd event0 
 B: PROP=0
 B: EV=3
 B: KEY=8000 10000000000000 0

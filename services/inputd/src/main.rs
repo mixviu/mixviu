@@ -50,7 +50,8 @@ struct Args {
     grab_keyboards: bool,
 
     /// Grab this event node when available, including a virtual keyboard.
-    /// Only key events are re-emitted. Killing the process releases the grab.
+    /// Keys and non-key input reports are re-emitted on separate devices.
+    /// Killing the process releases the grab.
     #[arg(long, value_name = "DEVICE")]
     grab: Option<String>,
 

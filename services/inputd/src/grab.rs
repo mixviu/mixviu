@@ -38,7 +38,11 @@ use inputd_schema::{SideModifiers, codes};
 /// `input-event-codes.h` event types and the report code.
 pub const EV_SYN: u16 = 0;
 pub const EV_KEY: u16 = 1;
+pub const EV_REL: u16 = 2;
+pub const EV_ABS: u16 = 3;
+pub const EV_MSC: u16 = 4;
 pub const SYN_REPORT: u16 = 0;
+const SYN_MT_REPORT: u16 = 2;
 
 /// The first wait after a busy grab; each further wait doubles.
 pub const GRAB_RETRY_FIRST: Duration = Duration::from_millis(50);
@@ -116,6 +120,10 @@ pub trait GrabDevice {
     fn key_state(&mut self) -> io::Result<KeyState>;
     /// Discard every event already queued on the device.
     fn drain(&mut self) -> io::Result<()>;
+    /// Set up the non-key output for this grab, if the device has any.
+    fn open_passthrough(&self) -> io::Result<Option<Box<dyn Emit>>> {
+        Ok(None)
+    }
 }
 
 /// The re-emitter.
@@ -147,6 +155,9 @@ pub fn parse_vts(values: &[u16]) -> Result<Vec<u16>, String> {
 pub struct Grabber<D, E> {
     device: D,
     out: E,
+    passthrough: Option<Box<dyn Emit>>,
+    /// Only complete non-key frames are committed to the companion.
+    non_keys: Vec<(u16, u16, i32)>,
     /// `None`: grab always.
     vts: Option<Vec<u16>>,
     wanted: bool,
@@ -173,6 +184,8 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
             wanted: vts.is_none(),
             device,
             out,
+            passthrough: None,
+            non_keys: Vec::new(),
             vts,
             grabbed: false,
             retry: None,
@@ -277,8 +290,23 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         // up to and including the next SYN_REPORT, then re-read the state.
         // The marker itself is not forwarded.
         if kind == EV_SYN && code == SYN_DROPPED {
+            self.non_keys.clear();
             self.dropping = true;
             return Ok(None);
+        }
+        if let Some(out) = &mut self.passthrough {
+            match (kind, code) {
+                (EV_REL | EV_ABS | EV_MSC, _) | (EV_SYN, SYN_MT_REPORT) => {
+                    self.non_keys.push((kind, code, value));
+                }
+                (EV_SYN, SYN_REPORT) if !self.non_keys.is_empty() => {
+                    for (kind, code, value) in self.non_keys.drain(..) {
+                        out.emit(kind, code, value)?;
+                    }
+                    out.emit(kind, code, value)?;
+                }
+                _ => {}
+            }
         }
         if self.dropping {
             if kind == EV_SYN && code == SYN_REPORT {
@@ -306,7 +334,7 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
                 }
                 Ok(step.fire)
             }
-            // Scan codes and the rest: the re-emitter advertises only keys.
+            // The shared keyboard only carries keys and their framing.
             _ => Ok(None),
         }
     }
@@ -402,6 +430,13 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
             self.wait(&after, now);
             return Ok(());
         }
+        self.passthrough = match self.device.open_passthrough() {
+            Ok(out) => out,
+            Err(error) => {
+                let _ = self.device.grab(false);
+                return Err(error);
+            }
+        };
         self.grabbed = true;
         self.waiting = false;
         self.dropping = false;
@@ -484,6 +519,8 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         self.grabbed = false;
         self.dropping = false;
         let ungrabbed = self.device.grab(false);
+        self.non_keys.clear();
+        self.passthrough = None;
         tracing::info!(released = held.len(), "keyboard grab dropped");
         written.and(ungrabbed)
     }

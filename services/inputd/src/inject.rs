@@ -10,7 +10,8 @@ use inputd_schema::{
     KeyAction, PointerButton, PointerButtonAction, PointerButtonName, PointerMove, PointerScroll,
 };
 
-use crate::devices::{EV_REL, EVENT_SIZE, KEY_MAX, UinputDevice, encode};
+use crate::devices::{EVENT_SIZE, KEY_MAX, UinputDevice, encode};
+use crate::grab::EV_REL;
 use crate::grab::{EV_KEY, EV_SYN, SYN_REPORT};
 
 const REL_X: u16 = 0x00;

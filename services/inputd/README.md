@@ -13,14 +13,14 @@ Documentation: [`docs/inputd/README.md`](../../docs/inputd/README.md).
 Use `--grab-keyboards --vt N` to intercept physical keyboards on VT N.
 inputd discovers devices as they connect and disconnect, including
 separate keyboard and consumer-control interfaces on composite devices.
-Interfaces with pointer axes and no full set of letter keys stay with the
-compositor, as do pointer nodes. Use `--grab-name NAME` to select the first
+Standalone pointer nodes stay with the compositor.
+Use `--grab-name NAME` to select the first
 available event node with an exact name, or `--grab DEVICE` to select a
 specific event node. Both accept keyd's virtual keyboard. Explicit selections
 log missing or refused devices and wait for them to become available.
-The grab re-emits keys. On an explicitly selected mixed interface or a
-full keyboard that also advertises axes, non-key events stay out of the
-re-emitted stream.
+The grab re-emits keys on a shared virtual keyboard. A grabbed node with
+relative, absolute or miscellaneous events gets a companion device with
+matching capabilities. It forwards those reports until the grab ends.
 
 Each reader tracks its own modifiers, so a binding chord must be played
 on one device. Unbound pass-through keys use one virtual keyboard.
