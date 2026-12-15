@@ -4,6 +4,7 @@ use resvg::usvg;
 pub const MAX_BYTES: usize = 1024 * 1024;
 pub const MAX_NODES: usize = 4096;
 pub const MAX_PIXELS: u64 = 8 * 1024 * 1024;
+pub const MAX_SIDE: u32 = 8192;
 pub struct Svg {
     tree: usvg::Tree,
     pub text: bool,
@@ -179,10 +180,11 @@ impl Svg {
 /// Scale `size` down, keeping its aspect, until `render` accepts it. A zoomed
 /// view asks for more pixels than the budget allows; it gets the largest
 /// raster the budget permits and the texture is scaled up on screen, rather
-/// than the picture being refused.
+/// than the picture being refused. A zero side becomes 1, since `render`
+/// refuses an empty raster.
 pub fn fit_budget(size: [u32; 2]) -> [u32; 2] {
     let [w, h] = [size[0].max(1) as f64, size[1].max(1) as f64];
-    let side = 8192.0 / w.max(h);
+    let side = f64::from(MAX_SIDE) / w.max(h);
     let area = (MAX_PIXELS as f64 / (w * h)).sqrt();
     let k = side.min(area).min(1.0);
     if k >= 1.0 {
@@ -195,7 +197,7 @@ pub fn fit_budget(size: [u32; 2]) -> [u32; 2] {
 }
 fn check(size: [u32; 2]) -> Result<(), String> {
     crate::raster_decode::check_dimensions(size[0], size[1])?;
-    if size[0] > 8192 || size[1] > 8192 {
+    if size[0] > MAX_SIDE || size[1] > MAX_SIDE {
         return Err("SVG output side limit exceeded".into());
     }
     if u64::from(size[0]) * u64::from(size[1]) > MAX_PIXELS {
@@ -227,6 +229,10 @@ mod tests {
             assert!(fit[0] <= size[0] && fit[1] <= size[1]);
         }
         assert_eq!(fit_budget([128, 64]), [128, 64]);
+        assert_eq!(fit_budget([16000, 1]), [MAX_SIDE, 1]);
+        assert_eq!(fit_budget([1, 20000]), [1, MAX_SIDE]);
+        assert_eq!(fit_budget([0, 5]), [1, 5]);
+        assert!(svg.render(fit_budget([16000, 1])).is_ok());
         let fit = fit_budget([5000, 5000]);
         assert!(fit[0] == fit[1] && fit[0] > 2800, "{fit:?}");
         assert!(svg.render(fit_budget([5000, 5000])).is_ok());
