@@ -3,7 +3,7 @@
 //! happens on one worker. Poll between frames; never wait for discovery.
 //!
 //! No files are mapped, including system fonts, until package replacement has
-//! been proved safe on desk12. Explicit reads also avoid fontdb feature
+//! been proved safe on the staging desk. Explicit reads also avoid fontdb feature
 //! unification enabling mmap behind this module's back.
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -74,7 +74,7 @@ impl Discovery {
         self.request(false, false);
     }
 
-    /// Prefs requests the same cached catalogue used by the resolver.
+    /// prefs requests the same cached catalogue used by the resolver.
     pub fn request_families(&mut self) {
         if self.worker.is_none() {
             self.request(true, false);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::state::Dispatch;
 use protocols::space::state::SpaceState;
 use smithay::backend::allocator::dmabuf::Dmabuf;
@@ -135,6 +135,7 @@ pub trait WireTrait {
     /// Warp the pointer to a world-space point. The handler reads its own
     /// hosted space internally (it owns it now), so no space is passed in.
     fn apply_pointer(&mut self, storage_point: Point<f64, Logical>);
+    fn apply_agent_pointer(&mut self, storage_point: Point<f64, Logical>);
     /// Where a surface-local point of `surface` (root or subsurface) is displayed in the
     /// world, through the window's fit (world side). `None` when no window owns it.
     fn surface_point_to_world(

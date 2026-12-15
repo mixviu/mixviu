@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Term-owned identity actor and verified recipient lane. Protected controls
 //! share its attachment, ordered lifecycle stream and reconnect lifetime.
 //! Socket candidates, broker URL and account resolve together through libs/bus.
@@ -48,6 +48,7 @@ const RETRY_CAP: u32 = 3;
 const STOP_BUDGET: Duration = Duration::from_secs(8);
 const STARTUP_BUDGET: Duration = Duration::from_millis(900);
 const PRESENCE_MS: u64 = 5 * 60 * 1000;
+pub(crate) const BROKER_UNAVAILABLE: &str = "no connection";
 const MINT_FLOOR: Duration = Duration::from_secs(60);
 // Five two-second budgets (connect/hello/challenge/list/prove), plus spawn slack.
 const LAUNCH_MARGIN_MS: u64 = 12_000;
@@ -63,6 +64,11 @@ fn clock_ms() -> Option<u64> {
             .saturating_mul(1000)
             .saturating_add(time.tv_nsec as u64 / 1_000_000)
     })
+}
+
+fn present(activity: &AtomicU64, now: u64) -> bool {
+    let last = activity.load(Ordering::Acquire);
+    last != 0 && now >= last && now - last < PRESENCE_MS
 }
 
 async fn close_connection(connection: &VerifiedConnection) {
@@ -96,13 +102,22 @@ pub struct NativeSession(
 
 struct Shared {
     waiting: std::collections::VecDeque<(u64, Instant)>,
+    sources: std::collections::BTreeMap<u64, LaunchSource>,
+    minted: std::collections::BTreeSet<u64>,
+    // The broker retains this high-water mark after revoke. A retired
+    // look-ahead's Child/key may disappear, but its generation cannot reset.
+    mint_generations: HashMap<u64, u64>,
+    #[cfg(test)]
+    creates: std::collections::BTreeMap<u64, usize>,
     unavailable: HashMap<u64, String>,
     keygen_retry: Option<u64>,
     connected: bool,
     connecting: bool,
+    broker_rebinds: HashMap<u64, std::thread::Thread>,
     child_capabilities: Vec<Capability>,
     control: Option<std::sync::Weak<dyn ControlLane>>,
     next_id: u64,
+    lookahead_id: u64,
     ready: Option<Ready>,
     panes: HashMap<u64, std::sync::Weak<PaneState>>,
     status: HashMap<u64, String>,
@@ -114,13 +129,20 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             waiting: Default::default(),
+            sources: Default::default(),
+            minted: Default::default(),
+            mint_generations: Default::default(),
+            #[cfg(test)]
+            creates: Default::default(),
             unavailable: Default::default(),
             keygen_retry: None,
             connected: false,
             connecting: true,
+            broker_rebinds: HashMap::new(),
             child_capabilities: capabilities(),
             control: None,
             next_id: 1,
+            lookahead_id: 1,
             ready: None,
             panes: HashMap::new(),
             status: HashMap::new(),
@@ -151,6 +173,12 @@ impl Shared {
 
     fn available(&mut self) {
         self.last_diagnostic.remove(&None);
+    }
+
+    fn wake_broker_rebinds(&self) {
+        for worker in self.broker_rebinds.values() {
+            worker.unpark();
+        }
     }
 }
 
@@ -211,7 +239,7 @@ impl PaneSession {
         if self
             .handle
             .0
-            .send(Request::Close(self.state.id, Some(tx)))
+            .send(Request::Close(self.state.clone(), Some(tx)))
             .is_ok()
         {
             // Cleanup worker only. Three RPCs take up to six seconds, plus
@@ -244,12 +272,66 @@ impl Drop for PaneSession {
 
 enum Request {
     Provision,
-    Close(u64, Option<mpsc::SyncSender<()>>),
+    Close(Arc<PaneState>, Option<mpsc::SyncSender<()>>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchSource {
+    Startup,
+    User,
+    Bus,
 }
 
 impl NativeSession {
+    #[cfg(test)]
     pub(crate) fn reserve(&self, id: u64, now: Instant) {
+        self.reserve_from(id, now, LaunchSource::Startup);
+    }
+    pub(crate) fn never_minted(&self, id: u64) -> bool {
+        !self.1.lock().unwrap().minted.contains(&id)
+    }
+    /// Register before checking readiness so a concurrent connect or physical
+    /// input cannot leave the pane parked past the recovery event.
+    pub(crate) fn watch_broker_rebind(&self, id: u64) -> bool {
         let mut shared = self.1.lock().unwrap();
+        shared.broker_rebinds.insert(id, std::thread::current());
+        shared.connected && clock_ms().is_some_and(|now| present(&self.2, now))
+    }
+    pub(crate) fn unwatch_broker_rebind(&self, id: u64) {
+        self.1.lock().unwrap().broker_rebinds.remove(&id);
+    }
+    #[cfg(test)]
+    pub(crate) fn watching_broker_rebind_for_test(&self, id: u64) -> bool {
+        self.1.lock().unwrap().broker_rebinds.contains_key(&id)
+    }
+    pub(crate) fn broker_rebind_ready(&self) -> bool {
+        self.1.lock().unwrap().connected && clock_ms().is_some_and(|now| present(&self.2, now))
+    }
+    #[cfg(test)]
+    pub(crate) fn mark_minted_for_test(&self, id: u64) {
+        self.1.lock().unwrap().minted.insert(id);
+    }
+    #[cfg(test)]
+    pub(crate) fn presence_for_test(&self) -> u64 {
+        self.2.load(Ordering::Acquire)
+    }
+    #[cfg(test)]
+    pub(crate) fn creates_for_test(&self, id: u64) -> usize {
+        self.1
+            .lock()
+            .unwrap()
+            .creates
+            .get(&id)
+            .copied()
+            .unwrap_or(0)
+    }
+    pub(crate) fn rebind_status(&self, id: u64, status: &str) {
+        self.1.lock().unwrap().status.insert(id, status.into());
+    }
+    pub(crate) fn reserve_from(&self, id: u64, now: Instant, source: LaunchSource) {
+        let mut shared = self.1.lock().unwrap();
+        shared.sources.insert(id, source);
+        shared.lookahead_id = shared.lookahead_id.max(id.saturating_add(1));
         if shared.waiting.is_empty() {
             shared.next_id = id;
         }
@@ -277,18 +359,23 @@ impl NativeSession {
                 .and_then(|status| status.strip_prefix("no Bus session: "))
                 .map(|reason| Err(reason.to_owned()));
         };
-        let reason = if now >= deadline {
-            Some("3 s launch deadline elapsed".to_owned())
-        } else if !shared.connected && !shared.connecting {
-            Some("no connection".to_owned())
-        } else if clock_ms().is_none_or(|clock| {
-            let last = self.2.load(Ordering::Acquire);
-            last == 0 || clock < last || clock - last >= PRESENCE_MS
-        }) {
+        let absent = clock_ms().is_none_or(|clock| !present(&self.2, clock));
+        let reason = if !shared.connected && (!shared.connecting || now >= deadline) {
+            Some(BROKER_UNAVAILABLE.to_owned())
+        } else if now >= deadline {
+            Some(
+                if absent {
+                    "no user presence at launch"
+                } else {
+                    "3 s launch deadline elapsed"
+                }
+                .to_owned(),
+            )
+        } else if absent {
             // An existing look-ahead cannot authorise a late Bus create.
             // Startup without a slot still allows physical input to wake it.
-            if shared.panes.contains_key(&id) {
-                Some("no user presence".to_owned())
+            if shared.sources.get(&id) == Some(&LaunchSource::Bus) {
+                Some("no user presence at launch".to_owned())
             } else {
                 return None;
             }
@@ -330,11 +417,15 @@ impl NativeSession {
             shared.keygen_retry = None;
         }
         shared.waiting.retain(|(pane, _)| *pane != id);
+        shared.sources.remove(&id);
         shared.unavailable.remove(&id);
+        // A rebind can reserve an older ID. Speculate only beyond the IDs
+        // already handed out, including panes still waiting for recovery.
+        shared.lookahead_id = shared.lookahead_id.max(id.saturating_add(1));
         shared.next_id = shared
             .waiting
             .front()
-            .map_or(id.saturating_add(1), |(pane, _)| *pane);
+            .map_or(shared.lookahead_id, |(pane, _)| *pane);
     }
     pub fn pane_generation(&self, id: u64) -> Option<u64> {
         self.1
@@ -404,10 +495,14 @@ impl NativeSession {
     pub fn activity(&self) {
         if let Some(now) = clock_ms() {
             let last = self.2.swap(now / 1000 * 1000, Ordering::AcqRel);
-            if (last == 0 || now < last || now - last >= PRESENCE_MS)
-                && !self.1.lock().unwrap().waiting.is_empty()
-            {
-                let _ = self.0.send(Request::Provision);
+            if last == 0 || now < last || now - last >= PRESENCE_MS {
+                let shared = self.1.lock().unwrap();
+                if shared.connected {
+                    shared.wake_broker_rebinds();
+                }
+                if !shared.waiting.is_empty() {
+                    let _ = self.0.send(Request::Provision);
+                }
             }
         }
     }
@@ -419,22 +514,25 @@ impl NativeSession {
             .ready
             .as_ref()
             .is_some_and(|ready| ready.pane.id == id)
+            && let Some(ready) = shared.ready.take()
         {
-            if let Some(ready) = shared.ready.take() {
-                ready.pane.live.store(false, Ordering::Release);
-            }
+            ready.pane.live.store(false, Ordering::Release);
         }
         if shared.waiting.iter().any(|(pane, _)| *pane == id) {
             Self::advance(&mut shared, id);
         }
-        if let Some(state) = shared.panes.remove(&id).and_then(|p| p.upgrade()) {
+        let retired = shared.panes.remove(&id).and_then(|p| p.upgrade());
+        if let Some(state) = &retired {
             state.live.store(false, Ordering::Release);
             *state.binding.lock().unwrap() = None;
         }
         shared.status.remove(&id);
+        shared.broker_rebinds.remove(&id);
         shared.last_diagnostic.remove(&Some(id));
         drop(shared);
-        let _ = self.0.send(Request::Close(id, None));
+        if let Some(retired) = retired {
+            let _ = self.0.send(Request::Close(retired, None));
+        }
         let _ = self.0.send(Request::Provision);
     }
 
@@ -772,6 +870,20 @@ fn forbidden(error: &SessionFailure) -> bool {
     matches!(error, SessionFailure::Refused { error, .. } if error.error_code == ErrorCode::Forbidden)
 }
 
+fn session_diagnostic(failure: &SessionFailure) -> String {
+    match failure {
+        SessionFailure::Refused { error, .. } => format!(
+            "broker refused session request: error_code={} details.reason={}",
+            serde_json::to_value(error.error_code).unwrap(),
+            error
+                .details
+                .get("reason")
+                .unwrap_or(&serde_json::Value::Null)
+        ),
+        error => error.to_string(),
+    }
+}
+
 impl Actor {
     fn launch_key(&mut self) -> std::io::Result<SigningKey> {
         #[cfg(test)]
@@ -883,8 +995,7 @@ impl Actor {
     }
 
     fn present(&self, now_ms: u64) -> bool {
-        let last = self.activity.load(Ordering::Acquire);
-        last != 0 && now_ms >= last && now_ms - last < PRESENCE_MS
+        present(&self.activity, now_ms)
     }
 
     /// Withdraw under the same lock used by prepare, BEFORE any reconciliation
@@ -926,10 +1037,15 @@ impl Actor {
                 *pane == id && now.max(Instant::now()) >= *deadline
             });
             if expired {
+                let reason = if self.connection.is_none() {
+                    BROKER_UNAVAILABLE
+                } else {
+                    "3 s launch deadline elapsed"
+                };
                 NativeSession::advance(&mut shared, id);
                 shared
                     .status
-                    .insert(id, "no Bus session: 3 s launch deadline elapsed".into());
+                    .insert(id, format!("no Bus session: {reason}"));
             }
             expired
         };
@@ -993,23 +1109,26 @@ impl Actor {
                     .front()
                     .is_some_and(|(pane, deadline)| *pane == id && now < *deadline)
         });
-        let generation = if on_demand {
-            let Some(generation) = self.children[&id]
-                .pane
-                .generation
-                .load(Ordering::Acquire)
-                .checked_add(1)
-            else {
-                self.shared
-                    .lock()
-                    .unwrap()
-                    .unavailable
-                    .insert(id, "pane generation exhausted".into());
-                return;
-            };
-            generation
-        } else {
-            1
+        let previous_generation = self
+            .shared
+            .lock()
+            .unwrap()
+            .mint_generations
+            .get(&id)
+            .copied()
+            .unwrap_or(0)
+            .max(
+                self.children
+                    .get(&id)
+                    .map_or(0, |child| child.pane.generation.load(Ordering::Acquire)),
+            );
+        let Some(generation) = previous_generation.checked_add(1) else {
+            self.shared
+                .lock()
+                .unwrap()
+                .unavailable
+                .insert(id, "pane generation exhausted".into());
+            return;
         };
         // Local entropy failure must leave the old slot and its generation /
         // floor intact. No broker mutation occurs until after Child insertion.
@@ -1211,7 +1330,8 @@ impl Actor {
                 if self.children[&id].retry.mint_after == previous_mint {
                     self.provisioned = None;
                 }
-                let message = match error {
+                let detail = session_diagnostic(&error);
+                let message = match &error {
                     SessionFailure::Refused { error, .. }
                         if error.error_code == ErrorCode::ResourceLimit =>
                     {
@@ -1222,13 +1342,15 @@ impl Actor {
                         } else {
                             "resource quota"
                         };
-                        format!("broker {kind} exhausted; delivery will retry under presence")
+                        format!(
+                            "broker {kind} exhausted; delivery will retry under presence; {detail}"
+                        )
                     }
                     SessionFailure::LeaseExpired => {
                         "launch pool deliberately waiting for grant expiry / the 60s mint floor"
                             .into()
                     }
-                    error => format!("launch grant unavailable: {error}"),
+                    error => format!("launch grant unavailable: {}", session_diagnostic(error)),
                 };
                 self.shared
                     .lock()
@@ -1279,7 +1401,10 @@ impl Actor {
         let hello = match bounded(connection.session_hello()).await {
             Ok(hello) => hello,
             Err(error) => {
-                self.diagnostic(None, format!("session hello unavailable: {error}"));
+                self.diagnostic(
+                    None,
+                    format!("session hello unavailable: {}", session_diagnostic(&error)),
+                );
                 if let Some(startup) = self.startup.take() {
                     let _ = startup.send(());
                 }
@@ -1328,9 +1453,10 @@ impl Actor {
                 });
                 self.parent = Some(result.record);
                 self.connection = Some(Arc::new(connection));
-                self.shared.lock().unwrap().connected = true;
-                self.shared.lock().unwrap().connecting = false;
                 if replacement {
+                    // Only a new parent instance / broker epoch resets the
+                    // broker's pane-generation namespace; resume retains it.
+                    self.shared.lock().unwrap().mint_generations.clear();
                     if self.pool_key.as_ref().is_some_and(|(id, _)| {
                         self.children
                             .get(id)
@@ -1352,9 +1478,19 @@ impl Actor {
                 // up to five seconds even though the attachment is already
                 // live; reconcile only renews when it had children to visit.
                 self.renew_parent().await;
+                let mut shared = self.shared.lock().unwrap();
+                shared.connected = true;
+                shared.connecting = false;
+                shared.wake_broker_rebinds();
             }
             Err(error) => {
-                self.diagnostic(None, format!("identity recovery unavailable: {error}"));
+                self.diagnostic(
+                    None,
+                    format!(
+                        "identity recovery unavailable: {}",
+                        session_diagnostic(&error)
+                    ),
+                );
                 if let Some(startup) = self.startup.take() {
                     let _ = startup.send(());
                 }
@@ -1532,6 +1668,21 @@ impl Actor {
         }
         let previous_mint = child.retry.mint_after;
         child.retry.mint_after = Some(retry_now.max(Instant::now()) + MINT_FLOOR);
+        self.shared.lock().unwrap().minted.insert(id);
+        // Record before the request: a lost ACK may still advance the broker.
+        // Gaps after definitive refusal are harmless; reusing a generation is
+        // not. The same retained Child/key still obeys its original mint floor.
+        self.shared
+            .lock()
+            .unwrap()
+            .mint_generations
+            .entry(id)
+            .and_modify(|generation| *generation = (*generation).max(args.pane_generation.0))
+            .or_insert(args.pane_generation.0);
+        #[cfg(test)]
+        {
+            *self.shared.lock().unwrap().creates.entry(id).or_default() += 1;
+        }
         let result = match bounded(connection.session_grant_create(&args)).await {
             Ok(result) => result,
             Err(error @ SessionFailure::Refused { .. }) => {
@@ -1591,12 +1742,24 @@ impl Actor {
                     Ok(_) => {},
                     Err(SessionFailure::LeaseExpired) => self.diagnostic(Some(id), "deliberately waiting for pending grant expiry / the 60s mint floor before replacement"),
                     Err(error) => {
-                        self.diagnostic(Some(id), format!("child grant reconciliation: {error}"))
+                        self.diagnostic(Some(id), format!("child grant reconciliation: {}", session_diagnostic(&error)))
                     }
                 }
             }
             // A slow reconciliation batch cannot starve the parent's lease.
             self.renew_parent().await;
+        }
+    }
+
+    async fn close_retired(&mut self, retired: &Arc<PaneState>) {
+        // Rebind reuses the pane ID. A queued close owns the old latch, never
+        // whatever replacement happens to occupy that ID when it is handled.
+        if self
+            .children
+            .get(&retired.id)
+            .is_some_and(|child| Arc::ptr_eq(&child.pane, retired))
+        {
+            self.close_child(retired.id).await;
         }
     }
 
@@ -1669,7 +1832,8 @@ impl Actor {
                     self.diagnostic(
                         Some(id),
                         format!(
-                            "bounded child re-grant failed: {error}; {}",
+                            "bounded child re-grant failed: {}; {}",
+                            session_diagnostic(&error),
                             if held {
                                 "held until reconnect/gap (attempt cap reached)"
                             } else {
@@ -1741,8 +1905,8 @@ impl Actor {
                 }
                 request = requests.recv() => match request {
                     Some(Request::Provision) => self.provision().await,
-                    Some(Request::Close(id, ack)) => {
-                        self.close_child(id).await;
+                    Some(Request::Close(retired, ack)) => {
+                        self.close_retired(&retired).await;
                         if let Some(ack) = ack { let _ = ack.send(()); }
                     }
                     None => break,

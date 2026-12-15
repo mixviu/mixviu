@@ -27,8 +27,9 @@
 --   share/mixviu/units/               unit templates (@{prefix} placeholders)
 --   share/mixviu/{LICENSE-*,NOTICE}, share/mixviu/BUNDLE.conf.mix (manifest)
 --   bin/<app>, share/applications/<id>.desktop   one per app with a desktop entry
+--   share/applications/mixviu-mimeapps.list     the desktop's default handlers
 --   share/scenes/, share/viud/scripts/
---   lib/{clipd,notifyd,exportd,dlnad}/   the Mix services
+--   lib/<owner>/                     every desk service's tracked scripts
 --   share/icons/, share/assets/, share/wallpapers/, share/layout/, share/daylight/
 --   env.mx                               setting defaults (tools/env_mx.mix), 0644
 $g = getopt(args(), {mix: {arg: true}, assets: {arg: true}})
@@ -105,7 +106,7 @@ for $f in tracked("apps")
   if contains($launchers, $app) then raise("LAUNCHER", $app .. " carries more than one desktop entry") end
   push($launchers, $app)
   place($stage, $f, "share/applications/" .. basename($f))
-  if $app == "term" or $app == "viewer" then
+  if contains(["term", "viewer"], $app) then
     place($stage, "apps/" .. $app .. "/" .. $app .. ".mix", "bin/" .. $app)
   else
     write_file($stage .. "/bin/" .. $app, replace($template, "__APP__", $app))
@@ -113,22 +114,33 @@ for $f in tracked("apps")
   chmod($stage .. "/bin/" .. $app, 0o755)
 end
 if not contains($launchers, "term") then raise("LAUNCHER", "apps/term lost its desktop entry") end
+-- The desktop's default handlers (XDG_CURRENT_DESKTOP=MixViu reads
+-- <data dir>/applications/mixviu-mimeapps.list); a user's own list still wins.
+-- Every handler it names must be a desktop entry this bundle installs.
+$mimeapps = "share/applications/mixviu-mimeapps.list"
+for $l in lines(read_file($mimeapps))
+  if not contains($l, "=") then continue end
+  for $id in split(split($l, "=")[1], ";")
+    if $id != "" and not exists($stage .. "/share/applications/" .. $id) then raise("MIMEAPPS", $mimeapps .. " names " .. $id .. ", which no app installs") end
+  end
+end
+place($stage, $mimeapps, $mimeapps)
 for $f in ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE"] place($stage, $f, "share/mixviu/" .. $f) end
 print(run_argv_must([$mix, "tools/third_party_notices.mix", "--dest", $stage], {timeout:1800, max_output:8000000}))
 for $f in tracked("share/scenes")
   if runtime_file($f) then place($stage, $f, $f) end
 end
--- Prefs and the panel import the same canonical scene/model source closure.
+-- prefs and the panel import the same canonical scene/model source closure.
 for $f in tracked("share/scenes/lib")
   if runtime_file($f) then place($stage, $f, "share/mixviu/" .. $f) end
 end
 for $f in tracked("share/fonts") place($stage, $f, $f) end
 for $f in tracked("engines/viud/scripts") place($stage, $f, "share/viud/scripts/" .. substr($f, len("engines/viud/scripts/"))) end
--- Mix services: their scripts install at <prefix>/lib/<service>/.
-for $svc in ["sound", "clipd", "notifyd", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd"]
-  $base = "services/" .. $svc .. "/scripts/"
-  for $f in tracked($base) place($stage, $f, "lib/" .. $svc .. "/" .. substr($f, len($base))) end
-end
+-- Mix services follow the unit catalogue's host-only marker and component profiles.
+-- BEGIN service-discovery (exercised by mix_services_bundle_test)
+$service_bundle = require("bundle_services.mix")
+$service_bundle.install($stage, tracked("services"), ".")
+-- END service-discovery
 place($stage, "services/webd/vhosts/apps/tools_registry.mix", "lib/toolsd/lib/tools_registry.mix")
 -- Every unit template the engines, their personalities, the Mix services and
 -- the apps carry (desk-specific drop-ins and session targets are the desk image's).
@@ -251,6 +263,7 @@ $host_roots = require("host_roots.mix")
 $host_roots.check_bundle($stage)
 
 -- Manifest of everything packed, then the tar (owner 0, commit time, sorted).
+-- BEGIN bundle-manifest (exercised by mix_services_bundle_test)
 $files = sort_by(filter(walk($stage), fn($p) = true), fn($p) = $p)
 $rows = []
 $bytes = 0
@@ -267,6 +280,7 @@ end
 write_file($stage .. "/share/mixviu/BUNDLE.conf.mix", data_encode({schema: 1, source: $sha, prefix: "/opt/mix", apps: $apps, files: $rows}, true) .. "\n")
 mkdir(dirname($out), {parents: true})
 run_argv_must(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@" .. $when, "-C", $stage, "-cf", $out, "bin", "share", "lib", "env.mx"], {timeout: 600})
+-- END bundle-manifest
 run_argv_must([$mix, "tools/scene_bundle_check.mix", $out])
 $tops = {}
 for $r in $rows

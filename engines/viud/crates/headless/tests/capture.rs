@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Real render-node compositor, Wayland clients and an owned private Bus.
 //! Build viud (backend-headless,test-support), noded and testkit binaries first.
 #[path = "support/csd_corners.rs"]
@@ -36,6 +36,71 @@ use std::{
 };
 use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
+
+#[test]
+fn window_outlines_follow_recorded_keyboard_focus_in_both_directions() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("outline-focus-authority");
+    let mut process = process::spawn_size("outline-focus-authority", &bus.url, "1280x720");
+    let mut a = Pattern::named(connect(&mut process), "outline-a", false);
+    let mut b = Pattern::named(connect(&mut process), "outline-b", false);
+    a.wait_callback(0);
+    b.wait_callback(0);
+    a.allow_resize();
+    b.allow_resize();
+    bus.ready();
+    let ar = bus.window_for("outline-a", &mut [&mut a, &mut b]);
+    let br = bus.window_for("outline-b", &mut [&mut a, &mut b]);
+    for (row, x) in [(&ar, 100), (&br, 500)] {
+        bus.call(
+            "comp.window.place",
+            place_args(row, json!({"x":x,"y":100,"width":500,"height":400})),
+        );
+    }
+    pump_patterns(&mut [&mut a, &mut b]);
+    let theme = decor::ChromeTheme::load(decor::ChromeStyle::default());
+    let rgb = |c: decor::layout::Srgba| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8);
+    let full = rgb(theme.palette.outline_focused);
+    let inactive = rgb(theme.palette.outline_unfocused);
+    assert_eq!(full, rgb(theme.palette.border));
+    assert_ne!(full, inactive);
+    for row in [&ar, &br, &ar] {
+        bus.call("comp.window.focus", target(row));
+        pump_patterns(&mut [&mut a, &mut b]);
+        for other in [&ar, &br] {
+            fullscreen_security::authority_fixture(
+                &process,
+                &mut a,
+                json!({"id":other["id"],"outline_activation":other["id"] != row["id"]}),
+            );
+        }
+        let state = bus.call("comp.windows.list", json!({}));
+        let focused = state["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["focused"] == true)
+            .unwrap();
+        assert_eq!(focused["id"], row["id"]);
+        let (width, _, pixels) = ppm(&bus, &process, "outline-focus", None);
+        for (window, x) in [(&ar, 100usize), (&br, 999usize)] {
+            let expected = if window["id"] == focused["id"] {
+                full
+            } else {
+                inactive
+            };
+            assert_eq!(
+                &pixels[(250 * width + x) * 3..][..3],
+                expected,
+                "recorded focus {} window {}",
+                focused["id"],
+                window["id"]
+            );
+        }
+    }
+}
 
 #[test]
 fn capture_admission_native_and_tcp() {
@@ -257,7 +322,9 @@ fn floating_csd_is_clipped_and_maximized_content_is_square() {
     let at = |pixels: &[u8], x: usize, y: usize| -> [u8; 3] {
         pixels[(y * w + x) * 3..][..3].try_into().unwrap()
     };
-    assert_eq!(at(&pixels, x, y), [18, 20, 25]);
+    // #549: the clipped-away corner exposes the new soft shadow over the
+    // [18,20,25] backdrop, not an opaque square client pixel.
+    assert_eq!(at(&pixels, x, y), [15, 17, 21]);
     assert_eq!(at(&pixels, x + 30, y + 30), rgb(COLOURS[0]));
     client.allow_resize();
     bus.call("comp.window.maximize", target(&row));
@@ -453,16 +520,7 @@ fn premap_fullscreen_order(name: &str, requests: &[bool], fullscreen: bool) {
 }
 
 fn binary(name: &str) -> PathBuf {
-    if name == "noded" {
-        return test_binaries::binary(name, env!("CARGO_MANIFEST_DIR"));
-    }
-    std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(name)
+    test_binaries::binary(name, env!("CARGO_MANIFEST_DIR"))
 }
 
 struct Bus {
@@ -598,8 +656,17 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
         return;
     }
     let bus = Bus::start("pointer-draw-off");
-    let process = process::spawn(1, None, "pointer-draw-off", Some(&bus.url));
+    let process = process::spawn_transitions("pointer-draw-off", &bus.url);
     bus.ready();
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":300,"y":300}),
+    );
     let capture = |label: &str| {
         let path = process.root.join(format!("{label}.ppm"));
         bus.call(
@@ -609,6 +676,16 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
         fs::read(path).unwrap()
     };
     let fresh = capture("fresh");
+    let human_at = b"P6\n1280 720\n255\n".len() + (306 * 1280 + 302) * 3;
+    assert_eq!(
+        &fresh[human_at..human_at + 3],
+        &[255, 255, 255],
+        "positive control: human arrow remains white"
+    );
+    let seats = bus.call("comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(seats["agent"]["colour"], "#38BDF8");
+    assert_eq!(seats["agent"]["label"], "Agent");
+    let human_pointer = seats["human"]["pointer"].clone();
     bus.call("comp.input.pointer.off", json!({}));
     assert_eq!(capture("already-off"), fresh);
     bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
@@ -621,6 +698,136 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     assert_eq!(capture("off"), fresh, "off must redraw without an arrow");
     bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
     assert_ne!(capture("on-again"), fresh);
+    let first = capture("first-position");
+    bus.call("comp.input.pointer.move", json!({"x":140,"y":150}));
+    let second = capture("second-position");
+    assert_ne!(first, second);
+    let header = b"P6\n1280 720\n255\n";
+    for (pixels, x, y) in [(&first, 42, 56), (&second, 142, 156)] {
+        let at = header.len() + (y * 1280 + x) * 3;
+        assert_eq!(
+            &pixels[at..at + 3],
+            &[56, 189, 248],
+            "cursor fill at injected position"
+        );
+    }
+    for pixels in [&first, &second] {
+        for y in 300..324 {
+            let start = header.len() + (y * 1280 + 300) * 3;
+            assert_eq!(
+                &pixels[start..start + 72],
+                &fresh[start..start + 72],
+                "human cursor artwork stays unchanged"
+            );
+        }
+    }
+    thread::sleep(Duration::from_secs(11));
+    assert_eq!(capture("expired"), fresh);
+    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let client = bus::native_client::NodedClient::connect_anonymous(&bus.url)
+                .await
+                .unwrap();
+            let mut incoming = client.incoming_async().await.unwrap();
+            let headers = std::collections::BTreeMap::from([(
+                "name".into(),
+                "comp-headless.agent.stopped".into(),
+            )]);
+            client
+                .call_with_headers("noded", "topic.subscribe", &headers, "")
+                .await
+                .unwrap();
+            bus.call(
+                "comp.input.key",
+                json!({"seat":"human","key":"Escape","modifiers":["super","ctrl"]}),
+            );
+            let event = tokio::time::timeout(Duration::from_secs(5), incoming.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let body: Value = serde_json::from_str(&event.body).unwrap();
+            assert_eq!(body["seat"], "agent");
+            assert!(body["event_seq"].as_u64().unwrap() > 0);
+            client.close().await;
+        });
+    assert_eq!(capture("stopped"), fresh);
+    let seats = bus.call("comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(seats["human"]["pointer"], human_pointer);
+    assert!(seats["agent"]["pointer"].is_null());
+}
+
+#[test]
+fn agent_cursor_fractional_scale_and_independent_output() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("agent-cursor-fractional");
+    let process = process::spawn_scaled_preferences_size(
+        "agent-cursor-fractional",
+        &bus.url,
+        "3840x2160",
+        2.5,
+        json!({"_test_two_outputs":true}),
+    );
+    bus.ready();
+    let capture = |output: &str, label: &str, cursor: bool| {
+        let path = process.root.join(format!("{output}-{label}.ppm"));
+        bus.call(
+            "comp.capture.frame",
+            json!({"output":output,"path":path,"format":"ppm","cursor":cursor}),
+        );
+        fs::read(path).unwrap()
+    };
+    let blank0 = capture("headless-0", "blank", true);
+    let blank1 = capture("headless-1", "blank", true);
+    for output in ["headless-1", "headless-0"] {
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"output":output,"x":40,"y":50}),
+        );
+        let on = capture(output, "on", true);
+        let blank = if output == "headless-0" {
+            &blank0
+        } else {
+            &blank1
+        };
+        let header = b"P6\n3840 2160\n255\n";
+        assert!(on.starts_with(header));
+        let mut changed = 0;
+        for (i, (a, b)) in blank[header.len()..]
+            .chunks_exact(3)
+            .zip(on[header.len()..].chunks_exact(3))
+            .enumerate()
+        {
+            if a != b {
+                let (x, y) = (i % 3840, i / 3840);
+                assert!(
+                    (100..280).contains(&x) && (125..225).contains(&y),
+                    "scaled artwork at {x},{y}"
+                );
+                changed += 1;
+            }
+        }
+        assert!(changed > 1000, "60px arrow plus scaled label");
+        assert_eq!(capture(output, "cursorless", false), *blank);
+        let other = if output == "headless-0" {
+            "headless-1"
+        } else {
+            "headless-0"
+        };
+        assert_eq!(
+            capture(other, "other", true),
+            if other == "headless-0" {
+                blank0.clone()
+            } else {
+                blank1.clone()
+            }
+        );
+    }
 }
 
 fn spawn_scale_probe(label: &str, bus: &str) -> process::Process {
@@ -2917,16 +3124,16 @@ fn record_4k() {
             assert!((i16::from(*actual) - i16::from(expected)).abs() < 20);
         }
     }
-    let amber = (500..524)
+    let cyan = (500..524)
         .flat_map(|y| (1000..1024).map(move |x| (x, y)))
         .filter(|(x, y)| {
             let p = at(*x, *y);
-            p[0] > 200 && p[1] > 90 && p[1] < 210 && p[2] < 80
+            p[2] > 200 && p[1] > 90 && p[1] < 210 && p[0] < 80
         })
         .count();
     assert!(
-        amber > 20,
-        "the encoded output must include the pointer ({amber} amber pixels)"
+        cyan > 20,
+        "the encoded output must include the pointer ({cyan} cyan pixels)"
     );
     let frames: Vec<Value> = fs::read_to_string(start["frames_path"].as_str().unwrap())
         .unwrap()
@@ -3631,11 +3838,30 @@ fn hidden_window_thumbnail(minimised: bool) {
     ));
     let reply = bus.call("comp.capture.frame", args);
     assert!(reply.get("error").is_none(), "hidden thumbnail: {reply}");
-    assert_eq!(
-        fs::read(path).unwrap(),
-        expected,
-        "must preserve the last client frame"
-    );
+    let actual = fs::read(path).unwrap();
+    let actual_pixels = actual.splitn(4, |b| *b == b'\n').nth(3).unwrap();
+    assert_eq!(actual.len(), expected.len());
+    // #549: losing focus changes the compositor border/shadow, even when the
+    // retained client buffer is unchanged. For this bounded preview these occupy the outer
+    // eight pixels; require exact equality throughout the client interior.
+    let dimensions: Vec<usize> =
+        std::str::from_utf8(expected.splitn(4, |b| *b == b'\n').nth(1).unwrap())
+            .unwrap()
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+    let (width, height) = (dimensions[0], dimensions[1]);
+    assert!(width > 16 && height > 16);
+    for y in 8..height - 8 {
+        for x in 8..width - 8 {
+            let i = (y * width + x) * 3;
+            assert_eq!(
+                &actual_pixels[i..i + 3],
+                &pixels[i..i + 3],
+                "must preserve the last client frame at {x},{y}"
+            );
+        }
+    }
     pump_patterns(&mut [&mut pattern]);
     let callbacks = pattern.state.callbacks;
     pattern.commit(false);
@@ -4622,7 +4848,7 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
     let wall_start = monotonic_ns();
     let mut pattern = Pattern::new(stream);
     pattern.wait_callback(0);
-    // Headless has no human sources. Move the fixed built-in 24px amber
+    // Headless has no human sources. Move the fixed built-in 24px cyan
     // agent arrow; no host cursor theme or animation enters the test.
     bus.call(
         "comp.input.pointer.move",
@@ -4668,7 +4894,16 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
         "negative colour control"
     );
     let mut changed = 0;
-    let mut amber = 0;
+    let mut cyan = 0;
+    let label = decor::text::title_mask(
+        "Agent",
+        &decor::layout::DecoFontFamily::SystemUi,
+        12.0,
+        600,
+        120.0,
+        1.0,
+    )
+    .unwrap();
     for y in 0..720 {
         for x in 0..1280 {
             let a = pixel(&off_pixels, 1280, x, y);
@@ -4676,7 +4911,26 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
             if (160..184).contains(&x) && (160..184).contains(&y) {
                 assert_eq!(a, rgb(COLOURS[0]), "cursorless pixel");
                 changed += usize::from(a != b);
-                amber += usize::from(b == [255, 159, 28]);
+                cyan += usize::from(b == [56, 189, 248]);
+            } else if (184..184 + label.width as usize + 8).contains(&x)
+                && (172..172 + label.height as usize + 8).contains(&y)
+            {
+                let (tx, ty) = (x - 184, y - 172);
+                let coverage = if tx >= 4
+                    && ty >= 4
+                    && tx < label.width as usize + 4
+                    && ty < label.height as usize + 4
+                {
+                    label.at((tx - 4) as u32, (ty - 4) as u32) as u32
+                } else {
+                    0
+                };
+                let blend = |v: u32| ((v * coverage + 16 * (255 - coverage)) / 255) as u8;
+                assert_eq!(
+                    b,
+                    [blend(56), blend(189), blend(248)],
+                    "complete label pixel {x},{y}"
+                );
             } else {
                 assert_eq!(a, b, "unexpected difference at {x},{y}");
             }
@@ -4689,7 +4943,7 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
         "complete agent arrow must be captured"
     );
     assert_eq!(
-        amber, fill_pixels,
+        cyan, fill_pixels,
         "complete agent arrow fill must be captured"
     );
     // Also exercise the shipped screenshot client against the same pattern.
@@ -4716,7 +4970,7 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
         assert_eq!(&ppm[at..at + 3], &rgb(colour));
     }
     println!(
-        "four pattern points + negative control; screenshot; mixed cursor frame: {changed} changed pixels confined to [160,160,24,24], {amber} amber pixels"
+        "four pattern points + negative control; screenshot; mixed cursor frame: {changed} changed pixels confined to [160,160,24,24], {cyan} cyan pixels"
     );
 
     let before = bus.window(&mut pattern)["presentation"]["presented"]
@@ -4946,13 +5200,27 @@ fn placement_visuals_persist_capture_and_suppress_hidden_input() {
         thread::sleep(Duration::from_millis(5));
     }
     let buttons = pattern.state.pointer_buttons;
-    let callbacks = pattern.state.callbacks;
     let refused = bus.call_rc(
         "comp.input.pointer.button",
         json!({"seat":"agent","button":"left","action":"click"}),
         10,
     );
     assert_eq!(refused["error"], "no_pointer_target");
+    // The trickle timer may have been armed before this observation window.
+    // Fence one actual hidden callback before measuring a fresh request, as
+    // the fractional hidden-window fixtures do. Keep the strict 1 Hz bound.
+    let before_trickle = pattern.state.callbacks;
+    pattern.commit(true);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while pattern.state.callbacks == before_trickle {
+        pattern.pump();
+        assert!(
+            Instant::now() < deadline,
+            "hidden trickle callback deadline"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let callbacks = pattern.state.callbacks;
     let hidden_commit = Instant::now();
     pattern.commit(true);
     let blank = capture("hidden");
@@ -5005,3 +5273,175 @@ fn role_retake_without_capture_control() {
 }
 
 use owned_bus::test_binaries;
+#[test]
+#[ignore = "needs a render node and built viud/noded/Mix"]
+fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
+    assert!(
+        process::record_available(),
+        "placement regression needs the staged test compositor"
+    );
+    let bus = Bus::start("placement-flags");
+    let mut process = process::spawn(1, None, "placement-flags", Some(&bus.url));
+    let mut a = Pattern::named(connect(&mut process), "placement-above", false);
+    a.wait_callback(0);
+    let mut b = Pattern::named(connect(&mut process), "placement-normal", false);
+    b.wait_callback(0);
+    bus.ready();
+    let ar = bus.window_for("placement-above", &mut [&mut a, &mut b]);
+    let br = bus.window_for("placement-normal", &mut [&mut a, &mut b]);
+    a.solid_buffer(0xff123456);
+    b.solid_buffer(0xffabcdef);
+    a.commit(true);
+    b.commit(true);
+    for row in [&ar, &br] {
+        bus.call(
+            "comp.window.place",
+            place_args(row, json!({"x":100,"y":100,"z":0})),
+        );
+    }
+    assert_eq!(
+        bus.call("comp.window.keep_above", json!({"id":ar["id"]}))["keep_above"],
+        true
+    );
+    bus.call("comp.window.raise", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    let at = |x: usize, y: usize, label: &str| {
+        let (w, _, pixels) = ppm(&bus, &process, label, None);
+        pixels[(y * w + x) * 3..][..3].to_vec()
+    };
+    assert_eq!(at(150, 150, "above-draw"), vec![0x12, 0x34, 0x56]);
+    let (ac, bc) = (a.state.pointer_buttons, b.state.pointer_buttons);
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"x":150,"y":150,"output":"headless-0"}),
+    );
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(a.state.pointer_buttons, ac + 2, "draw and hit-test agree");
+    assert_eq!(b.state.pointer_buttons, bc);
+    let (_popup_surface, popup) = a.popup(false);
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(300, 160, "above-popup"), vec![255, 0, 255]);
+    popup.destroy();
+    let (dialog_surface, dialog_xdg, dialog_top) = a.dialog("placement-dialog", 0xff765432);
+    let dr = bus.window_for("placement-dialog", &mut [&mut a, &mut b]);
+    bus.call(
+        "comp.window.place",
+        place_args(&dr, json!({"x":130,"y":130})),
+    );
+    bus.call("comp.window.raise", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(170, 170, "above-dialog"), vec![0x76, 0x54, 0x32]);
+    dialog_top.destroy();
+    dialog_xdg.destroy();
+    dialog_surface.destroy();
+    b.allow_resize();
+    bus.call("comp.window.fullscreen", target(&br));
+    bus.call("comp.window.focus", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    b.solid_buffer(0xffabcdef);
+    b.commit(true);
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(150, 150, "fullscreen-above"), vec![0xab, 0xcd, 0xef]);
+    let (dialog_surface, dialog_xdg, dialog_top) = b.dialog("fullscreen-dialog", 0xff765432);
+    let dr = bus.window_for("fullscreen-dialog", &mut [&mut a, &mut b]);
+    bus.call(
+        "comp.window.place",
+        place_args(&dr, json!({"x":130,"y":130})),
+    );
+    bus.call("comp.window.focus", target(&dr));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(
+        at(170, 170, "fullscreen-dialog-above"),
+        vec![0x76, 0x54, 0x32]
+    );
+    assert_eq!(
+        at(110, 110, "fullscreen-owner-active"),
+        vec![0xab, 0xcd, 0xef]
+    );
+    dialog_top.destroy();
+    dialog_xdg.destroy();
+    dialog_surface.destroy();
+    // Focus changes already invalidate sync_hidden's revision. The fullscreen
+    // window must fall below ABOVE without leaving fullscreen, for drawing AND
+    // hit testing, then regain tier 75 when focus returns.
+    bus.call("comp.window.focus", target(&ar));
+    pump_patterns(&mut [&mut a, &mut b]);
+    let row = bus.window_for("placement-normal", &mut [&mut a, &mut b]);
+    assert_eq!(row["fullscreen"], true);
+    assert_eq!(at(150, 150, "fullscreen-unfocused"), vec![0x12, 0x34, 0x56]);
+    let (ac, bc) = (a.state.pointer_buttons, b.state.pointer_buttons);
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"x":150,"y":150,"output":"headless-0"}),
+    );
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(
+        a.state.pointer_buttons,
+        ac + 2,
+        "unfocused fullscreen loses the hit tier"
+    );
+    assert_eq!(b.state.pointer_buttons, bc);
+    bus.call("comp.window.focus", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(150, 150, "fullscreen-refocused"), vec![0xab, 0xcd, 0xef]);
+    bus.call("comp.window.unfullscreen", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(150, 150, "above-restored"), vec![0x12, 0x34, 0x56]);
+    assert_eq!(
+        bus.call("comp.window.all_workspaces", json!({"id":ar["id"]}))["all_workspaces"],
+        true
+    );
+    let observer = BlankObserver::start(&bus);
+    let event = bus.call("comp.window.placement_menu", json!({"id":ar["id"]}));
+    assert_eq!(event["id"], ar["id"]);
+    assert_eq!(event["keep_above"], true);
+    assert_eq!(event["all_workspaces"], true);
+    assert_eq!(event["anchor"]["output"], "o_headless_0");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let events = observer.request(&bus, "observer.placements");
+        if let Some(events) = events["body"]
+            .as_array()
+            .filter(|events| !events.is_empty())
+        {
+            assert_eq!(events.len(), 1, "one event per request");
+            let mut published = events[0].clone();
+            assert!(published["event_seq"].as_u64().unwrap() > 0);
+            published.as_object_mut().unwrap().remove("event_seq");
+            assert_eq!(published, event);
+            break;
+        }
+        assert!(Instant::now() < deadline, "placement event missing");
+        thread::sleep(Duration::from_millis(20));
+    }
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(150, 150, "sticky-switch"), vec![0x12, 0x34, 0x56]);
+    let row = bus.window_for("placement-above", &mut [&mut a, &mut b]);
+    assert_eq!(row["all_workspaces"], true);
+    assert_eq!(row["visible"], true);
+    bus.call(
+        "comp.window.send_to_workspace",
+        place_args(&ar, json!({"index":1})),
+    );
+    pump_patterns(&mut [&mut a, &mut b]);
+    let row = bus.window_for("placement-above", &mut [&mut a, &mut b]);
+    assert_eq!(row["all_workspaces"], false);
+    assert_eq!(row["visible"], false);
+    assert_eq!(
+        bus.call("comp.window.keep_above", json!({"id":ar["id"],"on":false}))["keep_above"],
+        false
+    );
+}
+
+// Selected by the capture lanes placement_ list, including the negative control.
+#[path = "support/focus_policy.rs"]
+mod focus_policy;

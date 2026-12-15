@@ -11,7 +11,7 @@ Paths are resolved by `paths`; no installation path or setting value is
 compiled into this adapter. Script execution uses the prefix's `bin/mix`.
 
 `mix-mcp` is an MCP stdio server for agents. Install the binary at
-`<prefix>/bin/mix-mcp`. Keep the `mcpServers` key `mixos` at cutover:
+`<prefix>/bin/mix-mcp`. Keep the `mcpServers` key `mix` at cutover:
 renaming it changes every `mcp__<key>__*` permission rule.
 
 ## Connection
@@ -57,7 +57,7 @@ reconnecting.
 ```json
 {
   "mcpServers": {
-    "mixos": {
+    "mix": {
       "command": "<prefix>/bin/mix-mcp",
       "env": {
         "MIX_NODED_URL": "ws://192.0.2.10:4200/ws",
@@ -71,7 +71,7 @@ reconnecting.
 
 ## Tools
 
-With that key, each name below is exposed as `mcp__mixos__<name>` in Claude Code.
+With that key, each name below is exposed as `mcp__mix__<name>` in Claude Code.
 
 - `bus_call`, `bus_list_services`, `bus_node_info`, `bus_list_peers`, `noded_ping`
   (`bus_list_peers` leaves retired mesh members out unless `include_retired: true`)
@@ -118,6 +118,96 @@ Retired tools: `app_actions_list`, `app_action_invoke`, `app_controls_list`,
 without aliases. Use `app_actions` and `app_execute` for registry commands,
 and `app_describe` to discover an application's state commands. These retired
 tool names must not be reused.
+
+### Worked example: an agent drives Calc
+
+This transcript was captured on 2026-12-13 on a running desk session. The client was a
+plain stdio MCP client, not a model, so each line below is exactly what an
+agent sends and gets back. The bridge ran as the session user against the
+session's Bus:
+
+```sh
+MIX_BUS_SOCKET=<runtime>/session/4/noded/bus.sock \
+MIX_BROKER_ACCOUNT=user \
+<prefix>/bin/mix-mcp
+```
+
+A desk session's noded runs as the session user, not as the system `noded`
+account. Without `MIX_BROKER_ACCOUNT` set to that user, the first Bus tool
+fails with `Unix endpoint or ancestor ownership/mode is not protected`.
+
+After the usual `initialize` and `notifications/initialized`, the agent
+finds what is running, starts Calc, learns its commands and uses one. Each
+request is a `tools/call`; only `params` is shown, and replies are cut to
+their `structuredContent`.
+
+1. List the session's services: `{"name": "bus_list_services", "arguments": {}}`.
+   The reply lists every registered citizen (`apps`, `clipd`, `comp`,
+   `edit`, `files`, ...) with its binary, version and git SHA.
+
+2. Start Calc through the `apps` citizen. `apps.list` gives the ids;
+   Calc's is `mixviu.calc`.
+
+   ```json
+   {"name": "bus_call", "arguments": {"to": "apps", "command": "apps.launch",
+     "args": "{\"id\": \"mixviu.calc\"}"}}
+   ```
+
+   ```json
+   {"rc": 0, "result": {"argv": ["<prefix>/bin/calc"], "handle": "682286b0218a-1",
+     "id": "mixviu.calc", "pid": 25507, "started_utc": "2026-12-13T10:21:17Z"}}
+   ```
+
+   The handle belongs to this MCP session. Only the same session can pass it
+   to `apps.stop`; a fresh bridge process gets `not_found` (rc 14).
+
+3. Ask Calc what it can do. The `app_*` tools take the Bus service name
+   (`calc`), not the launcher id (`mixviu.calc`):
+   `{"name": "app_actions", "arguments": {"service": "calc"}}`.
+   Each row carries a JSON Schema for its parameters, so the agent needs no
+   other documentation. The reply, with eight of its ten rows left out:
+
+   ```json
+   {"command": "calc.actions", "service": "calc", "result": {"actions": [
+     {"class": "intent", "enabled": true, "id": "calc.expression",
+      "label": "Calculate an expression (left to right)",
+      "schema": {"additionalProperties": false, "type": "object", "required": ["expression"],
+                 "properties": {"expression": {"type": "string", "minLength": 1, "maxLength": 256}}}},
+     {"class": "query", "enabled": true, "id": "calc.read", "label": "Read the display",
+      "schema": {"additionalProperties": false, "type": "object"}}
+   ]}}
+   ```
+
+   `class` separates commands that change state (`intent`) from reads
+   (`query`). Some rows also carry `menu` and `shortcut` fields (for example
+   `calc.clear`: `"menu": "Edit", "shortcut": "Escape"`); these match the
+   window's own menu bar and key bindings.
+
+4. Run a command:
+
+   ```json
+   {"name": "app_execute", "arguments": {"service": "calc", "id": "calc.expression",
+     "params": {"expression": "12*7+16"}}}
+   ```
+
+   ```json
+   {"command": "calc.execute", "result": {"display": "100", "error": false}, "service": "calc"}
+   ```
+
+   The window on the glass shows `100`, as if the keys had been pressed.
+   A later read changes nothing and returns the same display:
+   `{"name": "app_execute", "arguments": {"service": "calc", "id": "calc.read"}}`.
+
+`app_describe` sends the literal command `app.describe`, and Calc does not
+handle it. The tool error passes the citizen's reply through, which names
+every command Calc does handle:
+
+```text
+UNKNOWN_COMMAND: unknown command 'app.describe' (this citizen handles: calc.actions,
+calc.backspace, calc.clear, ... viu.timer; HELP lists them)
+```
+
+Apps that expose state commands (Files, for example) answer `app.describe`.
 
 ### Knowledge tools
 
@@ -204,7 +294,7 @@ Logical SSH command entries use the `mix:` scheme and resolve remotely with
 `mix_path`. Update existing command vectors explicitly when moving to MixViu;
 the adapter does not rewrite configuration files.
 
-The installed client domain map retains the frozen project/hub mappings and adds MixViu and its private hub. Custom
+The installed client domain map names only `~/Projects/mixviu` (as `mixviu`). Custom
 `domains.conf.mix` maps override these defaults. `index_workspace` expands
 only a leading `~` or `~/`, resolves the workspace to an absolute path, and
 sends absolute file paths and content to indexd.

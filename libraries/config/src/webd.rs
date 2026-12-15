@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Web service configuration, listeners and ACME issuance settings.
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ pub struct WebdConfig {
     pub port: u16,
     pub www_dir: String,
     /// Opt-in shared static asset installation, served under versioned
-    /// `/_mixos/assets/` URLs. Never resolved from a user's XDG overrides.
+    /// `/_mix/assets/` URLs. Never resolved from a user's XDG overrides.
     pub shared_assets_dir: Option<String>,
     /// Permit anonymous cross-origin font reads from the explicitly published sets.
     pub shared_assets_cross_origin: bool,
@@ -311,7 +311,7 @@ pub struct WebdVhostConfig {
     /// no `/docs/` route.
     pub docs_dir: Option<String>,
     /// DEV-ONLY auto-session identity (email + password — set BOTH or neither).
-    /// When set, a request to this vhost that carries no valid `mixos_session`
+    /// When set, a request to this vhost that carries no valid `mix_session`
     /// cookie is treated as this maild identity — `$SESSION.authenticated` is
     /// true and the `jmap()` seam authenticates to maild via HTTP Basic.
     /// Honoured ONLY on an internal listener: the hard gate is per-request
@@ -470,7 +470,7 @@ fn default_challenge() -> WebdAcmeChallenge {
 /// `"letsencrypt_prod"` / `"letsencrypt_staging"` (no underscore
 /// between *lets* and *encrypt*) — it matches Let's Encrypt's own
 /// branding, every reference in `_doc/planned/webd-vhosts*.md`, every
-/// in-source comment in `mixos-lib-daemon::tls`, and the meta-file
+/// in-source comment in `mix-lib-daemon::tls`, and the meta-file
 /// names (`account.letsencrypt_prod.meta.json`) the Phase 2 plan
 /// reserves on disk. `rename_all = "snake_case"` would derive
 /// `"lets_encrypt_*"`, splitting the wire form away from the docs.
@@ -492,7 +492,7 @@ pub enum WebdAcmeProvider {
 
 /// ACME challenge type selection. `Dns01` is reserved (parses
 /// successfully) but the resolver rejects it with a Phase 4 pointer —
-/// DNS-01 needs mixos-dnsd's RFC-2136-style update surface.
+/// DNS-01 needs mix-dnsd's RFC-2136-style update surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WebdAcmeChallenge {

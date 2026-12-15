@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `settings.describe`, generated from the registry: one entry per key with
 //! its kind and range, default, class, owner, domains, page, label and
-//! version. Prefs builds its controls from it; agents read it as the
+//! version. prefs builds its controls from it; agents read it as the
 //! catalogue.
 use super::{
     Class, DefaultValue, KeyDef, Kind, PLACEHOLDERS, REGISTRY_VERSION, app_domains, constraint,
@@ -10,7 +10,7 @@ use super::{
 };
 use serde_json::{Map, Value, json};
 
-/// The Prefs label id of a key: `settings-` and its literal segments.
+/// The prefs label id of a key: `settings-` and its literal segments.
 pub fn label_id(path: &str) -> String {
     let literal: Vec<&str> = path.split('.').filter(|p| !p.starts_with('<')).collect();
     format!("settings-{}", literal.join("-").replace('_', "-"))
@@ -112,23 +112,6 @@ fn kind_fields(kind: &Kind, out: &mut Map<String, Value>) {
     }
 }
 
-/// The nine accent swatches with each mode's colour (ruling 8), in the
-/// Appearance page's order: `[{name, dark, light}]`, `#rrggbb`.
-pub fn swatches() -> Value {
-    use design::cosmic_tables::{DARK_PALETTE, LIGHT_PALETTE, SWATCH_NAMES};
-    let hex = |palette: &design::cosmic_tables::BasePalette, name: &str| {
-        palette
-            .swatch(name)
-            .map(|c| c.to_hex()[..7].to_ascii_lowercase())
-    };
-    SWATCH_NAMES
-        .iter()
-        .map(|name| {
-            json!({"name": name, "dark": hex(&DARK_PALETTE, name), "light": hex(&LIGHT_PALETTE, name)})
-        })
-        .collect()
-}
-
 /// One key's entry.
 pub fn describe_key(def: &KeyDef) -> Value {
     let mut out = Map::new();
@@ -179,8 +162,8 @@ pub fn describe_key(def: &KeyDef) -> Value {
         out.insert("read".into(), def.read.into());
         out.insert("write".into(), def.write.into());
     }
-    if def.path == "appearance.accent" {
-        out.insert("swatches".into(), swatches());
+    if let Some(tier) = def.tier {
+        out.insert("tier".into(), tier.into());
     }
     if !def.domains.is_empty() {
         let names: Vec<&str> = def.domains.iter().map(|d| d.name()).collect();
@@ -191,8 +174,8 @@ pub fn describe_key(def: &KeyDef) -> Value {
         out.insert("label".into(), label_id(def.path).into());
     }
     out.insert("since".into(), def.since.into());
-    if def.mixos_only {
-        out.insert("mixos_only".into(), true.into());
+    if def.mix_only {
+        out.insert("mix_only".into(), true.into());
     }
     if def.export_only {
         out.insert("export_only".into(), true.into());

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::pointer::input::constraint::apply_pointer_constraint;
 use crate::pointer::input::extent;
 use crate::pointer::input::native_motion;
-use smithay::backend::input::{AbsolutePositionEvent, InputBackend, PointerMotionEvent};
+use smithay::backend::input::{AbsolutePositionEvent, Event, InputBackend, PointerMotionEvent};
 use smithay::utils::{Logical, Physical, Point};
 use world::camera::transform::translate::transform::Transform;
 use world::state::CoordinateTrait;
@@ -117,6 +117,10 @@ pub fn absolute<I: InputBackend>(
             delta_y: 0.0,
         };
         if crate::input::drive::route(_loop, ev) == slots::input::event::base::InputFlow::Consume {
+            use smithay::backend::input::Device;
+            if event.device().id() != "touch-emulated-pointer" {
+                crate::pointer::input::hover::consumed_motion(_loop);
+            }
             return;
         }
     }
@@ -185,25 +189,14 @@ fn teleport_cross(
     Point<f64, Physical>,
     world::camera::transform::translate::transform::Context,
 )> {
-    use drivers::output::base::{CURSOR_PLACEMENT_MUT, Edge, TELEPORT_LAYOUT};
+    use drivers::output::base::{CURSOR_PLACEMENT_MUT, TELEPORT_LAYOUT};
     // Teleport is suppressed while ANY system holds the suppression lock (a refcount);
     // a canvas pan is the built-in client (it pins the cursor to its output for the pan's
     // duration). This path knows nothing about pan specifically — just the lock.
     if _loop.inner.teleport_suppressed() || _loop.inner.kernel.get(&TELEPORT_LAYOUT).is_empty() {
         return None;
     }
-    // Which edge did the cursor cross, and where along it (proportionally 0..1)?
-    let (edge, frac) = if mx < 0.0 {
-        (Edge::Left, (my / ph) as f32)
-    } else if mx > pw {
-        (Edge::Right, (my / ph) as f32)
-    } else if my < 0.0 {
-        (Edge::Top, (mx / pw) as f32)
-    } else if my > ph {
-        (Edge::Bottom, (mx / pw) as f32)
-    } else {
-        return None; // still inside the output → not a crossing
-    };
+    let (edge, frac) = extent::crossed_edge(mx, my, pw, ph)?;
     let from_id = current_placement(_loop)?;
     let n = _loop
         .inner
@@ -219,14 +212,7 @@ fn teleport_cross(
     *_loop.inner.kernel.get_mut(&CURSOR_PLACEMENT_MUT) = Some(n.id);
     // Entry point on the new output (opposite the crossed edge, 1px inset).
     let (npw, nph) = _loop.size_ctx_all().screen_size_physical;
-    const INSET: f64 = 1.0;
-    let ef = n.entry_frac as f64;
-    let entry: Point<f64, Physical> = match n.entry_edge {
-        Edge::Left => Point::from((INSET, ef * nph)),
-        Edge::Right => Point::from((npw - INSET, ef * nph)),
-        Edge::Top => Point::from((ef * npw, INSET)),
-        Edge::Bottom => Point::from((ef * npw, nph - INSET)),
-    };
+    let entry = extent::entry_point(n.entry_edge, n.entry_frac, npw, nph);
     let new_ctx = _loop.pointer_context(entry);
     Some((entry, new_ctx))
 }
@@ -646,6 +632,7 @@ pub fn relative<I: InputBackend>(
             delta_y: dt.y,
         };
         if crate::input::drive::route(_loop, ev) == slots::input::event::base::InputFlow::Consume {
+            crate::pointer::input::hover::consumed_motion(_loop);
             return;
         }
     }

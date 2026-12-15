@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Client furniture host. No compositor Loop, registry or input hooks.
 #[cfg(test)]
 mod corner_tests;
@@ -89,7 +89,7 @@ mod sizing_tests {
                 );
             }
             let mut state = shared.lock().unwrap();
-            state.fit_panel("o", edge, 80.0);
+            state.fit_panel("o", edge, None, 80.0);
             assert_eq!(state.panel("o", edge).snapshot().thickness_px, 80.0);
         }
     }
@@ -107,12 +107,12 @@ mod sizing_tests {
             314.0,
             "seed from real output"
         );
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         state.panel("o", "left").restore_thickness(350.0).unwrap();
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 350.0);
         state.outputs["o"]["width"] = json!(1536);
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 353.0);
         state.preferences =
             crate::preferences::Preferences::prepare(&crate::preferences::panels_of(&[
@@ -120,12 +120,60 @@ mod sizing_tests {
                 ("shell.panels.left.width_pct", json!(30)),
             ]))
             .unwrap();
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 461.0);
-        state.fit_panel("o", "left", 900.0);
+        state.fit_panel("o", "left", None, 900.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 900.0);
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 461.0);
+    }
+
+    #[test]
+    fn right_panel_shrinks_after_wide_scene() {
+        let mut state = State::new();
+        state.outputs = json!({"o":{"name":"o","width":1920,"height":1080}});
+        state.input("o", "right", PanelInput::Pin);
+        let shared = Arc::new(Mutex::new(state));
+        let (send, _receive) = tokio::sync::mpsc::unbounded_channel();
+        let mut program = Program {
+            edge: "right".into(),
+            state: shared.clone(),
+            send,
+            views: BTreeMap::new(),
+            last: BTreeMap::new(),
+            cold: false,
+            cold_frame: false,
+        };
+        let info = SurfaceInfo {
+            output: Some("o".into()),
+            width: 440,
+            height: 1080,
+            scale: 1.0,
+        };
+        let ctx = egui::Context::default();
+        for (accepted_at, name, width, expected) in [(1, "wide", 880, 880), (2, "narrow", 380, 440)]
+        {
+            let source = format!(
+                "---\nscene: 1\nname: {name}\ncitizen: loader\nwindow: {{\"kind\":\"edge\",\"edge\":\"right\",\"panel\":\"{name}\",\"w\":{width}}}\n---\n```mix\nroot: {{widget: text, text: hello}}\n```\n"
+            );
+            let mount = SceneMount {
+                output: "o",
+                owner: "loader",
+                accepted_at,
+            };
+            let mut state = shared.lock().unwrap();
+            state
+                .store
+                .request_mounted(SceneCommand::Load, &source, &Value::Null, Some(&mount))
+                .unwrap();
+            state
+                .selected
+                .insert(("o".into(), "right".into()), name.into());
+            drop(state);
+            let presentation = program.presentation(&ctx, &info);
+            assert!(presentation.visible);
+            assert_eq!(presentation.size, Some((expected, 0)));
+        }
     }
 }
 fn shell_edge(edge: &str) -> Option<edges::Edge> {
@@ -137,7 +185,16 @@ fn shell_edge(edge: &str) -> Option<edges::Edge> {
         _ => return None,
     })
 }
+
+#[derive(PartialEq)]
+struct PanelFit {
+    scene: Option<String>,
+    requested: f32,
+    minimum: f32,
+}
+
 struct State {
+    panel_seats: BTreeMap<Key, String>,
     window_previews: bool,
     thumbnails: crate::thumbnails::Shared,
     panel_generation: String,
@@ -151,7 +208,7 @@ struct State {
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
-    percent_fits: BTreeMap<Key, (edges::PanelPreference, f32, f32, f32)>,
+    panel_fits: BTreeMap<Key, PanelFit>,
     contexts: BTreeMap<Key, egui::Context>,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
     started: Instant,
@@ -194,6 +251,7 @@ impl State {
     fn new() -> Self {
         use settings::view::View;
         Self {
+            panel_seats: BTreeMap::new(),
             window_previews: false,
             thumbnails: Default::default(),
             panel_generation: std::fs::read_to_string("/proc/sys/kernel/random/uuid")
@@ -210,7 +268,7 @@ impl State {
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
-            percent_fits: BTreeMap::new(),
+            panel_fits: BTreeMap::new(),
             contexts: BTreeMap::new(),
             wakes: Vec::new(),
             started: Instant::now(),
@@ -254,28 +312,7 @@ impl State {
         let pref = shell_edge(edge)
             .and_then(|edge| preferences.record(edge))
             .map(|r| r.preference);
-        let thickness = pref
-            .and_then(|p| {
-                if p.is_percentage() {
-                    geometry.map(|g| p.requested_px(g))
-                } else {
-                    Some(p.thickness())
-                }
-            })
-            .unwrap_or_else(|| {
-                if edge == "left" || edge == "right" {
-                    440.0
-                } else {
-                    40.0
-                }
-            });
-        // Preferences are validated at admission; keep read-time fallback
-        // construction safe even if an older preference escaped that boundary.
-        let thickness = if thickness.is_finite() {
-            thickness.clamp(1.0, 2048.0)
-        } else {
-            40.0
-        };
+        let thickness = Self::requested_thickness(pref, edge, geometry);
         let mut model = PanelStateMachine::new(
             PanelConfig::new(
                 thickness,
@@ -295,6 +332,34 @@ impl State {
             .unwrap();
         model
     }
+    fn requested_thickness(
+        preference: Option<edges::PanelPreference>,
+        edge: &str,
+        geometry: Option<edges::LogicalSize>,
+    ) -> f32 {
+        let thickness = preference
+            .and_then(|p| {
+                if p.is_percentage() {
+                    geometry.map(|g| p.requested_px(g))
+                } else {
+                    Some(p.thickness())
+                }
+            })
+            .unwrap_or_else(|| {
+                if edge == "left" || edge == "right" {
+                    440.0
+                } else {
+                    40.0
+                }
+            });
+        // Preferences are validated at admission; keep read-time fallback
+        // construction safe even if an older preference escaped that boundary.
+        if thickness.is_finite() {
+            thickness.clamp(1.0, 2048.0)
+        } else {
+            40.0
+        }
+    }
     fn release_absent_holders(&mut self, names: &[Value]) {
         let gone: Vec<_> = self
             .holds
@@ -307,25 +372,27 @@ impl State {
             self.input(&output, &edge, PanelInput::Hold(false));
         }
     }
-    fn fit_panel(&mut self, output: &str, edge: &str, minimum: f32) {
+    fn fit_panel(&mut self, output: &str, edge: &str, scene: Option<String>, minimum: f32) {
         let key = (output.into(), edge.into());
         let preference = shell_edge(edge)
             .and_then(|e| self.preferences.record(e))
             .map(|r| r.preference);
-        let requested = self.requested_px(output, edge);
-        let fit = preference
-            .filter(|p| p.is_percentage())
-            .zip(self.output_geometry(output))
-            .map(|(p, g)| (p, g.width(), g.height(), minimum));
-        let changed = fit.is_some() && self.percent_fits.get(&key) != fit.as_ref();
-        if let Some(fit) = fit {
-            self.percent_fits.insert(key.clone(), fit);
-        } else {
-            self.percent_fits.remove(&key);
-        }
+        let requested = Self::requested_thickness(preference, edge, self.output_geometry(output));
+        let has_scene = scene.is_some();
+        let fit = PanelFit {
+            scene,
+            requested,
+            minimum,
+        };
+        // Keep live resizes across frames with the same sizing inputs.
+        let changed = self
+            .panel_fits
+            .get(&key)
+            .map_or(has_scene, |previous| previous != &fit);
+        self.panel_fits.insert(key, fit);
         let model = self.panel(output, edge);
         if changed {
-            let _ = model.restore_thickness(requested.unwrap().max(minimum));
+            let _ = model.restore_thickness(requested.max(minimum));
         } else if model.snapshot().thickness_px < minimum {
             let _ = model.restore_thickness(minimum);
         }
@@ -338,6 +405,10 @@ impl State {
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
         let after = self.panel(output, edge).snapshot().mode;
+        if before != after {
+            self.panel_seats
+                .insert((output.into(), edge.into()), "human".into());
+        }
         if before != after
             && !matches!(
                 input,
@@ -433,6 +504,18 @@ impl LayerProgram for Program {
         let minimum = content
             .as_ref()
             .and_then(|(_, c)| mount::mount_config(&c.tree))
+            .and_then(|mut config| {
+                let lengths = state
+                    .look
+                    .as_ref()
+                    .map(|look| viu::lengths::Lengths::new(&look.length_style));
+                lengths
+                    .as_ref()
+                    .unwrap_or_else(|| viu::lengths::defaults())
+                    .window(&mut config)
+                    .ok()?;
+                Some(config)
+            })
             .and_then(|c| {
                 c[if self.edge == "left" || self.edge == "right" {
                     "w"
@@ -443,7 +526,7 @@ impl LayerProgram for Program {
             })
             .unwrap_or(0.0) as f32;
         let now = state.started.elapsed();
-        state.fit_panel(output, &self.edge, minimum);
+        state.fit_panel(output, &self.edge, content.map(|(name, _)| name), minimum);
         let model = state.panel(output, &self.edge);
         let before = model.snapshot().mode;
         let _ = model.tick(now);
@@ -452,7 +535,12 @@ impl LayerProgram for Program {
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        let offset = ((1.0 - snap.visible_fraction) * snap.thickness_px).round() as i32;
+        let edge = shell_edge(&self.edge).expect("panel edge");
+        let gap = state
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap());
+        let layout = edges::panel_layout(edge, &snap, gap, has_content);
         state.observe_panels();
         if mode_changed {
             state.bus_wake.notify_one();
@@ -466,17 +554,11 @@ impl LayerProgram for Program {
             state.tips.remove(output);
             state.wake();
         }
-        let margin = match self.edge.as_str() {
-            "left" => (0, 0, 0, -offset),
-            "right" => (0, -offset, 0, 0),
-            "top" => (-offset, 0, 0, 0),
-            _ => (0, 0, -offset, 0),
-        };
         LayerPresentation {
             input_passthrough: false,
             input_regions: None,
             visible: has_content && snap.mapped,
-            exclusive_zone: Some(snap.exclusive_zone_px.round() as i32),
+            exclusive_zone: Some(layout.exclusive_zone),
             size: Some(if self.edge == "left" || self.edge == "right" {
                 (snap.thickness_px as u32, 0)
             } else {
@@ -484,17 +566,24 @@ impl LayerProgram for Program {
             }),
             // Panel modes change geometry/reserve, never trusted overlay priority.
             layer: Some(Layer::Top),
-            margin: Some(margin),
+            margin: Some(layout.margin),
         }
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision) = {
+        let (content, look, look_revision, fully_visible) = {
             let state = self.state.lock().unwrap();
             (
                 state.content(&output, &self.edge),
                 state.look.clone(),
                 state.look_revision,
+                state
+                    .panels
+                    .get(&(output.clone(), self.edge.clone()))
+                    .is_some_and(|panel| {
+                        let snap = panel.snapshot();
+                        snap.mapped && snap.visible_fraction == 1.0
+                    }),
             )
         };
         let Some((name, content)) = content else {
@@ -520,7 +609,26 @@ impl LayerProgram for Program {
             entry.2 = look_revision;
         }
         let mut messages = Vec::new();
-        entry.1.show(ui, &mut messages);
+        let (content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
+        let theme = entry.1.theme();
+        // The strip belongs to the layer surface, so it shares the panel's
+        // offset and lifetime. During motion it remains plain panel surface.
+        let strip = if fully_visible {
+            toolkit::style::roles(&theme)
+                .colour("border")
+                .expect("panel border role")
+        } else {
+            design::surface::shared(&theme.dictionary().colours, theme.mode()).1
+        };
+        let [r, g, b, a] = strip.to_srgba8();
+        ui.painter().rect_filled(
+            border_rect,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(r, g, b, a),
+        );
+        let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
+        content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
+        entry.1.show(&mut content_ui, &mut messages);
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
         {
@@ -883,8 +991,9 @@ async fn report(
     output: &str,
     edge: &str,
     mode: &str,
+    seat: &str,
 ) -> bool {
-    let args = json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),"mode":mode,"generation":client.connection_generation()});
+    let args = json!({"seat":seat,"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),"mode":mode,"generation":client.connection_generation()});
     #[cfg(feature = "test-support")]
     if let Some(root) = std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE) {
         use std::io::Write;
@@ -954,6 +1063,7 @@ fn adopt_look(
             .is_some_and(|old| same_look_inputs(old, snapshot))
     {
         let look = appearance::build(snapshot)?;
+        shared.store.lengths = Some(viu::lengths::Lengths::new(&look.length_style));
         shared.look = Some(Arc::new(look));
         shared.look_revision += 1;
     }
@@ -1225,14 +1335,6 @@ async fn worker_connected(
         .subscribe_topic(&format!("{scenes}.changed"))
         .await
         .map_err(|e| e.to_string())?;
-    if let Ok(Ok(body)) = tokio::time::timeout(
-        Duration::from_secs(3),
-        client.call(&scenes, "scenes.list", json!({})),
-    )
-    .await
-    {
-        state.lock().unwrap().errors = crate::dev_loop::errors(&body);
-    }
     for suffix in [
         "corner.input",
         "corner.clicked.v2",
@@ -1259,7 +1361,9 @@ async fn worker_connected(
     let mut comp_retry = None;
     let mut comp_delay = Duration::from_secs(1);
     let mut panel_publish = PanelPublish::new();
-    let mut scenes_refresh = None;
+    // Boot inventory is advisory, just like later refreshes. Poll it beside
+    // commands so a silent scenes service cannot delay first validation.
+    let mut scenes_refresh = Some(Box::pin(scenes_snapshot(&client, &scenes)));
     let mut scenes_refresh_again = false;
     #[cfg(test)]
     let mut checkpoints: Vec<bus::IncomingCommand> = Vec::new();
@@ -1414,12 +1518,22 @@ async fn worker_connected(
                 shared
                     .panels
                     .iter()
-                    .map(|(key, p)| (key.clone(), p.snapshot().mode.as_str().to_owned()))
+                    .map(|(key, p)| {
+                        (
+                            key.clone(),
+                            p.snapshot().mode.as_str().to_owned(),
+                            shared
+                                .panel_seats
+                                .get(key)
+                                .cloned()
+                                .unwrap_or_else(|| "human".into()),
+                        )
+                    })
                     .collect()
             };
-            for ((output, edge), mode) in reports {
+            for ((output, edge), mode, seat) in reports {
                 if reported.get(&(output.clone(), edge.clone())) != Some(&mode) {
-                    if report(&client, &comp, &output, &edge, &mode).await {
+                    if report(&client, &comp, &output, &edge, &mode, &seat).await {
                         reported.insert((output, edge), mode);
                     } else {
                         comp_dirty = true;
@@ -1642,6 +1756,15 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
             _ => return,
         };
         shared.input(&output, edge, input);
+        shared.panel_seats.insert(
+            (output, edge.into()),
+            if body["seat"] == "agent" {
+                "agent"
+            } else {
+                "human"
+            }
+            .into(),
+        );
     }
 }
 fn dispatch(
@@ -1997,6 +2120,45 @@ mod idle_bus;
 mod idle_tests {
     use super::*;
 
+    struct StateWake {
+        state: Shared,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    }
+
+    impl Drop for StateWake {
+        fn drop(&mut self) {
+            self.state
+                .lock()
+                .unwrap()
+                .wakes
+                .retain(|wake| !Arc::ptr_eq(wake, &self.wake));
+        }
+    }
+
+    async fn state_ready(state: &Shared, description: &str, predicate: impl Fn(&State) -> bool) {
+        let (changed, mut changes) = tokio::sync::watch::channel(());
+        // Subscribe before checking the predicate. Use the real scene waker,
+        // without consuming the worker's own bus_wake notification.
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            changed.send_modify(|_| {});
+        });
+        state.lock().unwrap().wakes.push(wake.clone());
+        let _subscription = StateWake {
+            state: state.clone(),
+            wake,
+        };
+        idle_bus::ready(description, async {
+            loop {
+                changes.borrow_and_update();
+                if predicate(&state.lock().unwrap()) {
+                    break;
+                }
+                changes.changed().await.expect("scene waker dropped");
+            }
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn previews_follow_only_compositor_registration_lifecycle() {
         let broker = test_broker::Broker::start();
@@ -2101,7 +2263,7 @@ mod idle_tests {
         let broker = test_broker::Broker::start();
         let (scenes, mut requests, scenes_forward) = idle_bus::native(&broker, "scenes").await;
         let _settings = idle_bus::Service::start(&broker, "settingsd").await;
-        let _comp = idle_bus::Service::start(&broker, "comp").await;
+        let comp = idle_bus::Service::start(&broker, "comp").await;
         let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
         let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
         let state = Arc::new(Mutex::new(State::new()));
@@ -2113,23 +2275,22 @@ mod idle_tests {
             recv,
             incoming,
         ));
-        let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
+        // Delivery of the boot inventory request is the readiness event.
+        // Settings/appearance startup before it is not a latency benchmark.
+        let request = idle_bus::ready("first scenes.list delivery", requests.recv())
             .await
-            .unwrap()
             .unwrap();
         assert_eq!(request.command, "scenes.list");
-        // Keep scenes registered but never answer its list request. Invalid
-        // source deliberately gets a validation refusal: either reply proves
-        // the real command pump is alive, without a GUI or a valid fixture.
-        let reply = tokio::time::timeout(
-            Duration::from_secs(5),
+        // Withhold the boot answer until validation replies. Invalid source
+        // gets a refusal without needing a GUI or a valid scene fixture.
+        let reply = idle_bus::ready(
+            "first validation reply while scenes is silent",
             scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"})),
         )
-        .await
-        .expect("first validation blocked behind scenes.list");
+        .await;
         assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
-        // A public notification is only a hint. Ignore its untrusted payload
-        // and recover the timed-out boot inventory through the owner RPC.
+        // A public notification is only a hint. Send it while boot is pending
+        // so it must coalesce into a separate authoritative refresh.
         let mut notice = bus::BusMessage::new().with_header("command", "scenes.changed");
         notice.body =
             json!({"scenes":[{"name":"spoofed","diagnostic":{"message":"forged"}}]}).to_string();
@@ -2145,19 +2306,43 @@ mod idle_tests {
             )
             .await
             .unwrap();
-        let refresh = tokio::time::timeout(Duration::from_secs(1), requests.recv())
+        // The broker queued the hint before acknowledging its publication;
+        // this incoming FIFO checkpoint proves the worker processed it.
+        comp.checkpoint("shell").await;
+        scenes
+            .respond_parts(
+                request.generation,
+                &request.from,
+                &request.command,
+                request.id.as_deref(),
+                0,
+                &json!({"scenes":[{"name":"boot","diagnostic":{"message":"boot error"}}]})
+                    .to_string(),
+            )
             .await
-            .unwrap()
+            .unwrap();
+        // Boot's causal bound: adoption proves validation replied before the
+        // boot scenes_snapshot deadline. An answer after timeout is discarded.
+        // The readiness ceiling only catches a stuck wait for this evidence.
+        state_ready(&state, "authoritative boot scene errors", |state| {
+            state.errors.contains_key("boot")
+        })
+        .await;
+        assert!(state.lock().unwrap().errors["boot"].contains("boot error"));
+        assert!(!state.lock().unwrap().errors.contains_key("spoofed"));
+        // The coalesced refresh follows the adopted boot answer.
+        let refresh = idle_bus::ready("scenes refresh delivery", requests.recv())
+            .await
             .unwrap();
         assert_eq!(refresh.command, "scenes.list");
+        assert!(!state.lock().unwrap().errors.contains_key("panel"));
         // The authority may be slow too: commands still receive replies while
         // this refresh is outstanding on the existing connection.
-        let reply = tokio::time::timeout(
-            Duration::from_millis(500),
+        let reply = idle_bus::ready(
+            "validation reply while scenes refresh is silent",
             scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"})),
         )
-        .await
-        .unwrap();
+        .await;
         assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
         scenes
             .respond_parts(
@@ -2171,14 +2356,14 @@ mod idle_tests {
             )
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while !state.lock().unwrap().errors.contains_key("panel") {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        // Refresh's causal bound: this distinct error can only be adopted if
+        // the second validation replied before this snapshot's deadline too.
+        state_ready(&state, "authoritative refresh scene errors", |state| {
+            state.errors.contains_key("panel")
         })
-        .await
-        .unwrap();
+        .await;
         assert!(state.lock().unwrap().errors["panel"].contains("late error"));
+        assert!(!state.lock().unwrap().errors.contains_key("boot"));
         assert!(!state.lock().unwrap().errors.contains_key("spoofed"));
         task.abort();
         forward.abort();
@@ -2194,14 +2379,17 @@ mod idle_tests {
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = reads.clone();
         let (release, gate) = tokio::sync::oneshot::channel();
+        let (first_read, read_started) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             let mut gate = Some(gate);
+            let mut first_read = Some(first_read);
             while let Some(request) = requests.recv().await {
                 if request.command != "settings.get" {
                     continue;
                 }
                 let n = observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if n == 0 {
+                    first_read.take().unwrap().send(()).unwrap();
                     tokio::time::sleep(Duration::from_millis(1200)).await;
                     let _ = gate.take().unwrap().await;
                 }
@@ -2233,38 +2421,25 @@ mod idle_tests {
             recv,
             incoming,
         ));
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while reads.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        idle_bus::ready("first settings read", read_started)
+            .await
+            .unwrap();
         // The first authority response is still asleep beyond the shared
         // one-second deadline. Commands resume before that response arrives.
-        tokio::time::timeout(
-            Duration::from_secs(3),
+        idle_bus::ready(
+            "commands resume after settings bootstrap deadline",
             caller.call("shell", "shell.ui.stats", json!({})),
         )
         .await
-        .unwrap()
         .unwrap();
         assert!(state.lock().unwrap().look.is_none());
         release.send(()).unwrap();
-        // The fake authority answers serially, so every retry queued behind
-        // the held first read misses its one-second deadline and the backoff
-        // (settings::follow::RETRY_FIRST, doubling) keeps growing until the
-        // release. How many doublings that is depends on wall-clock time, so
-        // under a loaded test pool the next retry can be more than 3 s away
-        // (gated #350 candidate, 2026-11-30). Allow for 4 s of backoff plus a
-        // 1 s read, with margin; the assertions below are unchanged.
-        tokio::time::timeout(Duration::from_secs(12), async {
-            while state.lock().unwrap().look.is_none() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        // Observe adoption rather than guessing how many retry deadlines
+        // elapsed while the serial fake authority held its first response.
+        state_ready(&state, "late settings adopted", |state| {
+            state.look.is_some()
         })
-        .await
-        .unwrap();
+        .await;
         assert!(reads.load(std::sync::atomic::Ordering::SeqCst) >= 2);
         assert_eq!(state.lock().unwrap().look_revision, 1);
         task.abort();
@@ -2336,9 +2511,8 @@ mod idle_tests {
         .unwrap();
         let (checkpoint, complete) = tokio::sync::oneshot::channel();
         send.send(Outgoing::Checkpoint(checkpoint)).unwrap();
-        tokio::time::timeout(Duration::from_secs(8), complete)
+        idle_bus::ready("mode recovery checkpoint", complete)
             .await
-            .unwrap()
             .unwrap();
         let times: Vec<_> = comp
             .calls
@@ -2395,7 +2569,7 @@ mod idle_tests {
             receive,
         ));
         comp.wait("comp.panel.mode", 1).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        comp.checkpoint("shell").await;
         let watches = comp.count("comp.props.watch");
         let reports = comp.count("comp.panel.mode");
         let (owner, topic, body) = match kind {
@@ -2468,7 +2642,7 @@ mod idle_tests {
             incoming,
         ));
         comp.wait("comp.panel.mode", 1).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        comp.checkpoint("shell").await;
         comp.client.shutdown().await;
         drop(comp);
         let replacement = idle_bus::Service::start(&broker, "comp").await;
@@ -2505,18 +2679,10 @@ mod idle_tests {
             "hidden".into(),
         ))
         .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !state
-                .lock()
-                .unwrap()
-                .errors
-                .contains_key("panel.mode.bottom")
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        state_ready(&state, "mode refusal recorded", |state| {
+            state.errors.contains_key("panel.mode.bottom")
         })
-        .await
-        .unwrap();
+        .await;
         assert_eq!(
             state
                 .lock()
@@ -2534,13 +2700,10 @@ mod idle_tests {
         );
         let settings = idle_bus::Service::start(&broker, "settingsd").await;
         settings.wait("settings.get", 1).await;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while state.lock().unwrap().look_revision == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        state_ready(&state, "settings authority adopted", |state| {
+            state.look_revision > 0
         })
-        .await
-        .unwrap();
+        .await;
         task.abort();
         forward.abort();
     }
@@ -2590,13 +2753,10 @@ mod idle_tests {
         assert_eq!(comp.count("comp.panel.mode"), 1);
         assert_eq!(observer.registry_reads("shell"), 0);
         settings.settings_changed(2, "first").await;
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while state.lock().unwrap().look_revision < 2 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        state_ready(&state, "settings change adopted", |state| {
+            state.look_revision >= 2
         })
-        .await
-        .unwrap();
+        .await;
         assert_eq!(
             settings.count("settings.get"),
             1,
@@ -2625,9 +2785,8 @@ mod idle_tests {
         }
         let (checkpoint, complete) = tokio::sync::oneshot::channel();
         send.send(Outgoing::Checkpoint(checkpoint)).unwrap();
-        tokio::time::timeout(Duration::from_secs(20), complete)
+        idle_bus::ready("unchanged modes checkpoint", complete)
             .await
-            .unwrap()
             .unwrap();
         assert_eq!(comp.count("comp.panel.mode"), 1, "same mode is silent");
         send.send(Outgoing::Mode(
@@ -2664,13 +2823,10 @@ mod idle_tests {
             json!({"path":"outputs","new":[{"name":"after-bounce"}]}),
         )
         .await;
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while state.lock().unwrap().outputs != json!([{"name":"after-bounce"}]) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        state_ready(&state, "outputs change adopted", |state| {
+            state.outputs == json!([{"name":"after-bounce"}])
         })
-        .await
-        .unwrap();
+        .await;
         task.abort();
         forward.abort();
         filter.abort();

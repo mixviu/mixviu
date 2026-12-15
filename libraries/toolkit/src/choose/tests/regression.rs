@@ -102,7 +102,7 @@ fn app_id_is_forwarded() {
     ctx.run_ui(Default::default(), |ui| {
         ui.ctx().show_viewport_deferred(
             child,
-            egui::ViewportBuilder::default().with_app_id("dev.mixos.example"),
+            egui::ViewportBuilder::default().with_app_id("dev.mix.example"),
             |_, _| {},
         );
     })
@@ -117,7 +117,7 @@ fn app_id_is_forwarded() {
     let forwarded = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(
         forwarded.on_behalf_of,
-        crate::titlebar::app_id().or_else(|| Some("dev.mixos.example".into()))
+        crate::titlebar::app_id().or_else(|| Some("dev.mix.example".into()))
     );
     assert_eq!(forwarded.correlation, one.request.correlation);
 }

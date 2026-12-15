@@ -1,4 +1,4 @@
-Current integrated acceptance: **ACCEPTED** at runtime `e1bbea99071c2fa8793a7e0e52aed381707d536f` on `lab/gold-parity`. All eight apps passed exact-release revalidation; see [eight-app integration acceptance](eight-app-integration-acceptance.md) for the complete gate, native/Bus/live-Prefs/deadline results, all 405 raw comparisons and matched supplements, performance and the four-engine hashes. Historical records below retain their original sources and results.
+Current integrated acceptance: **ACCEPTED** at runtime `e1bbea99071c2fa8793a7e0e52aed381707d536f` on `lab/gold-parity`. All eight apps passed exact-release revalidation; see [eight-app integration acceptance](eight-app-integration-acceptance.md) for the complete gate, native/Bus/live-prefs/deadline results, all 405 raw comparisons and matched supplements, performance and the four-engine hashes. Historical records below retain their original sources and results.
 
 # Dopus gold parity
 
@@ -45,10 +45,10 @@ Tested implementation: `4bccf5913312900b504054fc3c2d277078071c4a` on
 `lab/parity-dopus`. Subsequent commits contain receipts only. Gold is MixOS
 `8779f33284b7d3f1178c3d57a699efb9b0867b22`, binary SHA256
 `590cfad14856518ba668154e987d0282f85963f5c708bfd53c202e5d48a9e359`.
-The exact CBC release Viu executable has SHA256
+The exact CI release Viu executable has SHA256
 `9e34bf227d469fc858be297e7a6a6af4f0f31c169f15a978cdeed9e7ae5c1689`.
-Its source/profile/hash receipt and executable are saved under
-`/build/es-artifacts/4bccf5913312900b504054fc3c2d277078071c4a/`.
+Its source/profile/hash receipt and executable are saved for
+source `4bccf5913312900b504054fc3c2d277078071c4a`.
 Run that executable with the tested bundle through `viu run apps/dopus`.
 No per-app Rust host remains; `viu-dopus` and its comparator are retired.
 Nothing was installed or merged by this acceptance round.
@@ -56,29 +56,27 @@ Nothing was installed or merged by this acceptance round.
 ### Gate diagnosis and repeat
 
 The round-four command log ending after the empty DOPUS_PATCH block was
-complete, not a failed build. Its own cbc2 worker receipt
-`/build/.cbc-logs/dopus-r4-accept-framing-a1.result` records stage done,
+complete, not a failed build. Its worker receipt records stage done,
 rc/exit_code 0, exact head/commit, no timeout, no signal and untruncated
-output. The native build service independently records rc 0. CBC's saved
+output. The native build service independently records rc 0. CI's saved
 file contains command output; its queue-runner path deliberately suppresses
 the outer `BUILD_RC` print. No application or gate repair was warranted.
 Both worker receipts are retained privately. The private follow-on wrapper
 now supplies explicit long deadlines rather than a short default deadline.
 
-The requested detached repeat, **`dopus-r5-accept-a1` on cbc2**, passed
+The requested detached repeat passed
 `/opt/mixos/bin/mix apps/dopus/gate.mix` at the exact source above:
 72 scene tests, 22 focused tests, 66 library tests, one release bulk profile,
 format check, all-target checks, Clippy and release build. There was no
-worker diff. The complete 2,553-line saved log was read:
-`20261107-175255-cbc2-4bccf5913312-dopus-r5-accept-a1-16988546.log`.
+worker diff. The complete 2,553-line saved log was read.
 Existing Clippy warnings remain warnings. The worker result again proves
-rc 0 with no timeout or signal. Round-four `dopus-r4-accept-framing-a1`
+rc 0 with no timeout or signal. The round-four gate
 also passed; neither job needed an rc 75/143 requeue.
 
-### Features, Bus and live Prefs
+### Features, Bus and live prefs
 
 The fetched release hash was verified before repeating all twelve isolated
-native groups: full visual/Bus/Prefs, features, input, preview, chooser,
+native groups: full visual/Bus/prefs, features, input, preview, chooser,
 hosting, authority recovery, launch, drag, service edges, window close and
 release performance/refusal. Each group passed and every owned PID exited.
 The private archive is `parity-dopus/accept-4bccf5913312-final`;
@@ -106,12 +104,12 @@ differences are truthful PID/build stamps and native UI tree hierarchy,
 whose native labels/input/geometry are exercised separately. Headless
 typed operations and window overrides retain the pinned gold contract.
 
-All **17 main Prefs states** pass on one unchanged PID, and all **17 chooser
+All **17 main prefs states** pass on one unchanged PID, and all **17 chooser
 states** pass on one continuing request: modes, schemes/styles, accent,
 density/roundness, font families/weight/size, mono font, scale, icon stroke,
 app overrides, daylight, tunables, decorations, caption/menu/action/title
 alignment. Live keymap changes, invalid-setting refusal, authority loss and
-restart/recovery pass. Gold's chooser ignores live Prefs; the port follows
+restart/recovery pass. Gold's chooser ignores live prefs; the port follows
 them under Mark's standing mandate.
 
 ### Visual inspection
@@ -150,7 +148,7 @@ legacy radii in the chooser add-on below. Other inspected differences:
   under standing Fable C1. Both replies/captures are retained. Ordinary
   hosted client/whole, native pointer mode-toggle and macro-popup pairs match.
 - Menus, search, shortcuts, light-mode icon, selection, file dialogs and the
-  remaining matched live Prefs geometry have zero distortion.
+  remaining matched live prefs geometry have zero distortion.
 
 Final chooser receipt:
 `matched-chooser-4bccf5913312-r7/round2.gRt1V3`. Both clients receive the
@@ -214,7 +212,7 @@ tree table, save controls, filter/choice fields and replacement dialog. The
 generic host initialises native window framing and honours the chooser's
 explicit client-side frame. No per-app Rust or `viu-dopus` remains.
 
-CBC `20261107-165508-fcc5458e` passed twenty focused tests and the debug host
+CI gate passed twenty focused tests and the debug host
 build with no worker diff; its complete saved log was read. Debug binary
 SHA256: `d3896dd7369d42082347b36ff63774745b5b079624bd63d94d0c8d493d87741f`.
 This is diagnostic evidence, not the required final release receipt.
@@ -227,7 +225,7 @@ figures, region maps, native replies and cleanup. Both run on the same owned
 native broker/compositor/settingsd, at 820×600 client pixels (short case:
 600×300), scale 1. They wait for mapping and complete the same native
 resize/repaint sequence; no capture is rescaled. Gold's chooser loads the
-file theme and ignores live Prefs. The port follows live Prefs as Mark
+file theme and ignores live prefs. The port follows live prefs as Mark
 requires. Paired captures therefore set identical effective legacy radii:
 small 6, large 12, field 4 and menu highlight 6, preserving the port's live
 follower. The untuned pairs remain retained separately.
@@ -251,21 +249,21 @@ it; the complete region figures establish that result.
 
 Native save-stem/Enter, replacement clicks, filtered extensions, caller
 choices, independent windows, stale/ambiguous addressing and Escape with
-idempotent cancellation pass. Seventeen chooser live Prefs states pass on
+idempotent cancellation pass. Seventeen chooser live prefs states pass on
 one continuing request. A real 65,537-name navigation probe refuses with
 `SCAN_BUDGET`/rc 10, preserves the prior folder, complete rows and serial,
 and leaves the request open. Every owned process exited.
 
 Prior-source release `955bd3f2b76bedd3c551317844bc15e57b596ff3` passed
-heavy CBC `dopus-r4-native-final-a1` and all twelve native groups. Its
+heavy CI and all twelve native groups. Its
 61-figure audit exercises all **44 gold descriptors and 33 core actions**;
 the extra diagnostic command and UI actions do not replace those inventories.
-The baseline and search palette match exactly. Main Prefs, authority recovery,
+The baseline and search palette match exactly. Main prefs, authority recovery,
 hosted chrome, native input, headless mutations, operations, macros and
 scan refusal pass there. Those receipts do not attest the final source.
 
 The final source and complete recipe are frozen as
-`accept-4bccf5913312-final`. Heavy CBC `dopus-r4-accept-framing` is detached
+`accept-4bccf5913312-final`. Heavy CI is detached
 and queued. Its owned follow-on verifies the exact release executable's
 source/profile/hash, runs all twelve native groups, repeats the matched
 chooser and chooser budget probe, compares structured replies and generates
@@ -327,7 +325,7 @@ validated (rows 1..65,536; depth 0..64). Exhaustion raises `SCAN_BUDGET`, never
 a truncated successful listing. `dp_request` reduces a copied candidate, so
 failure in the second pane discards the entire navigation request.
 
-CBC `20261107-112139-11c64519-a1` at `c10e6f725a39` passed both scan tests
+CI gate at `c10e6f725a39` passed both scan tests
 and the 2,000-row profile (three tests total). The complete saved log was
 read. Debug callback medians were 328.02 ms sort and 327.90 ms refresh;
 these are debug measurements, not the release performance gate. Bulk
@@ -343,7 +341,7 @@ generic event/Bus wiring and the bundle refusal test. No per-app Rust was
 added to the runtime; retained comparator sources are not the generic app's
 execution path. Private diagnostic captures, scripts and cleanup receipts
 live outside this tree. Exact-source release hashes, paired visual figures,
-SSIM/region inspection and live Prefs acceptance are pending. No Fable
+SSIM/region inspection and live prefs acceptance are pending. No Fable
 deviation is proposed at this checkpoint.
 
 ## Diagnostic visual pair (not acceptance)
@@ -353,7 +351,7 @@ generic-host specimen sequentially at 1040×680. Gold and candidate use the
 same real filesystem fixture. The candidate used the saved integration
 executable; later shared-widget changes have not been captured. This run
 did not include the required private settingsd matrix, so it cannot attest
-Prefs or exact-source release parity. All owned processes were confirmed
+prefs or exact-source release parity. All owned processes were confirmed
 stopped. Earlier failed diagnostic runs remain retained.
 
 The whole original, candidate, side-by-side and difference images were
@@ -384,13 +382,11 @@ queries, logs and the all-stopped receipt.
 
 Source `d1b655a` includes native navigation-list, optional status icon,
 generic reply-fenced quit, Mix-owned describe replies, deduplicated explicit
-Bus descriptors and the pinned gold command/action inventories. CBC
-`20261107-114033-a67ba1a0` is queued for formatting preparation, focused
+Bus descriptors and the pinned gold command/action inventories. CI
+gate is queued for formatting preparation, focused
 tests, all-target checks/Clippy, release 2,000-row measurements and release
 host artifact. It must return its formatting patch, followed by a clean
-exact-source gate. Superseded queued jobs `20261107-112707-102d6304`,
-`20261107-112921-92b8ec74`, `20261107-113446-ec29f120` and
-`20261107-113825-38f97644` were explicitly cancelled before execution.
+exact-source gate. Superseded queued jobs were explicitly cancelled before execution.
 
 ## Round two repair checkpoint
 
@@ -414,12 +410,11 @@ commands. Same-column sort toggles direction in the gold core. Targeted
 navigation preserves keyboard focus. Mail uses an owned native reply receipt
 until the Email result arrives, including BUSY attachment fallback.
 
-CBC `20261107-124448-c8da34aa` passed the 65 library tests, 11 focused tests,
+CI gate passed the 65 library tests, 11 focused tests,
 checks, Clippy, release bulk profile and binary build at `0a6b42d69bf6`, with
 no worker diff. This light-worker run is diagnostic; final release acceptance
-and the artifact handoff must use cbc2/cbc3. Subsequent debug repair jobs
-`20261107-124952-1908ef48`, `20261107-130315-f559f07f` and
-`20261107-131012-f398b6e1` passed the 11 focused checks and built the generic
+and the artifact handoff must use the build farm. Three subsequent debug repair jobs
+passed the 11 focused checks and built the generic
 host. The latter two returned formatting patches, which have been applied.
 
 Private paired diagnostics now show pixel-identical header, Places,
@@ -427,7 +422,7 @@ Properties and status regions. Remaining pixels were traced to the pane
 outline being painted after its contents; gold paints it first. The repair
 awaits the next paired capture. The gold witness separately completed 17
 live settings variants on one unchanged process. Full candidate behaviour,
-Prefs, release-byte revalidation and acceptance remain **OPEN**.
+prefs, release-byte revalidation and acceptance remain **OPEN**.
 
 ## Round three validation in progress
 
@@ -453,7 +448,7 @@ save-files ordering/refusal, independent windows/stale addressing and Escape
 with idempotent cancellation. Launch witnesses passed duplicate headless
 refusal and an actual mapped offline window for both applications.
 
-CBC `dopus-r2-final-ad30f4a-a1` passed on cbc3 with no worker diff:
+CI passed at `ad30f4a` with no worker diff:
 65 library plus 11 focused tests, check, Clippy, release profile and executable.
 Its 21-sample release callback medians were 64.208 ms sort and 64.861 ms
 refresh; p95 65.321/65.949 ms and p99 70.358/66.451 ms. Fresh shared-frame
@@ -469,7 +464,7 @@ location submission, modal Tab focus, absolute-path single-instance activation,
 typed headless mkdir/rename/delete, asynchronous Email launch receipts and the
 window-close reply. Diagnostic mkdir, rename, preview, drag confirmation and
 hosted client/whole-surface captures are pixel-identical. The full windowed
-matrix passes 17 live Prefs variants on unchanged PIDs. Final release evidence
+matrix passes 17 live prefs variants on unchanged PIDs. Final release evidence
 is still required; debug captures do not grant acceptance.
 
 The native compositor audit exposed a gold C1 defect: its published
@@ -481,12 +476,11 @@ the headless core contract unchanged. The mode icon now uses gold's command
 and tooltip; live UI choices also reach the native theme owner. This restores
 function under the standing C1 ruling and needs no Fable question.
 
-The exact-source release gate is detached as `dopus-r3-accept-chrome`.
-Prior cbc3 gates `dopus-r3-final-scene-a1` and
-`dopus-r3-accept-b1315fd-a1`, plus cbc2 `dopus-r3-accept-final-a1`, passed at
-their earlier sources. Superseded modal/headless/hosted queue interests were
+The exact-source release gate is detached.
+Prior gates passed at their earlier sources, including `b1315fd`.
+Superseded modal/headless/hosted queue interests were
 cancelled before execution. The latest scoped modal keyboard regression
-passed; CBC formatting has been applied. The final source bundle and native
+passed; CI formatting has been applied. The final source bundle and native
 recipes are frozen privately with a file-hash manifest.
 
 
@@ -494,7 +488,7 @@ recipes are frozen privately with a file-hash manifest.
 
 The chooser now uses the shared frame and Mix-authored native navigation,
 tree, caller identity, save/filter/choice controls and replacement dialog.
-Generic viewport settings follow live Prefs; the 17-state native witness
+Generic viewport settings follow live prefs; the 17-state native witness
 passes without a restart. A shared dialog geometry repair restores native
 automation clicks. Enumeration and child-count work are charged to the same
 65,536-entry / depth-64 admission budget, with candidate state committed only
@@ -506,4 +500,4 @@ full-window diagnostic captures have save/options SSIM distortions
 markers; the replacement pair also needs settled-animation reinspection.
 These are diagnostic figures, not visual acceptance. The frozen exact-source
 release suite and its region inspection remain required. See the current
-`last.md` checkpoint for source and CBC job IDs.
+`last.md` checkpoint for source and CI results.

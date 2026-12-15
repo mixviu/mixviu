@@ -1,6 +1,6 @@
 #![cfg(feature = "http")]
 
-use mix::evaluator::{Evaluator, SharedBuf};
+use mix::evaluator::{Evaluator, IncomingEvent, SharedBuf};
 use mix::lexer::Lexer;
 use mix::parser::Parser;
 use std::io::{Read, Write};
@@ -68,6 +68,11 @@ impl Fixture {
                 let mut words = head.lines().next().unwrap().split_whitespace();
                 let method = words.next().unwrap();
                 let path = words.next().unwrap();
+                if path == "/gzip-head" {
+                    assert_eq!(method, "HEAD");
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 64\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
                 if path == "/badstatus" {
                     let _ = stream.write_all(b"not HTTP\r\n\r\n");
                     continue;
@@ -153,6 +158,158 @@ async fn run(source: &str) -> String {
     let mut eval = Evaluator::with_output(Box::new(out.clone()), Box::new(SharedBuf::new()));
     eval.execute(&statements).await.unwrap();
     out.to_string_lossy()
+}
+
+fn event(command: &str) -> IncomingEvent {
+    IncomingEvent {
+        generation: 0,
+        command: command.into(),
+        headers: Default::default(),
+        body: String::new(),
+    }
+}
+
+async fn execute(eval: &mut Evaluator, source: &str) {
+    let statements = Parser::new(Lexer::new(source).tokenize().unwrap(), source)
+        .parse_program()
+        .unwrap();
+    eval.execute(&statements).await.unwrap();
+}
+
+async fn run_class_c(source: &str) -> String {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let out = SharedBuf::new();
+            let err = SharedBuf::new();
+            let mut eval = Evaluator::with_output(Box::new(out.clone()), Box::new(err.clone()));
+            execute(&mut eval, &format!("on probe async\n{source}\nend\n")).await;
+            eval.dispatch_event(event("probe")).await.unwrap();
+            let outcome = eval
+                .drain_class_c_for_shutdown(Duration::from_secs(5), false)
+                .await;
+            assert_eq!(outcome.drained_clean, 1, "{}", err.to_string_lossy());
+            assert_eq!(outcome.aborted, 0);
+            assert!(
+                err.to_string_lossy().is_empty(),
+                "{}",
+                err.to_string_lossy()
+            );
+            out.to_string_lossy()
+        })
+        .await
+}
+
+#[tokio::test]
+async fn buffered_redirect_limit_matches_main_in_serial_and_class_c() {
+    let server = Fixture::new(String::new());
+    let source = format!(
+        "$r = http_get(\"{}/chain2\", {{max_redirects: 1}})\n\
+         print($r.status)\nprint(json_encode($r.headers))\nprint($r.final_url)\n\
+         print($r.error_details.location)\nprint($r.error_code)\n\
+         print($r.failed_url)\nprint($r.bytes_received)\n\
+         print(contains(keys($r), \"body\"))\n",
+        server.url
+    );
+    // Main (8573db306): http_dispatch_explicit captures the 3xx metadata,
+    // then http_explicit_outcome clears headers for status-zero failures
+    // and sets both URLs to the attempted hop. No redirect body is read.
+    let expected = format!(
+        "0\n{{}}\n{}/chain1\n/end\nHTTP_TOO_MANY_REDIRECTS\n{}/chain1\n0\nfalse\n",
+        server.url, server.url
+    );
+    assert_eq!(run(&source).await, expected);
+    assert_eq!(run_class_c(&source).await, expected);
+}
+
+#[tokio::test]
+async fn class_c_lowercase_head_and_nil_body_match_serial() {
+    let server = Fixture::new(String::new());
+    for call in [
+        format!(
+            "http_request(\"head\", \"{}/gzip-head\", {{timeout: 2}})",
+            server.url
+        ),
+        format!(
+            "http_request(\"get\", \"{}/end\", nil, {{}}, {{timeout: 2}})",
+            server.url
+        ),
+    ] {
+        let source =
+            format!("$r = {call}\nprint($r.status)\nprint($r.body)\nprint($r.error_code)\n");
+        let serial = run(&source).await;
+        assert_eq!(
+            serial,
+            if call.contains("gzip-head") {
+                "200\n\nnil\n"
+            } else {
+                "200\nGET||false\nnil\n"
+            }
+        );
+        assert_eq!(run_class_c(&source).await, serial, "{call}");
+    }
+}
+
+#[tokio::test]
+async fn cancelled_class_c_http_leaves_dispatch_usable() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    tokio::task::LocalSet::new().run_until(async {
+        for mode in ["get", "post", "request", "idle", "stream"] {
+            for headers_sent in [false, true] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}/", listener.local_addr().unwrap());
+                let (ready, waiting) = tokio::sync::oneshot::channel();
+                let (release, released) = tokio::sync::oneshot::channel();
+                let buffered = !matches!(mode, "idle" | "stream");
+                let server = tokio::spawn(async move {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut head = Vec::new();
+                    while !head.ends_with(b"\r\n\r\n") {
+                        head.push(socket.read_u8().await.unwrap());
+                    }
+                    if headers_sent {
+                        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n").await.unwrap();
+                    }
+                    ready.send(()).unwrap();
+                    if buffered {
+                        // Blocking workers survive cancellation. Finish their
+                        // wire exchange only after serial dispatch has passed.
+                        released.await.unwrap();
+                        if !headers_sent {
+                            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n").await.unwrap();
+                        }
+                        socket.write_all(b"x").await.unwrap();
+                    }
+                    let mut byte = [0];
+                    assert_eq!(socket.read(&mut byte).await.unwrap(), 0);
+                });
+                let call = match mode {
+                    "get" => format!("http_get(\"{url}\", {{timeout: 2}})"),
+                    "post" => format!("http_post(\"{url}\", \"\", {{timeout: 2}})"),
+                    "request" => format!("http_request(\"GET\", \"{url}\", {{timeout: 2}})"),
+                    "idle" => format!("http_get(\"{url}\", {{idle_timeout: 2}})"),
+                    _ => format!("http_stream(\"GET\", \"{url}\", fn($line) = true)"),
+                };
+                let mut eval = Evaluator::new();
+                execute(&mut eval, &format!("$completed = false\n$pings = 0\non slow async\n{call}\n$completed = true\nend\non ping\n$pings = $pings + 1\nend\n")).await;
+                eval.dispatch_event(event("slow")).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(3), waiting).await.unwrap().unwrap();
+                // Let the ready response reach the body-read await too.
+                tokio::task::yield_now().await;
+                let outcome = tokio::time::timeout(Duration::from_secs(1), eval.drain_class_c_for_shutdown(Duration::ZERO, false)).await.unwrap();
+                assert_eq!(outcome.aborted, 1, "{mode}, headers={headers_sent}");
+                assert_eq!(eval.class_c_task_count(), 0);
+                tokio::time::timeout(Duration::from_secs(1), eval.dispatch_event(event("ping"))).await.unwrap().unwrap();
+                assert_eq!(eval.get_global("pings"), Some(mix::value::Value::Number(1.0)));
+                assert_eq!(eval.get_global("completed"), Some(mix::value::Value::Bool(false)));
+                if buffered {
+                    release.send(()).unwrap();
+                }
+                tokio::time::timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+                assert_eq!(eval.get_global("completed"), Some(mix::value::Value::Bool(false)));
+            }
+        }
+    }).await;
 }
 
 // 0: synchronous ureq; 1: async buffered; 2: async callback stream.

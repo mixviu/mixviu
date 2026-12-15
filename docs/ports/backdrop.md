@@ -43,7 +43,7 @@ Backdrop has **no chooser or settings window** at this revision. `main` starts
 only `LayerOptions::background`, or the standalone `--probe` layer program.
 There is no ordinary app window to decorate. The shared window frame therefore
 does not apply to this surface; adding one would diverge from gold. Wallpaper
-selection in Prefs belongs to that app. Backdrop's live train overlay is a
+selection in prefs belongs to that app. Backdrop's live train overlay is a
 separate required state, not a chooser.
 
 Corrections to the round-one inventory (gold wins):
@@ -66,7 +66,7 @@ Corrections to the round-one inventory (gold wins):
   are the gold launch contract. A positional config is a port extension.
 
 Checkpoint: layer/frame applicability surveyed; **parity remains unaccepted**.
-No new capture or CBC result is claimed by this source-only checkpoint.
+No new capture or CI result is claimed by this source-only checkpoint.
 
 ## Document and retained-raster checkpoint — 2026-11-07
 
@@ -104,13 +104,13 @@ supersession and durable store, complete command descriptors/state/replies,
 slideshow controller and crossfade, live theme and event-driven settings,
 probe, train 2D/3D/queues/history/gate/alerts/visibility, simultaneous outputs
 and hotplug, exact release artifacts and all matched captures, whole/region
-diff inspection, Bus/Prefs witnesses and owned-process cleanup.
+diff inspection, Bus/prefs witnesses and owned-process cleanup.
 
 Current visual evidence is historical six-mode AE=0 only; no new SSIM,
-regions, output/hotplug or live Prefs acceptance is claimed here.
+regions, output/hotplug or live prefs acceptance is claimed here.
 
 Exact checked code: `d825c2ae665c1d6fe06d73708242f84bb3682774` on
-`lab/parity-backdrop`. CBC `20261107-090116-633bcd47-a1`, cbc3,
+`lab/parity-backdrop`. CI gate,
 `mix tools/backdrop_parity_gate.mix`: **BUILD_RC=0**. Four Mix suites,
 eight lint checks, rustfmt check, 13 raster-related tests (including the
 renderer source-removal/surface-release witness), three app-port tests and
@@ -118,16 +118,13 @@ normal Clippy all pass. No worker diff. Complete saved log read; existing
 Clippy warnings were not suppressed. No release artifact was built by this
 scoped checkpoint and no native compositor process was launched.
 
-Earlier receipts: `20261107-085433-7d251078-a1` failed on the embedded
-interpreter's nil-field access (fixed); `20261107-085523-b9e3c76c-a1`
-passed the document checkpoint; `20261107-085822-29188e7c-a1` passed the
-raster tests and returned formatting; `20261107-085920-7963d5d5-a1`
-passed formatting/tests/Clippy; `20261107-090016-dbccaea6-a1` refused
-formatting of the new renderer witness (fixed without changing assertions).
+Earlier gates passed the document checkpoint, raster tests and
+formatting/tests/Clippy. Embedded interpreter nil-field access and formatting
+of the new renderer witness were fixed without changing assertions.
 
 ## Round two — 2026-11-07: historical, superseded
 
-This checkpoint was **NOT ACCEPTED**. Its live-Prefs question is now resolved
+This checkpoint was **NOT ACCEPTED**. Its live-prefs question is now resolved
 by Mark's standing mandate, “Live Prefs beats gold”: retain the live follower
 as a Mark-mandated improvement and compare pixels at matched settings.
 Round three below replaces the open acceptance findings in this section.
@@ -141,7 +138,7 @@ revision above. No per-app Rust, deployment, installation or VT action.
 
 | Gold capability | Implementation and evidence | Acceptance still required |
 |---|---|---|
-| Frame / chooser | Surveyed gold: background and standalone probe only; no chooser or ordinary window. Shared window frame is inapplicable. | None invented; Prefs owns wallpaper selection. |
+| Frame / chooser | Surveyed gold: background and standalone probe only; no chooser or ordinary window. Shared window frame is inapplicable. | None invented; prefs owns wallpaper selection. |
 | Strict document and launch | Mix schema/CLI, gold limits, canonicalisation; six Mix suites include launch/document/controller cases. | Native CLI failure/help/exit-code matrix. |
 | Transactional set | Mix controller holds native replies, decodes in Jobs before commit, stores durably, preserves applied document/pixels on decode refusal, fences superseded scope ownership. | Native supersession, storage failures and all error envelopes. |
 | Retained image fill | Shared bounded gold decoder and fit geometry, retained raster/texture leases, opaque compositing, original dimensions, all five image modes. | Fractional scale and resource-starvation native witnesses. |
@@ -150,11 +147,11 @@ revision above. No per-app Rust, deployment, installation or VT action.
 | Probe | Mix standalone offline launch variant, generic native configure/presentation/input events and forwarded JSON output. | Native probe capture/input/CLI acceptance. |
 | Multi-output / removal | Shared store across output views; native removal hooks and renderer-budget ownership tests. | Simultaneous output/hotplug not witnessed. Exact reference limit below. |
 | Bus | All 12 HELP descriptors match gold exactly; ping/state/set and train view switches exercised through native Bus. Held transaction receipts work. | Complete arguments/refusals/replies/topics/action-executed and debug matrix. |
-| Live Prefs | Generic layer host follows native settings session; same-PID live dark-to-light change captured. | Fable decision: gold does not follow this change. Other appearance keys and authority recovery unaccepted. |
+| Live prefs | Generic layer host follows native settings session; same-PID live dark-to-light change captured. | Fable decision: gold does not follow this change. Other appearance keys and authority recovery unaccepted. |
 
 ### Exact release and native recipe
 
-CBC release artifact: `/build/es-artifacts/d34633db087f1e6d6f3281d5f5e207a65057af99/viu`,
+CI release artifact: `viu` (source `d34633db087f1e6d6f3281d5f5e207a65057af99`),
 receipt `viu.json`, SHA256
 `5df196a34e6ddf6ccc96ffa3f80ba6fff6eda39d0f9fb0c3749b78fcb292187c`.
 Fetched bytes were checked against the source/profile/hash receipt before
@@ -177,7 +174,7 @@ An owned native noded broker, pinned compd and private settingsd used separate
 home/config/data/cache/runtime/settings/auth roots. Gold then candidate used
 the same canonical `backdrop` identity against those services. Captures are
 1040×680, scale 1, Studio dark / comfortable, output `headless-0`; light was
-applied live only at the final state. No live desktop identity or Prefs was
+applied live only at the final state. No live desktop identity or prefs was
 used. Native state was polled until pending cleared and the active revision
 was presented before capture. Train services were deliberately absent for
 the captured unavailable state, not replaced with fabricated data.
@@ -209,7 +206,7 @@ the ten-state sheet were inspected. The legend is not silently classified
 as hinting and the live-theme difference is not accepted. Earlier private
 `pair.wHauXr` captures used the debug artifact at `5893c425f99f`; those
 preliminary metrics agree with the release run but do not attest release
-bytes. `pair.jzOvOS` independently records gold-only live Prefs behaviour.
+bytes. `pair.jzOvOS` independently records gold-only live prefs behaviour.
 
 ### Behaviour and compatibility findings
 
@@ -241,12 +238,11 @@ two-output/hotplug capture path. The native witness here is exactly one
 passed on the strength of shared renderer tests; no replacement compositor
 or transport was introduced.
 
-### CBC receipts
+### CI receipts
 
-Final exact-source gate `20261107-094413-6a3e7ac6-a1` on cbc3:
-**BUILD_RC=0**, 647.2 seconds, no worker diff. Complete saved log read:
-`20261107-094413-cbc3-d34633db087f-20261107-094413-6a3e7ac6-a1-c479a8c5.log`
-in the CBC client cache. Command: `mix tools/backdrop_accept_gate.mix`:
+Final exact-source gate:
+**BUILD_RC=0**, 647.2 seconds, no worker diff. Complete saved log read.
+Command: `mix tools/backdrop_accept_gate.mix`:
 exact rustfmt check, six Mix
 suites and lints, debug/release artifact handoff, raster/fit/controller tests,
 normal Clippy, complete `cargo test --locked -p viu -p viu-engine`, and
@@ -256,14 +252,12 @@ five existing ignored cases; the separate native GPU process gate is also
 ignored without its required binaries. All other executed integration tests
 pass. Ignored cases are not claimed as passed and do not grant app parity.
 
-Earlier scoped green jobs: `20261107-093016-40e41e4e-a1` at `10c7f3c848ab`
-and `20261107-093600-9a0a97f4-a1` at `5893c425f99f` (prepare plus artifacts).
+Earlier scoped gates passed at `10c7f3c848ab`
+and `5893c425f99f` (prepare plus artifacts).
 The latter saved log was read completely; its formatting patch was applied
 in `f956b3b`, then the exact-source gate was queued. Earlier repair jobs
-`20261107-091234-61e25917-a1`, `20261107-091344-f4f0f262-a1`,
-`20261107-091520-25a66611-a1`, `20261107-092022-526852b7-a1` and
-`20261107-092516-7fdeaf27-a1` failed on caller syntax, directory return type,
-test route, plot borrowing and held-callback NO_REPLY respectively. Those
+failed on caller syntax, directory return type,
+test route, plot borrowing and held-callback NO_REPLY. Those
 failures were repaired without weakening assertions; returned formatting
 was applied.
 
@@ -274,7 +268,7 @@ recorded below as requested.** No outstanding implementation item or Fable
 question remains. Simultaneous physical outputs/hotplug is not claimed as a
 native compositor pass.
 
-Mark resolved the round-two Prefs question in the standing brief: **Live Prefs
+Mark resolved the round-two prefs question in the standing brief: **Live prefs
 beats gold**. The follower remains a Mark-mandated improvement. The pinned
 app loads `Theme::load()` once; the port accepts live settings revisions.
 Visual comparisons therefore use matched resolved settings, including a
@@ -284,7 +278,7 @@ fresh-start gold light capture. This is not an outstanding Fable decision.
 
 | Capability | Implementation and acceptance path |
 |---|---|
-| Frame and chooser | Gold has background and standalone probe layers only. There is no chooser/settings window or client frame to port; Prefs owns selection. |
+| Frame and chooser | Gold has background and standalone probe layers only. There is no chooser/settings window or client frame to port; prefs owns selection. |
 | Wallpaper and document | Mix retains the complete source document; shared gold-derived decoder retains PNG/JPEG/WebP, all five image fits, alpha/fallback compositing, 3840 retained-side and 512 MiB CPU/GPU budgets. Strict schema, four-source accounting, folder discovery and 4096 slides remain covered. |
 | Transactional set | Jobs decode before commit, held replies settle once, store precedes application, scope closure fences superseded work, same-path replacement rereads bytes. Decode/store refusals preserve active revision and pixels. |
 | Slideshow | Independent schedules, folder/list discovery, deterministic traversal policy, shuffle cycles, singleton sleep, failed entries, manual next, half-second outgoing-image ownership and timed advancement are wired into the Mix controller. |
@@ -292,7 +286,7 @@ fresh-start gold light capture. This is not an outstanding Fable decision.
 | Presented state | Native output readbacks report train content and consecutive view-frame counts. Train retains the last presented wallpaper revision while hidden slideshow revisions advance. Counts remain truthful native readings. |
 | Probe and launch | Offline probe uses native configure/presentation/input; app-authored help, service validation, startup syntax/semantic exit codes and mandatory Bus registration live on the generic host. |
 | Bus and topics | All twelve gold descriptors and command names, successful/refused replies, debug controls/paging and v2 action-executed events. View replies survive nested native sends; nullary set/next events carry null params/result. No gold app properties or macro commands were found; the earlier inventory's macro claim was too broad. |
-| Live Prefs | Same-process settings follower covers the toolkit inputs and app overrides. Accepted appearance is retained separately on authority loss; active key/input values still clear. Recovery accepts the new authority snapshot. |
+| Live prefs | Same-process settings follower covers the toolkit inputs and app overrides. Accepted appearance is retained separately on authority loss; active key/input values still clear. Recovery accepts the new authority snapshot. |
 | Outputs and resources | Per-output overrides/default fallback, shared retained handles, native removal hooks, fractional scale and budget release/wake tests. The exact compositor limit below constrains simultaneous-output capture. |
 
 The history legend's round-two corner difference was a settings mismatch:
@@ -308,7 +302,7 @@ Exact code is `407e4617d0f0dad682e8111b580e7358f7a84e63` on
 it does not change the tested code. Gold is
 `8779f33284b7d3f1178c3d57a699efb9b0867b22`, backdrop SHA256
 `3501c2d6d867689d873758b84284e777fa5f68a4db094c5fae36bfba83c01bac`.
-Candidate release `/build/es-artifacts/407e4617d0f0dad682e8111b580e7358f7a84e63/viu`
+Candidate release `viu` (source `407e4617d0f0dad682e8111b580e7358f7a84e63`)
 has SHA256
 `bf8d2387b2d1f43efedb5d0149a2cd714274b2c920491eb0cc321e519c1e712f`.
 The fetched source/profile/hash receipt was verified before the native runs.
@@ -321,10 +315,10 @@ separate home/config/data/cache/runtime/settings/auth, canonical `backdrop`
 used sequentially, source archive, Bus requests/replies, PNGs, dimensions and
 hash receipts. No desktop identity, install or VT restart was used.
 
-- `round3-final-recipe/pair.O2JKhK`: full native feature/Bus/Prefs run,
+- `round3-final-recipe/pair.O2JKhK`: full native feature/Bus/prefs run,
   1040×680 logical/physical, scale 1, Studio dark/comfortable, matched large
   radius 12; 30 comparison sets, five inspection sheets, native probe input,
-  real service readbacks, 17 Prefs captures, authority recovery and CLI cases.
+  real service readbacks, 17 prefs captures, authority recovery and CLI cases.
 - `round3-scale-final/pair.0WiSou`: 1040×680 logical, 1560×1020 physical,
   scale 1.5; eleven matched wallpaper/theme/train/probe comparison sets.
 - `round3-settled-recipe/pair.TCi63W`: three further scale-1 populated train
@@ -359,7 +353,7 @@ at 490. Fractional-scale unavailable-state crops and all wallpaper/probe
 rectangles are retained in their own region maps. No score threshold or
 unexplained visual difference was waived.
 
-### Functional, Bus, topics and Prefs results
+### Functional, Bus, topics and prefs results
 
 `audit-result.json` records **48/48 compatible requests across all twelve
 commands**, including invalid view arguments, nullary shapes, document
@@ -432,27 +426,23 @@ PIDs exited, including broker; `managed-children.jsonl` verifies owned service
 children stop as well. The settled run has its own cleanup receipt. All
 earlier failed/debug runs remain historical evidence, never release attestation.
 
-### CBC receipts and repair history
+### CI receipts and repair history
 
-Final exact-source job **20261107-110154-76f0252d-a1**, cbc2:
+Final exact-source gate:
 **BUILD_RC=0**, 554 seconds, `mix tools/backdrop_accept_gate.mix`, no worker
-diff. Saved **2734-line complete log read**, including preserved warnings:
-`20261107-110154-cbc2-407e4617d0f0-20261107-110154-76f0252d-a1-c0b158d8.log`
-in the CBC client cache. Seven Mix suites, app lint, exact rustfmt check,
+diff. Saved **2734-line complete log read**, including preserved warnings.
+Seven Mix suites, app lint, exact rustfmt check,
 debug/release artifact handoff, 23 raster tests, four controller tests,
 two app-port tests, five session tests, normal Clippy and complete Viu/engine
 tests pass. Viu unit tests: 85 passed; engine library: 98 passed, five ignored.
 The separate native GPU process gate is also ignored. Those six existing
 icon/offscreen/GPU requirements are not counted as passed.
 
-Prepare **20261107-105350-b68c6ffc-a1** returned the test-fixture formatting
+Preparation returned the test-fixture formatting
 applied in the tested commit; its complete saved log was read. Earlier green
-round-three full gates include `20261107-100151-171edf00-a1`,
-`20261107-101948-4d96792b-a1`, `20261107-103724-d48be212-a1` and
-`20261107-104949-61bad727-a1`. They are repair witnesses, not this release's
-attestation. Failed CBC repairs `20261107-101322-a874fc60-a1` (callback-local
-include resolution), `20261107-101613-7cde2bdc-a1` (duplicate existing regex
-dependency) and `20261107-102804-cc529125-a1` (egui test API) were corrected.
+round-three full gates passed as repair witnesses, not this release's
+attestation. Failures in callback-local include resolution, a duplicate existing
+regex dependency and the egui test API were corrected.
 The first appearance-retention repair passed unit tests but failed native
 authority loss (`round3-recipe-5/pair.E01BON`); separate accepted appearance
 state fixes that actual clearing behaviour. No assertion was weakened.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::{
     Raster,
     primary_font::{self, Primary},
@@ -248,8 +248,8 @@ fn collection_face_index_survives_metrics_ascii_unicode_and_resize() {
         }
         collection.extend(face);
     }
-    let path =
-        std::env::temp_dir().join(format!("term-font-collection-{}.ttc", std::process::id()));
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let path = dir.path().join("collection.ttc");
     std::fs::write(&path, collection).unwrap();
     let mut db = Database::new();
     db.load_font_file(&path).unwrap();
@@ -284,7 +284,6 @@ fn collection_face_index_survives_metrics_ascii_unicode_and_resize() {
         super::PixelFormat::Rgba,
     );
     assert_eq!(pixels, expected.render(&row));
-    std::fs::remove_file(path).unwrap();
 }
 
 /// Point each named table's directory entry at EOF. A zero `length` leaves
@@ -316,22 +315,21 @@ fn damaged_optional_face_is_skipped_for_the_next_path() {
     let tables = u16::from_be_bytes(fixture.data[4..6].try_into().unwrap()) as usize;
     let damaged = moved_to_eof(&fixture.data, 0, tables, &[b"maxp"], 32);
     assert_ne!(damaged[..], fixture.data[..]);
-    let dir = std::env::temp_dir().join(format!("term-font-optional-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let (bad, good) = (dir.join("no-maxp.ttf"), dir.join("good.ttf"));
     std::fs::write(&bad, &damaged).unwrap();
     std::fs::write(&good, &fixture.data[..]).unwrap();
     let face = super::unicode::optional(&[bad.to_str().unwrap(), good.to_str().unwrap()])
         .expect("the intact face after the damaged one");
     assert_eq!(face.font().data, &fixture.data[..]);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn damaged_candidate_is_removed_before_selecting_next_face() {
     let fixture = primary_font::fixture().unwrap();
-    let dir = std::env::temp_dir().join(format!("term-font-damaged-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let path = dir.join("damaged.ttf");
     let mut source_db = Database::new();
     source_db.load_font_file(&fixture.path).unwrap();
@@ -372,6 +370,4 @@ fn damaged_candidate_is_removed_before_selecting_next_face() {
         assert_eq!(primary.path, fixture.path);
         assert!(db.face(bad_id).is_none());
     }
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(dir).unwrap();
 }

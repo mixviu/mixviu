@@ -9,6 +9,33 @@ pub enum Paint {
     Solid([u8; 4]),
 }
 
+/// Logical size of the standard top-bar glyphs (and toolkit's 16 pt icons).
+/// Stroke tokens retain their existing appearance at this size.
+pub const REFERENCE_SIZE: f32 = 16.0;
+
+/// Finite UI draw size, preserving layout dimensions within the adapter range.
+pub fn draw_size(size: f32) -> f32 {
+    if size.is_finite() {
+        size.clamp(8.0, 64.0)
+    } else {
+        REFERENCE_SIZE
+    }
+}
+
+/// Size policy for UI raster sources and their texture identities. Half-point steps
+/// bound animated sizes to 113 variants; non-finite input uses the baseline.
+/// Keep the same value for rendering and cache keys.
+pub fn logical_size(size: f32) -> f32 {
+    (draw_size(size) * 2.0).round() / 2.0
+}
+
+/// Render at a logical draw size, keeping line thickness independent of size.
+/// Output scaling belongs to the rasteriser: do not pass physical pixels here.
+pub fn render_sized(icon: Icon, stroke: f32, size: f32, paint: Paint) -> String {
+    assert!(size.is_finite() && size > 0.0, "positive logical icon size");
+    render(icon, stroke * REFERENCE_SIZE / size, paint)
+}
+
 /// Render an embedded Lucide icon. Artwork and third-party SVGs are excluded.
 pub fn render(icon: Icon, stroke: f32, paint: Paint) -> String {
     let [r, g, b, a] = match paint {
@@ -86,6 +113,45 @@ impl Bar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn adapter_sizes_are_finite_bounded_and_quantised() {
+        for size in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            assert_eq!(logical_size(size), REFERENCE_SIZE);
+        }
+        assert_eq!(logical_size(0.0), 8.0);
+        assert_eq!(logical_size(-1.0), 8.0);
+        assert_eq!(logical_size(f32::MAX), 64.0);
+        assert_eq!(logical_size(16.24), 16.0);
+        assert_eq!(logical_size(16.26), 16.5);
+        assert_eq!(draw_size(16.26), 16.26);
+        let sizes: std::collections::BTreeSet<_> = (0..100_000)
+            .map(|step| logical_size(step as f32 / 1000.0).to_bits())
+            .collect();
+        assert_eq!(sizes.len(), 113);
+    }
+
+    #[test]
+    #[should_panic(expected = "positive logical icon size")]
+    fn direct_sized_render_still_rejects_bad_input() {
+        render_sized(Icon::Bell, 1.5, f32::NAN, Paint::Mask);
+    }
+
+    #[test]
+    fn sized_stroke_preserves_the_reference_and_compensates_larger_icons() {
+        for icon in Icon::ALL {
+            for stroke in [1.5, 2.5] {
+                assert_eq!(
+                    render_sized(*icon, stroke, REFERENCE_SIZE, Paint::Mask),
+                    render(*icon, stroke, Paint::Mask)
+                );
+                assert_eq!(
+                    render_sized(*icon, stroke, 24.0, Paint::Mask),
+                    render(*icon, stroke * 2.0 / 3.0, Paint::Mask)
+                );
+            }
+        }
+    }
+
     #[test]
     fn names_round_trip_and_bars_reject_unknown_or_duplicate_items() {
         for icon in Icon::ALL {

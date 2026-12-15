@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Headless quickstart
+    url: https://github.com/mixviu/mixviu/blob/main/docs/quickstart.md
+    about: A user-only install of mix and mixd, and a first real Bus call.
+  - name: CONTRIBUTING.md
+    url: https://github.com/mixviu/mixviu/blob/main/CONTRIBUTING.md
+    about: Issues first for anything bigger than a fix, small PRs, Mix before Rust.

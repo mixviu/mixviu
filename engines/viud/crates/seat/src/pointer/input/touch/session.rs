@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Touch session state machine. Routes every touch event by the session's role,
 //! decided at the first finger down:
 //!   * finger on a client surface  → forward to `wl_touch` (native multi-touch),
@@ -50,6 +50,7 @@ fn resync(_loop: &mut Loop, time: u32) {
 }
 
 pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
+    _loop.state.hover.cancel();
     let id = i32::from(event.slot());
     let (nx, ny) = emulate::fraction::<I, _>(event);
     let time = event.time_msec();

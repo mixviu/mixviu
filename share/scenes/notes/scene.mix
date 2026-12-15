@@ -12,17 +12,27 @@ nh_t: {"bold":true,"color":"panel.foreground","size":18,"text":"Notifications","
 nh_fill: {"widget":"spacer"}
 nh_clear: {"align":"center","background":"panel.raised","children":["nh_clear_t"],"height":30,"hover":"panel.hover","justify":"center","on_click":"notes_clear","padding":10,"radius":6,"widget":"row"}
 nh_clear_t: {"color":"panel.foreground","size":12,"text":"Clear all","widget":"text"}
-n_list: {"fill":true,"gap":6,"hidden":"= $model.empty","on_click":"note_close","scroll":false,"row":"n_row","row_height":76,"rows":"= $model.rows","widget":"list"}
+n_list: {"fill":true,"gap":6,"hidden":"= $model.empty","on_click":"note_body","scroll":false,"row":"n_row","row_height":288,"rows":"= $model.rows","widget":"list"}
 n_earlier: {"align":"center","children":["n_earlier_t","n_earlier_fill","n_clear_history"],"gap":8,"hidden":"= $model.history_empty","widget":"row"}
 n_earlier_t: {"bold":true,"color":"panel.muted","size":14,"text":"Earlier","widget":"text"}
 n_earlier_fill: {"widget":"spacer"}
 n_clear_history: {"align":"center","background":"panel.raised","children":["n_clear_history_t"],"height":30,"hover":"panel.hover","justify":"center","on_click":"notes_clear_history","padding":10,"radius":6,"widget":"row"}
 n_clear_history_t: {"color":"panel.foreground","size":12,"text":"Clear history","widget":"text"}
-n_history: {"fill":true,"gap":6,"hidden":"= $model.history_empty","on_click":"note_forget","scroll":false,"row":"n_row","row_height":76,"rows":"= $model.history","widget":"list"}
-n_row: {"align":"center","background":"panel.raised","children":["n_col"],"gap":10,"height":76,"hover":"panel.hover","padding":12,"radius":10,"widget":"row"}
-n_col: {"children":["n_app","n_sum","n_body"],"fill":true,"gap":2,"widget":"column"}
+n_history: {"fill":true,"gap":6,"hidden":"= $model.history_empty","on_click":"note_body","scroll":false,"row":"n_row","row_height":288,"rows":"= $model.history","widget":"list"}
+n_row: {"on_click":"note_body","align":"center","background":"panel.raised","children":["n_col","n_dismiss"],"gap":10,"hover":"panel.hover","padding":12,"radius":10,"widget":"row"}
+n_col: {"children":["n_app","n_sum","n_body","n_button0","n_button1","n_button2","n_button3"],"fill":true,"gap":2,"widget":"column"}
 n_app: {"color":"panel.muted","elide":true,"size":11,"text":"= $item.cells[0]","widget":"text"}
 n_sum: {"bold":true,"color":"panel.foreground","elide":true,"size":14,"text":"= $item.cells[1]","widget":"text"}
-n_body: {"color":"panel.muted","elide":true,"size":12,"text":"= $item.cells[2]","widget":"text"}
+n_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"size":12,"text":"= $item.cells[2]","widget":"text"}
 n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":13,"text":"No new notifications","widget":"text"}
+n_dismiss: {widget:"row",on_click:"note_close",min_width:24,max_width:24,height:24,hover:"panel.hover",children:["n_dismiss_t"]}
+n_dismiss_t: {widget:"text",text:"×",color:"panel.foreground",size:14}
+n_button0: {widget:"row",on_click:"notes.press0",hidden:"= not $item.shown[0]",height:30,padding:6,radius:6,background:"panel.selected",hover:"panel.hover",children:["n_button0_t"]}
+n_button0_t: {widget:"text",text:"= $item.labels[0]",color:"panel.selected-foreground",size:12,elide:true}
+n_button1: {widget:"row",on_click:"notes.press1",hidden:"= not $item.shown[1]",height:30,padding:6,radius:6,background:"panel.selected",hover:"panel.hover",children:["n_button1_t"]}
+n_button1_t: {widget:"text",text:"= $item.labels[1]",color:"panel.selected-foreground",size:12,elide:true}
+n_button2: {widget:"row",on_click:"notes.press2",hidden:"= not $item.shown[2]",height:30,padding:6,radius:6,background:"panel.selected",hover:"panel.hover",children:["n_button2_t"]}
+n_button2_t: {widget:"text",text:"= $item.labels[2]",color:"panel.selected-foreground",size:12,elide:true}
+n_button3: {widget:"row",on_click:"notes.press3",hidden:"= not $item.shown[3]",height:30,padding:6,radius:6,background:"panel.selected",hover:"panel.hover",children:["n_button3_t"]}
+n_button3_t: {widget:"text",text:"= $item.labels[3]",color:"panel.selected-foreground",size:12,elide:true}
 ```

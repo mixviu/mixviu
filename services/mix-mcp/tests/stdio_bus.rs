@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 use bus::native_client::NodedClient;
 use rmcp::{ServiceExt, model::CallToolRequestParams, transport::TokioChildProcess};
@@ -458,7 +458,7 @@ async fn stdio_tools_use_the_real_fixture_bus_and_reconnect_without_replay() {
             .unwrap(),
     );
     assert!(native["stdout"].as_str().unwrap().contains("Email"));
-    for domain in ["cosmix", "mixos", "", "all"] {
+    for domain in ["cosmix", "mix", "", "all"] {
         let refused = service
             .call_tool(call("knowledge_digest", json!({"domain":domain})))
             .await

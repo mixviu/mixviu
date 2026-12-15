@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Compile-time build provenance for MixViu binaries.
 //!
@@ -122,7 +122,7 @@ fn provenance_json(
 // anything it merely finds on disk (an older build might not honour the
 // flag), so every binary also carries its provenance as bytes:
 //
-//     MIXOS-BUILDINFO:1:{"component":…,"version":…,"git_sha":…,
+//     MIX-BUILDINFO:1:{"component":…,"version":…,"git_sha":…,
 //                        "git_sha_full":…,"git_dirty":…,"build_time":…}
 //
 // That is the JSON `--version --json` prints, rendered from the same build
@@ -141,21 +141,22 @@ fn provenance_json(
 /// prefix is immediately followed by `{`, and keeps only JSON naming the
 /// right crate.
 pub fn marker_prefix() -> String {
-    format!("{}{}", "MIXOS-BUILD", "INFO:1:")
+    format!("{}{}", "MIX-BUILD", "INFO:1:")
 }
 
 /// Every well-formed marker JSON object in `bytes` (a binary's contents), in
 /// file order, deduplicated. Malformed or truncated candidates are skipped.
 pub fn find_markers(bytes: &[u8]) -> Vec<String> {
     let prefix = marker_prefix();
-    let p = prefix.as_bytes();
+    let legacy = format!("{}{}", "MIXOS-BUILD", "INFO:1:");
+    let prefixes = [prefix.as_bytes(), legacy.as_bytes()];
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
-    while i + p.len() <= bytes.len() {
-        if &bytes[i..i + p.len()] != p {
+    while i < bytes.len() {
+        let Some(p) = prefixes.iter().find(|p| bytes[i..].starts_with(p)) else {
             i += 1;
             continue;
-        }
+        };
         let start = i + p.len();
         if bytes.get(start) == Some(&b'{') {
             let window = &bytes[start..bytes.len().min(start + 4096)];
@@ -610,6 +611,10 @@ mod tests {
 
     #[test]
     fn marker_prefix_is_versioned() {
-        assert_eq!(marker_prefix(), "MIXOS-BUILDINFO:1:");
+        assert_eq!(marker_prefix(), "MIX-BUILDINFO:1:");
+        assert_eq!(
+            find_markers(b"MIXOS-BUILDINFO:1:{\"component\":\"old\"}"),
+            vec!["{\"component\":\"old\"}"]
+        );
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! What a broker costs. Real `noded` processes in a signed fixture mesh, with
 //! live links in both directions and a service on every node; the first
 //! broker is measured from `/proc`.

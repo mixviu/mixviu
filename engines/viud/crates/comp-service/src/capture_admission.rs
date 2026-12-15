@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Capture authority until native session roles and grants are defined.
 use bus::native_session::{Assurance, BrokerPrincipal};
 use comp_model::catalogue::CommandClass;

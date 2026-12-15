@@ -2,7 +2,7 @@
 
 **ACCEPTED for the lab integration handoff.** Tested runtime source
 `0124e5c58c889f1d93c730b92993e2e74b707464`, branch `lab/gold-parity`.
-This combines Monitor, Ced, Prefs, Screenshot, Backdrop, Workshop and the
+This combines Monitor, Ced, prefs, Screenshot, Backdrop, Workshop and the
 bulk primitives from `4c1d715`. Later documentation receipts do not change
 the tested code or binaries. No installation or desktop/VT work occurred.
 
@@ -27,8 +27,8 @@ testing. The checkout stayed clean throughout all sixteen execution groups.
 | backdrop | `3501c2d6d867689d873758b84284e777fa5f68a4db094c5fae36bfba83c01bac` |
 | workshop | `21303df6158fbc7c856aa39525a9bacff31a258f05d03f1b6602de6aeb8e52e6` |
 
-All four engines are together on **cbc2** at
-`/build/es-artifacts/0124e5c58c889f1d93c730b92993e2e74b707464/`:
+All four engines are together on the build farm at
+source `0124e5c58c889f1d93c730b92993e2e74b707464`:
 
 | Engine | SHA256 |
 | --- | --- |
@@ -44,12 +44,12 @@ are `c113aa3b050f968704ae6f4addcb9d61162aabcc68ececa056167f252d37b714`
 and `1b1b11c6c4af334bf7bf818721cd6b400888efeadd855f476f2306279c4ee533`.
 All engine and manifest hashes were checked again when writing the handoff.
 
-| CBC job | Result and scope |
+| CI check | Result and scope |
 | --- | --- |
-| `gold-six-full-20261107-r8-a1` | PASS, detached cbc2: fmt, workspace and isolated-shell Clippy, shell/workspace tests, source-built Mix app policies, bulk tests, P2 furniture, Track A `SMOKE_FAILS=0`, four release builds, empty worker diff |
-| `gold-six-perf-0124e5c58c88-a1` | PASS, detached cbc2: same-worker 2,000-row comparison, 510 checked native samples |
-| `gold-six-focus-test-r8b-a1` | PASS, scoped/light: all seven text-input tests, including title/path Tab retention and Enter cancellation |
-| `gold-six-focus-debug-r8b-a1` | PASS, detached cbc2: debug repair/native Tab witness; final acceptance uses the release bytes above |
+| Full gate | PASS, detached: fmt, workspace and isolated-shell Clippy, shell/workspace tests, source-built Mix app policies, bulk tests, P2 furniture, Track A `SMOKE_FAILS=0`, four release builds, empty worker diff |
+| Performance comparison | PASS, detached: same-worker 2,000-row comparison, 510 checked native samples |
+| Focused text input | PASS, scoped/light: all seven text-input tests, including title/path Tab retention and Enter cancellation |
+| Debug Tab witness | PASS, detached: debug repair/native Tab witness; final acceptance uses the release bytes above |
 
 The complete full-gate log is retained: **1,138,382 bytes / 19,797 lines**,
 SHA256 `fbf2680daba0993899d1be42b5d5b83d1eb838c1cc85123d9a68916efe2b399a`.
@@ -66,11 +66,11 @@ all sixteen native groups, byte identity and these capture counts:
 | App | Final release evidence | Raw comparison sets / exact sets |
 | --- | --- | ---: |
 | Monitor | Quick Bus **46/46**, Processes and every Performance page; ten 1040×680 pairs, whole/header/options/content/status SSIM and RMSE all **0** | 10 / 10 |
-| Ced | All **eleven** suites: actions with stable caller and cross-caller undo refusal, native input, files/prompts, mail, notices, recovery, 16/64 MiB and live Prefs | 35 / 31 |
-| Prefs | Ten groups; **69/69** aggregate checks including the **40-case** functional matrix; all **42 pages**, drawers/catalogues, events, mutations, CLI and live authority | 91 / 88 |
-| Screenshot | **55/55** Bus cases, all **eleven** suites, native input/export/clipboard/lifecycle/CLI/deferred replies and live Prefs | 47 / 42 |
+| Ced | All **eleven** suites: actions with stable caller and cross-caller undo refusal, native input, files/prompts, mail, notices, recovery, 16/64 MiB and live prefs | 35 / 31 |
+| prefs | Ten groups; **69/69** aggregate checks including the **40-case** functional matrix; all **42 pages**, drawers/catalogues, events, mutations, CLI and live authority | 91 / 88 |
+| Screenshot | **55/55** Bus cases, all **eleven** suites, native input/export/clipboard/lifecycle/CLI/deferred replies and live prefs | 47 / 42 |
 | Backdrop | Four groups: main, scale 1.5, settled scenes and CLI; placement/click-through, image formats/fits, slides, refusals and appearance authority | 44 / 35 |
-| Workshop | **99/99** protocol and **25/25** macro replies; native menus/clipboard, agents/permissions, mesh, editor, persistence, live Prefs and authority loss | 66 / 39 |
+| Workshop | **99/99** protocol and **25/25** macro replies; native menus/clipboard, agents/permissions, mesh, editor, persistence, live prefs and authority loss | 66 / 39 |
 
 Raw counts include overlay crops and the explicit startup/scroll/blink
 diagnostics below. They are not a claim that every raw frame is a matched
@@ -96,10 +96,10 @@ seconds, answer 73 intervening pings, deliver the original reply and return
 its ordinary ten-second response deadline. Application operation deadlines
 and cancellation policy remain unchanged.
 
-Live Prefs captures cover mode/scheme/style/accent/density/roundness, fonts,
+Live prefs captures cover mode/scheme/style/accent/density/roundness, fonts,
 weight/size/mono family, text scale/stroke, app overrides, auto-mode, title
 controls and authority loss/recovery on unchanged PIDs. Monitor's final run
-is the requested quick recheck; its earlier complete 19-state live-Prefs
+is the requested quick recheck; its earlier complete 19-state live-prefs
 acceptance remains the reference. The other final native suites repeat their
 live settings matrices. Background appearance retention is opt-in for
 Backdrop. Ordinary windows recover gold's file palette; Workshop and
@@ -132,7 +132,7 @@ RMSE distortion**; unlisted regions are zero.
   with the **current release capture** reproduces the accepted C1 figures.
   Output/Problems retain their separator raster edge; light/large/compact
   retains Search-icon and separator raster edges. No new C1 repair is claimed.
-- **Prefs:** three nonzero states, only the Macros header glyph raster;
+- **prefs:** three nonzero states, only the Macros header glyph raster;
   sidebar/content 0. All 42 pages and remaining pairs exact.
 - **Screenshot:** About shows its true own source stamp (S2), with matching
   format/position. Two header glyph raster cases and the guide edge remain.
@@ -143,9 +143,9 @@ RMSE distortion**; unlisted regions are zero.
   seven populated/train/pipeline pairs retain trace/legend raster edges.
   Scene geometry is 0, including main pipeline-clear. All scale-1.5 and all
   three settled scene pairs are **0 / 0**. Its recorded Mark-mandated live
-  Prefs/new-output improvement remains where gold ignores the setting.
+  prefs/new-output improvement remains where gold ignores the setting.
 - **Workshop:** macro open/saved/typed/panel differences are the destination
-  combo **chevron** raster, not editor carets. Two live-Prefs cases retain
+  combo **chevron** raster, not editor carets. Two live-prefs cases retain
   Macros glyph/button-edge raster. Mesh differs only at the S2 live scrollbar;
   static details and other regions 0. Command/About/Shortcuts/Agents, final
   menus, Tabbed New/title, restored selection/raw70 and authority loss are
@@ -184,7 +184,7 @@ remaining matched cosmetic differences are inspected raster edges.
 
 ## Same-worker 2,000-row comparison
 
-Exact release versus `4c1d7153f6e13da0e1f67317af9c3b4518ff5e09`, cbc2,
+Exact release versus `4c1d7153f6e13da0e1f67317af9c3b4518ff5e09`,
 30 warm Latin-rotated rounds, 2,000 actual files, alternating Email order and
 an actual 2,001st refresh witness. All **510** native samples pass row counts,
 sorting/selection/revision and applied-model assertions. All four hashes
@@ -219,7 +219,7 @@ before updating inventory and deriving production. `verify_runtime` stays red.
 
 The private source-keyed archive contains executed recipes/support fixtures,
 all originals/regions/figures, native transcripts, cleanup, raw performance,
-complete CBC logs, inspected sheets, and outside-root Monitor runs with a path
+complete CI logs, inspected sheets, and outside-root Monitor runs with a path
 mapping. Previous failed source-73 appearance retention, source-2894 chrome
 loss, source-5bd Tab focus, concurrent admission and fixture-preparation
 attempts remain retained. Source-5bd's handoff remains NOT_ACCEPTED.
@@ -288,9 +288,9 @@ govern acceptance. Values are normalised SSIM / RMSE; absent regions are 0.
 
 ## Admission repair revalidation — 2026-11-08: ACCEPTED
 
-Exact runtime `e2c3541a498011f549f7c4d60e3d2811851d50c2`. The shared host now retains original native requests/notices in bounded queues until evaluator capacity is available. It does not resend refused requests or enlarge the mailbox. Full detached CBC `gold-six-admission-full-r1-a1` passes fmt, both Clippy profiles, shell/workspace tests (611 result batches), app policies, furniture, Track A (`SMOKE_FAILS=0`), four release builds and empty diff. Complete saved log: 1,120,752 bytes / 19,532 lines, SHA256 `89927054bbcaff20468a5ebac35c260b3b170fbc2b692cf8febc8acf516ed4f8`.
+Exact runtime `e2c3541a498011f549f7c4d60e3d2811851d50c2`. The shared host now retains original native requests/notices in bounded queues until evaluator capacity is available. It does not resend refused requests or enlarge the mailbox. Full detached CI passes fmt, both Clippy profiles, shell/workspace tests (611 result batches), app policies, furniture, Track A (`SMOKE_FAILS=0`), four release builds and empty diff. Complete saved log: 1,120,752 bytes / 19,532 lines, SHA256 `89927054bbcaff20468a5ebac35c260b3b170fbc2b692cf8febc8acf516ed4f8`.
 
-All 16 release-native groups pass with unchanged assertions/deadlines. Ced large passes. Workshop editor runs concurrently with the other fourteen groups and passes New/title/Tab, Unicode editing, undo/redo, Save, integrated Ced Bus/text/window and native Dopus directory/window. No refused request is retried; all 13 owned editor processes exit. CBC `gold-six-native-admission-audit-r1` confirms counts, exact identity and closure. Earlier BUSY/Full and diagnostic failures remain retained.
+All 16 release-native groups pass with unchanged assertions/deadlines. Ced large passes. Workshop editor runs concurrently with the other fourteen groups and passes New/title/Tab, Unicode editing, undo/redo, Save, integrated Ced Bus/text/window and native Dopus directory/window. No refused request is retried; all 13 owned editor processes exit. CI confirms counts, exact identity and closure. Earlier BUSY/Full and diagnostic failures remain retained.
 
 | App | Pairs | Raw exact | Functional revalidation |
 | --- | ---: | ---: | --- |
@@ -299,7 +299,7 @@ All 16 release-native groups pass with unchanged assertions/deadlines. Ced large
 | prefs | 91 | 88 | 69 checks including 40 functional and 42 pages |
 | screenshot | 47 | 42 | 55/55 Bus; 11 suites |
 | backdrop | 44 | 35 | 4 native groups; scale 1/1.5; settled states |
-| workshop | 66 | 37 | 99/99 protocol; 25/25 macros; editor, panels, live Prefs and persistence |
+| workshop | 66 | 37 | 99/99 protocol; 25/25 macros; editor, panels, live prefs and persistence |
 
 All 293 paired sets, 40 contact sheets and the 50 non-zero difference images were inspected. No threshold waiver or new deviation. Monitor whole and every region are 0. Screenshot Open-dialog is 0. Workshop Tabbed New, restored/raw70, authority loss and both empty Traffic docks are 0. Help phase 5 is exact; the other blink phases remain diagnostics. Populated Traffic bottom whole/data SSIM is 0.0187951/0.0840832; right 0.00597892/0.02519; header/static content/controls/status are 0. Backdrop settled pipeline-clear/train pairs close the temporal diagnostic.
 
@@ -358,9 +358,9 @@ Every raw non-zero set follows; region figures are normalised SSIM/RMSE distorti
 | workshop / integration-figures-traffic-narrow | details 0.0109406 / 0.0509248; details_static 0.0110468 / 0.0514735; full 0.00606555 / 0.0378667 | S2 truthful traffic rows only; expanded header/static/controls/status 0 and empty docks whole/all-regions 0 |
 | workshop / integration-figures-traffic-right | details 0.010784 / 0.0500637; details_static 0.0110019 / 0.0506475; full 0.00597892 / 0.0372264 | S2 truthful traffic rows only; expanded header/static/controls/status 0 and empty docks whole/all-regions 0 |
 
-Same-worker `gold-six-perf-e2c3541a4980-a1` passes 510 samples against 4c1d715. ACK median before→after (ms): sort-size 115.6507→114.7186, sort-name 109.1179→108.1466, refresh 98.7981→103.6125, first 62.0501→65.3504, last 64.4634→65.1937, Email 113.3090→117.6564; Email p95 133.7858→141.8773. These are observed shifts, not identical timings or a new tolerance. Final process audit confirms all seven performance processes exited.
+The same-worker performance comparison passes 510 samples against 4c1d715. ACK median before→after (ms): sort-size 115.6507→114.7186, sort-name 109.1179→108.1466, refresh 98.7981→103.6125, first 62.0501→65.3504, last 64.4634→65.1937, Email 113.3090→117.6564; Email p95 133.7858→141.8773. These are observed shifts, not identical timings or a new tolerance. Final process audit confirms all seven performance processes exited.
 
-Four-engine snapshot under `/build/es-artifacts/e2c3541a498011f549f7c4d60e3d2811851d50c2/` on the CBC artifact worker:
+Four-engine snapshot for source `e2c3541a498011f549f7c4d60e3d2811851d50c2` on the CI artifact worker:
 
 - mix: `90591e8aa9aae722374e353c610656cd9c10154e5f02cca6d0d98862debbe9b2`
 - mixd: `dd3ba0f81f73ffb51c00239fe26782bb2128b8c163b6504b8bf78b0379c8cad8`

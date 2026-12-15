@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Explicit inherited-descriptor fake seat. Only enabled by the registered
 //! test variable; it never opens a seat or performs a KMS ioctl. Renderer
 //! transfer, GPU_BINDING borrowing, frame timers and session edges are real.
@@ -53,6 +53,11 @@ fn activate(seat: &Rc<RefCell<Seat>>, state: &mut Loop, ack: u8) {
         return;
     }
     if fixture.binding.is_none() {
+        // Use the same chrome initialisation as native::wire::entry::wire.
+        // A seat attachment must retain the look already accepted offscreen.
+        decor::window::initialise(
+            decor::ChromeStyle::from_name(&state.inner.preference.chrome_style).unwrap_or_default(),
+        );
         let renderer =
             headless::wire::take_renderer().expect("fixture takes the original renderer once");
         let node = DrmNode::from_path(&fixture.render_node).expect("fixture render node");
@@ -108,11 +113,57 @@ pub fn install(
     state.loop_handle.insert_source(
         Generic::new(socket, Interest::READ, Mode::Level),
         move |_, socket, state| {
-            let mut command = [0];
-            if socket.recv(&mut command).is_err() {
+            let mut command = [0; 9];
+            let Ok(size) = socket.recv(&mut command) else {
+                return Ok(PostAction::Continue);
+            };
+            #[cfg(feature = "test-support")]
+            if size == 9 && command[0] == b'M' {
+                let dx = i32::from_le_bytes(command[1..5].try_into().unwrap());
+                let dy = i32::from_le_bytes(command[5..9].try_into().unwrap());
+                native::wire::input::fixture_pointer_motion(state, dx, dy);
+                let _ = socket.send(b"M");
+                return Ok(PostAction::Continue);
+            }
+            if size != 1 {
                 return Ok(PostAction::Continue);
             }
             match command[0] {
+                #[cfg(feature = "test-support")]
+                b'T' => {
+                    use dispatcher::wire::trait_::wire_trait::WireTrait;
+                    // Existing inherited-fd fixture: real output layout, including
+                    // a duplicate zone to exercise each seat's placement ownership.
+                    use drivers::output::base::{
+                        CURSOR_PLACEMENT_MUT, Placement, TELEPORT_LAYOUT_MUT, TeleportLayout,
+                    };
+                    let mut keys: Vec<_> = state
+                        .inner
+                        .host_space()
+                        .state
+                        .outputs()
+                        .map(world::state::output_key)
+                        .collect();
+                    keys.sort();
+                    assert_eq!(keys.len(), 2);
+                    *state.inner.kernel.get_mut(&TELEPORT_LAYOUT_MUT) = TeleportLayout::new(
+                        [keys[0].clone(), keys[1].clone(), keys[0].clone()]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, key)| Placement {
+                                id: i as u64 + 1,
+                                key,
+                                x: i as f32,
+                                y: 0.0,
+                                w: 1.0,
+                                h: 1.0,
+                            })
+                            .collect(),
+                        false,
+                    );
+                    *state.inner.kernel.get_mut(&CURSOR_PLACEMENT_MUT) = None;
+                    state.inner.comp.injection.agent_placement = None;
+                }
                 b'H' => {
                     let _ = socket.send(&[seat.borrow().handovers]);
                     return Ok(PostAction::Continue);
@@ -149,7 +200,7 @@ pub fn install(
                 b'R' => super::activation::fixture_watcher_failed(false),
                 _ => return Ok(PostAction::Continue),
             }
-            let _ = socket.send(&command);
+            let _ = socket.send(&command[..1]);
             Ok(PostAction::Continue)
         },
     )?;

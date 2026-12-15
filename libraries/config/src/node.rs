@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Typed node and broker configuration over strict data. NodeConfigSearch
 //! supplies the same file search and read for URL, socket and account readers.
 pub use crate::webd::*;
@@ -240,7 +240,7 @@ pub struct TlsIdentityConfig {
 }
 
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 /// SPEC 13 §9a D2 broker-admission posture (slice 2-c-1). Per-node operator
 /// policy, set in `node.conf.mix` `[noded] admission`. **Default `off`** — a
@@ -275,6 +275,9 @@ pub struct NodedConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub account: Option<String>,
+    /// Fixed legacy service registration owners; not command authority.
+    #[serde(deserialize_with = "name_owners")]
+    pub name_owners: std::collections::BTreeMap<String, String>,
     /// BROKER-019 pending grants per Term; may lower the initial cap of 32.
     pub pending_grants_per_parent: usize,
     pub mesh_config: Option<String>,
@@ -300,6 +303,35 @@ pub enum LegacyTransport {
 #[cfg(test)]
 mod legacy_tests {
     use super::*;
+    #[test]
+    fn registration_owners_are_optional_and_validated() {
+        assert!(
+            serde_json::from_value::<NodedConfig>(serde_json::json!({}))
+                .unwrap()
+                .name_owners
+                .is_empty()
+        );
+        for owners in [
+            serde_json::json!({}),
+            serde_json::json!({"maild": "maild", "webd": "web-user"}),
+        ] {
+            let parsed: NodedConfig =
+                serde_json::from_value(serde_json::json!({"name_owners": owners})).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap()["name_owners"], owners);
+        }
+        for owners in [
+            serde_json::json!({"X": "maild"}),
+            serde_json::json!({"maild": ""}),
+            serde_json::json!({"maild": "bad:name"}),
+            serde_json::json!({"maild": 7}),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                serde_json::from_value::<NodedConfig>(serde_json::json!({"name_owners": owners}))
+                    .is_err()
+            );
+        }
+    }
     #[test]
     fn legacy_transport_is_restart_only_and_strictly_typed() {
         let absent: NodedConfig = serde_json::from_value(serde_json::json!({})).unwrap();
@@ -388,6 +420,42 @@ fn absolute_unix_socket<'de, D: serde::Deserializer<'de>>(
     Ok(path)
 }
 
+/// SPEC 10 service-name grammar, shared by configuration and registration.
+pub fn valid_service_name(name: &str) -> bool {
+    (2..=31).contains(&name.len())
+        && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn name_owners<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<String, String>, D::Error> {
+    let owners = std::collections::BTreeMap::<String, String>::deserialize(deserializer)?;
+    for (name, account) in &owners {
+        if !valid_service_name(name) {
+            return Err(serde::de::Error::custom(format!(
+                "noded.name_owners: invalid service name {name:?}"
+            )));
+        }
+        if account.is_empty()
+            || !account
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            || !account
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "noded.name_owners: invalid account name {account:?}"
+            )));
+        }
+    }
+    Ok(owners)
+}
+
 fn broker_account_name<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
@@ -416,6 +484,7 @@ impl Default for NodedConfig {
             tls: NodedTls::default(),
             unix_socket: None,
             account: None,
+            name_owners: Default::default(),
             pending_grants_per_parent: 32,
             mesh_config: None,
             admission: AdmissionMode::Off,
@@ -447,7 +516,7 @@ pub struct ObserveConfig {
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 const ENV_VAR: &str = "MIX_NODE_CONFIG";
 
@@ -1053,7 +1122,7 @@ mod transplanted_tests {
     }
 
     #[test]
-    fn build_search_paths_mixos_etc_set_isolates() {
+    fn build_search_paths_mix_etc_set_isolates() {
         // The MIX_ETC isolation case — the original Medium finding.
         // When the caller has explicitly overridden the etc dir, we
         // do NOT silently fall through to the host's <system etc>.
@@ -1233,9 +1302,8 @@ mod transplanted_tests {
     fn load_from_reads_conf_mix() {
         // C11: `.conf.mix` is the only format; load_from reads it
         // directly with no upgrade-write.
-        let dir = std::env::temp_dir().join(format!("mix-node-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let conf_mix_path = dir.join("node.conf.mix");
         std::fs::write(
             &conf_mix_path,
@@ -1246,19 +1314,16 @@ mod transplanted_tests {
         let cfg = load_from(&conf_mix_path).expect("conf.mix load");
         assert_eq!(cfg.node, "alpha");
         assert_eq!(cfg.mesh_addr, "192.0.2.5");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn load_from_toml_is_hard_error() {
         // A `.toml` path now fails to parse as strict-data (no fallback).
-        let dir = std::env::temp_dir().join(format!("mix-node-toml-err-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let toml_path = dir.join("node.toml");
         std::fs::write(&toml_path, "node = \"alpha\"\nmesh_addr = \"192.0.2.5\"\n").unwrap();
         assert!(load_from(&toml_path).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1267,7 +1332,7 @@ mod transplanted_tests {
         // `letsencrypt_staging` (no underscore between *lets* and
         // *encrypt*) per every reference in
         // `_doc/planned/webd-vhosts*.md`, every in-source comment in
-        // `mixos-lib-daemon::tls`, and the on-disk meta-file names
+        // `mix-lib-daemon::tls`, and the on-disk meta-file names
         // (`account.letsencrypt_prod.meta.json`) the Phase 2 plan
         // reserves. Pinned here so a future refactor that swaps
         // the per-variant `#[serde(rename = ...)]` back to a

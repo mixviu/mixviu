@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- notify_test: the notifyd store, offline: validation and its limits, one
 -- outcome per record (first wins), expiry, listing, trimming and restore.
 -- Run from the checkout root: mix services/notifyd/tests/notify_test.mix

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! inputd's wire contract: the keymap.v1 physical rows, the `input.*` command
 //! names and bodies, and the fixed rule for which strokes are the user's.
 //!

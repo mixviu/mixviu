@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 pub mod axis;
 pub mod button;
 pub mod chrome;
 pub mod constraint;
 pub mod extent;
+pub mod hover;
 pub mod motion;
 pub mod native_axis;
 pub mod native_motion;

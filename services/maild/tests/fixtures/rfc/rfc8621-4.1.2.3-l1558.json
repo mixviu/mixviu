@@ -1,0 +1,14 @@
+[
+  {
+    "email": "james@example.com",
+    "name": "James Smythe"
+  },
+  {
+    "email": "jane@example.com",
+    "name": null
+  },
+  {
+    "email": "john@example.com",
+    "name": "John Smith"
+  }
+]

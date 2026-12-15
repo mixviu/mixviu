@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Resolution. [`values`] is key space v2's resolver over the registry's
 //! sparse values; the design compile it shares with the format-4 path
 //! ([`crate::v1`]) lives here.

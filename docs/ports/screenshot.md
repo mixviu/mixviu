@@ -4,7 +4,7 @@ Gold is MixOS `8779f33284b7d3f1178c3d57a699efb9b0867b22`. Branch:
 `lab/parity-screenshot`. Tested candidate code: `5c3f3852bdd5d0705881a266a20db30c833f6f72`; receipt-only
 documentation and provenance changes follow that code commit.
 
-Overall verdict: **ACCEPTED**. Functional, Bus, live Prefs and visual parity
+Overall verdict: **ACCEPTED**. Functional, Bus, live prefs and visual parity
 are complete. Opus resolved S2 on 2026-11-07: the truthful About source stamp
 is runtime data, with gold's layout, format and position preserved.
 
@@ -42,8 +42,8 @@ also accepts `viu run apps/screenshot [COMPOSITOR_SERVICE [SAVE_FOLDER
 | HELP, describe, actions, execute and deprecated edit aliases | All 55 command descriptors and initial registry match; 53 structured compatibility cases plus lifecycle/headless/files/macros/debug/UI/window witnesses |
 | Macro library, execution and popup | CRUD, built-in copy/refusal, move out of app, output, stop/exit 143, finished topic, native Escape and anchored popup |
 | Debug, UI/menu/window drive and topics | Live debug controller on canonical and aliased services; received/answered history; native saved/action-executed/macro-finished subscribers; maximize/restore/minimize/show/dirty-close |
-| CLI/headless, image start, Print handoff and namespaces | Actual Mix launcher, tracked child hosts, restart persistence, compositor mismatch refusal, same-PID handoff and canonical app Prefs/keymaps |
-| Live Prefs and content contrast | Twelve variants, invalid value refusal without revision/value mutation, F8 remapping, authority loss/recovery and unchanged app PID |
+| CLI/headless, image start, Print handoff and namespaces | Actual Mix launcher, tracked child hosts, restart persistence, compositor mismatch refusal, same-PID handoff and canonical app prefs/keymaps |
+| Live prefs and content contrast | Twelve variants, invalid value refusal without revision/value mutation, F8 remapping, authority loss/recovery and unchanged app PID |
 
 Gold corrects the earlier inventory: capture/save/export answer when finished;
 cancellation waits for cooperative cleanup. Bus file paths may be relative;
@@ -56,7 +56,7 @@ Gold's generic `view.mode` action is always unchecked and toggles the local
 choice, falling back to the theme file. The toolbar's explicit mode action
 uses the effective live look. Both paths are preserved and driven separately.
 
-## Exact bytes and CBC
+## Exact bytes and CI
 
 | Component | SHA256 |
 | --- | --- |
@@ -67,11 +67,10 @@ uses the effective live look. Both paths are preserved and driven separately.
 | noded | `004d4e6f31036b52be057106c04caae0fd632a5c1b2e14e9d44668798b30e61c` |
 | Mix launcher | `ad5e6c50a511909e3d600c01a0a3b8d5b76101e257352fc75f97001dc219729a` |
 
-CBC `20261107-083150-1cb4a226-a1`, `cbc3`, **BUILD_RC=0**, ran
+CI passed (**BUILD_RC=0**), running
 `mix apps/screenshot/gate.mix --release`: policy, formatting check, locked
 all-target check, all scene/Viu/viu-engine tests, isolated engine shell-profile
-test, clippy and release build. Worker diff empty; complete saved log read:
-`20261107-083150-cbc3-5c3f3852bdd5-20261107-083150-1cb4a226-a1-d0c7d2c7.log`. This is the complete scoped app/host gate, not an integration claim
+test, clippy and release build. Worker diff empty; complete saved log read. This is the complete scoped app/host gate, not an integration claim
 about other apps or engines. Existing warnings are retained in the full log.
 Six existing environment-specific tests are ignored (installed-icon lookup,
 generic engine GPU snapshots/process gate); Screenshot's native GPU evidence
@@ -83,12 +82,12 @@ isolated engine test prevents feature unification from masking an omission.
 
 Round-four generic repairs include the native dialog identity/path label and
 shortcut aliases, canonical debug dispatch and completion history, canonical
-Prefs/keymaps across service aliases, native macro anchoring/active marker,
+prefs/keymaps across service aliases, native macro anchoring/active marker,
 and gold's menu-search hint. The vendored eframe CloseRequested path now exits
 after destroying the app on the active event loop: Wayland need not send a
 further window event. Reusable in-process `native.theme.file {}` reads the
 native theme file without applying it, so Mix can preserve gold's toggle
-fallback independently of live Prefs. Native quit-during-capture verifies
+fallback independently of live prefs. Native quit-during-capture verifies
 cancellation and process exit. Its file hash/adaptation is recorded in runtime-imports.json.
 
 ## Native evidence and capture recipe
@@ -135,7 +134,7 @@ No desktop, VT, live settings or installation was changed.
 | deferred-primitive | `deferred-native.aiMlim` |
 
 
-The live Prefs sequence covers Studio Light; orange/compact/square controls;
+The live prefs sequence covers Studio Light; orange/compact/square controls;
 Noto Sans and JetBrains Mono, weight 600, size 16, scale 1.25 and icon stroke 2;
 Pro Dark; Classic spacious; app light/Studio/scale-1.1 overrides;
 `tune.style.radius=12`; auto/daylight/day-night override states; high contrast
@@ -168,10 +167,10 @@ At 1040×680 the regions are header `[0,0,1040,38]`, options
 `[0,38,650,42]`, rail `[0,80,50,370]`, canvas `[50,80,600,370]`, status
 `[0,450,650,30]`. The figures include originals and separately cropped regions.
 
-Prefs crops follow the corresponding gold density/style, measured at its
+prefs crops follow the corresponding gold density/style, measured at its
 native separators and rail edge. Each state retains its own region JSON:
 
-| Prefs layout | Header bottom | Options bottom | Rail width | Status top |
+| prefs layout | Header bottom | Options bottom | Rail width | Status top |
 | --- | ---: | ---: | ---: | ---: |
 | Studio comfortable | 38 | 80 | 50 | 650 |
 | Studio compact, including font variant | 32 | 68 | 43 | 655 |
