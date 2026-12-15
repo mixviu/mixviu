@@ -1057,7 +1057,10 @@ async fn email_get_limits_distinct_header_properties() {
     let f = Fixture::new().await;
     let properties: Vec<_> = (0..65).map(|i| format!("header:X-Test-{i}")).collect();
     let got = f
-        .call("Email/get", json!({"ids":[],"properties":&properties[..64]}))
+        .call(
+            "Email/get",
+            json!({"ids":[],"properties":&properties[..64]}),
+        )
         .await;
     assert_eq!(got["list"], json!([]));
 
@@ -1102,7 +1105,10 @@ async fn email_get_limits_header_projection_bytes() {
                 .collect()
         })
         .collect();
-    let last_only: Vec<_> = names.iter().map(|name| format!("header:X-{name}")).collect();
+    let last_only: Vec<_> = names
+        .iter()
+        .map(|name| format!("header:X-{name}"))
+        .collect();
     let got = f
         .call("Email/get", json!({"ids":ids,"properties":last_only}))
         .await;
