@@ -16,6 +16,9 @@ use crate::mailstore::{
 };
 use mds::ContainerId;
 
+/// Application limit in UTF-8 octets, advertised in the Session capability.
+pub const MAX_MAILBOX_NAME_BYTES: usize = 255;
+
 /// JMAP `UnsignedInt` bound (RFC 8621 §2; RFC 8620 §1.4) — `2^53 − 1`,
 /// the largest non-negative integer JSON numbers carry losslessly. JMAP
 /// servers MUST NOT emit larger values for `UnsignedInt`-typed fields.
@@ -240,6 +243,13 @@ pub async fn set(
                 );
                 continue;
             }
+            if name.len() > MAX_MAILBOX_NAME_BYTES {
+                not_created.insert(
+                    client_id.clone(),
+                    set_error_invalid_properties("name", "must be at most 255 UTF-8 octets"),
+                );
+                continue;
+            }
 
             // Optional: `parentId`. Absent or JSON null = root mailbox;
             // present-and-non-null but un-parseable = invalidProperties.
@@ -442,11 +452,16 @@ pub async fn set(
             let mut new_name: Option<String> = None;
             if let Some(v) = patch_obj.get("name") {
                 match v.as_str() {
-                    Some(s) if !s.is_empty() => new_name = Some(s.to_string()),
+                    Some(s) if !s.is_empty() && s.len() <= MAX_MAILBOX_NAME_BYTES => {
+                        new_name = Some(s.to_string())
+                    }
                     Some(_) => {
                         not_updated.insert(
                             id_str.clone(),
-                            set_error_invalid_properties("name", "must be non-empty"),
+                            set_error_invalid_properties(
+                                "name",
+                                "must be non-empty and at most 255 UTF-8 octets",
+                            ),
                         );
                         continue;
                     }

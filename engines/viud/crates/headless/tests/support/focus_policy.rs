@@ -92,6 +92,16 @@ impl Fixture {
     }
 
     fn with_policy(label: &str, policy: Option<(bool, u32, &str)>, size: &str, scale: f64) -> Self {
+        Self::start(label, policy, size, scale, false)
+    }
+
+    fn start(
+        label: &str,
+        policy: Option<(bool, u32, &str)>,
+        size: &str,
+        scale: f64,
+        xwayland: bool,
+    ) -> Self {
         // Z1 admits the session user, never root or a mesh-origin caller.
         assert_ne!(
             unsafe { libc::geteuid() },
@@ -146,8 +156,15 @@ impl Fixture {
         }
         let keymap = bus.root().join("focus-keymap.v1");
         std::fs::write(&keymap, json!({"version":1,"physical":[]}).to_string()).unwrap();
-        let process =
-            process::spawn_focus_policy(label, &bus.url, bus.root(), &keymap, size, scale);
+        let process = process::spawn_focus_policy(
+            label,
+            &bus.url,
+            bus.root(),
+            &keymap,
+            size,
+            scale,
+            xwayland,
+        );
         bus.ready(COMP);
         // The existing offscreen native-seat fixture supplies the Human devices.
         // Ordinary --headless intentionally has no Human input sources.
@@ -367,6 +384,53 @@ impl Fixture {
         self.bus
             .call(COMP, "comp.props.get", json!({"path":"input.seats"}))["human"]
             .clone()
+    }
+    fn calculator(&mut self) -> (TitlebarApp, Value) {
+        // Use the shipped app and run its actual renderer, registration and form.
+        let app_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/calc");
+        let root = &self.process.root;
+        let mut calc = TitlebarApp(
+            std::process::Command::new(bus::test_binaries::binary(
+                "viu",
+                env!("CARGO_MANIFEST_DIR"),
+            ))
+            .arg("run")
+            .arg(app_dir)
+            .env("WAYLAND_DISPLAY", "wayland-headless-test")
+            .env("XDG_RUNTIME_DIR", root)
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_STATE_HOME", root.join("state"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("HOME", root)
+            .env("MIX_DECORATIONS", "csd")
+            .env("MIX_COMP_SERVICE", COMP)
+            .env("MIX_SETTINGS_INSTANCE", "headless-test")
+            .env("MIX_NODED_URL", &self.bus.url)
+            .env("MIX_BUS_SOCKET", self.bus.root().join("run/noded/bus.sock"))
+            .env("MIX_RUN", self.bus.root().join("run"))
+            .env("MIX_ETC", self.bus.root().join("etc"))
+            .env("MIX_VAR", self.bus.root().join("var"))
+            .env("MIX_NODE_CONFIG", self.bus.root().join("etc/node.conf.mix"))
+            .spawn()
+            .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let row = loop {
+            if let Some(row) = self.app_row("mixviu.calc") {
+                let reply = self.bus.request("calc", "calc.read", json!({}));
+                if reply["rc"] == 0 {
+                    break row;
+                }
+            }
+            assert_eq!(calc.0.try_wait().unwrap(), None, "viu Calculator exited");
+            assert!(
+                Instant::now() < deadline,
+                "viu Calculator did not map or register"
+            );
+            self.pump_for(20);
+        };
+        (calc, row)
     }
     fn declare_titlebar(&mut self) -> TitlebarApp {
         let app = TitlebarApp(
@@ -1117,49 +1181,7 @@ fn placement_focus_12_titlebar_click_raises_on_press_without_motion() {
     );
     check_click(&f, &ssd_id, "SSD");
 
-    // Use the shipped app and run its actual renderer, registration and form.
-    let app_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/calc");
-    let root = &f.process.root;
-    let mut calc = TitlebarApp(
-        std::process::Command::new(bus::test_binaries::binary(
-            "viu",
-            env!("CARGO_MANIFEST_DIR"),
-        ))
-        .arg("run")
-        .arg(app_dir)
-        .env("WAYLAND_DISPLAY", "wayland-headless-test")
-        .env("XDG_RUNTIME_DIR", root)
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_STATE_HOME", root.join("state"))
-        .env("XDG_CACHE_HOME", root.join("cache"))
-        .env("HOME", root)
-        .env("MIX_DECORATIONS", "csd")
-        .env("MIX_COMP_SERVICE", COMP)
-        .env("MIX_SETTINGS_INSTANCE", "headless-test")
-        .env("MIX_NODED_URL", &f.bus.url)
-        .env("MIX_BUS_SOCKET", f.bus.root().join("run/noded/bus.sock"))
-        .env("MIX_RUN", f.bus.root().join("run"))
-        .env("MIX_ETC", f.bus.root().join("etc"))
-        .env("MIX_VAR", f.bus.root().join("var"))
-        .env("MIX_NODE_CONFIG", f.bus.root().join("etc/node.conf.mix"))
-        .spawn()
-        .unwrap(),
-    );
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let row = loop {
-        if let Some(row) = f.app_row("mixviu.calc") {
-            let reply = f.bus.request("calc", "calc.read", json!({}));
-            if reply["rc"] == 0 {
-                break row;
-            }
-        }
-        assert_eq!(calc.0.try_wait().unwrap(), None, "viu Calculator exited");
-        assert!(
-            Instant::now() < deadline,
-            "viu Calculator did not map or register"
-        );
-        f.pump_for(20);
-    };
+    let (_calc, row) = f.calculator();
     let mut place = target(&row);
     place["x"] = json!(800);
     place["y"] = json!(100);
@@ -1207,4 +1229,527 @@ fn placement_focus_13_client_press_outside_declared_band_preserves_stacks() {
     f.assert_focus("a");
     assert_eq!(f.a.state.pointer_buttons, buttons + 2);
     assert_eq!(f.stack_orders(), before);
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
+fn window_menu_csd_click_admission_and_dismissal() {
+    if as_session_user("window_menu_csd_click_admission_and_dismissal") {
+        return;
+    }
+    let mut f = Fixture::new("window-menu", false, 0, "titlebar");
+    Fixture::set(
+        &f.bus,
+        json!({
+            "window.menu_side":"left",
+            "shell.panels.left.enabled":true,
+            "shell.panels.left.autohide":true,
+            "shell.panels.left.mode":"overlay"
+        }),
+    );
+    let _observer = f.bus.observe();
+    let log = f.process.root.join("shell.log");
+    let stderr = std::fs::File::create(&log).unwrap();
+    let mut shell = TitlebarApp(
+        std::process::Command::new(bus::test_binaries::binary(
+            "viu",
+            env!("CARGO_MANIFEST_DIR"),
+        ))
+        .arg("--host")
+        .env("WAYLAND_DISPLAY", "wayland-headless-test")
+        .env("XDG_RUNTIME_DIR", &f.process.root)
+        .env("HOME", &f.process.root)
+        .env("MIX_VIU_SERVICE", "shell")
+        .env("MIX_VIU_COMP_SERVICE", COMP)
+        .env("MIX_SETTINGS_INSTANCE", "headless-test")
+        .env("MIX_SETTINGS_PROFILE", "default")
+        .env("MIX_NODED_URL", &f.bus.url)
+        .env("MIX_RUN", f.bus.root().join("run"))
+        .env_remove("DISPLAY")
+        .env_remove("NOTIFY_SOCKET")
+        .env_remove("MIX_VT")
+        .stderr(stderr)
+        .spawn()
+        .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let reply = f
+            .bus
+            .request("shell", "shell.props.get", json!({"output":"headless-0"}));
+        if reply["rc"] == 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "shell output unavailable: {reply}\n{}",
+            std::fs::read_to_string(&log).unwrap(),
+        );
+        f.pump_for(20);
+    }
+    f.bus.call(
+        "shell",
+        "shell.scene.load",
+        json!({"source":include_str!("../../../../../../share/scenes/launcher/scene.mix"),"output":"headless-0"}),
+    );
+    let assert_launcher_hidden = |f: &Fixture| {
+        let left = f.bus.call(
+            "shell",
+            "shell.props.get",
+            json!({"output":"headless-0","path":"panels.left"}),
+        );
+        assert!(
+            left["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|page| page == "scene-launcher"),
+            "launcher is missing from the fixture: {left}"
+        );
+        assert_eq!(left["visible"], false, "{left}");
+    };
+    assert_launcher_hidden(&f);
+    let (_calc, row) = f.calculator();
+    let window = target(&row);
+    let call = |f: &Fixture, command, args| f.bus.call(COMP, command, args);
+    let menu = |f: &Fixture| f.bus.call("headless-observer", "observer.menu", json!({}));
+    let events = |f: &Fixture| menu(f)["events"].as_array().unwrap().clone();
+    let await_events = |f: &mut Fixture, count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let events = events(f);
+            if events.len() >= count {
+                assert_eq!(events.len(), count, "{events:?}");
+                return events[count - 1].clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waiting for event {count}: {events:?}\n{}",
+                std::fs::read_to_string(&log).unwrap(),
+            );
+            f.pump_for(20);
+        }
+    };
+    let mut place = window.clone();
+    place["x"] = json!(800);
+    place["y"] = json!(100);
+    call(&f, "comp.window.place", place);
+    call(&f, "comp.workspaces.set_count", json!({"count": 3}));
+    f.pump_for(700);
+    let form = f.bus.call("calc", "calc.ui.titlebar.form", json!({}));
+    let height = form["bands"][""].as_f64().unwrap();
+    assert!(height > 0.0, "{form}");
+    let launcher_reveals = menu(&f)["launcher_reveals"].clone();
+    let open = |f: &mut Fixture, count: usize, shell: &mut TitlebarApp| {
+        call(
+            f,
+            "comp.input.pointer.move",
+            json!({"seat":"human","window":window,"x":16,"y":height * 0.5}),
+        );
+        f.pump_for(40);
+        assert_eq!(f.human_pointer()["pointer_focus"]["id"], row["id"]);
+        f.button("human", "press");
+        f.pump_for(50);
+        assert_eq!(events(f).len(), 2 * count - 2, "menu opens on release");
+        f.button("human", "release");
+        let event = await_events(f, 2 * count - 1);
+        assert_eq!(event["service"], COMP);
+        assert_eq!(event["origin"], "local");
+        assert_eq!(event["body"]["open"], true);
+        assert_launcher_hidden(f);
+        assert_eq!(event["body"]["id"], window["id"]);
+        assert_eq!(event["body"]["generation"], window["generation"]);
+        assert_eq!(event["body"]["workspaces"].as_array().unwrap().len(), 3);
+        assert_eq!(event["body"]["current_workspace"], 1);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let shell_log = std::fs::read_to_string(&log).unwrap();
+            if shell_log.matches("VIU_WINDOW_MENU_OPEN_PAINT_MS=").count() == count {
+                break;
+            }
+            assert_eq!(shell.0.try_wait().unwrap(), None, "{shell_log}");
+            assert!(
+                Instant::now() < deadline,
+                "shell never painted: {shell_log}"
+            );
+            f.pump_for(20);
+        }
+    };
+
+    for (index, reason) in ["escape", "outside", "focus", "lower", "maximise"]
+        .into_iter()
+        .enumerate()
+    {
+        open(&mut f, index + 1, &mut shell);
+        match reason {
+            "escape" => {
+                call(
+                    &f,
+                    "comp.input.key",
+                    json!({"seat":"human","key":"Escape","action":"press"}),
+                );
+            }
+            "outside" => {
+                // Use output coordinates because the overlay owns pointer input.
+                call(
+                    &f,
+                    "comp.input.pointer.move",
+                    json!({"seat":"human","output":"headless-0","x":1100,"y":450}),
+                );
+                f.click("human");
+                assert_eq!(f.human_pointer()["keyboard_focus"]["id"], row["id"]);
+            }
+            "focus" => f.focus("b", false),
+            "lower" => {
+                call(&f, "comp.window.lower", window.clone());
+            }
+            "maximise" => {
+                call(&f, "comp.window.maximize", window.clone());
+            }
+            _ => unreachable!(),
+        }
+        let event = await_events(&mut f, 2 * index + 2);
+        assert_eq!(event["body"]["open"], false, "{reason}: {event}");
+        assert_eq!(event["body"]["id"], window["id"], "{reason}: {event}");
+        assert_launcher_hidden(&f);
+        if reason == "escape" {
+            // Leave the first Escape release undelivered. A fresh press with
+            // the menu closed must still reach this client.
+            f.focus("b", false);
+            let keys = f.b.state.keys;
+            call(
+                &f,
+                "comp.input.key",
+                json!({"seat":"human","key":"Escape","action":"tap"}),
+            );
+            f.pump_for(50);
+            assert_eq!(f.b.state.keys, keys + 2);
+        }
+    }
+    call(
+        &f,
+        "comp.window.send_to_workspace",
+        json!({"id":window["id"],"generation":window["generation"],"index":3}),
+    );
+    let workspace = call(
+        &f,
+        "comp.props.get",
+        json!({"path":format!("windows.s{}.workspace", window["id"])}),
+    );
+    assert_eq!(workspace, 3);
+    assert_launcher_hidden(&f);
+    assert_eq!(
+        menu(&f)["launcher_reveals"],
+        launcher_reveals,
+        "window actions must not reveal the launcher"
+    );
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn window_lower_title_press_and_command_agree_in_both_stacks() {
+    if as_session_user("window_lower_title_press_and_command_agree_in_both_stacks") {
+        return;
+    }
+    let mut f = Fixture::new("window-lower", false, 0, "titlebar");
+    let _titlebar = f.declare_titlebar();
+    let mut c = Pattern::sized(
+        UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),
+        "dev.mix.focusc",
+        (300, 220),
+        false,
+    );
+    c.pump();
+    f.pump_for(100);
+    f.place("c", 800, 100);
+    f.focus("a", true);
+    let row = f.row("a");
+    let b = f.row("b");
+    let c = f.row("c");
+    let assert_order = |f: &Fixture, ids: [&Value; 3]| {
+        for order in f.stack_orders() {
+            let normal: Vec<_> = order
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|id| **id == row["id"] || **id == b["id"] || **id == c["id"])
+                .collect();
+            assert_eq!(normal, ids, "full stack: {order}");
+        }
+    };
+    assert_order(&f, [&row["id"], &c["id"], &b["id"]]);
+    f.motion("human", "a", 140, 12);
+    assert_eq!(f.human_pointer()["pointer_focus"]["id"], row["id"]);
+    f.bus.call(
+        COMP,
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"right","action":"press"}),
+    );
+    assert_order(&f, [&c["id"], &b["id"], &row["id"]]);
+    f.bus.call(
+        COMP,
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"right","action":"release"}),
+    );
+    assert_order(&f, [&c["id"], &b["id"], &row["id"]]);
+    f.focus("a", true);
+    assert_order(&f, [&row["id"], &c["id"], &b["id"]]);
+    f.bus.call(COMP, "comp.window.lower", target(&row));
+    assert_order(&f, [&c["id"], &b["id"], &row["id"]]);
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn window_lower_refused_title_click_reaches_client() {
+    if as_session_user("window_lower_refused_title_click_reaches_client") {
+        return;
+    }
+    let mut f = Fixture::new("window-lower-refused", false, 0, "titlebar");
+    let _titlebar = f.declare_titlebar();
+    f.bus
+        .call(COMP, "comp.window.keep_above", target(&f.row("a")));
+    f.motion("human", "a", 140, 12);
+    let before = f.stack_orders();
+    let buttons = f.a.state.pointer_buttons;
+    right_button(&f, "press");
+    f.pump_for(20);
+    assert_eq!(f.a.state.pointer_buttons, buttons + 1);
+    right_button(&f, "release");
+    f.pump_for(20);
+    assert_eq!(f.a.state.pointer_buttons, buttons + 2);
+    assert_eq!(f.stack_orders(), before);
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn window_lower_title_press_on_bottom_window_is_swallowed() {
+    if as_session_user("window_lower_title_press_on_bottom_window_is_swallowed") {
+        return;
+    }
+    let mut f = Fixture::new("window-lower-bottom", false, 0, "titlebar");
+    let _titlebar = f.declare_titlebar();
+    f.place("a", 100, 100);
+    f.place("b", 500, 100);
+    f.focus("b", true);
+    f.pump_for(20);
+    let a = f.row("a");
+    f.motion("human", "a", 140, 12);
+    assert_eq!(f.human_pointer()["pointer_focus"]["id"], a["id"]);
+    let before = f.stack_orders();
+    let buttons = f.a.state.pointer_buttons;
+    // `a` is already at the back: the lower gesture is a no-op, but it must
+    // still be swallowed, not delivered and not turned into a raise.
+    right_button(&f, "press");
+    f.pump_for(20);
+    right_button(&f, "release");
+    f.pump_for(20);
+    assert_eq!(f.a.state.pointer_buttons, buttons);
+    assert_eq!(f.stack_orders(), before);
+}
+
+fn right_button(f: &Fixture, action: &str) {
+    f.bus.call(
+        COMP,
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"right","action":action}),
+    );
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn window_menu_unmapped_popup_times_out_and_target_destruction_closes() {
+    if as_session_user("window_menu_unmapped_popup_times_out_and_target_destruction_closes") {
+        return;
+    }
+    let mut f = Fixture::new("window-menu-unmapped", false, 0, "titlebar");
+    let _observer = f.bus.observe();
+    let a = f.row("a");
+    let b = f.row("b");
+    let await_events = |f: &mut Fixture, expected: &[(bool, &Value)]| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let state = f.bus.call("headless-observer", "observer.menu", json!({}));
+            let events = state["events"].as_array().unwrap();
+            if events.len() >= expected.len() {
+                let actual: Vec<_> = events
+                    .iter()
+                    .map(|e| (e["body"]["open"].as_bool().unwrap(), &e["body"]["id"]))
+                    .collect();
+                assert_eq!(actual, expected);
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waiting for menu events: {state}"
+            );
+            f.pump_for(20);
+        }
+    };
+    f.bus.call(COMP, "comp.window.menu", target(&a));
+    await_events(&mut f, &[(true, &a["id"]), (false, &a["id"])]);
+    let keys = f.a.state.keys;
+    f.bus.call(
+        COMP,
+        "comp.input.key",
+        json!({"seat":"human","key":"Escape","action":"tap"}),
+    );
+    f.pump_for(50);
+    assert_eq!(f.a.state.keys, keys + 2);
+
+    f.bus.call(COMP, "comp.window.menu", target(&b));
+    f.b.destroy_window();
+    await_events(
+        &mut f,
+        &[
+            (true, &a["id"]),
+            (false, &a["id"]),
+            (true, &b["id"]),
+            (false, &b["id"]),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires Xwayland and built viud, mix and mixd"]
+fn window_lower_x11_title_press_reconciles_ewmh_stack() {
+    use smithay::reexports::x11rb::{
+        self,
+        connection::Connection,
+        protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, PropMode, WindowClass},
+        wrapper::ConnectionExt as _,
+    };
+    if as_session_user("window_lower_x11_title_press_reconciles_ewmh_stack") {
+        return;
+    }
+    let mut f = Fixture::start(
+        "window-lower-x11",
+        Some((false, 0, "titlebar")),
+        "1280x720",
+        1.0,
+        true,
+    );
+    Fixture::set(&f.bus, json!({"window.decorations":"auto"}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let display = loop {
+        let state = f
+            .bus
+            .call(COMP, "comp.props.get", json!({"path":"xwayland"}));
+        if let Some(display) = state["display"].as_str() {
+            break display.to_owned();
+        }
+        assert!(Instant::now() < deadline, "Xwayland did not start: {state}");
+        f.pump_for(20);
+    };
+    let (conn, screen) = x11rb::connect(Some(&display)).unwrap();
+    let root = conn.setup().roots[screen].root;
+    let stacking = conn
+        .intern_atom(false, b"_NET_CLIENT_LIST_STACKING")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    let x_stack = || {
+        conn.get_property(false, root, stacking, AtomEnum::WINDOW, 0, 32)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .value32()
+            .unwrap()
+            .collect::<Vec<_>>()
+    };
+    let mut map = |name: &str, class: &[u8], x: i32| {
+        let xid = conn.generate_id().unwrap();
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            xid,
+            root,
+            0,
+            0,
+            260,
+            180,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().background_pixel(0x336699),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        conn.change_property8(
+            PropMode::REPLACE,
+            xid,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            class,
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        conn.map_window(xid).unwrap().check().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let row = loop {
+            if let Some(row) = f.app_row(name) {
+                break row;
+            }
+            assert!(Instant::now() < deadline, "X11 window did not map: {name}");
+            f.pump_for(20);
+        };
+        let mut args = target(&row);
+        args["x"] = json!(x);
+        args["y"] = json!(380);
+        f.bus.call(COMP, "comp.window.place", args);
+        (xid, row)
+    };
+    let (a, row) = map("FocusLowerA", b"a\0FocusLowerA\0", 120);
+    let (b, peer) = map("FocusLowerB", b"b\0FocusLowerB\0", 720);
+    let wait_stack = |f: &mut Fixture, expected: [u32; 2]| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let actual = x_stack();
+            if actual == expected {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "EWMH stack {actual:?}, expected {expected:?}"
+            );
+            f.pump_for(20);
+        }
+    };
+    let move_pointer = |f: &Fixture, x, y| {
+        f.bus.call(
+            COMP,
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":x,"y":y}),
+        );
+    };
+
+    for title_click in [true, false] {
+        move_pointer(&f, 1100.0, 640.0);
+        f.bus.call(COMP, "comp.window.raise", target(&row));
+        f.bus.call(COMP, "comp.window.raise", target(&peer));
+        wait_stack(&mut f, [a, b]);
+        let truth = f.bus.call(COMP, "viud.truth", json!({}));
+        let titlebar = &truth["chrome"]["windows"][row["id"].to_string()]["titlebar"];
+        let x = titlebar[0].as_f64().unwrap() + titlebar[2].as_f64().unwrap() / 2.0;
+        let y = titlebar[1].as_f64().unwrap();
+        let h = titlebar[3].as_f64().unwrap();
+        move_pointer(&f, x, y + h + 30.0);
+        wait_stack(&mut f, [b, a]);
+        move_pointer(&f, x, y + h / 2.0);
+
+        // A passes the Wayland windows on its way to the bottom. The
+        // desired X11 order is unchanged, but pointer entry raised A in X11.
+        if title_click {
+            right_button(&f, "press");
+            right_button(&f, "release");
+        } else {
+            let reply = f.bus.call(COMP, "comp.window.lower", target(&row));
+            assert_eq!(reply["lowered"], true);
+        }
+        for order in f.stack_orders() {
+            assert_eq!(order.as_array().unwrap().last(), Some(&row["id"]));
+        }
+        wait_stack(&mut f, [a, b]);
+    }
 }

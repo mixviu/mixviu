@@ -73,6 +73,7 @@ impl System for CanvasSystem {
             .and_then(|s| s.downcast_mut::<Dispatch>())
             && let Some(pointer) = dispatch.seat.seat.get_pointer()
         {
+            dispatch.note_window_menu_release(serial, *button);
             pointer.button(
                 dispatch,
                 &ButtonEvent {

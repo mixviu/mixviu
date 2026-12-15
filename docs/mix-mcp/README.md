@@ -344,6 +344,8 @@ Stdout is reserved for MCP. Logs go to stderr, journald and
 `<var-root>/log/mix-mcp.log`. Arguments and results are redacted by
 default; `RUST_LOG=mix_mcp=trace` explicitly enables full arguments.
 `--version --json` reports build provenance without starting MCP or the Bus.
+It includes `release` when the build sets `MIX_RELEASE_VERSION`. See the
+[binary version contract](../mix/invocation.md) for the text format and build input.
 
 Package tests cover parameter translation, target guards, output schemas,
 redaction and retirement of the skills protocol. The stdio integration test

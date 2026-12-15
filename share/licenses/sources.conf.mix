@@ -1,6 +1,24 @@
 {
   "sources": [
     {
+      "path": "provenance/licences/craft-libs/LICENSE-MIT",
+      "url": "https://raw.githubusercontent.com/storytold/craft-libs/1076f1a27c8b07c367d4f53dac715e18b1a8203a/LICENSE-MIT",
+      "revision": "1076f1a27c8b07c367d4f53dac715e18b1a8203a",
+      "sha256": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26"
+    },
+    {
+      "path": "provenance/licences/craft-libs/LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/storytold/craft-libs/1076f1a27c8b07c367d4f53dac715e18b1a8203a/LICENSE-APACHE",
+      "revision": "1076f1a27c8b07c367d4f53dac715e18b1a8203a",
+      "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+    },
+    {
+      "path": "provenance/licences/craft-libs/NOTICE",
+      "url": "https://raw.githubusercontent.com/storytold/craft-libs/1076f1a27c8b07c367d4f53dac715e18b1a8203a/NOTICE",
+      "revision": "1076f1a27c8b07c367d4f53dac715e18b1a8203a",
+      "sha256": "03c6852f95c141ac5f28fb1e70a652c164642b182c8f10676efc950876258f54"
+    },
+    {
       "path": "share/licenses/spdx/Apache-2.0.txt",
       "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt",
       "revision": "v3.27.0",

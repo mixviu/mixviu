@@ -25,6 +25,13 @@ answers with, except that mix names itself `mix` rather than its crate
 machine-readably (`component`, `version`, `git_sha`, `git_sha_full`,
 `git_dirty`, `build_time`).
 
+Release builds can set `MIX_RELEASE_VERSION` in Cargo's environment. After
+trimming, the value can be up to 64 bytes of printable ASCII without spaces
+or quotes. A non-empty value produces
+`mix <release> (<semver>, <sha12>[-dirty], built <rfc3339>)` and adds `release`
+to the version JSON and embedded provenance marker. An unset or blank value
+uses the output shown above. Invalid values fail the build.
+
 **A version query does nothing else.** It is answered before the base-env
 capture, the native-session lane, Bus dispatch and the evaluation thread, so it
 neither starts a session nor disturbs one: `mix --version` is truthful and
