@@ -585,6 +585,11 @@ fn merge_dav_contact(
         stored["name"] = json!({});
     }
     stored["name"]["full"] = incoming["name"]["full"].clone();
+    if let Some(components) = incoming["name"].get("components") {
+        stored["name"]["components"] = components.clone();
+    } else if let Some(name) = stored["name"].as_object_mut() {
+        name.remove("components");
+    }
     stored[davproto::vcard::RAW_VCARD_KEY] = incoming[davproto::vcard::RAW_VCARD_KEY].clone();
     for (property, field, (previous, value)) in [
         ("emails", "address", email),
