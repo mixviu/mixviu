@@ -590,6 +590,25 @@ struct PendingMeshObservation {
     peer: String,
 }
 
+impl PendingMeshObservation {
+    fn observe_egress(&self, outcome: ObserveOutcome) {
+        self.manager.observe(
+            Observation::from_message(
+                ObserveDirection::MeshOut,
+                outcome,
+                &self.request,
+                &self.canonical_wire,
+                self.correlation_id.as_deref(),
+            )
+            .with_peer(&self.peer),
+        );
+    }
+}
+
+fn is_one_way_event(msg: &BusMessage) -> bool {
+    msg.message_type() == Some("event") && msg.get("id").is_none()
+}
+
 impl AppState {
     #[cfg(test)]
     fn honours_manifest(&self, name: &str) -> bool {
@@ -3535,7 +3554,13 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             // into the general local/mesh/retention paths.
             continue;
         }
+        let one_way_event = is_one_way_event(&bus_msg);
         match route {
+            Route::LocalNoded if one_way_event => {
+                // Ordinary directed events target citizens. Broker commands
+                // use the request path, and private events were handled above.
+                observe_rejected_local_route(&state, &mut bus_msg, service_name.as_deref());
+            }
             Route::LocalNoded => {
                 // SPEC 13 §9a (2-c-2b) — the register-time enforce gate. Per
                 // register (a connection can re-register / alias), and ONLY
@@ -3851,9 +3876,22 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 } else {
                     None
                 };
-                let tx_clone = tx.clone();
                 let mesh = state.mesh.clone();
                 let peer = target.into_peer();
+                if one_way_event {
+                    tokio::spawn(async move {
+                        let result = mesh.send(peer, bus_msg).await;
+                        if let Some(observation) = pending_observation {
+                            observation.observe_egress(if result.is_ok() {
+                                ObserveOutcome::Delivered
+                            } else {
+                                ObserveOutcome::Rejected
+                            });
+                        }
+                    });
+                    continue;
+                }
+                let tx_clone = tx.clone();
                 let response_peer = peer.name.clone();
                 let response_address = peer.noded_addr().to_string();
                 let response_mode = state.frame_policy;
@@ -3872,16 +3910,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                                 return;
                             }
                             if let Some(observation) = pending_observation.as_ref() {
-                                observation.manager.observe(
-                                    Observation::from_message(
-                                        ObserveDirection::MeshOut,
-                                        ObserveOutcome::Delivered,
-                                        &observation.request,
-                                        &observation.canonical_wire,
-                                        observation.correlation_id.as_deref(),
-                                    )
-                                    .with_peer(&observation.peer),
-                                );
+                                observation.observe_egress(ObserveOutcome::Delivered);
                             }
                             stamp_broker_origin(&mut resp, BrokerOrigin::Mesh);
                             strip_principal(&mut resp);
@@ -3915,16 +3944,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                         }
                         Err(e) => {
                             if let Some(observation) = pending_observation.as_ref() {
-                                observation.manager.observe(
-                                    Observation::from_message(
-                                        ObserveDirection::MeshOut,
-                                        ObserveOutcome::Rejected,
-                                        &observation.request,
-                                        &observation.canonical_wire,
-                                        observation.correlation_id.as_deref(),
-                                    )
-                                    .with_peer(&observation.peer),
-                                );
+                                observation.observe_egress(ObserveOutcome::Rejected);
                             }
                             let mut err = BusMessage::new()
                                 .with_header("rc", "10")
@@ -3948,6 +3968,13 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                         }
                     }
                 });
+            }
+            Route::UnknownMeshNode { .. }
+            | Route::CrossMeshRefused { .. }
+            | Route::MalformedAddress { .. }
+                if one_way_event =>
+            {
+                observe_rejected_local_route(&state, &mut bus_msg, service_name.as_deref());
             }
             Route::UnknownMeshNode { node } => {
                 let mut err = BusMessage::new()
@@ -4652,6 +4679,18 @@ async fn route_local(
     mesh_connection: Option<&str>,
     mesh_protected: bool,
 ) -> LocalRouteResult {
+    let one_way_event = is_one_way_event(msg);
+    let reply_to_caller = |observe: &ObserveManager, reply: &BusMessage| {
+        if !one_way_event {
+            deliver_observed_response(
+                observe,
+                caller_tx,
+                reply,
+                ObserveDirection::Local,
+                reply.get("id"),
+            );
+        }
+    };
     let registry = &state.registry;
     let pending_responses = &state.pending_responses;
     let reg = registry.read().await;
@@ -4686,13 +4725,7 @@ async fn route_local(
         if let Some(id) = msg.get("id") {
             reply.set("id", id);
         }
-        deliver_observed_response(
-            observe,
-            caller_tx,
-            &reply,
-            ObserveDirection::Local,
-            msg.get("id"),
-        );
+        reply_to_caller(observe, &reply);
         return LocalRouteResult {
             traffic_class,
             target_tx: None,
@@ -4809,13 +4842,7 @@ async fn route_local(
                     caller_id.as_deref(),
                     msg.command_name(),
                 );
-                deliver_observed_response(
-                    observe,
-                    caller_tx,
-                    &reply,
-                    ObserveDirection::Local,
-                    reply.get("id"),
-                );
+                reply_to_caller(observe, &reply);
                 return LocalRouteResult {
                     traffic_class,
                     target_tx: Some(target_tx),
@@ -4860,13 +4887,7 @@ async fn route_local(
                 if let Some(id) = caller_id {
                     err.set("id", &id);
                 }
-                deliver_observed_response(
-                    observe,
-                    caller_tx,
-                    &err,
-                    ObserveDirection::Local,
-                    err.get("id"),
-                );
+                reply_to_caller(observe, &err);
                 // Target didn't receive the wire — tap should fall back to the
                 // canonical pre-route bytes, not these undelivered ones.
                 LocalRouteResult {
@@ -4904,13 +4925,7 @@ async fn route_local(
                 if let Some(id) = caller_id {
                     err.set("id", &id);
                 }
-                deliver_observed_response(
-                    observe,
-                    caller_tx,
-                    &err,
-                    ObserveDirection::Local,
-                    err.get("id"),
-                );
+                reply_to_caller(observe, &err);
                 LocalRouteResult {
                     traffic_class,
                     target_tx: None,
@@ -4925,13 +4940,7 @@ async fn route_local(
         if let Some(id) = msg.get("id") {
             err.set("id", id);
         }
-        deliver_observed_response(
-            observe,
-            caller_tx,
-            &err,
-            ObserveDirection::Local,
-            err.get("id"),
-        );
+        reply_to_caller(observe, &err);
         LocalRouteResult {
             traffic_class,
             target_tx: None,

@@ -99,7 +99,7 @@ const EXTRA_STATEMENTS: &[ExtraStatement] = &[
     ExtraStatement {
         name: "emit",
         category: "bus",
-        description: "Fire-and-forget Bus message (no reply is waited for): emit PORT COMMAND [ARGS...]",
+        description: "One-way Bus event: emit PORT COMMAND [ARGS...]",
         capability: "bus",
         contract: mix::contract!((target: string, command_name: string, args: ...any) -> nil),
     },

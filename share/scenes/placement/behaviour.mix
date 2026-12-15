@@ -43,7 +43,9 @@ end
 
 -- The loader forwards the first event after starting this behaviour on demand.
 on placement.open
-  $r.respond(placement_open($r.event_args($event)))
+  $out = placement_open($r.event_args($event))
+  if $event.headers.type == "request" then $r.respond($out)
+  elif not $out.ok then eprint("placement: " .. json_encode($out.value)) end
 end
 
 on placement.above

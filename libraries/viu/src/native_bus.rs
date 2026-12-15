@@ -403,7 +403,15 @@ impl Endpoint {
                         BoundedIncomingEvent::Overflow{dropped:count}=>{dropped.fetch_add(count,Ordering::Relaxed);post(Notice{command:"bus.overflow".into(),args:json!({"dropped":count}),headers:BTreeMap::new()});continue;},
                         BoundedIncomingEvent::Command(command)=>command
                     };
-                    if command.id.is_none(){let mut headers=command.headers.clone();headers.insert("type".into(),"event".into());headers.insert("from".into(),command.from.clone());post(Notice{command:command.topic().unwrap_or(&command.command).to_owned(),args:command.args,headers});continue;}
+                    if command.id.is_none() || command.headers.get("type").is_some_and(|kind| kind == "event") {
+                        let mut headers = command.headers;
+                        let notice = headers.get("topic").cloned().unwrap_or(command.command);
+                        headers.insert("type".into(), "event".into());
+                        headers.remove("id");
+                        headers.insert("from".into(), command.from);
+                        post(Notice { command: notice, args: command.args, headers });
+                        continue;
+                    }
                     toolkit::debug::received(&name,&command.command);
                     if command.command=="HELP" && command.args.is_object()&& let Some(help)=&help {let _=native.respond(&command,0,&help.to_string()).await;continue;}
                     if close.load(Ordering::Acquire){let _=native.respond(&command,10,&json!({"error_code":"CLOSING"}).to_string()).await;continue;}

@@ -563,7 +563,7 @@ end
 on scenes.confirm desc "Child received a successful ready reply {name,generation}; also valid for idle model-less scenes"
   global $placement_pending
   $state = $loader.request($state, "confirm", $event.args ?? {})
-  reply($state.rc, json_encode($state.response))
+  if $event.headers.type == "request" then reply($state.rc, json_encode($state.response)) end
   if $state.upgrade_boot then $state = schedule_upgrade($state) end
   $state = panel_progress($state)
   if $state.rc == 0 and $event.args.name == "placement" and $placement_pending != nil then

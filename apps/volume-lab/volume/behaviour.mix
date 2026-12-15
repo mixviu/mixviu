@@ -91,7 +91,8 @@ end
 
 on refresh async
   $state.queued = false
-  $r.respond($r.refresh_result(fn() = refresh()))
+  $out = $r.refresh_result(fn() = refresh())
+  if $event.headers.type == "request" then $r.respond($out) end
 end
 
 -- A closed batch from the live handle re-subscribes after the backoff; one

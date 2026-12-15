@@ -1373,21 +1373,26 @@ impl NodedClient {
         headers: &std::collections::BTreeMap<String, String>,
         body: &str,
     ) -> Result<()> {
-        // Allocate an id even though we don't await a response — without one,
-        // the broker's response carries no id, and any peer that sees an orphan
-        // `type=response` may misroute it as a fresh command (closed-loop
-        // amplification observed in indexd↔noded, 2026-05-04).
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
-
+        let event = headers.get("type").is_some_and(|kind| kind == "event");
         let mut msg = BusMessage::new()
             .with_header("command", command)
             .with_header("from", &self.name())
             .with_header("to", to)
-            .with_header("type", "request")
-            .with_header("id", &id);
+            .with_header("type", "request");
+
+        if !event {
+            // Allocate an id even though we don't await a response — without one,
+            // the broker's response carries no id, and any peer that sees an orphan
+            // `type=response` may misroute it as a fresh command (closed-loop
+            // amplification observed in indexd↔noded, 2026-05-04).
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
+            msg.set("id", &id);
+        }
 
         for (k, v) in headers {
-            msg = msg.with_header(k, v);
+            if !event || k != "id" {
+                msg = msg.with_header(k, v);
+            }
         }
 
         if !body.is_empty() {
@@ -1399,6 +1404,9 @@ impl NodedClient {
 
     /// Send a response to an incoming command.
     pub async fn respond(&self, cmd: &IncomingCommand, rc: u8, body: &str) -> Result<()> {
+        if cmd.headers.get("type").is_some_and(|kind| kind == "event") {
+            return Ok(());
+        }
         self.respond_parts(&cmd.from, &cmd.command, cmd.id.as_deref(), rc, body)
             .await
     }
@@ -1781,7 +1789,7 @@ impl NodedClient {
                     body: msg.body.clone(),
                     headers: msg.headers.clone(),
                 };
-                let help = if cmd.command == "HELP" {
+                let help = if cmd.command == "HELP" && msg_type != "event" {
                     command_names
                         .read()
                         .expect("commands lock poisoned")

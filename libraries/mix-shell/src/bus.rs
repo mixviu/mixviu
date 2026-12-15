@@ -950,28 +950,9 @@ impl BusHandler for MixBusHandler {
             // `call` instead, or pass a single non-Map arg. Any Map arg is
             // treated as a header set; `body=` is the explicit body channel.
             //
-            // Both `send` and `send_with_headers` are fire-and-forget at
-            // the broker (no rc parsed), so any error here is transport.
-            // Mark Lost (if our Arc is still the cached one) and raise.
-            if let Value::Map(map) = args {
-                let (mut headers, body) = split_headers_body(map)?;
-                headers.extend(macro_headers());
-                return match client
-                    .send_with_headers(target, command, &headers, &body)
-                    .await
-                {
-                    Ok(()) => Ok(()),
-                    Err(e) => {
-                        self.mark_lost_if_current(&client).await;
-                        Err(mesh_unavailable(&format!(
-                            "emit send_with_headers({target}, {command}) failed: {e}"
-                        )))
-                    }
-                };
-            }
-
-            let json_args = value_to_json(args);
-            match client.send(target, command, json_args).await {
+            let (mut headers, body) = emit_parts(args)?;
+            headers.extend(macro_headers());
+            match client.send_with_headers(target, command, &headers, &body).await {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     self.mark_lost_if_current(&client).await;
@@ -1830,21 +1811,8 @@ impl BusHandler for MixServeHandler {
             // mesh_unavailable — exactly like the transient handler's
             // broker link. A citizen that needs delivery uses
             // `send`/`call` and inspects the rc.
-            if let Value::Map(map) = args {
-                let (headers, body) = split_headers_body(map)?;
-                return match self
-                    .supervised
-                    .send_with_headers(target, command, &headers, &body)
-                    .await
-                {
-                    Ok(()) => Ok(()),
-                    Err(e) => Err(mesh_unavailable(&format!(
-                        "serve emit send_with_headers({target}, {command}) transport failure: {e}"
-                    ))),
-                };
-            }
-            let json_args = value_to_json(args);
-            match self.supervised.send(target, command, json_args).await {
+            let (headers, body) = emit_parts(args)?;
+            match self.supervised.send_with_headers(target, command, &headers, &body).await {
                 Ok(()) => Ok(()),
                 Err(e) => Err(mesh_unavailable(&format!(
                     "serve emit send({target}, {command}) transport failure: {e}"
@@ -2087,6 +2055,15 @@ impl BusHandler for MixServeHandler {
 /// JSON-body contract; `emit` already header-routes all map args.
 fn wants_header_routing(command: &str, map: &IndexMap<String, Value>) -> bool {
     map.contains_key("body") || (command.contains(".props.") && map.contains_key("namespace"))
+}
+
+fn emit_parts(args: &Value) -> MixResult<(BTreeMap<String, String>, String)> {
+    let (mut headers, body) = match args {
+        Value::Map(map) => split_headers_body(map)?,
+        _ => (BTreeMap::new(), rpc_body(&value_to_json(args))),
+    };
+    headers.entry("type".into()).or_insert_with(|| "event".into());
+    Ok((headers, body))
 }
 
 fn split_headers_body(

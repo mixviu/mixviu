@@ -363,13 +363,13 @@ and address it.
 
 ## `emit` — fire-and-forget
 
-`emit <target> <command> [key=value …]` dispatches and returns immediately. No
-reply is awaited and **`$rc`/`$result` are not set** by `emit` — it is a
-statement that yields `nil`, used when you don't care about (or can't get) an
-answer, e.g. publishing to a topic or notifying a service.
+`emit <target> <command> [key=value …]` dispatches a one-way event and returns
+immediately. Event handlers run without sending a reply. Use `send` to call a
+command and get its response. `emit` yields `nil` and leaves **`$rc`/`$result`**
+untouched.
 
 ```mix
-emit noded noded.ping note=hi
+emit reader article.changed body={id:42}
 -- no $rc is written by emit; do not read it after an emit
 print("emitted")
 ```
