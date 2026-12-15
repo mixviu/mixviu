@@ -485,9 +485,12 @@ pub async fn conditional_upsert_contact_by_uid(
         if existing.is_none() {
             let elsewhere: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=?1 AND uid=?2)",
-                params![account_id, uid], |r| r.get(0),
+                params![account_id, uid],
+                |r| r.get(0),
             )?;
-            if elsewhere { return Ok(UpsertOutcome::PreconditionFailed); }
+            if elsewhere {
+                return Ok(UpsertOutcome::PreconditionFailed);
+            }
         }
         let current_etag = existing.as_ref().map(|(_, e)| e.clone());
 
@@ -499,18 +502,31 @@ pub async fn conditional_upsert_contact_by_uid(
         let outcome = match existing {
             Some((id_str, _)) => {
                 let id = id_str.parse::<Uuid>()?;
-                let (old, old_email, old_company): (String, Option<String>, Option<String>) = tx.query_row(
-                    "SELECT data,email,company FROM contacts WHERE id=?1 AND account_id=?2",
-                    params![id_str, account_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )?;
+                let (old, old_email, old_company): (String, Option<String>, Option<String>) = tx
+                    .query_row(
+                        "SELECT data,email,company FROM contacts WHERE id=?1 AND account_id=?2",
+                        params![id_str, account_id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )?;
                 let mut stored: serde_json::Value = serde_json::from_str(&old).unwrap_or_default();
-                merge_dav_contact(&mut stored, &data, (old_email.as_deref(), email.as_deref()), (old_company.as_deref(), company.as_deref()))?;
+                merge_dav_contact(
+                    &mut stored,
+                    &data,
+                    (old_email.as_deref(), email.as_deref()),
+                    (old_company.as_deref(), company.as_deref()),
+                )?;
                 tx.execute(
                     "UPDATE contacts SET data = ?4, full_name = ?5, email = ?6, company = ?7, \
                      updated_at = ?8 WHERE account_id = ?1 AND addressbook_id = ?2 AND uid = ?3",
                     params![
-                        account_id, ab, uid, stored.to_string(), full_name, email, company, now
+                        account_id,
+                        ab,
+                        uid,
+                        stored.to_string(),
+                        full_name,
+                        email,
+                        company,
+                        now
                     ],
                 )?;
                 crate::db::changelog::record_tx(&tx, account_id, "ContactCard", id, "updated")?;
@@ -554,7 +570,9 @@ fn merge_dav_contact(
     use serde_json::json;
     let previous_phone = if let Some(raw) = davproto::vcard::raw_vcard(stored)? {
         davproto::vcard::parse_vcf(raw).ok().and_then(|parsed| {
-            parsed.data["phones"]["default"]["number"].as_str().map(str::to_owned)
+            parsed.data["phones"]["default"]["number"]
+                .as_str()
+                .map(str::to_owned)
         })
     } else {
         davproto::vcard::primary_phone(stored)?
@@ -570,7 +588,14 @@ fn merge_dav_contact(
     for (property, field, (previous, value)) in [
         ("emails", "address", email),
         ("organizations", "name", company),
-        ("phones", "number", (previous_phone.as_deref(), incoming["phones"]["default"]["number"].as_str())),
+        (
+            "phones",
+            "number",
+            (
+                previous_phone.as_deref(),
+                incoming["phones"]["default"]["number"].as_str(),
+            ),
+        ),
     ] {
         if previous == value {
             continue;
@@ -590,8 +615,12 @@ fn merge_dav_contact(
                     }
                     item[field] = value.into();
                 }
-                (Some(key), None) => { items.remove(&key); }
-                (None, Some(value)) => { items.insert("default".into(), json!({field:value})); }
+                (Some(key), None) => {
+                    items.remove(&key);
+                }
+                (None, Some(value)) => {
+                    items.insert("default".into(), json!({field:value}));
+                }
                 (None, None) => {}
             }
         }

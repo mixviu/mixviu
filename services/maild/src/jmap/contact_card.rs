@@ -104,7 +104,8 @@ fn selected_rows(
         )?;
         Ok(s.query_map(params![a, include_media, ids], |r| {
             let raw: String = r.get(3)?;
-            let mut v: serde_json::Map<String, Value> = serde_json::from_str(&raw).unwrap_or_default();
+            let mut v: serde_json::Map<String, Value> =
+                serde_json::from_str(&raw).unwrap_or_default();
             // Storage-only vCard preservation data must never escape on this surface.
             v.retain(|k, _| {
                 k != davproto::vcard::RAW_VCARD_KEY
@@ -146,7 +147,9 @@ fn get(c: &Connection, a: i32, args: &Value, books: bool) -> Result<Value> {
         .filter(|v| !v.is_null())
         .map(|v| string_array(v, "ids"))
         .transpose()?;
-    let include_media = props.as_ref().is_none_or(|p| p.iter().any(|k| k == "media"));
+    let include_media = props
+        .as_ref()
+        .is_none_or(|p| p.iter().any(|k| k == "media"));
     let mut list = selected_rows(c, a, books, include_media, ids.as_deref())?;
     let not_found: Vec<_> = ids
         .as_ref()
@@ -256,7 +259,14 @@ fn search_values(v: &Value, field: &str) -> Vec<String> {
     let mut out = Vec::new();
     if field == "text" {
         for field in [
-            "name", "nickname", "organization", "email", "phone", "onlineService", "address", "note",
+            "name",
+            "nickname",
+            "organization",
+            "email",
+            "phone",
+            "onlineService",
+            "address",
+            "note",
         ] {
             out.extend(search_values(v, field));
         }
@@ -660,7 +670,8 @@ fn delete_card(c: &Connection, a: i32, v: &Value) -> Result<()> {
     if c.execute(
         "DELETE FROM contacts WHERE account_id=?1 AND id=?2",
         params![a, id],
-    )? == 0 {
+    )? == 0
+    {
         return Ok(());
     }
     db::tombstone::insert(
@@ -689,7 +700,9 @@ fn set(
         }
     }
     if let Some(value) = args.get("destroy").filter(|value| !value.is_null())
-        && !value.as_array().is_some_and(|ids| ids.iter().all(Value::is_string))
+        && !value
+            .as_array()
+            .is_some_and(|ids| ids.iter().all(Value::is_string))
     {
         return Err(error("invalidArguments", "destroy"));
     }
@@ -723,7 +736,17 @@ fn set(
         if let Some(entries) = args[op].as_object() {
             for (key, p) in entries {
                 let Some(properties) = p.as_object() else {
-                    fail(&mut r, errors, key, if op == "update" { "invalidPatch" } else { "invalidProperties" }, op);
+                    fail(
+                        &mut r,
+                        errors,
+                        key,
+                        if op == "update" {
+                            "invalidPatch"
+                        } else {
+                            "invalidProperties"
+                        },
+                        op,
+                    );
                     continue;
                 };
                 let current = all.iter().find(|v| v["id"] == key.as_str());
@@ -783,15 +806,23 @@ fn set(
                     fail(&mut r, errors, key, "invalidProperties", &f);
                     continue;
                 }
-                let changes_media = properties.keys().any(|k| k == "media" || k.starts_with("media/"));
-                if !books && changes_media && let Err(field) = resolve_media(c, a, &mut v, blob_dir, ms) {
+                let changes_media = properties
+                    .keys()
+                    .any(|k| k == "media" || k.starts_with("media/"));
+                if !books
+                    && changes_media
+                    && let Err(field) = resolve_media(c, a, &mut v, blob_dir, ms)
+                {
                     fail(&mut r, errors, key, "invalidProperties", &field);
                     continue;
                 }
                 if !books {
                     let bytes = serde_json::to_string(&v)?.len();
                     if bytes > MAX_CARD_BYTES
-                        && current.map(serde_json::to_string).transpose()?.is_none_or(|old| bytes > old.len())
+                        && current
+                            .map(serde_json::to_string)
+                            .transpose()?
+                            .is_none_or(|old| bytes > old.len())
                     {
                         r[errors][key] = json!({
                             "type": "invalidProperties",
@@ -898,7 +929,11 @@ fn set(
     }
     if let Some(ids) = args["destroy"].as_array() {
         let mut seen = std::collections::HashSet::new();
-        for key in ids.iter().filter_map(Value::as_str).filter(|id| seen.insert(*id)) {
+        for key in ids
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|id| seen.insert(*id))
+        {
             let Some(v) = all.iter().find(|v| v["id"] == key) else {
                 fail(&mut r, "notDestroyed", key, "notFound", "id");
                 continue;
@@ -936,18 +971,23 @@ fn set(
         let succeeded = ["notCreated", "notUpdated", "notDestroyed"]
             .iter()
             .all(|k| r[k].as_object().is_some_and(|errors| errors.is_empty()));
-        let mut target = args["onSuccessSetIsDefault"].as_str().filter(|_| succeeded).map(str::to_owned);
+        let mut target = args["onSuccessSetIsDefault"]
+            .as_str()
+            .filter(|_| succeeded)
+            .map(str::to_owned);
         if let Some(key) = target.as_ref().and_then(|s| s.strip_prefix('#')) {
             target = r["created"][key]["id"].as_str().map(str::to_owned);
         }
         let list = rows(c, a, true, false)?;
-        let target = target.filter(|id| list.iter().any(|v| v["id"] == id.as_str())).or_else(|| {
-            if list.iter().any(|book| book["isDefault"] == true) {
-                None
-            } else {
-                list.first()?.get("id")?.as_str().map(str::to_owned)
-            }
-        });
+        let target = target
+            .filter(|id| list.iter().any(|v| v["id"] == id.as_str()))
+            .or_else(|| {
+                if list.iter().any(|book| book["isDefault"] == true) {
+                    None
+                } else {
+                    list.first()?.get("id")?.as_str().map(str::to_owned)
+                }
+            });
         if let Some(target) = target {
             for v in list {
                 let id = v["id"].as_str().unwrap();
