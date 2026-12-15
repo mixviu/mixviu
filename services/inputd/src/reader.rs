@@ -437,10 +437,11 @@ pub fn run_grab(
                     scan_error = None;
                 }
                 Err(error) => {
-                    if scan_error.as_deref() != Some(&error.to_string()) {
+                    let message = error.to_string();
+                    if scan_error.as_ref() != Some(&message) {
                         tracing::warn!(%error, "could not scan input devices; retrying");
                     }
-                    scan_error = Some(error.to_string());
+                    scan_error = Some(message);
                 }
             }
             if scan_error.is_some()
