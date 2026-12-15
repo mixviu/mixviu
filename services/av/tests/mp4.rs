@@ -508,7 +508,7 @@ fn audio_m4a_masters_probes_and_decodes() {
     assert_eq!(gap.duration(), 480 + SAMPLES);
     let mut samples = gap.samples::<f32>().map(|sample| sample.unwrap());
     assert!(samples.by_ref().take(480 * 2).all(|sample| sample == 0.0));
-    let decoded = hound::WavReader::open(root.join("decoded.wav")).unwrap();
+    let decoded = hound::WavReader::open(root.join("master.wav")).unwrap();
     assert!(samples.eq(decoded.into_samples::<f32>().map(|sample| sample.unwrap())));
     let error = refusal(
         root,
