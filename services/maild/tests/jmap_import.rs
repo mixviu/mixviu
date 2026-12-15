@@ -19,6 +19,440 @@ struct Fixture {
     archive: String,
 }
 
+struct Events {
+    response: reqwest::Response,
+    buffer: String,
+}
+
+#[tokio::test]
+async fn eventsource_ninth_stream_returns_jmap_limit_problem() {
+    let f = Fixture::new().await;
+    let mut streams = Vec::new();
+    for _ in 0..8 {
+        streams.push(f.events("types=*&ping=0").await);
+    }
+    let response = f
+        .client
+        .get(format!("{}/jmap/eventsource?types=*&ping=0", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 429);
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/problem+json"
+    );
+    let problem: Value = response.json().await.unwrap();
+    assert_eq!(problem["type"], "urn:ietf:params:jmap:error:limit");
+    assert_eq!(problem["limit"], "streams");
+    assert_eq!(streams.len(), 8);
+}
+impl Events {
+    async fn next(&mut self) -> Option<(String, Value)> {
+        loop {
+            if let Some(end) = self.buffer.find("\n\n") {
+                let event = self.buffer[..end].to_owned();
+                self.buffer.drain(..end + 2);
+                let kind = event
+                    .lines()
+                    .find_map(|l| l.strip_prefix("event: "))
+                    .unwrap()
+                    .to_owned();
+                let data = event
+                    .lines()
+                    .find_map(|l| l.strip_prefix("data: "))
+                    .unwrap();
+                if kind == "state" {
+                    assert!(event.lines().any(|l| l.starts_with("id: ")));
+                }
+                return Some((kind, serde_json::from_str(data).unwrap()));
+            }
+            let chunk = self.response.chunk().await.unwrap()?;
+            self.buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+    }
+    async fn state(&mut self) -> Value {
+        let (kind, value) = tokio::time::timeout(Duration::from_secs(5), self.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kind, "state");
+        value["changed"]["1"].clone()
+    }
+    async fn quiet(&mut self) {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(550), self.next())
+                .await
+                .is_err()
+        );
+    }
+}
+impl Fixture {
+    async fn events(&self, query: &str) -> Events {
+        let response = reqwest::Client::new()
+            .get(format!("{}/jmap/eventsource?{query}", self.url))
+            .basic_auth("alice@example.com", Some("password"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        Events {
+            response,
+            buffer: String::new(),
+        }
+    }
+    async fn smtp_delivery(&self) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let socket = tokio::net::TcpStream::connect(self.built.smtp_handle.inbound_addrs[0])
+            .await
+            .unwrap();
+        let mut io = BufReader::new(socket);
+        async fn reply(io: &mut BufReader<tokio::net::TcpStream>, code: &str) {
+            loop {
+                let mut line = String::new();
+                assert!(io.read_line(&mut line).await.unwrap() > 0);
+                assert!(line.starts_with(code), "{line}");
+                if line.as_bytes()[3] == b' ' {
+                    break;
+                }
+            }
+        }
+        reply(&mut io, "220").await;
+        for (command, code) in [
+            ("EHLO example.org\r\n", "250"),
+            ("MAIL FROM:<sender@example.org>\r\n", "250"),
+            ("RCPT TO:<alice@example.com>\r\n", "250"),
+            ("DATA\r\n", "354"),
+            (
+                "From: sender@example.org\r\nTo: alice@example.com\r\nSubject: push\r\nMessage-ID: <push@example.org>\r\n\r\nBody\r\n.\r\n",
+                "250",
+            ),
+        ] {
+            io.get_mut().write_all(command.as_bytes()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(30), reply(&mut io, code))
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn push_smtp_imap_jmap_states_and_no_duplicates() {
+    let f = Fixture::new().await;
+    let mut events = f.events("types=*&ping=0").await;
+    f.smtp_delivery().await;
+    let delivered = events.state().await;
+    let emails = f.call("Email/get", json!({})).await;
+    let mailboxes = f.call("Mailbox/get", json!({})).await;
+    assert_eq!(delivered["Email"], emails["state"]);
+    assert_eq!(delivered["EmailDelivery"], emails["state"]);
+    assert_eq!(delivered["Mailbox"], mailboxes["state"]);
+    let inbox = mailboxes["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mailbox| mailbox["id"] == f.inbox)
+        .unwrap();
+    assert_eq!(inbox["unreadEmails"], 1);
+    assert!(delivered.get("Thread").is_none());
+    events.quiet().await;
+    let id = emails["list"][0]["id"].as_str().unwrap();
+    // The exact per-mailbox store operation used by IMAP STORE.
+    f.built
+        .app_state
+        .mailstore
+        .set_keywords_in_mailbox(
+            1,
+            mds::ItemId(id.parse().unwrap()),
+            mds::ContainerId(f.inbox.parse().unwrap()),
+            mds::Flags(mds::Flags::SEEN),
+            mds::Tags::default(),
+        )
+        .unwrap();
+    let flags = events.state().await;
+    assert!(flags.get("EmailDelivery").is_none());
+    assert!(flags.get("Thread").is_none());
+    let seen_mailboxes = f.call("Mailbox/get", json!({"ids": [&f.inbox]})).await;
+    assert_eq!(seen_mailboxes["list"][0]["unreadEmails"], 0);
+    assert_ne!(seen_mailboxes["state"], mailboxes["state"]);
+    assert_eq!(flags["Mailbox"], seen_mailboxes["state"]);
+    assert_eq!(
+        flags["Email"],
+        f.call("Email/get", json!({})).await["state"]
+    );
+    f.call(
+        "Email/set",
+        json!({"update": {id: {"keywords": {"$flagged":true}}}}),
+    )
+    .await;
+    let changed = events.state().await;
+    assert!(changed.get("EmailDelivery").is_none());
+    events.quiet().await;
+}
+
+#[tokio::test]
+async fn push_imap_wire_append_copy_move_expunge() {
+    use rustls::pki_types::pem::PemObject;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let f = Fixture::configured(true).await;
+    let mut roots = rustls::RootCertStore::empty();
+    let pem = std::fs::read(f._dir.path().join("cert.pem")).unwrap();
+    for cert in rustls::pki_types::CertificateDer::pem_slice_iter(&pem) {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+    let tcp = tokio::net::TcpStream::connect(f.built.imap_handle.imaps_addrs[0])
+        .await
+        .unwrap();
+    let tls = connector
+        .connect(
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+            tcp,
+        )
+        .await
+        .unwrap();
+    let mut io = BufReader::new(tls);
+    async fn line<R: tokio::io::AsyncRead + Unpin>(io: &mut BufReader<R>) -> String {
+        let mut line = String::new();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), io.read_line(&mut line))
+                .await
+                .unwrap()
+                .unwrap()
+                > 0
+        );
+        line
+    }
+    async fn command<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+        io: &mut BufReader<S>,
+        command: &str,
+    ) {
+        io.get_mut()
+            .write_all(format!("a {command}\r\n").as_bytes())
+            .await
+            .unwrap();
+        loop {
+            let response = line(io).await;
+            if response.starts_with("a ") {
+                assert!(response.starts_with("a OK"), "{command}: {response}");
+                break;
+            }
+        }
+    }
+    assert!(line(&mut io).await.starts_with("* OK"));
+    command(&mut io, "LOGIN alice@example.com password").await;
+    command(&mut io, "CREATE Moved").await;
+    command(&mut io, "SELECT INBOX").await;
+    let mut events = f.events("types=*&ping=0").await;
+    let body =
+        "From: sender@example.org\r\nTo: alice@example.com\r\nSubject: wire push\r\n\r\nBody\r\n";
+    io.get_mut()
+        .write_all(format!("a APPEND INBOX {{{}}}\r\n", body.len()).as_bytes())
+        .await
+        .unwrap();
+    assert!(line(&mut io).await.starts_with('+'));
+    io.get_mut()
+        .write_all(format!("{body}\r\n").as_bytes())
+        .await
+        .unwrap();
+    loop {
+        let response = line(&mut io).await;
+        if response.starts_with("a ") {
+            assert!(response.starts_with("a OK"), "{response}");
+            break;
+        }
+    }
+    let changed = events.state().await;
+    assert_eq!(
+        changed["EmailDelivery"],
+        f.call("Email/get", json!({})).await["state"]
+    );
+    assert_eq!(changed["Email"], changed["EmailDelivery"]);
+    events.quiet().await;
+    // COPY preserves item identity; MOVE needs a destination that does not
+    // already contain that item, so exercise the two commits separately.
+    for cmd in ["COPY 1 Archive", "MOVE 1 Moved"] {
+        command(&mut io, cmd).await;
+        let changed = events.state().await;
+        assert!(changed.get("EmailDelivery").is_none(), "{cmd}");
+        assert_eq!(
+            changed["Email"],
+            f.call("Email/get", json!({})).await["state"]
+        );
+        assert_eq!(
+            changed["Mailbox"],
+            f.call("Mailbox/get", json!({})).await["state"]
+        );
+        events.quiet().await;
+    }
+    command(&mut io, "SELECT Archive").await;
+    command(&mut io, "STORE 1 +FLAGS (\\Deleted)").await;
+    let changed = events.state().await;
+    assert!(changed.get("EmailDelivery").is_none());
+    events.quiet().await;
+    command(&mut io, "EXPUNGE").await;
+    let changed = events.state().await;
+    assert!(changed.get("EmailDelivery").is_none());
+    assert_eq!(
+        changed["Email"],
+        f.call("Email/get", json!({})).await["state"]
+    );
+    assert_eq!(
+        changed["Mailbox"],
+        f.call("Mailbox/get", json!({})).await["state"]
+    );
+    events.quiet().await;
+    command(&mut io, "LOGOUT").await;
+    f.built.imap_handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn push_email_import_has_one_delivery_event() {
+    let f = Fixture::new().await;
+    let mut events = f.events("types=*&ping=0").await;
+    let imported = f.import("push-import").await;
+    let created = &imported["created"]["a"];
+    assert!(created["id"].is_string());
+    assert_ne!(imported["oldState"], imported["newState"]);
+    let changed = events.state().await;
+    let email_state = f.call("Email/get", json!({})).await["state"].clone();
+    assert_eq!(changed["Email"], imported["newState"]);
+    assert_eq!(changed["Email"], email_state);
+    assert_eq!(changed["EmailDelivery"], email_state);
+    assert!(changed.get("Thread").is_none());
+
+    let threads = f
+        .call("Thread/get", json!({"ids": [created["threadId"]]}))
+        .await;
+    assert_eq!(threads["list"][0]["emailIds"], json!([created["id"]]));
+    events.quiet().await;
+}
+
+#[tokio::test]
+async fn push_calendar_set_has_one_legacy_event() {
+    let f = Fixture::new().await;
+    let mut events = f.events("types=*&ping=0").await;
+    let created = f
+        .call(
+            "Calendar/set",
+            json!({"create": {"calendar": {"name": "Push calendar"}}}),
+        )
+        .await;
+    assert!(created["created"]["calendar"]["id"].is_string());
+    assert_ne!(created["oldState"], created["newState"]);
+    let state = f.call("Calendar/get", json!({})).await["state"].clone();
+    assert_eq!(state, created["newState"]);
+    assert_eq!(events.state().await, json!({"Calendar": state}));
+    events.quiet().await;
+}
+
+#[tokio::test]
+async fn push_burst_filter_close_and_account_isolation() {
+    let f = Fixture::new().await;
+    let mut events = f.events("types=*&ping=0").await;
+    let blob = f.upload("burst").await;
+    let mut notifications = f.built.app_state.state_tx.subscribe(1).unwrap();
+    // Hold the burst inside one coalescing window regardless of CBC speed.
+    // A runnable task prevents paused time auto-advancing during HTTP I/O.
+    tokio::time::pause();
+    let hold_clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let mut sent = 0;
+    for _ in 0..100 {
+        let result = f
+            .call(
+                "Email/set",
+                json!({"create": {"one": {
+                    "blobId": blob, "mailboxIds": {&f.inbox:true}
+                }}}),
+            )
+            .await;
+        assert_eq!(result["created"].as_object().unwrap().len(), 1);
+        let change = notifications
+            .try_recv()
+            .expect("one store notification per commit");
+        assert_eq!(change.account_id, 1);
+        assert!(change.changed.contains_key("Email"));
+        sent += 1;
+        assert!(matches!(
+            notifications.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+    }
+    hold_clock.abort();
+    tokio::time::resume();
+    assert_eq!(sent, 100);
+    let mut count = 0;
+    while let Ok(Some((kind, _))) =
+        tokio::time::timeout(Duration::from_millis(600), events.next()).await
+    {
+        assert_eq!(kind, "state");
+        count += 1;
+    }
+    eprintln!("PUSH_BURST commits=100 notifications={sent} events={count}");
+    assert!((1..=2).contains(&count));
+
+    let mut filtered = f
+        .events("types=Mailbox,Unknown&ping=0&closeafter=state")
+        .await;
+    // Email-only changes must not leak through a Mailbox subscription.
+    let tx = &f.built.app_state.state_tx;
+    let send = |account, kind: &str| {
+        tx.send(maild::jmap::StateChange::single(
+            account,
+            kind.into(),
+            "test".into(),
+        ))
+        .unwrap();
+    };
+    send(2, "Mailbox");
+    send(1, "Unknown");
+    send(1, "Email");
+    filtered.quiet().await;
+    let created = f
+        .call(
+            "Mailbox/set",
+            json!({"create":{"push":{"name":"Push folder"}}}),
+        )
+        .await;
+    let value = filtered.state().await;
+    assert_eq!(value, json!({"Mailbox":created["newState"]}));
+    assert!(filtered.next().await.is_none());
+}
+
+#[tokio::test]
+async fn push_dav_put_has_one_contact_event() {
+    let f = Fixture::new().await;
+    let books = f.call("AddressBook/get", json!({})).await;
+    let book = books["list"][0]["id"].as_str().unwrap();
+    let mut events = f.events("types=Contact&ping=0").await;
+    f.client
+        .put(format!("{}/dav/addressbooks/1/{book}/push.vcf", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .header("Content-Type", "text/vcard")
+        .body("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:push\r\nFN:Push Test\r\nEND:VCARD\r\n")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let changed = events.state().await;
+    assert_eq!(
+        changed["Contact"],
+        f.call("Contact/get", json!({})).await["state"]
+    );
+    assert_eq!(changed.as_object().unwrap().len(), 1);
+    events.quiet().await;
+}
+
 #[tokio::test]
 async fn session_and_download_contract() {
     let f = Fixture::new().await;
@@ -243,11 +677,9 @@ async fn legacy_using_and_eventsource_ping_contract() {
             .unwrap();
         assert_eq!(response.status(), 200, "ping={ping}");
         let chunk = tokio::time::timeout(Duration::from_millis(1300), response.chunk()).await;
-        if ping == "1" {
-            assert!(String::from_utf8_lossy(&chunk.unwrap().unwrap().unwrap()).contains("ping"));
-        } else {
-            assert!(chunk.is_err(), "ping={ping} must not ping after one second");
-        }
+        // Push clamps positive intervals to 30 seconds. Its paused-clock
+        // test checks the effective interval and the named event.
+        assert!(chunk.is_err(), "ping={ping} must not ping after one second");
     }
 }
 
@@ -741,15 +1173,28 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::configured(false).await
+    }
+
+    async fn configured(imap: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = |name| dir.path().join(name).to_str().unwrap().to_owned();
+        if imap {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let key = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+            std::fs::write(path("cert.pem"), key.cert.pem()).unwrap();
+            std::fs::write(path("key.pem"), key.key_pair.serialize_pem()).unwrap();
+        }
         let cfg = Config {
             database_path: path("mail.db"),
             blob_dir: path("blobs"),
             mds_dir: path("mds"),
             spam_db_dir: Some(path("spam")),
             rule_stats_dir: Some(path("rules")),
-            smtp_inbound: None,
+            smtp_inbound: Some(maild::config::ListenSpec::Single("127.0.0.1:0".into())),
+            imap_imaps: imap.then(|| maild::config::ListenSpec::Single("127.0.0.1:0".into())),
+            tls_cert: imap.then(|| path("cert.pem")),
+            tls_key: imap.then(|| path("key.pem")),
             ..Default::default()
         };
         let built = build_runtime(
