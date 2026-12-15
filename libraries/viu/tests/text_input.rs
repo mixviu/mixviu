@@ -333,6 +333,26 @@ fn rejected_modal_submission_keeps_the_field_editable_without_an_extra_click() {
 }
 
 #[test]
+fn modal_field_selection_replaces_the_selected_characters_on_first_edit() {
+    let source = format!(
+        "---\nscene: 1\nname: modal\ncitizen: modal\n---\n```mix\n{}\n```\n",
+        json!({"root":{"widget":"control","on_intent":"input","definition":{"id":"root","kind":"dialog-form","label":"","properties":{"style":"gold"},"initial":{"open":true,"title":"Rename","body":"","field":"café.txt","field_fill":true,"field_selection":[0,4],"instance":1,"choices":[{"id":"ok","label":"OK","enabled":true,"default":true}]}}}})
+    );
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = Context::default();
+    viu::appearance::install(&ctx);
+    draw(&ctx, &mut view, vec![]);
+
+    let events = draw(&ctx, &mut view, vec![Event::Text("report".into())]);
+    assert!(
+        events.iter().any(|event| {
+            event.body["action"] == "edit" && event.body["value"] == "report.txt"
+        }),
+        "{events:?}"
+    );
+}
+
+#[test]
 fn modal_tab_keeps_keyboard_focus_on_the_chosen_button() {
     let source = format!(
         "---\nscene: 1\nname: modal\ncitizen: modal\n---\n```mix\n{}\n```\n",

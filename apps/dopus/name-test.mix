@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$names=require("lib/name.mix")
+$cases=[
+  ["a.b.txt",[],"a.b"],
+  [".bashrc",["bashrc"],".bashrc"],
+  ["README",[],"README"],
+  ["backup.TAR.gz",["gz","tar.gz"],"backup"],
+  ["archive.tar.gz",[],"archive.tar"],
+  ["archive.tar.gz",["zip"],"archive.tar"],
+  ["café.TAR.gz",["tar.gz"],"café"]
+]
+for $case in $cases
+  $end=$names.stem_len($case[0],$case[1])
+  if $end!=len($case[2]) then raise("CHECK_FAILED","Wrong stem length for "..$case[0]) end
+end
+print(json_encode({checks:len($cases),result:"passed"}))

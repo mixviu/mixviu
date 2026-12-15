@@ -205,6 +205,11 @@ pub fn validate(kind: &str, value: &Value) -> Result<(), String> {
             {
                 return Err("modal form field must be string or null".into());
             }
+            if let Some(selection) = value.get("field_selection")
+                && (!value["field"].is_string() || field_selection(selection).is_none())
+            {
+                return Err("modal form field_selection requires two character offsets".into());
+            }
             if value.get("fields").is_some_and(|f| {
                 f.as_array().is_none_or(|rows| {
                     rows.len() > 32
@@ -1174,6 +1179,7 @@ pub(crate) fn draw(
                         if !response.has_focus() && ui.memory(|m| m.focused().is_none()) {
                             response.request_focus();
                         }
+                        select_field_on_focus(&response, id, value, path);
                         if response.changed() {
                             emit(events, id, "edit", json!(path));
                         }
@@ -1244,6 +1250,7 @@ pub(crate) fn draw(
                             response.request_focus();
                             ui.ctx().data_mut(|d| d.insert_temp(marker,value["instance"].clone()));
                         }
+                        select_field_on_focus(&response, id, value, text);
                         if response.changed() {
                             emit(events, id, "edit", json!(text));
                         }
@@ -1320,6 +1327,40 @@ pub(crate) fn draw(
     }
 }
 
+fn field_selection(value: &Value) -> Option<[usize; 2]> {
+    let [start, end] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    let start = usize::try_from(crate::widgets::whole(start)?).ok()?;
+    let end = usize::try_from(crate::widgets::whole(end)?).ok()?;
+    (start <= end).then_some([start, end])
+}
+
+fn select_field_on_focus(response: &egui::Response, id: &str, value: &Value, field: &str) {
+    let Some([start, end]) = field_selection(&value["field_selection"]) else {
+        return;
+    };
+    if !response.has_focus() {
+        return;
+    }
+    let ctx = &response.ctx;
+    let marker = egui::Id::unique((ctx.viewport_id(), id, "field-selection"));
+    let instance = egui::Id::unique((&value["instance"], &value["title"]));
+    if ctx.data(|d| d.get_temp::<egui::Id>(marker)) != Some(instance)
+        && let Some(mut state) = egui::TextEdit::load_state(ctx, response.id)
+    {
+        let len = field.chars().count();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(start.min(len)),
+                egui::text::CCursor::new(end.min(len)),
+            )));
+        state.store(ctx, response.id);
+        ctx.data_mut(|d| d.insert_temp(marker, instance));
+    }
+}
+
 fn gold_dialog(
     ui: &mut Ui,
     widget: &Widget,
@@ -1350,6 +1391,7 @@ fn gold_dialog(
             geometry.insert(format!("{id}.field"),response.rect);
             if response.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)){accept=true;}
             else if !response.has_focus() && ui.memory(|m| m.focused().is_none()){response.request_focus();}
+            select_field_on_focus(&response, id, value, field);
             if response.changed(){emit(events,id,"edit",json!(field));}
         }else if !text(value,"body").is_empty(){ui.add(egui::Label::new(text(value,"body")).wrap());}
         if let Some(picks)=value["picks"].as_array(){
