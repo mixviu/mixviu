@@ -222,7 +222,7 @@ async fn tls_info(state: &AppState) -> serde_json::Value {
 async fn directed_events_deliver_one_frame_per_reader_without_replies() {
     let (states, _, mut tasks) = tls_brokers().await;
     // Pin the sender to real Unix ingress so enforce mode allows mesh egress.
-    let root = std::path::PathBuf::from(format!("/tmp/noded-events-{}", uuid::Uuid::new_v4()));
+    let root = std::path::PathBuf::from(format!("/tmp/noded-events-{:032x}", rand::random::<u128>()));
     std::fs::create_dir(&root).unwrap();
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {

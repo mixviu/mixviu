@@ -952,7 +952,10 @@ impl BusHandler for MixBusHandler {
             //
             let (mut headers, body) = emit_parts(args)?;
             headers.extend(macro_headers());
-            match client.send_with_headers(target, command, &headers, &body).await {
+            match client
+                .send_with_headers(target, command, &headers, &body)
+                .await
+            {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     self.mark_lost_if_current(&client).await;
@@ -1651,6 +1654,82 @@ mod connection_events_tests {
     }
 
     #[tokio::test]
+    async fn serve_emit_dispatches_an_idless_event_and_send_still_gets_a_reply() {
+        use ::bus::native_client::{NodedClient, SupervisedClient};
+        use mix::evaluator::{Evaluator, SharedBuf};
+        use std::{rc::Rc, sync::Arc, time::Duration};
+
+        let broker = test_broker::Broker::start();
+        let supervised = Arc::new(
+            SupervisedClient::connect_supervised("reader", &broker.url)
+                .await
+                .unwrap(),
+        );
+        let handler = Rc::new(MixServeHandler::new(supervised.clone()));
+        let stderr = SharedBuf::new();
+        let mut eval = Evaluator::with_output(Box::new(SharedBuf::new()), Box::new(stderr.clone()));
+        eval.set_bus_handler(handler.clone());
+        eval.execute_script_source(
+            r#"
+on article.changed
+  assert($event.args.id == 42)
+  assert($event.headers.id == nil)
+  try
+    reply("unexpected")
+  catch $error
+    assert(contains(to_string($error), "can only answer a request"))
+    return
+  end
+  raise("TEST", "event accepted a reply")
+end
+on article.read
+  reply("answer")
+end
+emit reader article.changed body={id:42}
+"#,
+        )
+        .await
+        .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = handler.next_incoming().await.unwrap();
+                if event.command == "article.changed" {
+                    break event;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(event.headers.get("type").map(String::as_str), Some("event"));
+        assert!(!event.headers.contains_key("id"));
+        eval.dispatch_event(event).await.unwrap();
+        assert!(stderr.to_string_lossy().is_empty());
+
+        let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
+        let headers = BTreeMap::new();
+        let call = caller.call_with_headers_raw_within(
+            "reader",
+            "article.read",
+            &headers,
+            "",
+            Duration::from_secs(3),
+        );
+        let receive = async {
+            let request = tokio::time::timeout(Duration::from_secs(3), handler.next_incoming())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.command, "article.read");
+            eval.dispatch_event(request).await.unwrap();
+        };
+        let (reply, ()) = tokio::join!(call, receive);
+        let (rc, body, _) = reply.unwrap();
+        assert_eq!((rc, body.as_str()), (0, "answer"));
+        supervised.close().await;
+        caller.close().await;
+    }
+
+    #[tokio::test]
     async fn shutdown_refused_handler_reply_reaches_caller_through_drain() {
         use ::bus::native_client::{NodedClient, SupervisedClient};
         use mix::{
@@ -1812,7 +1891,11 @@ impl BusHandler for MixServeHandler {
             // broker link. A citizen that needs delivery uses
             // `send`/`call` and inspects the rc.
             let (headers, body) = emit_parts(args)?;
-            match self.supervised.send_with_headers(target, command, &headers, &body).await {
+            match self
+                .supervised
+                .send_with_headers(target, command, &headers, &body)
+                .await
+            {
                 Ok(()) => Ok(()),
                 Err(e) => Err(mesh_unavailable(&format!(
                     "serve emit send({target}, {command}) transport failure: {e}"
@@ -2062,7 +2145,9 @@ fn emit_parts(args: &Value) -> MixResult<(BTreeMap<String, String>, String)> {
         Value::Map(map) => split_headers_body(map)?,
         _ => (BTreeMap::new(), rpc_body(&value_to_json(args))),
     };
-    headers.entry("type".into()).or_insert_with(|| "event".into());
+    headers
+        .entry("type".into())
+        .or_insert_with(|| "event".into());
     Ok((headers, body))
 }
 
