@@ -3,6 +3,8 @@
 
 //! JMAP Email methods (RFC 8621).
 
+mod header_property;
+
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -15,6 +17,7 @@ use maild_rules::AccountId;
 use mds::{BlobHash, ContainerId, Flags, ItemId, Mds, Tags};
 use uuid::Uuid;
 
+use self::header_property::{HeaderProperty, clean_name};
 use super::types::*;
 use crate::db::{self, Db};
 use crate::mailstore::{
@@ -367,22 +370,26 @@ fn collect_envelope_addresses(addr: Option<&mail_parser::Address<'_>>) -> Vec<St
 }
 
 fn email_addresses(addr: Option<&mail_parser::Address<'_>>) -> serde_json::Value {
-    let addresses: Vec<_> = match addr {
-        Some(mail_parser::Address::List(list)) => list.iter().collect(),
+    let addresses = match addr {
+        Some(mail_parser::Address::List(list)) => email_address_objects(list.iter()),
         Some(mail_parser::Address::Group(groups)) => {
-            groups.iter().flat_map(|g| g.addresses.iter()).collect()
+            email_address_objects(groups.iter().flat_map(|g| g.addresses.iter()))
         }
         None => Vec::new(),
     };
-    serde_json::json!(
-        addresses
-            .into_iter()
-            .filter_map(|a| a
-                .address
-                .as_ref()
-                .map(|email| { serde_json::json!({"name": a.name, "email": email}) }))
-            .collect::<Vec<_>>()
-    )
+    serde_json::Value::Array(addresses)
+}
+
+fn email_address_objects<'a, 'x: 'a>(
+    addresses: impl Iterator<Item = &'a mail_parser::Addr<'x>>,
+) -> Vec<serde_json::Value> {
+    addresses
+        .filter_map(|addr| {
+            let email = addr.address.as_ref()?;
+            let name = addr.name.as_deref().map(clean_name);
+            Some(serde_json::json!({"name": name, "email": email}))
+        })
+        .collect()
 }
 
 fn header_projection(
@@ -560,6 +567,7 @@ pub async fn get(
 
     // RFC 8620 §5.1 requires invalidArguments for invalid property names.
     // A null or omitted argument selects the default projection.
+    let mut header_properties = Vec::new();
     let properties: Option<Vec<String>> = match args.get("properties") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::Array(arr)) => {
@@ -575,7 +583,14 @@ pub async fn get(
                     }
                     .into());
                 };
-                if !matches!(
+                if property.starts_with("header:") {
+                    let header =
+                        HeaderProperty::parse(property).ok_or_else(|| JmapMethodError {
+                            error_type: "invalidArguments".into(),
+                            description: Some(format!("invalid header property: {property}")),
+                        })?;
+                    header_properties.push(header);
+                } else if !matches!(
                     property,
                     "id" | "blobId"
                         | "threadId"
@@ -628,6 +643,7 @@ pub async fn get(
             .into());
         }
     };
+    let header_properties: Arc<[HeaderProperty]> = header_properties.into();
 
     // Snapshot the mds-side `Email`-type state *before* any reads.
     // JMAP §5.2 says the returned `state` should reflect the data
@@ -752,6 +768,7 @@ pub async fn get(
         .is_none_or(|p| p.iter().any(|p| p == "preview"));
     let inspect_mime = fetch_text
         || fetch_html
+        || !header_properties.is_empty()
         || properties.as_ref().is_none_or(|p| {
             p.iter().any(|p| {
                 matches!(
@@ -804,6 +821,7 @@ pub async fn get(
             let ms = mailstore.clone();
             let hash = record.blob_hash;
             let item = record.id;
+            let requested_headers = header_properties.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let data = crate::attachments::read_message(&ms, &hash)?;
                 crate::attachments::inspect_projected(
@@ -813,6 +831,9 @@ pub async fn get(
                     |message, inspection| {
                         let mut projection =
                             header_projection(&data, message, include_headers, include_preview);
+                        for header in requested_headers.iter() {
+                            projection[&header.key] = header.project(message);
+                        }
                         if include_structure {
                             let parts = inspection
                                 .parts
@@ -845,6 +866,9 @@ pub async fn get(
                     // Preserve the row and envelope when bounded inspection fails.
                     tracing::warn!(item_id = %record.id.0, error = %e,
                         "MIME inspection failed for Email/get");
+                    for header in header_properties.iter() {
+                        val[&header.key] = header.missing();
+                    }
                 }
             }
         }

@@ -470,6 +470,110 @@ async fn email_get_header_contract() {
 }
 
 #[tokio::test]
+async fn email_get_projects_individual_headers_in_rfc_forms() {
+    let f = Fixture::new().await;
+    let raw = concat!(
+        "From: Alice <alice@example.com>\r\n",
+        "To: Bob <bob@example.net>, Friends: =?UTF-8?Q?Zo=C3=AB?= <zoe@example.net>;\r\n",
+        "Subject: Example\r\n",
+        "Date: Mon, 1 Jan 2024 10:00:00 +1000\r\n",
+        "List-Id: =?UTF-8?Q?Cafe=CC=81?= =?UTF-8?Q?_news?=\r\n",
+        "\t<news.example.com>\r\n",
+        "List-Post: (news) <mailto:news@example.com>, <https://example.com/news>\r\n",
+        "References: (thread) <one@example.com>\r\n\t<two@example.com>\r\n",
+        "X-Repeat: first\r\n",
+        "x-repeat: last\r\n",
+        "X-Text: prefix=?UTF-8?Q?word?= =?UTF-8?Q?good=00word?=\r\n",
+        "X-Bad-Date: yesterday\r\n",
+        "X-Bad-Id: missing-brackets@example.com\r\n",
+        "List-Archive: unavailable\r\n",
+        "\r\nHello\r\n",
+    );
+    let blob = f.upload_message(raw).await;
+    let created = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
+    let id = &created["created"]["a"]["id"];
+    let cases = [
+        ("header:sUbJeCt", json!(" Example")),
+        (
+            "header:List-Id:asRaw",
+            json!(" =?UTF-8?Q?Cafe=CC=81?= =?UTF-8?Q?_news?=\r\n\t<news.example.com>"),
+        ),
+        (
+            "header:List-Id:asText",
+            json!("Café news\t<news.example.com>"),
+        ),
+        (
+            "header:TO:asAddresses",
+            json!([
+                {"name":"Bob","email":"bob@example.net"},
+                {"name":"Zoë","email":"zoe@example.net"}
+            ]),
+        ),
+        (
+            "header:To:asGroupedAddresses",
+            json!([
+                {"name":null,"addresses":[{"name":"Bob","email":"bob@example.net"}]},
+                {"name":"Friends","addresses":[{"name":"Zoë","email":"zoe@example.net"}]}
+            ]),
+        ),
+        (
+            "header:References:asMessageIds",
+            json!(["one@example.com", "two@example.com"]),
+        ),
+        ("header:Date:asDate", json!("2024-01-01T10:00:00+10:00")),
+        (
+            "header:List-Post:asURLs",
+            json!(["mailto:news@example.com", "https://example.com/news"]),
+        ),
+        ("header:X-Repeat", json!(" last")),
+        ("header:X-Repeat:asRaw:all", json!([" first", " last"])),
+        ("header:X-Repeat:all", json!([" first", " last"])),
+        ("header:X-Text:asText", json!("prefix=?UTF-8?Q?word?= goodword")),
+        ("header:X-Missing:asText", Value::Null),
+        ("header:X-Missing:all", json!([])),
+        ("header:X-Bad-Date:asDate", Value::Null),
+        ("header:X-Bad-Id:asMessageIds", Value::Null),
+        ("header:List-Archive:asURLs", Value::Null),
+    ];
+    let properties: Vec<_> = cases.iter().map(|(name, _)| name).collect();
+    let got = f
+        .call("Email/get", json!({"ids":[id],"properties":properties}))
+        .await;
+    let row = got["list"][0].as_object().unwrap();
+    assert_eq!(&row["id"], id);
+    assert_eq!(row.len(), cases.len() + 1);
+    for (key, expected) in cases {
+        assert_eq!(row.get(key), Some(&expected), "{key}");
+    }
+
+    for property in [
+        "header::asRaw",
+        "header:Bad Name",
+        "header:Date:asdate",
+        "header:Date:all:asDate",
+        "header:Date:asDate:all:all",
+        "header:Date:asText",
+        "header:From:asDate",
+        "header:Received:asDate",
+        "header:List-Post:asAddresses",
+    ] {
+        let got = f
+            .request(
+                json!([["Email/get",{"accountId":"1","ids":[id],"properties":[property]},"a"]]),
+            )
+            .await;
+        let call = &got["methodResponses"][0];
+        assert_eq!(call[0], "error", "{property}");
+        assert_eq!(call[1]["type"], "invalidArguments", "{property}");
+    }
+}
+
+#[tokio::test]
 async fn composed_utf8_parts_are_stored_with_charset_and_round_trip() {
     use mail_parser::MimeHeaders;
     let f = Fixture::new().await;
