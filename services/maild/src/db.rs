@@ -100,6 +100,8 @@ pub enum UpsertOutcome {
     PreconditionFailed,
     /// The target collection doesn't exist for this account → 404.
     CollectionMissing,
+    /// The stored representation would exceed the resource size limit → 413.
+    PayloadTooLarge,
 }
 
 /// Outcome of a conditional delete.
@@ -231,12 +233,33 @@ impl Db {
                 if let Err(e) = conn.execute(&format!("ALTER TABLE accounts ADD COLUMN {column}"), [])
                     && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
             }
-            for column in ["is_default INTEGER NOT NULL DEFAULT 0", "is_subscribed INTEGER NOT NULL DEFAULT 1"] {
-                if let Err(e) = conn.execute(&format!("ALTER TABLE addressbooks ADD COLUMN {column}"), [])
-                    && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
+            let addressbook_columns = conn
+                .prepare("PRAGMA table_info(addressbooks)")?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let tx = conn.transaction()?;
+            if !addressbook_columns.iter().any(|column| column == "is_default") {
+                tx.execute("ALTER TABLE addressbooks ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0", [])?;
             }
-            // One stream for CardDAV, legacy Contact and RFC ContactCard clients.
-            conn.execute_batch("UPDATE changelog SET object_type='ContactCard' WHERE object_type='Contact'; UPDATE dav_tombstones SET object_type='ContactCard' WHERE object_type='Contact';")?;
+            if !addressbook_columns.iter().any(|column| column == "is_subscribed") {
+                tx.execute("ALTER TABLE addressbooks ADD COLUMN is_subscribed INTEGER NOT NULL DEFAULT 1", [])?;
+            }
+            // Older binaries can write Contact history even after the columns exist.
+            // Match only stale rows and use the account/type indexes. Preserve the
+            // row ids so existing JMAP states and DAV sync tokens still work.
+            tx.execute_batch(
+                "UPDATE addressbooks AS book SET is_default = 1 WHERE id = (
+                     SELECT id FROM addressbooks WHERE account_id = book.account_id
+                     ORDER BY sort_order, name, id LIMIT 1
+                 ) AND NOT EXISTS (
+                     SELECT 1 FROM addressbooks WHERE account_id = book.account_id AND is_default = 1
+                 );
+                 UPDATE changelog SET object_type='ContactCard'
+                 WHERE account_id IN (SELECT id FROM accounts) AND object_type='Contact';
+                 UPDATE dav_tombstones SET object_type='ContactCard'
+                 WHERE account_id IN (SELECT id FROM accounts) AND object_type='Contact';",
+            )?;
+            tx.commit()?;
             // (email-2FA): per-account opt-in second-factor flag. Pre-existing
             // accounts tables lack the column, so the COALESCE(mfa_enabled, 0)
             // SELECTs in props/accounts.rs would fail without it; an additive
