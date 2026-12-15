@@ -20,7 +20,7 @@ fn os_release($text)
   return $out
 end
 fn packages($id)
-  if contains(["arch", "endeavouros"], $id) then return "sudo pacman -S --needed systemd gnupg curl tar zstd openssh util-linux psmisc" end
+  if contains(["arch", "endeavouros"], $id) then return "sudo pacman -S --needed systemd gnupg curl tar zstd openssh kbd psmisc" end
   if contains(["debian", "ubuntu"], $id) then return "sudo apt install systemd-container gnupg curl tar zstd openssh-client kbd psmisc" end
   if $id == "fedora" then return "sudo dnf install systemd-container gnupg2 curl tar zstd openssh-clients kbd psmisc" end
   if starts_with($id, "opensuse") then return "sudo zypper install systemd-container gpg2 curl tar zstd openssh kbd psmisc" end
@@ -72,6 +72,7 @@ if contains(args(), "--self-test") then
   if not starts_with($fake, "/tmp/") or not is_dir($fake) then raise("TEST", "supply a disposable /tmp directory") end
   $o = os_release("ID=debian\nVERSION_ID=\"13\"\n# comment\nBAD LINE\n")
   if $o.ID != "debian" or $o.VERSION_ID != "13" or len(keys($o)) != 2 then raise("TEST", "os-release") end
+  if not contains(split(packages("arch")," "),"kbd") or not contains(split(packages($o.ID)," "),"systemd-container") then raise("TEST","host prerequisites") end
   if release_age({RELEASE_DATE:"2026-12-01"},date_parse("2026-12-13")) != 12 or release_age($o,time()) != nil then raise("TEST","release age") end
   if select_vt(2, [3,4,5]) != 6 or select_vt(1, []) != 2 then raise("TEST", "VT selection") end
   $refused = false
@@ -224,7 +225,7 @@ if not ($saved.arch ?? false) then
   run_argv_must(concat($gp,["--auto-key-locate","clear,wkd","--locate-external-key","pierre@archlinux.org"]),{timeout:120})
   $keys = run_argv_must(concat($gp,["--with-colons","--fingerprint","pierre@archlinux.org"]))
   if not contains($keys,"fpr:::::::::" .. $fingerprint .. ":") then raise("ARCH_KEY","Unexpected bootstrap signing key") end
-  $url = "https://geo.mirror.pkgbuild.com/iso/2026.12.01/archlinux-bootstrap-x86_64.tar.zst"
+  $url = "https://geo.mirror.pkgbuild.com/iso/latest/archlinux-bootstrap-x86_64.tar.zst"
   fetch($url,$p.state .. "/arch.tar.zst"); fetch($url .. ".sig",$p.state .. "/arch.sig")
   $proof = run_argv_must(concat($gp,["--status-fd","1","--verify",$p.state .. "/arch.sig",$p.state .. "/arch.tar.zst"]))
   if not contains($proof,"[GNUPG:] VALIDSIG " .. $fingerprint .. " ") and not re_match($proof,'(?m)^\[GNUPG:\] VALIDSIG .* ' .. $fingerprint .. '$') then raise("ARCH_SIGNATURE","Bootstrap signature does not match pinned key") end
