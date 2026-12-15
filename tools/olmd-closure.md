@@ -14,10 +14,9 @@ directory and `CC_FORCE_DISABLE=1`. The separate workspace foreign gate
 accounts for mixd’s existing C dependencies.
 
 The tools-only slice reserves admissions until olmd exists. Once it exists,
-the allowed members for those dependencies are `olmd` and the optional
-`mixd/olmd` profile. Shared Zlib and Unicode-3.0 dependencies already used by
-the workspace retain their existing policy. Release notices include the
-optional olmd role through `tools/third_party_notices.mix`.
+`olmd` is the sole member admitted to those dependencies. Shared Zlib and
+Unicode-3.0 dependencies already used by the workspace retain their existing
+policy.
 
 Each table lists the packages reached by `cargo tree --locked --target all
 -e normal,build` in that closure. SPDX values come from Cargo metadata.
