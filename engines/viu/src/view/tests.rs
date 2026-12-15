@@ -314,6 +314,45 @@ fn runtime(source: &str, size: (u32, u32)) -> UiRuntime<SceneUi> {
     rt
 }
 
+#[test]
+fn placement_menu_draws_both_rows() {
+    let source = include_str!("../../../../share/scenes/placement/scene.mix");
+    let mut view = SceneUi::new(content(source, None, false));
+    let ctx = egui::Context::default();
+    view.setup(&ctx);
+    let mut output = egui::FullOutput::default();
+    for time in [0.0, 0.1, 1.0] {
+        output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(319.0, 720.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| view.show(ui, &mut Vec::new()),
+        );
+    }
+    let above = view.layout().nodes["above"];
+    let all = view.layout().nodes["all"];
+    assert!(
+        above.height() > 0.0 && all.height() > 0.0 && above.bottom() <= all.top(),
+        "placement rows overlap or collapse: above={above:?}, all={all:?}"
+    );
+    for (label, row) in [("Keep above", above), ("On all workspaces", all)] {
+        assert!(
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text)
+                    if text.galley.text().ends_with(label)
+                        && row.contains(text.pos)
+                        && shape.clip_rect.contains(text.pos))
+            }),
+            "missing visible label {label}"
+        );
+    }
+}
+
 fn padding_scene(family: &str, ports: serde_json::Value, child: serde_json::Value) -> String {
     let mut root = json!({"widget":family,"fill":true,"align":"stretch","children":["child"]});
     root.as_object_mut()
