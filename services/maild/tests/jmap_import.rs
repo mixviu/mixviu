@@ -605,11 +605,9 @@ async fn legacy_using_and_eventsource_ping_contract() {
             .unwrap();
         assert_eq!(response.status(), 200, "ping={ping}");
         let chunk = tokio::time::timeout(Duration::from_millis(1300), response.chunk()).await;
-        if ping == "1" {
-            assert!(String::from_utf8_lossy(&chunk.unwrap().unwrap().unwrap()).contains("ping"));
-        } else {
-            assert!(chunk.is_err(), "ping={ping} must not ping after one second");
-        }
+        // Push clamps positive intervals to 30 seconds. Its paused-clock
+        // test checks the effective interval and the named event.
+        assert!(chunk.is_err(), "ping={ping} must not ping after one second");
     }
 }
 
