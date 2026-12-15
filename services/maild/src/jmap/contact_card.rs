@@ -8,7 +8,11 @@ use base64::Engine;
 use mds::Mds;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
+use std::io::Read;
 use uuid::Uuid;
+
+pub(super) const MAX_MEDIA_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_CARD_BYTES: usize = 2 * 1024 * 1024;
 
 fn error(kind: &str, field: &str) -> anyhow::Error {
     JmapMethodError {
@@ -77,16 +81,28 @@ fn record(c: &Connection, a: i32, kind: &str, id: &str, change: &str) -> Result<
     Ok(())
 }
 fn rows(c: &Connection, a: i32, books: bool, include_media: bool) -> Result<Vec<Value>> {
+    selected_rows(c, a, books, include_media, None)
+}
+
+fn selected_rows(
+    c: &Connection,
+    a: i32,
+    books: bool,
+    include_media: bool,
+    ids: Option<&[String]>,
+) -> Result<Vec<Value>> {
+    let ids = ids.map(serde_json::to_string).transpose()?;
     if books {
-        let mut s=c.prepare("SELECT id,name,description,sort_order,is_default,is_subscribed FROM addressbooks WHERE account_id=?1 ORDER BY sort_order,name,id")?;
-        Ok(s.query_map([a], |r| Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"description":r.get::<_,Option<String>>(2)?,"sortOrder":r.get::<_,i64>(3)?,"isDefault":r.get::<_,bool>(4)?,"isSubscribed":r.get::<_,bool>(5)?,"shareWith":null,"myRights":{"mayRead":true,"mayWrite":true,"mayShare":false,"mayDelete":true}})))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut s=c.prepare("SELECT id,name,description,sort_order,is_default,is_subscribed FROM addressbooks WHERE account_id=?1 AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2))) ORDER BY sort_order,name,id")?;
+        Ok(s.query_map(params![a, ids], |r| Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"description":r.get::<_,Option<String>>(2)?,"sortOrder":r.get::<_,i64>(3)?,"isDefault":r.get::<_,bool>(4)?,"isSubscribed":r.get::<_,bool>(5)?,"shareWith":null,"myRights":{"mayRead":true,"mayWrite":true,"mayShare":false,"mayDelete":true}})))?.collect::<rusqlite::Result<Vec<_>>>()?)
     } else {
         let mut s = c.prepare(
             "SELECT id,addressbook_id,uid,
                     CASE WHEN ?2 OR NOT json_valid(data) THEN data ELSE json_remove(data,'$.media') END
-             FROM contacts WHERE account_id=?1 ORDER BY id",
+             FROM contacts WHERE account_id=?1 AND (?3 IS NULL OR id IN (SELECT value FROM json_each(?3)))
+             ORDER BY id",
         )?;
-        Ok(s.query_map(params![a, include_media], |r| {
+        Ok(s.query_map(params![a, include_media, ids], |r| {
             let raw: String = r.get(3)?;
             let mut v: serde_json::Map<String, Value> = serde_json::from_str(&raw).unwrap_or_default();
             // Storage-only vCard preservation data must never escape on this surface.
@@ -131,7 +147,7 @@ fn get(c: &Connection, a: i32, args: &Value, books: bool) -> Result<Value> {
         .map(|v| string_array(v, "ids"))
         .transpose()?;
     let include_media = props.as_ref().is_none_or(|p| p.iter().any(|k| k == "media"));
-    let mut list = rows(c, a, books, include_media)?;
+    let mut list = selected_rows(c, a, books, include_media, ids.as_deref())?;
     let not_found: Vec<_> = ids
         .as_ref()
         .map(|ids| {
@@ -142,7 +158,6 @@ fn get(c: &Connection, a: i32, args: &Value, books: bool) -> Result<Value> {
         })
         .unwrap_or_default();
     if let Some(ids) = ids {
-        list.retain(|v| ids.iter().any(|id| v["id"].as_str() == Some(id)));
         list.sort_by_key(|v| ids.iter().position(|id| v["id"].as_str() == Some(id)));
     }
     if let Some(props) = props {
@@ -539,6 +554,7 @@ fn resolve_media(
     let Some(media) = v.get_mut("media").and_then(Value::as_object_mut) else {
         return Ok(());
     };
+    let mut inline_bytes = 0;
     for (key, m) in media {
         let field = format!("media/{key}");
         if !m.is_object() {
@@ -566,6 +582,9 @@ fn resolve_media(
                 None
             };
             let data = if let Some(hash) = native {
+                if ms.mds().blob_size(&hash).map_err(|_| field.clone())? > MAX_MEDIA_BYTES as u64 {
+                    return Err(field);
+                }
                 ms.mds().get_blob(&hash).map_err(|_| field.clone())?
             } else {
                 let hash: String = c
@@ -579,8 +598,17 @@ fn resolve_media(
                     return Err(field);
                 }
                 let path = blob_dir.join(&hash[..2]).join(&hash[2..4]).join(&hash);
-                std::fs::read(path).map_err(|_| field.clone())?
+                let mut bytes = Vec::new();
+                std::fs::File::open(path)
+                    .map_err(|_| field.clone())?
+                    .take(MAX_MEDIA_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| field.clone())?;
+                bytes
             };
+            if data.len() > MAX_MEDIA_BYTES {
+                return Err(field);
+            }
             let ty = image_type(&data).ok_or_else(|| field.clone())?;
             m["mediaType"] = ty.into();
             m["uri"] = format!(
@@ -595,17 +623,26 @@ fn resolve_media(
             let uri = m["uri"].as_str().ok_or_else(|| field.clone())?;
             if let Some(data) = uri.strip_prefix("data:") {
                 let (header, body) = data.split_once(',').ok_or_else(|| field.clone())?;
-                if !header.ends_with(";base64") {
+                if !header.ends_with(";base64") || body.len() > MAX_MEDIA_BYTES.div_ceil(3) * 4 {
                     return Err(field);
                 }
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(body)
                     .map_err(|_| field.clone())?;
+                if bytes.len() > MAX_MEDIA_BYTES {
+                    return Err(field);
+                }
                 let ty = image_type(&bytes).ok_or_else(|| field.clone())?;
                 m["mediaType"] = ty.into();
             } else if !m["mediaType"].as_str().is_some_and(|t| {
                 ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&t)
             }) {
+                return Err(field);
+            }
+        }
+        if let Some(uri) = m["uri"].as_str().filter(|uri| uri.starts_with("data:")) {
+            inline_bytes += uri.len();
+            if inline_bytes > MAX_CARD_BYTES {
                 return Err(field);
             }
         }
@@ -725,7 +762,11 @@ fn set(
                 } else {
                     patch(&mut v, p)
                 };
-                if let Err(f) = applied.and_then(|()| validate(&v, books)) {
+                if let Err(f) = applied {
+                    fail(&mut r, errors, key, "invalidPatch", &f);
+                    continue;
+                }
+                if let Err(f) = validate(&v, books) {
                     fail(&mut r, errors, key, "invalidProperties", &f);
                     continue;
                 }
@@ -733,6 +774,15 @@ fn set(
                 if !books && changes_media && let Err(field) = resolve_media(c, a, &mut v, blob_dir, ms) {
                     fail(&mut r, errors, key, "invalidProperties", &field);
                     continue;
+                }
+                if !books {
+                    let bytes = serde_json::to_string(&v)?.len();
+                    if bytes > MAX_CARD_BYTES
+                        && current.map(serde_json::to_string).transpose()?.is_none_or(|old| bytes > old.len())
+                    {
+                        fail(&mut r, errors, key, "invalidProperties", "ContactCard exceeds maxSizeContactCard");
+                        continue;
+                    }
                 }
                 let result = if books {
                     if op == "create" {

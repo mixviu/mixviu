@@ -589,10 +589,11 @@ fn merge_dav_contact(
         if let Some(items) = stored[property].as_object_mut() {
             match (items.keys().next().cloned(), value) {
                 (Some(key), Some(value)) => {
-                    if !items[&key].is_object() {
-                        items.insert(key.clone(), json!({}));
+                    let item = items.entry(key).or_insert_with(|| json!({}));
+                    if !item.is_object() {
+                        *item = json!({});
                     }
-                    items[&key][field] = value.into();
+                    item[field] = value.into();
                 }
                 (Some(key), None) => { items.remove(&key); }
                 (None, Some(value)) => { items.insert("default".into(), json!({field:value})); }
