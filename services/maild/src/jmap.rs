@@ -546,17 +546,13 @@ fn parse_media_type(value: &str) -> Option<HeaderValue> {
         if bytes.starts_with(b"\"") {
             bytes = &bytes[1..];
             loop {
-                let Some((&b, rest)) = bytes.split_first() else {
-                    return None;
-                };
+                let (&b, rest) = bytes.split_first()?;
                 bytes = rest;
                 if b == b'"' {
                     break;
                 }
                 if b == b'\\' {
-                    let Some((&escaped, rest)) = bytes.split_first() else {
-                        return None;
-                    };
+                    let (&escaped, rest) = bytes.split_first()?;
                     if !(escaped == b'\t' || (32..=126).contains(&escaped)) {
                         return None;
                     }
