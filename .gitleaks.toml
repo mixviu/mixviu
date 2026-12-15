@@ -24,8 +24,9 @@ description = "Terminal help text: 'Keys: Ctrl+Shift+T/W ...' is a keybinding li
 targetRules = ["generic-api-key"]
 # AND: only the help line, and only in these files. The default OR would skip
 # every generic-api-key finding in the files, and the help line anywhere.
-# (?m): a finding's line can carry the newline before it, so a bare ^ or $
-# would never match. The whole line is pinned; the oracle copy ends in \n\.
+# (?m): a finding's line can carry the newline before it, so a bare ^ fails;
+# (?m) anchors both ends at line boundaries. The whole line is pinned; the
+# oracle copy ends in a literal \n\ (a Rust string continuation).
 condition = "AND"
 regexTarget = "line"
 regexes = ['''(?m)^Keys: Ctrl\+Shift\+T/W new/close tab, Ctrl\+PageUp/PageDown change tab,(\\n\\)?\r?$''']
