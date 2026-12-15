@@ -175,7 +175,8 @@ fn mail_commit_survives_failed_snapshots_and_poisoned_push_lock() {
         )
         .unwrap();
     let change = changes.try_recv().unwrap();
-    for kind in ["Email", "Mailbox", "Thread", "EmailDelivery"] {
+    assert_eq!(change.changed.len(), 3);
+    for kind in ["Email", "Mailbox", "EmailDelivery"] {
         assert_eq!(change.changed.get(kind).map(String::as_str), Some(""));
     }
     mds.with_set_tx(&set, |tx| {

@@ -149,10 +149,14 @@ async fn push_smtp_imap_jmap_states_and_no_duplicates() {
     assert_eq!(delivered["Email"], emails["state"]);
     assert_eq!(delivered["EmailDelivery"], emails["state"]);
     assert_eq!(delivered["Mailbox"], mailboxes["state"]);
-    assert_eq!(
-        delivered["Thread"],
-        f.call("Thread/get", json!({})).await["state"]
-    );
+    let inbox = mailboxes["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mailbox| mailbox["id"] == f.inbox)
+        .unwrap();
+    assert_eq!(inbox["unreadEmails"], 1);
+    assert!(delivered.get("Thread").is_none());
     events.quiet().await;
     let id = emails["list"][0]["id"].as_str().unwrap();
     // The exact per-mailbox store operation used by IMAP STORE.
@@ -169,6 +173,11 @@ async fn push_smtp_imap_jmap_states_and_no_duplicates() {
         .unwrap();
     let flags = events.state().await;
     assert!(flags.get("EmailDelivery").is_none());
+    assert!(flags.get("Thread").is_none());
+    let seen_mailboxes = f.call("Mailbox/get", json!({"ids": [&f.inbox]})).await;
+    assert_eq!(seen_mailboxes["list"][0]["unreadEmails"], 0);
+    assert_ne!(seen_mailboxes["state"], mailboxes["state"]);
+    assert_eq!(flags["Mailbox"], seen_mailboxes["state"]);
     assert_eq!(
         flags["Email"],
         f.call("Email/get", json!({})).await["state"]
@@ -300,6 +309,46 @@ async fn push_imap_wire_append_copy_move_expunge() {
     events.quiet().await;
     command(&mut io, "LOGOUT").await;
     f.built.imap_handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn push_email_import_has_one_delivery_event() {
+    let f = Fixture::new().await;
+    let mut events = f.events("types=*&ping=0").await;
+    let imported = f.import("push-import").await;
+    let created = &imported["created"]["a"];
+    assert!(created["id"].is_string());
+    assert_ne!(imported["oldState"], imported["newState"]);
+    let changed = events.state().await;
+    let email_state = f.call("Email/get", json!({})).await["state"].clone();
+    assert_eq!(changed["Email"], imported["newState"]);
+    assert_eq!(changed["Email"], email_state);
+    assert_eq!(changed["EmailDelivery"], email_state);
+    assert!(changed.get("Thread").is_none());
+
+    let threads = f
+        .call("Thread/get", json!({"ids": [created["threadId"]]}))
+        .await;
+    assert_eq!(threads["list"][0]["emailIds"], json!([created["id"]]));
+    events.quiet().await;
+}
+
+#[tokio::test]
+async fn push_calendar_set_has_one_legacy_event() {
+    let f = Fixture::new().await;
+    let mut events = f.events("types=*&ping=0").await;
+    let created = f
+        .call(
+            "Calendar/set",
+            json!({"create": {"calendar": {"name": "Push calendar"}}}),
+        )
+        .await;
+    assert!(created["created"]["calendar"]["id"].is_string());
+    assert_ne!(created["oldState"], created["newState"]);
+    let state = f.call("Calendar/get", json!({})).await["state"].clone();
+    assert_eq!(state, created["newState"]);
+    assert_eq!(events.state().await, json!({"Calendar": state}));
+    events.quiet().await;
 }
 
 #[tokio::test]

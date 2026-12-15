@@ -1014,7 +1014,6 @@ fn ping_interval(requested: Option<u64>) -> u64 {
 const PUSH_TYPES: &[&str] = &[
     "Email",
     "Mailbox",
-    "Thread",
     "EmailDelivery",
     "Calendar",
     "CalendarEvent",
@@ -1207,11 +1206,11 @@ mod push_tests {
 
     #[tokio::test]
     async fn failed_flush_state_read_closes_stream() {
-        for kind in ["Email", "Mailbox", "Thread"] {
+        for kind in ["Email", "Mailbox", "Calendar"] {
             let (_dir, built) = push_test_runtime().await;
             let state = built.app_state.clone();
             // Break only the relevant reader's schema, keeping the channel live.
-            if kind == "Thread" {
+            if kind == "Calendar" {
                 state
                     .db
                     .conn
@@ -1221,7 +1220,7 @@ mod push_tests {
                     .unwrap();
             }
             let account = 1;
-            if kind != "Thread" {
+            if kind != "Calendar" {
                 let set = state.mailstore.ensure_account_set(account).unwrap();
                 state
                     .mailstore
