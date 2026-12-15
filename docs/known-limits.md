@@ -16,7 +16,7 @@
 - Live host changes through `hostd` need privileges, and `inputd` hardware modes need access to input devices. See the [service map](services.md).
 - `maild` and normal `webd` hosting need separate configuration and can read private keys or other credentials. Low ports require privileges or, where supported, activated sockets. See the [service map](services.md).
 - Agent-generated UI assembled from the widget catalogue and bound to declared actions is still planned. See [what MixViu is](architecture.md#what-mixviu-is).
-- `av` deliberately leaves HEVC (H.265) unsupported. Convert HEVC video to AV1 in WebM before using `av decode`. Check the tracks with `av probe FILE`. See the [`av` guide](../services/av/README.md).
+- `av` deliberately does not decode HEVC (H.265), which is patent-encumbered, so it cannot convert HEVC itself. Convert with another tool first, for example `ffmpeg -i clip.mov -c:v libaom-av1 -c:a libopus clip.webm`, then use `av` on `clip.webm`. When `av` meets HEVC it prints this command with your file names. See the [`av` guide](../services/av/README.md).
 
 ## Get help
 
