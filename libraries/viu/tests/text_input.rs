@@ -324,11 +324,13 @@ fn rejected_modal_submission_keeps_the_field_editable_without_an_extra_click() {
     select.insert(0, Event::ModifiersChanged(modifiers));
     draw(&ctx, &mut view, select);
     let edited = draw(&ctx, &mut view, vec![Event::Text("repaired".into())]);
+    assert!(edited.is_empty(), "{edited:?}");
+    let accepted = draw(&ctx, &mut view, key(Key::Enter));
     assert!(
-        edited
+        accepted
             .iter()
-            .any(|e| e.body["action"] == "edit" && e.body["value"] == "repaired"),
-        "{edited:?}"
+            .any(|e| e.body["value"]["value"] == "repaired"),
+        "{accepted:?}"
     );
 }
 

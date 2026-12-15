@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
--- foreign_gate.mix — which crates compile foreign (C, C++, assembly) code.
+-- foreign_gate.mix — native code and ArtCraft dependency policy.
 -- version: 0.3.0
 --
 -- A package "builds foreign code" when it has a build-dependency on a native
@@ -27,6 +27,8 @@
 --      the gate when fewer than N were scanned.
 --   6. No workspace member outside an `admitted` entry's `only` reaches it,
 --      on any target (`cargo tree --target all`).
+--   7. Craft packages must be listed even when pure Rust. MailCraft may be
+--      reached only through maild dev-dependencies, on any target.
 -- Ported from cosmix check-no-gui.mix and check-no-gui-elf.mix.
 --
 -- Usage: mix tools/foreign_gate.mix [--list] [--locked] [--offline] [--elf BIN]... [--min-elf N]
@@ -66,6 +68,15 @@ if not $meta.ok then
   exit(2)
 end
 $doc = json_parse($meta.stdout)
+
+-- Inventory Craft packages across all features and targets. The native
+-- build-helper scan below still uses the default Linux resolve.
+$all_meta = run_argv(concat(["cargo", "metadata", "--format-version", "1", "--all-features", "--manifest-path", $root .. "/Cargo.toml"], $pass), {timeout: 900, max_output: 268435456})
+if not $all_meta.ok then
+  eprint("foreign_gate: cargo metadata --all-features failed\n" .. $all_meta.stderr)
+  exit(2)
+end
+$craft = $admission.craft_packages(json_parse($all_meta.stdout).packages)
 
 -- Use the resolved graph, not the manifests: a manifest also lists optional
 -- build-dependencies that no enabled feature turns on (signal-hook's cc).
@@ -107,13 +118,20 @@ fn closure($crate, $mode, $edges, $target)
 end
 
 $closures = {}
-if len(keys($admitted)) > 0 then
+$mailcraft = contains(values($craft), "MailCraft")
+if len(keys($admitted)) > 0 or $mailcraft then
   -- Every target: a cfg(target_*) edge on another platform still counts.
+  -- Cargo tree includes dev edges of the selected root, not its dependencies.
   for $member in $members
     $closures[$member] = closure($member, ["--all-features"], "normal,build,dev", "all")
   end
 end
-$fail = $admission.check($policy, $members, $closures)
+$maild_normal_build = {}
+if $mailcraft and contains($members, "maild") then
+  $maild_normal_build = closure("maild", ["--all-features"], "normal,build", "all")
+end
+$fail = concat($admission.check($policy, $members, $closures),
+  $admission.check_craft($policy, $craft, $closures, $maild_normal_build))
 $reach = {}
 for each $c in $strict
   if not contains($members, $c) then
@@ -174,9 +192,9 @@ if $short != nil then
 end
 
 if $list then
-  for each $f in sort(keys($foreign))
+  for each $f in sort(unique(concat(keys($foreign), keys($craft))))
     $status = $allow[$f] != nil ? "allow" : ($debt[$f] != nil ? "debt" : ($admitted[$f] != nil ? "admitted" : "UNLISTED"))
-    print($f .. "  via " .. $foreign[$f] .. "  " .. $status .. "  strict:" .. ($reach[$f] ?? " none"))
+    print($f .. "  via " .. ($foreign[$f] ?? $craft[$f]) .. "  " .. $status .. "  strict:" .. ($reach[$f] ?? " none"))
   end
   exit(0)
 end
@@ -187,7 +205,7 @@ for each $f in sort(keys($foreign))
   end
 end
 for each $f in sort(keys($debt))
-  if $foreign[$f] == nil then
+  if $foreign[$f] == nil and $craft[$f] == nil then
     print("note: debt entry " .. $f .. " is gone from the resolve; remove it from tools/foreign.conf.mix")
   end
 end
@@ -198,5 +216,5 @@ if len($fail) > 0 then
   end
   exit(1)
 end
-print("foreign_gate: " .. to_string(len(keys($foreign))) .. " foreign crate(s), all listed; strict " ..
+print("foreign_gate: " .. to_string(len(unique(concat(keys($foreign), keys($craft))))) .. " foreign crate(s), all listed; strict " ..
   join($strict, ", ") .. " clean")

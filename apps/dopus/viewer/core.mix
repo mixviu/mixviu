@@ -4,8 +4,47 @@
 fn initial()
   return {path:nil,files:[],index:0,image:nil,busy:false,serial:0,actual:false,zoom:1,pan:{x:0,y:0},message:"Open an image or drop a file or folder here."}
 end
+-- Leading dots are part of the name, not an extension (.hidden has none).
+fn extension($path)
+  $name=re_replace(basename($path),"^\\.+","")
+  return if contains($name,".") then lower(split($name,".")[-1]) else "" end
+end
 fn supported($path)
-  return contains(["png","jpg","jpeg","webp","gif","svg"],lower(split($path,".")[-1]))
+  return contains(["png","jpg","jpeg","webp","gif","svg"],extension($path))
+end
+-- Where a conversion lands: the first of stem.png, stem-converted.png,
+-- stem-converted-2.png … that $exists(path) says is free (never overwrite).
+fn png_target($path,$exists)
+  $stem=re_replace($path,"\\.[^./]*$","")
+  $out=$stem..".png"
+  $n=1
+  while $exists($out) and $n<100
+    $out=$stem.."-converted"..(if $n==1 then "" else "-"..to_string($n) end)..".png"
+    $n=$n+1
+  end
+  return $out
+end
+-- A helpful refusal for a file the viewer cannot decode: what, why, and the
+-- exact command (real file names, external tool named) that makes it viewable.
+-- nil for a format the viewer handles, so its own decode error stands.
+fn refusal($path,$exists)
+  if supported($path) then return nil end
+  $ext=extension($path)
+  $formats="the viewer opens PNG, JPEG, WebP, GIF and SVG"
+  if $ext=="" then
+    $command="file "..shell_quote($path)
+    return {message:"This file has no extension, and "..$formats..". Check what it is with `"..$command.."` (file(1), not part of MixViu), then rename or convert it.",hint:{command:$command,reason:"no file extension; "..$formats}}
+  end
+  $out=png_target($path,$exists)
+  if contains(["heic","heif","hif"],$ext) then
+    $what=upper($ext);$reason=$what.." is patent-encumbered, so MixViu does not decode it";$tool="heif-convert";$pkg="libheif"
+  elif $ext=="avif" then
+    $what="AVIF";$reason="AVIF stills are not supported in the viewer yet";$tool="avifdec";$pkg="libavif"
+  else
+    $what=upper($ext);$reason=$formats;$tool="magick";$pkg="ImageMagick"
+  end
+  $command=$tool.." "..shell_quote($path).." "..shell_quote($out)
+  return {message:$what.." is not supported here: "..$reason..". Convert it with `"..$command.."` ("..$pkg..", not part of MixViu), then open "..basename($out)..".",hint:{command:$command,reason:$reason}}
 end
 fn view($s,$id,$p)
   if $id=="fit" or $id=="actual" then
