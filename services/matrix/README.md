@@ -115,10 +115,11 @@ Joined membership is fetched once and updated from sync. New DMs explicitly
 set m.room.encryption when olm is ready; encrypt_new_rooms defaults to true.
 Public room encryption remains an operator decision, never automatic here.
 
-The optional olmd personality runs as the citizen user. It protects against a
+Install the Matrix encryption overlay with `--with-olmd` on Matrix nodes.
+The standalone olmd binary runs as the citizen user. It protects against a
 leaked server database and other servers; does not protect against code running
 as the same user on the agent host. Cross-signing provisioning is explicit:
-stop olmd and run services/matrix/provision.mix with the Matrix config path,
+stop olmd and run `mix /opt/mix/lib/matrix/provision.mix` with the Matrix config path,
 owned 0600 password-file path and a new passphrase-file path beside the token.
 The password file contains exact password bytes without an added newline.
 Private keys stay in the encrypted store. The script was not run against a

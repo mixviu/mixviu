@@ -2,10 +2,12 @@
 -- Offline olmd must be stopped while this explicitly invoked provisioner runs.
 -- Usage: mix provision.mix MATRIX_CONFIG PASSWORD_FILE PASSPHRASE_FILE
 -- Every secret is a 0600 file; arguments are paths, never secret values.
-$config = require("scripts/lib/config.mix")
-$client = require("scripts/lib/client.mix")
-$transport = require("scripts/lib/transport.mix")
+$config = require("lib/config.mix")
+$client = require("lib/client.mix")
+$transport = require("lib/transport.mix")
 if len(args()) != 3 then raise("USAGE", "provision.mix MATRIX_CONFIG PASSWORD_FILE PASSPHRASE_FILE") end
+$helper = mix_path("prefix", "bin/olmd")
+if not is_file($helper) then raise("OLM", "install the Matrix overlay with --with-olmd") end
 fn checked_secret($path)
   $s = stat($path, {follow_symlinks: false})
   if not $s.is_file or $s.is_symlink or $s.uid != uid() or $s.perm != 0o600 then raise("SECRET_FILE", "expected an owned regular 0600 file") end
@@ -35,8 +37,6 @@ try
   write_atomic($input, data_encode({user_id: $c.user_id, device_id: $who.device_id, token_file: $c.token_file, passphrase_file: $passphrase}), {mode: 0o600})
   -- The helper opens the same encrypted store and retains all private keys.
   -- Only signed public upload requests are written to the output file.
-  $helper = which("olmd")
-  if $helper == nil then raise("OLM", "olmd personality is not installed") end
   $r = run_argv([$helper, "--provision", $input, $output], {timeout: 30, max_output: 1024})
   if not $r.ok then raise("OLM", "offline cross-signing bootstrap refused") end
   for $request in json_parse(checked_secret($output)).requests
