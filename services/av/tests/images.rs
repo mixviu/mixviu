@@ -124,6 +124,127 @@ fn gif_round_trip() {
 }
 
 #[test]
+fn resize_keeps_hue_and_filters_premultiplied_alpha() {
+    let root = tempfile::tempdir().unwrap();
+    let file = fs::File::create(root.path().join("edge.png")).unwrap();
+    let mut enc = png::Encoder::new(file, 2, 1);
+    enc.set_color(png::ColorType::Rgba);
+    enc.write_header()
+        .unwrap()
+        .write_image_data(&[255, 0, 0, 255, 0, 0, 0, 0])
+        .unwrap();
+    ok(
+        &root,
+        &["convert", "edge.png", "pixel.png", "--max-size", "1"],
+    );
+    let p = pixel(&root.path().join("pixel.png"));
+    assert_eq!(p[..3], [255, 0, 0]);
+    assert!(p[3].abs_diff(128) <= 1);
+
+    png(&root.path().join("colour.png"), [190, 40, 90, 255], false);
+    ok(
+        &root,
+        &["convert", "colour.png", "small.png", "--max-size", "16"],
+    );
+    assert_eq!(pixel(&root.path().join("small.png")), [190, 40, 90, 255]);
+
+    ok(&root, &["convert", "edge.png", "alpha.gif"]);
+    let bytes = fs::read(root.path().join("alpha.gif")).unwrap();
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut gif = options.read_info(bytes.as_slice()).unwrap();
+    let rgba = &gif.read_next_frame().unwrap().unwrap().buffer;
+    assert_eq!(&rgba[..4], &[255, 0, 0, 255]);
+    assert_eq!(rgba[7], 0);
+}
+
+#[test]
+fn webp_orientation_is_baked_and_invalid_xmp_is_dropped() {
+    let root = tempfile::tempdir().unwrap();
+    let file = fs::File::create(root.path().join("oriented.webp")).unwrap();
+    let mut webp = image_webp::WebPEncoder::new(file);
+    webp.set_exif_metadata(
+        b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec(),
+    );
+    webp.set_xmp_metadata(vec![0xff]);
+    webp.encode(&[255, 0, 0, 0, 0, 255], 2, 1, image_webp::ColorType::Rgb8)
+        .unwrap();
+    let info = ok(&root, &["probe", "oriented.webp"]);
+    assert_eq!(info["exif"], true);
+    assert_eq!(info["xmp"], false);
+    ok(
+        &root,
+        &["convert", "oriented.webp", "upright.png", "--strip"],
+    );
+    let info = ok(&root, &["probe", "upright.png"]);
+    assert_eq!(info["width"], 1);
+    assert_eq!(info["height"], 2);
+    assert_eq!(
+        png_rgba(&fs::read(root.path().join("upright.png")).unwrap()),
+        [255, 0, 0, 255, 0, 0, 255, 255]
+    );
+}
+
+#[test]
+fn p3_pq_and_hlg_require_srgb_for_outputs_that_cannot_preserve_them() {
+    let root = tempfile::tempdir().unwrap();
+    for (input, primaries, transfer) in [("p3.png", 12, 13), ("pq.png", 9, 16), ("hlg.png", 9, 18)]
+    {
+        let file = fs::File::create(root.path().join(input)).unwrap();
+        let mut enc = png::Encoder::new(file, 16, 16);
+        enc.set_color(png::ColorType::Rgba);
+        let mut writer = enc.write_header().unwrap();
+        writer
+            .write_chunk(png::chunk::cICP, &[primaries, transfer, 0, 1])
+            .unwrap();
+        writer
+            .write_image_data(&[90, 119, 150, 255].repeat(256))
+            .unwrap();
+        writer.finish().unwrap();
+        for ext in ["jpg", "webp", "gif", "avif"] {
+            let output = format!("{input}.{ext}");
+            let refused = run(&root, &["convert", input, &output, "--json"]);
+            assert!(!refused.status.success(), "{input} {output}");
+            let hint: Value = serde_json::from_slice(&refused.stdout)
+                .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&refused.stderr)));
+            assert_eq!(
+                hint["hint"]["command"],
+                format!("av convert {input} {output} --srgb --json")
+            );
+            ok(&root, &["convert", input, &output, "--srgb", "--json"]);
+        }
+    }
+}
+
+#[test]
+fn render_codec_retry_keeps_the_video_output() {
+    let root = tempfile::tempdir().unwrap();
+    let output = run(
+        &root,
+        &[
+            "render",
+            "unused.json",
+            "--out",
+            "movie.mp4",
+            "--h264-crf",
+            "99",
+            "--json",
+        ],
+    );
+    let hint: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        hint["hint"]["command"],
+        "av render unused.json --out movie.mp4"
+    );
+    let retry = run(&root, &["render", "unused.json", "--out", "movie.mp4"]);
+    let diagnostic = String::from_utf8_lossy(&retry.stderr);
+    assert!(
+        diagnostic.contains("No such file") && !diagnostic.contains("missing --out"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
 fn options_and_batch() {
     let root = tempfile::tempdir().unwrap();
     png(&root.path().join("first.png"), [81, 103, 144, 255], true);
@@ -229,7 +350,7 @@ fn lossy_png_refusal() {
     let json: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         json["hint"]["command"],
-        "av convert 'picture one.jpg' 'out image.png'"
+        "av convert 'picture one.jpg' 'out image.png' --json"
     );
     assert!(
         json["hint"]["reason"]
@@ -314,8 +435,88 @@ fn video_image_jobs() {
     let bytes = fs::read(root.path().join("clip.gif")).unwrap();
     assert_eq!(craft_gif::scan(&bytes, 100).unwrap().loop_count, Some(3));
     ok(&root, &["convert", "clip.gif", "from-gif.mp4"]);
+    let refusal = run(
+        &root,
+        &[
+            "convert",
+            "clip.gif",
+            "still.jpg",
+            "--strip",
+            "--srgb",
+            "--json",
+        ],
+    );
+    let hint: Value = serde_json::from_slice(&refusal.stdout).unwrap();
+    assert_eq!(
+        hint["hint"]["command"],
+        "av convert clip.gif still.webm --json"
+    );
+    ok(&root, &["convert", "clip.gif", "still.webm", "--json"]);
     ok(&root, &["convert", "from-gif.mp4", "back.gif"]);
     assert_eq!(ok(&root, &["probe", "back.gif"])["animated"], true);
+}
+
+#[test]
+fn render_and_extract_bt709_colours_in_both_containers() {
+    let root = tempfile::tempdir().unwrap();
+    let expected = [190, 40, 90, 255];
+    png(&root.path().join("colour.png"), expected, false);
+    for video in ["bar.webm", "bar.mp4"] {
+        ok(
+            &root,
+            &[
+                "slideshow",
+                "colour.png",
+                video,
+                "--each",
+                "0.1s",
+                "--size",
+                "32x24",
+            ],
+        );
+        let output = format!("{video}.png");
+        ok(&root, &["frame", video, &output, "--at", "0"]);
+        let actual = pixel(&root.path().join(output));
+        assert!(
+            actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 7),
+            "{video}: {actual:?}"
+        );
+    }
+}
+
+#[test]
+fn gif_to_video_applies_the_animation_icc_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let mut bytes = Vec::new();
+    let mut gif = gif::Encoder::new(&mut bytes, 32, 24, &[64, 64, 64]).unwrap();
+    for _ in 0..2 {
+        gif.write_frame(&gif::Frame {
+            width: 32,
+            height: 24,
+            delay: 10,
+            buffer: vec![0; 32 * 24].into(),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    gif.into_inner().unwrap();
+    let icc = craft_cms::builtin::Builtin::LinearSrgb.profile().to_bytes();
+    let mut extension = b"\x21\xff\x0bICCRGBG1012".to_vec();
+    for block in icc.chunks(255) {
+        extension.push(block.len() as u8);
+        extension.extend_from_slice(block);
+    }
+    extension.push(0);
+    bytes.splice(19..19, extension);
+    fs::write(root.path().join("linear.gif"), bytes).unwrap();
+    ok(&root, &["convert", "linear.gif", "linear.webm"]);
+    ok(&root, &["frame", "linear.webm", "srgb.png", "--at", "0"]);
+    let actual = pixel(&root.path().join("srgb.png"));
+    // A quarter-scale linear sample becomes 137 in sRGB.
+    assert!(
+        actual[..3].iter().all(|p| p.abs_diff(137) <= 5),
+        "{actual:?}"
+    );
 }
 
 #[test]

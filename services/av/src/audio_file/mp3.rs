@@ -3,8 +3,8 @@ use craft_audio::{mp3, mpa};
 use craft_media::bitstream::BitReader;
 use std::borrow::Cow;
 
-// The gapless tag splits the total codec delay into the LAME encoder delay
-// and the conventional 529-sample decoder delay.
+// LAME's VbrTag.c stores encoder delay only. FFmpeg's mp3dec.c adds the
+// decoder's 529 samples to the head trim and subtracts them from the tail.
 const DECODER_DELAY: u32 = 529;
 
 pub(super) fn sniff(bytes: &[u8]) -> bool {
@@ -315,7 +315,9 @@ mod tests {
         for (quality, kind) in [(None, b"Info"), (Some(4), b"Xing")] {
             let bytes = encode(48_000, &[&pcm], 32, quality, &Tags::new()).unwrap();
             assert_eq!(&bytes[21..25], kind);
-            assert_eq!(&bytes[162..165], &[0x21, 0x02, 0x6f]); // 528 delay, 623 padding
+            let gapless = u32::from_be_bytes([0, bytes[162], bytes[163], bytes[164]]);
+            assert_eq!(gapless >> 12, 528); // craft's 1057-sample lag minus decoder delay
+            assert_eq!(gapless & 0xfff, 623);
             let (info, stream) = Stream::open(&bytes, Tags::new()).unwrap();
             assert_eq!(info.channels, 1);
             assert_eq!(info.frames, Some(1153));

@@ -12,6 +12,17 @@ mod mp3;
 mod tags;
 
 type Result<T> = media_audio::timeline::Result<T>;
+
+#[derive(Debug)]
+pub(super) struct OggOpus;
+
+impl std::fmt::Display for OggOpus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Ogg Opus reading is unsupported. Use the WAV master or convert with ffmpeg.")
+    }
+}
+
+impl std::error::Error for OggOpus {}
 pub(super) type Tags = BTreeMap<String, String>;
 pub(super) const TAG_FLAGS: &[&str] = &["--title", "--artist", "--album", "--date", "--comment"];
 pub(super) const FLAGS: &[&str] = &[
@@ -353,9 +364,11 @@ impl<'a> Source<'a> {
         }
         if bytes.starts_with(b"OggS") {
             let file = ogg::open(bytes)?;
-            let index = file
-                .stream_of(ogg::Codec::Vorbis)
-                .ok_or("Ogg: no Vorbis stream")?;
+            let index = match file.stream_of(ogg::Codec::Vorbis) {
+                Some(index) => index,
+                None if file.stream_of(ogg::Codec::Opus).is_some() => return Err(OggOpus.into()),
+                None => return Err("Ogg: no Vorbis stream".into()),
+            };
             let stream = &file.streams[index];
             if !stream.saw_eos {
                 return Err("Ogg: truncated Vorbis stream (missing end page)".into());

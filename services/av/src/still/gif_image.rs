@@ -11,7 +11,7 @@ pub struct Animation {
     pub width: u32,
     pub height: u32,
     pub frames: Vec<Frame>,
-    icc: Option<Vec<u8>>,
+    pub icc: Option<Vec<u8>>,
 }
 
 fn read_frames(bytes: &[u8], info: &craft_gif::Info, max_frames: usize) -> Result<Animation> {
