@@ -49,6 +49,95 @@ mod sizing_tests {
     use super::*;
 
     #[test]
+    fn placement_menu_rows_clear_the_top_bar() {
+        let mut state = State::new();
+        state.outputs = json!({"o":{"name":"o","width":1536,"height":864}});
+        state.look = Some(appearance::fixture("dark", 1.0));
+        for source in [
+            include_str!("../../../share/scenes/topbar/scene.mix"),
+            include_str!("../../../share/scenes/placement/scene.mix"),
+        ] {
+            state
+                .store
+                .request_mounted(
+                    SceneCommand::Load,
+                    "",
+                    &json!({"source":source}),
+                    Some(&SceneMount {
+                        output: "o",
+                        owner: "scenes",
+                        accepted_at: 1,
+                    }),
+                )
+                .unwrap();
+        }
+        state.holds.insert(
+            ("o".into(), "left".into()),
+            ("scenes".into(), Some("scene-placement".into())),
+        );
+        state.input("o", "left", PanelInput::Hold(true));
+        let bar = state.panel("o", "top");
+        bar.restore_thickness(40.0).unwrap();
+        let state = Arc::new(Mutex::new(state));
+        let (send, _receive) = tokio::sync::mpsc::unbounded_channel();
+        let mut program = Program {
+            edge: "left".into(),
+            state: state.clone(),
+            send,
+            views: BTreeMap::new(),
+            last: BTreeMap::new(),
+            cold: false,
+            cold_frame: false,
+        };
+        let ctx = egui::Context::default();
+        let mut info = SurfaceInfo {
+            output: Some("o".into()),
+            width: 440,
+            height: 864,
+            scale: 2.5,
+        };
+        for mode in [PanelMode::Hidden, PanelMode::Pinned, PanelMode::Docked] {
+            state.lock().unwrap().input("o", "top", PanelInput::SetMode(mode));
+            let presentation = program.presentation(&ctx, &info);
+            assert!(presentation.visible);
+            let (top, _, bottom, _) = presentation.margin.unwrap();
+            let reserved = if mode == PanelMode::Docked { 40 } else { 0 };
+            let screen_y = top + reserved;
+            info.height = (864 - screen_y - bottom) as u32;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(info.width as f32, info.height as f32),
+                )),
+                ..Default::default()
+            };
+            raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(info.scale);
+            let mut frame = ctx.run_ui(raw, |ui| program.show(ui, &info));
+            frame.textures_delta.clear();
+            let rows = &program.views["o"].1.layout().nodes;
+            let above = rows["above"];
+            let all = rows["all"];
+            assert!(
+                above.height() > 0.0 && all.height() > 0.0 && above.bottom() <= all.top(),
+                "{mode:?}: above={above:?}, all={all:?}"
+            );
+            let visible_from = if mode == PanelMode::Hidden { 0.0 } else { 40.0 };
+            assert_eq!(screen_y as f32, visible_from, "{mode:?}: popup origin");
+            for (label, row) in [("Keep above", above), ("On all workspaces", all)] {
+                assert!(
+                    frame.shapes.iter().any(|shape| {
+                        matches!(&shape.shape, egui::Shape::Text(text)
+                            if text.galley.text().ends_with(label)
+                                && row.contains(text.pos + text.galley.size() * 0.5)
+                                && shape.clip_rect.contains(text.pos + text.galley.size() * 0.5))
+                    }),
+                    "{mode:?}: missing visible label {label}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn fixed_bars_keep_live_thickness_across_frames() {
         for edge in ["top", "bottom"] {
             let mut state = State::new();

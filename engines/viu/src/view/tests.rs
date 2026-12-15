@@ -314,52 +314,6 @@ fn runtime(source: &str, size: (u32, u32)) -> UiRuntime<SceneUi> {
     rt
 }
 
-#[test]
-fn placement_menu_draws_both_rows() {
-    let source = include_str!("../../../../share/scenes/placement/scene.mix");
-    let mut view = SceneUi::with_look(
-        content(source, None, false),
-        crate::appearance::fixture("dark", 1.0),
-    );
-    let ctx = egui::Context::default();
-    let mut output = egui::FullOutput::default();
-    for time in [0.0, 0.1, 1.0] {
-        let mut raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(550.0, 965.0),
-            )),
-            time: Some(time),
-            ..Default::default()
-        };
-        raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(2.0);
-        output = ctx.run_ui(raw, |ui| {
-            let (content, _) = crate::panels::inner_edge("left", ui.max_rect());
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content));
-            child.set_clip_rect(ui.clip_rect().intersect(content));
-            view.show(&mut child, &mut Vec::new());
-        });
-        output.textures_delta.clear();
-    }
-    let above = view.layout().nodes["above"];
-    let all = view.layout().nodes["all"];
-    assert!(
-        above.height() > 0.0 && all.height() > 0.0 && above.bottom() <= all.top(),
-        "placement rows overlap or collapse: above={above:?}, all={all:?}"
-    );
-    for (label, row) in [("Keep above", above), ("On all workspaces", all)] {
-        assert!(
-            output.shapes.iter().any(|shape| {
-                matches!(&shape.shape, egui::Shape::Text(text)
-                    if text.galley.text().ends_with(label)
-                        && row.contains(text.pos + text.galley.size() * 0.5)
-                        && shape.clip_rect.contains(text.pos + text.galley.size() * 0.5))
-            }),
-            "missing visible label {label}"
-        );
-    }
-}
-
 fn padding_scene(family: &str, ports: serde_json::Value, child: serde_json::Value) -> String {
     let mut root = json!({"widget":family,"fill":true,"align":"stretch","children":["child"]});
     root.as_object_mut()
