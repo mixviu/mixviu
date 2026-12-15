@@ -514,7 +514,13 @@ fn audio_m4a_masters_probes_and_decodes() {
     fs::rename(root.join("segments.m4a"), nested.join("segments.m4a")).unwrap();
     let error = refusal(
         root,
-        &["decode", "nested/segments.m4a", "--wav", "segments.wav", "--json"],
+        &[
+            "decode",
+            "nested/segments.m4a",
+            "--wav",
+            "segments.wav",
+            "--json",
+        ],
         "unsupported AAC edit list",
     );
     let nested_hint: Value = serde_json::from_slice(&error.stdout).unwrap();

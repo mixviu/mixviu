@@ -220,7 +220,9 @@ fn webp(bytes: &[u8]) -> Result<Picture> {
     let mut image = from_web_pixels(width, height, pixels, decoder.has_alpha())?;
     image.icc = decoder.icc_profile()?;
     image.meta.exif = decoder.exif_metadata()?.map(webp_exif);
-    image.meta.xmp = decoder.xmp_metadata()?.and_then(|xmp| String::from_utf8(xmp).ok());
+    image.meta.xmp = decoder
+        .xmp_metadata()?
+        .and_then(|xmp| String::from_utf8(xmp).ok());
     image.upright(true);
     Ok(Picture {
         image,
@@ -266,12 +268,8 @@ pub fn resize(image: &mut Image, (width, height): (u32, u32)) -> Result<()> {
             let associate = |c| ((u16::from(c) * alpha + 127) / 255) as u8;
             (*r, *g, *b) = (associate(*b), associate(*g), associate(*r));
         }
-        let pixels = media_frame::Bgra::new(
-            image.width() as usize,
-            image.height() as usize,
-            bgra,
-        )?
-        .resample(width as usize, height as usize)?;
+        let pixels = media_frame::Bgra::new(image.width() as usize, image.height() as usize, bgra)?
+            .resample(width as usize, height as usize)?;
         let mut rgba = pixels.pixels().to_vec();
         for [b, g, r, a] in rgba.as_chunks_mut::<4>().0 {
             let alpha = u16::from(*a);
@@ -298,13 +296,31 @@ pub fn colour_refusal(image: &Image, format: Format, resizing: bool) -> Option<&
     if image.sample == SampleType::F32
         || image.cicp.is_some_and(|c| {
             (writes_rgb && c.is_hdr())
-                || (format != Format::Png && image.icc.is_none()
+                || (format != Format::Png
+                    && image.icc.is_none()
                     && (!matches!(c.primaries, 1 | 2) || !matches!(c.transfer, 2 | 13)))
         })
     {
         return Some("This output cannot preserve the input colour description");
     }
     None
+}
+
+#[cfg(all(test, feature = "image-jpeg"))]
+#[test]
+fn cmyk_profile_is_refused_for_every_rgb_output_until_converted() {
+    let mut image = Image::from_u8(1, 1, ChannelLayout::Cmyk, vec![20, 110, 200, 5]).unwrap();
+    image.icc = Some(craft_cms::builtin::COATED_CMYK_ICC.to_vec());
+    let formats = [Format::Png, Format::Jpeg, Format::Webp, Format::Gif, Format::Avif];
+    for format in formats {
+        assert!(colour_refusal(&image, format, false).is_some());
+    }
+    srgb(&mut image).unwrap();
+    assert_eq!(image.layout, ChannelLayout::Rgba);
+    assert!(image.icc.is_none());
+    for format in formats {
+        assert!(colour_refusal(&image, format, false).is_none());
+    }
 }
 
 pub fn srgb(image: &mut Image) -> Result<()> {

@@ -211,7 +211,9 @@ fn video_frame(p: &Dav1dPicture) -> Result<DecodedFrame, Error> {
         }
     }
 
-    let seq = p.seq_hdr.ok_or_else(|| Error("missing AV1 sequence header".into()))?;
+    let seq = p
+        .seq_hdr
+        .ok_or_else(|| Error("missing AV1 sequence header".into()))?;
     // SAFETY: the live picture holds a reference to this header.
     let seq = unsafe { seq.as_ref() };
     Ok(DecodedFrame {

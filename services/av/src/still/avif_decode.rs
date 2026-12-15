@@ -818,7 +818,9 @@ fn render(
         let description = (p.w, p.h, p.bits, p.mono, p.cicp);
         let (tw, th, ..) = *first.get_or_insert(description);
         if first != Some(description) {
-            return Err(bad("grid tiles differ in size, bit depth, monochrome or colour description"));
+            return Err(bad(
+                "grid tiles differ in size, bit depth, monochrome or colour description",
+            ));
         }
         if tw.saturating_mul(cols as usize) < canvas.w
             || th.saturating_mul(rows as usize) < canvas.h

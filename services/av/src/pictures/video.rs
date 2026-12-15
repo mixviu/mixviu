@@ -96,13 +96,8 @@ fn picture(frame: &media_av1::DecodedFrame) -> Result<Image> {
         let r = 2.0 * (1.0 - kr) * cr;
         let b = 2.0 * (1.0 - kb) * cb;
         pixels.extend(
-            [
-                y + r,
-                y - (kb * b + kr * r) / kg,
-                y + b,
-                255.0,
-            ]
-            .map(|c| c.round().clamp(0.0, 255.0) as u8),
+            [y + r, y - (kb * b + kr * r) / kg, y + b, 255.0]
+                .map(|c| c.round().clamp(0.0, 255.0) as u8),
         );
     }
     still::rgba(width, height, pixels)
@@ -448,10 +443,7 @@ pub fn gif_to_video(input: &Path, output: &Path, dry: bool) -> Result<u8> {
     let slides = decoded.frames.into_iter().map(|frame| {
         let mut image = still::rgba(decoded.width, decoded.height, frame.rgba)?;
         image.icc = decoded.icc.clone();
-        Ok((
-            image,
-            u64::from(frame.delay_ms.max(20)) * 1_000_000,
-        ))
+        Ok((image, u64::from(frame.delay_ms.max(20)) * 1_000_000))
     });
     render(output, None, slides)
 }
@@ -545,13 +537,22 @@ mod tests {
         let rgb = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
         let frame = rgb.concat();
         let mut bytes = Vec::new();
-        write_clip(&mut bytes, &[(3, 1, frame.clone()), (3, 1, frame.clone())], 12, 3).unwrap();
+        write_clip(
+            &mut bytes,
+            &[(3, 1, frame.clone()), (3, 1, frame.clone())],
+            12,
+            3,
+        )
+        .unwrap();
         let mut options = gif::DecodeOptions::new();
         options.set_color_output(gif::ColorOutput::RGBA);
         let mut decoder = options.read_info(bytes.as_slice()).unwrap();
         assert_eq!(decoder.global_palette().unwrap().len(), 12);
         for _ in 0..2 {
-            assert_eq!(decoder.read_next_frame().unwrap().unwrap().buffer.as_ref(), frame);
+            assert_eq!(
+                decoder.read_next_frame().unwrap().unwrap().buffer.as_ref(),
+                frame
+            );
         }
         assert!(decoder.read_next_frame().unwrap().is_none());
     }

@@ -368,7 +368,14 @@ fn convert(args: &Args) -> Result<u8> {
                 args.convert_command(
                     input,
                     &path,
-                    &["--quality", "--lossless", "--max-size", "--size", "--strip", "--srgb"],
+                    &[
+                        "--quality",
+                        "--lossless",
+                        "--max-size",
+                        "--size",
+                        "--strip",
+                        "--srgb",
+                    ],
                     None,
                 )
             } else {
@@ -391,9 +398,14 @@ fn convert(args: &Args) -> Result<u8> {
         }
         let target = size.or_else(|| max.map(|cap| still::fit(image.width(), image.height(), cap)));
         if let Some(reason) = still::colour_refusal(
-            &image, format, target.is_some_and(|dims| dims != (image.width(), image.height())),
+            &image,
+            format,
+            target.is_some_and(|dims| dims != (image.width(), image.height())),
         ) {
-            return hint::refuse(reason, args.convert_command(input, output, &[], Some("--srgb")));
+            return hint::refuse(
+                reason,
+                args.convert_command(input, output, &[], Some("--srgb")),
+            );
         }
         if let Some(target) = target {
             still::resize(&mut image, target)?;

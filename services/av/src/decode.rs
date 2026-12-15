@@ -175,7 +175,10 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
                 return crate::hint::refuse(
                     error.to_string(),
                     crate::hint::command([
-                        OsStr::new("ffmpeg"), OsStr::new("-i"), &input, wav.as_os_str()
+                        OsStr::new("ffmpeg"),
+                        OsStr::new("-i"),
+                        &input,
+                        wav.as_os_str(),
                     ]),
                 );
             }
