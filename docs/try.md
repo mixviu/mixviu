@@ -92,8 +92,9 @@ After both checks succeed:
 
 ```text
 chmod +x mix-static-1.0.0-preview.1-x86_64-linux
-sudo ./mix-static-1.0.0-preview.1-x86_64-linux try-mixviu.mix --release-dir . --trust-file ./allowed_signers --dry-run
-sudo ./mix-static-1.0.0-preview.1-x86_64-linux try-mixviu.mix --release-dir . --trust-file ./allowed_signers start
+ln -s mix-static-1.0.0-preview.1-x86_64-linux mix-static
+sudo ./mix-static try-mixviu.mix --release-dir . --trust-file ./allowed_signers --dry-run
+sudo ./mix-static try-mixviu.mix --release-dir . --trust-file ./allowed_signers start
 ```
 
 Both release options are required. The plan warns that it uses a lab key, and

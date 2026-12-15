@@ -20,10 +20,10 @@ try
   -- PATH shims are confined to this fixture process and refuse mutations.
   mkdir($tmp .. "/shim")
   $fixture_pkg = load_data("etc/release/deps.conf.mix").desktop[0]
-  write_file($tmp .. "/shim/ldd", "#!" .. $mix .. "\nprint(\"libc.so.6 => /usr/lib/libc.so.6 (0x0)\")\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[0])) then print(\"fixture => \" .. args()[0] .. \" (0x0)\") end\n")
-  write_file($tmp .. "/shim/pacman", "#!" .. $mix .. "\nif args()[0] == \"-Qoq\" then\n  print(if ends_with(args()[1],\"/libc.so.6\") then \"glibc\" else " .. json_encode($fixture_pkg) .. " end)\n  exit(0)\nend\nif args()[0] == \"-T\" then\n  if is_file(" .. json_encode($tmp .. "/missing") .. ") then print(" .. json_encode($fixture_pkg) .. "); exit(127) end\n  exit(0)\nend\nraise(\"TEST\",\"fixture refuses package mutations\")\n")
+  write_file($tmp .. "/shim/ldd", "#!" .. $mix .. "\nprint(\"libc.so.6 => /usr/lib/libc.so.6 (0x0)\")\nif basename(args()[0]) == \"mix\" then print(\"/lib64/ld-linux-x86-64.so.2 => /usr/lib/ld-linux-x86-64.so.2 (0x0)\") end\nif basename(args()[0]) == \"mixd\" then print(\"/usr/lib/ld-linux-x86-64.so.2 (0x0)\") end\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[0])) then print(\"fixture => \" .. args()[0] .. \" (0x0)\") end\n")
+  write_file($tmp .. "/shim/pacman", "#!" .. $mix .. "\nif args()[0] == \"-Qoq\" then\n  print(if contains([\"libc.so.6\",\"ld-linux-x86-64.so.2\"],basename(args()[1])) then \"glibc\" else " .. json_encode($fixture_pkg) .. " end)\n  exit(0)\nend\nif args()[0] == \"-T\" then\n  if is_file(" .. json_encode($tmp .. "/missing") .. ") then print(" .. json_encode($fixture_pkg) .. "); exit(127) end\n  exit(0)\nend\nraise(\"TEST\",\"fixture refuses package mutations\")\n")
   chmod($tmp .. "/shim/ldd",0o755)
-  write_file($tmp .. "/shim/readelf", "#!" .. $mix .. "\nprint(\" 0x1 (NEEDED) Shared library: [libc.so.6]\")\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[1])) then print(\" 0x1 (NEEDED) Shared library: [fixture]\") end\n")
+  write_file($tmp .. "/shim/readelf", "#!" .. $mix .. "\nprint(\" 0x1 (NEEDED) Shared library: [libc.so.6]\")\nif contains([\"mix\",\"mixd\"],basename(args()[1])) then print(\" 0x1 (NEEDED) Shared library: [ld-linux-x86-64.so.2]\") end\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[1])) then print(\" 0x1 (NEEDED) Shared library: [fixture]\") end\n")
   chmod($tmp .. "/shim/readelf",0o755)
   chmod($tmp .. "/shim/pacman",0o755)
   export PATH = $tmp .. "/shim:" .. env("PATH")
