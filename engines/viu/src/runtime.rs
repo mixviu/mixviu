@@ -97,7 +97,10 @@ mod sizing_tests {
             scale: 2.5,
         };
         for mode in [PanelMode::Hidden, PanelMode::Pinned, PanelMode::Docked] {
-            state.lock().unwrap().input("o", "top", PanelInput::SetMode(mode));
+            state
+                .lock()
+                .unwrap()
+                .input("o", "top", PanelInput::SetMode(mode));
             let presentation = program.presentation(&ctx, &info);
             assert!(presentation.visible);
             let (top, _, bottom, _) = presentation.margin.unwrap();
@@ -111,7 +114,10 @@ mod sizing_tests {
                 )),
                 ..Default::default()
             };
-            raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(info.scale);
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(info.scale);
             let mut frame = ctx.run_ui(raw, |ui| program.show(ui, &info));
             frame.textures_delta.clear();
             let rows = &program.views["o"].1.layout().nodes;
@@ -553,7 +559,9 @@ impl State {
             return 0;
         };
         let snap = panel.snapshot();
-        if !snap.mapped || snap.exclusive_zone_px > 0.0 || self.effective_page(output, name).is_none()
+        if !snap.mapped
+            || snap.exclusive_zone_px > 0.0
+            || self.effective_page(output, name).is_none()
         {
             return 0;
         }
