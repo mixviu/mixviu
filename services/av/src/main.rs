@@ -176,11 +176,23 @@ fn main() -> ExitCode {
         }
         let tagged = matches!(ext, Some("mp3" | "flac" | "ogg"));
         for (flag, _) in &audio_options {
-            let (needed, reason) = match audio_file::option_extension(flag) {
-                Some(needed) if command == "render" || ext != Some(needed) => {
+            let option_ext = audio_file::option_extension(flag);
+            let (needed, reason) = match option_ext {
+                _ if command == "render" => {
+                    let action = if option_ext.is_some() {
+                        "does not apply standalone audio codec settings"
+                    } else {
+                        "does not write audio tags"
+                    };
+                    (
+                        option_ext.unwrap_or("mp3"),
+                        format!("{flag} is an audio option. av render {action}. The alternative requires an audio timeline."),
+                    )
+                }
+                Some(needed) if ext != Some(needed) => {
                     (needed, format!("{flag} requires .{needed} output"))
                 }
-                None if command == "render" || !tagged => (
+                None if !tagged => (
                     "mp3",
                     format!(
                         "{flag} requires .mp3, .flac or .ogg output (MP4 tag writing is unavailable)"

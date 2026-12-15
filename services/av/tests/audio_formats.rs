@@ -420,18 +420,22 @@ fn mismatches_print_copyable_commands_and_receipts() {
 #[test]
 fn render_audio_options_offer_a_working_audio_command() {
     let root = fixture();
+    let refused = run(
+        root.path(),
+        &[
+            "render",
+            "audio.json",
+            "--out",
+            "mix.mp3",
+            "--title",
+            "Coast",
+        ],
+    );
+    let diagnostic = String::from_utf8_lossy(&refused.stderr);
+    assert!(diagnostic.contains("--title is an audio option. av render does not write audio tags."));
+    assert!(diagnostic.contains("The alternative requires an audio timeline."));
     refusal_hint(
-        run(
-            root.path(),
-            &[
-                "render",
-                "audio.json",
-                "--out",
-                "mix.mp4",
-                "--title",
-                "Coast",
-            ],
-        ),
+        refused,
         "av audio audio.json --out mix.mp3 --title Coast",
     );
     receipt(run(
