@@ -159,6 +159,8 @@ pub struct Gesture {
     last_click: Option<(f64, Pos2)>,
 }
 
+const WHEEL_GESTURE_GAP: f64 = 0.3;
+
 /// Each slider observes wheel events even outside its bounds. A gesture
 /// beginning in the surrounding scroll area cannot be taken over on hover.
 #[derive(Clone, Copy, Default)]
@@ -171,7 +173,8 @@ struct WheelLatch {
 impl WheelLatch {
     fn feed(&mut self, time: f64, phase: egui::TouchPhase, eligible: bool) -> bool {
         if phase == egui::TouchPhase::Start
-            || (!self.active && self.last.is_none_or(|last| time - last > 0.3))
+            || (!self.active
+                && self.last.is_none_or(|last| time - last > WHEEL_GESTURE_GAP))
         {
             self.owns = eligible;
         }
@@ -382,7 +385,8 @@ impl Widget for Slider<'_> {
                             &Chrome::of(ui.ctx()).style,
                         );
                     }
-                    if !latch.feed(time, *phase, hovered && focused && wheel.is_some())
+                    let eligible = delta.y != 0.0 && hovered && focused && wheel.is_some();
+                    if !latch.feed(time, *phase, eligible)
                         || !focused
                         || delta.y == 0.0
                     {
@@ -449,8 +453,11 @@ impl Widget for Slider<'_> {
         }
         ui.data_mut(|d| d.insert_temp(id, gesture));
         ui.data_mut(|d| d.insert_temp(wheel_id, latch));
+        // Keep the vertical tail of egui's smoothed scroll with its owner.
         if stepped_wheel
-            || (latch.owns && focused && latch.last.is_some_and(|last| time - last <= 0.3))
+            || (latch.owns
+                && focused
+                && latch.last.is_some_and(|last| time - last <= WHEEL_GESTURE_GAP))
         {
             // The slider took the wheel: the area around it does not scroll.
             ui.input_mut(|i| {
@@ -686,63 +693,92 @@ mod tests {
 
     #[test]
     fn wheel_in_a_prefs_style_scrolling_list_requires_focus_and_keeps_its_owner() {
+        use egui::TouchPhase::{Move, Start};
+
         let ctx = egui::Context::default();
         let mut value = 50.0;
         let mut rect = Rect::NOTHING;
-        let mut frame = |time: f64, pointer: Pos2, wheel: bool, focus: bool| {
+        let mut frame = |time: f64, pointer: Pos2, wheel, focus, enabled| {
             let mut offset = 0.0;
+            let mut horizontal_passed = false;
+            let mut events = vec![Event::PointerMoved(pointer)];
+            if let Some((phase, delta)) = wheel {
+                events.push(Event::MouseWheel {
+                    source: egui::MouseWheelSource::Unknown,
+                    phase,
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
             ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
                     time: Some(time),
-                    events: [
-                        vec![Event::PointerMoved(pointer)],
-                        if wheel {
-                            vec![Event::MouseWheel {
-                                source: egui::MouseWheelSource::Unknown,
-                                phase: egui::TouchPhase::Move,
-                                unit: egui::MouseWheelUnit::Point,
-                                delta: vec2(0.0, -12.0),
-                                modifiers: egui::Modifiers::NONE,
-                            }]
-                        } else {
-                            vec![]
-                        },
-                    ]
-                    .concat(),
+                    events,
                     ..Default::default()
                 },
                 |ui| {
                     let shown = egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.label("Preferences");
-                        let response = ui.add(Slider::new(&mut value, 0.0..=100.0).wheel(1.0));
+                        let response =
+                            ui.add_enabled(enabled, Slider::new(&mut value, 0.0..=100.0).wheel(1.0));
                         rect = response.rect;
                         if focus {
                             response.request_focus();
                         }
+                        horizontal_passed = ui.input(|input| {
+                            input.smooth_scroll_delta.x < 0.0
+                                && input.events.iter().any(|event| {
+                                    matches!(event, Event::MouseWheel { delta, .. } if *delta == vec2(-12.0, 0.0))
+                                })
+                        });
                         ui.add_space(800.0);
                     });
                     offset = shown.state.clamped_offset().y;
                 },
             )
             .drop_without_applying_deltas();
-            (value, rect, offset)
+            (value, rect, offset, horizontal_passed)
         };
-        let (_, slider, _) = frame(0.0, Pos2::ZERO, false, false);
-        frame(0.01, slider.center(), false, false);
-        let (value, _, offset) = frame(0.02, slider.center(), true, false);
+        let vertical = vec2(0.0, -12.0);
+        let horizontal = vec2(-12.0, 0.0);
+        let (_, slider, _, _) = frame(0.0, Pos2::ZERO, None, false, true);
+        frame(0.01, slider.center(), None, false, true);
+        let (value, _, offset, _) = frame(0.02, slider.center(), Some((Move, vertical)), false, true);
         assert_eq!(value, 50.0);
         assert!(offset > 0.0, "unfocused slider lets the list scroll");
-        let (_, slider, _) = frame(1.0, slider.center(), false, true);
-        frame(1.01, slider.center(), false, true);
-        let (value, _, offset_before) = frame(1.02, slider.center(), true, true);
+        let (_, slider, _, _) = frame(1.0, slider.center(), None, true, true);
+        frame(1.01, slider.center(), None, true, true);
+        let (value, _, offset_before, _) =
+            frame(1.02, slider.center(), Some((Start, vertical)), true, true);
         assert_eq!(value, 49.0, "a focused slider takes a fresh gesture");
-        let (value, _, offset_after) = frame(1.03, pos2(200.0, 150.0), true, true);
+        let (value, _, _, horizontal_passed) =
+            frame(1.03, slider.center(), Some((Move, horizontal)), true, true);
+        assert_eq!(value, 49.0);
+        assert!(horizontal_passed, "a slider-owned gesture passes horizontal input through");
+        let (value, _, offset_after, _) =
+            frame(1.04, pos2(200.0, 150.0), Some((Move, vertical)), true, true);
         assert_eq!(
             value, 48.0,
             "the wheel stays with the slider outside its bounds"
         );
         assert_eq!(offset_before, offset_after);
+
+        let (value, _, disabled_offset, _) =
+            frame(1.05, slider.center(), Some((Start, vertical)), false, false);
+        assert_eq!(value, 48.0, "a disabled slider leaves the value alone");
+        assert!(disabled_offset > offset_after, "a disabled slider lets the list scroll");
+
+        let (_, slider, _, _) = frame(2.0, slider.center(), None, true, true);
+        frame(2.01, slider.center(), None, true, true);
+        let (value, _, before_vertical, _) =
+            frame(2.02, slider.center(), Some((Start, horizontal)), true, true);
+        let (after_horizontal_start, _, after_vertical, _) =
+            frame(2.03, slider.center(), Some((Move, vertical)), true, true);
+        assert_eq!(after_horizontal_start, value, "a horizontal start cannot latch");
+        assert!(after_vertical > before_vertical, "vertical input stays with the list");
+
         let mut latch = WheelLatch::default();
         assert!(!latch.feed(1.0, egui::TouchPhase::Move, false));
         assert!(

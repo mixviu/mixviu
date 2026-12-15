@@ -127,8 +127,8 @@ pub fn describe(app: &str) -> Vec<Value> {
         ),
         (
             "ui.click",
-            json!({"label":"string (or id or key)","id":"node id as decimal text (or label or key)","key":"stable scene id (or label or id)","within":"optional ancestor scene key or label","index":"optional zero-based match in reading order","button":"optional primary|secondary|middle","double":"optional bool","trace":"optional bool: also answer passes, each pass's input events and hit test"}),
-            "Move to a node's centre, then press and release there in one pass; a label names a control before a tooltip or label that repeats it; answers with the resulting menu and focus",
+            json!({"label":"exact, case-sensitive label or placeholder","id":"node id as decimal text or unsigned integer","key":"exact stable scene id","within":"optional scope, matched by key first, then by label if no key matches","index":"optional zero-based match in reading order","button":"optional primary|secondary|middle","double":"optional bool","trace":"optional bool: also answer passes, each pass's input events and hit test"}),
+            "Give exactly one of label, id and key. Move to the node's centre, then press and release there in one pass. When a label matches a control, only controls count. Answers with the resulting menu and focus.",
             false,
         ),
         (
@@ -1715,9 +1715,13 @@ impl Drive {
         self.nodes().get(&focus).map(|node| node.role())
     }
 
-    /// The node `target` names: by id, or the one node with that label (or,
-    /// failing any label, that placeholder).
+    /// Resolve a click target, requiring a unique match.
     fn find(&self, target: &Target) -> Result<(NodeId, &Node), String> {
+        self.find_optional(target)?
+            .ok_or_else(|| format!("no node matches {target:?}"))
+    }
+
+    fn find_optional(&self, target: &Target) -> Result<Option<(NodeId, &Node)>, String> {
         let nodes = self.nodes();
         if nodes.is_empty() {
             return Err("no frame has been drawn yet".into());
@@ -1729,11 +1733,11 @@ impl Drive {
                 index,
             } => {
                 let scope = if let Some(within) = within {
-                    Some(
-                        self.find(&Target::Key(within.clone()))
-                            .or_else(|_| self.find(&Target::Label(within.clone())))?
-                            .0,
-                    )
+                    let (id, _) = match self.find_optional(&Target::Key(within.clone()))? {
+                        Some(node) => node,
+                        None => self.find(&Target::Label(within.clone()))?,
+                    };
+                    Some(id)
                 } else {
                     None
                 };
@@ -1771,7 +1775,9 @@ impl Drive {
                     ordered.retain(|(_, n)| actionable(n.role()));
                 }
                 if let Some(index) = index {
-                    ordered.get(*index).copied().into_iter().collect()
+                    return ordered.get(*index).copied().map(Some).ok_or_else(|| {
+                        format!("index {index} of {} matches", ordered.len())
+                    });
                 } else {
                     ordered
                 }
@@ -1809,8 +1815,8 @@ impl Drive {
             }
         };
         match &found[..] {
-            [one] => Ok(*one),
-            [] => Err(format!("no node matches {target:?}")),
+            [one] => Ok(Some(*one)),
+            [] => Ok(None),
             many => {
                 let ids: Vec<String> = many.iter().map(|(id, _)| node_id(*id)).collect();
                 Err(format!(

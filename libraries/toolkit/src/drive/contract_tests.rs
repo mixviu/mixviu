@@ -8,14 +8,19 @@ fn scene_keys_and_scoped_labels_round_trip_in_reading_order() {
     install(&ctx, "fixture");
     for _ in 0..3 {
         ctx.run_ui(RawInput::default(), |ui| {
-            for key in ["save", "export"] {
-                ui.push_id(key, |ui| {
-                    ui.ctx()
-                        .accesskit_node_builder(ui.unique_id(), |n| n.set_author_id(key));
+            for (i, key) in ["save", "export", "repeated", "repeated"].into_iter().enumerate() {
+                ui.push_id(i, |ui| {
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                        n.set_author_id(key);
+                        if key == "save" {
+                            n.set_label("Save controls");
+                        }
+                    });
                     let _ = ui.button("OK");
                     let _ = ui.button("OK");
                 });
             }
+            ui.label("repeated");
         })
         .drop_without_applying_deltas();
     }
@@ -37,6 +42,24 @@ fn scene_keys_and_scoped_labels_round_trip_in_reading_order() {
         let all = answer.body["nodes"].as_array().unwrap();
         let oks: Vec<_> = all.iter().filter(|n| n["label"] == "OK").collect();
         assert_eq!(node_id(id), oks[1]["id"].as_str().unwrap());
+        let Job::Click { target, .. } =
+            click(&json!({"label":"OK","within":"Save controls","index":1})).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(drive.find(&target).unwrap().0, id);
+        for (within, index, expected) in [
+            ("save", 2, "index 2 of 2 matches"),
+            ("repeated", 0, "2 nodes match Key"),
+        ] {
+            let Job::Click { target, .. } =
+                click(&json!({"label":"OK","within":within,"index":index})).unwrap()
+            else {
+                panic!()
+            };
+            let error = drive.find(&target).err().unwrap();
+            assert!(error.starts_with(expected), "{error}");
+        }
         assert!(drive.find(&Target::Label("OK".into())).is_err());
         assert!(click(&json!({"key":"save", "index":-1})).is_err());
     });
