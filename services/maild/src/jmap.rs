@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use axum::extract::{Json, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::sse::{Event, Sse};
 
@@ -200,6 +200,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     );
     capabilities.insert(CAPABILITY_MAIL.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_SUBMISSION.into(), serde_json::json!({}));
+    capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
 
     let mut account_caps = HashMap::new();
@@ -222,6 +223,13 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
         }),
     );
     account_caps.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
+    account_caps.insert(
+        CAPABILITY_CONTACTS.into(),
+        serde_json::json!({
+            "maxAddressBooksPerCard": null,
+            "mayCreateAddressBook": true,
+        }),
+    );
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -237,6 +245,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     let mut primary = HashMap::new();
     primary.insert(CAPABILITY_MAIL.into(), acct.clone());
     primary.insert(CAPABILITY_SUBMISSION.into(), acct.clone());
+    primary.insert(CAPABILITY_CONTACTS.into(), acct.clone());
     primary.insert(CAPABILITY_PIM.into(), acct);
 
     let state_val = session_state(&username, &accounts, &capabilities);
@@ -263,8 +272,8 @@ fn session_state(
     accounts: &HashMap<String, AccountInfo>,
     capabilities: &HashMap<String, serde_json::Value>,
 ) -> String {
-    // Value's ordered maps make this independent of HashMap iteration order.
-    let visible = serde_json::json!([username, accounts, capabilities]);
+    let mut visible = serde_json::json!([username, accounts, capabilities]);
+    visible.sort_all_objects();
     blake3::hash(visible.to_string().as_bytes())
         .to_hex()
         .to_string()
@@ -549,10 +558,10 @@ fn download_headers(
     let mime = params
         .accept
         .as_deref()
-        .filter(|v| valid_media_type(v))
-        .unwrap_or("application/octet-stream");
+        .and_then(parse_media_type)
+        .unwrap_or_else(|| HeaderValue::from_static("application/octet-stream"));
     let headers = response.headers_mut();
-    headers.insert("content-type", mime.parse().expect("validated media type"));
+    headers.insert("content-type", mime);
     headers.insert(
         "content-disposition",
         disposition.parse().expect("ASCII RFC 5987 value"),
@@ -568,7 +577,7 @@ fn download_headers(
     response
 }
 
-fn valid_media_type(value: &str) -> bool {
+fn parse_media_type(value: &str) -> Option<HeaderValue> {
     fn token(b: u8) -> bool {
         b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
     }
@@ -577,59 +586,53 @@ fn valid_media_type(value: &str) -> bool {
         *bytes = &bytes[n..];
         n != 0
     }
+    let value = value.trim_end_matches([' ', '\t']);
     let mut bytes = value.as_bytes();
     if !take_token(&mut bytes) || !bytes.starts_with(b"/") {
-        return false;
+        return None;
     }
     bytes = &bytes[1..];
     if !take_token(&mut bytes) {
-        return false;
+        return None;
     }
     while !bytes.is_empty() {
         while bytes.starts_with(b" ") || bytes.starts_with(b"\t") {
             bytes = &bytes[1..];
         }
-        if bytes.is_empty() {
-            return true;
-        }
         if !bytes.starts_with(b";") {
-            return false;
+            return None;
         }
         bytes = &bytes[1..];
         while bytes.starts_with(b" ") || bytes.starts_with(b"\t") {
             bytes = &bytes[1..];
         }
         if !take_token(&mut bytes) || !bytes.starts_with(b"=") {
-            return false;
+            return None;
         }
         bytes = &bytes[1..];
         if bytes.starts_with(b"\"") {
             bytes = &bytes[1..];
             loop {
-                let Some((&b, rest)) = bytes.split_first() else {
-                    return false;
-                };
+                let (&b, rest) = bytes.split_first()?;
                 bytes = rest;
                 if b == b'"' {
                     break;
                 }
                 if b == b'\\' {
-                    let Some((&escaped, rest)) = bytes.split_first() else {
-                        return false;
-                    };
+                    let (&escaped, rest) = bytes.split_first()?;
                     if !(escaped == b'\t' || (32..=126).contains(&escaped)) {
-                        return false;
+                        return None;
                     }
                     bytes = rest;
                 } else if !(b == b'\t' || (32..=126).contains(&b)) {
-                    return false;
+                    return None;
                 }
             }
         } else if !take_token(&mut bytes) {
-            return false;
+            return None;
         }
     }
-    true
+    HeaderValue::from_str(value).ok()
 }
 
 pub async fn blob_download(

@@ -523,9 +523,15 @@ async fn session_and_download_contract() {
     );
     for level in [&s["capabilities"], caps] {
         assert_eq!(level["https://mixviu.ai/jmap/pim"], json!({}));
-        assert!(level.get("urn:ietf:params:jmap:contacts").is_none());
         assert!(level.get("urn:ietf:params:jmap:calendars").is_none());
     }
+    let contacts = "urn:ietf:params:jmap:contacts";
+    assert_eq!(s["capabilities"][contacts], json!({}));
+    assert_eq!(
+        caps[contacts],
+        json!({"maxAddressBooksPerCard": null, "mayCreateAddressBook": true})
+    );
+    assert_eq!(s["primaryAccounts"][contacts], "1");
     assert!(
         s["downloadUrl"]
             .as_str()
@@ -608,14 +614,18 @@ async fn session_and_download_contract() {
                 .starts_with("attachment;")
         );
     }
-    let invalid = request(format!("/jmap/download/1/{blob}?accept=invalid"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        invalid.headers()["content-type"],
-        "application/octet-stream"
-    );
+    for (accept, expected) in [
+        ("invalid", "application/octet-stream"),
+        ("text%2Fplain%20", "text/plain"),
+        ("text%2Fplain%09", "text/plain"),
+    ] {
+        let response = request(format!("/jmap/download/1/{blob}?accept={accept}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], expected);
+    }
     let foreign = request(format!("/jmap/download/2/{blob}"))
         .send()
         .await
@@ -627,6 +637,19 @@ async fn session_and_download_contract() {
     assert_eq!(foreign.status(), 404);
     assert_eq!(foreign.status(), unknown.status());
     assert_eq!(foreign.text().await.unwrap(), unknown.text().await.unwrap());
+    for id in [blob.as_str(), hash] {
+        for path in [format!("/jmap/blob/{id}"), format!("/jmap/download/2/{id}")] {
+            let bob = f
+                .client
+                .get(format!("{}{path}", f.url))
+                .basic_auth("bob@example.com", Some("password"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bob.status(), 404, "{path}");
+            assert_eq!(bob.text().await.unwrap(), "blob not found");
+        }
+    }
     f.import("state-stability").await;
     let after: Value = session().send().await.unwrap().json().await.unwrap();
     assert_eq!(s["state"], after["state"]);
@@ -752,6 +775,8 @@ async fn email_get_accepts_every_rfc_email_property_and_serves_body_structure() 
     let alternative = &tree["subParts"][0];
     assert_eq!(alternative["type"], "multipart/alternative");
     assert!(alternative["partId"].is_null());
+    assert!(tree["size"].as_u64().unwrap() > alternative["size"].as_u64().unwrap());
+    assert!(alternative["size"].as_u64().unwrap() > 5);
     let plain = &alternative["subParts"][0];
     assert_eq!(plain["partId"], row["textBody"][0]["partId"]);
     assert_eq!(plain["blobId"], row["textBody"][0]["blobId"]);
@@ -817,6 +842,10 @@ async fn email_get_header_contract() {
     let got = f.call("Email/get", json!({"ids":[id]})).await;
     let email = &got["list"][0];
     assert!(email.get("headers").is_none(), "headers are opt-in");
+    assert!(
+        email.get("bodyStructure").is_none(),
+        "bodyStructure is opt-in"
+    );
     let selected = f
         .call("Email/get", json!({"ids":[id],"properties":["headers"]}))
         .await;
@@ -863,16 +892,164 @@ async fn email_get_header_contract() {
         );
     }
     let bad = f
-        .request(json!([["Email/get",{"accountId":"1","ids":[id],"properties":["bogus"]},"a"]]))
+        .request(json!([["Email/get",{"accountId":"1","ids":[id],"properties":["bogus","subject"]},"a"]]))
         .await;
-    assert_eq!(bad["methodResponses"][0][0], "error");
-    assert_eq!(bad["methodResponses"][0][1]["type"], "invalidArguments");
-    assert!(
-        bad["methodResponses"][0][1]["description"]
-            .as_str()
-            .unwrap()
-            .contains("bogus")
-    );
+    let call = &bad["methodResponses"][0];
+    assert_eq!(call[0], "error");
+    assert_eq!(call[1]["type"], "invalidArguments");
+    assert_eq!(call[1]["description"], "unknown properties entry: bogus");
+    assert_eq!(call[2], "a");
+}
+
+#[tokio::test]
+async fn email_get_projects_individual_headers_in_rfc_forms() {
+    let f = Fixture::new().await;
+    let mut raw = concat!(
+        "From: Alice <alice@example.com>\r\n",
+        "To: Bob <bob@example.net>, Friends: =?UTF-8?Q?Zo=C3=AB?= <zoe@example.net>;\r\n",
+        "Subject: \tExample  \r\n",
+        "Date: Mon, 1 Jan 2024 10:00:00 +1000\r\n",
+        "List-Id: =?UTF-8?B?Q2FmZcyB?= =?UTF-8?Q?_news?=\r\n",
+        "\t<news.example.com>\r\n",
+        "List-Post: (news (with \\) escapes)) <mailto:news@example.com>, <https://example.com/\r\n\tnews>\r\n",
+        "References: (thread) <one@example.com>\r\n\t<two@[IPv6:2001:db8::1]>\r\n",
+        "X-Repeat: first\r\n",
+        "X-REPEAT: middle\r\n",
+        "x-repeat: last\r\n",
+        "X-Text: prefix=?UTF-8?Q?word?= =?UTF-8?Q?good=00word?=\r\n",
+        "X-Bad-Date: yesterday\r\n",
+        "X-Bad-Id: missing-brackets@example.com\r\n",
+        "X-Bad-Atom: <bad..id@example.com>\r\n",
+        "X-Bad-Separator: <bad@id@example.com>\r\n",
+        "X-Obsolete-Id: <\"old.id\" (comment) @ example.com>\r\n",
+        "X-Unclosed-Comment: (unterminated <one@example.com>\r\n",
+        "X-Empty-Addresses: \r\n",
+        "X-Unknown-Charset: =?unknown-charset?Q?value?=\r\n",
+        "X-Bad-Base64: =?UTF-8?B?@@@@?=\r\n",
+        "List-Archive: (unterminated <https://example.com/archive>\r\n",
+    ).as_bytes().to_vec();
+    raw.extend_from_slice(b"X-Invalid-Utf8: \xff\x00\r\nX-Many-Ids:");
+    for _ in 0..101 {
+        raw.extend_from_slice(b"\r\n <one@example.com>");
+    }
+    raw.extend_from_slice(b"\r\n\r\nHello\r\n");
+    let blob = f.upload_message(raw).await;
+    let created = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
+    let id = &created["created"]["a"]["id"];
+    let cases = [
+        ("header:sUbJeCt", json!(" \tExample  ")),
+        ("header:Subject:asText", json!("\tExample  ")),
+        (
+            "header:List-Id:asRaw",
+            json!(" =?UTF-8?B?Q2FmZcyB?= =?UTF-8?Q?_news?=\r\n\t<news.example.com>"),
+        ),
+        (
+            "header:List-Id:asText",
+            json!("Café news\t<news.example.com>"),
+        ),
+        (
+            "header:TO:asAddresses",
+            json!([
+                {"name":"Bob","email":"bob@example.net"},
+                {"name":"Zoë","email":"zoe@example.net"}
+            ]),
+        ),
+        (
+            "header:To:asGroupedAddresses",
+            json!([
+                {"name":null,"addresses":[{"name":"Bob","email":"bob@example.net"}]},
+                {"name":"Friends","addresses":[{"name":"Zoë","email":"zoe@example.net"}]}
+            ]),
+        ),
+        (
+            "header:References:asMessageIds",
+            json!(["one@example.com", "two@[IPv6:2001:db8::1]"]),
+        ),
+        ("header:Date:asDate", json!("2024-01-01T10:00:00+10:00")),
+        (
+            "header:List-Post:asURLs",
+            json!(["mailto:news@example.com", "https://example.com/news"]),
+        ),
+        ("header:X-Repeat", json!(" last")),
+        (
+            "header:X-Repeat:asRaw:all",
+            json!([" first", " middle", " last"]),
+        ),
+        ("header:x-REPEAT:all", json!([" first", " middle", " last"])),
+        (
+            "header:X-Text:asText",
+            json!("prefix=?UTF-8?Q?word?= goodword"),
+        ),
+        ("header:X-Missing:asText", Value::Null),
+        ("header:X-Missing:all", json!([])),
+        ("header:X-Bad-Date:asDate", Value::Null),
+        ("header:X-Bad-Id:asMessageIds", Value::Null),
+        ("header:X-Bad-Atom:asMessageIds", Value::Null),
+        ("header:X-Bad-Separator:asMessageIds", Value::Null),
+        (
+            "header:X-Obsolete-Id:asMessageIds",
+            json!(["\"old.id\"@example.com"]),
+        ),
+        ("header:X-Unclosed-Comment:asMessageIds", Value::Null),
+        ("header:X-Many-Ids:asMessageIds", Value::Null),
+        ("header:X-Empty-Addresses:asAddresses", json!([])),
+        ("header:X-Empty-Addresses:asGroupedAddresses", json!([])),
+        (
+            "header:X-Unknown-Charset:asText",
+            json!("=?unknown-charset?Q?value?="),
+        ),
+        ("header:X-Bad-Base64:asText", json!("=?UTF-8?B?@@@@?=")),
+        ("header:X-Invalid-Utf8:asRaw", json!(" �")),
+        ("header:List-Archive:asURLs", Value::Null),
+    ];
+    let mut properties: Vec<_> = cases.iter().map(|&(name, _)| name).collect();
+    properties.extend(std::iter::repeat_n("header:X-Repeat:asRaw:all", 1000));
+    let got = f
+        .call("Email/get", json!({"ids":[id],"properties":properties}))
+        .await;
+    let row = got["list"][0].as_object().unwrap();
+    assert_eq!(&row["id"], id);
+    assert_eq!(row.len(), cases.len() + 1);
+    for (key, expected) in cases {
+        assert_eq!(row.get(key), Some(&expected), "{key}");
+    }
+
+    for property in [
+        "header::asRaw",
+        "header:Bad Name",
+        "header:Date:asdate",
+        "header:Date:all:asDate",
+        "header:Date:asDate:all:all",
+        "header:Date:asText",
+        "header:From:asDate",
+        "header:Received:asDate",
+        "header:List-Post:asAddresses",
+        "bodyValues.textBody",
+        "bodyValues.1",
+        "previewLocation",
+        "previewTextType",
+    ] {
+        let got = f
+            .request(
+                json!([["Email/get",{"accountId":"1","ids":[id],"properties":[property]},"a"]]),
+            )
+            .await;
+        let call = &got["methodResponses"][0];
+        assert_eq!(call[0], "error", "{property}");
+        assert_eq!(call[1]["type"], "invalidArguments", "{property}");
+    }
+    let omitted = f.call("Email/get", json!({"ids":[id]})).await;
+    let explicit_null = f
+        .call("Email/get", json!({"ids":[id],"properties":null}))
+        .await;
+    assert_eq!(omitted, explicit_null);
+    assert!(omitted["list"][0].get("bodyStructure").is_none());
+    assert!(omitted["list"][0].get("headers").is_none());
 }
 
 #[tokio::test]
@@ -1036,37 +1213,33 @@ impl Fixture {
             store::MergeMode,
             value::PropValue,
         };
-        let value = PropValue::Object(BTreeMap::from([
-            (
-                "email".into(),
-                PropValue::String("alice@example.com".into()),
-            ),
-            (
-                "password".into(),
-                PropValue::String(bcrypt::hash("password", 4).unwrap()),
-            ),
-            ("name".into(), PropValue::String("Sender".into())),
-            ("quota".into(), PropValue::Int(0)),
-            ("spam_enabled".into(), PropValue::Bool(false)),
-        ]));
-        built
-            .accounts_runtime()
-            .set(
-                RecordKey::collection(
-                    maild::props::accounts::namespace_name(),
-                    "alice@example.com",
+        for email in ["alice@example.com", "bob@example.com"] {
+            let value = PropValue::Object(BTreeMap::from([
+                ("email".into(), PropValue::String(email.into())),
+                (
+                    "password".into(),
+                    PropValue::String(bcrypt::hash("password", 4).unwrap()),
                 ),
-                value,
-                SetOpts {
-                    expected_version: Some(Version::zero()),
-                    merge: MergeMode::Replace,
-                    actor: Actor::operator("jmap-test").unwrap(),
-                    cause: None,
-                    ts_ms: 0,
-                },
-            )
-            .await
-            .unwrap();
+                ("name".into(), PropValue::String("Sender".into())),
+                ("quota".into(), PropValue::Int(0)),
+                ("spam_enabled".into(), PropValue::Bool(false)),
+            ]));
+            built
+                .accounts_runtime()
+                .set(
+                    RecordKey::collection(maild::props::accounts::namespace_name(), email),
+                    value,
+                    SetOpts {
+                        expected_version: Some(Version::zero()),
+                        merge: MergeMode::Replace,
+                        actor: Actor::operator("jmap-test").unwrap(),
+                        cause: None,
+                        ts_ms: 0,
+                    },
+                )
+                .await
+                .unwrap();
+        }
         let mailboxes = built.app_state.mailstore.list_mailboxes(1).unwrap();
         let inbox = mailboxes
             .iter()
@@ -1125,13 +1298,13 @@ impl Fixture {
         self.upload_message(&raw).await
     }
 
-    async fn upload_message(&self, raw: &str) -> String {
+    async fn upload_message(&self, raw: impl AsRef<[u8]>) -> String {
         let response = self
             .client
             .post(format!("{}/jmap/upload/1", self.url))
             .basic_auth("alice@example.com", Some("password"))
             .header("Content-Type", "message/rfc822")
-            .body(raw.to_owned())
+            .body(raw.as_ref().to_vec())
             .send()
             .await
             .unwrap()
