@@ -52,7 +52,7 @@ try
     if $optional.name == "olmd" then
       $extra = "/share/mixviu/licenses/incorporated/tools/olmd-NOTICES"
       assertion(not is_file($a .. $extra) and is_file($optional_stage .. $extra), "OLMD_NOTICE_SCOPED")
-      $mpl = filter($optional_blocks, fn($block) = contains(lines($block), "SPDX: MPL-2.0"))
+      $mpl = filter($optional_blocks, fn($block) = any(lines($block), fn($line) = re_match($line, '^SPDX: MPL-2\.0\+?$')))
       $names = map($mpl, fn($block) = replace(lines($block)[0], "Name: ", ""))
       assertion(deep_eq(sort($names), ["as_variant", "eyeball", "eyeball-im", "imbl", "imbl-sized-chunks", "readlock", "readlock-tokio"]), "OLMD_MPL_COVERAGE")
       for $block in $mpl
@@ -133,8 +133,8 @@ try
     $notice = $bundle .. "/share/mixviu/THIRD-PARTY-NOTICES"
     print({notices_head:join(slice(lines(read_file($notice)),0,14),"\n"), notices_bytes:stat($notice).size})
   end
-catch $e
+catch $message, $error
   remove_dir($tmp)
-  raise("NOTICES_TEST", to_string($e))
+  raise($error.code, $message)
 end
 remove_dir($tmp)
