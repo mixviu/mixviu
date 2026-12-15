@@ -317,22 +317,28 @@ fn runtime(source: &str, size: (u32, u32)) -> UiRuntime<SceneUi> {
 #[test]
 fn placement_menu_draws_both_rows() {
     let source = include_str!("../../../../share/scenes/placement/scene.mix");
-    let mut view = SceneUi::new(content(source, None, false));
+    let mut view = SceneUi::with_look(
+        content(source, None, false),
+        crate::appearance::fixture("dark", 1.0),
+    );
     let ctx = egui::Context::default();
-    view.setup(&ctx);
     let mut output = egui::FullOutput::default();
     for time in [0.0, 0.1, 1.0] {
-        output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(319.0, 720.0),
-                )),
-                time: Some(time),
-                ..Default::default()
-            },
-            |ui| view.show(ui, &mut Vec::new()),
-        );
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(550.0, 965.0),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(2.0);
+        output = ctx.run_ui(raw, |ui| {
+            let (content, _) = crate::panels::inner_edge("left", ui.max_rect());
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content));
+            child.set_clip_rect(ui.clip_rect().intersect(content));
+            view.show(&mut child, &mut Vec::new());
+        });
         output.textures_delta.clear();
     }
     let above = view.layout().nodes["above"];
