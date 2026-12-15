@@ -20,7 +20,8 @@ try
   if not $r.ok then eprint($r.stderr) end
   assertion($r.ok,"PATH_FIXTURES")
   $graph = require("third_party_graph.mix")
-  $parser = filter($graph.closure(dirname(dirname(realpath($0)))),fn($p) = $p.name == "mail-parser")
+  $packages = $graph.closure(dirname(dirname(realpath($0))))
+  $parser = filter($packages,fn($p) = $p.name == "mail-parser")
   assertion(len($parser) == 1,"MAIL_PARSER_IN_CLOSURE")
   $parser_dir = "share/mixviu/licenses/" .. $parser[0].name .. "-" .. $parser[0].version
   $a = $tmp .. "/a"
@@ -39,8 +40,15 @@ try
   $policy = load_data("tools/third-party.conf.mix")
   $policy.fallback = filter($policy.fallback, fn($e) = $e.when_member == nil or is_file(dirname(dirname(realpath($0))) .. "/services/" .. $e.when_member .. "/Cargo.toml"))
   assertion(len(filter(lines($r.stdout),fn($line) = starts_with($line,"ATTRIBUTION_OK "))) == len($policy.fallback),"EVERY_ATTRIBUTION_CHECKED")
+  $blocks = split(read_file($a .. "/share/mixviu/THIRD-PARTY-NOTICES"),"\n\n")
+  for $p in $packages
+    if $p.source != "registry+https://github.com/rust-lang/crates.io-index" or not re_match($p.license ?? "", "\\bMPL-2\\.0\\b") then continue end
+    $header = "Name: " .. $p.name .. "\nVersion: " .. $p.version .. "\n"
+    $pointer = "Source code: https://crates.io/api/v1/crates/" .. $p.name .. "/" .. $p.version .. "/download"
+    assertion(any($blocks, fn($block) = starts_with($block, $header) and contains(lines($block), $pointer)), "MPL_SOURCE_" .. $p.name .. "-" .. $p.version)
+  end
   $sorted_rows = true
-  for $block in split(read_file($a .. "/share/mixviu/THIRD-PARTY-NOTICES"),"\n\n")
+  for $block in $blocks
     $rows = filter(lines($block),fn($line) = starts_with($line,"  licenses/"))
     $sorted_rows = $sorted_rows and deep_eq($rows,sort($rows))
   end
