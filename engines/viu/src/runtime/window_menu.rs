@@ -459,7 +459,8 @@ mod tests {
                 .get_mut(&egui::ViewportId::ROOT)
                 .unwrap()
                 .native_pixels_per_point = Some(info.scale);
-            let frame = ctx.run_ui(raw, |ui| program.show(ui, &info));
+            let mut frame = ctx.run_ui(raw, |ui| program.show(ui, &info));
+            frame.textures_delta.clear();
             for text in ["Keep above", "On all workspaces"] {
                 let (bounds, clip) = frame
                     .shapes
@@ -468,10 +469,12 @@ mod tests {
                     .unwrap_or_else(|| panic!("{mode:?}: {text} missing from paint"));
                 assert!(clip.contains_rect(bounds), "{mode:?}: {text} clipped");
                 let y = bounds.top() * ctx.zoom_factor() + top as f32;
-                assert!(y >= bar_bottom as f32, "{mode:?}: {text} at {y}, bar ends at {bar_bottom}");
+                assert!(
+                    y >= bar_bottom as f32,
+                    "{mode:?}: {text} at {y}, bar ends at {bar_bottom}"
+                );
             }
             assert_eq!(top, bar_bottom, "{mode:?}: menu surface origin");
-            frame.drop_without_applying_deltas();
         }
     }
 

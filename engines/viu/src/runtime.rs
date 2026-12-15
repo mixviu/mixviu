@@ -614,14 +614,16 @@ impl LayerProgram for Program {
                 .get(&(output.into(), self.edge.clone()))
                 .is_some_and(|hold| hold.page.is_some())
         {
-            layout.margin.0 = layout
-                .margin
-                .0
-                .saturating_add(state.bar_inset(output, edges::Edge::Top, true));
-            layout.margin.2 = layout
-                .margin
-                .2
-                .saturating_add(state.bar_inset(output, edges::Edge::Bottom, true));
+            layout.margin.0 =
+                layout
+                    .margin
+                    .0
+                    .saturating_add(state.bar_inset(output, edges::Edge::Top, true));
+            layout.margin.2 =
+                layout
+                    .margin
+                    .2
+                    .saturating_add(state.bar_inset(output, edges::Edge::Bottom, true));
         } else if !side && before_inset != state.bar_inset(output, edge, false) {
             state.wake();
         }
