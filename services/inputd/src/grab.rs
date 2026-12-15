@@ -1055,7 +1055,10 @@ mod tests {
         let error = rig.grabber.start(rig.now).unwrap_err();
         assert_eq!(error.to_string(), "passthrough setup failed");
         assert!(!rig.grabber.is_grabbed());
-        assert_eq!(rig.take_log(), ["keys", "grab 1", "drain", "keys", "grab 0"]);
+        assert_eq!(
+            rig.take_log(),
+            ["keys", "grab 1", "drain", "keys", "grab 0"]
+        );
     }
 
     #[test]
