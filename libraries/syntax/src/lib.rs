@@ -90,14 +90,12 @@ pub mod compiler {
     }
 
     /// The vendored definitions directory, found from [`crate_dir`] so it
-    /// follows the checkout being tested (lsh's own path is compile-time).
+    /// follows the checkout being tested. lsh's own
+    /// `builtin_definitions_path()` is compile-time and is deliberately not a
+    /// fallback: it could read another tree's definitions while the committed
+    /// file came from this one. A missing directory fails naming this path.
     pub fn definitions_dir() -> PathBuf {
-        let dir = crate_dir().join("../../vendor/msedit/lsh/definitions");
-        if dir.is_dir() {
-            dir
-        } else {
-            lsh::compiler::builtin_definitions_path().to_path_buf()
-        }
+        crate_dir().join("../../vendor/msedit/lsh/definitions")
     }
 
     /// The full text of `src/defs.rs`, deterministic for a given definitions
