@@ -1,3 +1,7 @@
+use crate::{
+    audio_file::{self, Samples},
+    quote_arg, refusal,
+};
 use md5::{Digest, Md5};
 use media_audio::pending::Pending;
 use media_opus::{Channels, Decoder as _, OpusDecoder};
@@ -63,7 +67,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
             max_output_bytes = Some(limit);
         } else {
             return Err(
-                "usage: av decode FILE.webm|FILE.mp4|FILE.m4a [--y4m OUT.y4m] [--framemd5 OUT.txt] [--wav OUT.wav] [--max-output-bytes N]"
+                "usage: av decode INPUT [--y4m OUT.y4m] [--framemd5 OUT.txt] [--wav OUT.wav] [--max-output-bytes N]"
                     .into(),
             );
         }
@@ -78,13 +82,57 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     if probe && bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
         return print_probe(probe_wav(Path::new(&input))?);
     }
+    if !is_mp4 && audio_file::Source::sniff(&bytes) {
+        let remaining = INPUT_LIMIT + 1 - bytes.len() as u64;
+        file.take(remaining).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > INPUT_LIMIT {
+            return Err("INPUT_LIMIT: audio input exceeds 256 MiB".into());
+        }
+        let source = match audio_file::Source::open(&bytes) {
+            Err(error) if error.is::<audio_file::OggOpus>() => {
+                let wav = Path::new(&input).with_extension("wav");
+                return Err(refusal(
+                    error.to_string(),
+                    format!(
+                        "ffmpeg -i {} {}",
+                        quote_arg(&input),
+                        quote_arg(wav.as_os_str())
+                    ),
+                ));
+            }
+            result => result?.ok_or("invalid audio input")?,
+        };
+        if y4m.is_some() || framemd5.is_some() {
+            return Err(wav_only(&input, wav.as_deref(), max_output_bytes));
+        }
+        if probe {
+            return print_probe(source.probe()?);
+        }
+        let wav = wav.as_deref().map(Path::new);
+        if let Some(wav) = wav
+            && lexical_path(wav)? == lexical_path(Path::new(&input))?
+        {
+            return Err("OUTPUT_PATH_CONFLICT: input and output paths must differ".into());
+        }
+        return decode_audio(
+            &source,
+            wav,
+            max_output_bytes.unwrap_or(DEFAULT_MAX_OUTPUT_BYTES),
+        );
+    }
     let source = if is_mp4 {
         Source::Mp4(mp4::Source::open(&file)?)
     } else {
         let remaining = INPUT_LIMIT + 1 - bytes.len() as u64;
         file.take(remaining).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > INPUT_LIMIT {
+            return Err("INPUT_LIMIT: WebM input exceeds 256 MiB".into());
+        }
         Source::Webm(Demuxer::new(&bytes)?)
     };
+    let audio_webm = matches!(&source, Source::Webm(d)
+        if d.tracks.iter().all(|t| t.kind != 1) && d.tracks.iter().any(|t| t.codec == "A_OPUS"));
+    let audio_mp4 = matches!(&source, Source::Mp4(d) if d.is_audio_only());
     if probe && let Source::Webm(d) = &source {
         let mut tracks = Vec::new();
         for t in &d.tracks {
@@ -125,7 +173,10 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         return print_probe(receipt);
     }
     let wants_video = y4m.is_some() || framemd5.is_some();
-    if !wants_video && (!is_mp4 || wav.is_none()) {
+    if (audio_webm || audio_mp4) && (wants_video || wav.is_none()) {
+        return Err(wav_only(&input, wav.as_deref(), max_output_bytes));
+    }
+    if !wants_video && (!(is_mp4 || audio_webm) || wav.is_none()) {
         return Err("VIDEO_OUTPUT_REQUIRED: --y4m or --framemd5 is required".into());
     }
     let input_path = lexical_path(Path::new(&input))?;
@@ -135,10 +186,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         {
             let quote =
                 |s: &std::ffi::OsStr| format!("'{}'", s.to_string_lossy().replace('\'', "'\\''"));
-            let mut rewritten = Path::new(&input)
-                .file_name()
-                .unwrap_or(&input)
-                .to_os_string();
+            let mut rewritten = input.clone();
             rewritten.push(".rewritten.mp4");
             let rewritten = quote(&rewritten);
             let mut decode = format!("av decode {rewritten}");
@@ -333,6 +381,65 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     Ok(0)
 }
 
+fn decode_audio(source: &audio_file::Source<'_>, wav: Option<&Path>, limit: u64) -> Result<u8> {
+    let mut budget = OutputBudget { limit, used: 0 };
+    let spec = source.wav_spec();
+    let stride = u64::from(spec.channels) * u64::from(spec.bits_per_sample / 8);
+    if wav.is_some() {
+        budget.limit = budget.limit.min(u64::from(u32::MAX) - 1);
+        charge_wav_header(spec, &mut budget)?;
+        if source
+            .frames()
+            .is_some_and(|frames| frames.saturating_mul(stride) > budget.limit - budget.used)
+        {
+            return Err("OUTPUT_LIMIT_EXCEEDED: WAV size".into());
+        }
+    }
+    let mut pending = wav.map(Pending::new).transpose()?;
+    let mut buffered = pending.as_mut().map(|p| BufWriter::new(&mut p.file));
+    let mut writer = buffered
+        .as_mut()
+        .map(|w| hound::WavWriter::new(w, spec))
+        .transpose()?;
+    let mut samples = 0;
+    let packets = source.decode(|block| {
+        samples += block.frames();
+        if let Some(writer) = &mut writer {
+            budget.charge(block.frames() as u64 * stride)?;
+            match block {
+                Samples::Float(planes) => {
+                    audio_file::interleave(planes, |v| Ok(writer.write_sample(v)?))?
+                }
+                Samples::Int(planes) => audio_file::interleave(planes, |v| {
+                    Ok(writer.write_sample(v << source.wav_shift())?)
+                })?,
+            }
+        }
+        Ok(())
+    })?;
+    if let Some(writer) = writer.take() {
+        writer.finalize()?;
+    }
+    drop(writer);
+    if let Some(buffered) = &mut buffered {
+        buffered.flush()?;
+    }
+    drop(buffered);
+    if let Some(pending) = &mut pending {
+        pending.publish()?;
+        pending.commit();
+    }
+    let receipt = json!({"published":wav.is_some(),"frames":0,"output_bytes":budget.used,
+        "framemd5":false,"framemd5_lines":0,"sample_count":samples,"packets":packets});
+    if let Err(e) = receipt_line(&serde_json::to_string(&receipt)?)
+        && e.kind() != io::ErrorKind::BrokenPipe
+    {
+        let _ = media_audio::cli::diagnostic(format_args!("decode receipt not written: {e}"));
+        return Ok(4);
+    }
+    Ok(0)
+}
+
 enum Source<'a> {
     Webm(Demuxer<'a>),
     Mp4(mp4::Source<'a>),
@@ -457,7 +564,21 @@ fn header_rate(rate: Option<f64>, duration: Option<u64>) -> String {
     )
 }
 
-fn receipt_line(receipt: &str) -> io::Result<()> {
+fn wav_only(
+    input: &std::ffi::OsStr,
+    wav: Option<&std::ffi::OsStr>,
+    limit: Option<u64>,
+) -> Box<dyn std::error::Error> {
+    let default_output = Path::new(input).with_extension("wav");
+    let wav = wav.unwrap_or_else(|| default_output.as_os_str());
+    let mut command = format!("av decode {} --wav {}", quote_arg(input), quote_arg(wav));
+    if let Some(limit) = limit {
+        command.push_str(&format!(" --max-output-bytes {limit}"));
+    }
+    refusal("audio input accepts only WAV output".into(), command)
+}
+
+pub(super) fn receipt_line(receipt: &str) -> io::Result<()> {
     let mut out = io::stdout().lock();
     writeln!(out, "{receipt}").and_then(|()| out.flush())
 }

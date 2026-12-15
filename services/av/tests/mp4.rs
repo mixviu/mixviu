@@ -416,7 +416,7 @@ fn audio_m4a_masters_probes_and_decodes() {
             "--out",
             "master.M4A",
             "--wav",
-            "master.wav",
+            "master-reference.wav",
             "--aac-kbps",
             "128",
         ],
@@ -438,18 +438,29 @@ fn audio_m4a_masters_probes_and_decodes() {
     assert_eq!(parse_asc(&config.asc), Some((2, 48_000, 2)));
     assert_aac_bitrate(&movie.tracks[0], 128);
     assert_eq!(
-        hound::WavReader::open(root.join("master.wav"))
+        hound::WavReader::open(root.join("master-reference.wav"))
             .unwrap()
             .duration(),
         SAMPLES
     );
-    let decoded = receipt(&run(
-        root,
-        &["decode", "master.M4A", "--wav", "decoded.wav"],
-    ));
+    let refused = run(root, &["decode", "master.M4A"]);
+    assert_eq!(refused.status.code(), Some(2));
+    let hint: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(hint["published"], false);
+    assert_eq!(
+        hint["hint"]["reason"],
+        "audio input accepts only WAV output"
+    );
+    let command = hint["hint"]["command"].as_str().unwrap();
+    assert_eq!(command, "av decode master.M4A --wav master.wav");
+    let video_refusal = run(root, &["decode", "master.M4A", "--y4m", "out.y4m"]);
+    assert_eq!(video_refusal.status.code(), Some(2));
+    assert_eq!(video_refusal.stdout, refused.stdout);
+    let args: Vec<_> = command.split_whitespace().skip(1).collect();
+    let decoded = receipt(&run(root, &args));
     assert_eq!(decoded["frames"], 0);
     let audio =
-        media_audio::Audio::read_wav(fs::File::open(root.join("decoded.wav")).unwrap()).unwrap();
+        media_audio::Audio::read_wav(fs::File::open(root.join("master.wav")).unwrap()).unwrap();
     assert_eq!(audio.frames(), SAMPLES as usize);
     let meter = audio.measure().unwrap();
     assert!(
@@ -494,7 +505,7 @@ fn audio_m4a_masters_probes_and_decodes() {
     assert_eq!(gap.duration(), 480 + SAMPLES);
     let mut samples = gap.samples::<f32>().map(|sample| sample.unwrap());
     assert!(samples.by_ref().take(480 * 2).all(|sample| sample == 0.0));
-    let decoded = hound::WavReader::open(root.join("decoded.wav")).unwrap();
+    let decoded = hound::WavReader::open(root.join("master.wav")).unwrap();
     assert!(samples.eq(decoded.into_samples::<f32>().map(|sample| sample.unwrap())));
     let error = refusal(
         root,
@@ -509,12 +520,39 @@ fn audio_m4a_masters_probes_and_decodes() {
             .contains("priming trim")
     );
     let command = hint["hint"]["command"].as_str().unwrap();
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::rename(root.join("segments.m4a"), nested.join("segments.m4a")).unwrap();
+    let error = refusal(
+        root,
+        &["decode", "nested/segments.m4a", "--wav", "segments.wav"],
+        "unsupported AAC edit list",
+    );
+    let nested_hint: Value = serde_json::from_slice(&error.stdout).unwrap();
+    assert!(nested_hint["hint"]["command"].as_str().unwrap().contains(
+        "'nested/segments.m4a.rewritten.mp4' && av decode 'nested/segments.m4a.rewritten.mp4'"
+    ));
     assert!(
         command.contains("segments.m4a")
             && command.contains("&& av decode")
             && command.contains("--wav 'segments.wav'")
     );
     assert!(!root.join("segments.wav").exists());
+    // Supply the rewritten media directly so this test needs no ffmpeg binary.
+    fs::copy(
+        root.join("master.M4A"),
+        nested.join("segments.m4a.rewritten.mp4"),
+    )
+    .unwrap();
+    receipt(&run(
+        root,
+        &[
+            "decode",
+            "nested/segments.m4a.rewritten.mp4",
+            "--wav",
+            "segments.wav",
+        ],
+    ));
 }
 
 #[test]
