@@ -120,7 +120,9 @@ fn unesc(s: &str) -> String {
     o
 }
 
-const NAME_KINDS: [&str; 5] = ["surname", "given", "given2", "title", "credential"];
+const NAME_KINDS: [&str; 7] = [
+    "surname", "given", "given2", "title", "credential", "surname2", "generation",
+];
 
 // Keep escape pairs intact until both levels of N's grammar have been split.
 fn split_escaped(value: &str, delimiter: char) -> Vec<&str> {
@@ -142,35 +144,47 @@ fn split_escaped(value: &str, delimiter: char) -> Vec<&str> {
 }
 
 fn parse_name(value: &str) -> Vec<serde_json::Value> {
-    split_escaped(value, ';')
-        .into_iter()
-        .zip(NAME_KINDS)
-        .flat_map(|(field, kind)| {
+    let fields: Vec<Vec<String>> = split_escaped(value, ';')
+        .into_iter().take(NAME_KINDS.len())
+        .map(|field| {
             split_escaped(field, ',')
                 .into_iter()
                 .filter(|s| !s.is_empty())
-                .map(move |s| serde_json::json!({"kind": kind, "value": unesc(s)}))
+                .map(unesc)
+                .collect()
+        })
+        .collect();
+    fields.iter().zip(NAME_KINDS)
+        .flat_map(|(values, kind)| {
+            // RFC 9555 §2.5.5. Prefer the explicit extended field to its
+            // backwards-compatible copy in the legacy field.
+            let preferred = match kind {
+                "surname" => fields.get(5),
+                "credential" => fields.get(6),
+                _ => None,
+            };
+            values.iter().filter(move |value| !preferred.is_some_and(|field| field.contains(*value)))
+                .map(move |value| serde_json::json!({"kind":kind,"value":value}))
         })
         .collect()
 }
 
 fn structured_name(data: &serde_json::Value) -> Option<String> {
     let components = data["name"]["components"].as_array()?;
-    Some(
-        NAME_KINDS
-            .into_iter()
-            .map(|kind| {
-                components
-                    .iter()
-                    .filter(|c| c["kind"] == kind)
-                    .filter_map(|c| c["value"].as_str())
-                    .map(esc)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
+    let mut fields = NAME_KINDS.map(|kind| {
+        components.iter()
+            .filter(|c| c["kind"] == kind)
+            .filter_map(|c| c["value"].as_str())
+            .map(esc)
             .collect::<Vec<_>>()
-            .join(";"),
-    )
+    });
+    let extended = !fields[5].is_empty() || !fields[6].is_empty();
+    for (legacy, extra) in [(0, 5), (4, 6)] {
+        let compatibility = fields[extra].clone();
+        fields[legacy].extend(compatibility);
+    }
+    let count = if extended { NAME_KINDS.len() } else { 5 };
+    Some(fields[..count].iter().map(|values| values.join(",")).collect::<Vec<_>>().join(";"))
 }
 
 /// Synchronise N after a structured name edit, preserving unrelated properties.
