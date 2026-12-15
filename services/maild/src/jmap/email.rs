@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use self::header_property::{HeaderProperty, clean_name, project_headers};
 use super::types::*;
+use crate::attachments::{MAX_HEADER_PROJECTION_BYTES, MAX_HEADER_PROPERTIES};
 use crate::db::{self, Db};
 use crate::mailstore::{
     EmailEnvelope, EmailQueryFilter, EmailRecord, EmailSort, ListOpts, MailStore, MailboxRole,
@@ -588,6 +589,15 @@ pub async fn get(
                     continue;
                 }
                 if property.starts_with("header:") {
+                    if header_properties.len() == MAX_HEADER_PROPERTIES {
+                        return Err(JmapMethodError {
+                            error_type: "requestTooLarge".into(),
+                            description: Some(format!(
+                                "Email/get accepts at most {MAX_HEADER_PROPERTIES} distinct header properties; request fewer header properties per call"
+                            )),
+                        }
+                        .into());
+                    }
                     let header =
                         HeaderProperty::parse(property).ok_or_else(|| JmapMethodError {
                             error_type: "invalidArguments".into(),
@@ -808,18 +818,9 @@ pub async fn get(
     } else {
         Default::default()
     };
+    let mut remaining_header_bytes = MAX_HEADER_PROJECTION_BYTES;
     for record in records {
-        let mut val = record_to_jmap(&record);
-        if include_headers {
-            val["headers"] = serde_json::json!([]);
-        }
-        if properties
-            .as_ref()
-            .is_none_or(|p| p.iter().any(|p| p == "threadId"))
-        {
-            val["threadId"] = serde_json::json!(threads.get(&record.id).map(|t| &t.0));
-        }
-        if inspect_mime {
+        let inspection = if inspect_mime {
             // One message at a time bounds raw-buffer residency even for a
             // large Email/get. Parsing and file reads stay off the async loop.
             let ms = mailstore.clone();
@@ -833,9 +834,12 @@ pub async fn get(
                     None,
                     fetch_text || fetch_html,
                     |message, inspection| {
-                        let mut projection =
-                            header_projection(&data, message, include_headers, include_preview);
-                        project_headers(message, &requested_headers, &mut projection);
+                        let (mut projection, bytes) = project_headers(
+                            message,
+                            &requested_headers,
+                            remaining_header_bytes,
+                            || header_projection(&data, message, include_headers, include_preview),
+                        )?;
                         if include_structure {
                             let parts = inspection
                                 .parts
@@ -845,7 +849,7 @@ pub async fn get(
                             projection["bodyStructure"] =
                                 body_structure(message, 0, "1".into(), item, &hash, &parts);
                         }
-                        projection
+                        Some((projection, bytes))
                     },
                 )
             })
@@ -855,6 +859,37 @@ pub async fn get(
                     "MIME task: {e}"
                 )))
             });
+            match result {
+                Ok((mime, Some((headers, bytes)))) => {
+                    remaining_header_bytes -= bytes;
+                    Some(Ok((mime, headers)))
+                }
+                Ok((_, None)) => {
+                    return Err(JmapMethodError {
+                        error_type: "requestTooLarge".into(),
+                        description: Some(format!(
+                            "header properties would project more than {} MiB of headers; request fewer header properties or ids per call, or download the raw message through the blob download URL",
+                            MAX_HEADER_PROJECTION_BYTES / (1024 * 1024)
+                        )),
+                    }
+                    .into());
+                }
+                Err(e) => Some(Err(e)),
+            }
+        } else {
+            None
+        };
+        let mut val = record_to_jmap(&record);
+        if include_headers {
+            val["headers"] = serde_json::json!([]);
+        }
+        if properties
+            .as_ref()
+            .is_none_or(|p| p.iter().any(|p| p == "threadId"))
+        {
+            val["threadId"] = serde_json::json!(threads.get(&record.id).map(|t| &t.0));
+        }
+        if let Some(result) = inspection {
             match result {
                 Ok((mime, headers)) => {
                     val.as_object_mut()

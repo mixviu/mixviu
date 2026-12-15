@@ -71,10 +71,11 @@ impl HeaderProperty {
 pub(super) fn project_headers(
     message: &Message<'_>,
     properties: &[HeaderProperty],
-    projection: &mut Value,
-) {
+    remaining_bytes: usize,
+    base_projection: impl FnOnce() -> Value,
+) -> Option<(Value, usize)> {
     if properties.is_empty() {
-        return;
+        return Some((base_projection(), 0));
     }
     let mut by_name: HashMap<String, Vec<&Header<'_>>> = HashMap::new();
     for header in message.headers() {
@@ -83,6 +84,25 @@ pub(super) fn project_headers(
             .or_default()
             .push(header);
     }
+    let matching_headers = |property: &HeaderProperty| {
+        let headers = by_name.get(&property.name).map_or(&[][..], Vec::as_slice);
+        if property.all {
+            headers
+        } else {
+            &headers[headers.len().saturating_sub(1)..]
+        }
+    };
+    let mut bytes = 0;
+    for property in properties {
+        for header in matching_headers(property) {
+            bytes += (header.offset_end - header.offset_start) as usize;
+            if bytes > remaining_bytes {
+                return None;
+            }
+        }
+    }
+
+    let mut projection = base_projection();
     for property in properties {
         let parse = |header: &&Header<'_>| {
             message
@@ -90,12 +110,14 @@ pub(super) fn project_headers(
                 .get(header.offset_start as usize..header.offset_end as usize)
                 .map_or(Value::Null, |bytes| parse_value(property.form, bytes))
         };
-        projection[&property.key] = match by_name.get(&property.name) {
-            Some(headers) if property.all => Value::Array(headers.iter().map(parse).collect()),
-            Some(headers) => headers.last().map_or(Value::Null, parse),
-            None => property.missing(),
+        let headers = matching_headers(property);
+        projection[&property.key] = if property.all {
+            Value::Array(headers.iter().map(parse).collect())
+        } else {
+            headers.last().map_or(Value::Null, parse)
         };
     }
+    Some((projection, bytes))
 }
 
 fn form_allowed(name: &str, form: HeaderForm) -> bool {

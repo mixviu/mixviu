@@ -1053,6 +1053,79 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
 }
 
 #[tokio::test]
+async fn email_get_limits_distinct_header_properties() {
+    let f = Fixture::new().await;
+    let properties: Vec<_> = (0..65).map(|i| format!("header:X-Test-{i}")).collect();
+    let got = f
+        .call("Email/get", json!({"ids":[],"properties":&properties[..64]}))
+        .await;
+    assert_eq!(got["list"], json!([]));
+
+    let got = f
+        .request(json!([["Email/get",{"accountId":"1","ids":[],"properties":properties},"a"]]))
+        .await;
+    let call = &got["methodResponses"][0];
+    assert_eq!(call[0], "error");
+    assert_eq!(call[1]["type"], "requestTooLarge");
+    assert!(call[1]["description"].as_str().unwrap().contains("64"));
+}
+
+#[tokio::test]
+async fn email_get_limits_header_projection_bytes() {
+    let f = Fixture::new().await;
+    let headers = format!("X-Repeat: {}\r\n", "x".repeat(512)).repeat(280);
+    let mut ids = Vec::new();
+    for subject in ["First", "Second"] {
+        let raw = format!("Subject: {subject}\r\n{headers}\r\nHello\r\n");
+        let blob = f.upload_message(raw).await;
+        let created = f
+            .call(
+                "Email/import",
+                json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+            )
+            .await;
+        ids.push(created["created"]["a"]["id"].as_str().unwrap().to_owned());
+    }
+
+    let names: Vec<String> = (0..64)
+        .map(|mask| {
+            b"repeat"
+                .iter()
+                .enumerate()
+                .map(|(bit, &byte)| {
+                    if mask & (1 << bit) == 0 {
+                        byte as char
+                    } else {
+                        byte.to_ascii_uppercase() as char
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let last_only: Vec<_> = names.iter().map(|name| format!("header:X-{name}")).collect();
+    let got = f
+        .call("Email/get", json!({"ids":ids,"properties":last_only}))
+        .await;
+    assert_eq!(got["list"].as_array().unwrap().len(), 2);
+
+    let all: Vec<_> = names
+        .iter()
+        .map(|name| format!("header:X-{name}:asRaw:all"))
+        .collect();
+    // The repeated headers project over 8 MiB for either selection. With
+    // 32 keys neither message exceeds the budget on its own.
+    for (ids, properties) in [(&ids[..1], &all[..]), (&ids[..], &all[..32])] {
+        let got = f
+            .request(json!([["Email/get",{"accountId":"1","ids":ids,"properties":properties},"a"]]))
+            .await;
+        let call = &got["methodResponses"][0];
+        assert_eq!(call[0], "error");
+        assert_eq!(call[1]["type"], "requestTooLarge");
+        assert!(call[1]["description"].as_str().unwrap().contains("8 MiB"));
+    }
+}
+
+#[tokio::test]
 async fn composed_utf8_parts_are_stored_with_charset_and_round_trip() {
     use mail_parser::MimeHeaders;
     let f = Fixture::new().await;
