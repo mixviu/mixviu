@@ -333,6 +333,7 @@ fn placement_menu_draws_both_rows() {
             },
             |ui| view.show(ui, &mut Vec::new()),
         );
+        output.textures_delta.clear();
     }
     let above = view.layout().nodes["above"];
     let all = view.layout().nodes["all"];
@@ -345,8 +346,8 @@ fn placement_menu_draws_both_rows() {
             output.shapes.iter().any(|shape| {
                 matches!(&shape.shape, egui::Shape::Text(text)
                     if text.galley.text().ends_with(label)
-                        && row.contains(text.pos)
-                        && shape.clip_rect.contains(text.pos))
+                        && row.contains(text.pos + text.galley.size() * 0.5)
+                        && shape.clip_rect.contains(text.pos + text.galley.size() * 0.5))
             }),
             "missing visible label {label}"
         );
