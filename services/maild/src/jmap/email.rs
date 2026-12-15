@@ -178,12 +178,15 @@ fn apply_email_properties(
         if p == "id" {
             continue;
         }
-        // A valid RFC property may be unavailable for this message (e.g.
-        // unreadable MIME); retain the requested key with a null value.
-        out.insert(
-            p.clone(),
-            map.get(p).cloned().unwrap_or(serde_json::Value::Null),
-        );
+        if let Some(value) = map.get(p) {
+            out.insert(p.clone(), value.clone());
+        } else if matches!(
+            p.as_str(),
+            "bodyStructure" | "attachments" | "textBody" | "htmlBody" | "bodyValues"
+        ) {
+            // The MIME projection can be unavailable. Retain known keys.
+            out.insert(p.clone(), serde_json::Value::Null);
+        }
     }
     serde_json::Value::Object(out)
 }
@@ -390,6 +393,7 @@ fn header_projection(
     data: &[u8],
     message: &mail_parser::Message<'_>,
     include_headers: bool,
+    include_preview: bool,
 ) -> serde_json::Value {
     let mut projection = serde_json::json!({});
     if include_headers {
@@ -403,15 +407,18 @@ fn header_projection(
     }).collect();
         projection["headers"] = serde_json::json!(headers);
     }
-    let preview = message
-        .body_text(0)
-        .unwrap_or_default()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(256)
-        .collect::<String>();
+    if include_preview {
+        let body = message.body_text(0).unwrap_or_default();
+        let mut words = body.split_whitespace();
+        let preview: String = words
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .chain(words.flat_map(|word| std::iter::once(' ').chain(word.chars())))
+            .take(256)
+            .collect();
+        projection["preview"] = serde_json::json!(preview);
+    }
     projection
         .as_object_mut()
         .expect("projection object")
@@ -424,7 +431,6 @@ fn header_projection(
                 "replyTo": email_addresses(message.reply_to()),
                 "sender": email_addresses(message.sender()),
                 "sentAt": message.date().map(|d| utc_seconds_to_jmap(d.to_timestamp())),
-                "preview": preview,
             })
             .as_object()
             .expect("header object")
@@ -513,7 +519,11 @@ fn body_structure(
     let mut value = serde_json::json!({
         "partId": if multipart { None } else { Some(path) },
         "blobId": if multipart { None } else { blob },
-        "size": inspected.map_or(0, |p| p.size),
+        "size": if multipart {
+            part.offset_end.saturating_sub(part.offset_body) as usize
+        } else {
+            inspected.map_or(0, |p| p.size)
+        },
         "headers": headers,
         "name": part.attachment_name(),
         "type": mime,
@@ -590,48 +600,6 @@ pub async fn get(
             .into());
         }
     };
-
-    if let Some(properties) = &properties {
-        for property in properties {
-            if !matches!(
-                property.as_str(),
-                "id" | "blobId"
-                    | "threadId"
-                    | "size"
-                    | "receivedAt"
-                    | "mailboxIds"
-                    | "keywords"
-                    | "subject"
-                    | "messageId"
-                    | "inReplyTo"
-                    | "references"
-                    | "headers"
-                    | "from"
-                    | "to"
-                    | "cc"
-                    | "bcc"
-                    | "replyTo"
-                    | "sender"
-                    | "sentAt"
-                    | "date"
-                    | "preview"
-                    | "hasAttachment"
-                    | "spamScore"
-                    | "spamVerdict"
-                    | "bodyStructure"
-                    | "attachments"
-                    | "textBody"
-                    | "htmlBody"
-                    | "bodyValues"
-            ) {
-                return Err(JmapMethodError {
-                    error_type: "invalidArguments".into(),
-                    description: Some(format!("unknown properties entry: {property}")),
-                }
-                .into());
-            }
-        }
-    }
 
     // Snapshot the mds-side `Email`-type state *before* any reads.
     // JMAP §5.2 says the returned `state` should reflect the data
@@ -751,6 +719,9 @@ pub async fn get(
     let include_structure = properties
         .as_ref()
         .is_some_and(|p| p.iter().any(|p| p == "bodyStructure"));
+    let include_preview = properties
+        .as_ref()
+        .is_none_or(|p| p.iter().any(|p| p == "preview"));
     let inspect_mime = fetch_text
         || fetch_html
         || properties.as_ref().is_none_or(|p| {
@@ -812,7 +783,8 @@ pub async fn get(
                     None,
                     fetch_text || fetch_html,
                     |message, inspection| {
-                        let mut projection = header_projection(&data, message, include_headers);
+                        let mut projection =
+                            header_projection(&data, message, include_headers, include_preview);
                         if include_structure {
                             let parts = inspection
                                 .parts
@@ -845,7 +817,6 @@ pub async fn get(
                     // Preserve the row and envelope when bounded inspection fails.
                     tracing::warn!(item_id = %record.id.0, error = %e,
                         "MIME inspection failed for Email/get");
-                    val["undecodable"] = serde_json::json!(true);
                 }
             }
         }
@@ -4004,11 +3975,13 @@ mod tests {
     }
 
     #[test]
-    fn apply_email_properties_unavailable_valid_field_is_null() {
-        // Argument validation rejects unknown names before this projection.
-        // Valid fields unavailable on a row retain their requested keys.
+    fn apply_email_properties_ignores_unknown_and_retains_unavailable_fields() {
         let v = record_to_jmap(&sample_record());
-        let props = vec!["subject".to_string(), "bodyStructure".to_string()];
+        let props = vec![
+            "subject".to_string(),
+            "bodyStructure".to_string(),
+            "unknownProperty".to_string(),
+        ];
         let filtered = apply_email_properties(v, Some(&props));
         let obj = filtered.as_object().unwrap();
         assert!(obj.contains_key("id"));
