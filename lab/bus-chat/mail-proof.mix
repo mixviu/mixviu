@@ -128,14 +128,15 @@ fn chat($verb,$args)
 end
 chat("create",{channel:"private"})
 chat("join",{channel:"private",member:"gateway"})
-$f.citizen($a,"gateway.mix","gateway",{CHAT_LAB_GATEWAY_DB:$a.dir .. "/gateway.db",CHAT_LAB_JMAP:$base,CHAT_LAB_MAIL_PASSWORD:$password,CHAT_LAB_MAIL_CERT:$cert})
+$f.citizen($a,"gateway.mix","gateway",{CHAT_LAB_GATEWAY_DB:$a.dir .. "/gateway.db",CHAT_LAB_JMAP:$base,CHAT_LAB_MAIL_PASSWORD:$password,CHAT_LAB_MAIL_CERT:$cert,CHAT_LAB_IMAP_PORT:to_string($imap)})
 $f.ready($a,"gateway","INFO")
 $deadline=monotonic()+5
 while not exists($a.dir .. "/gateway.db.ready")
   $f.require_ok(monotonic()<$deadline,"gateway did not join")
   sleep(0.02)
 end
-$f.require_ok(json_parse(read_file($a.dir .. "/gateway.db.ready")).rc==0,"gateway join was refused")
+$ready=json_parse(read_file($a.dir .. "/gateway.db.ready"))
+$f.require_ok($ready.rc==0 and $ready.idle,"gateway join or IMAP IDLE failed: " .. read_file($a.dir .. "/gateway.log.err"))
 $sent=monotonic()
 $one=chat("post",{channel:"private",text:"Plain text from Bus chat",outside:$outside}).message
 $id="<chat-private-" .. $one.id .. "@example.test>"
@@ -152,10 +153,14 @@ write_file($root .. "/outside-imap-second.txt",$second)
 $reply_start=monotonic()
 outside_reply("<outside-reply@example.test>","Outside client reply",$id2)
 $f.require_ok(len($j.messages($gateway,$replies))==1,"Sieve did not file threaded reply")
-$scan=$f.rpc($a,"gateway","gateway.scan")
-$f.require_ok($scan.rc==0 and $scan.body.imported==1,json_encode($scan))
+$deadline=monotonic()+5
+loop
+  $history=chat("history",{channel:"private"})
+  if len($history.rows)==3 then break end
+  $f.require_ok(monotonic()<$deadline,"IMAP IDLE did not wake gateway: " .. read_file($a.dir .. "/gateway.log.err"))
+  sleep(0.02)
+end
 $end=monotonic()
-$history=chat("history",{channel:"private"})
 $last=$history.rows[2]
 $f.require_ok(len($history.rows)==3 and $last.from=="gateway" and $last.reply_to==$two.id and $last.text=="Outside client reply",json_encode($history))
 $again=$f.rpc($a,"gateway","gateway.scan")

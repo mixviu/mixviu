@@ -6,6 +6,10 @@ $drafts=$mail.mailbox_id($client,"Drafts")
 $replies=$mail.mailbox_id($client,"Chat replies")
 $outside="outside@example.test"
 $home="chat"
+$imap_port=to_number(env("CHAT_LAB_IMAP_PORT"))
+$imap_watch=nil
+$imap_socket=nil
+$reconnect=nil
 sqlexec($store,"CREATE TABLE IF NOT EXISTS thread (mail_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL UNIQUE)")
 sqlexec($store,"CREATE TABLE IF NOT EXISTS imported (email_id TEXT PRIMARY KEY)")
 
@@ -20,7 +24,7 @@ fn outbound($row)
   $known=sqlexec($store,"SELECT mail_id FROM thread WHERE chat_id=?",[$row.reply_to])[0] ?? {}
   $parent=$known.mail_id
   $headers=["From: " .. $client.user,"To: " .. $outside,"Reply-To: " .. $client.user,
-    "Date: " .. date_format(time(),"%a, %d %b %Y %H:%M:%S +0000"),"Message-ID: " .. $mail_id,
+    "Date: " .. date_format(time(),"%a, %d %b %Y %H:%M:%S %z"),"Message-ID: " .. $mail_id,
     "Subject: [private] Bus chat","MIME-Version: 1.0","Content-Type: text/plain; charset=utf-8","Content-Transfer-Encoding: 8bit"]
   if $parent!=nil then
     push($headers,"In-Reply-To: " .. $parent)
@@ -36,7 +40,7 @@ fn import_replies()
   $imported=0
   for $msg in $mail.messages($client,$replies)
     if sqlexec($store,"SELECT email_id FROM imported WHERE email_id=?",[$msg.id])[0]!=nil then continue end
-    if len($msg.from ?? [])!=1 or $msg.from[0].email!=$outside or not any($msg.to ?? [],fn($to)=$to.email==$client.user) then continue end
+    if len($msg.from ?? [])!=1 or $msg.from[0].email!=$outside or not any($msg.to ?? [],fn($to)=(type($to)=="string" ? $to : $to.email)==$client.user) then continue end
     $parent=nil
     for $candidate in concat($msg.inReplyTo ?? [],reverse($msg.references ?? []))
       $known=sqlexec($store,"SELECT chat_id FROM thread WHERE mail_id=?",[normal_id($candidate)])[0] ?? {}
@@ -57,6 +61,39 @@ fn import_replies()
   return $imported
 end
 
+fn imap_init($socket,$tag,$command)
+  tcp_send($socket,$tag .. " " .. $command .. "\r\n")
+  loop
+    $line=tcp_recv_line($socket,{timeout:4})
+    if $line==nil then raise("LAB_IMAP","Mailbox setup timed out") end
+    if starts_with($line,$tag .. " ") then
+      if not starts_with($line,$tag .. " OK") then raise("LAB_IMAP","Mailbox setup was refused") end
+      return
+    end
+  end
+end
+
+fn watch_replies()
+  global $imap_socket,$imap_watch,$reconnect
+  try
+    $imap_socket=tcp_connect("127.0.0.4",$imap_port,{timeout:4,tls:true,insecure:true})
+    $banner=tcp_recv_line($imap_socket,{timeout:4})
+    if $banner==nil or not starts_with($banner,"* OK") then raise("LAB_IMAP","IMAP greeting failed") end
+    imap_init($imap_socket,"a1","AUTHENTICATE PLAIN " .. base64_encode(chr(0) .. $client.user .. chr(0) .. $client.password))
+    imap_init($imap_socket,"a2","SELECT \"Chat replies\"")
+    tcp_send($imap_socket,"wake IDLE\r\n")
+    $line=tcp_recv_line($imap_socket,{timeout:4})
+    if $line==nil or not starts_with($line,"+") then raise("LAB_IMAP","IDLE was refused") end
+    $imap_watch=tcp_on($imap_socket,"gateway.mail",{frame:"line"})
+    $_=import_replies()
+  catch $error
+    if $imap_watch!=nil then tcp_unwatch($imap_watch) elif $imap_socket!=nil then $_=tcp_close($imap_socket) end
+    $imap_watch=nil
+    eprint(to_string($error))
+    $reconnect=timer_once(1,"mail-reconnect")
+  end
+end
+
 on chat.message
   if $event.headers.broker_origin!="local" or $event.headers.from!=$home then return end
   $row=json_parse($event.body)
@@ -64,10 +101,27 @@ on chat.message
 end
 on bus.connected
   send $home chat.join body=json_encode({channel:"private"})
-  write_file(env("CHAT_LAB_GATEWAY_DB") .. ".ready",json_encode({rc:$rc,result:$result}))
+  if $rc==0 and $imap_watch==nil and $reconnect==nil then watch_replies() end
+  write_file(env("CHAT_LAB_GATEWAY_DB") .. ".ready",json_encode({rc:$rc,result:$result,idle:$imap_watch!=nil}))
+end
+on gateway.mail
+  if $event.args.watch!=$imap_watch then return end
+  if $event.args.closed!=nil then
+    $imap_watch=nil
+    $reconnect=timer_once(1,"mail-reconnect")
+    return
+  end
+  $line=$event.args.frame.data
+  if type($line)=="string" and re_match($line,"^\\* [0-9]+ EXISTS$") then
+    $_=import_replies()
+  end
+end
+on timer.tick
+  if $event.args.id==$reconnect then
+    $reconnect=nil
+    watch_replies()
+  end
 end
 on gateway.scan
-  -- The lab client calls once after SMTP's acceptance. P3 needs a native
-  -- mailbox change wake and a durable outgoing submission queue.
   reply(0,json_encode({imported:import_replies()}))
 end
