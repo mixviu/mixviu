@@ -79,58 +79,48 @@ fn round_trip_dav1d_psnr() {
     if !has_dav1d() {
         return;
     }
-    let root = std::env::temp_dir().join(format!(
-        "av1enc-oracle-{}-{}",
-        std::process::id(),
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let root = temp.path();
+    let (y4m, raw) = specimen();
+    let mut ivf = Vec::new();
+    let stats = encode(&mut y4m.as_slice(), &mut ivf, &options()).unwrap();
+    assert_eq!(stats.frames, 5);
+    assert_eq!(stats.bytes, ivf.len() as u64);
+    std::fs::write(root.join("out.ivf"), ivf).unwrap();
+    let decoded = Command::new("ffmpeg")
+        .args(["-v", "error", "-c:v", "libdav1d", "-i"])
+        .arg(root.join("out.ivf"))
+        .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"])
+        .output()
+        .expect("worker requires ffmpeg with libdav1d");
+    assert!(
+        decoded.status.success(),
+        "ffmpeg/libdav1d required: {}",
+        String::from_utf8_lossy(&decoded.stderr)
+    );
+    assert_eq!(
+        decoded.stdout.len(),
+        raw.len(),
+        "decoded frame count must be five"
+    );
+    let psnr = raw
+        .chunks_exact(64 * 48 * 3 / 2)
+        .zip(decoded.stdout.chunks_exact(64 * 48 * 3 / 2))
+        .map(|(a, b)| {
+            let mse = a[..64 * 48]
+                .iter()
+                .zip(&b[..64 * 48])
+                .map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2))
+                .sum::<f64>()
+                / (64 * 48) as f64;
+            10.0 * (255.0 * 255.0 / mse).log10()
+        })
+        .fold(f64::INFINITY, f64::min);
+    eprintln!(
+        "av1enc oracle: frames=5 qp=100 speed=10 min_frame_luma_PSNR={psnr:.4} dB floor=37 dB asm={}",
         cfg!(feature = "asm")
-    ));
-    std::fs::create_dir(&root).unwrap();
-    let result = std::panic::catch_unwind(|| {
-        let (y4m, raw) = specimen();
-        let mut ivf = Vec::new();
-        let stats = encode(&mut y4m.as_slice(), &mut ivf, &options()).unwrap();
-        assert_eq!(stats.frames, 5);
-        assert_eq!(stats.bytes, ivf.len() as u64);
-        std::fs::write(root.join("out.ivf"), ivf).unwrap();
-        let decoded = Command::new("ffmpeg")
-            .args(["-v", "error", "-c:v", "libdav1d", "-i"])
-            .arg(root.join("out.ivf"))
-            .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"])
-            .output()
-            .expect("worker requires ffmpeg with libdav1d");
-        assert!(
-            decoded.status.success(),
-            "ffmpeg/libdav1d required: {}",
-            String::from_utf8_lossy(&decoded.stderr)
-        );
-        assert_eq!(
-            decoded.stdout.len(),
-            raw.len(),
-            "decoded frame count must be five"
-        );
-        let psnr = raw
-            .chunks_exact(64 * 48 * 3 / 2)
-            .zip(decoded.stdout.chunks_exact(64 * 48 * 3 / 2))
-            .map(|(a, b)| {
-                let mse = a[..64 * 48]
-                    .iter()
-                    .zip(&b[..64 * 48])
-                    .map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2))
-                    .sum::<f64>()
-                    / (64 * 48) as f64;
-                10.0 * (255.0 * 255.0 / mse).log10()
-            })
-            .fold(f64::INFINITY, f64::min);
-        eprintln!(
-            "av1enc oracle: frames=5 qp=100 speed=10 min_frame_luma_PSNR={psnr:.4} dB floor=37 dB asm={}",
-            cfg!(feature = "asm")
-        );
-        assert!(psnr > 37.0, "min frame luma PSNR {psnr} <= 37 dB");
-    });
-    std::fs::remove_dir_all(root).unwrap();
-    if let Err(error) = result {
-        std::panic::resume_unwind(error);
-    }
+    );
+    assert!(psnr > 37.0, "min frame luma PSNR {psnr} <= 37 dB");
 }
 
 fn has_dav1d() -> bool {

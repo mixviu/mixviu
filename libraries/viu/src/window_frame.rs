@@ -148,7 +148,7 @@ mod title_tests {
                 ctx.run_ui(Default::default(), |ui| {
                     frame.show_scene_frame(
                         ui,
-                        "Prefs",
+                        "prefs",
                         &serde_json::json!({
                             "window.decorations":"auto", "window.actions_place":actions.name()
                         }),
@@ -469,6 +469,7 @@ impl WindowFrame {
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::unique("viu-window-client"), self.client));
         if !self.client && !header {
+            toolkit::titlebar::hosting::band(ui.ctx(), 0.0);
             return;
         }
         if !self.client
@@ -476,12 +477,14 @@ impl WindowFrame {
             && toolkit::menu::form(ui.ctx())["hosted"] == true
             && toolkit::titlebar::hosting::hosted(ui.ctx())
         {
+            toolkit::titlebar::hosting::band(ui.ctx(), 0.0);
             return;
         }
         let metrics = Metrics::of(ui.ctx());
         use egui::emath::GuiRounding;
 
         let height = metrics.height.round_ui();
+        toolkit::titlebar::hosting::band(ui.ctx(), if self.client { height } else { 0.0 });
         let gap = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = 0.0;
         let (band, _) =
