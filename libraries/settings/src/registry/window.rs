@@ -14,6 +14,7 @@ const fn behaviour(path: &'static str) -> K {
 }
 
 pub(super) const KEYS: &[K] = &[
+    k("windows.rules", List(&WindowRule, 0, 64), D::Json("[]"), &[Input]).applied("viud"),
     k("window.hint_shown", Bool, D::Bool(true), &[Paint]),
     k(
         "window.active_hint",

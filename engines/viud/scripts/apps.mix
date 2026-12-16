@@ -197,7 +197,7 @@ fn start_app($request, $activation_token = nil)
   if has_key($request, "argv") and (not $allow_argv or not local_origin()) then
     return {rc: 10, body: {error: "forbidden", error_code: "FORBIDDEN"}}
   end
-  if len($request.uris ?? []) > 0 and not local_origin() then
+  if (len($request.uris ?? []) > 0 or has_key($request, "activation_token")) and not local_origin() then
     return {rc: 10, body: {error: "forbidden", error_code: "FORBIDDEN"}}
   end
   if len(keys($live)) >= 120 then return {rc: 10, body: {error: "limit", error_code: "RESOURCE_LIMIT"}} end
@@ -240,7 +240,7 @@ fn start_app($request, $activation_token = nil)
   $opts.journal = re_replace($name, "[\\x00-\\x1f\\x7f]", "_")
   $x = $a.launch_display(env("XDG_RUNTIME_DIR"), env("WAYLAND_DISPLAY"))
   if $x.display == nil then eprint("apps.launch " .. ($id ?? $name) .. ": DISPLAY unset: " .. $x.why) end
-  $launch = $a.launch_spawn($argv, $exe, $x.display, $activation_token)
+  $launch = $a.launch_spawn($argv, $exe, $x.display, $request.activation_token ?? $activation_token)
   if len(keys($launch.env)) > 0 then $opts.env = $launch.env end
   try
     $pid = spawn($launch.argv, $opts)

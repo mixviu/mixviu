@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! The `comp.*` catalogue: 64 commands in three families and 14 base topics.
+//! The `comp.*` catalogue: 65 commands in three families and 14 base topics.
 
 pub use crate::observation::{
     CORNER_CLICKED_TOPIC_SUFFIX, CORNER_CLICKED_V2_TOPIC_SUFFIX, CORNER_ENTERED_TOPIC_SUFFIX,
@@ -66,6 +66,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.props.list"
         | "comp.props.describe"
         | "comp.windows.remembered"
+        | "comp.rules.list"
         | "comp.windows.list"
         | "comp.workspaces.list"
         | "comp.tiles.get"
@@ -130,6 +131,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
 /// than reading the current snapshot. This is discovery metadata, not routing.
 pub fn read_only(command: &str) -> bool {
     command == "comp.actions"
+        || command == "comp.rules.list"
         || command == "comp.record.status"
         || command == "comp.callers"
         || READ_COMMANDS.contains(&command)
@@ -185,6 +187,7 @@ pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.display.blank",
     "comp.windows.snapshot",
     "comp.windows.remembered",
+    "comp.rules.list",
     "comp.windows.forget",
     "comp.window.expect",
     "comp.window.place_as",
@@ -298,7 +301,7 @@ mod tests {
         assert_eq!(
             counts,
             std::collections::BTreeMap::from([
-                ("read", 19),
+                ("read", 20),
                 ("window", 33),
                 ("input", 7),
                 ("capture", 4),
@@ -309,12 +312,12 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_64_commands_and_14_base_topics() {
+    fn the_surface_is_65_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 27);
-        assert_eq!(WINDOW_COMMANDS.len(), 31);
+        assert_eq!(WINDOW_COMMANDS.len(), 32);
         assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 64, "no command is in two families");
+        assert_eq!(commands.len(), 65, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS

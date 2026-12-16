@@ -50,7 +50,8 @@ end
 
 fn start_valid($r)
   if has_key($r, "place") and not place_valid($r.place) then return false end
-  $allowed = has_key($r, "id") ? ["id", "uris", "place"] : ["argv", "name", "cwd"]
+  if has_key($r, "activation_token") and not token_valid($r.activation_token) then return false end
+  $allowed = has_key($r, "id") ? ["id", "uris", "place", "activation_token"] : ["argv", "name", "cwd", "activation_token"]
   if len(filter(keys($r), fn($k) = not contains($allowed, $k))) > 0 then return false end
   if has_key($r, "id") == has_key($r, "argv") or has_key($r, "env") then return false end
   if has_key($r, "id") then

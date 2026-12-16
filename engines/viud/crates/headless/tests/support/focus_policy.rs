@@ -78,6 +78,106 @@ fn target(row: &Value) -> Value {
     json!({"id":row["id"],"generation":row["generation"]})
 }
 
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and default mixd"]
+fn placement_window_rules() {
+    if as_session_user("placement_window_rules") {
+        return;
+    }
+    let mut f = Fixture::new("window-rules", false, 0, "titlebar");
+    let current = |f: &Fixture| f.bus.call(COMP, "comp.workspaces.list", json!({}))["current"].clone();
+    let set_rules = |f: &mut Fixture, rules: Value, valid: Value| {
+        Fixture::set(&f.bus, json!({"windows.rules": rules}));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let listed = f.bus.call(COMP, "comp.rules.list", json!({}));
+            if listed["rules"] == valid {
+                break listed;
+            }
+            assert!(Instant::now() < deadline, "rules did not reload: {listed}");
+            f.pump_for(20);
+        }
+    };
+    let map = |f: &mut Fixture, app: &str| {
+        let mut client = Pattern::sized(
+            UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),
+            app,
+            (300, 220),
+            false,
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(row) = f.app_row(app) {
+                break (client, row);
+            }
+            assert!(Instant::now() < deadline, "window did not map: {app}");
+            client.pump();
+            f.pump_for(20);
+        }
+    };
+    let good = json!([
+        {"app_id":"example.mail","workspace":2,"placement":"maximized"},
+        {"app_id":"example.mail","workspace":1},
+        {"app_id":"example.browser","workspace":"last"},
+        {"app_id":"example.browser2","workspace":"last"},
+        {"app_id":"example.clamp","workspace":99},
+        {"app_id":"example.restore","workspace":2}
+    ]);
+    let mut entries = good.as_array().unwrap().clone();
+    entries.insert(0, json!({"app_id":"example.mail","workspace":0}));
+    let listed = set_rules(&mut f, json!(entries), good);
+    assert_eq!(listed["skipped"][0]["index"], 0);
+    assert_eq!(listed["skipped"][0]["app_id"], "example.mail");
+    assert_eq!(listed["skipped"][0]["field"], "workspace");
+    assert_eq!(listed["skipped"].as_array().unwrap().len(), 1);
+
+    let (mut mail, row) = map(&mut f, "example.mail");
+    assert_eq!(row["workspace"], 2, "matching rule must place the first window");
+    assert_eq!(row["placement"], "maximized", "{row}");
+    assert_eq!(current(&f), 1);
+
+    // The focused launcher receives Human seat input and passes its token
+    // to the client, which presents it with the usual xdg request.
+    f.focus("a", true);
+    f.motion("human", "a", 120, 100);
+    f.click("human");
+    f.pump_for(30);
+    mail.present_launch_token(f.a.launch_token());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while current(&f) != 2 {
+        assert!(Instant::now() < deadline, "valid activation did not follow");
+        f.pump_for(20);
+    }
+    assert_eq!(f.human_pointer()["keyboard_focus"]["id"], row["id"]);
+    let (_unmatched, row) = map(&mut f, "Example.Mail");
+    assert_eq!(row["workspace"], 2, "unmatched window joins the current workspace");
+    for (count, app) in [(3, "example.browser"), (5, "example.browser2"), (5, "example.clamp")] {
+        f.bus.call(COMP, "comp.workspaces.set_count", json!({"count":count}));
+        let (_client, row) = map(&mut f, app);
+        assert_eq!(row["workspace"], count);
+        assert_eq!(current(&f), 2);
+    }
+
+    f.bus.call(COMP, "comp.window.expect", json!({
+        "app_id":"example.restore","workspace":1,"placement":"floating"
+    }));
+    let (_restored, row) = map(&mut f, "example.restore");
+    assert_eq!(row["workspace"], 1, "pending expect wins");
+    assert_eq!(row["placement"], "floating");
+
+    let updated = json!([{"app_id":"example.mail","workspace":1}]);
+    set_rules(&mut f, updated.clone(), updated);
+    assert_eq!(f.app_row("example.mail").unwrap()["workspace"], 2);
+    drop(mail);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.app_row("example.mail").is_some() {
+        assert!(Instant::now() < deadline, "old mail window did not close");
+        f.pump_for(20);
+    }
+    let (_mail, row) = map(&mut f, "example.mail");
+    assert_eq!(row["workspace"], 1);
+}
+
 struct Fixture {
     process: process::Process,
     a: Pattern,

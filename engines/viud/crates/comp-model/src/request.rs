@@ -60,6 +60,7 @@ pub enum StatsTarget {
 /// window is named; only `restore` may name none (most recently minimised).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowOp {
+    ListRules,
     SnapshotWindows,
     RememberedWindows {
         app_id: Option<String>,
@@ -953,6 +954,10 @@ pub fn parse_window_command(
 ) -> Result<WindowCommand, ControlReply> {
     let empty = serde_json::Map::new();
     match command_name {
+        "comp.rules.list" => {
+            args_object(args, &empty, &[])?;
+            Ok(WindowCommand::Op(WindowOp::ListRules))
+        }
         "comp.display.blank" => {
             let object = args_object(args, &empty, &["on"])?;
             let on = object

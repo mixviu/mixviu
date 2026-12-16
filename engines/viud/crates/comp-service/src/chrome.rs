@@ -84,6 +84,7 @@ pub struct Update {
     live: Arc<AtomicU64>,
     theme: Option<decor::appearance::Look>,
     agent_seat: Option<comp_model::agent_seat::Policy>,
+    rules: Option<comp_model::rules::Rules>,
     screen_off: Option<Option<u64>>,
     focus_policy: Option<decor::window::FocusPolicy>,
     services: BTreeSet<String>,
@@ -110,6 +111,9 @@ impl Update {
         }
         if let Some(policy) = self.agent_seat {
             changed |= comp_model::agent_seat::install(policy);
+        }
+        if let Some(rules) = self.rules {
+            rules.install(|entry| tracing::warn!(%entry, "skipping windows.rules entry"));
         }
         if let Some(look) = self.theme {
             decor::window::install(look.chrome(look.window_style));
@@ -185,10 +189,14 @@ pub(crate) async fn run(
         }
         let mut theme = None;
         let mut agent_seat = None;
+        let mut rules = None;
         let mut screen_off = None;
         let mut focus_policy = None;
         let pending = consumer.pending().cloned();
         if let Some(update) = &pending {
+            rules = Some(comp_model::rules::Rules::parse(
+                update.snapshot().values.get("windows.rules"),
+            ));
             screen_off = Some(
                 update
                     .snapshot()
@@ -326,6 +334,7 @@ pub(crate) async fn run(
                     live: live.clone(),
                     theme,
                     agent_seat,
+                    rules,
                     screen_off,
                     focus_policy,
                     services: services.clone(),
@@ -818,6 +827,7 @@ mod tests {
                 live: Arc::new(AtomicU64::new(2)),
                 theme: None,
                 agent_seat: None,
+                rules: None,
                 screen_off: None,
                 focus_policy: None,
                 services: BTreeSet::from(["unexpected".into()]),

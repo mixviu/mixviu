@@ -910,6 +910,20 @@ impl Pattern {
     }
 
     pub fn self_activate_without_serial(&mut self) {
+        self.activation(None, None);
+    }
+
+    pub fn launch_token(&mut self) -> String {
+        let input = self.state.last_press.clone().expect("launcher received a press");
+        self.activation(Some(input), None);
+        self.state.activation_token.take().unwrap()
+    }
+
+    pub fn present_launch_token(&mut self, token: String) {
+        self.activation(None, Some(token));
+    }
+
+    fn activation(&mut self, input: Option<(u32, WlSeat)>, presentation: Option<String>) {
         use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
         let name = self
             .state
@@ -920,14 +934,26 @@ impl Pattern {
             .0;
         let qh = self.queue.handle();
         let manager: XdgActivationV1 = self.registry.bind(name, 1, &qh, ());
+        if let Some(token) = presentation {
+            manager.activate(token, &self.surface);
+            self.queue.roundtrip(&mut self.state).unwrap();
+            manager.destroy();
+            return;
+        }
         let token = manager.get_activation_token(&qh, ());
         self.state.activation_token = None;
+        if let Some((serial, seat)) = &input {
+            token.set_serial(*serial, seat);
+            token.set_surface(&self.surface);
+        }
         token.commit();
         while self.state.activation_token.is_none() {
             self.queue.roundtrip(&mut self.state).unwrap();
         }
-        manager.activate(self.state.activation_token.take().unwrap(), &self.surface);
-        self.queue.roundtrip(&mut self.state).unwrap();
+        if input.is_none() {
+            manager.activate(self.state.activation_token.take().unwrap(), &self.surface);
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
         token.destroy();
         manager.destroy();
     }
