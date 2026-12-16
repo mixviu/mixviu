@@ -35,7 +35,7 @@ use policy::panel::{
     apply_panel_request, panel_claim, resolve_panel_surface,
 };
 use surfaces::{SeatKind, SurfaceId, SurfaceRole};
-use world::comp::panels::set_concealed;
+use world::comp::panels::{Panels, set_concealed};
 use world::state::Loop;
 
 /// A live layer's mapped state and its Wayland client.
@@ -568,6 +568,9 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     if world::comp::session_lock::active(lp) && request.acquire != Some(false) {
         return ControlReply::Locked;
     }
+    if let Some(refusal) = keyboard_seat_refusal(request) {
+        return refusal;
+    }
     use smithay::wayland::input_method::InputMethodSeat as _;
     let key = (request.output.clone(), request.edge.clone());
     let Some(panel) = lp.inner.comp.panels.holders.get(&key) else {
@@ -636,6 +639,32 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
 }
 
+fn keyboard_seat_refusal(request: &PanelRequest) -> Option<ControlReply> {
+    request.seat.as_deref().filter(|seat| *seat != "human").map(|seat| {
+        ControlReply::refused("seat_unavailable", json!({"seat": seat, "hint": {"seat": "human"}}))
+    })
+}
+
+#[test]
+fn panel_keyboard_request_refuses_agent_seat() {
+    let mut request = PanelRequest::parse(
+        "comp.panel.focus",
+        &json!({"output": "headless-0", "edge": "top", "surface": "panel", "seat": "agent", "acquire": true}),
+    )
+    .unwrap();
+    let reply = keyboard_seat_refusal(&request).unwrap();
+    assert_eq!(reply.clone().into_wire().0, 10);
+    let body = reply.wire_json();
+    assert_eq!(body["error_code"], "seat_unavailable");
+    assert_eq!(body["seat"], "agent");
+    assert_eq!(body["hint"]["seat"], "human");
+
+    request.seat = Some("human".into());
+    assert!(keyboard_seat_refusal(&request).is_none());
+    request.seat = None;
+    assert!(keyboard_seat_refusal(&request).is_none());
+}
+
 fn keyboard_guarded(lp: &Loop) -> bool {
     use smithay::wayland::input_method::InputMethodSeat as _;
     world::comp::session_lock::active(lp)
@@ -657,33 +686,50 @@ fn release_keyboard(lp: &mut Loop, id: SurfaceId) {
     let Some(surface) = surface_of(lp, id) else {
         return;
     };
-    if keyboard.current_focus().as_ref() == Some(&surface) {
+    let focus = keyboard.current_focus();
+    if focus.as_ref() == Some(&surface) {
         restore_keyboard(lp, id);
-    } else if let Some((_, prior)) = lp.inner.comp.panels.keyboard_returns.remove(&id)
-        && let Some(current) = keyboard
-            .current_focus()
-            .as_ref()
-            .and_then(|surface| lp.inner.comp.id_for_surface(surface))
-        && lp
-            .inner
-            .comp
-            .panels
+    } else {
+        let current = focus.as_ref().and_then(|surface| {
+            let current = lp.inner.comp.id_for_surface(surface)?;
+            let record = lp.inner.comp.registry.get(current)?;
+            Some((current, record.generation()))
+        });
+        release_keyboard_return(&mut lp.inner.comp.panels, id, current);
+    }
+}
+
+fn release_keyboard_return(panels: &mut Panels, id: SurfaceId, current: Option<(SurfaceId, u64)>) {
+    if let Some((current, generation)) = current
+        && panels
             .holders
             .values()
             .any(|panel| panel.id == Some(current))
+        && let Some((_, prior)) = panels.keyboard_returns.remove(&id)
     {
-        let Some(record) = lp.inner.comp.registry.get(current) else {
-            return;
-        };
-        let generation = record.generation();
-        handoff_return(
-            &mut lp.inner.comp.panels.keyboard_returns,
-            id,
-            prior,
-            current,
-            generation,
-        );
+        handoff_return(&mut panels.keyboard_returns, id, prior, current, generation);
     }
+}
+
+#[test]
+fn release_without_a_panel_successor_keeps_the_saved_return() {
+    let (panel, other, window) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
+    let mut panels = Panels::default();
+    panels.keyboard_returns.insert(panel, (1, Some(window)));
+
+    release_keyboard_return(&mut panels, panel, None);
+    assert_eq!(panels.keyboard_returns[&panel], (1, Some(window)));
+
+    release_keyboard_return(&mut panels, panel, Some((other, 2)));
+    assert_eq!(panels.keyboard_returns[&panel], (1, Some(window)));
+
+    panels.holders.insert(
+        ("headless-0".into(), "top".into()),
+        policy::panel::PanelHolders::new("other".into(), Some(other)),
+    );
+    release_keyboard_return(&mut panels, panel, Some((other, 2)));
+    assert!(!panels.keyboard_returns.contains_key(&panel));
+    assert_eq!(panels.keyboard_returns[&other], (2, Some(window)));
 }
 
 fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
