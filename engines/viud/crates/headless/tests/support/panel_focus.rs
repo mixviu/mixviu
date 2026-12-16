@@ -320,6 +320,107 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
 }
 
 #[test]
+fn native_contact_input_invalidates_delayed_corner_focus() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    let bus = Bus::start("panel-contact-focus");
+    let mut process = process::spawn_agent_transitions("panel-contact-focus", &bus.url);
+    let mut prior = TestClient::new(connect(&mut process));
+    roundtrip(&mut prior);
+    prior.bind_globals();
+    prior.bind_tablet();
+    prior.bind_touch(0);
+    let window = prior.create_surface();
+    let (_xdg, role) = prior.toplevel(&window);
+    role.set_app_id("contact-prior".into());
+    prior.commit(&window);
+    pump(&mut prior, |c| c.state.configures > 0);
+    prior.attach(&window, 500, 400);
+    roundtrip(&mut prior);
+    let mut owner = Pattern::named(connect(&mut process), "contact-panel-owner", false);
+    owner.wait_callback(0);
+    bus.ready();
+    activate_panel_fixture(&process);
+    let prior_row = bus.window_for("contact-prior", &mut [&mut owner]);
+    bus.call(
+        "comp.window.place",
+        place_args(&prior_row, json!({"x":100,"y":100,"width":500,"height":400,"z":10})),
+    );
+    bus.call("comp.window.focus", place_args(&prior_row, json!({"raise":true})));
+    let focus = || bus.call("comp.props.get", json!({"path":"input.seats"}))["human"]["keyboard_focus"].clone();
+    let before = focus();
+    assert!(before.is_object(), "{before}");
+    assert_eq!(bus.window_for("contact-prior", &mut [&mut owner])["focused"], true);
+
+    let reporter = Reporter::named(&bus, "panel-contact-reporter");
+    let report_mode = |mode| {
+        reporter.call(
+            &bus,
+            "comp.panel.mode",
+            json!({"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom","mode":mode}),
+            0,
+        );
+    };
+    let sample = |action, name, prior: &mut TestClient| {
+        expect_fixture_ack(&process, &[b'Y', action], name);
+        roundtrip(prior);
+    };
+    sample(b'p', "pen proximity in the focused window", &mut prior);
+    assert_ne!(prior.state.tablet.proximity_serial, 0);
+    assert!(prior.state.tablet.tips.is_empty());
+
+    for (action, name) in [
+        (b'd', "pressure-derived pen down"),
+        (b'u', "pressure-derived pen up"),
+        (b'm', "motion of an active native touch contact"),
+    ] {
+        report_mode("hidden");
+        if action == b'm' {
+            sample(b't', "touch down in the focused window", &mut prior);
+            assert_eq!(prior.state.touch_focus.as_ref(), Some(&window));
+        }
+        for (x, y) in [(600, 100), (1, 719)] {
+            bus.call(
+                "comp.input.pointer.move",
+                json!({"seat":"human","output":"headless-0","x":x,"y":y}),
+            );
+        }
+        bus.call(
+            "comp.input.pointer.button",
+            json!({"seat":"human","button":"left","action":"click"}),
+        );
+        assert_eq!(focus(), before, "corner click changed the prior focus");
+        sample(action, name, &mut prior);
+        match action {
+            b'd' => assert_eq!(prior.state.tablet.tips.iter().map(|(_, down)| *down).collect::<Vec<_>>(), [true]),
+            b'u' => assert_eq!(prior.state.tablet.tips.iter().map(|(_, down)| *down).collect::<Vec<_>>(), [true, false]),
+            _ => assert_eq!(prior.state.touch_motions, 1),
+        }
+        assert_eq!(focus(), before, "{name} changed the prior focus");
+
+        let enters = owner.state.keyboard_enters;
+        report_mode("pinned");
+        assert_eq!(focus(), before, "pin report granted focus after {name}");
+        owner.roundtrip();
+        assert_eq!(owner.state.keyboard_enters, enters, "keyboard enter at the pin report after {name}");
+
+        let (surface, panel) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+        panel.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        surface.commit();
+        owner.roundtrip();
+        assert_eq!(focus(), before, "pin fulfilment granted focus after {name}");
+        owner.roundtrip();
+        assert_eq!(owner.state.keyboard_enters, enters, "keyboard enter at pin fulfilment after {name}");
+        panel.destroy();
+        surface.destroy();
+        owner.roundtrip();
+    }
+    sample(b'e', "touch up", &mut prior);
+    assert!(prior.state.touch_focus.is_none());
+}
+
+#[test]
 fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     if !inactive_fixture_available() {
         return;

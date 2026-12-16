@@ -35,7 +35,7 @@ use policy::panel::{
     apply_panel_request, panel_claim, resolve_panel_surface,
 };
 use surfaces::{SeatKind, SurfaceId, SurfaceRole};
-use world::comp::panels::{Panels, set_concealed};
+use world::comp::panels::{Holders, Panels, set_concealed};
 use world::state::Loop;
 
 /// A live layer's mapped state and its Wayland client.
@@ -588,12 +588,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     let Some(panel) = lp.inner.comp.panels.holders.get(&key) else {
         return ControlReply::refused("unknown_panel", json!({}));
     };
-    if panel.stalled
-        || request.sender.is_empty()
-        || panel.reporter.as_ref() != Some(&request.sender)
-        || panel.generation != request.generation
-        || panel.reported_surface.as_ref() != Some(&request.surface)
-    {
+    if !keyboard_reporter_matches(panel, request) {
         return ControlReply::refused("panel_reporter_mismatch", json!({}));
     }
     let Some(id) = id.filter(|id| panel.id == Some(*id)) else {
@@ -649,6 +644,36 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         );
     }
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
+}
+
+fn keyboard_reporter_matches(panel: &Holders, request: &PanelRequest) -> bool {
+    !panel.stalled
+        && !request.sender.is_empty()
+        && panel.reporter.as_ref() == Some(&request.sender)
+        && panel.reporter_connection == request.sender_connection
+        && panel.generation == request.generation
+        && panel.reported_surface.as_ref() == Some(&request.surface)
+}
+
+#[test]
+fn panel_keyboard_request_requires_the_bound_broker_connection() {
+    let mut request = PanelRequest::parse(
+        "comp.panel.focus",
+        &json!({"output": "headless-0", "edge": "top", "surface": "panel", "acquire": true}),
+    )
+    .unwrap();
+    request.sender = "shell".into();
+    let panel = Holders {
+        reporter: Some(request.sender.clone()),
+        reporter_connection: Some("connection-a".into()),
+        reported_surface: Some(request.surface.clone()),
+        ..Holders::new(request.surface.clone(), None)
+    };
+    assert!(!keyboard_reporter_matches(&panel, &request));
+    request.sender_connection = Some("connection-b".into());
+    assert!(!keyboard_reporter_matches(&panel, &request));
+    request.sender_connection = panel.reporter_connection.clone();
+    assert!(keyboard_reporter_matches(&panel, &request));
 }
 
 fn keyboard_seat_refusal(request: &PanelRequest) -> Option<ControlReply> {

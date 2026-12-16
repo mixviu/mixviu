@@ -74,14 +74,20 @@ impl Scope {
         let kind = match event {
             InputEvent::DeviceAdded { .. }
             | InputEvent::DeviceRemoved { .. }
-            | InputEvent::TouchFrame { .. } => return None,
+            | InputEvent::TouchFrame { .. }
+            // The backend owns classification of its specialised events.
+            | InputEvent::Special(_) => return None,
             InputEvent::Keyboard { .. }
             | InputEvent::PointerButton { .. }
             | InputEvent::TouchDown { .. }
             | InputEvent::TouchUp { .. } => Kind::Deliberate,
+            // Pointer jitter and scrolling may occur while the panel report is
+            // in flight. Neither updates corner history, so neither cancels a
+            // click nor clears an earlier barrier. Tracked touch drags do.
             InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. } => {
                 Kind::Motion
             }
+            InputEvent::PointerAxis { .. } => Kind::Revoke,
             InputEvent::TabletToolTip { .. } | InputEvent::TabletToolButton { .. } => {
                 return Some(Self::with_deliberation(comp, Kind::Revoke, true));
             }
@@ -90,6 +96,21 @@ impl Scope {
         Some(Self::begin(comp, kind))
     }
 }
+
+/// Mark a real interaction discovered during routing, keeping the event's
+/// revoke-only hover classification and its original serial.
+pub fn mark_deliberate(comp: &mut super::super::CompState) {
+    ACTIVE.with_borrow_mut(|active| {
+        if let Some(event) = active
+            .as_mut()
+            .filter(|event| event.kind == Kind::Revoke && !event.deliberate)
+        {
+            event.deliberate = true;
+            comp.panels.corner_input.begin(event.serial);
+        }
+    });
+}
+
 impl Drop for Scope {
     fn drop(&mut self) {
         ACTIVE.replace(self.0.take());

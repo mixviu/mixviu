@@ -20,6 +20,7 @@ use smithay::backend::input::{
     TabletToolTipState,
 };
 use smithay::utils::{Logical, Physical, Point, SERIAL_COUNTER};
+use world::comp::panels::{self, input};
 use world::state::Loop;
 use world::state::export::{CanvasGrab, TargetOption};
 
@@ -51,6 +52,7 @@ pub fn start_draw(
         let serial = SERIAL_COUNTER.next_serial();
         if _loop.state.tablet.begin_stroke(tool, Stroke::Tablet) {
             _loop.state.tablet.tool_tip_down(tool, serial, time);
+            note_tablet_edge(_loop);
         }
     } else if let Some(hit) = client::topmost(_loop, world) {
         // A window / layer / UI overlay (NOT bare canvas) → the pen acts as a mouse.
@@ -59,6 +61,7 @@ pub fn start_draw(
         }
         _loop.state.tablet.stroke_surface = client::focus_of(&hit).map(|(surface, _)| surface);
         cursor::follow(_loop, screen, world, time);
+        input::mark_deliberate(&mut _loop.inner.comp);
         crate::pointer::input::touch::emulate::press(_loop, time);
     } else {
         // Bare canvas → inert: no press means no canvas pan from a plain pen tip.
@@ -72,13 +75,28 @@ pub fn end_draw(_loop: &mut Loop, tool: &TabletToolDescriptor, time: u32) {
         return;
     }
     match _loop.state.tablet.stroke {
-        Stroke::Tablet => _loop.state.tablet.tool_tip_up(tool, time),
-        Stroke::Pointer => crate::pointer::input::touch::emulate::release(_loop, time),
+        Stroke::Tablet => {
+            _loop.state.tablet.tool_tip_up(tool, time);
+            note_tablet_edge(_loop);
+        }
+        Stroke::Pointer => {
+            input::mark_deliberate(&mut _loop.inner.comp);
+            crate::pointer::input::touch::emulate::release(_loop, time);
+        }
         Stroke::Pan | Stroke::None => {}
     }
     _loop.state.tablet.stroke = Stroke::None;
     _loop.state.tablet.stroke_owner = None;
     _loop.state.tablet.stroke_surface = None;
+}
+
+fn note_tablet_edge(_loop: &mut Loop) {
+    // A pressure-derived tip edge is deliberate even though tablet axis
+    // events start as revoke-only hover. Use the stroke's latched recipient.
+    input::mark_deliberate(&mut _loop.inner.comp);
+    if let Some(surface) = &_loop.state.tablet.stroke_surface {
+        panels::note_corner_delivery(&mut _loop.inner.comp, surface, input::serial());
+    }
 }
 
 /// Clear the transient Select grab on lift, mirroring `touch/session.rs::disarm_select`.

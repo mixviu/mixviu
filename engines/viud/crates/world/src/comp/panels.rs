@@ -223,11 +223,16 @@ pub fn note_delivery(comp: &mut super::CompState, surface: &WlSurface, serial: S
     {
         comp.panels.input_authority.remove(&id);
     }
-    let recipient = surface.id();
+    note_corner_delivery(comp, surface, serial);
+    note_latest(&mut comp.panels, Some(surface.id()), serial);
+}
+
+/// Confirm a deliberate delivery in corner history only.
+pub fn note_corner_delivery(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
+    use smithay::reexports::wayland_server::Resource;
     if input::deliberate(serial) {
-        comp.panels.corner_input.deliver(recipient.clone(), serial);
+        comp.panels.corner_input.deliver(surface.id(), serial);
     }
-    note_latest(&mut comp.panels, Some(recipient), serial);
 }
 
 /// A fresh grant supersedes an older deferred release, never a later release.

@@ -184,6 +184,7 @@ pub fn motion<I: InputBackend>(event: &I::TouchMotionEvent, _loop: &mut Loop) {
     if _loop.inner.touch.contacts.iter().all(|c| c.slot != id) {
         return; // motion for a finger we aren't tracking
     }
+    world::comp::panels::input::mark_deliberate(&mut _loop.inner.comp);
     let (nx, ny) = emulate::fraction::<I, _>(event);
     let time = event.time_msec();
     let phys = geom::physical(_loop, nx, ny);
