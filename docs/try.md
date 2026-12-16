@@ -65,9 +65,18 @@ releases those masks. Removal also deletes the trial root, state, nspawn
 configuration and unit drop-in, plus any empty parent directories it created.
 It keeps your downloaded bootstrap, script and trust files. Use `journalctl -u
 systemd-nspawn@mixviu-try.service` and `journalctl -M mixviu-try` for diagnostics.
+With the machine stopped, read the last guest boot from its journal directory.
 
-The machine shares the host network namespace, with no veth, bridge, DHCP or
-firewall changes. Its Bus uses a Unix socket and no network service is enabled.
+```sh
+sudo journalctl -D /var/lib/machines/mixviu-try/var/log/journal -b 0 --no-pager \
+  -u 'session@*.target' -u 'viud@*.service' -u 'noded@*.service' -u 'seatd@*.service'
+```
+
+The machine shares the host network namespace for outbound connections and
+runs no network services. The quickstart masks network and clock services
+before boot, drops network administration and other host-sensitive
+capabilities, and uses the host's resolver configuration. Its Bus uses a Unix
+socket.
 It binds DRM, input, the selected VT, udev metadata and optional sound devices.
 Seatd handles the seat; PipeWire and WirePlumber run in the machine. Device
 sharing requires privileges: this is for trusted software, not hostile apps.

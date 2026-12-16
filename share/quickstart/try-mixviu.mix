@@ -45,7 +45,7 @@ fn paths_for($base)
   return {state:$base .. "/var/lib/mixviu-try", root:$base .. "/var/lib/machines/mixviu-try", config:$base .. "/etc/systemd/nspawn/mixviu-try.nspawn", drop:$base .. "/etc/systemd/system/systemd-nspawn@mixviu-try.service.d/80-try.conf"}
 end
 fn change_list($p, $vt)
-  return ["Arch and MixViu desktop under " .. $p.root .. " (with the guest console gettys masked)", "Downloads, verification keys and progress under " .. $p.state,
+  return ["Arch and MixViu desktop under " .. $p.root .. " (guest console, network and clock services masked)", "Downloads, verification keys and progress under " .. $p.state,
     "Device binds and host networking in " .. $p.config, "Device permissions in " .. $p.drop,
     "Start mixviu-try and switch to VT" .. to_string($vt) .. "; no automatic start at host boot"]
 end
@@ -223,8 +223,17 @@ end
 fn fetch($url,$path)
   print(run_argv_must(["curl","--proto","=https","--tlsv1.2","-fL","--retry","3","-o",$path,$url],{timeout:1800}))
 end
+-- Linux capability numbers are used to check the guest leader's CapBnd.
+fn denied_capabilities()
+  return {"CAP_NET_ADMIN":12,"CAP_SYS_TIME":25,"CAP_SYS_BOOT":22,"CAP_SYS_MODULE":16,
+    "CAP_NET_RAW":13,"CAP_NET_BROADCAST":11,"CAP_NET_BIND_SERVICE":10}
+end
+fn guest_command($root,$argv)
+  return concat(["systemd-nspawn","--quiet","--settings=no","--register=no",
+    "--drop-capability=" .. join(sort(keys(denied_capabilities())),","),"-D",$root,"--"],$argv)
+end
 fn inside($root,$argv)
-  return run_argv_must(concat(["systemd-nspawn","--quiet","--settings=no","--register=no","-D",$root,"--"],$argv),{timeout:1800,stdout:"inherit",stderr:"inherit"})
+  return run_argv_must(guest_command($root,$argv),{timeout:1800,stdout:"inherit",stderr:"inherit"})
 end
 fn unpack_arch($p)
   -- Arch's official bootstrap is not a prebuilt MixViu image. Pin the
@@ -278,17 +287,128 @@ fn install_release($p,$version,$source,$trust,$revoked,$release_key)
   return inside($p.root,["/root/release/mix-" .. $version .. "-x86_64-linux","/root/release/install.mix","--profile","desktop","--version",$version,"--from","/root/release","--trust","/root/release/allowed_signers","--yes"])
 end
 
-fn mask_guest_gettys($root)
+fn mask_guest_units($root,$names)
   $dir = "/etc/systemd/system"
   mkdir(guest_path($root,$dir),{parents:true})
-  -- tty0 is available for VT control, but the guest has no login consoles.
-  -- Keep the masks in the guest so removing its root also removes them.
-  for $name in ["getty@.service","getty@tty1.service","autovt@.service","console-getty.service","serial-getty@.service"]
+  for $name in $names
     $mask = guest_path($root,$dir .. "/" .. $name,false)
     if exists($mask,{follow_symlinks:false}) and stat($mask,{follow_symlinks:false}).is_symlink and read_link($mask) == "/dev/null" then continue end
     $temp = $mask .. ".mixviu-try-" .. to_string(pid())
     symlink("/dev/null",$temp)
     rename($temp,$mask)
+  end
+end
+fn mask_guest_gettys($root)
+  -- tty0 is available for VT control, but the guest has no login consoles.
+  mask_guest_units($root,["getty@.service","getty@tty1.service","autovt@.service","console-getty.service","serial-getty@.service"])
+end
+fn guest_network_policy()
+  return {
+    patterns:["systemd-networkd*","systemd-resolved*","systemd-network-generator.service",
+      "NetworkManager*","dhcpcd*","iwd*","systemd-timesyncd*","sshd*","avahi-daemon*"],
+    units:["systemd-networkd.service","systemd-networkd.socket","systemd-networkd-varlink.socket","systemd-networkd-varlink-metrics.socket",
+      "systemd-networkd-resolve-hook.socket","systemd-networkd-wait-online.service","systemd-networkd-wait-online@.service",
+      "systemd-network-generator.service","systemd-resolved.service","systemd-resolved-varlink.socket","systemd-resolved-monitor.socket",
+      "NetworkManager.service","NetworkManager-dispatcher.service","NetworkManager-wait-online.service",
+      "dhcpcd.service","dhcpcd@.service","iwd.service","systemd-timesyncd.service",
+      "sshd.service","sshd.socket","sshd@.service","avahi-daemon.service","avahi-daemon.socket"],
+    aliases:["dbus-org.freedesktop.network1.service","dbus-org.freedesktop.resolve1.service","dbus-org.freedesktop.timesync1.service",
+      "dbus-org.freedesktop.NetworkManager.service","dbus-org.freedesktop.nm_dispatcher.service","dbus-org.freedesktop.Avahi.service"]
+  }
+end
+fn guest_network_unit($name,$patterns)
+  return re_match($name,'\.(service|socket|timer|path|target)$') and any($patterns,fn($pattern)=
+    if ends_with($pattern,"*") then starts_with($name,substr($pattern,0,len($pattern)-1)) else $name == $pattern end)
+end
+fn guest_network_inventory($root)
+  $policy = guest_network_policy()
+  $patterns = concat($policy.patterns,$policy.aliases)
+  $names = concat($policy.units,$policy.aliases)
+  $enabled = []
+  -- Guest-absolute enable links may look dangling from the host. Enumerate
+  -- the entries without following them so those links are still checked.
+  $scan = {max_depth:1,follow_symlinks:false,include_dirs:true,strict:true}
+  for $dir in ["/etc/systemd/system","/run/systemd/system","/usr/local/lib/systemd/system","/usr/lib/systemd/system"]
+    $host_dir = guest_path($root,$dir)
+    if not is_dir($host_dir) then continue end
+    for $entry in walk($host_dir,$scan)
+      $name = basename($entry)
+      if guest_network_unit($name,$patterns) then
+        push($names,$name)
+        continue
+      end
+      if re_match($name,'\.(wants|requires|upholds)$') then
+        $dependencies = guest_path($root,$dir .. "/" .. $name)
+        for $link in walk($dependencies,$scan)
+          $unit = basename($link)
+          $target = if stat($link,{follow_symlinks:false}).is_symlink then basename(read_link($link)) else "" end
+          if guest_network_unit($unit,$patterns) or guest_network_unit($target,$patterns) then
+            push($names,$unit)
+            push($enabled,$link)
+          end
+        end
+        continue
+      end
+      if re_match($name,'\.(service|socket|timer|path|target)$') and stat($entry,{follow_symlinks:false}).is_symlink and guest_network_unit(basename(read_link($entry)),$patterns) then
+        push($names,$name)
+      end
+    end
+  end
+  return {units:sort(unique($names)),enabled:sort(unique($enabled))}
+end
+fn prepare_guest_network($root)
+  $inventory = guest_network_inventory($root)
+  for $link in $inventory.enabled
+    if stat($link,{follow_symlinks:false}).is_symlink then remove($link) end
+  end
+  mask_guest_units($root,$inventory.units)
+  -- nspawn applies the distribution's presets on first boot. Keep any new
+  -- units in these families disabled even if their names change.
+  $policy = guest_network_policy()
+  $preset = guest_path($root,"/etc/systemd/system-preset/00-mixviu-try-network.preset")
+  mkdir(dirname($preset),{parents:true})
+  write_atomic($preset,join(map(concat($policy.patterns,$inventory.units),fn($name)="disable " .. $name),"\n") .. "\n")
+end
+fn assert_guest_network($root)
+  $inventory = guest_network_inventory($root)
+  $unmasked = []
+  for $name in $inventory.units
+    $mask = guest_path($root,"/etc/systemd/system/" .. $name,false)
+    if not exists($mask,{follow_symlinks:false}) or not stat($mask,{follow_symlinks:false}).is_symlink or read_link($mask) != "/dev/null" then
+      push($unmasked,$name)
+    end
+  end
+  if len($inventory.enabled) != 0 or len($unmasked) != 0 then
+    refuse("GUEST_NETWORK","Unsafe guest services. Enabled: " .. join($inventory.enabled,", ") .. ". Unmasked: " .. join($unmasked,", ") .. ". Run sudo ./mix-static try-mixviu.mix stop, then retry start")
+  end
+  $query = ["systemctl","--root",$root,"is-enabled"]
+  $states = run_argv(concat($query,$inventory.units),{timeout:15})
+  $rows = lines(trim($states.stdout))
+  if len($rows) != len($inventory.units) or not all($rows,fn($state)=$state == "masked") then
+    refuse("GUEST_NETWORK","Could not confirm all guest masks. Check with sudo " .. join(map(concat($query,$inventory.units),fn($arg)=shell_quote($arg))," "))
+  end
+end
+fn guest_capability_word($hex)
+  $word = 0
+  for $digit in split(lower(right($hex,8)),"")
+    if $digit != "" then $word = $word * 16 + index_of("0123456789abcdef",$digit) end
+  end
+  return $word
+end
+fn assert_guest_capabilities($machine)
+  $leader = run_argv(["machinectl","show",$machine,"-p","Leader","--value"],{timeout:5})
+  $pid = trim($leader.stdout)
+  $hint = "Run sudo ./mix-static try-mixviu.mix stop, then retry start"
+  if not $leader.ok or not re_match($pid,'^[1-9][0-9]*$') or not is_file("/proc/" .. $pid .. "/status") then
+    refuse("GUEST_CAPS","Could not check the guest leader. " .. $hint)
+  end
+  $matches = re_find(read_file("/proc/" .. $pid .. "/status"),'(?m)^CapBnd:\s+([0-9a-fA-F]+)$')
+  if len($matches) != 1 then refuse("GUEST_CAPS","Could not read the guest capability bounding set. " .. $hint) end
+  $word = guest_capability_word($matches[0].groups[0])
+  $denied = denied_capabilities()
+  for $name in sort(keys($denied))
+    $bit = pow(2,$denied[$name])
+    if $word % ($bit * 2) >= $bit then refuse("GUEST_CAPS","Guest capability bounding set contains " .. $name .. ". " .. $hint) end
   end
 end
 
@@ -327,22 +447,55 @@ fn render_units($root,$vt,$graphics_gids,$audio_gids)
     "d " .. $session .. "/noded 0711 mix mix -", ""],"\n"))
 end
 
-fn degraded_boot_message($machine,$query)
-  $base = "The machine booted degraded."
-  $next = " Inspect with sudo journalctl -M " .. $machine .. " -b -p err, then run sudo ./mix-static try-mixviu.mix stop and retry start."
+fn failed_guest_units($machine,$query)
   $failed = $query(["systemctl","-M",$machine,"--failed","--plain","--full","--no-legend","--no-pager"])
   if not $failed.ok then
-    return $base .. " Failed units unavailable. Run sudo systemctl -M " .. $machine .. " --failed." .. $next
+    return "Failed units unavailable. Run sudo systemctl -M " .. $machine .. " --failed."
   end
   $units = filter(map(lines($failed.stdout),fn($line)=re_split(trim($line),'\s+')[0]),fn($unit)=$unit != nil and $unit != "")
-  if len($units) == 0 then return $base .. " No failed units listed." .. $next end
+  if len($units) == 0 then return "No failed units listed." end
   $details = []
   for $name in $units
     $journal = $query(["journalctl","-M",$machine,"-b","-u",$name,"-p","err","-n","+1","-o","cat","-q","--no-pager"])
     $first = if $journal.ok then trim(lines(trim($journal.stdout))[0] ?? "") else "" end
     push($details,$name .. if $first == "" then " (no journal error available)" else ": " .. $first end)
   end
-  return $base .. " Failed units: " .. join($details," | ") .. "." .. $next
+  return "Failed units: " .. join($details," | ") .. "."
+end
+fn degraded_boot_message($machine,$query)
+  return "The machine booted degraded. " .. failed_guest_units($machine,$query) ..
+    " Inspect with sudo journalctl -M " .. $machine .. " -b -p err, then run sudo ./mix-static try-mixviu.mix stop and retry start."
+end
+
+fn test_guest_network($base)
+  $root = $base .. "/shared-network-guest"
+  $dir = $root .. "/etc/systemd/system"
+  $vendor = $root .. "/usr/lib/systemd/system"
+  $wants = $dir .. "/multi-user.target.wants"
+  mkdir($wants,{parents:true})
+  mkdir($vendor,{parents:true})
+  write_file($vendor .. "/dhcpcd@eth0.service","[Unit]\nDescription=Test DHCP instance\n")
+  write_file($vendor .. "/NetworkManager-extra.socket","[Socket]\nListenStream=12345\n")
+  symlink("/usr/lib/systemd/system/dhcpcd@eth0.service",$wants .. "/dhcpcd@eth0.service")
+  symlink("/usr/lib/systemd/system/systemd-networkd.service",$wants .. "/network-alias.service")
+  prepare_guest_network($root)
+  assert_guest_network($root)
+  if exists($wants .. "/dhcpcd@eth0.service",{follow_symlinks:false}) or exists($wants .. "/network-alias.service",{follow_symlinks:false}) then raise("TEST","guest network enable link survived setup") end
+  for $name in ["dhcpcd@eth0.service","network-alias.service","NetworkManager-extra.socket","systemd-resolved-monitor.socket"]
+    if read_link($dir .. "/" .. $name) != "/dev/null" then raise("TEST","guest network mask missing: " .. $name) end
+  end
+  $link = $wants .. "/systemd-networkd.service"
+  symlink("/usr/lib/systemd/system/systemd-networkd.service",$link)
+  $refused = false
+  try assert_guest_network($root) catch $message,$error $refused = $error.code == "QUICKSTART_REFUSAL" and contains($message,"Enabled: " .. $link) end
+  if not $refused then raise("TEST","boot assertion accepted an enabled guest network unit") end
+  remove($link)
+  remove($dir .. "/systemd-resolved.service")
+  $refused = false
+  try assert_guest_network($root) catch $message,$error $refused = $error.code == "QUICKSTART_REFUSAL" and contains($message,"Unmasked: systemd-resolved.service") end
+  if not $refused then raise("TEST","boot assertion accepted an unmasked guest resolver") end
+  if guest_capability_word("0000000002411000") != 37818368 then raise("TEST","guest CapBnd parsing") end
+  print("Guest network masks and pre-boot refusal tests PASS")
 end
 
 fn check_getty_masks($dir)
@@ -442,6 +595,7 @@ try
     $o = os_release("ID=debian\nVERSION_ID=\"13\"\n# comment\nBAD LINE\n")
     test_guest_resume($fake)
     test_guest_boot($fake)
+    test_guest_network($fake)
     if $o.ID != "debian" or $o.VERSION_ID != "13" or len(keys($o)) != 2 then raise("TEST", "os-release") end
     if not contains(split(packages("arch")," "),"kbd") or not contains(split(packages($o.ID)," "),"systemd-container") then raise("TEST","host prerequisites") end
     if release_age({RELEASE_DATE:"2026-12-01"},date_parse("2026-12-13")) != 12 or release_age($o,time()) != nil then raise("TEST","release age") end
@@ -535,7 +689,7 @@ try
   $unit = "systemd-nspawn@" .. $machine .. ".service"
   if uid() != 0 then refuse("ROOT", "Run " .. join(concat(["sudo","./mix-static","try-mixviu.mix"],if len(args()) == 0 then ["start"] else map(args(),fn($v)=shell_quote($v)) end)," ")) end
   $os = os_release(read_file("/etc/os-release"))
-  $tools = if $action == "start" then ["systemd-nspawn","systemctl","journalctl","loginctl","uname","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
+  $tools = if $action == "start" then ["systemd-nspawn","systemctl","machinectl","journalctl","loginctl","uname","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
   if contains(["stop","remove"],$action) then $tools = concat($tools,["chvt","machinectl","rmdir"]) end
   for $tool in $tools
     if which($tool) == nil then refuse("PREREQUISITE", "Missing " .. $tool .. ". Run: " .. packages($os.ID ?? "")) end
@@ -662,12 +816,14 @@ try
       sleep(1)
     end
     if not $ready then refuse("BOOT","Machine did not boot. Run sudo journalctl -u " .. $unit .. " -b --no-pager") end
+    assert_guest_capabilities($machine)
     if not run_argv(["chvt",to_string($vt)],{timeout:10}).ok then refuse("VT","Could not switch VT. From the host console try sudo chvt " .. to_string($vt) .. " and inspect sudo journalctl -u " .. $unit) end
     $action = if $repair then "restart" else "start" end
     $r = run_argv(["systemctl","-M",$machine,$action,"session@" .. to_string($vt) .. ".target"],{timeout:90})
     if not $r.ok then
       if $back != nil then report(["chvt",to_string($back)],10) end
-      refuse("SESSION",$r.stdout .. $r.stderr .. "Inspect with sudo journalctl -M mixviu-try -b -u viud@" .. to_string($vt) .. ".service")
+      $details = failed_guest_units($machine,fn($argv)=run_argv($argv,{timeout:10}))
+      refuse("SESSION",trim($r.stdout .. $r.stderr) .. " " .. $details .. " Inspect with sudo journalctl -M " .. $machine .. " -b -u session@" .. to_string($vt) .. ".target -u viud@" .. to_string($vt) .. ".service -u noded@" .. to_string($vt) .. ".service -u seatd@" .. to_string($vt) .. ".service")
     end
   end
   $running = run_argv(["systemctl","is-active","--quiet",$unit]).ok
@@ -679,6 +835,10 @@ try
     refuse("RELEASE","This trial uses different release options. Reuse the original start arguments or run sudo ./mix-static try-mixviu.mix remove, then start this release")
   end
   if $running and $saved.vt == nil then refuse("STATE","The running unit has no saved VT. Inspect with sudo systemctl status " .. $unit .. " or use sudo ./mix-static try-mixviu.mix remove") end
+  if $running then
+    assert_guest_network($p.root)
+    assert_guest_capabilities($machine)
+  end
   $seat = seat_sessions()
   $console = run_argv(["fgconsole"])
   $back = if $console.ok then vtnum($console.stdout) else nil end
@@ -770,7 +930,7 @@ try
 
   -- 8. Render the shipped native session templates. No mesh configuration or
   -- TCP listener is enabled. The desktop user has its own home in the machine.
-  $account = run_argv(["systemd-nspawn","--quiet","--settings=no","--register=no","-D",$p.root,"--","id","-u","mix"])
+  $account = run_argv(guest_command($p.root,["id","-u","mix"]))
   if not $account.ok then inside($p.root,["useradd","--create-home","--shell","/opt/mix/bin/mix","mix"]) end
   -- PrivateUsers=no preserves the host device GIDs. Give the guest's units
   -- those numeric supplementary groups even when Arch uses different names.
@@ -796,19 +956,22 @@ try
     inside($p.root,["install","-d","-o","mix","-g","mix","-m","0700",$dir])
   end
 
-  -- 9. nspawn uses the host network namespace: no veth, bridge, DHCP or host
-  -- firewall changes. The native Bus has only a Unix socket. This privileged
-  -- device-sharing trial is for trusted code, not isolation of hostile apps.
+  -- 9. The guest can make outbound connections through the host network.
+  -- Mask services that could manage it before nspawn applies boot presets.
   check_paths($p)
-  $config = ["[Exec]","Boot=yes","PrivateUsers=no","Capability=CAP_SYS_TTY_CONFIG","ResolvConf=copy-host",
+  prepare_guest_network($p.root)
+  $drop_caps = sort(keys(denied_capabilities()))
+  $config = ["[Exec]","Boot=yes","PrivateUsers=no","Capability=CAP_SYS_TTY_CONFIG","DropCapability=" .. join($drop_caps," "),"ResolvConf=copy-host",
     "[Network]","VirtualEthernet=no","Private=no","[Files]"]
   write_file($p.config,join(concat($config,$binds),"\n") .. "\n")
-  write_file($p.drop,join(["[Service]","DeviceAllow=char-drm rwm","DeviceAllow=char-input rwm","DeviceAllow=char-alsa rwm",
+  write_file($p.drop,join(["[Service]","CapabilityBoundingSet=~" .. join($drop_caps," "),
+    "DeviceAllow=char-drm rwm","DeviceAllow=char-input rwm","DeviceAllow=char-alsa rwm",
     "DeviceAllow=/dev/tty0 rwm","DeviceAllow=/dev/tty rwm","DeviceAllow=/dev/tty" .. to_string($vt) .. " rwm",""],"\n"))
   mask_gettys($p,$vt)
 
   -- 10. Start only this machine, then the session. Record the return VT before
   -- switching. Ctrl+Alt+F keys are also available if startup fails.
+  assert_guest_network($p.root)
   print("Firefox is one click away under Applications, Other.")
   if not run_argv(["systemctl","start",$unit],{timeout:120}).ok then refuse("BOOT","Could not start the machine. Inspect with sudo journalctl -u " .. $unit .. " -b --no-pager") end
   launch_session($machine,$unit,$vt,$saved.back,false)
