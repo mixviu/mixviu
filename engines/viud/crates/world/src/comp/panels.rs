@@ -151,6 +151,28 @@ impl CornerInput {
     }
 }
 
+#[test]
+fn same_target_delivery_cannot_revive_a_corner_click_after_input_elsewhere() {
+    let mut comp = super::CompState::default();
+    let target = ObjectId::null();
+    let click = smithay::utils::SERIAL_COUNTER.next_serial();
+    assert!(comp.panels.corner_input.permits(click, Some(&target)));
+    comp.panels
+        .corner_input
+        .record(None, smithay::utils::SERIAL_COUNTER.next_serial());
+    {
+        let _motion = input::Scope::begin(&mut comp, input::Kind::Motion);
+        note_latest(&mut comp.panels, Some(target.clone()), input::serial());
+    }
+    assert!(!comp.panels.corner_input.permits(click, Some(&target)));
+
+    // Even if later deliberate input reaches the panel, the earlier key to
+    // another recipient still applies through CornerInput::previous.
+    let _event = input::Scope::begin(&mut comp, input::Kind::Deliberate);
+    comp.panels.corner_input.deliver(target.clone(), input::serial());
+    assert!(!comp.panels.corner_input.permits(click, Some(&target)));
+}
+
 /// Authority and returns are bound to the registry's current layer generation.
 pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
     note_delivery(comp, surface, serial);

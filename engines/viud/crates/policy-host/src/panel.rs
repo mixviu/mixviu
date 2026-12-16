@@ -1343,7 +1343,19 @@ fn record_popup_focus(lp: &mut Loop, popup: SurfaceId) {
 /// A holder service that left the Bus takes its
 /// explicit holds with it; the Wayland-side state stays with the client.
 pub fn services_live(lp: &mut Loop, live: &BTreeSet<String>) {
-    for panel in lp.inner.comp.panels.holders.values_mut() {
+    retire_panel_reporters(&mut lp.inner.comp.panels, live);
+}
+
+fn retire_panel_reporters(panels: &mut Panels, live: &BTreeSet<String>) {
+    // A broker departure can be followed by a report with identical fields
+    // before the next focus pass. Retire even clicks that have no layer yet.
+    panels
+        .corner_focus
+        .retain(|_, click| live.contains(&click.reporter));
+    panels
+        .focus_owed
+        .retain(|_, (reporter, _, _)| live.contains(reporter));
+    for panel in panels.holders.values_mut() {
         if panel
             .reporter
             .as_ref()
@@ -1355,6 +1367,50 @@ pub fn services_live(lp: &mut Loop, live: &BTreeSet<String>) {
             panel.generation = None;
         }
     }
+}
+
+#[test]
+fn unbound_corner_click_cannot_outlive_the_reporter() {
+    use world::comp::panels::{CornerFocusClick, Holders};
+
+    let key = ("example-output".to_owned(), "bottom".to_owned());
+    let corner = (key.0.clone(), key.1.clone(), SeatKind::Human);
+    let namespace = "viu-panel-bottom";
+    let reporter = "panel".to_owned();
+    let mut holder = Holders::new(namespace.into(), None);
+    holder.reporter = Some(reporter.clone());
+    holder.reported_surface = Some(namespace.into());
+    let click = CornerFocusClick {
+        serial: Serial::from(1),
+        reporter: reporter.clone(),
+        generation: None,
+        surface: namespace.into(),
+        owner: None,
+        layer: None,
+        claimed: true,
+    };
+    assert!(click.matches(&holder));
+    holder.reporter = Some("replacement".into());
+    assert!(!click.matches(&holder));
+    holder.reporter = Some(reporter.clone());
+    holder.generation = Some(2);
+    assert!(!click.matches(&holder));
+    holder.generation = None;
+    let mut panels = Panels::default();
+    panels.holders.insert(key.clone(), holder);
+    panels.corner_focus.insert(corner.clone(), click);
+    panels.focus_owed.insert(key.clone(), (reporter.clone(), None, SeatKind::Human));
+
+    retire_panel_reporters(&mut panels, &BTreeSet::from([reporter.clone()]));
+    assert!(panels.corner_focus.contains_key(&corner));
+    retire_panel_reporters(&mut panels, &BTreeSet::new());
+    // Same service and namespace with no reported generation on either side.
+    let holder = panels.holders.get_mut(&key).unwrap();
+    assert!(holder.reporter.is_none());
+    holder.reporter = Some(reporter);
+    holder.reported_surface = Some(namespace.into());
+    assert!(!panels.corner_focus.contains_key(&corner));
+    assert!(!panels.focus_owed.contains_key(&key));
 }
 
 /// Per edge, the enforced layers and the explicit

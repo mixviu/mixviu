@@ -107,6 +107,14 @@ fn expect_fixture_ack(process: &process::Process, command: &[u8], expected: &str
     assert_eq!(&ack, &command[..1], "waiting for {expected}");
 }
 
+fn native_motion(process: &process::Process, dx: i32, dy: i32, expected: &str) {
+    let mut motion = [0; 9];
+    motion[0] = b'M';
+    motion[1..5].copy_from_slice(&dx.to_le_bytes());
+    motion[5..9].copy_from_slice(&dy.to_le_bytes());
+    expect_fixture_ack(process, &motion, expected);
+}
+
 fn wait_keyboard_return(clients: &mut [&mut Pattern], previous: u64) {
     let until = Instant::now() + Duration::from_secs(10);
     while clients[0].state.keyboard_enters <= previous {
@@ -194,10 +202,7 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
         json!({"seat":"human","button":"left","action":"click"}),
     );
     // Route a small physical motion before the shell reports the pin.
-    let mut motion = [0; 9];
-    motion[0] = b'M';
-    motion[1..5].copy_from_slice(&1_i32.to_le_bytes());
-    expect_fixture_ack(&process, &motion, "pointer motion after the corner click");
+    native_motion(&process, 1, 0, "pointer motion after the corner click");
     // Report the pin before there is even a layer to receive input.
     reporter.call(
         &bus,
@@ -253,8 +258,19 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
             json!({"seat":"human","button":"left","action":"click"}),
         );
     };
+    // Leave the corner outside the mapped panel so the first native motion
+    // crosses into it and the second stays on the same pointer surface.
+    role.set_margin(0, 0, 8, 0);
+    surface.commit();
+    owner.roundtrip();
     reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
     corner_click();
+    owner.roundtrip();
+    assert_ne!(owner.state.pointer_focus.as_ref(), Some(&surface));
+    native_motion(&process, 199, -19, "pointer enter after the corner click");
+    owner.roundtrip();
+    assert_eq!(owner.state.pointer_focus.as_ref(), Some(&surface));
+    assert_eq!(prior.state.keyboard_focus.as_ref(), Some(&prior.surface));
     let keys = prior.state.keys;
     bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
     pump_patterns(&mut [&mut owner, &mut prior]);
@@ -262,16 +278,23 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
         prior.state.keys > keys,
         "keystroke missed the focused window"
     );
+    let motions = owner.state.pointer_motions;
+    native_motion(&process, 1, 0, "same-surface pointer motion after typing");
+    owner.roundtrip();
+    assert_eq!(owner.state.pointer_focus.as_ref(), Some(&surface));
+    assert!(owner.state.pointer_motions > motions);
+
     let enters = owner.state.keyboard_enters;
     reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned"})), 0);
     assert_eq!(
         seats()["human"]["keyboard_focus"],
-        before["human"]["keyboard_focus"]
+        before["human"]["keyboard_focus"],
+        "pin report moved keyboard focus"
     );
     pump_patterns(&mut [&mut owner, &mut prior]);
     assert_eq!(
         owner.state.keyboard_enters, enters,
-        "pin stole focus after typing"
+        "pin fulfilment revived the corner click after typing"
     );
 
     reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
