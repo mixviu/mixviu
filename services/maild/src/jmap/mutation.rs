@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Request-scoped creation references, including dependencies within one /set.
-use super::{AppState, StateChange, references, types::JmapMethodError};
+use super::{AppState, references, types::JmapMethodError};
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -26,9 +26,65 @@ pub(super) async fn call(
     }
     if !method.ends_with("/set") {
         references::resolve_mail_creation_references(method, &mut args, ids);
+        if method == "ContactCard/copy" {
+            let result = invoke(state, account, method, args.clone()).await?;
+            let mut destroy = Vec::new();
+            if args["onSuccessDestroyOriginal"] == true
+                && let Some(created) = result["created"].as_object()
+            {
+                for key in created.keys() {
+                    if let Some(id) = args["create"][key]["id"].as_str() {
+                        destroy.push(id.to_owned());
+                    }
+                }
+            }
+            let extra = if destroy.is_empty() {
+                None
+            } else {
+                let args = json!({
+                    "destroy": destroy,
+                    "ifInState": args["destroyFromIfInState"],
+                });
+                Some(
+                    match invoke(state, account, "ContactCard/set", args).await {
+                        Ok(set) => ("ContactCard/set".into(), set),
+                        Err(error) => {
+                            let kind = error
+                                .downcast_ref::<JmapMethodError>()
+                                .map_or("serverFail", |typed| typed.error_type.as_str());
+                            ("error".into(), json!({"type":kind}))
+                        }
+                    },
+                )
+            };
+            return Ok((result, extra));
+        }
         return Ok((invoke(state, account, method, args).await?, None));
     }
     validate_arguments(method, &args)?;
+    // ContactCard/set is split into stages below, so count the original call.
+    if method == "ContactCard/set" {
+        super::contact_card::validate_request_size(method, &args)?;
+    }
+    if method == "AddressBook/set" {
+        let result = super::contact_card::call(
+            &state.db,
+            &state.mailstore,
+            account,
+            method,
+            args,
+            Some(ids.clone()),
+        )
+        .await?;
+        if let Some(created) = result["created"].as_object() {
+            for (key, book) in created {
+                if let Some(id) = book["id"].as_str() {
+                    ids.insert(key.clone(), id.to_owned());
+                }
+            }
+        }
+        return Ok((result, None));
+    }
     let creates = args
         .get("create")
         .and_then(Value::as_object)
@@ -218,13 +274,6 @@ pub(super) async fn call(
             match invoke(state, account, "Email/set", email_args).await {
                 Ok(mut value) => {
                     merge(&mut value, errors);
-                    if let Some(new_state) = value["newState"].as_str() {
-                        let _ = state.state_tx.send(StateChange {
-                            account_id: account,
-                            object_type: "Email".into(),
-                            new_state: new_state.into(),
-                        });
-                    }
                     Some(("Email/set".into(), value))
                 }
                 Err(error) => Some((
@@ -302,7 +351,7 @@ async fn invoke(state: &AppState, account: i32, method: &str, args: Value) -> Re
     .await
 }
 
-fn resolve_id(key: &str, ids: &HashMap<String, String>) -> Option<String> {
+pub(super) fn resolve_id(key: &str, ids: &HashMap<String, String>) -> Option<String> {
     match key.strip_prefix('#') {
         Some(key) => ids.get(key).cloned(),
         None => Some(key.to_owned()),
@@ -356,6 +405,20 @@ fn record_references(
                     return Err("mailboxIds".into());
                 }
             }
+        }
+    }
+    if method == "ContactCard/set"
+        && let Some(books) = entry
+            .get_mut("addressBookIds")
+            .and_then(Value::as_object_mut)
+    {
+        let original = std::mem::take(books);
+        for (key, value) in original {
+            if value != true {
+                return Err("addressBookIds".into());
+            }
+            let id = resolve_id(&key, ids).ok_or("addressBookIds")?;
+            books.insert(id, value);
         }
     }
     Ok(())

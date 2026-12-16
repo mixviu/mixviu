@@ -265,7 +265,7 @@ fn describe_path(path: &PropPath) -> Option<PropDescribe> {
         "disks" => Some(PropDescribe::leaf(
             path.clone(),
             Object,
-            "Map of mount-point → { total_gb, used_gb, percent } for / and /home/data partitions.",
+            "Map of mount-point → { total_gb, used_gb, percent } for root, home and data mounts.",
         )),
         _ => None,
     }

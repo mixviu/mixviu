@@ -61,7 +61,7 @@ end
 print("prefs panel: all retired captures are refused before queueing")
 
 $model=$c.framed($c.initial("example"))
-if $model.values["gold-title"]!="Preferences" or $model.browser.kind!="settings-browser" then raise("FRAME","Prefs must publish the shared frame and page browser") end
+if $model.values["gold-title"]!="Preferences" or $model.browser.kind!="settings-browser" then raise("FRAME","prefs must publish the shared frame and page browser") end
 
 $actions=require("actions.mix")
 $s=$c.initial("example");$s.values={"appearance.mode":"light"};$s.theme_effective={mode:"dark"}

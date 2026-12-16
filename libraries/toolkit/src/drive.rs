@@ -127,8 +127,8 @@ pub fn describe(app: &str) -> Vec<Value> {
         ),
         (
             "ui.click",
-            json!({"label":"string (or id)","id":"node id as decimal text (or label)","button":"optional primary|secondary|middle","double":"optional bool","trace":"optional bool: also answer passes, each pass's input events and hit test"}),
-            "Move to a node's centre, then press and release there in one pass; a label names a control before a tooltip or label that repeats it; answers with the resulting menu and focus",
+            json!({"label":"exact, case-sensitive label or placeholder (label first without within or index)","id":"node id as decimal text or unsigned integer","key":"exact stable scene id","within":"optional scope, matched by key first, then by label if no key matches","index":"optional zero-based match in reading order","button":"optional primary|secondary|middle","double":"optional bool","trace":"optional bool: also answer passes, each pass's input events and hit test"}),
+            "Give exactly one of label, id and key. Move to the node's centre, then press and release there in one pass. When a label matches a control, only controls count. Answers with the resulting menu and focus.",
             false,
         ),
         (
@@ -318,6 +318,10 @@ pub(crate) fn menu_service(ctx: &Context) -> Option<String> {
     if viewport != egui::ViewportId::ROOT || ctx.data(|d| d.get_temp::<bool>(local)) == Some(true) {
         return None;
     }
+    titlebar_service(ctx)
+}
+
+pub(crate) fn titlebar_service(ctx: &Context) -> Option<String> {
     let registration = ctx.data(|d| d.get_temp::<MenuService>(service_key()))?;
     registration.service.filter(|service| {
         !service.is_empty() && !service.contains('.') && *service == registration.app
@@ -600,6 +604,10 @@ pub fn register_viewport(
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::unique(("drive-viewport", owner, name)), viewport);
         d.insert_temp(
+            crate::window_id(viewport, "toolkit.drive.viewport-name"),
+            name.to_owned(),
+        );
+        d.insert_temp(
             crate::window_id(viewport, "toolkit.drive.local-chrome"),
             true,
         );
@@ -640,6 +648,12 @@ pub fn unregister_viewport(
 enum Target {
     Id(NodeId),
     Label(String),
+    Key(String),
+    Scoped {
+        target: Box<Target>,
+        within: Option<String>,
+        index: Option<usize>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1701,14 +1715,80 @@ impl Drive {
         self.nodes().get(&focus).map(|node| node.role())
     }
 
-    /// The node `target` names: by id, or the one node with that label (or,
-    /// failing any label, that placeholder).
+    /// Resolve a click target, requiring a unique match.
     fn find(&self, target: &Target) -> Result<(NodeId, &Node), String> {
+        self.find_optional(target)?
+            .ok_or_else(|| format!("no node matches {target:?}"))
+    }
+
+    fn find_optional(&self, target: &Target) -> Result<Option<(NodeId, &Node)>, String> {
         let nodes = self.nodes();
         if nodes.is_empty() {
             return Err("no frame has been drawn yet".into());
         }
         let found: Vec<_> = match target {
+            Target::Scoped {
+                target,
+                within,
+                index,
+            } => {
+                let scope = if let Some(within) = within {
+                    let (id, _) = match self.find_optional(&Target::Key(within.clone()))? {
+                        Some(node) => node,
+                        None => self.find(&Target::Label(within.clone()))?,
+                    };
+                    Some(id)
+                } else {
+                    None
+                };
+                let mut ordered = Vec::new();
+                let roots: Vec<_> = scope
+                    .into_iter()
+                    .chain(
+                        self.tree
+                            .iter()
+                            .filter(|_| scope.is_none())
+                            .filter_map(|t| t.tree.as_ref().map(|t| t.root)),
+                    )
+                    .collect();
+                let mut stack = roots;
+                while let Some(id) = stack.pop() {
+                    if let Some(node) = nodes.get(&id) {
+                        let matches = match target.as_ref() {
+                            Target::Id(wanted) => *wanted == id,
+                            Target::Key(key) => node.author_id() == Some(key.as_str()),
+                            Target::Label(text) => {
+                                label(node) == Some(text.as_str())
+                                    || node.placeholder() == Some(text.as_str())
+                            }
+                            Target::Scoped { .. } => false,
+                        };
+                        if matches {
+                            ordered.push((id, *node));
+                        }
+                        stack.extend(node.children().iter().rev().copied());
+                    }
+                }
+                if matches!(target.as_ref(), Target::Label(_))
+                    && ordered.iter().any(|(_, n)| actionable(n.role()))
+                {
+                    ordered.retain(|(_, n)| actionable(n.role()));
+                }
+                if let Some(index) = index {
+                    return ordered
+                        .get(*index)
+                        .copied()
+                        .map(Some)
+                        .ok_or_else(|| format!("index {index} of {} matches", ordered.len()));
+                } else {
+                    ordered
+                }
+            }
+            Target::Key(key) => nodes
+                .iter()
+                .filter(|(_, n)| n.author_id() == Some(key.as_str()))
+                .map(|(id, n)| (*id, *n))
+                .collect(),
             Target::Id(id) => nodes.get(id).map(|n| (*id, *n)).into_iter().collect(),
             Target::Label(text) => {
                 let by = |f: fn(&Node) -> Option<&str>| -> Vec<(NodeId, &Node)> {
@@ -1737,8 +1817,8 @@ impl Drive {
             }
         };
         match &found[..] {
-            [one] => Ok(*one),
-            [] => Err(format!("no node matches {target:?}")),
+            [one] => Ok(Some(*one)),
+            [] => Ok(None),
             many => {
                 let ids: Vec<String> = many.iter().map(|(id, _)| node_id(*id)).collect();
                 Err(format!(
@@ -1758,7 +1838,7 @@ impl Drive {
         });
         let rect = node.bounds().map(|r| [r.x0, r.y0, r.x1, r.y1]);
         let children: Vec<String> = node.children().iter().map(|c| node_id(*c)).collect();
-        let mut out = json!({"id":node_id(id),"role":vocabulary::role_name(node.role()),"label":label(node),"value":node.value(),
+        let mut out = json!({"id":node_id(id),"key":node.author_id(),"role":vocabulary::role_name(node.role()),"label":label(node),"value":node.value(),
             "placeholder":node.placeholder(),"rect":rect,"enabled":!node.is_disabled(),"focused":self.focus() == Some(id),
             "selected":node.is_selected(),"checked":checked,"children":children});
         if let Some(depth) = depth {
@@ -1974,12 +2054,40 @@ fn parse_id(id: &Value) -> Result<NodeId, String> {
 }
 
 fn click(args: &Value) -> Result<Job, String> {
-    let target = match (args.get("id"), args.get("label")) {
-        (Some(id), None) => Target::Id(parse_id(id)?),
-        (None, Some(label)) => {
+    let target = match (args.get("id"), args.get("label"), args.get("key")) {
+        (Some(id), None, None) => Target::Id(parse_id(id)?),
+        (None, None, Some(key)) => {
+            Target::Key(key.as_str().ok_or("key must be a string")?.to_owned())
+        }
+        (None, Some(label), None) => {
             Target::Label(label.as_str().ok_or("label must be a string")?.to_owned())
         }
-        _ => return Err("give exactly one of label and id".into()),
+        _ => return Err("give exactly one of label, id and key".into()),
+    };
+    let within = args
+        .get("within")
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or("within must be a string")
+        })
+        .transpose()?;
+    let index = args
+        .get("index")
+        .map(|v| {
+            v.as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or("index must be a non-negative integer")
+        })
+        .transpose()?;
+    let target = if within.is_some() || index.is_some() {
+        Target::Scoped {
+            target: Box::new(target),
+            within,
+            index,
+        }
+    } else {
+        target
     };
     let double = match args.get("double") {
         None => false,

@@ -13,8 +13,8 @@ fn http_serve_stops_on_sigint() {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    let dir = std::env::temp_dir().join(format!("mix-http-sig-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
 
     // Port 0 → ephemeral; the script prints its own URL. No duration/
     // requests: unstoppable except by the signal under test.
@@ -48,5 +48,4 @@ fn http_serve_stops_on_sigint() {
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
 }

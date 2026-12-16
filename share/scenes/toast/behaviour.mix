@@ -253,7 +253,7 @@ on refresh async
       end
     end
   end
-  $r.respond($out)
+  if $event.headers.type == "request" then $r.respond($out) end
 end
 
 -- A new passive notification flashes; the hide is a local timer task.

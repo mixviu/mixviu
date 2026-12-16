@@ -222,7 +222,7 @@ fn _comp($v)
       ["shadow_tiled_windows", _get($v, "window.shadow_tiled", false)]
     ])],
     ["edge_snap_threshold", if _get($v, "window.edge_gravity", false) then 10 else 0 end],
-    ["focus_follows_cursor", _get($v, "window.focus_follows_cursor", false)],
+    ["focus_follows_cursor", _get($v, "window.focus_follows_cursor", true)],
     ["focus_follows_cursor_delay", _get($v, "window.focus_delay_ms", 250)],
     ["cursor_follows_focus", _get($v, "window.cursor_follows_focus", false)]
   ]

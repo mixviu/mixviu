@@ -141,7 +141,7 @@ author should be named from the source page before a public release.
 | `photos/etang-de-thau.jpg` | 1470760 | CC-BY-4.0 | Christian Ferrer | https://commons.wikimedia.org/wiki/File:Étang_de_Thau_and_Sète.jpg |
 | `photos/ijen-banyuwangi.jpg` | 1007118 | CC-BY-SA-4.0 | Gardian Novel | https://commons.wikimedia.org/wiki/File:Ijen_Banyuwangi.jpg |
 | `photos/nepal-chola-lake.jpg` | 2797605 | CC-BY-4.0 | Vyacheslav Argenberg | https://commons.wikimedia.org/wiki/File:Mountains_in_snow,_Mountain_lake,_Chola_Valley,_Nepal,_Himalayas.jpg |
-| `photos/nunivak-dunes.jpg` | 1337475 | CC0-1.0 | Wikimedia Commons contributor (author on the source page) | https://commons.wikimedia.org/wiki/File:Sand_Dunes_on_the_Northern_Coast_of_Nunivak_Island.jpg |
+| `photos/nunivak-dunes.jpg` | 1337475 | CC0-1.0 | Babelball (own work) | https://commons.wikimedia.org/wiki/File:Sand_Dunes_on_the_Northern_Coast_of_Nunivak_Island.jpg |
 | `photos/yosemite-mirror-lake.jpg` | 3935344 | CC-BY-SA-4.0 | Dietmar Rabich | https://commons.wikimedia.org/wiki/File:Yosemite_National_Park_(CA,_USA),_Yosemite_Valley,_Mirror_Lake_--_2022_--_2814.jpg |
 | `photos/zanskar-shila-tsarap.jpg` | 4661329 | CC-BY-SA-4.0 | Timothy A. Gonsalves | https://commons.wikimedia.org/wiki/File:Shila_Tsarap_Mountains_Zanskar_Oct22_A7C_04113.jpg |
 | `generated/gen-01-deep-ocean.jpg` | 364987 | MIT OR Apache-2.0 | Mark Constable (procedural, ImageMagick plasma) | generated 2026-10-13 |

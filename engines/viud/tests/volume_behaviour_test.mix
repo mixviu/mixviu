@@ -90,6 +90,14 @@ fn check($ok, $message)
   if not $ok then raise("VOLUME_BEHAVIOUR_TEST", $message) end
 end
 
+-- A virtual sink (a null sink or filter-chain output) is an output like any
+-- other; a virtual source stays an input.
+$virtual = $pw.lists([
+  {id: 70, type: "PipeWire:Interface:Node", info: {props: {"media.class": "Audio/Sink/Virtual", "node.name": "example-null-sink", "node.description": "Example Null Sink"}}},
+  {id: 71, type: "PipeWire:Interface:Node", info: {props: {"media.class": "Audio/Source/Virtual", "node.name": "example-virtual-source", "node.description": "Example Virtual Source"}}}])
+check(length($virtual.sinks) == 1 and $virtual.sinks[0].name == "example-null-sink" and length($virtual.sources) == 1 and $virtual.sources[0].name == "example-virtual-source",
+  "virtual sink and source classified: " .. json_encode({sinks: $virtual.sinks, sources: $virtual.sources}))
+
 fn write_fixtures()
   mkdir($tmp .. "/pipewire", {parents: true})
   mkdir($tmp .. "/bin", {parents: true})
@@ -278,6 +286,19 @@ try
     sleep(0.1)
   end
   check(length(filter(calls(), function ($c) = $c[0] == "subscribe")) == 1, "one pipewire subscribe stream")
+
+  expect_rc(direct("scene-volume", "refresh", {}), 0, "refresh request replies")
+  $before_event = read_file($tmp .. "/out/models.jsonl")
+  $emit = run_argv([$mix, "-c", "emit scene-volume refresh"], {clear_env: true, env: $env, timeout: 5})
+  check($emit.ok, "refresh event sender failed: " .. $emit.stderr)
+  for $i = 1 to 50
+    if read_file($tmp .. "/out/models.jsonl") != $before_event then break end
+    sleep(0.1)
+  end
+  check(read_file($tmp .. "/out/models.jsonl") != $before_event, "refresh event did not publish a model")
+  expect_rc(direct("scene-volume", "refresh", {}), 0, "refresh request still replies after an event")
+  check(not contains(read_file($tmp .. "/scene-volume.log"), "can only answer a request"),
+    "the shared refresh handler tried to reply to an event")
 
   -- A: a bar segment sets the output level; -/+ step it; mute toggles.
   expect_rc(panel_event("vol_out_set", "vo_bar", {id: "v40", pct: 40}), 0, "output to 40 %")

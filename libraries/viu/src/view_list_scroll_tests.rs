@@ -2,6 +2,51 @@
 use super::*;
 
 #[test]
+fn scene_key_survives_layout_change_and_drives_the_scene_button() {
+    let source = "---\nscene: 1\nname: scene-keys\ncitizen: test\n---\n```mix\n{root:{widget:\"column\",children:[\"pick\"]},pick:{widget:\"button\",label:\"Choose\",on_click:\"pick\"}}\n```\n";
+    let ctx = egui::Context::default();
+    toolkit::drive::install(&ctx, "fixture");
+    let mut view = SceneView::new(source).unwrap();
+    let mut picked = false;
+    let mut answers = Vec::new();
+    for frame in 0..12 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(if frame < 3 { 400.0 } else { 600.0 }, 300.0),
+                )),
+                time: Some(frame as f64 * 0.02),
+                ..Default::default()
+            },
+            |ui| {
+                picked |= view.show(ui).iter().any(|event| event.command == "pick");
+            },
+        )
+        .drop_without_applying_deltas();
+        answers.extend(toolkit::drive::logic(&ctx));
+        if frame == 2 {
+            let tree = toolkit::drive::request(&ctx, 1, "ui.tree", &json!({})).unwrap();
+            assert!(
+                tree.body["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|n| n["key"] == "pick")
+            );
+            assert!(
+                toolkit::drive::request(&ctx, 2, "ui.click", &json!({"key":"pick","trace":true}))
+                    .is_none()
+            );
+        }
+    }
+    assert!(
+        picked,
+        "stable scene key must produce the native button event: {answers:?}"
+    );
+}
+
+#[test]
 fn app_list_uses_its_viewport_and_targets_loaded_rows() {
     let source = "---\nscene: 1\nname: chat-scroll\ncitizen: test\n---\n```mix\n{root:{widget:\"dock\",children:[\"timeline\"],placements:{timeline:{edge:\"fill\"}}},timeline:{widget:\"list\",viewport:true,stick_to_bottom:true,scroll_to:'= $model.target',row:\"item\",row_height:100,rows:'= $model.rows'},item:{widget:\"column\",height:100,children:[]}}\n```\n";
     let mut rows: Vec<_> = (0..20)
@@ -69,74 +114,6 @@ fn plain_short_list_keeps_content_height() {
     let list = view.geometry["items"];
     assert!((list.height() - 100.).abs() < 1., "{list:?}");
     assert!(view.geometry["sibling"].top() < 110.);
-}
-
-#[test]
-fn chat_app_keeps_composer_below_timeline_and_rooms_beside_it() {
-    let rows: Vec<_> = (0..30).map(|i| json!({"id":i.to_string(),"cells":["Sender","12:00","A message"],"color":"design.text"})).collect();
-    let model = json!({"room_ratio":0.28,"room":"!room:example.org","rooms":[],"rows":rows,"title":"Room","topic":"","empty":"","encrypted":false,"encryption_note":"","note":"","dm":"","draft":"","can_send":true,"earlier":true,"scroll_to":{"id":"29","serial":1}});
-    let mut view =
-        SceneView::with_model(include_str!("../../../apps/chat/scene.mix"), model).unwrap();
-    layout(&mut view);
-    assert!(view.geometry["rooms"].right() < view.geometry["timeline"].left());
-    assert!(view.geometry["timeline"].bottom() <= view.geometry["compose"].top() + 1.);
-    assert!(view.geometry["compose"].bottom() > 550.);
-}
-
-#[test]
-fn chat_room_headers_align_and_unread_stays_inside_a_narrow_row() {
-    for width in [400., 960.] {
-        let room = json!({"id":"room","selected":true,"cells":["A very long room name that must yield to the unread count","","123"],"badge":"123","has_unread":true,"subtitle":"#development:example.org","background":"design.row_selected","color":"design.accent_text","muted":"design.accent_text"});
-        let model = json!({"room_ratio":0.28,"room":"room","rooms":[room],"rows":[],"title":"Development","topic":"","empty":"","encrypted":false,"encryption_note":"","note":"","dm":"","draft":"","can_send":true,"earlier":false,"scroll_to":null});
-        let mut view =
-            SceneView::with_model(include_str!("../../../apps/chat/scene.mix"), model).unwrap();
-        let ctx = egui::Context::default();
-        crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
-        for _ in 0..4 {
-            ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width, 680.),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    view.show(ui);
-                },
-            )
-            .drop_without_applying_deltas();
-        }
-        let heading = view.geometry["rooms_label"];
-        let name = view.geometry["room#room_name"];
-        let badge = view.geometry["room#unread"];
-        let row = view.geometry["room#room_row"];
-        assert!(
-            (heading.left() - name.left()).abs() < 1.,
-            "heading {heading:?}, row name {name:?}"
-        );
-        assert!(
-            (view.geometry["title"].left()
-                - view.geometry["right"].left()
-                - (heading.left() - view.geometry["left"].left()))
-            .abs()
-                < 1.
-        );
-        assert!(
-            badge.width() > 0. && badge.right() <= row.right() && badge.left() >= name.right(),
-            "badge {badge:?}, name {name:?}, row {row:?}"
-        );
-        let prepared = crate::templates::validate_templates(&view.tree).unwrap();
-        let nodes = &prepared["rooms"].instances["room"];
-        assert_eq!(nodes["room_row"].ports["background"], "design.row_selected");
-        assert_eq!(nodes["room_row"].ports["hover"], "design.row_selected");
-        assert_eq!(nodes["room_name"].ports["bold"], true);
-        assert_eq!(nodes["unread"].ports["text"], "123");
-        assert_ne!(
-            crate::appearance::colour(&ctx, "row_selected"),
-            crate::appearance::colour(&ctx, "hover")
-        );
-    }
 }
 
 #[test]

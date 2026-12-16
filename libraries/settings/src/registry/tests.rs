@@ -342,7 +342,7 @@ fn the_counts_match_the_design() {
         ("time+", (9, 0)),
         ("tune", (2, 0)),
         ("wallpaper", (13, 0)),
-        ("window", (22, 0)),
+        ("window", (23, 0)),
         ("workspaces", (4, 0)),
     ]);
     assert_eq!(counts, expected);
@@ -354,10 +354,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 169);
+    assert_eq!(desktop.len(), 170);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 154);
-    assert_eq!(keys().len(), 208);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 155);
+    assert_eq!(keys().len(), 209);
 }
 
 #[test]

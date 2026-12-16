@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
 use crate::db::calendar::EventMetadata;
-use crate::db::contact::ContactMetadata;
+use crate::db::contact::{ContactMetadata, MAX_CARD_BYTES};
 use crate::db::{self, DavPrecondition, DeleteOutcome, IfClause, UpsertOutcome};
 use crate::jmap::{AppState, StateChange};
 
@@ -123,6 +123,8 @@ async fn put_event(
         }
         Ok(UpsertOutcome::PreconditionFailed) => precondition_failed(),
         Ok(UpsertOutcome::CollectionMissing) => super::not_found(),
+        Ok(UpsertOutcome::ContactUidConflict) => StatusCode::CONFLICT.into_response(),
+        Ok(UpsertOutcome::PayloadTooLarge) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(e) => {
             tracing::warn!(target: "maild::dav", error = %e, "PUT: upsert failed");
             super::server_error()
@@ -141,6 +143,9 @@ async fn put_contact(
     let Ok(book_uuid) = book_id.parse::<Uuid>() else {
         return super::not_found();
     };
+    if body.len() > MAX_CARD_BYTES {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
     let Ok(body_str) = std::str::from_utf8(body) else {
         return unprocessable();
     };
@@ -169,17 +174,19 @@ async fn put_contact(
     .await;
     match outcome {
         Ok(UpsertOutcome::Created(_)) => {
-            notify_state(state, account, "Contact").await;
+            notify_state(state, account, "ContactCard").await;
             let etag = contact_etag(state, account, book_uuid, uid).await;
             write_ok(true, &etag)
         }
         Ok(UpsertOutcome::Updated(_)) => {
-            notify_state(state, account, "Contact").await;
+            notify_state(state, account, "ContactCard").await;
             let etag = contact_etag(state, account, book_uuid, uid).await;
             write_ok(false, &etag)
         }
         Ok(UpsertOutcome::PreconditionFailed) => precondition_failed(),
         Ok(UpsertOutcome::CollectionMissing) => super::not_found(),
+        Ok(UpsertOutcome::ContactUidConflict) => StatusCode::CONFLICT.into_response(),
+        Ok(UpsertOutcome::PayloadTooLarge) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(e) => {
             tracing::warn!(target: "maild::dav", error = %e, "PUT: upsert failed");
             super::server_error()
@@ -225,7 +232,7 @@ pub async fn delete(
                 &precond,
             )
             .await;
-            map_delete(state, account, "Contact", outcome).await
+            map_delete(state, account, "ContactCard", outcome).await
         }
         _ => super::method_not_allowed(),
     }
@@ -291,11 +298,11 @@ async fn notify_state(state: &Arc<AppState>, account: i32, object_type: &str) {
     if let Ok(new_state) = db::changelog::current_state(&state.db.conn, account, object_type).await
     {
         // `send` errs only when there are no subscribers — ignore.
-        let _ = state.state_tx.send(StateChange {
-            account_id: account,
-            object_type: object_type.to_string(),
+        let _ = state.state_tx.send(StateChange::single(
+            account,
+            object_type.to_string(),
             new_state,
-        });
+        ));
     }
 }
 

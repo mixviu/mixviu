@@ -474,7 +474,7 @@ impl CaptionSide {
     }
 }
 
-/// Window style names, Prefs labels and compositor preset entry points.
+/// Window style names, prefs labels and compositor preset entry points.
 #[macro_export]
 macro_rules! window_styles {
     ($registry:ident) => {
@@ -514,7 +514,7 @@ macro_rules! window_style_registry {
 
 window_styles!(window_style_registry);
 
-/// Menu forms and their Prefs labels.
+/// Menu forms and their prefs labels.
 #[macro_export]
 macro_rules! menu_styles {
     ($registry:ident) => {
@@ -527,7 +527,7 @@ macro_rules! menu_styles {
     };
 }
 
-/// Menu button positions and their Prefs labels.
+/// Menu button positions and their prefs labels.
 #[macro_export]
 macro_rules! menu_sides {
     ($registry:ident) => {

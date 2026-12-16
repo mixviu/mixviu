@@ -44,16 +44,16 @@ from visual review. Image collectors run only after native execution.
 | App | Exact-release coverage |
 | --- | --- |
 | Monitor | Quick contract, 46/46 structured Bus replies, Processes and every Performance page; P1 PID-start-time fence retained |
-| Ced | Eleven native suites: files/dirty gates, stable-caller edits/undo and second-caller refusal, recovery/notices, mail, 16/64 MiB, menus/input and live Prefs |
-| Prefs | 69 aggregate checks including 40 functional cases, all 42 pages, drawers/catalogues, search, mutations/events, CLI/native input and authority recovery |
-| Screenshot | Eleven suites, 55/55 Bus commands, annotation/save/export/clipboard callbacks, capture lifecycle, menus/dialogs and live Prefs/authority loss |
+| Ced | Eleven native suites: files/dirty gates, stable-caller edits/undo and second-caller refusal, recovery/notices, mail, 16/64 MiB, menus/input and live prefs |
+| prefs | 69 aggregate checks including 40 functional cases, all 42 pages, drawers/catalogues, search, mutations/events, CLI/native input and authority recovery |
+| Screenshot | Eleven suites, 55/55 Bus commands, annotation/save/export/clipboard callbacks, capture lifecycle, menus/dialogs and live prefs/authority loss |
 | Backdrop | Main, CLI, scale 1/1.5 and settled pipeline groups; native wallpaper formats/fit/slideshow/output/probes, train data and live settings |
-| Workshop | 99/99 protocol replies, 25/25 macro cases, native menus/panels/Traffic, strict editor, live Prefs and saved selection/raw70 restoration |
-| Email | Thirteen native groups; accounts/identities, MIME/reply/forward, independent composers and documents, attachment I/O, 1,200-message triage, PIM, native menus/controls, hosted framing and live Prefs. 86-command surface and 255 paired request probes plus 33 success records retained |
-| Dopus | Thirteen groups including matched chooser; 44 gold command descriptors, 33 core actions, 90 paired requests, files/drag/preview, launch/close, hosting, authority loss/recovery, seventeen main and seventeen chooser live-Prefs states, real scan-budget refusals |
+| Workshop | 99/99 protocol replies, 25/25 macro cases, native menus/panels/Traffic, strict editor, live prefs and saved selection/raw70 restoration |
+| Email | Thirteen native groups; accounts/identities, MIME/reply/forward, independent composers and documents, attachment I/O, 1,200-message triage, PIM, native menus/controls, hosted framing and live prefs. 86-command surface and 255 paired request probes plus 33 success records retained |
+| Dopus | Thirteen groups including matched chooser; 44 gold command descriptors, 33 core actions, 90 paired requests, files/drag/preview, launch/close, hosting, authority loss/recovery, seventeen main and seventeen chooser live-prefs states, real scan-budget refusals |
 
 The original per-app suites retain their declared/default reply deadlines:
-Prefs 95 seconds, Screenshot 10, Workshop 90 and the generic default for
+prefs 95 seconds, Screenshot 10, Workshop 90 and the generic default for
 the remaining bundles. Named and Calls witnesses also complete after 22
 seconds while pings continue and cancellation works; Calls uses a one-second
 ordinary endpoint deadline. Native deferred retention shares the original
@@ -105,7 +105,7 @@ in the raw count and are superseded only by explicitly matched final states.
 
 ### Matched final states and supplementary regions
 
-Monitor's ten 1040×680 pairs have identical PNG hashes and full/header/options/content/status SSIM and RMSE **0**. Processes, TCP, CPU, Memory, three disks and Network are included. All 91 Prefs comparisons are also exact.
+Monitor's ten 1040×680 pairs have identical PNG hashes and full/header/options/content/status SSIM and RMSE **0**. Processes, TCP, CPU, Memory, three disks and Network are included. All 91 prefs comparisons are also exact.
 
 Ced retains the existing C1 Replace repair, whole 0.0111743/0.0324682, content 0.0120445/0.0356656, gutter 0.027558/0.0410017 and tabs/search 0.0138192/0.0083526. Its three other residuals are inspected native divider raster edges. Screenshot's About difference is its true source stamp (S2), and its guide arrow tip is antialiasing. No missing controls are accepted.
 
@@ -117,7 +117,7 @@ Workshop's final expanded Traffic crops have header/static content/status/contro
 
 Email's three initial extra-dialog comparisons retained widths from different first account draws. A detached same-release native supplement repeats the unchanged gold/candidate extra-dialog requests after matching the initial no-account state before window placement and restoring the exact saved account afterwards. Command search, delete and move are whole/header/content/status **0**; their original mismatches remain in the raw register. About/Shortcuts/contact/event retain only the same native status-divider raster as Calendar/Contacts. This is capture-state correction, not a new app deviation or a refused-request retry. The two expanded-attachment states retain the previously accepted C1 functional header repair.
 
-Dopus's six matched chooser comparisons have header/navigation/pane/form **0**. Save's whole 0.000296392/0.0079461 and identity 0.00615716/0.0360983; short's whole 0.000260013/0.00934021 and identity 0.0137635/0.0675995 contain only the true broker caller (S2). External read-only phase samples independently confirm exact decoded form pixels for both save and short, preserving focus, text, all original actions and deadlines. The four original untuned chooser pairs remain diagnostic. Main live-Prefs, authority loss/recovery, native Macros popup and automatic day/night states are exact. Hosted mode retains its incoming C1 gold-refusal repair; About shows the true source stamp. Two initial baselines precede input/preview fixture insertion and remain diagnostics; subsequent matching feature frames are exact.
+Dopus's six matched chooser comparisons have header/navigation/pane/form **0**. Save's whole 0.000296392/0.0079461 and identity 0.00615716/0.0360983; short's whole 0.000260013/0.00934021 and identity 0.0137635/0.0675995 contain only the true broker caller (S2). External read-only phase samples independently confirm exact decoded form pixels for both save and short, preserving focus, text, all original actions and deadlines. The four original untuned chooser pairs remain diagnostic. Main live-prefs, authority loss/recovery, native Macros popup and automatic day/night states are exact. Hosted mode retains its incoming C1 gold-refusal repair; About shows the true source stamp. Two initial baselines precede input/preview fixture insertion and remain diagnostics; subsequent matching feature frames are exact.
 
 All original/side and non-zero diff sheets, the Monitor contact sheet, external chooser forms and expanded Traffic figures were inspected. Existing C1/P1, S2 and raster dispositions above are the complete remaining differences. There is no new design waiver or score-based acceptance.
 
@@ -251,7 +251,7 @@ the PR/CI cut-over session; this job does not create apps.tar or install it.
 
 ## Native fixture history and closure
 
-Final native CI returns BUILD_RC=0; the complete saved log was read. All 42 groups pass, with zero refused-request retries. The preceding two attempts each passed 41 groups: Prefs' gold lane failed before candidate launch, first because the private HTTP fixture port was already bound, then because its readiness caller used an unsupported fractional timeout. The fixture now reserves a kernel-assigned port and requires HTTP 200 before launching gold, using the existing integer timeout contract. A focused original install/rollback/remove witness passed before the full 42-group rerun. Original failures, unchanged assertions/deadlines, and partial fixture preparation are retained.
+Final native CI returns BUILD_RC=0; the complete saved log was read. All 42 groups pass, with zero refused-request retries. The preceding two attempts each passed 41 groups: prefs' gold lane failed before candidate launch, first because the private HTTP fixture port was already bound, then because its readiness caller used an unsupported fractional timeout. The fixture now reserves a kernel-assigned port and requires HTTP 200 before launching gold, using the existing integer timeout contract. A focused original install/rollback/remove witness passed before the full 42-group rerun. Original failures, unchanged assertions/deadlines, and partial fixture preparation are retained.
 
 The final read-only closure audit covers 71 closure receipts and 557 PID records, including external Monitor and the Email supplement; every owned PID is stopped. The separate performance audit confirms all seven benchmark PIDs stopped. Workshop's strict concurrent editor witness checks generic Ced/Dopus effects and all thirteen owned PIDs stopped.
 

@@ -25,7 +25,7 @@ fn floating_panels_inset_each_screen_edge_and_reserve_the_inset_once() {
         (Edge::Left, (8, 0, 8, 8)),
         (Edge::Right, (8, 8, 8, 0)),
         (Edge::Bottom, (0, 8, 8, 8)),
-        (Edge::Top, (0, 0, 0, 0)),
+        (Edge::Top, (8, 8, 0, 8)),
     ] {
         let layout = panel_layout(edge, &shown, 8, true);
         assert_eq!(layout.margin, margin);

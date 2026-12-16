@@ -9,6 +9,7 @@ mod snapshot;
 #[cfg(test)]
 mod tip_placement_tests;
 mod toast;
+mod window_menu;
 use crate::{
     appearance,
     command::SceneCommand,
@@ -89,7 +90,7 @@ mod sizing_tests {
                 );
             }
             let mut state = shared.lock().unwrap();
-            state.fit_panel("o", edge, 80.0);
+            state.fit_panel("o", edge, None, 80.0);
             assert_eq!(state.panel("o", edge).snapshot().thickness_px, 80.0);
         }
     }
@@ -107,12 +108,12 @@ mod sizing_tests {
             314.0,
             "seed from real output"
         );
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         state.panel("o", "left").restore_thickness(350.0).unwrap();
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 350.0);
         state.outputs["o"]["width"] = json!(1536);
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 353.0);
         state.preferences =
             crate::preferences::Preferences::prepare(&crate::preferences::panels_of(&[
@@ -120,12 +121,60 @@ mod sizing_tests {
                 ("shell.panels.left.width_pct", json!(30)),
             ]))
             .unwrap();
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 461.0);
-        state.fit_panel("o", "left", 900.0);
+        state.fit_panel("o", "left", None, 900.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 900.0);
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 461.0);
+    }
+
+    #[test]
+    fn right_panel_shrinks_after_wide_scene() {
+        let mut state = State::new();
+        state.outputs = json!({"o":{"name":"o","width":1920,"height":1080}});
+        state.input("o", "right", PanelInput::Pin);
+        let shared = Arc::new(Mutex::new(state));
+        let (send, _receive) = tokio::sync::mpsc::unbounded_channel();
+        let mut program = Program {
+            edge: "right".into(),
+            state: shared.clone(),
+            send,
+            views: BTreeMap::new(),
+            last: BTreeMap::new(),
+            cold: false,
+            cold_frame: false,
+        };
+        let info = SurfaceInfo {
+            output: Some("o".into()),
+            width: 440,
+            height: 1080,
+            scale: 1.0,
+        };
+        let ctx = egui::Context::default();
+        for (accepted_at, name, width, expected) in [(1, "wide", 880, 880), (2, "narrow", 380, 440)]
+        {
+            let source = format!(
+                "---\nscene: 1\nname: {name}\ncitizen: loader\nwindow: {{\"kind\":\"edge\",\"edge\":\"right\",\"panel\":\"{name}\",\"w\":{width}}}\n---\n```mix\nroot: {{widget: text, text: hello}}\n```\n"
+            );
+            let mount = SceneMount {
+                output: "o",
+                owner: "loader",
+                accepted_at,
+            };
+            let mut state = shared.lock().unwrap();
+            state
+                .store
+                .request_mounted(SceneCommand::Load, &source, &Value::Null, Some(&mount))
+                .unwrap();
+            state
+                .selected
+                .insert(("o".into(), "right".into()), name.into());
+            drop(state);
+            let presentation = program.presentation(&ctx, &info);
+            assert!(presentation.visible);
+            assert_eq!(presentation.size, Some((expected, 0)));
+        }
     }
 }
 fn shell_edge(edge: &str) -> Option<edges::Edge> {
@@ -137,7 +186,17 @@ fn shell_edge(edge: &str) -> Option<edges::Edge> {
         _ => return None,
     })
 }
+
+#[derive(PartialEq)]
+struct PanelFit {
+    scene: Option<String>,
+    requested: f32,
+    minimum: f32,
+}
+
 struct State {
+    window_menu: Option<Arc<window_menu::Popup>>,
+    window_menu_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     panel_seats: BTreeMap<Key, String>,
     window_previews: bool,
     thumbnails: crate::thumbnails::Shared,
@@ -152,7 +211,7 @@ struct State {
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
-    percent_fits: BTreeMap<Key, (edges::PanelPreference, f32, f32, f32)>,
+    panel_fits: BTreeMap<Key, PanelFit>,
     contexts: BTreeMap<Key, egui::Context>,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
     started: Instant,
@@ -166,11 +225,21 @@ struct State {
     tips: BTreeMap<String, (String, view::tip::TipAt)>,
     preferences: crate::preferences::Preferences,
     selected: BTreeMap<Key, String>,
-    holds: BTreeMap<Key, (String, Option<String>)>,
+    holds: BTreeMap<Key, PanelHold>,
     errors: BTreeMap<String, String>,
     bus_wake: Arc<tokio::sync::Notify>,
 }
+struct PanelHold {
+    owner: String,
+    page: Option<String>,
+    anchor: Option<(f64, f64)>,
+}
+
 impl State {
+    fn panel_anchor(&self, output: &str, edge: &str) -> Option<(f64, f64)> {
+        self.holds.get(&(output.into(), edge.into()))?.anchor
+    }
+
     fn output_geometry(&self, output: &str) -> Option<edges::LogicalSize> {
         let row = self
             .outputs
@@ -195,6 +264,8 @@ impl State {
     fn new() -> Self {
         use settings::view::View;
         Self {
+            window_menu: None,
+            window_menu_wake: None,
             panel_seats: BTreeMap::new(),
             window_previews: false,
             thumbnails: Default::default(),
@@ -212,7 +283,7 @@ impl State {
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
-            percent_fits: BTreeMap::new(),
+            panel_fits: BTreeMap::new(),
             contexts: BTreeMap::new(),
             wakes: Vec::new(),
             started: Instant::now(),
@@ -235,6 +306,9 @@ impl State {
         }
     }
     fn wake(&self) {
+        if self.window_menu.is_some() {
+            self.wake_window_menu();
+        }
         for wake in &self.wakes {
             wake();
         }
@@ -256,28 +330,7 @@ impl State {
         let pref = shell_edge(edge)
             .and_then(|edge| preferences.record(edge))
             .map(|r| r.preference);
-        let thickness = pref
-            .and_then(|p| {
-                if p.is_percentage() {
-                    geometry.map(|g| p.requested_px(g))
-                } else {
-                    Some(p.thickness())
-                }
-            })
-            .unwrap_or_else(|| {
-                if edge == "left" || edge == "right" {
-                    440.0
-                } else {
-                    40.0
-                }
-            });
-        // Preferences are validated at admission; keep read-time fallback
-        // construction safe even if an older preference escaped that boundary.
-        let thickness = if thickness.is_finite() {
-            thickness.clamp(1.0, 2048.0)
-        } else {
-            40.0
-        };
+        let thickness = Self::requested_thickness(pref, edge, geometry);
         let mut model = PanelStateMachine::new(
             PanelConfig::new(
                 thickness,
@@ -297,11 +350,39 @@ impl State {
             .unwrap();
         model
     }
+    fn requested_thickness(
+        preference: Option<edges::PanelPreference>,
+        edge: &str,
+        geometry: Option<edges::LogicalSize>,
+    ) -> f32 {
+        let thickness = preference
+            .and_then(|p| {
+                if p.is_percentage() {
+                    geometry.map(|g| p.requested_px(g))
+                } else {
+                    Some(p.thickness())
+                }
+            })
+            .unwrap_or_else(|| {
+                if edge == "left" || edge == "right" {
+                    440.0
+                } else {
+                    40.0
+                }
+            });
+        // Preferences are validated at admission; keep read-time fallback
+        // construction safe even if an older preference escaped that boundary.
+        if thickness.is_finite() {
+            thickness.clamp(1.0, 2048.0)
+        } else {
+            40.0
+        }
+    }
     fn release_absent_holders(&mut self, names: &[Value]) {
         let gone: Vec<_> = self
             .holds
             .iter()
-            .filter(|(_, (owner, _))| !names.contains(&json!(owner)))
+            .filter(|(_, hold)| !names.contains(&json!(hold.owner)))
             .map(|(key, _)| key.clone())
             .collect();
         for (output, edge) in gone {
@@ -309,25 +390,27 @@ impl State {
             self.input(&output, &edge, PanelInput::Hold(false));
         }
     }
-    fn fit_panel(&mut self, output: &str, edge: &str, minimum: f32) {
+    fn fit_panel(&mut self, output: &str, edge: &str, scene: Option<String>, minimum: f32) {
         let key = (output.into(), edge.into());
         let preference = shell_edge(edge)
             .and_then(|e| self.preferences.record(e))
             .map(|r| r.preference);
-        let requested = self.requested_px(output, edge);
-        let fit = preference
-            .filter(|p| p.is_percentage())
-            .zip(self.output_geometry(output))
-            .map(|(p, g)| (p, g.width(), g.height(), minimum));
-        let changed = fit.is_some() && self.percent_fits.get(&key) != fit.as_ref();
-        if let Some(fit) = fit {
-            self.percent_fits.insert(key.clone(), fit);
-        } else {
-            self.percent_fits.remove(&key);
-        }
+        let requested = Self::requested_thickness(preference, edge, self.output_geometry(output));
+        let has_scene = scene.is_some();
+        let fit = PanelFit {
+            scene,
+            requested,
+            minimum,
+        };
+        // Keep live resizes across frames with the same sizing inputs.
+        let changed = self
+            .panel_fits
+            .get(&key)
+            .map_or(has_scene, |previous| previous != &fit);
+        self.panel_fits.insert(key, fit);
         let model = self.panel(output, edge);
         if changed {
-            let _ = model.restore_thickness(requested.unwrap().max(minimum));
+            let _ = model.restore_thickness(requested.max(minimum));
         } else if model.snapshot().thickness_px < minimum {
             let _ = model.restore_thickness(minimum);
         }
@@ -392,6 +475,26 @@ impl State {
             .min_by_key(|(accepted, name, _)| (*accepted, name.to_string()))
             .map(|(_, name, content)| (name, content))
     }
+
+    fn bar_inset(&self, output: &str, edge: edges::Edge, respect_reservation: bool) -> i32 {
+        let name = edge.as_str();
+        let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
+            return 0;
+        };
+        let snap = panel.snapshot();
+        if !snap.mapped
+            || (respect_reservation && snap.exclusive_zone_px > 0.0)
+            || self.effective_page(output, name).is_none()
+        {
+            return 0;
+        }
+        let gap = self
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap().min(i32::MAX as u32) as i32);
+        // Keep popups clear of the full bar while it opens or closes.
+        (snap.thickness_px as i32).saturating_add(gap)
+    }
 }
 enum Outgoing {
     #[cfg(test)]
@@ -436,7 +539,7 @@ impl LayerProgram for Program {
         }
         let content = state.content(output, &self.edge);
         let has_content = content.is_some();
-        let minimum = content
+        let config = content
             .as_ref()
             .and_then(|(_, c)| mount::mount_config(&c.tree))
             .and_then(|mut config| {
@@ -450,7 +553,27 @@ impl LayerProgram for Program {
                     .window(&mut config)
                     .ok()?;
                 Some(config)
-            })
+            });
+        let popup = state
+            .panel_anchor(output, &self.edge)
+            .zip(state.output_geometry(output))
+            .and_then(|((x, y), output)| {
+                let config = config.as_ref()?;
+                let w = config["w"]
+                    .as_f64()?
+                    .clamp(1.0, f64::from(output.width()).max(1.0)) as u32;
+                let h = config["h"]
+                    .as_f64()?
+                    .clamp(1.0, f64::from(output.height()).max(1.0)) as u32;
+                let x = x
+                    .round()
+                    .clamp(0.0, (f64::from(output.width()) - f64::from(w)).max(0.0));
+                let y = y
+                    .round()
+                    .clamp(0.0, (f64::from(output.height()) - f64::from(h)).max(0.0));
+                Some(((w, h), (y as i32, 0, 0, x as i32)))
+            });
+        let minimum = config
             .and_then(|c| {
                 c[if self.edge == "left" || self.edge == "right" {
                     "w"
@@ -460,8 +583,15 @@ impl LayerProgram for Program {
                 .as_f64()
             })
             .unwrap_or(0.0) as f32;
+        let edge = shell_edge(&self.edge).expect("panel edge");
+        let side = matches!(edge, edges::Edge::Left | edges::Edge::Right);
+        let before_inset = if side {
+            0
+        } else {
+            state.bar_inset(output, edge, false)
+        };
         let now = state.started.elapsed();
-        state.fit_panel(output, &self.edge, minimum);
+        state.fit_panel(output, &self.edge, content.map(|(name, _)| name), minimum);
         let model = state.panel(output, &self.edge);
         let before = model.snapshot().mode;
         let _ = model.tick(now);
@@ -470,12 +600,30 @@ impl LayerProgram for Program {
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        let edge = shell_edge(&self.edge).expect("panel edge");
         let gap = state
             .preferences
             .record(edge)
             .map_or(0, |r| r.preference.gap());
-        let layout = edges::panel_layout(edge, &snap, gap, has_content);
+        let mut layout = edges::panel_layout(edge, &snap, gap, has_content);
+        if side
+            && state
+                .holds
+                .get(&(output.into(), self.edge.clone()))
+                .is_some_and(|hold| hold.page.is_some())
+        {
+            layout.margin.0 =
+                layout
+                    .margin
+                    .0
+                    .saturating_add(state.bar_inset(output, edges::Edge::Top, true));
+            layout.margin.2 =
+                layout
+                    .margin
+                    .2
+                    .saturating_add(state.bar_inset(output, edges::Edge::Bottom, true));
+        } else if !side && before_inset != state.bar_inset(output, edge, false) {
+            state.wake();
+        }
         state.observe_panels();
         if mode_changed {
             state.bus_wake.notify_one();
@@ -489,24 +637,36 @@ impl LayerProgram for Program {
             state.tips.remove(output);
             state.wake();
         }
+        if let Some((size, margin)) = popup {
+            return LayerPresentation {
+                visible: has_content && snap.mapped,
+                exclusive_zone: Some(-1),
+                size: Some(size),
+                layer: Some(Layer::Overlay),
+                anchor: Some(Anchor::TOP | Anchor::LEFT),
+                margin: Some(margin),
+                ..Default::default()
+            };
+        }
         LayerPresentation {
             input_passthrough: false,
             input_regions: None,
             visible: has_content && snap.mapped,
             exclusive_zone: Some(layout.exclusive_zone),
-            size: Some(if self.edge == "left" || self.edge == "right" {
+            size: Some(if side {
                 (snap.thickness_px as u32, 0)
             } else {
                 (0, snap.thickness_px as u32)
             }),
             // Panel modes change geometry/reserve, never trusted overlay priority.
             layer: Some(Layer::Top),
+            anchor: None,
             margin: Some(layout.margin),
         }
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision, fully_visible) = {
+        let (content, look, look_revision, fully_visible, anchored) = {
             let state = self.state.lock().unwrap();
             (
                 state.content(&output, &self.edge),
@@ -519,6 +679,7 @@ impl LayerProgram for Program {
                         let snap = panel.snapshot();
                         snap.mapped && snap.visible_fraction == 1.0
                     }),
+                state.panel_anchor(&output, &self.edge).is_some(),
             )
         };
         let Some((name, content)) = content else {
@@ -581,11 +742,16 @@ impl LayerProgram for Program {
                     .send(Outgoing::Fire(service.into(), command.into(), body));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
-                let _ = self.send.send(Outgoing::Mode(
-                    output.clone(),
-                    self.edge.clone(),
-                    "hidden".into(),
-                ));
+                let action = if anchored {
+                    Outgoing::Fire(
+                        crate::dev_loop::scenes_service(),
+                        "scenes.close".into(),
+                        json!({"name":name}),
+                    )
+                } else {
+                    Outgoing::Mode(output.clone(), self.edge.clone(), "hidden".into())
+                };
+                let _ = self.send.send(action);
             }
             if let SceneMessage::Tooltip(tip) = &message {
                 let mut state = self.state.lock().unwrap();
@@ -841,6 +1007,7 @@ pub fn run(service: String, comp: String) -> Result<(), String> {
     let state = Arc::new(Mutex::new(State::new()));
     let (send, receive) = tokio::sync::mpsc::unbounded_channel();
     let worker_state = state.clone();
+    let menu_comp = comp.clone();
     std::thread::Builder::new()
         .name("viu-bus".into())
         .spawn(move || {
@@ -855,6 +1022,7 @@ pub fn run(service: String, comp: String) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
     let mut threads = Vec::new();
+    threads.push(window_menu::start(state.clone(), menu_comp, send.clone()));
     threads.push(toast::start(state.clone(), send.clone()));
     let tip_state = state.clone();
     threads.push(std::thread::spawn(move || {
@@ -1101,8 +1269,41 @@ async fn worker(
     outgoing: tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
 ) -> Result<(), String> {
     let client = host_client(&service, &bus::noded_url()).await?;
-    let incoming = client.incoming().ok_or("Bus incoming already taken")?;
-    worker_connected(client, service, comp, state, outgoing, incoming).await
+    let mut incoming = client.incoming().ok_or("Bus incoming already taken")?;
+    let topic = window_menu::topic(&comp);
+    client
+        .subscribe_topic(&topic)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut connection = client.subscribe_state();
+    let menu_state = state.clone();
+    let menu_comp = comp.clone();
+    let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                delivery = incoming.recv() => {
+                    let Some(command) = delivery else { break };
+                    if !window_menu::delivery(&menu_state, &menu_comp, &topic, &command)
+                        && send.send(command).is_err()
+                    {
+                        break;
+                    }
+                }
+                changed = connection.changed() => {
+                    let _ = connection.borrow_and_update();
+                    let mut shared = menu_state.lock().unwrap();
+                    if shared.window_menu.take().is_some() {
+                        shared.wake_window_menu();
+                    }
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    worker_connected(client, service, comp, state, outgoing, receive).await
 }
 
 async fn host_client(service: &str, url: &str) -> Result<bus::SupervisedClient, String> {
@@ -1860,10 +2061,13 @@ fn dispatch_inner(
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             };
             let key = (output.clone(), edge.to_owned());
-            if let Some((holder, _)) = shared.holds.get(&key)
-                && holder != owner
+            if let Some(hold) = shared.holds.get(&key)
+                && hold.owner != owner
             {
-                return (10, json!({"error_code":"PANEL_HELD","hold_owner":holder}));
+                return (
+                    10,
+                    json!({"error_code":"PANEL_HELD","hold_owner":hold.owner}),
+                );
             }
             let page = args.get("page").filter(|p| !p.is_null());
             if page.is_some_and(|p| p.as_str().is_none()) {
@@ -1875,12 +2079,19 @@ fn dispatch_inner(
                 {
                     return (10, json!({"error_code":"UNKNOWN_PAGE"}));
                 }
+                let anchor = args
+                    .get("anchor")
+                    .and_then(|anchor| Some((anchor["x"].as_f64()?, anchor["y"].as_f64()?)));
+                if args.get("anchor").is_some() && (anchor.is_none() || page.is_none()) {
+                    return (10, json!({"error_code":"BAD_ARGUMENT"}));
+                }
                 shared.holds.insert(
                     key,
-                    (
-                        owner.into(),
-                        page.and_then(Value::as_str).map(str::to_owned),
-                    ),
+                    PanelHold {
+                        owner: owner.into(),
+                        page: page.and_then(Value::as_str).map(str::to_owned),
+                        anchor,
+                    },
                 );
             } else {
                 shared.holds.remove(&key);

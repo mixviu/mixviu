@@ -331,6 +331,9 @@ impl Window {
                 }
             }
         }
+        if framed {
+            self.frame.content_edges(ui);
+        }
         if let Some(view) = &mut self.view {
             let events = ui.add_enabled_ui(self.ready, |ui| view.show(ui)).inner;
             for event in events {
@@ -485,6 +488,9 @@ impl Shell {
         }
     }
     fn request(&mut self, request: Request, ctx: &egui::Context) {
+        if !request.dispatch.begin() {
+            return;
+        }
         let command = request.command.clone();
         match command.as_str() {
             "files.view" => {

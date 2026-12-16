@@ -83,7 +83,7 @@ struct Host {
     service: String,
     settings_reload: u64,
     session_update: Option<Value>,
-    deferred_replies: BTreeMap<String, (u64, Instant, String)>,
+    deferred_replies: BTreeMap<String, (u64, Instant, String, bool)>,
     drive_replies: BTreeMap<u64, Reply>,
     drive_answers: std::collections::VecDeque<toolkit::drive::Answer>,
     drive_serial: u64,
@@ -531,6 +531,9 @@ impl Host {
         }
     }
     fn request(&mut self, mut r: Request, ctx: &egui::Context) {
+        if !r.dispatch.begin() {
+            return;
+        }
         if r.command == self.widget_command {
             if let Err(message) = crate::widget_rects::validate(&r.args) {
                 let _ = r
@@ -1575,7 +1578,8 @@ impl Host {
                 }
             }
             for answer in done.deferred_answers {
-                if let Some((generation, _, reply)) = self.deferred_replies.remove(&answer.token) {
+                if let Some((generation, _, reply, _)) = self.deferred_replies.remove(&answer.token)
+                {
                     if generation == done.generation {
                         self.calls
                             .finish(&reply, answer.reply.rc, answer.reply.body, false);
@@ -1613,6 +1617,7 @@ impl Host {
                                 done.generation,
                                 Instant::now() + Duration::from_secs(90),
                                 reply,
+                                self.read_only.contains(&done.command),
                             ),
                         );
                     }
@@ -1646,20 +1651,25 @@ impl Host {
         let expired: Vec<_> = self
             .deferred_replies
             .iter()
-            .filter(|(_, (_, at, _))| *at <= Instant::now())
+            .filter(|(_, (_, at, _, _))| *at <= Instant::now())
             .map(|(key, _)| key.clone())
             .collect();
         for key in expired {
-            if let Some((_, _, reply)) = self.deferred_replies.remove(&key) {
+            if let Some((_, _, reply, reads)) = self.deferred_replies.remove(&key) {
                 self.calls.finish(
                     &reply,
                     20,
-                    json!({"error_code":"TIMEOUT","message":"deferred request expired"}),
+                    crate::native_bus::timeout_body("TIMEOUT", true, reads),
                     false,
                 );
             }
         }
-        if let Some(deadline) = self.deferred_replies.values().map(|(_, at, _)| *at).min() {
+        if let Some(deadline) = self
+            .deferred_replies
+            .values()
+            .map(|(_, at, _, _)| *at)
+            .min()
+        {
             ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
         if let Some(saved) = &mut self.saved {
@@ -1741,7 +1751,7 @@ impl Host {
                     if let Some(saved) = &self.saved {
                         saved.notice_topic(&n.command);
                     }
-                    self.facilities.notice(&n.command, &n.args);
+                    self.facilities.notice(&n);
                     if self.drive.is_some() && n.command == "bus.connected" {
                         toolkit::drive::set_service(ctx, Some(&self.service));
                     }
@@ -2057,6 +2067,7 @@ impl Host {
                 if let Err(e) = self.view.set_slots(slots) {
                     self.error = e;
                 }
+                self.window_frame.content_edges(ui);
             }
             let started = Instant::now();
             let mut input_headers = self.facilities.input_headers(ui.ctx());
@@ -2295,6 +2306,7 @@ impl Host {
                 .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
             let settings = self.window_settings(&self.model);
             self.window_frame.show(ui, &self.title, &settings);
+            self.window_frame.content_edges(ui);
             ui.add_space(24.0);
             ui.heading("Could not open application");
             ui.label(&self.error);
@@ -2365,11 +2377,11 @@ impl Drop for Host {
     fn drop(&mut self) {
         self.runtime.shutdown();
         self.terminals.shutdown();
-        for (_, (_, _, reply)) in std::mem::take(&mut self.deferred_replies) {
+        for (_, (_, _, reply, reads)) in std::mem::take(&mut self.deferred_replies) {
             self.calls.finish(
                 &reply,
                 20,
-                json!({"error_code":"APP_CLOSED","message":"request owner closed"}),
+                crate::native_bus::timeout_body("TIMEOUT", true, reads),
                 false,
             );
         }
@@ -2979,6 +2991,7 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
         eprintln!("viu: {e}");
         std::process::exit(2)
     });
+    crate::app_crash::install(preview.manifest.app());
     let mut logging_args = std::iter::once("viu".to_owned())
         .chain(args.iter().cloned())
         .collect::<Vec<_>>();
@@ -3897,6 +3910,32 @@ fn contexts_wake(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn client_frame_gives_the_scene_the_full_viewport_width() {
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let bundle = super::Bundle::load(&app, &[]).unwrap();
+        let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+        host.ready = true;
+        host.model = serde_json::json!({"window_settings":{"window.decorations":"csd"}});
+        host.view = crate::view::SceneView::new(
+            "---\nscene: 1\nname: full-width\ncitizen: calc\n---\n```mix\nroot:{widget:\"column\",fill:true,children:[\"body\"]}\nbody:{widget:\"text\",text:\"Body\"}\n```\n",
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0));
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ui| host.frame(ui),
+        )
+        .drop_without_applying_deltas();
+        assert!(host.window_frame.geometry.contains_key("window.resize.e"));
+        assert_eq!(host.view.geometry["root"].x_range(), viewport.x_range());
+    }
+
     #[test]
     fn map_focus_restore_and_remap_focus_notifications_are_not_presence() {
         let broker = test_broker::Broker::start();

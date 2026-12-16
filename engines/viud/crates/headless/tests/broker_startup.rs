@@ -5,7 +5,8 @@ mod bus;
 
 #[test]
 fn private_broker_diagnoses_exit_and_retries_only_bind_conflicts() {
-    let root = std::env::temp_dir().join(format!("broker-startup-{}", std::process::id()));
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let root = temp.path();
     let output = std::process::Command::new(
         test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string(),
     )
@@ -13,12 +14,11 @@ fn private_broker_diagnoses_exit_and_retries_only_bind_conflicts() {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/support/broker-startup.mix"
     ))
-    .arg(&root)
+    .arg(root)
     .arg(bus::binary("noded"))
     .output()
     .unwrap();
     assert!(output.status.success(), "{output:?}");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 use bus::test_binaries;

@@ -20,9 +20,9 @@ $refused=false
 try $app.dp_answer($state,"ok") catch $message $refused=true end
 forms_test_check($refused,"second acceptance cannot execute")
 $state.busy=false
-$state=$app.dp_form($state,"rename","Rename","","original",{kind:"rename",source:"/original"})
-$state.form.field="../bad"
-$state=$app.dp_answer($state,"ok")
+$state=$app.dp_form($state,"rename","Rename","","original.txt",{kind:"rename",source:"/original"})
+forms_test_check(deep_eq($state.form.field_selection,[0,8]),"rename selects the stem")
+$state=$app.dp_intent($state,{}, {id:"form",action:"answer",value:{choice:"ok",field:"../bad"}})
 forms_test_check($state.form.open and $state.form.error!="" and $state.reservation.operation.source=="/original","bad name retains the pinned reservation")
 $refused=false
 try $app.dp_form($state,"mkdir","Another","","new",{}) catch $message $refused=true end
@@ -44,6 +44,7 @@ for $target in [{id:"nav.pane-left",index:0},{id:"nav.pane-left",index:0},{id:"n
   forms_test_check($state.active==$target.index and deep_eq($state.panes,$before),"explicit focus is idempotent and preserves panes headlessly")
   $state=$app.dp_action($state,$contract,"file.new-folder",{})
   forms_test_check($state.reservation.operation.destination==$state.panes[$target.index].path,"new folder uses the explicitly active pane")
+  forms_test_check($state.form.field_selection==nil,"new folder uses default field focus")
   $state=$app.dp_answer($state,"cancel")
 end
 $state.panes[0].entries=[{path:"/left/a",name:"a\nb",dir:false,symlink:false,size:1024},{path:"/left/Folder",name:"Folder",dir:true,symlink:false,size:nil}]
@@ -73,4 +74,4 @@ $state=$app.dp_selection_notice($before,$state)
 forms_test_check($state.info==$dp.dp_idle_info and $state.dialog_status==nil,"navigation clears completed notice and dialog status together")
 $pane={entries:[{path:"/a"},{path:"/b"},{path:"/c"}],selected_paths:["/c","/gone","/a","/a"]}
 forms_test_check(deep_eq(map($dp.dp_selected_rows($pane),fn($r)=$r.path),["/a","/c"]),"membership keeps listing order, deduplicates selection and ignores stale paths")
-print(json_encode({checks:27,result:"passed"}))
+print(json_encode({checks:32,result:"passed"}))

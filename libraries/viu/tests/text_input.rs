@@ -324,11 +324,35 @@ fn rejected_modal_submission_keeps_the_field_editable_without_an_extra_click() {
     select.insert(0, Event::ModifiersChanged(modifiers));
     draw(&ctx, &mut view, select);
     let edited = draw(&ctx, &mut view, vec![Event::Text("repaired".into())]);
+    assert!(edited.is_empty(), "{edited:?}");
+    let accepted = draw(&ctx, &mut view, key(Key::Enter));
     assert!(
-        edited
+        accepted
             .iter()
-            .any(|e| e.body["action"] == "edit" && e.body["value"] == "repaired"),
-        "{edited:?}"
+            .any(|e| e.body["value"]["value"] == "repaired"),
+        "{accepted:?}"
+    );
+}
+
+#[test]
+fn modal_field_selection_replaces_the_selected_characters_on_first_edit() {
+    let source = format!(
+        "---\nscene: 1\nname: modal\ncitizen: modal\n---\n```mix\n{}\n```\n",
+        json!({"root":{"widget":"control","on_intent":"input","definition":{"id":"root","kind":"dialog-form","label":"","properties":{"style":"gold"},"initial":{"open":true,"title":"Rename","body":"","field":"café.txt","field_fill":true,"field_selection":[0,4],"instance":1,"choices":[{"id":"ok","label":"OK","enabled":true,"default":true}]}}}})
+    );
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = Context::default();
+    viu::appearance::install(&ctx);
+    draw(&ctx, &mut view, vec![]);
+    draw(&ctx, &mut view, vec![]);
+    // The dialog drafts edits locally; the field arrives with the answer.
+    draw(&ctx, &mut view, vec![Event::Text("report".into())]);
+    let accepted = draw(&ctx, &mut view, key(Key::Enter));
+    assert!(
+        accepted
+            .iter()
+            .any(|e| e.body["action"] == "answer" && e.body["value"]["value"] == "report.txt"),
+        "{accepted:?}"
     );
 }
 

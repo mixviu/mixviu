@@ -195,6 +195,10 @@ fn capture_admission_native_and_tcp() {
     let denied = bus.tcp_request("comp.capture.frame", json!({"path":audit_path}));
     assert_eq!(denied["rc"], 10);
     assert!(!audit_path.exists());
+    let denied = bus.tcp_request("comp.input.key", json!({"seat":"human","key":"a"}));
+    assert_eq!(denied["rc"], 10);
+    let denied: Value = serde_json::from_str(denied["body"].as_str().unwrap()).unwrap();
+    assert_eq!(denied["error"], "caller_unverified");
     let _lock = p.lock_session();
     let locked_path = process.root.join("locked.png");
     let refusal = bus.call_rc("comp.capture.frame", json!({"path":locked_path}), 10);
@@ -219,6 +223,17 @@ fn capture_admission_native_and_tcp() {
     }
     assert_eq!(audit[0]["fields"]["verdict"], "caller_unverified");
     assert_eq!(audit[1]["fields"]["verdict"], "admit");
+    let input_refusal = log["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["message"] == "Human-seat input refused")
+        .expect("refused Human input is logged");
+    assert_eq!(input_refusal["target"], "viud::comp::input");
+    assert_eq!(
+        input_refusal["fields"],
+        json!({"command":"comp.input.key","verdict":"caller_unverified"})
+    );
     bus.call("comp.debug.set", json!({"on":false}));
 }
 
@@ -688,7 +703,13 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     let human_pointer = seats["human"]["pointer"].clone();
     bus.call("comp.input.pointer.off", json!({}));
     assert_eq!(capture("already-off"), fresh);
-    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    let bare = bus.tcp_request("comp.input.pointer.move", json!({"x":40,"y":50}));
+    assert_eq!(bare["rc"], 0, "{bare}");
+    let bare: Value = serde_json::from_str(bare["body"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        bare["seat"], "agent",
+        "bare input drives Agent without an operator"
+    );
     assert_ne!(
         capture("on"),
         fresh,
@@ -699,7 +720,22 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
     assert_ne!(capture("on-again"), fresh);
     let first = capture("first-position");
-    bus.call("comp.input.pointer.move", json!({"x":140,"y":150}));
+    let human_before = bus.call("comp.props.get", json!({"path":"input.seats"}))["human"].clone();
+    let sequence = bus.tcp_request(
+        "comp.input.sequence",
+        json!({"seat":"human","steps":[
+            {"command":"comp.input.pointer.move","args":{"seat":"agent","x":140,"y":150}}
+        ]}),
+    );
+    assert_eq!(sequence["rc"], 0, "{sequence}");
+    let sequence: Value = serde_json::from_str(sequence["body"].as_str().unwrap()).unwrap();
+    assert_eq!(sequence["seat"], "human", "wrapper seat labels the reply");
+    assert_eq!(sequence["steps"][0]["seat"], "agent");
+    let human_after = bus.call("comp.props.get", json!({"path":"input.seats"}))["human"].clone();
+    assert_eq!(
+        human_after, human_before,
+        "wrapper has no Human seat effects"
+    );
     let second = capture("second-position");
     assert_ne!(first, second);
     let header = b"P6\n1280 720\n255\n";
@@ -5441,3 +5477,7 @@ fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
         false
     );
 }
+
+// Selected by the capture lanes placement_ list, including the negative control.
+#[path = "support/focus_policy.rs"]
+mod focus_policy;

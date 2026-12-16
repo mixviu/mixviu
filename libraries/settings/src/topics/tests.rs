@@ -82,6 +82,28 @@ fn open_families_list_each_authored_member_with_all_its_keys() {
 }
 
 #[test]
+fn a_trailing_placeholder_keeps_dotted_members_whole() {
+    // Desktop ids contain dots; the startup placement of one must come back
+    // under its full key, or apps-startup and Prefs never see it.
+    let values = authored(json!({
+        "apps_startup.entries": ["mixviu.term.desktop"],
+        "apps_startup.place.mixviu.term.desktop": {"workspace": 1, "placement": "maximized"},
+    }));
+    let startup = prefix_values(&values, "apps_startup");
+    assert_eq!(
+        startup["apps_startup.place.mixviu.term.desktop"],
+        json!({"workspace": 1, "placement": "maximized"}),
+        "{startup:?}"
+    );
+    assert!(
+        !startup.contains_key("apps_startup.place.mixviu"),
+        "{startup:?}"
+    );
+    let all = view_values(&values, None, None).unwrap();
+    assert!(all.contains_key("apps_startup.place.mixviu.term.desktop"));
+}
+
+#[test]
 fn a_change_moves_only_its_prefix() {
     let before = authored(json!({"appearance.mode": "light"}));
     let mut changes = BTreeMap::new();

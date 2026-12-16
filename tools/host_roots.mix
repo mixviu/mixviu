@@ -31,11 +31,15 @@ end
 fn bundle_text($path)
   if contains($path, "/tests/") or ends_with($path, "-test.mix") or ends_with($path, "_test.mix") then return false end
   if not re_match($path, '\.(mix|mx|md|json|desktop)$') then return false end
+  -- The Try MixViu bootstrap ships as a top-level release asset
+  -- (release_stage.mix); its /etc/mix and /var/lib/mix are the nspawn
+  -- guest's, not this host's. Exact file only: nothing else is exempt.
+  if $path == "share/quickstart/try-mixviu.mix" then return false end
   if starts_with($path, "apps/") then
     return not starts_with($path, "apps/gallery-reference/") and not contains($path, "/src/") and not contains($path, "/rust-core/") and not contains(["gate.mix", "capture-build.mix"], basename($path))
   end
   if starts_with($path, "share/") or starts_with($path, "libraries/viu/mix/") or starts_with($path, "engines/viud/scripts/") then return true end
-  for $svc in ["sound", "clipd", "notifyd", "matrix", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight"]
+  for $svc in ["sound", "clipd", "notifyd", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight"]
     if starts_with($path, "services/" .. $svc .. "/scripts/") then return true end
   end
   return false

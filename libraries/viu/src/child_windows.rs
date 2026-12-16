@@ -388,6 +388,7 @@ impl Child {
         if let Err(error) = self.view.set_slots(slots) {
             self.error = error;
         }
+        self.frame.content_edges(ui);
         for event in self.view.show(ui) {
             self.emit(event.command, event.body, &ctx);
         }
@@ -504,6 +505,7 @@ mod tests {
                 headers: Default::default(),
                 reply,
                 close_after_reply: Default::default(),
+                dispatch: Default::default(),
                 delivery: Default::default(),
                 deferred: Default::default(),
             },

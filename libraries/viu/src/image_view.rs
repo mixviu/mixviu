@@ -537,10 +537,12 @@ impl Images {
                     .min(rect.height() * ppp / svg.size[1] as f32)
                     * zoom
             };
-            let target = [
+            // Past the SVG budget, keep the largest raster it allows and let
+            // the texture scale up, instead of refusing the whole picture.
+            let target = crate::svg_image::fit_budget([
                 (svg.size[0] as f32 * scale).ceil().max(1.0) as u32,
                 (svg.size[1] as f32 * scale).ceil().max(1.0) as u32,
-            ];
+            ]);
             let old = texture.size();
             if target[0] as f32 > old[0] as f32 * 1.25
                 || target[1] as f32 > old[1] as f32 * 1.25

@@ -1,6 +1,6 @@
 # Preferences gold parity inventory and acceptance
 
-Prefs reads defaults and enum/known-value options from `settings.describe`,
+prefs reads defaults and enum/known-value options from `settings.describe`,
 cached for the current binding and settingsd incarnation. A missing service
 keeps the existing unavailable state; there is no private default catalogue.
 Option translations use the described key's `label` id plus the value name
@@ -24,7 +24,7 @@ fresh argument metadata, so an empty catalogue cannot retain old options.
 **ACCEPTED — 2026-11-07.** All gold features are ported. The final release
 passes 42/42 baseline pages, the 40/40 functional/refusal matrix, the complete
 55-command Bus catalogue, native menus and callbacks, daemon-backed workflows
-and 17/17 live Prefs variants. There are no open items or Fable decisions.
+and 17/17 live prefs variants. There are no open items or Fable decisions.
 The only remaining pixel difference is the inspected Spacious Macros icon
 anti-aliasing edge permitted by [the parity method](parity-method.md).
 
@@ -37,14 +37,14 @@ libraries and the executable in every final run belong to that tested code.
 | Identity | Revision or SHA256 |
 | --- | --- |
 | Pinned gold source | `8779f33284b7d3f1178c3d57a699efb9b0867b22` |
-| Gold Prefs 0.1.2, built 2026-11-04T19:10:04Z | `18590ca486b4b417b9de5a762f2dcf31b6b13d2351bb3eddd46d66e783fe3c55` |
+| Gold prefs 0.1.2, built 2026-11-04T19:10:04Z | `18590ca486b4b417b9de5a762f2dcf31b6b13d2351bb3eddd46d66e783fe3c55` |
 | Final candidate release executable | `eb6145fe3b07d8c81eb83c7bc445f0b8a0d7e66599732550d29464713e834a16` |
 
 Heavy CI ran
 `mix apps/prefs/gate.mix --release` at the exact code above: **BUILD_RC=0**,
 no worker diff. The complete saved 127,670-character log was read, including
 format/check, all Viu and Viu-engine tests, clippy, debug build, 64 toolkit
-menu tests and the release build. Prefs tests cover registry admission,
+menu tests and the release build. prefs tests cover registry admission,
 account validation/redaction, fenced writes, appearance receipts, all page
 mounts, native controls and search. The new native text regression covers
 delayed/partial owner acknowledgements, repeated edit/undo values and numeric
@@ -77,7 +77,7 @@ facilities. Intra-app events and work stay in process.
 | Actions, dialogs, themes, macros and debug | Exact actions/menu models, four native popup figures, About/shortcuts dialogs, rebound shortcuts, macro mutation/lifecycle and action/completion topic payloads. |
 | Full canonical Bus surface | Exactly gold's 55 HELP descriptors; describe/actions/pages, properties, menus and four menu paths match. Generic host commands are hidden from this explicit HELP surface. Canonical `prefs.select {app}` selects the software group/app and requests notes. |
 | Single-instance CLI, service options and page/row deep links | Mix launcher/native first and second launch checks; alternate service and requested page/row reuse the same process/window. |
-| Live Prefs response of Prefs itself | Seventeen accepted variants on each unchanged PID, invalid tune refusal, authority absence/restart, retained look and queued write settlement. |
+| Live prefs response of prefs itself | Seventeen accepted variants on each unchanged PID, invalid tune refusal, authority absence/restart, retained look and queued write settlement. |
 
 ## Release-byte capture and behaviour record
 
@@ -149,10 +149,10 @@ remain compared. Original request/reply and topic transcripts are retained.
 Live settings cover mode, scheme/style, accent, compact/spacious density,
 roundness, proportional/mono family, size/weight, text scale, icon stroke,
 app override, auto-mode, contrast, reduced motion and valid tune inputs.
-Every accepted apply waits for its revision on the same Prefs PID. Invalid
+Every accepted apply waits for its revision on the same prefs PID. Invalid
 `tune.chrome.title_size` has the exact gold refusal. Authority loss retains
 the accepted role/look and the same queued-write reply; after restart the
-write settles in actual settingsd without restarting Prefs. Intermediate
+write settles in actual settingsd without restarting prefs. Intermediate
 queue snapshots are timing observations; settled outcomes are asserted.
 
 The deterministic Releases citizen logs every fixture request/reply. It is
@@ -222,17 +222,17 @@ not accepted anti-aliasing differences. Whole-app verdict remains **FAIL**.
 
 Recent CI passed the scoped
 fmt/check/test/clippy/build sequence with a returned formatting diff;
-A subsequent gate passed six focused Prefs/deferred-request tests.
+A subsequent gate passed six focused prefs/deferred-request tests.
 Worker formatting and lock patches were applied locally. The final
-exact-source gate, native functional/Bus/Prefs matrix and further matched
+exact-source gate, native functional/Bus/prefs matrix and further matched
 captures remain required under `parity-method.md`.
 
-## Prefs round three: complete native page pair and first visual acceptance
+## prefs round three: complete native page pair and first visual acceptance
 
 Tested source `8297a5c474679b4e4049dde11d2d4e4ed9a6f388`, candidate
 SHA256 `dd34591e59f1c6b72bbe57b434020db9ae82c764618324f78c4cfe81a79f9827`.
 Pinned gold is `8779f33284b7d3f1178c3d57a699efb9b0867b22`, installed
-Prefs 0.1.2, binary SHA256
+prefs 0.1.2, binary SHA256
 `18590ca486b4b417b9de5a762f2dcf31b6b13d2351bb3eddd46d66e783fe3c55`.
 Private evidence `prefs-parity-20261107/pair.QUy9dU` contains all 42 paired
 1040×680 client captures, 17 accepted live variants on each unchanged PID,
@@ -300,17 +300,17 @@ All remaining page figures are retained under `diff-<page>`.
 The next repair source `e476df87b84fc90c3a5233e84dc2c1af2c98b39a`
 matches gold's authored theme-install trigger, live/empty Wi-Fi controls,
 radio alignment, empty ordered-list separators, searchable append drawers,
-child-link alignment and native Software/Email composition. CI jobs passed all 15 scoped widget/Prefs tests and
+child-link alignment and native Software/Email composition. CI jobs passed all 15 scoped widget/prefs tests and
 the native build, returning formatting now applied. Complete saved logs
 were read. The typo checkout queue job did not
 run (rc75); it was requeued correctly, not counted as a failed test.
 The full exact-source app gate remains required. No deviation is proposed.
 
-## Prefs round three: thirty accepted pages, shared frame through 9a6cfd8
+## prefs round three: thirty accepted pages, shared frame through 9a6cfd8
 
 Merged the advanced shared frame at `8c52cd1`, including logic-only native
 Bus polling, hosted chrome, single-instance activation and native key bindings.
-Prefs retains owned menu IDs, its request queue, explicit HELP and optional
+prefs retains owned menu IDs, its request queue, explicit HELP and optional
 status. The merge's private toolkit-string call was corrected at `4d736a8`.
 CI caught that compile issue;
 the next gate then passed the complete scoped checks,
@@ -360,12 +360,12 @@ About and shortcut dialogs now use the existing native toolkit dialog and
 gold strings. Full mutation, topic, native-input, populated Software/Email,
 drawer and variant visual acceptance remain open. No deviation is proposed.
 
-CI passed all 15 scoped widget/Prefs tests and
+CI passed all 15 scoped widget/prefs tests and
 build, with formatting applied. A gate caught a
 gallery popup call error; the next gate passed at the tested
 capture source with no worker diff. A new exact-source repair job is pending. Overall acceptance remains **OPEN**.
 
-## Prefs round four checkpoint: admission and exact refusal replies
+## prefs round four checkpoint: admission and exact refusal replies
 
 Effective settings readback is now reduced to its authored representation
 before native registry transaction admission. Defaults, nulls and live
@@ -424,7 +424,7 @@ The full gate is in progress at code head
 baseline/live variant acceptance, authority recovery and the outstanding
 full mutation/topic/native-input/populated-service matrix.
 
-## Prefs round four: complete baseline acceptance, overall still open
+## prefs round four: complete baseline acceptance, overall still open
 
 All **42/42 baseline pages** now match gold pixel-for-pixel in one complete
 native paired run, `prefs-parity-20261107/pair.nIbtod`. Full window, header,
@@ -487,9 +487,9 @@ drawers/menus/keyboard callbacks, populated Software/Email, macro mutations,
 topics/properties and CLI/single-instance behaviour. Baseline page acceptance
 does not claim those capabilities. No Fable deviation is proposed.
 
-## Prefs round four: live response accepted, native interactions progressing
+## prefs round four: live response accepted, native interactions progressing
 
-All **17/17 live Prefs variants** are accepted at tested source
+All **17/17 live prefs variants** are accepted at tested source
 `d23465bbee2436cb538f116f0e146f2601cc8dc3`, candidate SHA256
 `fc09a098797c50a5d28c3c68f10419b500a8ee81f5b2b1f2c7d7155d2a88d8ec`.
 Pinned gold revision/hash and the isolated 1040×680, scale-1 native recipe
@@ -509,7 +509,7 @@ Compact's correct header crop is (0,0,1040,33); all its metrics are zero.
 **Settings authority absence and recovery are pixel-identical**, including
 header, sidebar and content. Both preserve the accepted role/stale/revision,
 return the same valid queued-write reply, retain the error notice and settle
-the write after restart without restarting Prefs. Both original pairs and
+the write after restart without restarting prefs. Both original pairs and
 the new `acceptance-diff-authority-*` figures were inspected. The lost-session
 frame-retention repair is verified. No Fable deviation is proposed.
 
@@ -534,7 +534,7 @@ A Mix launcher now provides page/row deep links, native Bus/service/compositor
 options and reuse of the existing window. The generic host keeps the app's
 command namespace separate from an overridden service identity. Native first
 and second launch checks remain pending. Macro mutation probes follow gold's
-per-app/global namespace rules; moving to global removes it from Prefs' own
+per-app/global namespace rules; moving to global removes it from prefs' own
 catalogue and belongs to Workshop thereafter.
 
 CI gate passed 15 tests/build with formatting
@@ -549,7 +549,7 @@ matrix stays 40/40 (only sequential accepted revisions are normalised after
 mutation witnesses). No inventory disagreement or proposed deviation blocks
 the work.
 
-## Prefs round five: release witness and native search correction
+## prefs round five: release witness and native search correction
 
 Exact source `f015520ceca5449a60b35c77284cca750c53993a` passed heavy CI, command `mix apps/prefs/gate.mix
 --release`, with no worker diff. The complete saved log was read. Release
@@ -568,7 +568,7 @@ not merely a blink. Native `den` then `sity` produced gold `density` and
 candidate `sityden` in `pair.qqHr5f`. The shared browser now retains pending
 text until owner acknowledgement, consumes repeated values in order, and
 discards a draft on explicit navigation. The private reset token is absent
-from the public Prefs state. Native repaired witness `pair.MTCmDB` produces
+from the public prefs state. Native repaired witness `pair.MTCmDB` produces
 `density` on both sides. CI gate passed 18 focused
 checks/build; its formatting patch is applied. The regression includes
 delayed/partial replies, edit/undo cycles and numeric reset tokens.
@@ -618,7 +618,7 @@ refused, so they cannot be mistaken for panel commands. Preferences keeps two ac
 aliases, enabled and edge: these operate through scenes, never settingsd.
 
 The later `shell.panels.top.pages` key is an explicit exception: Arrange
-persists page order through `shell.panel.order` and settingsd. Prefs does not
+persists page order through `shell.panel.order` and settingsd. prefs does not
 offer page ordering. Existing top control aliases still use scenes.
 They share core.admitted state, class and type/enum checks with stored
 settings. Their scene schema replaces settingsd mutation validation and CAS,
@@ -693,7 +693,7 @@ enum equality is checked across Preferences, the loader and the registry.
 
 `appearance.mono_size` controls the base text size in Term and Ced, in logical
 pixels (6–48, default 14.667). Both apps read it through the text-pane profile;
-Ced retains its per-window zoom. Prefs labels the control as applying to both
+Ced retains its per-window zoom. prefs labels the control as applying to both
 apps, including the control on the Terminal page.
 
 Registry 6 migrates an authored `terminal.font.size` into the shared key when

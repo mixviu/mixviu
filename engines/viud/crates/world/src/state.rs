@@ -1309,6 +1309,30 @@ impl Orchestrator {
             .insert_top(crate::order::track::base::ComponentId(uuid), layer);
     }
 
+    /// Keep a fullscreen peer above the target of a focus-only press as well.
+    pub fn keep_fullscreen_above(&mut self, window: &smithay::desktop::Window) {
+        use crate::window::interface::record::window::LoopWindow;
+
+        let fullscreen = self
+            .space_state()
+            .state
+            .elements()
+            .find(|peer| peer.is_fullscreen() && *peer != window)
+            .cloned();
+        if let Some(fullscreen) = fullscreen {
+            self.raise_window_in_stacks(&fullscreen, false);
+        }
+    }
+
+    fn raise_window_in_stacks(&mut self, window: &smithay::desktop::Window, activate: bool) {
+        use crate::window::interface::record::window::LoopWindow;
+
+        self.space_state_mut().state.raise_element(window, activate);
+        if let Some(uuid) = window.uuid() {
+            self.raise_drawable(uuid);
+        }
+    }
+
     /// Raise a drawable to the top of the spatial world's draw-order authority
     /// (windows mirror `space.raise_element`; UI raises on interaction). Lazily
     /// registers if absent.
@@ -1632,3 +1656,86 @@ impl CoordinateTrait for Loop {
 
 /// The compositor loop: protocol state (`Dispatch`) + the orchestrator.
 pub type Loop = Wire<Orchestrator>;
+
+/// Raise in both the hosted Space and draw order, keeping a fullscreen peer
+/// above the target. A raise needs its own redraw when hover already focused
+/// the window and the press changes only stacking.
+pub fn raise_window(lp: &mut Loop, window: &Window, activate: bool) {
+    lp.inner.raise_window_in_stacks(window, activate);
+    lp.inner.keep_fullscreen_above(window);
+    lp.inner.comp.settings_changed("stack", "comp.window");
+    lp.inner.comp.mark_input_geometry_dirty();
+    lp.schedule_redraw(dispatcher::state::RedrawReason::WindowState);
+}
+
+/// What [`lower_window`] did. A title-band right-click swallows the press on
+/// `Lowered` and `AlreadyBottom` and delivers it to the client only on
+/// `Refused`; a bool cannot tell "already at the bottom" from "refused", and
+/// treating the first as a refusal let the press raise the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LowerOutcome {
+    /// The window moved down in the draw stack or the Space.
+    Lowered,
+    /// The window may be lowered but is already at the bottom of both stacks.
+    AlreadyBottom,
+    /// Lowering is not allowed (session lock, fullscreen, keep-above) or the
+    /// window is not tracked.
+    Refused,
+}
+
+/// Lower a normal window in the Space and draw stack that own it.
+pub fn lower_window(lp: &mut Loop, window: &Window) -> LowerOutcome {
+    use crate::order::track::base::{ComponentId, DRAW_ORDER_MUT};
+    use crate::window::interface::record::window::LoopWindow;
+
+    let (Some(owner), Some(uuid)) = (lp.inner.world_of_window(window), window.uuid()) else {
+        return LowerOutcome::Refused;
+    };
+    if crate::comp::session_lock::active(lp)
+        || window.is_fullscreen()
+        || lp
+            .inner
+            .comp
+            .registry
+            .resolve_uuid_target(uuid, None)
+            .map_or(true, |record| record.keep_above())
+    {
+        return LowerOutcome::Refused;
+    }
+    let order = lp
+        .inner
+        .worlds
+        .get_mut(owner)
+        .storage_mut()
+        .get_mut(&DRAW_ORDER_MUT);
+    let before = order.ordered();
+    let Some(root) = order.lower(ComponentId(uuid)) else {
+        return LowerOutcome::Refused;
+    };
+    let draw_changed = before
+        .iter()
+        .map(|(id, _)| id)
+        .ne(order.ordered().iter().map(|(id, _)| id));
+    // Space iterates back-to-front. Lower the pressed window first so its
+    // transient root, if any, can sit immediately behind it.
+    let space = &mut lp.inner.space_of_mut(owner).state;
+    let before: Vec<_> = space.elements().cloned().collect();
+    space.lower_element(window);
+    if root != ComponentId(uuid)
+        && let Some(root) = before.iter().find(|peer| peer.uuid() == Some(root.0))
+    {
+        space.lower_element(root);
+    }
+    let changed = draw_changed || before.iter().ne(space.elements());
+    if changed {
+        if window.x11_surface().is_some() {
+            lp.inner.comp.x11_restack_pending = true;
+        }
+        lp.inner.comp.settings_changed("stack", "comp.window");
+        lp.inner.comp.mark_input_geometry_dirty();
+        lp.schedule_redraw(dispatcher::state::RedrawReason::WindowState);
+        LowerOutcome::Lowered
+    } else {
+        LowerOutcome::AlreadyBottom
+    }
+}

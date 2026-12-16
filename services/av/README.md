@@ -1,233 +1,160 @@
 # av
 
-Offline media executor. `av audio` executes the audio timeline documented in
-`libraries/media/audio/README.md`. `av render TIMELINE.json --out FILE.webm`
-executes an explicitly planned video/audio timeline. Mix owns scene planning.
+av is a standalone command-line tool for everyday audio, video and image conversion.
+It inspects media files, converts and resizes images, extracts video frames,
+makes GIF clips and slideshows, and renders audio or video from JSON timelines.
+It runs locally without the MixViu Bus, a desktop session or ffmpeg.
 
-```json
-{
-  "version": 1,
-  "duration_s": 4,
-  "video": {
-    "width": 3840, "height": 2160, "fps": 30,
-    "segments": [
-      {"path": "take.vfl", "from_slot": 0, "to_slot": 120, "at_s": 0}
-    ],
-    "crossfades": [],
-    "fade_in_s": 0.6, "fade_out_s": 1.0
-  },
-  "audio": {
-    "sample_rate": 48000, "channels": 2,
-    "sources": [{"path": "voice.wav", "at_s": 0}],
-    "master": {"integrated_lufs": -14, "true_peak_dbtp": -1}
-  },
-  "encode": {
-    "speed": 10, "qp": 100, "tile_cols": 4, "tile_rows": 4,
-    "threads": 8, "chunks": 2, "keyint_s": 60
-  }
-}
+**Licence** — MIT OR Apache-2.0. You can take and reuse the code under either licence. [MIT](../../LICENSE-MIT) · [Apache-2.0](../../LICENSE-APACHE)
+
+## Formats
+
+| Kind | Format | Read | Write | Compression |
+| --- | --- | --- | --- | --- |
+| Video container | WebM | AV1 video and Opus audio | AV1 with optional Opus, or audio-only Opus | Lossy |
+| Video container | MP4 | H.264 video and AAC-LC audio | H.264 with optional AAC-LC, or audio-only AAC-LC | Lossy |
+| Audio container | M4A | AAC-LC | AAC-LC | Lossy |
+| Audio | MP3 | MP3 | MPEG-1 Layer III, CBR or VBR | Lossy |
+| Audio | FLAC | FLAC | 16- or 24-bit FLAC | Lossless at the coded sample depth |
+| Audio container | Ogg | Vorbis | Vorbis | Lossy |
+| Audio container | WAV | PCM as a timeline source or for inspection | Float PCM for masters and most decodes, integer PCM for FLAC decode | Uncompressed |
+| Raw video | Y4M | — | 8-bit 4:2:0 decoded frames | Uncompressed |
+| Still image | PNG | Still PNG | 8- or 16-bit still PNG | Lossless |
+| Still image | JPEG | Including progressive JPEG | Baseline JPEG | Lossy |
+| Still image | AVIF | Still AVIF with alpha support | Still AVIF with alpha support | Lossy output |
+| Still image | WebP | Lossy, lossless and animated WebP | Lossy VP8 or lossless VP8L stills | Lossy or lossless |
+| Still image or animation | GIF | Still and animated GIF | Still and animated GIF | Lossless for indexed pixels. Encoding can lose colour when choosing the palette. |
+
+`av audio` also accepts the `.opus` output extension and writes Opus in WebM
+under that name. Use `.ogg` for Ogg Vorbis.
+
+## Everyday examples
+
+Substitute your own filenames and adjust the timestamps and sizes for your media.
+
+| Job | Command |
+| --- | --- |
+| Inspect a photo | `av probe holiday.jpg` |
+| Convert PNG to AVIF | `av convert harbour.png harbour.avif` |
+| Make a lossless WebP preview and remove EXIF and XMP | `av convert holiday.jpg holiday-preview.webp --lossless --max-size 1920 --strip` |
+| Batch-convert JPEGs to AVIF in sRGB | `av convert holiday.jpg headland.jpg --srgb --strip --to avif --out photos-avif` |
+| Make a slideshow from two pictures | `av slideshow holiday.jpg harbour.png holiday.webm --each 3s --size 1920x1080` |
+| Save the picture at a timestamp | `av frame holiday.webm postcard.jpg --at 0:03.50` |
+| Save thumbnails at regular intervals | `av thumbs holiday.webm contact-sheet --every 2s --max-size 480` |
+| Export a numbered PNG sequence at 10 fps | `av frames holiday.webm holiday-frames --fps 10` |
+| Make a GIF excerpt with three repeats after its first play | `av gif holiday.webm preview.gif --from 0 --to 4.5s --width 480 --fps 12 --loop 3` |
+| Turn an animated GIF into MP4 | `av convert preview.gif preview.mp4` |
+| Render a video timeline as MP4 | `av render episode.json --out episode.mp4 --progress` |
+| Master audio to AAC and keep the PCM master | `av audio narration.json --out narration.m4a --wav narration-master.wav --aac-kbps 128` |
+| Decode AAC to WAV | `av decode narration.m4a --wav narration-decoded.wav` |
+
+Output extensions select the format. Use new output filenames. For image
+conversion, `--max-size` fits within a square without upscaling and `--size`
+sets exact dimensions. `--strip` keeps the colour profile and `--srgb` converts
+to sRGB and drops the original profile. GIF conversions and slideshows use
+the image track only. Set `--loop 0` to repeat a GIF indefinitely.
+
+`av decode` can also write Y4M video and [frame hashes](FRAMEMD5.md). Video
+WebM requires one of those outputs. Audio WebM, including av's `.opus`
+files, and MP4 support `--wav` alone.
+See `av --help` for codec options and the
+[audio timeline format](../../libraries/media/audio/README.md#episode-timelines)
+for `av audio`.
+
+## Scope
+
+av focuses on common jobs and uses its own command syntax. Use ffmpeg for
+filter graphs, capture and streaming. HEVC (H.265) is patent-encumbered and
+will stay out of av.
+
+`av render` writes MP4 and WebM. Use `av audio` for an audio-only output.
+The `.opus` files that av writes contain Opus in WebM. Probe recognises
+them by their container header, and decode accepts `--wav` alone.
+MP3 writes a seek table and LAME-style gapless metadata. MP3 and FLAC read
+audio followed by ID3v1 or APEv2 metadata or zero padding.
+
+For unsupported formats and options with a known workaround, av prints the
+reason and a `Try:` command with your filenames. Add `--json` to
+`probe`, `decode`, `render`, `audio` or an image command to include
+`hint.reason` and `hint.command` on stdout when av has a workaround.
+Successful commands that report results already write JSON receipts.
+Probing an HEVC file can suggest this command:
+
+```sh
+ffmpeg -i 'phone clip.mp4' -c:v libaom-av1 -c:a libopus 'phone clip.mp4.av1.webm' && av probe 'phone clip.mp4.av1.webm'
 ```
 
-Times round to the nearest 30 fps slot. Trims are half-open. Segments start in
-strictly increasing order; the most recently started segment supplies the frame.
-After its trim ends, its final frame is held until the next segment or output
-end. A gap before the first segment is refused (`gap_before_first_segment`).
-The output contains exactly `round(duration_s * 30)` video blocks. Audio length
-is `round(duration_s * 48000)` samples, within half a video frame of that grid.
+## Limits on untrusted files
 
-Three segment kinds are accepted, with exactly one source selector:
+| Input family | File size cap |
+| --- | --- |
+| WebM (video or Opus audio, including `.opus`) | 256 MiB |
+| MP4 and M4A | 256 MiB |
+| MP3, FLAC and Ogg Vorbis | 256 MiB |
+| WAV (probe) | 256 MiB |
+| PNG, JPEG, AVIF, WebP and GIF | 64 MiB |
+| PNG stills used by a render timeline | 64 MiB per still |
 
-```json
-{"solid": "black", "at_s": 0, "duration_s": 0.6}
-{"solid": [30, 60, 90], "at_s": 1, "duration_s": 1}
-{"still": "steps/step-01.png", "at_s": 2, "duration_s": 3}
+MP4 preflight checks
+sample tables against the file and caps the scan at 250,000 boxes
+(`MAX_BOXES`), 256 tracks and 1,000,000 samples across tracks and fragments
+(`MAX_SAMPLES`). H.264 coded dimensions are capped at 8192 × 8192.
+Decode-memory admission requires one coded frame to fit the remaining
+output budget, including for hash-only decodes. Every decoded output
+counts against `--max-output-bytes` (64 GiB by default).
+
+MP4 decode accepts one normal-speed edit per track with an optional
+leading gap. For other edit lists it prints an ffmpeg stream-copy
+command that drops the edits, including any AAC priming trim, followed by
+the av command to continue. Negative video presentation timestamps get
+an ffmpeg re-encode command. MP4 files av writes use unsigned composition
+offsets (`ctts` version 0), which older players expect.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 2 | Input or execution error, including unsupported formats and options |
+| 3 | Mastering refused |
+| 4 | Output published but receipt delivery failed |
+| 64 | Command-line usage error |
+
+## Build it on its own
+
+From the repository root, with Rust, Cargo and `nasm` installed, run:
+
+```sh
+cargo build --release -p av
 ```
 
-Solid colours are `black` or three integer RGB channels in 0..255. They access
-no files. Solids and stills require a positive duration that rounds to at least
-one slot, and refuse VFL trim fields; VFL segments refuse `duration_s`.
-Their slot count is `round((at_s + duration_s) * 30) - round(at_s * 30)`.
-They hold their last frame using the same rule as VFL trims and participate in
-the same frame-count, memory, chunk and crossfade rules.
-Repeated static frames use `show_existing_frame`, with the existing keyframe
-successor exception. Fade frames encode normally.
+The result is `target/release/av`. On x86-64, the assembled AV1 encoder and
+decoder use `nasm`. For a pure-Rust build, disable both assembly paths by
+setting the `media-av1` dependency in `services/av/Cargo.toml` to
+`{ path = "../../libraries/media/av1", default-features = false }`, then run
+the same build command. This removes both the explicit `asm` feature and
+`media-av1`'s default `decode-asm` feature. Cargo's `--no-default-features`
+on `av` disables the default image features.
 
-PNG input uses the already locked pure-Rust `png 0.18.1` decoder (foreign-policy
-`allow`, forbidden to the shell by Tier 2). Named bounds are
-`STILL_FILE_BYTES_LIMIT` (64 MiB of input, including a bounded decoder read),
-`STILL_DIMENSION_LIMIT` (7680 on either axis), `STILL_PIXELS_LIMIT` (7680*4320)
-and `STILL_DECODE_BYTES_LIMIT` (256 MiB decoder allocation budget and output
-buffer cap). Dimensions are checked from the header before allocating pixels. The full
-256 MiB decoder allowance is also charged per concurrent chunk in the
-render memory admission estimate whenever the timeline includes stills.
-Animated PNG is refused. Palette, greyscale, RGB, alpha and 16-bit PNGs are
-expanded to 8-bit BGRA; transparency is composited onto black. The existing
-scaler and padding run only when the source differs from the output canvas
-(normally 3840x2160). No alternate image scaler is used.
+## Install
 
-Still sources use lexical relative-path checks and descriptor-resolved
-confinement beneath the opened timeline directory, require regular files and
-share the 256 video-source-name cap with VFL sources. Repeated still names
-share a retained descriptor and one decoded, scaled canvas per output size,
-across all segments and chunks. Admission counts each retained canvas once,
-in addition to each chunk's working allowance. Decode reads reopen the descriptor through
-`/proc/self/fd` for independent offsets, never the original path. Refusals
-include `segment_kind`, `segment_kind_fields`, `solid_colour`,
-`segment_duration_s`, `still_regular_file`, `still_file_bytes_limit`,
-`still_dimensions_limit`, `still_decode_bytes_limit`, `still_colour_type` and
-`still_animation`. `still_colour_type` is a defensive refusal for unexpected
-decoder output after palette expansion and 16-bit stripping.
-`still_cache_poisoned` refuses a still cache whose lock was poisoned by a panic.
+Build from source using the command above.
 
-`av probe FILE` detects RIFF WAV as well as WebM. WAV uses the audio reader's
-validation and reports format, PCM sample format, rate, channels, sample-frame
-count and duration. PCM16/24/32 and float32 mono/stereo are supported, including
-ancillary RIFF chunks. Streaming WAVs with unbounded chunk lengths are refused
-by the same reader used for render inputs.
-WAV probe input is capped at 256 MiB before sample decoding, matching WebM's
-input cap (`PROBE_INPUT_LIMIT` for oversized WAV files). The `frames` key counts
-audio sample frames for WAV (one sample per channel), and decoded AV1 video
-frames for WebM (zero for audio-only WebM).
+## Credits
 
-A crossfade starts at an incoming segment's start. The preceding segment's held
-last frame can cover a fade after its trim ends. Fades are sorted once and must
-not overlap; an advancing cursor replaces per-frame searches. The frame count is
-`round((at_s + duration_s) * 30) - round(at_s * 30)`. The weight runs from 0 to
-255 inclusive over that interval (255 for a one-frame fade), using media-frame's
-integer encoded-BGRA interpolation.
-Crossfades always encode. Overlaps without a crossfade are cuts.
+`av` uses `craft-video`, `craft-media` and `craft-audio` from
+[storytold/craft-libs](https://github.com/storytold/craft-libs) at revision
+`1076f1a27c8b07c367d4f53dac715e18b1a8203a` as unmodified git dependencies
+(Mark, 2026-12-15). They are licensed MIT OR Apache-2.0.
 
-Optional `video.fade_in_s` and `video.fade_out_s` apply a programme envelope
-after segment selection, scaling, padding, ordinary crossfades and conversion
-to BT.709 limited-range I420. They fade the composed picture against black
-(Y=16, U=V=128), including across any still, solid or VFL cuts. Mix supplies
-the durations; source trims, holds, cut times and audio remain unchanged.
-Omitted or zero durations disable the envelope and preserve existing output.
+Copyright (c) 2026 ArtCraft Team and the craft-libs contributors
 
-Each nonzero duration rounds to N slots and must cover at least two slots.
-Fade-in occupies [0,N); fade-out occupies [programme_slots-N,programme_slots).
-Their first/last weights include both endpoints: fade-in runs from black to
-the composed picture over N-1 steps; fade-out runs from the composed picture
-to black. This matches ffmpeg `fade=t=in:s=0:n=N-1` and
-`fade=t=out:s=programme_slots-N:n=N-1` on the same composed yuv420p source.
-Signed plane deltas from black use nearest-integer rounding.
+Thanks to the ArtCraft team for the H.264, ISO BMFF, Ogg, AAC, MP3, FLAC and
+Vorbis implementations.
 
-Negative, non-finite, sub-two-slot and longer-than-programme nonzero durations
-refuse as `programme_fade_range`. Envelopes may touch but cannot overlap
-on either the seconds or rounded-slot grid (`programme_fade_overlap`).
-Every slot inside either envelope encodes, even when the source repeats or
-the envelope endpoint matches a neighbour; no `show_existing_frame` is used
-there. Those slots count in `frames_encoded`, not `repeats`; output frame
-count, timestamps, chunk boundaries and the 64 MiB chunk payload cap remain
-unchanged. The plane transform runs in place on the existing output YUV
-frame, using constant scratch space and the existing memory allowance.
-The CBC oracle test compares decoded AV1 to ffmpeg's fade on that same
-composed source with maximum absolute error of 3 in each 8-bit Y/U/V plane.
+## Inside MixViu
 
-Scaling uses media-frame's separable Catmull-Rom bicubic filter (a=-0.5), with
-pixel-centre alignment, clamped edges and an antialias kernel for reduction.
-It maintains aspect ratio and centres on opaque black padding. Conversion is
-BT.709 limited-range I420 with centred 2x2 box chroma. Filtering stays in
-gamma-encoded BGRA space to match the current UI/video and
-crossfade contract; it does not introduce a separate linear-light workflow.
-
-Each chunk starts at a segment boundary or at most `keyint_s` apart. `chunks`
-limits concurrent encoders; omitted, it is available cores / 8, minimum one.
-`chunks * threads` must not exceed twice the available cores
-(`encode_thread_budget`). Explicit `--cpu N` reserves one slot for audio and
-clamps video to N−1; N=1 runs the stages serially. A conservative admission
-estimate must fit `--mem` (8 GiB by default, `encode_memory_budget`): per concurrent chunk, eight times the
-largest source BGRA canvas, the largest horizontal scaler intermediate
-(`scaled_width * source_height * 16`), 448 bytes per output pixel for frame and
-encoder working storage, 64 MiB for compressed payloads and 64 MiB for metadata.
-The encoder allowance was raised after a 4K episode measured 6.61 GiB process
-high-water RSS. The shared scaled-still cache adds one output-sized BGRA canvas
-per distinct source, charged once across segments and chunks. Audio mastering
-runs alongside the full video encode, so its conservative peak is reserved once
-alongside that cache before clamping concurrent chunks:
-`audio_peak + still_cache_bytes + chunks * video_working_bytes <= mem`.
-See [PROGRESS.md](PROGRESS.md) for the audio allowance and stage accounting.
-This is an admission estimate, not an operating-system RSS limit. Real episode
-peak RSS is reported with the worker receipt. Audio retains the bounded
-three-hour contract documented by media-audio. Both stages join before mux;
-video packets spool to a temporary file while audio completes.
-The receipt records the audio admission allowance as `audio_peak_estimate_bytes`
-(bytes), alongside `peak_rss_kib` (whole-process high-water RSS in KiB). The
-estimate covers audio only; compare it with RSS allowing for video and caches.
-If video encoding fails while audio mastering returns a refusal, the video
-error takes precedence and no audio refusal receipt is emitted. Both stages
-still join and temporary files are removed. An audio preparation error takes
-precedence over a video error.
-Each render encoder uses pinned rav1e 0.8.1, Main 8-bit 420, low latency,
-error-resilient frames, constant QP,
-no reordering and one GOP. Actual sequence OBUs must match across chunks.
-The bitstream parser reads refresh masks to choose the last shown frame's slot.
-It accepts only shown key/inter frames, no frame IDs, timing models or OBU
-extensions. Size overrides and non-error-resilient frames are refused before
-reading refresh flags; OrderHintBits follows enable_order_hint per the AV1 spec.
-Unsupported headers return `unknown_reference_state`; differing
-sequence headers return `sequence_header_mismatch`. No slot-index formula is used.
-The first successor of each keyframe is encoded because a displayed keyframe
-cannot be re-shown. Later VFL repeats become five-byte show-existing units.
-
-WebM includes a block for every output frame, BlockDuration on video blocks and
-cues for each keyframe. Millisecond timestamps alternate 33/34 ms; the segment
-duration retains the exact audio sample duration. Sparse VFR playback and upload
-behaviour remain outside this CFR contract. Audio uses the same mastering,
-Opus reconstruction ceiling checks, pre-skip and terminal padding as `av audio`.
-
-The render timeline accepts optional top-level `"chapters": [{"t": 0.0,
-"title": "Introduction"}, {"t": 1.5, "title": "Proxmox — HA"}]`. Starts are
-seconds: the first must be zero, all must be strictly ascending (also after
-rounding to nanoseconds) and less than `duration_s`. Titles must be nonblank
-after trimming; their original text is retained. Invalid chapters fail before
-encoding. Absent or empty chapters preserve the existing WebM bytes. Nonempty
-chapters are stored as Matroska Chapters before the first Cluster, with English
-display language. `av probe` includes `"chapters": [{"t": 0.0, "title":
-"Introduction"}]`, using seconds, or an empty list when none exist.
-
-Unknown JSON fields, non-relative or parent-traversing paths, oversized timelines,
-more than 10,000 segments/fades, duration over three hours, non-30-fps/incomplete
-VFL, out-of-range trims and invalid encoder settings are refused. Exit 2 means
-input/execution error; exit 3 means refused mastering; exit 4 means published
-output with an undelivered receipt (EPIPE preserves the outcome). Output stages beside the
-destination and publishes atomically without replacing an existing file.
-
-The JSON receipt reports frame/encode/repeat/keyframe/chunk counts, stage wall
-and process CPU seconds, effective fps, bytes and the complete audio receipt.
-`peak_rss_kib` reads the Linux process high-water RSS (`VmHWM`) at receipt time,
-covering validation, audio and all video workers, rather than summing per-thread
-resident pages. It is null if Linux process metrics are unavailable.
-`repeats` counts injected units; keyframe successors are included in encoded
-frames. CPU accounting uses Linux process counters, including encoder threads.
-The nested audio byte count is Opus payload bytes; the outer byte count is the
-complete WebM. Only the active/outgoing segment pair retains decoded canvases per
-chunk. A completed batch is muxed in order and released before another starts;
-at most `chunks` results are retained. Each chunk's coded payload is capped at
-64 MiB (`chunk_bytes_limit`), plus at most 324,000 five-byte repeats and bounded
-frame/position metadata. Whole-episode compressed video is never retained.
-
-At most 256 distinct normalised relative VFL and still path names are accepted
-(`too_many_sources`); this conservative source-name cap is checked before any
-VFL directory is opened, even if some names would resolve to the same source.
-Repeated names share one open and one frame-count scan. Distinct names are opened
-with O_DIRECTORY and O_NOFOLLOW, confined, then deduplicated by descriptor-resolved
-canonical path: aliases share the retained descriptor and cached frame count,
-and their temporary duplicate descriptor is immediately closed. At most 256
-source directory descriptors are retained, plus one temporary validation open.
-Their descriptor-resolved paths must lie beneath the canonical directory of the
-opened timeline file. Every reader, scan and lazy chunk read uses that retained
-descriptor via `/proc/self/fd`; original source paths are never reopened. Files
-inside the VFL must be regular and cannot be symlinks. Segment slots are bounded
-by a verified frame scan and all subsequent slot/coverage arithmetic is checked.
-Source canvas sizes and all memory-estimate products and sums use checked
-arithmetic, refusing overflow as `encode_memory_budget`.
-Audio must explicitly request 48 kHz stereo (`audio_sample_rate`, `audio_channels`).
-
-Worker-only benchmark reference: `cargo build --release -p av --example reference`,
-then `reference TIMELINE.json` writes lossless Y4M through the exact same pixel
-composition path. Captures and benchmark outputs must stay outside the repository.
-
-The example QP, keyframe interval and chunk count are provisional measurement
-settings. Choosing the YouTube master settings requires quality/performance
-results; this command does not upload or install anything.
+The episode pipeline uses Mix to prepare a JSON timeline and calls `av render`
+to assemble captured VFL frames, still PNGs and solid colours at 30 fps.
+The timeline carries trims, fades, chapters and 48 kHz stereo audio with
+loudness and true-peak targets. `av` renders to WebM or fast-start MP4 and
+returns a JSON receipt. See the [render fixture](tests/mp4.rs) for a complete
+timeline and the [progress protocol](PROGRESS.md) for live status records.

@@ -1,6 +1,41 @@
-# ArtCraft imports
+# ArtCraft provenance
+
+## av dependencies
+
+`services/av` uses `craft-video`, `craft-media` and `craft-audio` as
+unmodified git dependencies (Mark, 2026-12-15). They come from
+[storytold/craft-libs](https://github.com/storytold/craft-libs) at revision
+`1076f1a27c8b07c367d4f53dac715e18b1a8203a` and are licensed MIT OR Apache-2.0.
+
+Copyright (c) 2026 ArtCraft Team and the craft-libs contributors
+
+The pinned upstream files are [LICENSE-MIT](licences/craft-libs/LICENSE-MIT),
+[LICENSE-APACHE](licences/craft-libs/LICENSE-APACHE) and
+[NOTICE](licences/craft-libs/NOTICE).
+
+Thanks to the ArtCraft team for the H.264, ISO BMFF, Ogg, AAC, MP3, FLAC and
+Vorbis implementations. The audio integration uses the native per-codec
+features and the Ogg container feature, with default features disabled.
+
+The image integration uses the same revision and licence for `craft-cms`,
+`craft-color`, `craft-gif`, `craft-jpeg` and `craft-webp`. It also enables
+`craft-video`'s VP8 key-frame encoder.
+
+## Code imports
 
 - `crates/testkit/src/hostile.rs@2d21b372f` → `libraries/media/test_support/hammer.rs`: mutation iterator; local channel-based deadline runner, no environment knobs or runtime dependencies.
+
+- `crates/cms/src/builtin.rs@1076f1a27` → `services/av/src/still/rgb_profiles.rs`: construct av's CICP and sRGB display profiles through the matrix/TRC API without linking the press-profile catalogue.
+- `crates/image-codecs/src/codecs/avif_decode.rs@1076f1a27` → `services/av/src/still/avif_decode.rs`: AVIF item parsing, grid and alpha composition, and colour reconstruction, using rav1d.
+- `crates/image-codecs/src/image.rs@1076f1a27` → `services/av/src/still/image.rs`: interleaved image layout, sample representations and metadata scaffolding.
+- `crates/image-codecs/src/codecs/png.rs@1076f1a27` → `services/av/src/still/png_image.rs`: IDAT size check and bounded PNG read/write.
+- `crates/image-codecs/src/codecs/jpeg.rs@1076f1a27` → `services/av/src/still/jpeg.rs`: JPEG marker, scan budget and metadata handling for craft-jpeg.
+- `crates/image-codecs/src/raw_metadata.rs@1076f1a27` → `services/av/src/still/jpeg.rs`: JFIF, EXIF, XMP and ICC APP segment assembly.
+- `crates/image-codecs/src/format.rs@1076f1a27` → `services/av/src/still.rs`: AVIF brand and JPEG-LS marker checks.
+- `crates/metadata/src/edit.rs@1076f1a27` → `services/av/src/still/orientation.rs`: EXIF and XMP orientation only.
+
+- `crates/theme/src/contrast.rs@2d21b372f` → `libraries/design/src/roles.rs`: quantised multi-background lightness repair, searching both directions; extended to score the existing PAIRS constraints together.
+- `UCSLabs/mailcraft@0760c222e23b53719bd7f42e4425f16519ae74f3` (MIT OR Apache-2.0) is maild’s dev-only JMAP and CardDAV test oracle.
 
 MIT License
 

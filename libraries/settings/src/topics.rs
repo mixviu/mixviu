@@ -22,7 +22,7 @@ pub const KEYS_TOPIC_PREFIX: &str = "settingsd.desktop.keys.";
 pub const LOOK_TOPIC_PREFIX: &str = "settingsd.desktop.look.";
 pub const SNAPSHOT_TOPIC_PREFIX: &str = "settingsd.desktop.snapshot.";
 
-/// The prefixes with a topic of their own, one per Prefs page.
+/// The prefixes with a topic of their own, one per prefs page.
 pub const PREFIXES: [&str; 24] = [
     "wallpaper",
     "appearance",
@@ -156,9 +156,11 @@ fn concrete(def: &'static registry::KeyDef, values: &Values) -> Vec<String> {
             if theirs.len() <= last || theirs[..=last] != *family {
                 continue;
             }
-            // `<action>` takes the rest of the path, so it is always the
-            // last part: the family is the whole key.
-            if parts[last] == "<action>" {
+            // A placeholder that ends the path takes the rest of the key
+            // (`<action>`, and `<desktop_id>`, whose ids contain dots as in
+            // `firefox.desktop`): the family is the whole key. Cutting it at
+            // the next dot instead dropped every dotted id from the view.
+            if last == parts.len() - 1 {
                 if m.def.path == def.path {
                     out.insert(key.clone());
                 }

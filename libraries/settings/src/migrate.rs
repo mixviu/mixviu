@@ -316,7 +316,7 @@ fn shell(b: &mut Builder, shell: &Shell) {
             "shell.page_order",
             json!(shell.page_order),
             RETIRED,
-            "Prefs-internal; COSMIC's order is fixed",
+            "prefs-internal; COSMIC's order is fixed",
         );
     }
     for (id, panel) in &shell.panels {

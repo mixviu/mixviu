@@ -1,0 +1,19 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run on the build service. This is the same mix crate, for non-Arch hosts.
+-- Provision the Rust musl target and musl C compiler on the worker first.
+$target = "x86_64-unknown-linux-musl"
+print(run_argv_must(["cargo", "build", "--release", "--locked", "-p", "mix", "--bin", "mix", "--target", $target], {
+  timeout:7200, stdout:"inherit", stderr:"inherit",
+  env:{RUSTFLAGS:"-C target-feature=+crt-static", CARGO_BUILD_JOBS:"2"}
+}))
+$binary = "target/" .. $target .. "/release/mix"
+$elf = run_argv_must(["readelf", "-l", "-d", $binary])
+if contains($elf, "INTERP") or contains($elf, "NEEDED") then raise("STATIC", "mix-static has a runtime loader or shared libraries") end
+-- ldd normally returns 1 for a static binary. ELF headers above are the gate.
+$ldd = run_argv(["ldd", $binary])
+print($ldd.stdout .. $ldd.stderr)
+print(run_argv_must([$binary, "--version"]))
+mkdir("target/release", {parents:true})
+copy($binary, "target/release/mix-static")
+chmod("target/release/mix-static", 0o755)
+print("mix-static: ELF has no interpreter or shared libraries")

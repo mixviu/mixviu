@@ -1,0 +1,119 @@
+I: Bus=0003 Vendor=18f8 Product=0f97 Version=0110
+N: Name="USB OPTICAL MOUSE "
+P: Phys=usb-0000:bd:00.4-1.2/input0
+S: Sysfs=/devices/pci0000:00/0000:00:08.1/0000:bd:00.4/usb3/3-1/3-1.2/3-1.2:1.0/0003:18F8:0F97.0009/input/input26
+U: Uniq=
+H: Handlers=mouse2 event7 
+B: PROP=0
+B: EV=17
+B: KEY=1f0000 0 0 0 0
+B: REL=903
+B: MSC=10
+
+I: Bus=0003 Vendor=18f8 Product=0f97 Version=0110
+N: Name="USB OPTICAL MOUSE  Keyboard"
+P: Phys=usb-0000:bd:00.4-1.2/input1
+S: Sysfs=/devices/pci0000:00/0000:00:08.1/0000:bd:00.4/usb3/3-1/3-1.2/3-1.2:1.1/0003:18F8:0F97.000A/input/input27
+U: Uniq=
+H: Handlers=sysrq kbd event15 
+B: PROP=0
+B: EV=10001f
+B: KEY=733eff 0 0 483ffff17aff32d bfd4444600000000 1 130ff38b17c000 677bfad9415fed e09effdf01cfffff fffffffffffffffe
+B: REL=1040
+B: ABS=100000000
+B: MSC=10
+
+I: Bus=0003 Vendor=05ac Product=024f Version=0111
+N: Name="Compx Flow84@Lofree"
+P: Phys=usb-0000:bd:00.4-1.4/input0
+S: Sysfs=/devices/pci0000:00/0000:00:08.1/0000:bd:00.4/usb3/3-1/3-1.4/3-1.4:1.0/0003:05AC:024F.0017/input/input42
+U: Uniq=
+H: Handlers=sysrq kbd event4 leds 
+B: PROP=0
+B: EV=120013
+B: KEY=10000 0 0 0 101007b02001007 ff9f207ac14057ff ffbeffdfffefffff fffffffffffffffe
+B: MSC=10
+B: LED=7
+
+I: Bus=0003 Vendor=05ac Product=024f Version=0111
+N: Name="Compx Flow84@Lofree"
+P: Phys=usb-0000:bd:00.4-1.4/input1
+S: Sysfs=/devices/pci0000:00/0000:00:08.1/0000:bd:00.4/usb3/3-1/3-1.4/3-1.4:1.1/0003:05AC:024F.0018/input/input43
+U: Uniq=
+H: Handlers=kbd event5 
+B: PROP=0
+B: EV=10001f
+B: KEY=3f00733fff 0 0 483ffff17aff32d bfd4444600000000 1 130ff38b17d007 ffe77bfad941dfff 9fbeffcdffefffff febffbffdffffffe
+B: REL=1040
+B: ABS=10100000000
+B: MSC=10
+
+I: Bus=0003 Vendor=05ac Product=024f Version=0111
+N: Name="Compx Flow84@Lofree"
+P: Phys=usb-0000:bd:00.4-1.4/input2
+S: Sysfs=/devices/pci0000:00/0000:00:08.1/0000:bd:00.4/usb3/3-1/3-1.4/3-1.4:1.2/0003:05AC:024F.0019/input/input44
+U: Uniq=
+H: Handlers=mouse1 event6 
+B: PROP=0
+B: EV=17
+B: KEY=1f0000 0 0 0 0
+B: REL=1943
+B: MSC=10
+
+I: Bus=0019 Vendor=0fac Product=0ade Version=0001
+N: Name="keyd virtual keyboard"
+P: Phys=
+S: Sysfs=/devices/virtual/input/input19
+U: Uniq=
+H: Handlers=sysrq kbd leds event19
+B: PROP=0
+B: EV=120013
+B: KEY=fffffffffffffffe
+B: MSC=10
+B: LED=7
+
+I: Bus=0011 Vendor=0001 Product=0002 Version=ab41
+N: Name="AT Raw Set 2 keyboard"
+P: Phys=isa0060/serio0/input0
+S: Sysfs=/devices/platform/i8042/serio0/input/input1
+U: Uniq=
+H: Handlers=sysrq kbd event1 leds 
+B: PROP=0
+B: EV=120013
+B: KEY=402000007 ff803078f800d001 feffffdfffcfffff fffffffffffffffe
+B: MSC=10
+B: LED=7
+
+I: Bus=0003 Vendor=1d5b Product=0001 Version=0001
+N: Name="inputd virtual keyboard"
+P: Phys=
+S: Sysfs=/devices/virtual/input/input48
+U: Uniq=
+H: Handlers=sysrq rfkill kbd event16 
+B: PROP=0
+B: EV=3
+B: KEY=ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff fffffffffffffffe
+
+I: Bus=0019 Vendor=0000 Product=0001 Version=0000
+N: Name="Power Button"
+P: Phys=PNP0C0C/button/input0
+S: Sysfs=/devices/platform/PNP0C0C:00/input/input0
+U: Uniq=
+H: Handlers=kbd event0 
+B: PROP=0
+B: EV=3
+B: KEY=8000 10000000000000 0
+
+I: Bus=0005 Vendor=1234 Product=5678 Version=0001
+N: Name="Bluetooth Keyboard"
+S: Sysfs=/devices/virtual/misc/uhid/0005:1234:5678.0006/input/input22
+H: Handlers=kbd event22
+B: EV=13
+B: KEY=fffffffffffffffe
+B: MSC=10
+
+I: Bus=0003 Vendor=1234 Product=5679 Version=0001
+N: Name="Example Consumer Control"
+H: Handlers=kbd event23
+B: EV=3
+B: KEY=1 0 0 0 0 0 0

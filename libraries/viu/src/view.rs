@@ -1143,8 +1143,12 @@ impl SceneView {
             || id.to_owned(),
             |(_, _, item)| format!("{}#{id}", item["id"].as_str().unwrap_or("")),
         );
+        let mut accessibility_id = None;
         let mut response = ui
             .push_id(&key, |ui| {
+                // The scene scope is the stable automation address; its
+                // descendants retain their native accessibility actions.
+                accessibility_id = Some(ui.unique_id());
                 if node.ports.get("motion") == Some(&Value::Bool(false)) { ui.style_mut().animation_time = 0.0; }
                 let _surface_policy=toolkit::scene_motion::policy(ui);
                 if node.ports.get("enabled") == Some(&Value::Bool(false)) { ui.disable(); if node.family == "dock" { paint_outline(ui,node,allocated); } }
@@ -1712,7 +1716,19 @@ impl SceneView {
                                         ui.allocate_space(egui::vec2(available,height));
                                     } else if text(node,"justify")=="between" && node.ports.get("equal_height")!=Some(&Value::Bool(true)) {
                                         ui.horizontal(|ui|{let active:Vec<_>=children(node).filter(|c|nodes.get(*c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)))).collect();if let Some(first)=active.first(){self.node(ui,first,nodes,route,depth+1,events);ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|for child in active.iter().skip(1).rev(){self.node(ui,child,nodes,route,depth+1,events);});}});
-                                    } else if node.ports.get("equal_height")==Some(&Value::Bool(true)) || node.ports.contains_key("cross_align") || children(node).any(|c|nodes.get(c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)) && ["grow","shrink","basis"].iter().any(|p|num(n,p).unwrap_or(0.)>0.))) {
+                                    } else if node.ports.get("equal_height")==Some(&Value::Bool(true))
+                                        || node.ports.contains_key("cross_align")
+                                        || children(node).any(|c|nodes.get(c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)) && ["grow","shrink","basis"].iter().any(|p|num(n,p).unwrap_or(0.)>0.)))
+                                        // Sibling fills must share the row before any child is drawn.
+                                        || children(node)
+                                            .filter_map(|child| nodes.get(child))
+                                            .filter(|child| {
+                                                child.ports.get("hidden") != Some(&Value::Bool(true))
+                                                    && child.ports.get("fill") == Some(&Value::Bool(true))
+                                            })
+                                            .nth(1)
+                                            .is_some()
+                                    {
                                         let active:Vec<_>=children(node).filter(|c|nodes.get(*c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)))).collect();
                                         let available=(bounded_layout(ui.available_width(),1e6)-ui.spacing().item_spacing.x*active.len().saturating_sub(1) as f32).max(0.);
                                         let natural:Vec<f32>=active.iter().map(|c|intrinsic_text_width(ui,&nodes[*c],nodes,&self.tree.model,&mut self.numbers,false,0)).collect();
@@ -1882,6 +1898,17 @@ impl SceneView {
         }
         if node.family != "dock" {
             paint_outline(ui, node, response.rect);
+        }
+        if let Some(accessibility_id) = accessibility_id {
+            ui.ctx().accesskit_node_builder(accessibility_id, |node| {
+                node.set_author_id(key.clone());
+                node.set_bounds(egui::accesskit::Rect {
+                    x0: response.rect.left() as f64,
+                    y0: response.rect.top() as f64,
+                    x1: response.rect.right() as f64,
+                    y1: response.rect.bottom() as f64,
+                });
+            });
         }
         if node.family != "control" {
             self.geometry.insert(

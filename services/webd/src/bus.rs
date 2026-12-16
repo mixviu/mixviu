@@ -995,6 +995,7 @@ mod tests {
                 crate::vhost_directory::VhostDirectory::empty(),
             ))),
             http_client: reqwest::Client::builder().build().expect("reqwest client"),
+            dav_proxy_client: crate::dav_proxy_client(false).unwrap(),
             session: Arc::new(crate::session::SessionSealer::ephemeral()),
             served_mail_domains: HashSet::new(),
             mx: None,

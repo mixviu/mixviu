@@ -63,7 +63,7 @@ on refresh async
     $state.queued = false
     if $state.sequence != $start then schedule() end
   end
-  $r.respond($out)
+  if $event.headers.type == "request" then $r.respond($out) end
 end
 
 fn disarm()
