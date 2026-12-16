@@ -959,6 +959,74 @@ async fn dav_uid_conflict_is_separate_from_http_preconditions() {
 }
 
 #[tokio::test]
+async fn address_book_membership_requires_true_before_and_after_resolving_ids() {
+    let f = Fixture::new().await;
+    let books = f.call("AddressBook/get", json!({})).await;
+    let book = books["list"][0]["id"].as_str().unwrap();
+    let created = f
+        .call(
+            "ContactCard/set",
+            json!({"create":{
+                "valid":{"addressBookIds":{book:true}},
+                "boolean":{"addressBookIds":{book:false}},
+                "string":{"addressBookIds":{book:"yes"}},
+                "number":{"addressBookIds":{book:1}},
+                "null":{"addressBookIds":{book:null}}
+            }}),
+        )
+        .await;
+    for key in ["boolean", "string", "number", "null"] {
+        assert_eq!(created["notCreated"][key]["type"], "invalidProperties");
+        assert_eq!(
+            created["notCreated"][key]["properties"],
+            json!(["addressBookIds"])
+        );
+    }
+    let id = created["created"]["valid"]["id"].as_str().unwrap();
+    let state = &created["newState"];
+    let path = format!("addressBookIds/{book}");
+    let patched = f
+        .call("ContactCard/set", json!({"update":{id:{path:false}}}))
+        .await;
+    assert_eq!(patched["notUpdated"][id]["type"], "invalidProperties");
+    assert_eq!(
+        patched["notUpdated"][id]["properties"],
+        json!(["addressBookIds"])
+    );
+    assert_eq!(&patched["newState"], state);
+
+    // Both keys name the same book. Resolving the alias cannot hide its bad value.
+    let response: Value = f
+        .client
+        .post(format!("{}/jmap", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .json(&json!({
+            "using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:contacts"],
+            "createdIds":{"book":book},
+            "methodCalls":[["ContactCard/set",{
+                "accountId":"1","update":{id:{"addressBookIds":{"#book":"yes",book:true}}}
+            },"set"]]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let result = &response["methodResponses"][0][1];
+    assert_eq!(result["notUpdated"][id]["type"], "invalidProperties");
+    assert_eq!(
+        result["notUpdated"][id]["properties"],
+        json!(["addressBookIds"])
+    );
+    assert_eq!(&result["newState"], state);
+    let got = f.call("ContactCard/get", json!({"ids":[id]})).await;
+    assert_eq!(got["list"][0]["addressBookIds"], json!({book:true}));
+}
+
+#[tokio::test]
 async fn moving_a_card_reports_old_dav_hrefs_without_destroying_the_jmap_card() {
     let f = Fixture::new().await;
     let books = f
@@ -992,36 +1060,138 @@ async fn moving_a_card_reports_old_dav_hrefs_without_destroying_the_jmap_card() 
     let second = change(c).await;
     assert!(second["updated"].get(id).is_some());
 
-    let report = |book: &str, token: &str| {
-        f.client.request(
-            reqwest::Method::from_bytes(b"REPORT").unwrap(),
-            format!("{}/dav/addressbooks/1/{book}/", f.url),
-        )
-        .basic_auth("alice@example.com", Some("password"))
-        .body(format!(r#"<D:sync-collection xmlns:D="DAV:"><D:sync-token>{token}</D:sync-token><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>"#))
-        .send()
-    };
     let token = format!("https://mixviu.ai/ns/sync/{since}");
     for book in [a, b] {
-        let answer = report(book, &token).await.unwrap();
-        assert_eq!(answer.status(), 207);
-        let answer = answer.text().await.unwrap();
+        let answer = sync_carddav(&f, book, &token).await;
         assert!(
             answer.contains(&format!("/dav/addressbooks/1/{book}/moved.vcf")),
             "{answer}"
         );
         assert!(answer.contains("404 Not Found"), "{answer}");
     }
-    let destination = report(c, &token).await.unwrap().text().await.unwrap();
+    let destination = sync_carddav(&f, c, &token).await;
     assert!(
         destination.contains("moved.vcf") && destination.contains("200 OK"),
         "{destination}"
     );
-    let initial = report(a, "").await.unwrap().text().await.unwrap();
+    let initial = sync_carddav(&f, a, "").await;
     assert!(!initial.contains("moved.vcf"), "{initial}");
     let delta = f
         .call("ContactCard/changes", json!({"sinceState":since}))
         .await;
     assert_eq!(delta["updated"], json!([id]));
     assert_eq!(delta["destroyed"], json!([]));
+}
+
+#[tokio::test]
+async fn one_change_reports_two_dav_departures_and_preserves_migrated_history() {
+    use maild::db::{changelog::record_tx, contact::record_book_departures};
+
+    let f = Fixture::new().await;
+    let books = f
+        .call(
+            "AddressBook/set",
+            json!({"create":{
+                "a":{"name":"First source"},"b":{"name":"Second source"},
+                "c":{"name":"Destination"},"d":{"name":"Historical source"}
+            }}),
+        )
+        .await;
+    let book = |key: &str| books["created"][key]["id"].as_str().unwrap();
+    let (a, b, c, d) = (book("a"), book("b"), book("c"), book("d"));
+    let card = f
+        .call(
+            "ContactCard/set",
+            json!({"create":{"card":{"uid":"moved","addressBookIds":{a:true}}}}),
+        )
+        .await;
+    let id = card["created"]["card"]["id"].as_str().unwrap();
+    let card_id = uuid::Uuid::parse_str(id).unwrap();
+    let since = card["newState"].as_str().unwrap();
+    let db = &f.built.app_state.db;
+    let historical_change = {
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch(
+            "DROP TABLE dav_contact_moves;
+             CREATE TABLE dav_contact_moves (
+                 change_id INTEGER PRIMARY KEY REFERENCES changelog(id) ON DELETE CASCADE,
+                 collection_id TEXT NOT NULL,
+                 uid TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+        let change = record_tx(&conn, 1, "ContactCard", card_id, "updated").unwrap();
+        conn.execute(
+            "INSERT INTO dav_contact_moves (change_id, collection_id, uid) VALUES (?1, ?2, 'moved')",
+            rusqlite::params![change, d],
+        )
+        .unwrap();
+        change
+    };
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+
+    // The server advertises one book per card. Supply the two-source snapshot
+    // at the departure writer boundary, while committing the real destination
+    // and ContactCard update in the same transaction.
+    let change = {
+        let mut conn = db.conn.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "UPDATE contacts SET addressbook_id = ?1 WHERE account_id = 1 AND id = ?2",
+            [c, id],
+        )
+        .unwrap();
+        let change = record_tx(&tx, 1, "ContactCard", card_id, "updated").unwrap();
+        let before = json!({a:true,b:true});
+        let after = json!({b:false,c:true});
+        record_book_departures(
+            &tx,
+            change,
+            "moved",
+            before.as_object().unwrap(),
+            after.as_object().unwrap(),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        change
+    };
+    let token = format!("https://mixviu.ai/ns/sync/{since}");
+    for source in [a, b, d] {
+        let xml = sync_carddav(&f, source, &token).await;
+        let href = format!("/dav/addressbooks/1/{source}/moved.vcf");
+        assert_eq!(xml.matches(&href).count(), 1, "{xml}");
+        assert!(xml.contains("404 Not Found"), "{xml}");
+    }
+    let destination = sync_carddav(&f, c, &token).await;
+    assert!(destination.contains("moved.vcf") && destination.contains("200 OK"), "{destination}");
+    assert!(!destination.contains("404 Not Found"), "{destination}");
+    let delta = f.call("ContactCard/changes", json!({"sinceState":since})).await;
+    assert_eq!(delta["updated"], json!([id]));
+    assert_eq!(delta["destroyed"], json!([]));
+
+    let conn = db.conn.lock().unwrap();
+    conn.execute(
+        "DELETE FROM changelog WHERE id IN (?1, ?2)",
+        [historical_change, change],
+    )
+    .unwrap();
+    let remaining: i64 = conn
+        .query_row("SELECT count(*) FROM dav_contact_moves", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(remaining, 0, "departures follow the changelog lifetime");
+}
+
+async fn sync_carddav(f: &Fixture, book: &str, token: &str) -> String {
+    let response = f.client.request(
+        reqwest::Method::from_bytes(b"REPORT").unwrap(),
+        format!("{}/dav/addressbooks/1/{book}/", f.url),
+    )
+    .basic_auth("alice@example.com", Some("password"))
+    .body(format!(r#"<D:sync-collection xmlns:D="DAV:"><D:sync-token>{token}</D:sync-token><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>"#))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), 207);
+    response.text().await.unwrap()
 }

@@ -410,6 +410,9 @@ fn record_references(
     {
         let original = std::mem::take(books);
         for (key, value) in original {
+            if value != true {
+                return Err("addressBookIds".into());
+            }
             let id = resolve_id(&key, ids).ok_or("addressBookIds")?;
             books.insert(id, value);
         }

@@ -955,15 +955,16 @@ fn set(
                             if op == "create" { "created" } else { "updated" },
                         )?;
                         if !books
-                            && let Some(old_book) = current
-                                .and_then(|card| card["addressBookIds"].as_object())
-                                .and_then(|books| books.keys().next())
-                            && v["addressBookIds"].get(old_book).is_none()
+                            && let Some(before) =
+                                current.and_then(|card| card["addressBookIds"].as_object())
+                            && let Some(after) = v["addressBookIds"].as_object()
                         {
-                            c.execute(
-                                "INSERT INTO dav_contact_moves (change_id, collection_id, uid)
-                                 VALUES (?1, ?2, ?3)",
-                                params![change_id, old_book, v["uid"].as_str()],
+                            db::contact::record_book_departures(
+                                c,
+                                change_id,
+                                v["uid"].as_str().expect("validated uid"),
+                                before,
+                                after,
                             )?;
                         }
                         v["id"] = id.clone().into();
