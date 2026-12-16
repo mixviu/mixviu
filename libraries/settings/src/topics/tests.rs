@@ -95,7 +95,10 @@ fn a_trailing_placeholder_keeps_dotted_members_whole() {
         json!({"workspace": 1, "placement": "maximized"}),
         "{startup:?}"
     );
-    assert!(!startup.contains_key("apps_startup.place.mixviu"), "{startup:?}");
+    assert!(
+        !startup.contains_key("apps_startup.place.mixviu"),
+        "{startup:?}"
+    );
     let all = view_values(&values, None, None).unwrap();
     assert!(all.contains_key("apps_startup.place.mixviu.term.desktop"));
 }
