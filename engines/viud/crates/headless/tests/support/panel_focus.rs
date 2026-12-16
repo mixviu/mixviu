@@ -345,13 +345,24 @@ fn native_contact_input_invalidates_delayed_corner_focus() {
     let prior_row = bus.window_for("contact-prior", &mut [&mut owner]);
     bus.call(
         "comp.window.place",
-        place_args(&prior_row, json!({"x":100,"y":100,"width":500,"height":400,"z":10})),
+        place_args(
+            &prior_row,
+            json!({"x":100,"y":100,"width":500,"height":400,"z":10}),
+        ),
     );
-    bus.call("comp.window.focus", place_args(&prior_row, json!({"raise":true})));
-    let focus = || bus.call("comp.props.get", json!({"path":"input.seats"}))["human"]["keyboard_focus"].clone();
+    bus.call(
+        "comp.window.focus",
+        place_args(&prior_row, json!({"raise":true})),
+    );
+    let focus = || {
+        bus.call("comp.props.get", json!({"path":"input.seats"}))["human"]["keyboard_focus"].clone()
+    };
     let before = focus();
     assert!(before.is_object(), "{before}");
-    assert_eq!(bus.window_for("contact-prior", &mut [&mut owner])["focused"], true);
+    assert_eq!(
+        bus.window_for("contact-prior", &mut [&mut owner])["focused"],
+        true
+    );
 
     let reporter = Reporter::named(&bus, "panel-contact-reporter");
     let report_mode = |mode| {
@@ -393,8 +404,26 @@ fn native_contact_input_invalidates_delayed_corner_focus() {
         assert_eq!(focus(), before, "corner click changed the prior focus");
         sample(action, name, &mut prior);
         match action {
-            b'd' => assert_eq!(prior.state.tablet.tips.iter().map(|(_, down)| *down).collect::<Vec<_>>(), [true]),
-            b'u' => assert_eq!(prior.state.tablet.tips.iter().map(|(_, down)| *down).collect::<Vec<_>>(), [true, false]),
+            b'd' => assert_eq!(
+                prior
+                    .state
+                    .tablet
+                    .tips
+                    .iter()
+                    .map(|(_, down)| *down)
+                    .collect::<Vec<_>>(),
+                [true]
+            ),
+            b'u' => assert_eq!(
+                prior
+                    .state
+                    .tablet
+                    .tips
+                    .iter()
+                    .map(|(_, down)| *down)
+                    .collect::<Vec<_>>(),
+                [true, false]
+            ),
             _ => assert_eq!(prior.state.touch_motions, 1),
         }
         assert_eq!(focus(), before, "{name} changed the prior focus");
@@ -403,7 +432,10 @@ fn native_contact_input_invalidates_delayed_corner_focus() {
         report_mode("pinned");
         assert_eq!(focus(), before, "pin report granted focus after {name}");
         owner.roundtrip();
-        assert_eq!(owner.state.keyboard_enters, enters, "keyboard enter at the pin report after {name}");
+        assert_eq!(
+            owner.state.keyboard_enters, enters,
+            "keyboard enter at the pin report after {name}"
+        );
 
         let (surface, panel) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
         panel.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
@@ -411,7 +443,10 @@ fn native_contact_input_invalidates_delayed_corner_focus() {
         owner.roundtrip();
         assert_eq!(focus(), before, "pin fulfilment granted focus after {name}");
         owner.roundtrip();
-        assert_eq!(owner.state.keyboard_enters, enters, "keyboard enter at pin fulfilment after {name}");
+        assert_eq!(
+            owner.state.keyboard_enters, enters,
+            "keyboard enter at pin fulfilment after {name}"
+        );
         panel.destroy();
         surface.destroy();
         owner.roundtrip();

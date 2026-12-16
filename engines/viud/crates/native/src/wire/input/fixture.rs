@@ -3,10 +3,10 @@
 
 use seat::inject::InjectedDevice;
 use smithay::backend::input::{
-    AbsolutePositionEvent, Event, InputBackend, InputEvent, ProximityState,
-    TabletToolAxisEvent, TabletToolCapabilities, TabletToolDescriptor, TabletToolEvent,
-    TabletToolProximityEvent, TabletToolType, TouchDownEvent, TouchEvent, TouchFrameEvent,
-    TouchMotionEvent, TouchSlot, TouchUpEvent, UnusedEvent,
+    AbsolutePositionEvent, Event, InputBackend, InputEvent, ProximityState, TabletToolAxisEvent,
+    TabletToolCapabilities, TabletToolDescriptor, TabletToolEvent, TabletToolProximityEvent,
+    TabletToolType, TouchDownEvent, TouchEvent, TouchFrameEvent, TouchMotionEvent, TouchSlot,
+    TouchUpEvent, UnusedEvent,
 };
 use world::state::{CoordinateTrait, Loop};
 
@@ -118,21 +118,51 @@ impl TabletToolEvent<Fixture> for Sample {
         true
     }
 
-    fn delta_x(&self) -> f64 { 0.0 }
-    fn delta_y(&self) -> f64 { 0.0 }
-    fn distance(&self) -> f64 { 0.0 }
-    fn distance_has_changed(&self) -> bool { false }
-    fn slider_position(&self) -> f64 { 0.0 }
-    fn slider_has_changed(&self) -> bool { false }
-    fn tilt_x(&self) -> f64 { 0.0 }
-    fn tilt_x_has_changed(&self) -> bool { false }
-    fn tilt_y(&self) -> f64 { 0.0 }
-    fn tilt_y_has_changed(&self) -> bool { false }
-    fn rotation(&self) -> f64 { 0.0 }
-    fn rotation_has_changed(&self) -> bool { false }
-    fn wheel_delta(&self) -> f64 { 0.0 }
-    fn wheel_delta_discrete(&self) -> i32 { 0 }
-    fn wheel_has_changed(&self) -> bool { false }
+    fn delta_x(&self) -> f64 {
+        0.0
+    }
+    fn delta_y(&self) -> f64 {
+        0.0
+    }
+    fn distance(&self) -> f64 {
+        0.0
+    }
+    fn distance_has_changed(&self) -> bool {
+        false
+    }
+    fn slider_position(&self) -> f64 {
+        0.0
+    }
+    fn slider_has_changed(&self) -> bool {
+        false
+    }
+    fn tilt_x(&self) -> f64 {
+        0.0
+    }
+    fn tilt_x_has_changed(&self) -> bool {
+        false
+    }
+    fn tilt_y(&self) -> f64 {
+        0.0
+    }
+    fn tilt_y_has_changed(&self) -> bool {
+        false
+    }
+    fn rotation(&self) -> f64 {
+        0.0
+    }
+    fn rotation_has_changed(&self) -> bool {
+        false
+    }
+    fn wheel_delta(&self) -> f64 {
+        0.0
+    }
+    fn wheel_delta_discrete(&self) -> i32 {
+        0
+    }
+    fn wheel_has_changed(&self) -> bool {
+        false
+    }
 }
 
 impl InputBackend for Fixture {

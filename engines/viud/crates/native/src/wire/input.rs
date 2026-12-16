@@ -154,7 +154,10 @@ fn pad_input_scope(
     Scope::with_deliberation(
         comp,
         Kind::Revoke,
-        matches!(edge, Edge::Press(Hold::PadButton(_)) | Edge::Release(Hold::PadButton(_))),
+        matches!(
+            edge,
+            Edge::Press(Hold::PadButton(_)) | Edge::Release(Hold::PadButton(_))
+        ),
     )
 }
 
@@ -414,10 +417,18 @@ mod pad_blank_tests {
     #[test]
     fn pad_buttons_invalidate_corner_clicks_through_the_special_event_route() {
         use smithay::utils::SERIAL_COUNTER;
-        use world::comp::panels::{CornerFocusClick, input::{Kind, Scope}};
+        use world::comp::panels::{
+            CornerFocusClick,
+            input::{Kind, Scope},
+        };
         let mut comp = world::comp::CompState::default();
         let current = |comp: &world::comp::CompState, click: &CornerFocusClick| {
-            comp.panels.corner_is_current(click, world::comp::injection::SeatKind::Human, None, None)
+            comp.panels.corner_is_current(
+                click,
+                world::comp::injection::SeatKind::Human,
+                None,
+                None,
+            )
         };
         for pressed in [true, false] {
             let click = CornerFocusClick {
@@ -430,7 +441,10 @@ mod pad_blank_tests {
                 layer: None,
                 claimed: false,
             };
-            let _device = Scope::device(&mut comp, &super::InputEvent::<seat::inject::Injected>::Special(()));
+            let _device = Scope::device(
+                &mut comp,
+                &super::InputEvent::<seat::inject::Injected>::Special(()),
+            );
             {
                 let _ring = super::pad_input_scope(&mut comp, Edge::Other);
                 assert!(current(&comp, &click));
