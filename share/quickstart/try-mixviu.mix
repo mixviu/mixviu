@@ -412,7 +412,82 @@ fn assert_guest_capabilities($machine)
   end
 end
 
-fn render_units($root,$vt,$graphics_gids,$audio_gids)
+fn repair_guest_release($root,$version)
+  $versions = guest_path($root,"/opt/mix.versions",false)
+  $dest = guest_path($root,"/opt/mix")
+  $marker = guest_path($root,"/opt/mix/.mixviu-install")
+  if dirname($dest) != $versions or not is_file($marker) then
+    refuse("RELEASE","Cannot identify the installed guest release. Run sudo ./mix-static try-mixviu.mix remove, then start again")
+  end
+  $install = load_data($marker)
+  if $install.profile != "desktop" or $install.version != $version then
+    refuse("RELEASE","The installed guest release differs from the checkpoint. Run sudo ./mix-static try-mixviu.mix remove, then start again")
+  end
+  -- Older installers copied private staging modes. Repair a completed guest
+  -- install in place so a retry does not download or extract the release again.
+  for $dir in [$versions,$dest]
+    if stat($dir).perm != 0o755 then chmod($dir,0o755) end
+  end
+  for $path in walk($dest,{include_dirs:true,follow_symlinks:false,strict:true})
+    $st = stat($path,{follow_symlinks:false})
+    if $st.is_dir and $st.perm != 0o755 then chmod($path,0o755) end
+  end
+end
+
+fn device_gids($patterns)
+  $gids = []
+  for $pattern in $patterns
+    for $path in glob($pattern)
+      try
+        $st = stat($path)
+        if $st.mode - $st.perm == 0o020000 and $st.gid != 0 then push($gids,$st.gid) end
+      catch $message
+        if exists($path) then refuse("DEVICES","Cannot inspect " .. $path .. ". Check with ls -l -- " .. shell_quote($path)) end
+      end
+    end
+  end
+  return sort(unique($gids))
+end
+
+fn guest_group_ids($root)
+  $groups = {}
+  for $line in lines(read_file(guest_path($root,"/etc/group")))
+    $fields = split($line,":")
+    if len($fields) == 4 and re_match($fields[0],'^[A-Za-z_][A-Za-z0-9_.-]*$') and re_match($fields[2],'^[0-9]+$') then
+      $groups[$fields[0]] = to_number($fields[2])
+    end
+  end
+  return $groups
+end
+
+fn ensure_device_groups($root,$gids,$create)
+  $groups = guest_group_ids($root)
+  $inspect = "Inspect with sudo cat " .. shell_quote(guest_path($root,"/etc/group"))
+  if $groups.video == nil then refuse("GROUPS","The guest video group is missing. " .. $inspect) end
+  $selected = {}
+  for $gid in sort(unique($gids))
+    $id = to_string($gid)
+    $names = filter(sort(keys($groups)),fn($name)=$groups[$name] == $gid)
+    if len($names) != 0 then
+      $selected[$id] = $names[0]
+      continue
+    end
+    $base = "mixviu-try-dev-" .. $id
+    $name = $base
+    $suffix = 0
+    while $groups[$name] != nil
+      $suffix = $suffix + 1
+      $name = $base .. "-" .. to_string($suffix)
+    end
+    $create($name,$id)
+    $groups = guest_group_ids($root)
+    if $groups[$name] != $gid then refuse("GROUPS","Could not register the guest group for device GID " .. $id .. ". " .. $inspect) end
+    $selected[$id] = $name
+  end
+  return $selected
+end
+
+fn render_units($root,$vt,$graphics_groups,$audio_groups)
   mask_guest_gettys($root)
   mkdir(guest_path($root,"/etc/mix/session"),{parents:true})
   write_file(guest_path($root,"/etc/mix/node.conf.mix"),data_encode({node:"try",mesh:"example.internal",noded:{account:"mix",listen:[],unix_socket:"/run/mix/session/" .. to_string($vt) .. "/noded/bus.sock"}},true))
@@ -429,13 +504,14 @@ fn render_units($root,$vt,$graphics_gids,$audio_gids)
       $template = replace($template,"@{" .. $pair[0] .. "}",$pair[1])
     end
     if contains($template,"@{") then refuse("TEMPLATE","Unresolved path in " .. $name .. ". Inspect with sudo systemd-nspawn --register=no --settings=no -D " .. shell_quote($root) .. " -- cat /opt/mix/share/mixviu/units/" .. $name) end
-    -- Use the existing video group for the seat socket; no host groups change.
-    $template = replace($template,"SupplementaryGroups=seat","SupplementaryGroups=video " .. $graphics_gids .. " " .. $audio_gids)
+    -- Use the guest video group for seatd and guest names for bound devices.
+    $groups = unique(concat(["video"],concat($graphics_groups,$audio_groups)))
+    $template = replace($template,"SupplementaryGroups=seat","SupplementaryGroups=" .. join($groups," "))
     write_file(guest_path($root,"/etc/systemd/system/" .. $name),$template)
   end
   write_file(guest_path($root,"/etc/systemd/system/seatd@.service"), "[Unit]\nDescription=Seat for MixViu VT%i\nPartOf=session@%i.target\n[Service]\nExecStart=/usr/bin/seatd -g video\nRestart=on-failure\n")
   for $name in ["pipewire","wireplumber"]
-    $groups = if $audio_gids == "" then "" else "SupplementaryGroups=" .. $audio_gids .. "\n" end
+    $groups = if len($audio_groups) == 0 then "" else "SupplementaryGroups=" .. join($audio_groups," ") .. "\n" end
     write_file(guest_path($root,"/etc/systemd/system/" .. $name .. "@.service"), "[Unit]\nDescription=" .. $name .. " for MixViu\nPartOf=session@%i.target\nAfter=viud@%i.service\n[Service]\nUser=mix\n" .. $groups .. "EnvironmentFile=/etc/mix/session/%i.env\nExecStart=/usr/bin/" .. $name .. "\nRestart=on-failure\n")
   end
   write_file(guest_path($root,"/etc/systemd/system/session@.target"),"[Unit]\nDescription=MixViu trial session on VT%i\n# The shipped viud@ unit requires, orders after and binds to seatd@%i.service.\nRequires=noded@%i.service viud@%i.service\nWants=apps@%i.service scenes@%i.service pipewire@%i.service wireplumber@%i.service\nAfter=noded@%i.service viud@%i.service\n")
@@ -548,13 +624,43 @@ fn test_guest_resume($base)
   $prefix = "/opt/mix.versions/1.0.0-preview.1-desktop-1"
   mkdir($p.root .. $prefix .. $templates,{parents:true})
   symlink($prefix,$p.root .. "/opt/mix")
+  write_file($p.root .. $prefix .. "/.mixviu-install",data_encode({version:"1.0.0-preview.1",profile:"desktop"},true))
   for $name in ["noded@.service","viud@.service","apps@.service","scenes@.service"]
     write_file($p.root .. $prefix .. $templates .. $name,"ExecStart=@{prefix}/bin/" .. $name)
   end
+  $private = [$p.root .. "/opt/mix.versions",$p.root .. $prefix,$p.root .. $prefix .. "/share/mixviu/units"]
+  for $dir in $private chmod($dir,0o700) end
+  $noded = $p.root .. $prefix .. $templates .. "noded@.service"
+  chmod($noded,0o640)
+  repair_guest_release($p.root,"1.0.0-preview.1")
+  for $dir in $private
+    if stat($dir).perm != 0o755 then raise("TEST","resume left a private release directory") end
+  end
+  if stat($noded).perm != 0o640 then raise("TEST","resume changed a release file mode") end
+
   mkdir($p.root .. "/etc/systemd",{parents:true})
   mkdir($p.root .. "/usr/lib/session-units",{parents:true})
   symlink("../../usr/lib/session-units",$p.root .. "/etc/systemd/system")
-  render_units($p.root,$completed.vt,"","")
+  $group_file = $p.root .. "/etc/group"
+  write_file($group_file,"video:x:985:\nguest-audio:x:44:\nmixviu-try-dev-997:x:986:\n")
+  $gids = [44,993,997,997]
+  $groups = ensure_device_groups($p.root,$gids,fn($name,$gid)=append_file($group_file,$name .. ":x:" .. $gid .. ":\n"))
+  if not deep_eq($groups,{"44":"guest-audio","993":"mixviu-try-dev-993","997":"mixviu-try-dev-997-1"}) then
+    raise("TEST","device GIDs did not reuse or create the expected guest groups")
+  end
+  if not deep_eq($groups,ensure_device_groups($p.root,$gids,fn($name,$gid)=$unexpected())) then
+    raise("TEST","device groups changed on resume")
+  end
+  if guest_group_ids($p.root)["mixviu-try-dev-997"] != 986 then raise("TEST","existing guest group was changed") end
+  $viud = $p.root .. $prefix .. $templates .. "viud@.service"
+  append_file($viud,"\nSupplementaryGroups=seat\n")
+  render_units($p.root,$completed.vt,[$groups["993"],$groups["997"]],[$groups["44"],$groups["997"]])
+  for $name in ["viud","pipewire","wireplumber"]
+    $expected = if $name == "viud" then "video mixviu-try-dev-993 mixviu-try-dev-997-1 guest-audio" else "guest-audio mixviu-try-dev-997-1" end
+    if not contains(lines(read_file($p.root .. "/usr/lib/session-units/" .. $name .. "@.service")),"SupplementaryGroups=" .. $expected) then
+      raise("TEST",$name .. " did not use the registered guest device group names")
+    end
+  end
   check_getty_masks($p.root .. "/usr/lib/session-units")
   if read_file($p.root .. "/usr/lib/session-units/noded@.service") != "ExecStart=/opt/mix/bin/noded@.service" then
     raise("TEST","resume did not render the installed guest templates")
@@ -582,7 +688,7 @@ fn test_guest_resume($base)
   end
   symlink("/run/systemd/resolve/stub-resolv.conf",$p.root .. "/etc/resolv.conf")
   if guest_path($p.root,"/etc/resolv.conf",false) != $p.root .. "/etc/resolv.conf" then raise("TEST","resolv.conf must replace the link itself") end
-  print("Guest path and checkpoint resume tests PASS")
+  print("Guest path, checkpoint resume, directory permissions and device group tests PASS")
 end
 
 -- The public command prints expected refusals once on stderr. Unexpected
@@ -838,6 +944,10 @@ try
   if $running then
     assert_guest_network($p.root)
     assert_guest_capabilities($machine)
+    if $saved.device_groups == nil then
+      $retry = "sudo ./mix-static try-mixviu.mix " .. join(map(args(),fn($v)=shell_quote($v))," ")
+      refuse("STATE","The guest needs an offline device group repair. Run sudo ./mix-static try-mixviu.mix stop, then " .. trim($retry))
+    end
   end
   $seat = seat_sessions()
   $console = run_argv(["fgconsole"])
@@ -874,7 +984,8 @@ try
   if $age == nil then
     print("Warning: distro age unknown in os-release; continue only with a desktop released within the past year.")
   elif $age > 366 or $age < 0 then refuse("DISTRO_AGE","Host release date is outside the past year. Compare date -I and cat /etc/os-release; on a current systemd host run " .. $command) end
-  $binds = binds_for($vt,is_dir("/dev/snd"))
+  $sound = is_dir("/dev/snd")
+  $binds = binds_for($vt,$sound)
   show_source($source)
   if $headless then print("Headless host: the desk uses the physical GPU and VT directly. Attach a display to see it; the return VT is the host text console.") end
   show_plan($p,$vt)
@@ -930,27 +1041,21 @@ try
 
   -- 8. Render the shipped native session templates. No mesh configuration or
   -- TCP listener is enabled. The desktop user has its own home in the machine.
+  repair_guest_release($p.root,$version)
   $account = run_argv(guest_command($p.root,["id","-u","mix"]))
   if not $account.ok then inside($p.root,["useradd","--create-home","--shell","/opt/mix/bin/mix","mix"]) end
-  -- PrivateUsers=no preserves the host device GIDs. Give the guest's units
-  -- those numeric supplementary groups even when Arch uses different names.
-  fn device_gids($patterns)
-    $gids = []
-    for $pattern in $patterns
-      for $path in glob($pattern)
-        try
-          $st = stat($path)
-          if $st.mode - $st.perm == 0o020000 and $st.gid != 0 then push($gids,$st.gid) end
-        catch $message
-          if exists($path) then refuse("DEVICES","Cannot inspect " .. $path .. ". Check with ls -l -- " .. shell_quote($path)) end
-        end
-      end
-    end
-    return join(map(sort(unique($gids)),fn($gid)=to_string($gid))," ")
-  end
-  $graphics_gids = device_gids(["/dev/dri/*","/dev/input/event*"])
-  $audio_gids = device_gids(["/dev/snd/*"])
-  render_units($p.root,$vt,$graphics_gids,$audio_gids)
+  -- PrivateUsers=no preserves device GIDs. Register them in the guest so
+  -- systemd can resolve group names at exec. Remove deletes the guest database.
+  $graphics_gids = device_gids(["/dev/dri/*","/dev/input/*","/dev/tty0","/dev/tty" .. to_string($vt)])
+  $audio_gids = if $sound then device_gids(["/dev/snd/*"]) else [] end
+  $groups = ensure_device_groups($p.root,concat($graphics_gids,$audio_gids),
+    fn($name,$gid)=inside($p.root,["groupadd","--gid",$gid,$name]))
+  $graphics_groups = map($graphics_gids,fn($gid)=$groups[to_string($gid)])
+  $audio_groups = map($audio_gids,fn($gid)=$groups[to_string($gid)])
+  render_units($p.root,$vt,$graphics_groups,$audio_groups)
+  $saved = progress($p,"start")
+  $saved.device_groups = $groups
+  save_progress($p,$saved)
   $session = "/run/mix/session/" .. to_string($vt)
   for $dir in [$session .. "/desktop",$session .. "/noded","/var/lib/mix/session/" .. to_string($vt),"/home/mix/.config/mix"]
     inside($p.root,["install","-d","-o","mix","-g","mix","-m","0700",$dir])

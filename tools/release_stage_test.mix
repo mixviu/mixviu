@@ -16,6 +16,16 @@ fn invoke($mix, $argv)
   print($r.stdout .. $r.stderr)
   return $r.stdout
 end
+fn check_release_directory_modes($prefix)
+  $dest = read_link($prefix)
+  for $dir in [dirname($dest),$dest]
+    if stat($dir).perm != 0o755 then raise("TEST","release directory is not mode 0755: " .. $dir) end
+  end
+  for $path in walk($dest,{include_dirs:true,follow_symlinks:false,strict:true})
+    $st = stat($path,{follow_symlinks:false})
+    if $st.is_dir and $st.perm != 0o755 then raise("TEST","release directory is not mode 0755: " .. $path) end
+  end
+end
 try
   -- PATH shims are confined to this fixture process and refuse mutations.
   mkdir($tmp .. "/shim")
@@ -41,6 +51,9 @@ try
   write_file($tmp .. "/bundle/share/mixviu/THIRD-PARTY-NOTICES","fixture notices")
   write_file($tmp .. "/bundle/share/mixviu/licenses/fixture","fixture licence")
   write_file($tmp .. "/bundle/app-fixture","desktop")
+  chmod($tmp .. "/bundle",0o700)
+  chmod($tmp .. "/bundle/share/mixviu/licenses",0o700)
+  chmod($tmp .. "/bundle/app-fixture",0o640)
   tar_pack($tmp .. "/bundle",$tmp .. "/apps.tar",{codec:"none"})
   $stage = ["tools/release_stage.mix","--version","1.0.0-preview.1","--bin",$tmp .. "/bin","--apps",$tmp .. "/apps.tar","--sign-cmd",$tmp .. "/sign.mix","--out"]
   invoke($mix,concat($stage,[$tmp .. "/assets"]))
@@ -95,12 +108,16 @@ try
   copy($tmp .. "/allowed_signers",$tmp .. "/pinned/allowed_signers")
   copy($tmp .. "/assets/revoked_signers",$tmp .. "/pinned/revoked_signers")
   invoke($mix,[$tmp .. "/pinned/install.mix","--from",$tmp .. "/assets","--prefix",$tmp .. "/prefix","--yes","--profile","server"])
+  check_release_directory_modes($tmp .. "/prefix")
   if not is_file($tmp .. "/prefix/bin/mix") or is_file($tmp .. "/prefix/bin/viu") or read_link($tmp .. "/prefix/bin/noded") != "mixd" then raise("TEST","server layout") end
   $previous = read_link($tmp .. "/prefix")
   write_file($tmp .. "/missing", "missing")
   $r = run_argv(concat([$mix],concat($install,["--profile","desktop"])))
   if $r.ok or not contains($r.stdout,"sudo pacman -S --needed " .. $fixture_pkg) or read_link($tmp .. "/prefix") != $previous then raise("TEST","missing desktop packages accepted or sudo instruction absent") end
   invoke($mix,concat($install,["--profile","desktop","--skip-deps"]))
+  check_release_directory_modes($tmp .. "/prefix")
+  if stat($tmp .. "/prefix/app-fixture").perm != 0o640 or stat($tmp .. "/prefix/bin/mixd").perm != 0o755 then raise("TEST","installer changed release file modes") end
+  print("Installed server and desktop version directories are 0755 and release file modes are preserved")
   remove($tmp .. "/missing")
   if not is_file($tmp .. "/prefix/bin/viu") or not is_file($previous .. "/bin/mix") or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","desktop upgrade") end
   -- Correctly signed but ambiguous checksum lists are still refused.
