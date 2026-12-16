@@ -41,6 +41,17 @@ with the pinned OpenSSH trust files and reuses the desktop installer in Arch.
 Allow time for downloads and package installation. Failed runs keep their
 progress for a retry or removal.
 
+The trial starts the desktop release's session target, including the shell,
+settings, wallpaper, notifications, private D-Bus session and PipeWire audio.
+The plan lists three omissions:
+
+- `hostd.service` needs host-management privileges that the guest drops.
+- `hostd.socket` would activate `hostd`.
+- `inputd.service` needs `/dev/uinput` for host input injection. Seatd and
+  libinput handle the trial's keyboard and pointer.
+
+XWayland is disabled, matching the desk install's native Wayland setup.
+
 No browser is preinstalled. Setup installs `gtk3` and `alsa-lib` inside the
 machine so Firefox's one-click Install can work. The dry run reports their
 measured extra download: 43,942,652 bytes (41.9 MiB), compared with a fresh

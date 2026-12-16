@@ -54,6 +54,8 @@ try
   chmod($tmp .. "/bundle",0o700)
   chmod($tmp .. "/bundle/share/mixviu/licenses",0o700)
   chmod($tmp .. "/bundle/app-fixture",0o640)
+  $units = require("bundle_units.mix")
+  $units.install($tmp .. "/bundle",lines(run_argv_must(["git","ls-files"])))
   tar_pack($tmp .. "/bundle",$tmp .. "/apps.tar",{codec:"none"})
   $stage = ["tools/release_stage.mix","--version","1.0.0-preview.1","--bin",$tmp .. "/bin","--apps",$tmp .. "/apps.tar","--sign-cmd",$tmp .. "/sign.mix","--out"]
   invoke($mix,concat($stage,[$tmp .. "/assets"]))
@@ -117,6 +119,10 @@ try
   invoke($mix,concat($install,["--profile","desktop","--skip-deps"]))
   check_release_directory_modes($tmp .. "/prefix")
   if stat($tmp .. "/prefix/app-fixture").perm != 0o640 or stat($tmp .. "/prefix/bin/mixd").perm != 0o755 then raise("TEST","installer changed release file modes") end
+  $target = "/share/mixviu/units/session@.target"
+  if is_file($previous .. $target) or read_file($tmp .. "/prefix" .. $target) != read_file("share/session/units/session@.target") then
+    raise("TEST","signed desktop install lost its canonical session target")
+  end
   print("Installed server and desktop version directories are 0755 and release file modes are preserved")
   remove($tmp .. "/missing")
   if not is_file($tmp .. "/prefix/bin/viu") or not is_file($previous .. "/bin/mix") or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","desktop upgrade") end

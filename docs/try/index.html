@@ -130,7 +130,7 @@ fn save_progress($p,$saved)
   write_atomic($p.state .. &quot;/progress.json&quot;,json_encode($saved),{durability:&quot;full&quot;,mode:0o600})
 end
 fn install_phases($p,$saved,$steps)
-  for $phase in [&quot;unpacked&quot;,&quot;arch&quot;,&quot;release&quot;,&quot;browser_libraries&quot;]
+  for $phase in [&quot;unpacked&quot;,&quot;arch&quot;,&quot;release&quot;,&quot;browser_libraries&quot;,&quot;session_packages&quot;]
     if ($saved[$phase] ?? false) or ($phase == &quot;unpacked&quot; and ($saved.arch ?? false)) then continue end
     $steps[$phase]()
     $saved[$phase] = true
@@ -163,9 +163,19 @@ fn binds_for($vt,$sound)
 end
 fn show_plan($p, $vt)
   for $line in change_list($p, $vt) print(&quot;  &quot; .. $line) end
+  print(&quot;  Use the release desktop session with XWayland disabled, as on MixViu desks&quot;)
+  $skips = session_skips()
+  for $unit in sort(keys($skips)) print(&quot;  Skip &quot; .. $unit .. &quot;: &quot; .. $skips[$unit]) end
   -- Measured by tools/try_download_size.mix on 2026-12-13 against the fresh
   -- desktop baseline, with an empty package cache. Rolling packages may change.
   print(&quot;  Firefox system libraries (gtk3, alsa-lib): 43942652 bytes (41.9 MiB) extra download, measured 2026-12-13; current packages may differ&quot;)
+end
+fn session_skips()
+  return {
+    &quot;hostd.service&quot;:&quot;host management needs host privileges the guest deliberately drops&quot;,
+    &quot;hostd.socket&quot;:&quot;would activate hostd&quot;,
+    &quot;inputd.service&quot;:&quot;the guest has no /dev/uinput for host input injection; seatd and libinput handle the trial keyboard and pointer&quot;
+  }
 end
 fn release_source($opts)
   $dir = $opts[&quot;release-dir&quot;]
@@ -511,40 +521,132 @@ fn ensure_device_groups($root,$gids,$create)
   return $selected
 end
 
+fn session_unit_members($target,$key)
+  $units = []
+  for $line in lines($target)
+    if not starts_with($line,$key .. &quot;=&quot;) then continue end
+    $units = concat($units,filter(re_split(trim(substr($line,len($key)+1)),&#x27;\s+&#x27;),fn($name)=$name != &quot;&quot;))
+  end
+  return unique($units)
+end
+
+fn guest_unit_source($root,$name)
+  $path = guest_path($root,&quot;/opt/mix/share/mixviu/units/&quot; .. $name)
+  if not is_file($path) then
+    refuse(&quot;SESSION_RELEASE&quot;,&quot;The desktop release is missing &quot; .. $name .. &quot;. Run sudo ./mix-static try-mixviu.mix remove, then start with a release that includes the desktop session target and units&quot;)
+  end
+  return read_file($path)
+end
+
+fn guest_session_dirs($vt)
+  $session = &quot;/run/mix/session/&quot; .. to_string($vt)
+  return [
+    {path:&quot;/var/lib/mix&quot;,mode:0o700},{path:&quot;/var/lib/mix/session/&quot; .. to_string($vt),mode:0o700},
+    {path:&quot;/var/lib/mix/portald&quot;,mode:0o700},{path:&quot;/etc/mix/settingsd&quot;,mode:0o700},
+    {path:&quot;/home/mix/.config&quot;,mode:0o700},{path:&quot;/home/mix/.config/mix&quot;,mode:0o700},
+    {path:&quot;/home/mix/.config/mix/scenes&quot;,mode:0o700},{path:&quot;/home/mix/.local&quot;,mode:0o700},
+    {path:&quot;/home/mix/.local/share&quot;,mode:0o700},
+    {path:$session,mode:0o711},{path:$session .. &quot;/desktop&quot;,mode:0o700},
+    {path:$session .. &quot;/dbus&quot;,mode:0o700},{path:$session .. &quot;/noded&quot;,mode:0o711},
+    {path:$session .. &quot;/audio&quot;,mode:0o700}
+  ]
+end
+
+fn prepare_session_dirs($root,$vt,$uid,$gid)
+  for $row in guest_session_dirs($vt)
+    $path = guest_path($root,$row.path)
+    mkdir($path,{parents:true})
+    $st = stat($path)
+    if $st.perm != $row.mode then chmod($path,$row.mode) end
+    if $st.uid != $uid or $st.gid != $gid then chown($path,$uid,$gid) end
+  end
+  $preferences = guest_path($root,&quot;/home/mix/.config/mix/preferences.json&quot;,false)
+  if not exists($preferences,{follow_symlinks:false}) then
+    write_atomic($preferences,json_encode({scene_host:true,scene_service:&quot;shell&quot;,workspaces_count:4,cursor_sensitivity:1}),{mode:0o600})
+  end
+  if stat($preferences,{follow_symlinks:false}).is_file then
+    $st = stat($preferences)
+    if $st.uid != $uid or $st.gid != $gid then chown($preferences,$uid,$gid) end
+  end
+end
+
+fn render_session_template($template)
+  for $pair in [[&quot;prefix&quot;,&quot;/opt/mix&quot;],[&quot;run&quot;,&quot;/run/mix&quot;],[&quot;var&quot;,&quot;/var/lib/mix&quot;],[&quot;etc&quot;,&quot;/etc/mix&quot;],[&quot;share&quot;,&quot;/opt/mix/share&quot;],[&quot;lib&quot;,&quot;/opt/mix/lib&quot;]]
+    $template = replace($template,&quot;@{&quot; .. $pair[0] .. &quot;}&quot;,$pair[1])
+  end
+  return $template
+end
+
 fn render_units($root,$vt,$graphics_groups,$audio_groups)
   mask_guest_gettys($root)
-  mkdir(guest_path($root,&quot;/etc/mix/session&quot;),{parents:true})
-  write_file(guest_path($root,&quot;/etc/mix/node.conf.mix&quot;),data_encode({node:&quot;try&quot;,mesh:&quot;example.internal&quot;,noded:{account:&quot;mix&quot;,listen:[],unix_socket:&quot;/run/mix/session/&quot; .. to_string($vt) .. &quot;/noded/bus.sock&quot;}},true))
   $session = &quot;/run/mix/session/&quot; .. to_string($vt)
+  $audio = $session .. &quot;/audio&quot;
+  $audio_services = [&quot;pipewire@.service&quot;,&quot;pipewire-pulse@.service&quot;,&quot;wireplumber@.service&quot;]
+  mkdir(guest_path($root,&quot;/etc/mix/session&quot;),{parents:true})
+  write_file(guest_path($root,&quot;/etc/hostname&quot;),&quot;mixviu-try\n&quot;)
+  write_file(guest_path($root,&quot;/etc/mix/node.conf.mix&quot;),data_encode({node:&quot;try&quot;,mesh:&quot;example.internal&quot;,noded:{account:&quot;mix&quot;,listen:[],unix_socket:$session .. &quot;/noded/bus.sock&quot;}},true))
   $envtext = join([&quot;PATH=/opt/mix/bin:/usr/bin&quot;, &quot;HOME=/home/mix&quot;, &quot;MIX_PREFIX=/opt/mix&quot;, &quot;MIX_ETC=/etc/mix&quot;, &quot;MIX_VAR=/var/lib/mix&quot;, &quot;MIX_RUN=&quot; .. $session,
     &quot;MIX_SHARE=/opt/mix/share&quot;, &quot;MIX_NODE_CONFIG=/etc/mix/node.conf.mix&quot;, &quot;MIX_NODED_URL=unix://&quot; .. $session .. &quot;/noded/bus.sock&quot;,
     &quot;XDG_RUNTIME_DIR=&quot; .. $session .. &quot;/desktop&quot;, &quot;XDG_SESSION_TYPE=wayland&quot;, &quot;XDG_CURRENT_DESKTOP=MixViu&quot;,
-    &quot;WAYLAND_DISPLAY=wayland-mix&quot;, &quot;MIX_VIUD_OUTPUT_SCALE=1&quot;, &quot;MIX_VIUD_CONFIG=/home/mix/.config/mix/viud.json&quot;,
-    &quot;SEATD_SOCK=/run/seatd.sock&quot;, &quot;PIPEWIRE_RUNTIME_DIR=&quot; .. $session .. &quot;/desktop&quot;, &quot;&quot;],&quot;\n&quot;)
+    &quot;XDG_CONFIG_HOME=/home/mix/.config&quot;, &quot;XDG_DATA_HOME=/home/mix/.local/share&quot;, &quot;XDG_DATA_DIRS=/opt/mix/share:/usr/share&quot;,
+    &quot;SCENES_DIR=/home/mix/.config/mix/scenes&quot;, &quot;SCENES_TEMPLATES=/opt/mix/share/scenes&quot;, &quot;SCENE_HOST=shell&quot;,
+    &quot;WAYLAND_DISPLAY=wayland-mix&quot;, &quot;MIX_VIUD_XWAYLAND=0&quot;, &quot;MIX_VIUD_OUTPUT_SCALE=1&quot;, &quot;MIX_VIUD_CONFIG=/home/mix/.config/mix/viud.json&quot;,
+    &quot;DBUS_SESSION_BUS_ADDRESS=unix:path=&quot; .. $session .. &quot;/dbus/bus&quot;, &quot;SEATD_SOCK=/run/seatd.sock&quot;,
+    &quot;PIPEWIRE_RUNTIME_DIR=&quot; .. $audio, &quot;PULSE_SERVER=unix:&quot; .. $audio .. &quot;/pulse-native&quot;, &quot;&quot;],&quot;\n&quot;)
   write_file(guest_path($root,&quot;/etc/mix/session/&quot; .. to_string($vt) .. &quot;.env&quot;),$envtext)
-  for $name in [&quot;noded@.service&quot;,&quot;viud@.service&quot;,&quot;apps@.service&quot;,&quot;scenes@.service&quot;]
-    $template = read_file(guest_path($root,&quot;/opt/mix/share/mixviu/units/&quot; .. $name))
-    for $pair in [[&quot;prefix&quot;,&quot;/opt/mix&quot;],[&quot;run&quot;,&quot;/run/mix&quot;],[&quot;var&quot;,&quot;/var/lib/mix&quot;],[&quot;etc&quot;,&quot;/etc/mix&quot;],[&quot;share&quot;,&quot;/opt/mix/share&quot;]]
-      $template = replace($template,&quot;@{&quot; .. $pair[0] .. &quot;}&quot;,$pair[1])
+
+  $target = guest_unit_source($root,&quot;session@.target&quot;)
+  $skips = session_skips()
+  $wants = session_unit_members($target,&quot;Wants&quot;)
+  if len($wants) == 0 then refuse(&quot;SESSION_RELEASE&quot;,&quot;The desktop target has no Wants=. Recheck the release with sha256sum -c SHA256SUMS&quot;) end
+  $units = filter($wants,fn($unit)=not has_key($skips,$unit))
+  for $unit in $units
+    if not re_match($unit,&#x27;^[a-zA-Z0-9_-]+(@%i)?\.(service|socket|target)$&#x27;) then
+      refuse(&quot;SESSION_RELEASE&quot;,&quot;Invalid desktop unit &quot; .. $unit .. &quot;. Recheck the release with sha256sum -c SHA256SUMS&quot;)
     end
-    if contains($template,&quot;@{&quot;) then refuse(&quot;TEMPLATE&quot;,&quot;Unresolved path in &quot; .. $name .. &quot;. Inspect with sudo systemd-nspawn --register=no --settings=no -D &quot; .. shell_quote($root) .. &quot; -- cat /opt/mix/share/mixviu/units/&quot; .. $name) end
-    -- Use the guest video group for seatd and guest names for bound devices.
-    $groups = unique(concat([&quot;video&quot;],concat($graphics_groups,$audio_groups)))
-    $template = replace($template,&quot;SupplementaryGroups=seat&quot;,&quot;SupplementaryGroups=&quot; .. join($groups,&quot; &quot;))
+    $name = replace($unit,&quot;@%i.&quot;,&quot;@.&quot;)
+    $template = render_session_template(guest_unit_source($root,$name))
+    if contains($template,&quot;@{&quot;) then refuse(&quot;TEMPLATE&quot;,&quot;Unresolved paths in &quot; .. $name .. &quot;. Recheck the release with sha256sum -c SHA256SUMS&quot;) end
+    if $name == &quot;viud@.service&quot; then
+      $groups = unique(concat([&quot;video&quot;],concat($graphics_groups,$audio_groups)))
+      $template = replace($template,&quot;SupplementaryGroups=seat&quot;,&quot;SupplementaryGroups=&quot; .. join($groups,&quot; &quot;))
+    elif $name == &quot;seatd@.service&quot; then
+      $template = replace($template,&quot;seatd -g seat&quot;,&quot;seatd -g video&quot;)
+    elif contains($audio_services,$name) and len($audio_groups) != 0 then
+      $template = replace($template,&quot;User=mix\n&quot;,&quot;User=mix\nSupplementaryGroups=&quot; .. join($audio_groups,&quot; &quot;) .. &quot;\n&quot;)
+    elif $name == &quot;portald@.service&quot; then
+      $template = replace($template,&quot;[Unit]\n&quot;,&quot;[Unit]\nRequires=session-dbus@%i.service\nAfter=session-dbus@%i.service\n&quot;)
+    end
     write_file(guest_path($root,&quot;/etc/systemd/system/&quot; .. $name),$template)
   end
-  write_file(guest_path($root,&quot;/etc/systemd/system/seatd@.service&quot;), &quot;[Unit]\nDescription=Seat for MixViu VT%i\nPartOf=session@%i.target\n[Service]\nExecStart=/usr/bin/seatd -g video\nRestart=on-failure\n&quot;)
-  for $name in [&quot;pipewire&quot;,&quot;wireplumber&quot;]
-    $groups = if len($audio_groups) == 0 then &quot;&quot; else &quot;SupplementaryGroups=&quot; .. join($audio_groups,&quot; &quot;) .. &quot;\n&quot; end
-    write_file(guest_path($root,&quot;/etc/systemd/system/&quot; .. $name .. &quot;@.service&quot;), &quot;[Unit]\nDescription=&quot; .. $name .. &quot; for MixViu\nPartOf=session@%i.target\nAfter=viud@%i.service\n[Service]\nUser=mix\n&quot; .. $groups .. &quot;EnvironmentFile=/etc/mix/session/%i.env\nExecStart=/usr/bin/&quot; .. $name .. &quot;\nRestart=on-failure\n&quot;)
+  $target = re_replace($target,&#x27;(?m)^Wants=.*$&#x27;,&quot;Wants=&quot; .. join($units,&quot; &quot;))
+  $upholds = filter(session_unit_members($target,&quot;Upholds&quot;),fn($unit)=contains($units,$unit))
+  $target = re_replace($target,&#x27;(?m)^Upholds=.*$&#x27;,&quot;Upholds=&quot; .. join($upholds,&quot; &quot;))
+  -- The shipped viud@ unit requires, orders after and binds to seatd@%i.service.
+  -- A trial needs its app registry, settings and shell to start successfully.
+  $target = replace($target,&quot;[Unit]\n&quot;,&quot;[Unit]\nRequires=noded@%i.service viud@%i.service settingsd@%i.service apps@%i.service viu-host@%i.service\n&quot;)
+  write_file(guest_path($root,&quot;/etc/systemd/system/session@.target&quot;),$target)
+
+  mkdir(guest_path($root,&quot;/etc/mix/dbus-1/services&quot;),{parents:true})
+  write_file(guest_path($root,&quot;/etc/mix/dbus-1/session.conf&quot;),render_session_template(guest_unit_source($root,&quot;session-dbus.conf&quot;)))
+  -- Permit the same two activatable GTK helpers as on a desk.
+  for $name in [&quot;ca.desrt.dconf.service&quot;,&quot;org.a11y.Bus.service&quot;]
+    $file = guest_path($root,&quot;/usr/share/dbus-1/services/&quot; .. $name)
+    if is_file($file) then copy($file,guest_path($root,&quot;/etc/mix/dbus-1/services/&quot; .. $name)) end
   end
-  write_file(guest_path($root,&quot;/etc/systemd/system/session@.target&quot;),&quot;[Unit]\nDescription=MixViu trial session on VT%i\n# The shipped viud@ unit requires, orders after and binds to seatd@%i.service.\nRequires=noded@%i.service viud@%i.service\nWants=apps@%i.service scenes@%i.service pipewire@%i.service wireplumber@%i.service\nAfter=noded@%i.service viud@%i.service\n&quot;)
-  -- Runtime directories must also be recreated at every boot, before the units.
+  mkdir(guest_path($root,&quot;/etc/pipewire/pipewire-pulse.conf.d&quot;),{parents:true})
+  write_file(guest_path($root,&quot;/etc/pipewire/pipewire-pulse.conf.d/10-mixviu-try.conf&quot;),&#x27;pulse.properties = { server.address = [ &quot;unix:&#x27; .. $audio .. &#x27;/pulse-native&quot; ] }&#x27; .. &quot;\n&quot;)
+
+  -- /run is a tmpfs. Restore session-owned directories at each boot.
   mkdir(guest_path($root,&quot;/etc/tmpfiles.d&quot;),{parents:true})
-  write_file(guest_path($root,&quot;/etc/tmpfiles.d/mixviu-try.conf&quot;),join([
-    &quot;d /run/mix 0755 root root -&quot;, &quot;d /run/mix/session 0755 root root -&quot;,
-    &quot;d &quot; .. $session .. &quot; 0711 mix mix -&quot;, &quot;d &quot; .. $session .. &quot;/desktop 0700 mix mix -&quot;,
-    &quot;d &quot; .. $session .. &quot;/noded 0711 mix mix -&quot;, &quot;&quot;],&quot;\n&quot;))
+  $runtime = [&quot;d /run/mix 0755 root root -&quot;,&quot;d /run/mix/session 0755 root root -&quot;]
+  for $row in guest_session_dirs($vt)
+    if starts_with($row.path,&quot;/run/&quot;) then
+      $mode = if $row.mode == 0o711 then &quot;0711&quot; else &quot;0700&quot; end
+      push($runtime,&quot;d &quot; .. $row.path .. &quot; &quot; .. $mode .. &quot; mix mix -&quot;)
+    end
+  end
+  write_file(guest_path($root,&quot;/etc/tmpfiles.d/mixviu-try.conf&quot;),join($runtime,&quot;\n&quot;) .. &quot;\n&quot;)
 end
 
 fn failed_guest_units($machine,$query)
@@ -635,13 +737,13 @@ fn test_guest_boot($base)
   print(&quot;Guest getty masks and degraded boot report tests PASS&quot;)
 end
 
-fn test_guest_resume($base)
+fn test_guest_resume($base,$catalogue)
   $p = paths_for($base .. &quot;/resume&quot;)
   mkdir($p.state,{parents:true})
-  save_progress($p,{vt:3,back:5,unpacked:true,arch:true,release:true,browser_libraries:true})
+  save_progress($p,{vt:3,back:5,unpacked:true,arch:true,release:true,browser_libraries:true,session_packages:true})
   $completed = progress($p,&quot;start&quot;)
   $unexpected = fn()=raise(&quot;TEST&quot;,&quot;resume tried to download or reinstall a completed phase&quot;)
-  install_phases($p,$completed,{unpacked:$unexpected,arch:$unexpected,release:$unexpected,browser_libraries:$unexpected})
+  install_phases($p,$completed,{unpacked:$unexpected,arch:$unexpected,release:$unexpected,browser_libraries:$unexpected,session_packages:$unexpected})
   if not deep_eq(progress($p,&quot;start&quot;),$completed) then raise(&quot;TEST&quot;,&quot;resume changed the completed checkpoints&quot;) end
 
   $templates = &quot;/share/mixviu/units/&quot;
@@ -649,9 +751,7 @@ fn test_guest_resume($base)
   mkdir($p.root .. $prefix .. $templates,{parents:true})
   symlink($prefix,$p.root .. &quot;/opt/mix&quot;)
   write_file($p.root .. $prefix .. &quot;/.mixviu-install&quot;,data_encode({version:&quot;1.0.0-preview.1&quot;,profile:&quot;desktop&quot;},true))
-  for $name in [&quot;noded@.service&quot;,&quot;viud@.service&quot;,&quot;apps@.service&quot;,&quot;scenes@.service&quot;]
-    write_file($p.root .. $prefix .. $templates .. $name,&quot;ExecStart=@{prefix}/bin/&quot; .. $name)
-  end
+  for $file in glob($catalogue .. &quot;/*&quot;) copy($file,$p.root .. $prefix .. $templates .. basename($file)) end
   $private = [$p.root .. &quot;/opt/mix.versions&quot;,$p.root .. $prefix,$p.root .. $prefix .. &quot;/share/mixviu/units&quot;]
   for $dir in $private chmod($dir,0o700) end
   $noded = $p.root .. $prefix .. $templates .. &quot;noded@.service&quot;
@@ -676,19 +776,56 @@ fn test_guest_resume($base)
     raise(&quot;TEST&quot;,&quot;device groups changed on resume&quot;)
   end
   if guest_group_ids($p.root)[&quot;mixviu-try-dev-997&quot;] != 986 then raise(&quot;TEST&quot;,&quot;existing guest group was changed&quot;) end
-  $viud = $p.root .. $prefix .. $templates .. &quot;viud@.service&quot;
-  append_file($viud,&quot;\nSupplementaryGroups=seat\n&quot;)
   render_units($p.root,$completed.vt,[$groups[&quot;993&quot;],$groups[&quot;997&quot;]],[$groups[&quot;44&quot;],$groups[&quot;997&quot;]])
-  for $name in [&quot;viud&quot;,&quot;pipewire&quot;,&quot;wireplumber&quot;]
+  for $name in [&quot;viud&quot;,&quot;pipewire&quot;,&quot;pipewire-pulse&quot;,&quot;wireplumber&quot;]
     $expected = if $name == &quot;viud&quot; then &quot;video mixviu-try-dev-993 mixviu-try-dev-997-1 guest-audio&quot; else &quot;guest-audio mixviu-try-dev-997-1&quot; end
     if not contains(lines(read_file($p.root .. &quot;/usr/lib/session-units/&quot; .. $name .. &quot;@.service&quot;)),&quot;SupplementaryGroups=&quot; .. $expected) then
       raise(&quot;TEST&quot;,$name .. &quot; did not use the registered guest device group names&quot;)
     end
   end
   check_getty_masks($p.root .. &quot;/usr/lib/session-units&quot;)
-  if read_file($p.root .. &quot;/usr/lib/session-units/noded@.service&quot;) != &quot;ExecStart=/opt/mix/bin/noded@.service&quot; then
+  if not contains(read_file($p.root .. &quot;/usr/lib/session-units/noded@.service&quot;),&quot;ExecStart=/opt/mix/bin/noded serve&quot;) then
     raise(&quot;TEST&quot;,&quot;resume did not render the installed guest templates&quot;)
   end
+  $source_target = read_file($catalogue .. &quot;/session@.target&quot;)
+  $rendered_target = read_file($p.root .. &quot;/usr/lib/session-units/session@.target&quot;)
+  $exceptions = [&quot;hostd.service&quot;,&quot;hostd.socket&quot;,&quot;inputd.service&quot;]
+  for $field in [&quot;Wants&quot;,&quot;Upholds&quot;]
+    $expected = filter(session_unit_members($source_target,$field),fn($unit)=not contains($exceptions,$unit))
+    if not deep_eq(sort($expected),sort(session_unit_members($rendered_target,$field))) then
+      raise(&quot;TEST&quot;,&quot;trial target does not match the release desktop target&#x27;s &quot; .. $field)
+    end
+    for $unit in $expected
+      if not is_file($p.root .. &quot;/usr/lib/session-units/&quot; .. replace($unit,&quot;@%i.&quot;,&quot;@.&quot;)) then
+        raise(&quot;TEST&quot;,&quot;missing rendered desktop unit: &quot; .. $unit)
+      end
+    end
+  end
+  for $unit in $exceptions
+    if is_file($p.root .. &quot;/usr/lib/session-units/&quot; .. $unit) then raise(&quot;TEST&quot;,&quot;rendered a skipped unit: &quot; .. $unit) end
+  end
+  $env = read_file($p.root .. &quot;/etc/mix/session/3.env&quot;)
+  if not contains(lines($env),&quot;MIX_VIUD_XWAYLAND=0&quot;) or not contains(lines($env),&quot;XDG_DATA_DIRS=/opt/mix/share:/usr/share&quot;) then
+    raise(&quot;TEST&quot;,&quot;guest environment omitted desk XWayland or launcher policy&quot;)
+  end
+  -- A guest-absolute symlink points into the fixture, including for chown.
+  mkdir($p.root .. &quot;/var/lib&quot;,{parents:true})
+  chmod($p.root .. &quot;/var/lib&quot;,0o755)
+  symlink(&quot;/state&quot;,$p.root .. &quot;/var/lib/mix&quot;)
+  $owner = if uid() == 0 then 65534 else uid() end
+  $group = if uid() == 0 then 65534 else gid() end
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  for $row in guest_session_dirs($completed.vt)
+    $st = stat(guest_path($p.root,$row.path))
+    if $st.uid != $owner or $st.gid != $group or $st.perm != $row.mode then
+      raise(&quot;TEST&quot;,&quot;incorrect session directory ownership or mode: &quot; .. $row.path)
+    end
+  end
+  if stat($p.root .. &quot;/state&quot;).uid != $owner then raise(&quot;TEST&quot;,&quot;guest-absolute state link did not resolve inside the guest&quot;) end
+  $prefs = $p.root .. &quot;/home/mix/.config/mix/preferences.json&quot;
+  if stat($prefs).uid != $owner or not json_parse(read_file($prefs)).scene_host then raise(&quot;TEST&quot;,&quot;guest preferences did not enable the desk scene host&quot;) end
+  print(&quot;Desktop session parity, state ownership and XWayland policy tests PASS&quot;)
 
   -- Give the host and guest distinct files at the same absolute target.
   -- This reproduces the host collision without touching its real /opt/mix.
@@ -723,7 +860,7 @@ try
   if args()[0] == &quot;--self-test&quot; then
     $fake = fixture_root(args()[1] ?? &quot;&quot;)
     $o = os_release(&quot;ID=debian\nVERSION_ID=\&quot;13\&quot;\n# comment\nBAD LINE\n&quot;)
-    test_guest_resume($fake)
+    test_guest_resume($fake,args()[3])
     test_guest_boot($fake)
     test_guest_network($fake)
     if $o.ID != &quot;debian&quot; or $o.VERSION_ID != &quot;13&quot; or len(keys($o)) != 2 then raise(&quot;TEST&quot;, &quot;os-release&quot;) end
@@ -968,9 +1105,9 @@ try
   if $running then
     assert_guest_network($p.root)
     assert_guest_capabilities($machine)
-    if $saved.device_groups == nil then
+    if not ($saved.desktop_session ?? false) then
       $retry = &quot;sudo ./mix-static try-mixviu.mix &quot; .. join(map(args(),fn($v)=shell_quote($v)),&quot; &quot;)
-      refuse(&quot;STATE&quot;,&quot;The guest needs an offline device group repair. Run sudo ./mix-static try-mixviu.mix stop, then &quot; .. trim($retry))
+      refuse(&quot;STATE&quot;,&quot;The guest needs the full desktop session installed offline. Run sudo ./mix-static try-mixviu.mix stop, then &quot; .. trim($retry))
     end
   end
   $seat = seat_sessions()
@@ -1060,7 +1197,8 @@ try
     unpacked:fn()=unpack_arch($p),
     arch:fn()=install_arch_packages($p),
     release:fn()=install_release($p,$version,$source,$trust,$revoked,$saved.release_key),
-    browser_libraries:fn()=inside($p.root,[&quot;pacman&quot;,&quot;-S&quot;,&quot;--needed&quot;,&quot;--noconfirm&quot;,&quot;gtk3&quot;,&quot;alsa-lib&quot;])
+    browser_libraries:fn()=inside($p.root,[&quot;pacman&quot;,&quot;-S&quot;,&quot;--needed&quot;,&quot;--noconfirm&quot;,&quot;gtk3&quot;,&quot;alsa-lib&quot;]),
+    session_packages:fn()=inside($p.root,[&quot;pacman&quot;,&quot;-S&quot;,&quot;--needed&quot;,&quot;--noconfirm&quot;,&quot;dbus&quot;,&quot;pipewire-pulse&quot;])
   })
 
   -- 8. Render the shipped native session templates. No mesh configuration or
@@ -1077,13 +1215,16 @@ try
   $graphics_groups = map($graphics_gids,fn($gid)=$groups[to_string($gid)])
   $audio_groups = map($audio_gids,fn($gid)=$groups[to_string($gid)])
   render_units($p.root,$vt,$graphics_groups,$audio_groups)
+  $session_uid = to_number(trim(run_argv_must(guest_command($p.root,[&quot;id&quot;,&quot;-u&quot;,&quot;mix&quot;]))))
+  $session_gid = to_number(trim(run_argv_must(guest_command($p.root,[&quot;id&quot;,&quot;-g&quot;,&quot;mix&quot;]))))
+  prepare_session_dirs($p.root,$vt,$session_uid,$session_gid)
+  -- Same first-install seed as a desk. Automatic settingsd startup validates
+  -- the existing profile and never creates a replacement.
+  inside($p.root,[&quot;runuser&quot;,&quot;-u&quot;,&quot;mix&quot;,&quot;--&quot;,&quot;env&quot;,&quot;MIX_ETC=/etc/mix&quot;,&quot;/opt/mix/bin/settingsd&quot;,&quot;seed&quot;,&quot;--instance&quot;,&quot;mixviu-try&quot;,&quot;--allow-create&quot;])
   $saved = progress($p,&quot;start&quot;)
   $saved.device_groups = $groups
+  $saved.desktop_session = true
   save_progress($p,$saved)
-  $session = &quot;/run/mix/session/&quot; .. to_string($vt)
-  for $dir in [$session .. &quot;/desktop&quot;,$session .. &quot;/noded&quot;,&quot;/var/lib/mix/session/&quot; .. to_string($vt),&quot;/home/mix/.config/mix&quot;]
-    inside($p.root,[&quot;install&quot;,&quot;-d&quot;,&quot;-o&quot;,&quot;mix&quot;,&quot;-g&quot;,&quot;mix&quot;,&quot;-m&quot;,&quot;0700&quot;,$dir])
-  end
 
   -- 9. The guest can make outbound connections through the host network.
   -- Mask services that could manage it before nspawn applies boot presets.
@@ -1117,6 +1258,12 @@ end
 <pre>sudo ./mix-static try-mixviu.mix</pre>
 <p>The script checks prerequisites, prints every host path it will change, then asks for one <code>yes</code>. <code>--dry-run</code> only checks and prints; <code>--yes</code> skips confirmation. Missing tools produce your distro's install command and stop; the script never installs host packages. Unknown distro age produces a warning.</p>
 <h2>What to expect</h2>
+<p>The trial starts the desktop release's session target, including the shell, settings, wallpaper, notifications, private D-Bus session and PipeWire audio. XWayland is disabled, as on MixViu desks.</p>
+<ul>
+<li><code>hostd.service</code> needs host-management privileges that the guest drops.</li>
+<li><code>hostd.socket</code> would activate <code>hostd</code>.</li>
+<li><code>inputd.service</code> needs <code>/dev/uinput</code> for host input injection. Seatd and libinput handle the trial's keyboard and pointer.</li>
+</ul>
 <p>No browser is preinstalled. Setup installs <code>gtk3</code> and <code>alsa-lib</code> inside the machine so Firefox's one-click Install can work. The dry run reports 43,942,652 bytes (41.9 MiB) of extra download, measured against a fresh desktop baseline with an empty cache on 2026-12-13. Rolling package versions may change that estimate. Firefox is one click away under Applications, Other.</p>
 <p>Allow time for downloads and package installation. The official Arch bootstrap is verified with GnuPG in a private key directory. Its pinned primary key is <code>3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C</code>, obtained via WKD for <code>pierre@archlinux.org</code>; compare it with <a href="https://archlinux.org/download/">Arch's verification instructions</a>. Only the new machine's packages are updated. The MixViu installer checks the signed release again. Interrupted setup keeps checkpoints for a rerun or removal.</p>
 <p>The script prints the chosen VT and the host's return VT. Use <strong>Ctrl+Alt+F2</strong> (or its printed function key) to reach MixViu, and the printed return key to reach your host desktop. It switches once on start. From a terminal on the host:</p>
