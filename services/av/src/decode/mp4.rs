@@ -206,6 +206,7 @@ impl<'a> Source<'a> {
                         timestamp_ns: picture.pts,
                         planes: [picture.y, picture.u, picture.v],
                         primaries: u16::from(picture.color.primaries),
+                        transfer: u16::from(picture.color.transfer),
                         matrix: u16::from(picture.color.matrix),
                         full_range: picture.color.full_range,
                     },

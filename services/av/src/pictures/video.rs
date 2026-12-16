@@ -1,7 +1,7 @@
 use super::{Args, extension, publish, receipt};
 use crate::{
     decode, hint,
-    still::{self, Format, Image, Result},
+    still::{self, Cicp, Format, Image, Result},
 };
 use media_audio::pending::Pending;
 use serde_json::{Value, json};
@@ -108,7 +108,15 @@ fn picture(frame: &media_av1::DecodedFrame) -> Result<Image> {
                 .map(|c| c.round().clamp(0.0, 255.0) as u8),
         );
     }
-    still::rgba(width, height, pixels)
+    let mut image = still::rgba(width, height, pixels)?;
+    image.cicp = Some(Cicp {
+        primaries: frame.primaries,
+        transfer: frame.transfer,
+        #[cfg(feature = "image-avif")]
+        matrix: 0,
+        full_range: true,
+    });
+    Ok(image)
 }
 
 fn video_hint(command: &str, args: &Args, input: &Path, output: &Path) -> String {
@@ -196,6 +204,9 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
             return Err("image output exceeds the 10,000 frame limit".into());
         }
         let mut image = picture(frame)?;
+        if format != Format::Png {
+            still::srgb(&mut image)?;
+        }
         let dims = (image.width(), image.height());
         if gif {
             let height = (u64::from(dims.1) * u64::from(width) / u64::from(dims.0)).max(1) as u32;
@@ -548,6 +559,7 @@ mod tests {
             timestamp_ns: 0,
             planes: [vec![100; 4], vec![100], vec![170]],
             primaries: 6,
+            transfer: 6,
             matrix: 6,
             full_range: true,
         };
@@ -577,6 +589,34 @@ mod tests {
         let derived = picture(&frame).unwrap().to_rgba8();
         frame.matrix = 1;
         assert_eq!(derived, picture(&frame).unwrap().to_rgba8());
+    }
+
+    #[test]
+    fn bt2020_pq_frame_preserves_colour_through_png_and_srgb_conversion() {
+        let frame = media_av1::DecodedFrame {
+            width: 2,
+            height: 2,
+            timestamp_ns: 0,
+            planes: [vec![100; 4], vec![128], vec![128]],
+            primaries: 9,
+            transfer: 16,
+            matrix: 9,
+            full_range: false,
+        };
+        let mut image = picture(&frame).unwrap();
+        let cicp = image.cicp.unwrap();
+        assert_eq!((cicp.primaries, cicp.transfer), (9, 16));
+        assert!(cicp.full_range);
+
+        let mut png = Vec::new();
+        still::encode(&mut png, &image, Format::Png, 80, false).unwrap();
+        let decoded = still::decode(Format::Png, &png).unwrap().image;
+        assert_eq!(decoded.cicp, Some(cicp));
+
+        let pq_pixels = image.to_rgba8();
+        still::srgb(&mut image).unwrap();
+        assert!(image.cicp.is_none());
+        assert_ne!(image.to_rgba8(), pq_pixels);
     }
 
     #[cfg(feature = "image-gif")]

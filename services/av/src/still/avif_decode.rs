@@ -1,15 +1,19 @@
 // Adapted from craft-libs crates/image-codecs/src/codecs/avif_decode.rs @1076f1a27c8b07c367d4f53dac715e18b1a8203a
 // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::{
+    collections::HashSet,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 use super::image::{ChannelLayout, Cicp, Metadata, SampleType, check_buffer, luma_weights};
-use super::{Image, MAX_SIDE, Result};
+use super::{Image, MAX_PIXELS, MAX_SIDE, Result};
 
 /// Deepest box nesting followed (meta → iprp → ipco → property is 4).
 const MAX_DEPTH: u32 = 8;
 /// Most boxes, items, properties, associations or extents accepted: far above real files.
 const MAX_ITEMS: usize = 1 << 16;
+const GRID_PIXEL_FACTOR: u64 = 4;
 /// The `auxC` types of an alpha plane (AVIF and the older HEVC-in-HEIF spelling).
 const ALPHA_URNS: [&[u8]; 2] = [
     b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha",
@@ -593,7 +597,7 @@ struct Pic {
 }
 
 /// Decodes the image item, keeping subsampled planes until colour reconstruction.
-fn decode_av1(c: &Container, id: u32) -> Result<Pic> {
+fn decode_av1(c: &Container, id: u32, max_pixels: u32) -> Result<Pic> {
     if c.item_type(id) != Some(*b"av01") {
         return Err(unsupported("an image tile is not an AV1 image"));
     }
@@ -609,7 +613,7 @@ fn decode_av1(c: &Container, id: u32) -> Result<Pic> {
         }
     });
     let p = catch_unwind(AssertUnwindSafe(|| {
-        media_av1::decode_still(config.unwrap_or_default(), &data, MAX_SIDE)
+        media_av1::decode_still(config.unwrap_or_default(), &data, MAX_SIDE, max_pixels)
     }))
     .map_err(|_| bad("the AV1 decoder failed on this file"))??;
     check_buffer(p.width, p.height, ChannelLayout::Rgb, SampleType::U16)?;
@@ -794,7 +798,7 @@ fn render(
     put: &mut dyn FnMut(&mut Canvas, &Pic, usize, usize) -> Result<()>,
 ) -> Result<(u8, Cicp)> {
     if c.item_type(id) != Some(*b"grid") {
-        let mut p = decode_av1(c, id)?;
+        let mut p = decode_av1(c, id, MAX_PIXELS as u32)?;
         p.cicp = c.nclx(id).unwrap_or(p.cicp);
         if (p.w, p.h) != (canvas.w, canvas.h) {
             return Err(bad("the AV1 picture's size differs from its item's"));
@@ -807,35 +811,57 @@ fn render(
     if tiles.is_empty() || tiles.len() as u64 != u64::from(rows) * u64::from(cols) {
         return Err(bad("grid tile count doesn't match its rows and columns"));
     }
+    let mut seen = HashSet::with_capacity(tiles.len());
+    for &tile in &tiles {
+        if !seen.insert(tile) {
+            return Err(bad(format!("grid dimg repeats tile item ID {tile}")));
+        }
+    }
+    let (tile_w, tile_h) = item_size(c, tiles[0])?;
+    check_buffer(tile_w, tile_h, ChannelLayout::Rgb, SampleType::U16)?;
+    let (tw, th) = (tile_w as usize, tile_h as usize);
+    let (rows, cols) = (rows as usize, cols as usize);
+    if tw * cols < canvas.w || th * rows < canvas.h {
+        return Err(bad("grid tiles don't cover the grid"));
+    }
+    if tw * (cols - 1) >= canvas.w || th * (rows - 1) >= canvas.h {
+        return Err(bad("grid tile overhang is allowed only in the last row and column"));
+    }
+    let tile_pixels = tile_w * tile_h;
+    if u64::from(tile_pixels) * tiles.len() as u64
+        > GRID_PIXEL_FACTOR * canvas.w as u64 * canvas.h as u64
+    {
+        return Err(bad("grid tiles exceed the decoded-pixel budget of four times the canvas area"));
+    }
+    // Every tile must match the size used in the budget. Check the item sizes before
+    // decoding and cap the decoder too, since the AV1 payload may disagree with ispe.
+    for &tile in &tiles {
+        if c.item_type(tile) != Some(*b"av01") {
+            return Err(unsupported("an image tile is not an AV1 image"));
+        }
+        if c.ispe(tile) != Some((tile_w, tile_h)) {
+            return Err(bad("grid tile item sizes (ispe) must match"));
+        }
+    }
     let mut first = None;
     let grid_cicp = c.nclx(id);
     for (i, &t) in tiles.iter().enumerate() {
-        let mut p = decode_av1(c, t)?;
+        let mut p = decode_av1(c, t, tile_pixels)?;
+        if (p.w, p.h) != (tw, th) {
+            return Err(bad("grid tile AV1 picture size differs from its declared size (ispe)"));
+        }
         p.cicp = c.nclx(t).or(grid_cicp).unwrap_or(p.cicp);
         if grid_cicp.is_some_and(|colour| colour != p.cicp) {
             return Err(bad("grid tile colour description differs from the grid"));
         }
-        let description = (p.w, p.h, p.bits, p.mono, p.cicp);
-        let (tw, th, ..) = *first.get_or_insert(description);
-        if first != Some(description) {
-            return Err(bad(
-                "grid tiles differ in size, bit depth, monochrome or colour description",
-            ));
+        let description = (p.bits, p.mono, p.cicp);
+        if *first.get_or_insert(description) != description {
+            return Err(bad("grid tiles differ in bit depth, monochrome or colour description"));
         }
-        if tw.saturating_mul(cols as usize) < canvas.w
-            || th.saturating_mul(rows as usize) < canvas.h
-        {
-            return Err(bad("grid tiles don't cover the grid"));
-        }
-        put(
-            canvas,
-            &p,
-            (i % cols as usize) * tw,
-            (i / cols as usize) * th,
-        )?;
+        put(canvas, &p, (i % cols) * tw, (i / cols) * th)?;
     }
     first
-        .map(|(_, _, bits, _, cicp)| (bits, cicp))
+        .map(|(bits, _, cicp)| (bits, cicp))
         .ok_or_else(|| bad("grid without tiles"))
 }
 
@@ -1058,4 +1084,88 @@ pub fn decode(bytes: &[u8]) -> Result<(Image, u8)> {
     };
     image.upright(false);
     Ok((image, bits))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render_grid(
+        rows: u8,
+        cols: u8,
+        (w, h): (u16, u16),
+        (tw, th): (u32, u32),
+        tiles: &[u32],
+        payload: &[u8],
+    ) -> Result<Canvas> {
+        let header = [
+            [0, 0, rows - 1, cols - 1].as_slice(),
+            &w.to_be_bytes(),
+            &h.to_be_bytes(),
+        ].concat();
+        let file = [header.as_slice(), payload].concat();
+        let mut container = Container {
+            file: &file,
+            refs: vec![(*b"dimg", 1, tiles.to_vec())],
+            props: vec![Prop::Ispe(tw, th)],
+            items: vec![Item { id: 1, kind: *b"grid", content_type: None }],
+            locs: vec![(1, Loc {
+                extents: vec![Extent { offset: 0, length: header.len() as u64 }],
+                ..Loc::default()
+            })],
+            ..Container::default()
+        };
+        for &id in tiles {
+            container.items.push(Item { id, kind: *b"av01", content_type: None });
+            container.assoc.push((id, vec![1]));
+            if !payload.is_empty() {
+                container.locs.push((id, Loc {
+                    extents: vec![Extent { offset: header.len() as u64, length: payload.len() as u64 }],
+                    ..Loc::default()
+                }));
+            }
+        }
+        let mut canvas = Canvas::new(w.into(), h.into(), ChannelLayout::Rgb)?;
+        render(&container, 1, &mut canvas, &mut |cv, p, x, y| {
+            cv.put_colour(p, p.cicp, x, y)
+        })?;
+        Ok(canvas)
+    }
+
+    #[test]
+    fn grid_refuses_duplicate_tile_ids_before_decoding() {
+        let error = render_grid(1, 2, (4, 2), (2, 2), &[2, 2], &[]).err().unwrap();
+        assert_eq!(error.to_string(), "malformed AVIF: grid dimg repeats tile item ID 2");
+    }
+
+    #[test]
+    fn grid_refuses_overhang_before_last_row_or_column() {
+        for (rows, cols, canvas) in [(1, 2, (2, 2)), (2, 1, (2, 2))] {
+            let error = render_grid(rows, cols, canvas, (2, 2), &[2, 3], &[]).err().unwrap();
+            assert_eq!(error.to_string(), "malformed AVIF: grid tile overhang is allowed only in the last row and column");
+        }
+    }
+
+    #[test]
+    fn grid_refuses_uncovered_canvas() {
+        let error = render_grid(1, 2, (5, 2), (2, 2), &[2, 3], &[]).err().unwrap();
+        assert_eq!(error.to_string(), "malformed AVIF: grid tiles don't cover the grid");
+    }
+
+    #[test]
+    fn grid_refuses_pixel_budget_before_decoding() {
+        let error = render_grid(1, 1, (1, 1), (3, 2), &[2], &[]).err().unwrap();
+        assert_eq!(error.to_string(), "malformed AVIF: grid tiles exceed the decoded-pixel budget of four times the canvas area");
+    }
+
+    #[test]
+    fn grid_decodes_with_last_row_and_column_overhang() {
+        let payload = super::super::av1_image(16, 16, false, 80, |_, plane| {
+            if plane == 0 { 100 } else { 128 }
+        }).unwrap();
+        let canvas = render_grid(2, 2, (23, 25), (16, 16), &[2, 3, 4, 5], &payload).unwrap();
+        assert_eq!((canvas.w, canvas.h), (23, 25));
+        assert_eq!(canvas.data.len(), 23 * 25 * 3);
+        assert!(canvas.data.iter().all(|&sample| sample > 0));
+    }
 }
