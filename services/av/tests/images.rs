@@ -7,8 +7,7 @@
 
 use serde_json::Value;
 use std::{
-    fs,
-    io,
+    fs, io,
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Output},

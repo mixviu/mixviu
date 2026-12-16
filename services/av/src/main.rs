@@ -260,7 +260,9 @@ fn main() -> ExitCode {
                         .first()
                         .is_some_and(|path| render::check_audio_timeline(Path::new(path)).is_ok());
                     if !audio_timeline {
-                        let video_ext = ext.filter(|ext| matches!(*ext, "mp4" | "webm")).unwrap_or("mp4");
+                        let video_ext = ext
+                            .filter(|ext| matches!(*ext, "mp4" | "webm"))
+                            .unwrap_or("mp4");
                         return hint::refuse(
                             reason,
                             encode_alternative("render", &plain, video_ext, options, json),

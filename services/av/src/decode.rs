@@ -286,7 +286,9 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         );
     }
     let edit_result = |result: Result<()>| -> Result<()> {
-        mp4_rewrite(result, input_path, |path| Some(decoded_command(path, false)))
+        mp4_rewrite(result, input_path, |path| {
+            Some(decoded_command(path, false))
+        })
     };
     let input_path = lexical_path(input_path)?;
     let paths: Vec<_> = [&y4m, &framemd5, &wav]
@@ -680,7 +682,8 @@ pub(super) fn mp4_rewrite<T>(
         Err(error) => error,
     };
     let source = crate::hint::ffmpeg_path(input);
-    let (rewrite, explanation) = if error.is::<mp4::EntryLimit>() || error.is::<mp4::UnsupportedEdit>()
+    let (rewrite, explanation) = if error.is::<mp4::EntryLimit>()
+        || error.is::<mp4::UnsupportedEdit>()
     {
         (
             format!("ffmpeg -ignore_editlist 1 -i {source} -c copy -use_editlist 0"),
