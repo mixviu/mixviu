@@ -816,12 +816,19 @@ fn render(
         return Ok((p.bits, p.cicp));
     }
     let (rows, cols, _) = grid_header(&c.data(id)?)?;
-    let tile_count = (rows * cols) as usize;
-    if tile_count > MAX_GRID_TILES {
+    // grid_header gives 1..=256 for each, but keep the bound local: compute
+    // in u64 and refuse zero, so neither the cap nor `tiles[0]` below depends
+    // on the header parser's ranges.
+    let tile_count = u64::from(rows) * u64::from(cols);
+    if tile_count == 0 {
+        return Err(bad("grid has no tiles"));
+    }
+    if tile_count > MAX_GRID_TILES as u64 {
         return Err(bad(format!(
             "grid tile count exceeds the {MAX_GRID_TILES}-tile limit"
         )));
     }
+    let tile_count = tile_count as usize;
     let tiles: Vec<_> = c.refs_from(*b"dimg", id).take(tile_count + 1).collect();
     if tiles.len() != tile_count {
         return Err(bad("grid tile count doesn't match its rows and columns"));
