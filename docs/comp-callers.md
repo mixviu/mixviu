@@ -431,9 +431,12 @@ Keyboard traffic does not extend that deadline. Ten seconds allows time to
 inspect the result while avoiding a persistent hover.
 
 While the agent pointer is off, an untargeted `pointer.button` or
-`pointer.scroll` refuses with `no_pointer_target` and delivers nothing. Send
-a fresh pointer move or a targeted call with `window` and x/y first. A held
-button prevents idle-off, so its release still works; explicit off releases
+`pointer.scroll` refuses with `no_pointer_target` and delivers nothing; the
+reply's `hint` names the fix. Send `comp.input.pointer.move` with `window`,
+`x` and `y` first. A `pointer.button` that names its `window` still works
+while the pointer is off and presses at the window's centre; `pointer.scroll`
+takes no `window`, so it always needs the move. A held button prevents
+idle-off, so its release still works; explicit off releases
 held buttons itself. Sequences that position the pointer retain their target
 through delays.
 
