@@ -661,11 +661,15 @@ impl CompState {
     /// The mapped flag, stamping the workspace on the false→true edge.
     /// Returns whether it changed.
     fn set_mapped(&mut self, id: SurfaceId, mapped: bool) -> bool {
+        let was_mapped = self.registry.get(id).is_some_and(|record| record.mapped());
         if !mapped {
-            self.end_panel_authority(id);
+            // A hidden layer can commit its new configure before attaching
+            // the first buffer of the pin. Only buffer loss ends its mapping.
+            if was_mapped {
+                self.end_panel_authority(id);
+            }
             placement_menu::dismiss_target(self, id);
         }
-        let was_mapped = self.registry.get(id).is_some_and(|record| record.mapped());
         let changed = self.registry.set_mapped(id, mapped).unwrap_or(false);
         if changed {
             logging::debug!(id = id.0, mapped, "window mapping changed");
@@ -1097,6 +1101,40 @@ impl CompState {
 #[cfg(test)]
 mod panel_return_tests {
     use super::*;
+
+    #[test]
+    fn hidden_layer_configure_preserves_corner_click_until_unmap() {
+        let mut comp = CompState::default();
+        let (id, _) = comp
+            .registry
+            .take_role(SurfaceHandle::X11(1), SurfaceRole::Layer, None)
+            .unwrap();
+        let key = ("example".to_owned(), "bottom".to_owned());
+        let seat = surfaces::SeatKind::Human;
+        let corner_key = (key.0.clone(), key.1.clone(), seat);
+        comp.panels.corner_focus.insert(
+            corner_key.clone(),
+            panels::CornerFocusClick {
+                serial: smithay::utils::Serial::from(1),
+                reporter: "shell".into(),
+                generation: None,
+                surface: "viu-panel-bottom".into(),
+                owner: None,
+                layer: Some((id, comp.registry.get(id).unwrap().generation())),
+                claimed: true,
+            },
+        );
+        comp.panels
+            .focus_owed
+            .insert(key.clone(), ("shell".into(), None, seat));
+        assert!(!comp.set_mapped(id, false));
+        assert!(comp.panels.corner_focus.contains_key(&corner_key));
+        assert!(comp.panels.focus_owed.contains_key(&key));
+        assert!(comp.set_mapped(id, true));
+        assert!(comp.set_mapped(id, false));
+        assert!(!comp.panels.corner_focus.contains_key(&corner_key));
+        assert!(!comp.panels.focus_owed.contains_key(&key));
+    }
 
     #[test]
     fn role_end_discards_queued_focus_before_recreation() {

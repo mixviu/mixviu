@@ -719,7 +719,7 @@ impl Pattern {
         }
     }
 
-    #[cfg(feature = "compositor-fixtures")]
+    #[allow(dead_code)] // Used by the panel capture fixtures.
     pub fn roundtrip(&mut self) {
         self.queue.roundtrip(&mut self.state).unwrap();
     }

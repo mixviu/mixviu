@@ -201,7 +201,7 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
         0,
     );
     let enters = owner.state.keyboard_enters;
-    let (surface, mut role) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+    let (surface, role) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
     role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
     surface.commit();
     wait_keyboard_return(&mut [&mut owner, &mut prior], enters);

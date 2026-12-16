@@ -168,6 +168,7 @@ impl Process {
         }));
     }
 
+    #[allow(dead_code)] // Used by the panel capture fixtures.
     pub fn before_watchdog(&self, timeout: Duration) -> Instant {
         (Instant::now() + timeout).min(self.watchdog_deadline - Duration::from_secs(1))
     }
