@@ -443,7 +443,15 @@ impl Endpoint {
                         BoundedIncomingEvent::Overflow{dropped:count}=>{dropped.fetch_add(count,Ordering::Relaxed);post(Notice{command:"bus.overflow".into(),args:json!({"dropped":count}),headers:BTreeMap::new()});continue;},
                         BoundedIncomingEvent::Command(command)=>command
                     };
-                    if command.id.is_none(){let mut headers=command.headers.clone();headers.insert("type".into(),"event".into());headers.insert("from".into(),command.from.clone());post(Notice{command:command.topic().unwrap_or(&command.command).to_owned(),args:command.args,headers});continue;}
+                    if command.id.is_none() || command.headers.get("type").is_some_and(|kind| kind == "event") {
+                        let mut headers = command.headers;
+                        let notice = headers.get("topic").cloned().unwrap_or(command.command);
+                        headers.insert("type".into(), "event".into());
+                        headers.remove("id");
+                        headers.insert("from".into(), command.from);
+                        post(Notice { command: notice, args: command.args, headers });
+                        continue;
+                    }
                     toolkit::debug::received(&name,&command.command);
                     if command.command=="HELP" && command.args.is_object()&& let Some(help)=&help {let _=native.respond(&command,0,&help.to_string()).await;continue;}
                     if close.load(Ordering::Acquire){let _=native.respond(&command,10,&json!({"error_code":"CLOSING"}).to_string()).await;continue;}
@@ -1014,6 +1022,54 @@ pub fn activate_existing_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn directed_events_reach_the_notice_lane_even_with_a_legacy_id() {
+        use ::bus::native_client::NodedClient;
+
+        let broker = test_broker::Broker::start();
+        let endpoint = Endpoint::start(
+            "reader".into(),
+            broker.url.clone(),
+            Vec::new(),
+            "app.quit".into(),
+            Arc::new(|| {}),
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while endpoint.client().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
+        for id in [None, Some("legacy-event")] {
+            let mut event = ::bus::BusMessage::new()
+                .with_header("type", "event")
+                .with_header("to", "reader")
+                .with_header("command", "article.changed")
+                .with_body(r#"{"id":42}"#);
+            if let Some(id) = id {
+                event.set("id", id);
+            }
+            caller.send_raw(&event).await.unwrap();
+            let notice = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    match endpoint.notices.try_recv() {
+                        Ok(notice) if notice.command != "bus.connected" => break notice,
+                        _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(notice.command, "article.changed");
+            assert_eq!(notice.args, json!({"id":42}));
+            assert!(!notice.headers.contains_key("id"));
+            assert!(endpoint.requests.try_recv().is_err());
+        }
+        caller.close().await;
+    }
+
     #[test]
     fn timeout_and_dispatch_agree_under_a_race() {
         for _ in 0..128 {
