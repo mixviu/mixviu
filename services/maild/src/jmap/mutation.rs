@@ -62,6 +62,10 @@ pub(super) async fn call(
         return Ok((invoke(state, account, method, args).await?, None));
     }
     validate_arguments(method, &args)?;
+    // ContactCard/set is split into stages below, so count the original call.
+    if method == "ContactCard/set" {
+        super::contact_card::validate_request_size(method, &args)?;
+    }
     if method == "AddressBook/set" {
         let result = super::contact_card::call(
             &state.db,
