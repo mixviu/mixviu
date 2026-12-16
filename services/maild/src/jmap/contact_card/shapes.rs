@@ -7,7 +7,10 @@ pub(super) fn invalid_properties(card: &Value, previous: Option<&Value>) -> Vec<
     let mut invalid = Vec::new();
     for (field, valid) in [
         ("@type", card["@type"] == "Card"),
-        ("version", matches!(card["version"].as_str(), Some("1.0" | "2.0"))),
+        (
+            "version",
+            matches!(card["version"].as_str(), Some("1.0" | "2.0")),
+        ),
     ] {
         if !valid && previous.is_none_or(|old| old.get(field) != card.get(field)) {
             invalid.push(field.to_owned());

@@ -229,7 +229,9 @@ async fn malformed_jscontact_shapes_return_the_invalid_property_names() {
         ])
     );
     let id = created["created"]["ok"]["id"].as_str().expect("valid card");
-    let v2_id = created["created"]["v2"]["id"].as_str().expect("valid JSContact 2.0 card");
+    let v2_id = created["created"]["v2"]["id"]
+        .as_str()
+        .expect("valid JSContact 2.0 card");
     let v2 = f.call("ContactCard/get", json!({"ids":[v2_id]})).await;
     assert_eq!(v2["list"][0]["version"], "2.0");
     let rejected = f
