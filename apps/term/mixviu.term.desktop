@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Term
+Name=Terminal
 Comment=Mix terminal
 Exec=/opt/mix/bin/term
 Icon=dev.mix.term-symbolic

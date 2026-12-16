@@ -158,6 +158,7 @@ pub enum WindowRequest {
     },
     Maximize(bool),
     Minimize,
+    Menu(smithay::utils::Point<i32, smithay::utils::Logical>),
     /// The window's own close control was used (viud's server-side chrome):
     /// the host answers it with the polite close.
     Close,

@@ -113,8 +113,19 @@ pub fn install(
     state.loop_handle.insert_source(
         Generic::new(socket, Interest::READ, Mode::Level),
         move |_, socket, state| {
-            let mut command = [0];
-            if socket.recv(&mut command).is_err() {
+            let mut command = [0; 9];
+            let Ok(size) = socket.recv(&mut command) else {
+                return Ok(PostAction::Continue);
+            };
+            #[cfg(feature = "test-support")]
+            if size == 9 && command[0] == b'M' {
+                let dx = i32::from_le_bytes(command[1..5].try_into().unwrap());
+                let dy = i32::from_le_bytes(command[5..9].try_into().unwrap());
+                native::wire::input::fixture_pointer_motion(state, dx, dy);
+                let _ = socket.send(b"M");
+                return Ok(PostAction::Continue);
+            }
+            if size != 1 {
                 return Ok(PostAction::Continue);
             }
             match command[0] {
@@ -189,7 +200,7 @@ pub fn install(
                 b'R' => super::activation::fixture_watcher_failed(false),
                 _ => return Ok(PostAction::Continue),
             }
-            let _ = socket.send(&command);
+            let _ = socket.send(&command[..1]);
             Ok(PostAction::Continue)
         },
     )?;

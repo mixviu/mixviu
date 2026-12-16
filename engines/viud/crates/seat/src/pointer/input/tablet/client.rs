@@ -53,5 +53,5 @@ pub fn apply_focus(_loop: &mut Loop, world: Point<f64, Logical>) {
     };
     let serial = SERIAL_COUNTER.next_serial();
     let keyboard: KeyboardHandle<Dispatch> = _loop.state.seat.seat.get_keyboard().unwrap();
-    crate::pointer::input::native_press::press::apply_focus(_loop, &hit, &keyboard, serial);
+    crate::pointer::input::native_press::press::apply_focus(_loop, &hit, &keyboard, serial, world);
 }

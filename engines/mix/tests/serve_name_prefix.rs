@@ -26,34 +26,24 @@ use test_broker::Broker;
 const HARD: Duration = Duration::from_secs(30);
 
 /// Test-owned temp dir: node.conf, the script, citizen stderr.
-struct Dir(PathBuf);
+struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new(tag: &str) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let d = std::env::temp_dir().join(format!(
-            "mix-serve-prefix-{tag}-{}-{nanos:x}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&d).unwrap();
-        Dir(d)
+        Self(
+            tempfile::Builder::new()
+                .prefix(&format!("mix-serve-prefix-{tag}-"))
+                .tempdir()
+                .expect("create temporary test directory"),
+        )
     }
     fn write(&self, name: &str, contents: &str) -> PathBuf {
-        let p = self.0.join(name);
+        let p = self.0.path().join(name);
         std::fs::write(&p, contents).unwrap();
         p
     }
     fn read(&self, name: &str) -> String {
-        std::fs::read_to_string(self.0.join(name)).unwrap_or_default()
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        std::fs::read_to_string(self.0.path().join(name)).unwrap_or_default()
     }
 }
 
@@ -65,7 +55,7 @@ struct Citizen {
 
 impl Citizen {
     fn spawn(dir: &Dir, node_conf: &Path, script: &Path, name: &str) -> Citizen {
-        let stderr = File::create(dir.0.join(format!("{name}.stderr"))).unwrap();
+        let stderr = File::create(dir.0.path().join(format!("{name}.stderr"))).unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_mix"));
         cmd.args([
             "--no-prelude",
@@ -74,9 +64,9 @@ impl Citizen {
             "--name",
             name,
         ])
-        .env("HOME", &dir.0)
+        .env("HOME", dir.0.path())
         .env("MIX_NODE_CONFIG", node_conf)
-        .env("MIX_ETC", &dir.0)
+        .env("MIX_ETC", dir.0.path())
         .env("MIX_STATS", "off")
         .env_remove("MIX_SESSION_FD")
         .env_remove("MIX_NODED_URL")

@@ -52,6 +52,18 @@ pub fn button_on<I: InputBackend>(
         agent_button::<I>(event, _loop, seat);
         return;
     }
+    if event.state() == ButtonState::Pressed {
+        if event.button_code() == super::touch::backend::BTN_RIGHT {
+            _loop.state.title_lower_pressed = false;
+        }
+        world::comp::placement_menu::outside_press(_loop);
+        _loop.state.hover.cancel();
+        _loop.state.last_menu_press = None;
+    } else if event.button_code() == super::touch::backend::BTN_RIGHT
+        && std::mem::take(&mut _loop.state.title_lower_pressed)
+    {
+        return;
+    }
     // A release ends an edge pan that the host's implicit DRAG grab was feeding.
     // Before every early return below, so no path can leave the camera scrolling.
     // A relative pointer's continuous pan is untouched — see `extent::release_absolute`.
@@ -288,6 +300,7 @@ fn agent_button<I: InputBackend>(
             &hit,
             &keyboard,
             SERIAL_COUNTER.next_serial(),
+            Some(pointer.current_location()),
         );
     }
     pointer.button(

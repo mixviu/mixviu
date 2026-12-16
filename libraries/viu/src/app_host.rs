@@ -2057,6 +2057,7 @@ impl Host {
                 if let Err(e) = self.view.set_slots(slots) {
                     self.error = e;
                 }
+                self.window_frame.content_edges(ui);
             }
             let started = Instant::now();
             let mut input_headers = self.facilities.input_headers(ui.ctx());
@@ -2295,6 +2296,7 @@ impl Host {
                 .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
             let settings = self.window_settings(&self.model);
             self.window_frame.show(ui, &self.title, &settings);
+            self.window_frame.content_edges(ui);
             ui.add_space(24.0);
             ui.heading("Could not open application");
             ui.label(&self.error);
@@ -3897,6 +3899,32 @@ fn contexts_wake(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn client_frame_gives_the_scene_the_full_viewport_width() {
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let bundle = super::Bundle::load(&app, &[]).unwrap();
+        let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+        host.ready = true;
+        host.model = serde_json::json!({"window_settings":{"window.decorations":"csd"}});
+        host.view = crate::view::SceneView::new(
+            "---\nscene: 1\nname: full-width\ncitizen: calc\n---\n```mix\nroot:{widget:\"column\",fill:true,children:[\"body\"]}\nbody:{widget:\"text\",text:\"Body\"}\n```\n",
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0));
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ui| host.frame(ui),
+        )
+        .drop_without_applying_deltas();
+        assert!(host.window_frame.geometry.contains_key("window.resize.e"));
+        assert_eq!(host.view.geometry["root"].x_range(), viewport.x_range());
+    }
+
     #[test]
     fn map_focus_restore_and_remap_focus_notifications_are_not_presence() {
         let broker = test_broker::Broker::start();

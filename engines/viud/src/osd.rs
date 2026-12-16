@@ -82,7 +82,7 @@ pub fn launch(
     let bundle = prefix.join("share/mixviu/apps/osd");
     let viu = bin.join("viu");
     #[cfg(feature = "backend-headless")]
-    let (bundle, viu) = if headless {
+    let (bundle, viu) = if headless || cfg!(feature = "test-support") {
         headless::test_osd_paths().unwrap_or((bundle, viu))
     } else {
         (bundle, viu)

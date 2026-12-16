@@ -146,6 +146,9 @@ fn check($mix, $base = nil, $driver = nil)
     print("preflight symlinks + require closure: FAIL " .. $message)
     return false
   end
+  $hygiene = run_argv([$mix, dirname($driver) .. "/hygiene_gate.mix"], {timeout: 35, stdout: "inherit", stderr: "inherit"})
+  print("preflight tools/hygiene_gate.mix: " .. ($hygiene.ok ? "PASS" : "FAIL"))
+  if not $hygiene.ok then $ok = false end
   $r = run_argv([$mix, $driver, "env-registry"], {timeout: 30, max_output: 1000000})
   if not outcome("etc/env.conf.mix env-registry", $r) then $ok = false end
   try

@@ -19,6 +19,7 @@ warnings = "allow"
 mod_module_files = "deny"
 
 [features]
+test-support = []
 flip-estimate = ["kms/flip-estimate"]
 mode-synthesize = ["kms/mode-synthesize", "render-gles/mode-synthesize"]
 modifier-fallback = ["kms/modifier-fallback", "render-gles/modifier-fallback"]

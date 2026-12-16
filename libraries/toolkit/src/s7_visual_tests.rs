@@ -164,8 +164,10 @@ fn compare_house_colours(
 ) {
     // The S7 specimen stays frozen. Check the fitted day-2 outputs exactly,
     // then use their recorded predecessors for the existing S7 assertions.
-    let fitted: std::collections::BTreeMap<String, std::collections::BTreeMap<String, [[u8; 4]; 2]>> =
-        serde_json::from_str(include_str!("day2_house_changes.json")).unwrap();
+    let fitted: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, [[u8; 4]; 2]>,
+    > = serde_json::from_str(include_str!("day2_house_changes.json")).unwrap();
     let mut after = after.clone();
     if let Some(changes) = fitted.get(&format!("{consumer}/{}/{}", scheme.name(), mode.name())) {
         for (name, [old, new]) in changes {
@@ -176,8 +178,32 @@ fn compare_house_colours(
         }
     }
     let mut differences = Vec::new();
+    // Mark approved the shared post-walk muted-ink repair on 2026-12-13.
+    let repaired: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../design/tests/fixtures/contrast-repair-approved.json"
+    )))
+    .unwrap();
     for (name, new) in &after {
         let mut old = before[name];
+        if name == "palette.text_dim"
+            && let Some(change) =
+                repaired[format!("{}/{}", scheme.name(), mode.name())].get("/flat/text_dim")
+        {
+            assert_eq!(
+                old,
+                design::Colour8::from_hex(change[0].as_str().unwrap())
+                    .unwrap()
+                    .0
+            );
+            assert_eq!(
+                *new,
+                design::Colour8::from_hex(change[1].as_str().unwrap())
+                    .unwrap()
+                    .0
+            );
+            continue;
+        }
         if let Some((expected_old, expected_new)) = status_ink_exception(scheme, mode, name) {
             assert_eq!(old, expected_old, "{scheme:?}/{mode:?} {name} old");
             assert_eq!(*new, expected_new, "{scheme:?}/{mode:?} {name} new");

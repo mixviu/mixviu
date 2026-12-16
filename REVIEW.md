@@ -28,7 +28,7 @@ fresh one.
 - **mixd**: a listener exposed beyond its intended address; one tenant's data
   reaching another (webd vhosts, maild mailboxes); dnsd misroutes or
   amplifies; maild backscatters or accepts unauthenticated relay.
-- **viu**: a widget ignores a live Prefs or Bus setting; a Mix app's Bus
+- **viu**: a widget ignores a live prefs or Bus setting; a Mix app's Bus
   replies change shape and break callers; row-heavy views lose their
   2,000-row budget.
 - **viud**: pointer focus or hit-testing goes to the wrong surface; reserved

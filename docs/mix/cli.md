@@ -380,7 +380,7 @@ mix doctor — mix 0.81.0
   ✓ features   json regex markdown toml serde datetime url crypto http sqlite archive dkim datastar xml yaml ws
   ✓ prelude    loaded (2 functions in scope)
   ✓ manual     33 page(s) readable
-  ✓ stats      writable at /home/you/.local/state/mix
+  ✓ stats      writable at /home/user/.local/state/mix
   ✓ bus        reachable at ws://…/ws
 
 healthy — no ✗ checks

@@ -1,6 +1,6 @@
 # Inherited Mix import-hash drift
 
-Audit at the Prefs/Screenshot integration freeze. All 22 files below are byte-identical to accepted integration source `4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0`; neither incoming app branch nor this reconciliation changes them. `tools/verify_runtime.mix` currently fails on the first one. This is outstanding provenance debt, not a passing provenance gate.
+Audit at the prefs/Screenshot integration freeze. All 22 files below are byte-identical to accepted integration source `4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0`; neither incoming app branch nor this reconciliation changes them. `tools/verify_runtime.mix` currently fails on the first one. This is outstanding provenance debt, not a passing provenance gate.
 
 `runtime-imports.json` declares MixOS `884fdd8ef2c548cc42017b9170593ec67ed30e57`. Track A imported the shell closure from `8779f33284b7d3f1178c3d57a699efb9b0867b22` at `715c3931` (2026-11-06 17:12:32 +10), with separate per-file records in `engine-split-mix-imports.json`. The runtime inventory entered this branch at `fc4d90ee` (2026-11-06 21:17:09 +10), without reconciling these two source pins or subsequent Track A adaptations. Twenty current mismatches trace to A1's replacement; script_version adds A5's host-header parser; builtins_hof adds the later bulk change. The latter first appears on this branch at `0dd1634c` (2026-11-07 05:56:35 +10), merging `4c1d715`. Thus 21 mismatches were already detectable when the runtime inventory entered at fc4d90ee, and the 22nd arrived with bulk integration.
 

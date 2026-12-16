@@ -6,9 +6,7 @@
 
 use std::process::Command;
 
-fn write_temp(name: &str, source: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("mix_lint_fix_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn write_temp(dir: &std::path::Path, name: &str, source: &str) -> std::path::PathBuf {
     let path = dir.join(format!("{name}.mix"));
     std::fs::write(&path, source).unwrap();
     path
@@ -30,7 +28,9 @@ fn lint(args: &[&str]) -> (i32, String, String) {
 
 #[test]
 fn fix_rewrites_bareword_null_to_nil() {
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
     let path = write_temp(
+        dir.path(),
         "null",
         "$x = {open: null, b: None}\nprint(json_encode($x))\n",
     );
@@ -51,7 +51,8 @@ fn fix_rewrites_bareword_null_to_nil() {
 
 #[test]
 fn json_reports_the_fix() {
-    let path = write_temp("json", "$x = null\nprint($x)\n");
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let path = write_temp(dir.path(), "json", "$x = null\nprint($x)\n");
     let (_, out, _) = lint(&["--json", path.to_str().unwrap()]);
     let report: serde_json::Value = serde_json::from_str(&out).expect("json");
     let d = &report["diagnostics"][0];
@@ -64,13 +65,16 @@ fn json_reports_the_fix() {
 
 #[test]
 fn pragmas_make_an_injected_body_and_a_generator_lint_clean() {
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
     // The two operator-script shapes: a remote body whose caller
     // binds $sha, and a generator whose heredoc is literal Mix source.
     let body = write_temp(
+        dir.path(),
         "body",
         "-- version: 0.1.0\n-- lint: globals sha\nprint(slice($sha, 0, 12))\n",
     );
     let generator = write_temp(
+        dir.path(),
         "generator",
         "-- version: 0.1.0\n$pid = 1\n-- lint: ignore MIX-W2402\nwrite_file(\"/tmp/x.mix\", <<EOF\n$pid = spawn([\"true\"])\nEOF\n)\nprint($pid)\n",
     );
@@ -85,10 +89,12 @@ fn pragmas_make_an_injected_body_and_a_generator_lint_clean() {
 
 #[test]
 fn the_w2307_reproducer_lints_clean_through_the_driver() {
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
     // TODO-mix 2026-10-06, verbatim: the status is read in the condition and
     // in a map value nested in a call argument. A truly unchecked send and a
     // read that only follows the NEXT send still warn.
     let checked = write_temp(
+        dir.path(),
         "w2307",
         "$target=\"svc\"\n$command=\"ping\"\n$payload=\"{}\"\nsend $target $command body=$payload timeout=45\nif $rc != 0 then exit(1) end\nprint(json_encode({rc:$rc,result:$result}))\n",
     );
@@ -96,6 +102,7 @@ fn the_w2307_reproducer_lints_clean_through_the_driver() {
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("MIX-W2307"), "{out}");
     let unchecked = write_temp(
+        dir.path(),
         "w2307_unchecked",
         "send svc ping\nsend svc ping\nif $rc != 0 then exit(1) end\n",
     );
@@ -106,7 +113,9 @@ fn the_w2307_reproducer_lints_clean_through_the_driver() {
 
 #[test]
 fn shell_extensions_are_known_and_shadowing_one_warns() {
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
     let path = write_temp(
+        dir.path(),
         "ext",
         "fn context($over)\n  return 1\nend\nprint(ai(\"q\"))\n",
     );
