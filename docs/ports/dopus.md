@@ -1,4 +1,4 @@
-Current integrated acceptance: **ACCEPTED** at runtime `e1bbea99071c2fa8793a7e0e52aed381707d536f` on `lab/gold-parity`. All eight apps passed exact-release revalidation; see [eight-app integration acceptance](eight-app-integration-acceptance.md) for the complete gate, native/Bus/live-Prefs/deadline results, all 405 raw comparisons and matched supplements, performance and the four-engine hashes. Historical records below retain their original sources and results.
+Current integrated acceptance: **ACCEPTED** at runtime `e1bbea99071c2fa8793a7e0e52aed381707d536f` on `lab/gold-parity`. All eight apps passed exact-release revalidation; see [eight-app integration acceptance](eight-app-integration-acceptance.md) for the complete gate, native/Bus/live-prefs/deadline results, all 405 raw comparisons and matched supplements, performance and the four-engine hashes. Historical records below retain their original sources and results.
 
 # Dopus gold parity
 
@@ -73,10 +73,10 @@ Existing Clippy warnings remain warnings. The worker result again proves
 rc 0 with no timeout or signal. The round-four gate
 also passed; neither job needed an rc 75/143 requeue.
 
-### Features, Bus and live Prefs
+### Features, Bus and live prefs
 
 The fetched release hash was verified before repeating all twelve isolated
-native groups: full visual/Bus/Prefs, features, input, preview, chooser,
+native groups: full visual/Bus/prefs, features, input, preview, chooser,
 hosting, authority recovery, launch, drag, service edges, window close and
 release performance/refusal. Each group passed and every owned PID exited.
 The private archive is `parity-dopus/accept-4bccf5913312-final`;
@@ -104,12 +104,12 @@ differences are truthful PID/build stamps and native UI tree hierarchy,
 whose native labels/input/geometry are exercised separately. Headless
 typed operations and window overrides retain the pinned gold contract.
 
-All **17 main Prefs states** pass on one unchanged PID, and all **17 chooser
+All **17 main prefs states** pass on one unchanged PID, and all **17 chooser
 states** pass on one continuing request: modes, schemes/styles, accent,
 density/roundness, font families/weight/size, mono font, scale, icon stroke,
 app overrides, daylight, tunables, decorations, caption/menu/action/title
 alignment. Live keymap changes, invalid-setting refusal, authority loss and
-restart/recovery pass. Gold's chooser ignores live Prefs; the port follows
+restart/recovery pass. Gold's chooser ignores live prefs; the port follows
 them under Mark's standing mandate.
 
 ### Visual inspection
@@ -148,7 +148,7 @@ legacy radii in the chooser add-on below. Other inspected differences:
   under standing Fable C1. Both replies/captures are retained. Ordinary
   hosted client/whole, native pointer mode-toggle and macro-popup pairs match.
 - Menus, search, shortcuts, light-mode icon, selection, file dialogs and the
-  remaining matched live Prefs geometry have zero distortion.
+  remaining matched live prefs geometry have zero distortion.
 
 Final chooser receipt:
 `matched-chooser-4bccf5913312-r7/round2.gRt1V3`. Both clients receive the
@@ -225,7 +225,7 @@ figures, region maps, native replies and cleanup. Both run on the same owned
 native broker/compositor/settingsd, at 820×600 client pixels (short case:
 600×300), scale 1. They wait for mapping and complete the same native
 resize/repaint sequence; no capture is rescaled. Gold's chooser loads the
-file theme and ignores live Prefs. The port follows live Prefs as Mark
+file theme and ignores live prefs. The port follows live prefs as Mark
 requires. Paired captures therefore set identical effective legacy radii:
 small 6, large 12, field 4 and menu highlight 6, preserving the port's live
 follower. The untuned pairs remain retained separately.
@@ -249,7 +249,7 @@ it; the complete region figures establish that result.
 
 Native save-stem/Enter, replacement clicks, filtered extensions, caller
 choices, independent windows, stale/ambiguous addressing and Escape with
-idempotent cancellation pass. Seventeen chooser live Prefs states pass on
+idempotent cancellation pass. Seventeen chooser live prefs states pass on
 one continuing request. A real 65,537-name navigation probe refuses with
 `SCAN_BUDGET`/rc 10, preserves the prior folder, complete rows and serial,
 and leaves the request open. Every owned process exited.
@@ -258,7 +258,7 @@ Prior-source release `955bd3f2b76bedd3c551317844bc15e57b596ff3` passed
 heavy CI and all twelve native groups. Its
 61-figure audit exercises all **44 gold descriptors and 33 core actions**;
 the extra diagnostic command and UI actions do not replace those inventories.
-The baseline and search palette match exactly. Main Prefs, authority recovery,
+The baseline and search palette match exactly. Main prefs, authority recovery,
 hosted chrome, native input, headless mutations, operations, macros and
 scan refusal pass there. Those receipts do not attest the final source.
 
@@ -341,7 +341,7 @@ generic event/Bus wiring and the bundle refusal test. No per-app Rust was
 added to the runtime; retained comparator sources are not the generic app's
 execution path. Private diagnostic captures, scripts and cleanup receipts
 live outside this tree. Exact-source release hashes, paired visual figures,
-SSIM/region inspection and live Prefs acceptance are pending. No Fable
+SSIM/region inspection and live prefs acceptance are pending. No Fable
 deviation is proposed at this checkpoint.
 
 ## Diagnostic visual pair (not acceptance)
@@ -351,7 +351,7 @@ generic-host specimen sequentially at 1040×680. Gold and candidate use the
 same real filesystem fixture. The candidate used the saved integration
 executable; later shared-widget changes have not been captured. This run
 did not include the required private settingsd matrix, so it cannot attest
-Prefs or exact-source release parity. All owned processes were confirmed
+prefs or exact-source release parity. All owned processes were confirmed
 stopped. Earlier failed diagnostic runs remain retained.
 
 The whole original, candidate, side-by-side and difference images were
@@ -422,7 +422,7 @@ Properties and status regions. Remaining pixels were traced to the pane
 outline being painted after its contents; gold paints it first. The repair
 awaits the next paired capture. The gold witness separately completed 17
 live settings variants on one unchanged process. Full candidate behaviour,
-Prefs, release-byte revalidation and acceptance remain **OPEN**.
+prefs, release-byte revalidation and acceptance remain **OPEN**.
 
 ## Round three validation in progress
 
@@ -464,7 +464,7 @@ location submission, modal Tab focus, absolute-path single-instance activation,
 typed headless mkdir/rename/delete, asynchronous Email launch receipts and the
 window-close reply. Diagnostic mkdir, rename, preview, drag confirmation and
 hosted client/whole-surface captures are pixel-identical. The full windowed
-matrix passes 17 live Prefs variants on unchanged PIDs. Final release evidence
+matrix passes 17 live prefs variants on unchanged PIDs. Final release evidence
 is still required; debug captures do not grant acceptance.
 
 The native compositor audit exposed a gold C1 defect: its published
@@ -488,7 +488,7 @@ recipes are frozen privately with a file-hash manifest.
 
 The chooser now uses the shared frame and Mix-authored native navigation,
 tree, caller identity, save/filter/choice controls and replacement dialog.
-Generic viewport settings follow live Prefs; the 17-state native witness
+Generic viewport settings follow live prefs; the 17-state native witness
 passes without a restart. A shared dialog geometry repair restores native
 automation clicks. Enumeration and child-count work are charged to the same
 65,536-entry / depth-64 admission budget, with candidate state committed only

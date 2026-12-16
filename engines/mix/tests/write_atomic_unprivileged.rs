@@ -14,7 +14,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const NOBODY: u32 = 65534;
 
@@ -27,34 +26,37 @@ fn is_root() -> bool {
 /// executable copy, so the cargo target dir's permissions never matter),
 /// `script.mix`, and `work/` owned by the runner.
 struct Sandbox {
-    root: PathBuf,
+    root: tempfile::TempDir,
 }
 
 impl Sandbox {
     fn new(label: &str) -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "mix-wa-unpriv-{label}-{}-{nonce}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(root.join("bin")).unwrap();
-        std::fs::create_dir_all(root.join("work")).unwrap();
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::set_permissions(root.join("bin"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::copy(env!("CARGO_BIN_EXE_mix"), root.join("bin/mix")).unwrap();
-        std::fs::set_permissions(root.join("bin/mix"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        let root = tempfile::Builder::new()
+            .prefix(&format!("mix-wa-unpriv-{label}-"))
+            .tempdir()
+            .expect("create temporary test directory");
+        std::fs::create_dir_all(root.path().join("bin")).unwrap();
+        std::fs::create_dir_all(root.path().join("work")).unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            root.path().join("bin"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_mix"), root.path().join("bin/mix")).unwrap();
+        std::fs::set_permissions(
+            root.path().join("bin/mix"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
         if is_root() {
-            std::os::unix::fs::chown(root.join("work"), Some(NOBODY), Some(NOBODY)).unwrap();
+            std::os::unix::fs::chown(root.path().join("work"), Some(NOBODY), Some(NOBODY)).unwrap();
         }
         Sandbox { root }
     }
 
     fn work(&self) -> PathBuf {
-        self.root.join("work")
+        self.root.path().join("work")
     }
 
     /// Make `path` (inside work/) belong to the runner.
@@ -66,13 +68,13 @@ impl Sandbox {
 
     /// Run `source` unprivileged; returns (success, stdout, stderr).
     fn run(&self, source: &str) -> (bool, String, String) {
-        let script = self.root.join("script.mix");
+        let script = self.root.path().join("script.mix");
         std::fs::File::create(&script)
             .unwrap()
             .write_all(source.as_bytes())
             .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let mut command = Command::new(self.root.join("bin/mix"));
+        let mut command = Command::new(self.root.path().join("bin/mix"));
         command
             .arg(&script)
             .current_dir(self.work())
@@ -114,7 +116,6 @@ impl Drop for Sandbox {
                     std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o755));
             }
         }
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

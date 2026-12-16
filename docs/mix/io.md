@@ -346,7 +346,7 @@ for "replace this file safely". Every reader and every crash sees either the
 ```mix
 write_atomic("/etc/myapp/config.json", json_encode($cfg, true))
 write_atomic("/srv/state.db", $bytes, {durability: "full"})
-write_atomic("/home/u/.ssh/authorized_keys", $keys, {mode: 0o600})
+write_atomic("/home/user/.ssh/authorized_keys", $keys, {mode: 0o600})
 ```
 
 1. It claims a hidden temp name beside the target, `.NAME.mixtmp-…`, with

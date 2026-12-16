@@ -308,14 +308,25 @@ fn settings_click_case()
   ready("scene-quoin-settings", "HELP")
   rpc("shell", "shell.panel.hold", {edge:"right",owner:"settings-click",held:true,page:"settings.appearance"})
   $panel = nil
-  $until = monotonic() + 5
+  $surfaces = {}
+  $until = monotonic() + 15
   while $panel == nil
-    $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
-    for $s in values($surfaces)
-      if $s.role == "layer" and $s.mapped == true and $s.x > 0 and $s.height > 100 then $panel = $s end
+    $right = rpc("shell", "shell.props.get").panels.right
+    if $right.page == "settings.appearance" and $right.mapped and $right.fraction == 1 then
+      $output = rpc("comp-headless", "comp.props.get", {path:"outputs"})[$right.output]
+      $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+      for $s in values($surfaces)
+        -- The host can settle before the compositor applies its final layer margin.
+        $at_edge = $output != nil and $s.x + $s.width == $output.x + $output.width
+        if $s.role == "layer" and $s.mapped and $s.output == $right.output and $s.height > 100 and $at_edge then
+          $panel = $s
+        end
+      end
     end
-    check(monotonic() < $until, "Settings panel mapped: " .. json_encode($surfaces))
-    sleep(0.025)
+    if $panel == nil then
+      check(monotonic() < $until, "Settings panel did not settle: " .. json_encode({right:$right,surfaces:$surfaces}))
+      sleep(0.025)
+    end
   end
   $binding = {instance:"side-percent",profile:"default"}
   $tiles = [{name:"ocean",col:0,row:0},{name:"crimson",col:0,row:1},{name:"stone",col:0,row:2},

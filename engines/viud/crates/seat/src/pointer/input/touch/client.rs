@@ -93,7 +93,7 @@ pub fn down(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) {
     // A tap raises + activates + keyboard-focuses the surface, exactly like a
     // click — `TouchHandle::down` alone only sets *touch* focus.
     let keyboard = _loop.state.seat.seat.get_keyboard().unwrap();
-    crate::pointer::input::native_press::press::apply_focus(_loop, &hit, &keyboard, serial);
+    crate::pointer::input::native_press::press::apply_focus(_loop, &hit, &keyboard, serial, world);
     let focus = focus_of(&hit);
     // The X STACK too, before the down goes out — the touch counterpart of the raise the
     // pointer rim does on a crossing (`native_motion`): the X server hit-tests its own

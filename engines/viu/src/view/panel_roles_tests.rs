@@ -44,6 +44,10 @@ fn recalibrated_house_panel_colours() {
             "#c0c0c0", "#979797", "#565656", "#696969", "#626262", "#777777", "#4b4b4b", "#4e4e4e",
         ],
     ];
+    // Dark muted ink was brightened by the contrast repair approved on 2026-12-13.
+    let repaired_dark_muted = [
+        "#c9dadf", "#e0cfcd", "#dad4cf", "#cfdbd0", "#e3d0c7", "#d6d6d6",
+    ];
     for (scheme_index, scheme) in design::Scheme::REVISION_ONE.into_iter().enumerate() {
         for (mode_index, mode) in [design::Mode::Light, design::Mode::Dark]
             .into_iter()
@@ -93,6 +97,10 @@ fn recalibrated_house_panel_colours() {
                             .0
                     );
                     expected = design::SrgbColour::from_hex(change[1].as_str().unwrap()).unwrap();
+                }
+                if mode == design::Mode::Dark && name == "muted" {
+                    expected =
+                        design::SrgbColour::from_hex(repaired_dark_muted[scheme_index]).unwrap();
                 }
                 assert_eq!(
                     actual.to_array(),
@@ -574,19 +582,16 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
                     let muted = scene_colour(&theme, "panel.muted").unwrap();
                     let hover_muted = scene_colour(&theme, "panel.hover.ink.muted").unwrap();
                     let ink = scene_colour(&theme, "panel.foreground").unwrap();
-                    if reference::contrast(bg, hover_muted) > reference::contrast(bg, ink) {
+                    let hover_ratio = reference::contrast(bg, hover_muted);
+                    let resting_ratio = reference::contrast(bg, muted);
+                    if hover_ratio > reference::contrast(bg, ink) {
                         failures.push(format!("{scheme:?}/{mode:?}: hover muted exceeds ink"));
                     }
-                    if reference::contrast(bg, muted) >= 4.5 && hover_muted != muted {
+                    if resting_ratio >= 4.5 && hover_ratio > resting_ratio {
                         failures.push(format!(
-                            "{scheme:?}/{mode:?}: legible muted changed on hover"
+                            "{scheme:?}/{mode:?}: legible muted gains contrast on hover"
                         ));
                     }
-                    println!(
-                        "HOVER_MUTED {scheme:?}/{mode:?}: {:?} -> {:?}",
-                        muted.to_array(),
-                        hover_muted.to_array()
-                    );
                 }
             }
             assert_ne!(

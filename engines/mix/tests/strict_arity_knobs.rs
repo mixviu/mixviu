@@ -69,11 +69,11 @@ fn env_knob_turns_on_strict_arity() {
 
 #[test]
 fn mixrc_strict_arity_variable_turns_on_strict_mode() {
-    let dir = std::env::temp_dir().join(format!("mix-strict-rc-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("tmp dir");
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     std::fs::write(dir.join(".mixrc"), "$strict_arity = true\n").expect("write .mixrc");
     let out = mix_bin()
-        .env("HOME", &dir)
+        .env("HOME", dir)
         .env_remove("MIX_STRICT_ARITY")
         .args(["--no-lint", "-ci", "fn f($x) return 1 end\nprint(f(1, 2))"])
         .output()
@@ -87,7 +87,6 @@ fn mixrc_strict_arity_variable_turns_on_strict_mode() {
         stderr.contains("expected 1 argument(s), got 2"),
         "got: {stderr}"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -171,8 +170,8 @@ fn script_file_mode_flips_with_the_default_and_the_hatch() {
     // The flip covers the FILE mode too, not just -c: a script with a
     // surplus user-function call raises by default and runs under
     // --compat-arity.
-    let dir = std::env::temp_dir().join(format!("mix-flip-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("tmp dir");
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let script = dir.join("probe.mix");
     std::fs::write(&script, "fn f($x) return 1 end\nprint(f(1, 2))\n").expect("write script");
     let out = mix_bin()
@@ -200,5 +199,4 @@ fn script_file_mode_flips_with_the_default_and_the_hatch() {
         "--compat-arity applies to files: {}",
         String::from_utf8_lossy(&ok.stderr)
     );
-    std::fs::remove_dir_all(&dir).ok();
 }

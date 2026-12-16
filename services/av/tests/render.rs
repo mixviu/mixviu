@@ -144,8 +144,8 @@ fn black_vfl_still_black_decoded_frame_hashes() {
 }
 #[test]
 fn repeats_chunks_scaled_fade_and_gap() {
-    let root = std::env::temp_dir().join(format!("av-render-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let root = temp.path();
     for (name, size, colour) in [
         ("a.vfl", 32, [10, 80, 180, 255]),
         ("b.vfl", 16, [180, 90, 10, 255]),
@@ -400,5 +400,4 @@ fn repeats_chunks_scaled_fade_and_gap() {
     let refused = invoke().stdout(full()).stderr(full()).status().unwrap();
     assert_eq!(refused.code(), Some(3));
     assert!(!root.join("next.webm").exists());
-    fs::remove_dir_all(root).unwrap();
 }

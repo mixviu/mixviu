@@ -9,6 +9,7 @@ extern crate model;
 
 pub mod exit_capture;
 pub mod frame;
+pub mod hover;
 pub mod idle;
 pub mod idle_inhibit;
 pub mod state;

@@ -158,10 +158,11 @@ impl Edges {
     /// One pass: the records owed since the last one, numbered 0.
     pub fn pass(
         &mut self,
-        lp: &Loop,
+        lp: &mut Loop,
         identity: impl FnOnce() -> Identity,
     ) -> Vec<ObservationRecord> {
         let mut records = Vec::new();
+        world::comp::placement_menu::service(lp);
         records.extend(lp.inner.comp.take_placement_events());
         // Outputs change without registry traffic (a resize, a scale): looked
         // at every pass, a few rows.

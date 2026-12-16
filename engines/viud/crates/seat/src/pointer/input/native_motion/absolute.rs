@@ -23,4 +23,8 @@ pub fn input_received_normalized<I: InputBackend>(
         None,
         false,
     );
+    use smithay::backend::input::Device;
+    if event.device().id() != "touch-emulated-pointer" {
+        crate::pointer::input::hover::motion(_loop);
+    }
 }

@@ -184,7 +184,16 @@ mod tests {
 
     #[test]
     fn pair_ratchet_rejects_new_changed_and_stale_misses() {
-        let known = baseline();
+        // Synthetic debt keeps the ratchet tested after the solver clears
+        // every shipped miss; the real baseline is now empty.
+        let known = vec![KnownMiss {
+            context: "Ocean/Dark/Normal".into(),
+            foreground: "ink.muted".into(),
+            background: "highlight".into(),
+            value: 3.6,
+            floor: 4.5,
+            reason: "synthetic ratchet test".into(),
+        }];
         assert!(baseline_errors(&known, &known).is_empty());
         let mut changed = known.clone();
         changed[0].context = "Ocean/Light/Normal".into();

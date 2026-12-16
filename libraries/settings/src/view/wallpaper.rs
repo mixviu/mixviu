@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! `wallpaper.*`: backdrop's authority (ruling 6), and Prefs' own lists.
+//! `wallpaper.*`: backdrop's authority (ruling 6), and prefs' own lists.
 use super::{Reader, View, family};
 use std::collections::BTreeMap;
 
@@ -30,7 +30,7 @@ pub struct Slideshow {
     pub shuffle: bool,
 }
 
-/// Prefs' browsing state; no consumer renders it.
+/// prefs' browsing state; no consumer renders it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Folders {
     pub current: Option<String>,

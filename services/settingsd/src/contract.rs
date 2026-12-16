@@ -142,7 +142,7 @@ impl Authority {
                     request.keys.as_deref(),
                 )
                 .map_err(|d| json!({"status":"validation_failed","diagnostics":d}))?;
-                // A prefix's stamp, for Prefs' local conflict check (§5.2).
+                // A prefix's stamp, for prefs' local conflict check (§5.2).
                 let changed_at = request
                     .prefix
                     .as_deref()

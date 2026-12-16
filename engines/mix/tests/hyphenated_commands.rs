@@ -5,34 +5,13 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "mix-hyphenated-{label}-{}-{serial}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).expect("create temporary test directory");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn temp_dir(label: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("mix-hyphenated-{label}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 fn install_command(dir: &Path, name: &str) {
@@ -62,7 +41,7 @@ fn run_c(path: &Path, line: &str) -> Output {
 
 #[test]
 fn hyphenated_path_commands_run_as_whole_tokens() {
-    let dir = TempDir::new("path");
+    let dir = temp_dir("path");
     for name in ["mix-comp", "systemd-nspawn", "weston-simple-dmabuf-egl"] {
         install_command(dir.path(), name);
     }
@@ -88,7 +67,7 @@ fn hyphenated_path_commands_run_as_whole_tokens() {
 
 #[test]
 fn missing_hyphenated_command_names_the_whole_head() {
-    let dir = TempDir::new("missing");
+    let dir = temp_dir("missing");
     let out = run_c(dir.path(), "alpha-no-such-command --flag");
     let stderr = String::from_utf8_lossy(&out.stderr);
 
@@ -105,7 +84,7 @@ fn missing_hyphenated_command_names_the_whole_head() {
 
 #[test]
 fn live_left_variable_does_not_change_command_dispatch() {
-    let dir = TempDir::new("variable");
+    let dir = temp_dir("variable");
     let home = dir.path().join("home");
     fs::create_dir(&home).expect("create isolated HOME");
     // Bare `alpha` is a string literal, not a reference to `$alpha`. A live

@@ -1,4 +1,4 @@
-Current integrated acceptance: **ACCEPTED** at runtime `e1bbea99071c2fa8793a7e0e52aed381707d536f` on `lab/gold-parity`. All eight apps passed exact-release revalidation; see [eight-app integration acceptance](eight-app-integration-acceptance.md) for the complete gate, native/Bus/live-Prefs/deadline results, all 405 raw comparisons and matched supplements, performance and the four-engine hashes. Historical records below retain their original sources and results.
+Current integrated acceptance: **ACCEPTED** at runtime `e1bbea99071c2fa8793a7e0e52aed381707d536f` on `lab/gold-parity`. All eight apps passed exact-release revalidation; see [eight-app integration acceptance](eight-app-integration-acceptance.md) for the complete gate, native/Bus/live-prefs/deadline results, all 405 raw comparisons and matched supplements, performance and the four-engine hashes. Historical records below retain their original sources and results.
 
 The current strict release editor witness uses **generic Viu for both sibling Ced and Dopus**: one open after native readiness, verified text/directory/window effects, true source/build stamps and thirteen owned PIDs stopped. The original BUSY/Full defect is fixed by bounded admission, with this witness running concurrently; no refused request is retried. The installed-native dependency and open Dopus migration mentioned in historical checkpoints below are superseded.
 
@@ -10,7 +10,7 @@ The current strict release editor witness uses **generic Viu for both sibling Ce
 `0124e5c58c889f1d93c730b92993e2e74b707464`, pinned gold
 `8779f33284b7d3f1178c3d57a699efb9b0867b22`. The
 [six-app acceptance record](six-app-integration-acceptance.md) carries exact
-release hashes, full CI, native effects, live Prefs, every remaining region
+release hashes, full CI, native effects, live prefs, every remaining region
 difference and the handoff. Earlier attempts below are historical.
 
 | Gold capability | Integrated disposition |
@@ -22,7 +22,7 @@ difference and the handoff. Earlier attempts below are historical.
 | Macro manager | 25/25 replies; shared editor/New/title/Unicode/undo/redo/Save, generic Ced and installed Dopus effects pass; native Tab/Cancel focus exact |
 | Mesh | Totals/windows/probes/stale fencing pass; static details exact, live scrollbar S2 |
 | Agents | Native node/session lifecycle, MCP refusal, transcript/configuration/forms/composer and permission-card checks pass |
-| Saved arrangement, complete Bus equivalence, single-instance launch and live Prefs | 99/99 replies; restart selection/raw70 strict assertions and matched captures pass; authority-loss chrome exact |
+| Saved arrangement, complete Bus equivalence, single-instance launch and live prefs | 99/99 replies; restart selection/raw70 strict assertions and matched captures pass; authority-loss chrome exact |
 | Macro recording/generated forms, SSH/WireGuard pages | Earlier roadmap inventory, absent from pinned gold; not a parity requirement |
 
 W1: Format pretty-prints JSON exactly as gold; reply display is bounded at
@@ -174,7 +174,7 @@ to Opus. The consumer and editor height reservation are present, but complete
 macro UI/New-dialog and Ced/Dopus window effects remain open until integration
 and native repetition. No duplicate editor was introduced.
 
-### Visual and live Prefs evidence
+### Visual and live prefs evidence
 
 Debug pair `pair-debug.mcrgH4` has whole-image and all-region SSIM/RMSE
 distortion 0 for Command, About, Shortcuts and Agents. Mesh static details,
@@ -186,7 +186,7 @@ Native menu recapture after repair has exact File/Edit/View/Bus/Macros images.
 The Help difference in the earlier capture is the blinking search caret;
 the release recipe resets its input phase before capturing.
 
-Live Prefs variants cover mode, scheme, style, accent, density, roundness,
+Live prefs variants cover mode, scheme, style, accent, density, roundness,
 font family/weight/size, mono family, text scale, stroke, application overrides,
 auto daylight state and tune.title_control_spacing. Accepted revisions,
 unchanged PIDs, invalid refusal and authority loss/recovery are recorded.
@@ -217,7 +217,7 @@ was fetched and verified before these runs.
 | release-panels.rTqIoa | New/session/expanded u64 tool/refusal: whole and every region 0; windowed activation keeps the existing PID |
 | release-prefs.OkkQg5 | Compact diagnostic absent; seven of nine captured states are exact in every region; invalid input and authority restart checks pass on unchanged PIDs |
 
-The two live Prefs raster cases were inspected on release originals, montage,
+The two live prefs raster cases were inspected on release originals, montage,
 diffs and native UI trees. Font-scale details SSIM/RMSE distortion is
 0.0000456998/0.000657549 (full 0.000025268/0.000488941); the Clear body edge
 is at 682.5 versus 682.46875 logical pixels. Auto overrides header distortion
@@ -278,7 +278,7 @@ accepted shared native_document editor and New macro field support. After
 that merge, macro editor/New-dialog and Ced/Dopus window effects need native
 repetition, followed by the full exact-source release gate and native release
 verification including both Traffic repairs. The release Bus, macro storage
-and execution, repaired menus, live Prefs, compact diagnostic and two raster
+and execution, repaired menus, live prefs, compact diagnostic and two raster
 edge-case checks above are complete. No proposed deviation or C1 waiver is
 pending; the missing integrated capability is not labelled accepted.
 

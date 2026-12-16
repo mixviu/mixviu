@@ -3007,8 +3007,8 @@ mod gui_tests {
     fn require_executable_image_rejects_non_elf_non_shebang() {
         use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("mix-gui-image-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let write_exec = |name: &str, bytes: &[u8]| {
             let p = dir.join(name);
             let mut f = fs::File::create(&p).unwrap();
@@ -3029,7 +3029,6 @@ mod gui_tests {
         assert!(require_executable_image(&bare).is_err());
         // A missing path is not launchable.
         assert!(require_executable_image(&dir.join("nope")).is_err());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The PATH tier's candidates must reach `which` as BARE names.

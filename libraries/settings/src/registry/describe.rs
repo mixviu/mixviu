@@ -2,7 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `settings.describe`, generated from the registry: one entry per key with
 //! its kind and range, default, class, owner, domains, page, label and
-//! version. Prefs builds its controls from it; agents read it as the
+//! version. prefs builds its controls from it; agents read it as the
 //! catalogue.
 use super::{
     Class, DefaultValue, KeyDef, Kind, PLACEHOLDERS, REGISTRY_VERSION, app_domains, constraint,
@@ -10,7 +10,7 @@ use super::{
 };
 use serde_json::{Map, Value, json};
 
-/// The Prefs label id of a key: `settings-` and its literal segments.
+/// The prefs label id of a key: `settings-` and its literal segments.
 pub fn label_id(path: &str) -> String {
     let literal: Vec<&str> = path.split('.').filter(|p| !p.starts_with('<')).collect();
     format!("settings-{}", literal.join("-").replace('_', "-"))

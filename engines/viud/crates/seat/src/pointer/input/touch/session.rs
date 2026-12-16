@@ -50,6 +50,7 @@ fn resync(_loop: &mut Loop, time: u32) {
 }
 
 pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
+    _loop.state.hover.cancel();
     let id = i32::from(event.slot());
     let (nx, ny) = emulate::fraction::<I, _>(event);
     let time = event.time_msec();

@@ -7,12 +7,12 @@ on job.run
   try
     send "prefs" "prefs.section" body={name:"apps_email"} timeout=30
     if $rc==0 then reply(0,"{}");return end
-    if not missing($result) then reply(10,json_encode({message:"Prefs did not open its Email settings"}));return end
+    if not missing($result) then reply(10,json_encode({message:"prefs did not open its Email settings"}));return end
     try
       send "apps" "apps.launch" body={id:"dev.mix.prefs"} timeout=30
-      if $rc!=0 then reply(10,json_encode({message:"Can't open Prefs: no launcher"}));return end
+      if $rc!=0 then reply(10,json_encode({message:"Can't open prefs: no launcher"}));return end
     catch $message
-      if not contains(lower($message),"outcome unknown") then reply(10,json_encode({message:"Can't open Prefs: no launcher"}));return end
+      if not contains(lower($message),"outcome unknown") then reply(10,json_encode({message:"Can't open prefs: no launcher"}));return end
     end
     $until=monotonic()+10
     while monotonic()<$until
@@ -22,8 +22,8 @@ on job.run
       if $rc==0 then reply(0,"{}");return end
       if not missing($result) then break end
     end
-    reply(10,json_encode({message:"Prefs did not open its Email settings"}))
+    reply(10,json_encode({message:"prefs did not open its Email settings"}))
   catch $message
-    reply(10,json_encode({message:"Prefs did not open its Email settings"}))
+    reply(10,json_encode({message:"prefs did not open its Email settings"}))
   end
 end
