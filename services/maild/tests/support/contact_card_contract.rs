@@ -1164,9 +1164,14 @@ async fn one_change_reports_two_dav_departures_and_preserves_migrated_history() 
         assert!(xml.contains("404 Not Found"), "{xml}");
     }
     let destination = sync_carddav(&f, c, &token).await;
-    assert!(destination.contains("moved.vcf") && destination.contains("200 OK"), "{destination}");
+    assert!(
+        destination.contains("moved.vcf") && destination.contains("200 OK"),
+        "{destination}"
+    );
     assert!(!destination.contains("404 Not Found"), "{destination}");
-    let delta = f.call("ContactCard/changes", json!({"sinceState":since})).await;
+    let delta = f
+        .call("ContactCard/changes", json!({"sinceState":since}))
+        .await;
     assert_eq!(delta["updated"], json!([id]));
     assert_eq!(delta["destroyed"], json!([]));
 
@@ -1177,7 +1182,9 @@ async fn one_change_reports_two_dav_departures_and_preserves_migrated_history() 
     )
     .unwrap();
     let remaining: i64 = conn
-        .query_row("SELECT count(*) FROM dav_contact_moves", [], |row| row.get(0))
+        .query_row("SELECT count(*) FROM dav_contact_moves", [], |row| {
+            row.get(0)
+        })
         .unwrap();
     assert_eq!(remaining, 0, "departures follow the changelog lifetime");
 }
