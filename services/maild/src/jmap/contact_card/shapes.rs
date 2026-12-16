@@ -19,8 +19,8 @@ pub(super) fn invalid_properties(card: &Value, previous: Option<&Value>) -> Vec<
                 .map(|(field, _)| field.clone()),
         );
     }
-    let members_changed = previous
-        .is_none_or(|old| old["kind"] != card["kind"] || old["members"] != card["members"]);
+    let members_changed =
+        previous.is_none_or(|old| old["kind"] != card["kind"] || old["members"] != card["members"]);
     if card.get("members").is_some() && card["kind"] != "group" && members_changed {
         invalid.push("members".to_owned());
     }

@@ -910,7 +910,7 @@ async fn copy_preserves_success_when_the_original_cannot_be_destroyed() {
 }
 
 #[tokio::test]
-async fn dav_uid_conflict_and_missing_formatted_name() {
+async fn dav_uid_conflict_is_separate_from_http_preconditions() {
     let f = Fixture::new().await;
     let books = f
         .call(
@@ -929,15 +929,16 @@ async fn dav_uid_conflict_and_missing_formatted_name() {
         )
         .await;
     let id = card["created"]["card"]["id"].as_str().unwrap();
-    let put = |book: &str| {
+    let put = |book: &str, body: &'static str| {
         f.client
             .put(format!("{}/dav/addressbooks/1/{book}/same.vcf", f.url))
             .basic_auth("alice@example.com", Some("password"))
-            .body("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:same\r\nEND:VCARD\r\n")
+            .body(body)
     };
-    assert_eq!(put(b).send().await.unwrap().status(), 409);
+    let valid = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:same\r\nFN:Name\r\nEND:VCARD\r\n";
+    assert_eq!(put(b, valid).send().await.unwrap().status(), 409);
     assert_eq!(
-        put(b)
+        put(b, valid)
             .header("if-match", "*")
             .send()
             .await
@@ -945,9 +946,10 @@ async fn dav_uid_conflict_and_missing_formatted_name() {
             .status(),
         412
     );
-    assert_eq!(put(a).send().await.unwrap().status(), 204);
+    let missing_fn = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:same\r\nEND:VCARD\r\n";
+    assert_eq!(put(a, missing_fn).send().await.unwrap().status(), 422);
     let got = f.call("ContactCard/get", json!({"ids":[id]})).await;
-    assert!(got["list"][0].get("name").is_none(), "{got}");
+    assert_eq!(got["list"][0]["name"]["full"], "Name");
 }
 
 #[tokio::test]

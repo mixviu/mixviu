@@ -580,20 +580,10 @@ fn merge_dav_contact(
     if !stored.is_object() {
         *stored = json!({});
     }
-    if let Some(full) = incoming["name"]["full"].as_str() {
-        if !stored["name"].is_object() {
-            stored["name"] = json!({});
-        }
-        stored["name"]["full"] = full.into();
-    } else if let Some(name) = stored
-        .get_mut("name")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        name.remove("full");
-        if !name.contains_key("components") {
-            stored.as_object_mut().unwrap().remove("name");
-        }
+    if !stored["name"].is_object() {
+        stored["name"] = json!({});
     }
+    stored["name"]["full"] = incoming["name"]["full"].clone();
     stored[davproto::vcard::RAW_VCARD_KEY] = incoming[davproto::vcard::RAW_VCARD_KEY].clone();
     for (property, field, (previous, value)) in [
         ("emails", "address", email),
