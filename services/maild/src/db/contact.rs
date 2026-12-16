@@ -484,6 +484,10 @@ pub async fn conditional_upsert_contact_by_uid(
         }
 
         let existing = read_contact_etag_row(&conn, account_id, &ab, &uid)?;
+        let current_etag = existing.as_ref().map(|(_, tag)| tag.as_str());
+        if !precond.allows(current_etag, existing.is_some()) {
+            return Ok(UpsertOutcome::PreconditionFailed);
+        }
         if existing.is_none() {
             let elsewhere: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=?1 AND uid=?2)",
@@ -491,13 +495,8 @@ pub async fn conditional_upsert_contact_by_uid(
                 |r| r.get(0),
             )?;
             if elsewhere {
-                return Ok(UpsertOutcome::PreconditionFailed);
+                return Ok(UpsertOutcome::ContactUidConflict);
             }
-        }
-        let current_etag = existing.as_ref().map(|(_, e)| e.clone());
-
-        if !precond.allows(current_etag.as_deref(), existing.is_some()) {
-            return Ok(UpsertOutcome::PreconditionFailed);
         }
 
         let tx = conn.unchecked_transaction()?;
@@ -581,10 +580,17 @@ fn merge_dav_contact(
     if !stored.is_object() {
         *stored = json!({});
     }
-    if !stored["name"].is_object() {
-        stored["name"] = json!({});
+    if let Some(full) = incoming["name"]["full"].as_str() {
+        if !stored["name"].is_object() {
+            stored["name"] = json!({});
+        }
+        stored["name"]["full"] = full.into();
+    } else if let Some(name) = stored.get_mut("name").and_then(serde_json::Value::as_object_mut) {
+        name.remove("full");
+        if !name.contains_key("components") {
+            stored.as_object_mut().unwrap().remove("name");
+        }
     }
-    stored["name"]["full"] = incoming["name"]["full"].clone();
     stored[davproto::vcard::RAW_VCARD_KEY] = incoming[davproto::vcard::RAW_VCARD_KEY].clone();
     for (property, field, (previous, value)) in [
         ("emails", "address", email),
@@ -627,6 +633,30 @@ fn merge_dav_contact(
         }
     }
     Ok(())
+}
+
+pub async fn moved_contact_uids(
+    conn: &Arc<Mutex<Connection>>,
+    account: i32,
+    collection: &str,
+    since: i64,
+    until: i64,
+) -> Result<Vec<String>> {
+    let conn = conn.clone();
+    let collection = collection.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let conn = conn.lock().map_err(|error| anyhow::anyhow!("{error}"))?;
+        let mut query = conn.prepare(
+            "SELECT DISTINCT moves.uid FROM changelog AS change
+             JOIN dav_contact_moves AS moves ON moves.change_id = change.id
+             WHERE change.account_id = ?1 AND change.object_type = 'ContactCard'
+             AND moves.collection_id = ?2 AND change.id > ?3 AND change.id <= ?4",
+        )?;
+        Ok(query
+            .query_map(params![account, collection, since, until], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    })
+    .await?
 }
 
 /// Atomically evaluate the precondition and delete a contact by DAV

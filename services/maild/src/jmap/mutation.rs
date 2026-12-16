@@ -41,22 +41,44 @@ pub(super) async fn call(
             let extra = if destroy.is_empty() {
                 None
             } else {
-                Some((
-                    "ContactCard/set".into(),
-                    invoke(
-                        state,
-                        account,
-                        "ContactCard/set",
-                        json!({"destroy":destroy}),
-                    )
-                    .await?,
-                ))
+                let args = json!({
+                    "destroy": destroy,
+                    "ifInState": args["destroyFromIfInState"],
+                });
+                Some(match invoke(state, account, "ContactCard/set", args).await {
+                    Ok(set) => ("ContactCard/set".into(), set),
+                    Err(error) => {
+                        let kind = error
+                            .downcast_ref::<JmapMethodError>()
+                            .map_or("serverFail", |typed| typed.error_type.as_str());
+                        ("error".into(), json!({"type":kind}))
+                    }
+                })
             };
             return Ok((result, extra));
         }
         return Ok((invoke(state, account, method, args).await?, None));
     }
     validate_arguments(method, &args)?;
+    if method == "AddressBook/set" {
+        let result = super::contact_card::call(
+            &state.db,
+            &state.mailstore,
+            account,
+            method,
+            args,
+            Some(ids.clone()),
+        )
+        .await?;
+        if let Some(created) = result["created"].as_object() {
+            for (key, book) in created {
+                if let Some(id) = book["id"].as_str() {
+                    ids.insert(key.clone(), id.to_owned());
+                }
+            }
+        }
+        return Ok((result, None));
+    }
     let creates = args
         .get("create")
         .and_then(Value::as_object)
@@ -79,7 +101,6 @@ pub(super) async fn call(
         "destroy",
         "onSuccessUpdateEmail",
         "onSuccessDestroyEmail",
-        "onSuccessSetIsDefault",
     ] {
         base.as_object_mut()
             .ok_or_else(|| JmapMethodError {
@@ -195,34 +216,9 @@ pub(super) async fn call(
         }
     }
     if !resolved.is_empty() {
-        let mut call = base.clone();
+        let mut call = base;
         call["destroy"] = resolved.into();
         merge(&mut response, invoke(state, account, method, call).await?);
-    }
-    if method == "AddressBook/set"
-        && ["notCreated", "notUpdated", "notDestroyed"]
-            .iter()
-            .all(|k| response[k].as_object().is_none_or(|m| m.is_empty()))
-        && let Some(id) = args["onSuccessSetIsDefault"]
-            .as_str()
-            .and_then(|id| resolve_id(id, ids))
-    {
-        let mut call = base;
-        call["onSuccessSetIsDefault"] = id.into();
-        let mut next = invoke(state, account, method, call).await?;
-        if let Some(updates) = next["updated"].as_object().cloned() {
-            for (id, properties) in updates {
-                if let Some(created) = response["created"]
-                    .as_object_mut()
-                    .and_then(|entries| entries.values_mut().find(|v| v["id"] == id))
-                    && let Some(properties) = properties.as_object()
-                {
-                    created.as_object_mut().unwrap().extend(properties.clone());
-                    next["updated"].as_object_mut().unwrap().remove(&id);
-                }
-            }
-        }
-        merge(&mut response, next);
     }
     let extra = if method == "EmailSubmission/set" {
         // RFC 8621 §7.5: these keys name submissions, not emails. Only a
@@ -349,7 +345,7 @@ async fn invoke(state: &AppState, account: i32, method: &str, args: Value) -> Re
     .await
 }
 
-fn resolve_id(key: &str, ids: &HashMap<String, String>) -> Option<String> {
+pub(super) fn resolve_id(key: &str, ids: &HashMap<String, String>) -> Option<String> {
     match key.strip_prefix('#') {
         Some(key) => ids.get(key).cloned(),
         None => Some(key.to_owned()),
