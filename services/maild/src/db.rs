@@ -100,6 +100,8 @@ pub enum UpsertOutcome {
     PreconditionFailed,
     /// The target collection doesn't exist for this account → 404.
     CollectionMissing,
+    /// The account already has this contact UID in another address book.
+    ContactUidConflict,
     /// The stored representation would exceed the resource size limit → 413.
     PayloadTooLarge,
 }
@@ -538,6 +540,14 @@ CREATE TABLE IF NOT EXISTS dav_tombstones (
     deleted_at      TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_tombstones_acct ON dav_tombstones (account_id, object_type);
+
+-- ContactCard updates can remove a DAV member without destroying the card.
+-- Record each source href at the update's changelog position.
+CREATE TABLE IF NOT EXISTS dav_contact_moves (
+    change_id       INTEGER PRIMARY KEY REFERENCES changelog(id) ON DELETE CASCADE,
+    collection_id   TEXT NOT NULL,
+    uid             TEXT NOT NULL
+);
 
 -- FTS5 for email search
 CREATE VIRTUAL TABLE IF NOT EXISTS emails_fts USING fts5(

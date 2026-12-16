@@ -636,23 +636,35 @@ async fn addressbook_sync(
         live_hrefs.insert(href);
     }
 
-    let destroyed_ids = to_uuids(&changes.destroyed);
-    match crate::db::tombstone::lookup(&state.db.conn, account, "ContactCard", &destroyed_ids).await
+    if parsed
+        .sync_token
+        .as_deref()
+        .is_some_and(|token| !token.is_empty())
     {
-        Ok(tombs) => {
-            for t in tombs {
-                if t.collection_id != book_id {
-                    continue;
-                }
-                let href = format!("/dav/addressbooks/{account}/{book_id}/{}.vcf", t.uid);
-                if !live_hrefs.contains(&href) {
-                    out.push_str(&xml::object_not_found(&href));
-                }
+        let mut removed: std::collections::BTreeSet<_> = db::contact::moved_contact_uids(
+            &state.db.conn,
+            account,
+            book_id,
+            since,
+            changes.new_state.parse()?,
+        )
+        .await?
+        .into_iter()
+        .collect();
+        let destroyed_ids = to_uuids(&changes.destroyed);
+        for tomb in
+            crate::db::tombstone::lookup(&state.db.conn, account, "ContactCard", &destroyed_ids)
+                .await?
+        {
+            if tomb.collection_id == book_id {
+                removed.insert(tomb.uid);
             }
         }
-        Err(e) => {
-            tracing::warn!(target: "maild::dav", error = %e, "sync: tombstone lookup failed");
-            return Err(e);
+        for uid in removed {
+            let href = format!("/dav/addressbooks/{account}/{book_id}/{uid}.vcf");
+            if !live_hrefs.contains(&href) {
+                out.push_str(&xml::object_not_found(&href));
+            }
         }
     }
 

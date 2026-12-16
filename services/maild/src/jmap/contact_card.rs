@@ -8,8 +8,11 @@ use base64::Engine;
 use mds::Mds;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::Read;
 use uuid::Uuid;
+
+mod shapes;
 
 pub(super) const MAX_MEDIA_BYTES: usize = 1024 * 1024;
 const CONTACT_ROWS_SQL: &str = "SELECT id,addressbook_id,uid,
@@ -96,9 +99,8 @@ fn state(c: &Connection, a: i32, kind: &str) -> Result<String> {
     )?
     .to_string())
 }
-fn record(c: &Connection, a: i32, kind: &str, id: &str, change: &str) -> Result<()> {
-    db::changelog::record_tx(c, a, kind, id.parse()?, change)?;
-    Ok(())
+fn record(c: &Connection, a: i32, kind: &str, id: &str, change: &str) -> Result<i64> {
+    Ok(db::changelog::record_tx(c, a, kind, id.parse()?, change)?)
 }
 fn rows(c: &Connection, a: i32, books: bool, include_media: bool) -> Result<Vec<Value>> {
     selected_rows(c, a, books, include_media, None)
@@ -551,9 +553,6 @@ fn validate(v: &Value, books: bool) -> std::result::Result<(), String> {
             return Err("addressBookIds".into());
         }
         davproto::validate_raw_keys(v).map_err(|_| "vCard".to_owned())?;
-        if v.get("media").is_some_and(|v| !v.is_object()) {
-            return Err("media".into());
-        }
     }
     Ok(())
 }
@@ -702,16 +701,26 @@ fn delete_card(c: &Connection, a: i32, v: &Value) -> Result<()> {
         book,
         v["uid"].as_str().unwrap(),
     )?;
-    record(c, a, "ContactCard", id, "destroyed")
+    record(c, a, "ContactCard", id, "destroyed")?;
+    Ok(())
 }
+
+fn book_ref(key: &str, response: &Value, ids: &HashMap<String, String>) -> Option<String> {
+    key.strip_prefix('#')
+        .and_then(|key| response["created"][key]["id"].as_str())
+        .map(str::to_owned)
+        .or_else(|| super::mutation::resolve_id(key, ids))
+}
+
 fn set(
     c: &Connection,
     a: i32,
     args: &Value,
-    books: bool,
+    book_refs: Option<&HashMap<String, String>>,
     blob_dir: &std::path::Path,
     ms: &SqliteMailStore,
 ) -> Result<Value> {
+    let books = book_refs.is_some();
     for op in ["create", "update"] {
         if let Some(value) = args.get(op).filter(|value| !value.is_null())
             && !value.is_object()
@@ -754,7 +763,18 @@ fn set(
         ("update", "updated", "notUpdated"),
     ] {
         if let Some(entries) = args[op].as_object() {
-            for (key, p) in entries {
+            for (requested, p) in entries {
+                let resolved;
+                let key = if let Some(refs) = book_refs.filter(|_| op == "update") {
+                    let Some(id) = book_ref(requested, &r, refs) else {
+                        fail(&mut r, errors, requested, "notFound", "id");
+                        continue;
+                    };
+                    resolved = id;
+                    &resolved
+                } else {
+                    requested
+                };
                 let Some(properties) = p.as_object() else {
                     fail(
                         &mut r,
@@ -829,6 +849,13 @@ fn set(
                 if let Err(f) = validate(&v, books) {
                     fail(&mut r, errors, key, "invalidProperties", &f);
                     continue;
+                }
+                if !books {
+                    let invalid = shapes::invalid_properties(&v, current);
+                    if !invalid.is_empty() {
+                        r[errors][key] = json!({"type":"invalidProperties","properties":invalid});
+                        continue;
+                    }
                 }
                 let changes_media = properties
                     .keys()
@@ -923,13 +950,25 @@ fn set(
                 };
                 match result {
                     Ok(_) => {
-                        record(
+                        let change_id = record(
                             c,
                             a,
                             kind,
                             &id,
                             if op == "create" { "created" } else { "updated" },
                         )?;
+                        if !books
+                            && let Some(old_book) = current
+                                .and_then(|card| card["addressBookIds"].as_object())
+                                .and_then(|books| books.keys().next())
+                            && v["addressBookIds"].get(old_book).is_none()
+                        {
+                            c.execute(
+                                "INSERT INTO dav_contact_moves (change_id, collection_id, uid)
+                                 VALUES (?1, ?2, ?3)",
+                                params![change_id, old_book, v["uid"].as_str()],
+                            )?;
+                        }
                         v["id"] = id.clone().into();
                         r[bucket][key] = if op == "create" {
                             if books {
@@ -956,11 +995,21 @@ fn set(
     }
     if let Some(ids) = args["destroy"].as_array() {
         let mut seen = std::collections::HashSet::new();
-        for key in ids
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|id| seen.insert(*id))
-        {
+        for requested in ids.iter().filter_map(Value::as_str) {
+            let resolved;
+            let key = if let Some(refs) = book_refs {
+                let Some(id) = book_ref(requested, &r, refs) else {
+                    fail(&mut r, "notDestroyed", requested, "notFound", "id");
+                    continue;
+                };
+                resolved = id;
+                resolved.as_str()
+            } else {
+                requested
+            };
+            if !seen.insert(key.to_owned()) {
+                continue;
+            }
             let Some(v) = all.iter().find(|v| v["id"] == key) else {
                 fail(&mut r, "notDestroyed", key, "notFound", "id");
                 continue;
@@ -994,17 +1043,14 @@ fn set(
             r["destroyed"].as_array_mut().unwrap().push(key.into());
         }
     }
-    if books {
+    if let Some(refs) = book_refs {
         let succeeded = ["notCreated", "notUpdated", "notDestroyed"]
             .iter()
             .all(|k| r[k].as_object().is_some_and(|errors| errors.is_empty()));
-        let mut target = args["onSuccessSetIsDefault"]
+        let target = args["onSuccessSetIsDefault"]
             .as_str()
             .filter(|_| succeeded)
-            .map(str::to_owned);
-        if let Some(key) = target.as_ref().and_then(|s| s.strip_prefix('#')) {
-            target = r["created"][key]["id"].as_str().map(str::to_owned);
-        }
+            .and_then(|key| book_ref(key, &r, refs));
         let list = rows(c, a, true, false)?;
         let target = target
             .filter(|id| list.iter().any(|v| v["id"] == id.as_str()))
@@ -1107,6 +1153,7 @@ pub async fn call(
     a: i32,
     method: &str,
     args: Value,
+    book_refs: Option<HashMap<String, String>>,
 ) -> Result<Value> {
     if !args.is_object() {
         return Err(error("invalidArguments", "arguments"));
@@ -1116,6 +1163,17 @@ pub async fn call(
             if !args[key].is_string() {
                 return Err(error("invalidArguments", key));
             }
+        }
+        for key in ["ifInState", "ifFromInState", "destroyFromIfInState"] {
+            if !args[key].is_null() && !args[key].is_string() {
+                return Err(error("invalidArguments", key));
+            }
+        }
+        if args
+            .get("onSuccessDestroyOriginal")
+            .is_some_and(|value| !value.is_boolean())
+        {
+            return Err(error("invalidArguments", "onSuccessDestroyOriginal"));
         }
         if let Some(entries) = args.get("create").filter(|v| !v.is_null())
             && !entries
@@ -1136,7 +1194,7 @@ pub async fn call(
         let result = match method.split('/').nth(1).unwrap_or("") {
             "get" => get(&tx, a, &args, books),
             "query" => query(&tx, a, &args),
-            "set" => set(&tx, a, &args, books, &blob_dir, &ms),
+            "set" => set(&tx, a, &args, book_refs.as_ref(), &blob_dir, &ms),
             "queryChanges" => query_changes(&tx, a, &args),
             "copy" => copy(&tx, a, &args, &blob_dir, &ms),
             _ => Err(error("unknownMethod", &method)),
@@ -1197,7 +1255,7 @@ fn copy(
         c,
         a,
         &json!({"create":creates,"ifInState":args["ifInState"]}),
-        false,
+        None,
         blob_dir,
         ms,
     )?;

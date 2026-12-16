@@ -123,6 +123,7 @@ async fn put_event(
         }
         Ok(UpsertOutcome::PreconditionFailed) => precondition_failed(),
         Ok(UpsertOutcome::CollectionMissing) => super::not_found(),
+        Ok(UpsertOutcome::ContactUidConflict) => StatusCode::CONFLICT.into_response(),
         Ok(UpsertOutcome::PayloadTooLarge) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(e) => {
             tracing::warn!(target: "maild::dav", error = %e, "PUT: upsert failed");
@@ -184,6 +185,7 @@ async fn put_contact(
         }
         Ok(UpsertOutcome::PreconditionFailed) => precondition_failed(),
         Ok(UpsertOutcome::CollectionMissing) => super::not_found(),
+        Ok(UpsertOutcome::ContactUidConflict) => StatusCode::CONFLICT.into_response(),
         Ok(UpsertOutcome::PayloadTooLarge) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(e) => {
             tracing::warn!(target: "maild::dav", error = %e, "PUT: upsert failed");
