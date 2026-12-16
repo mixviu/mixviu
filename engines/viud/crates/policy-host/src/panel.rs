@@ -640,9 +640,16 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
 }
 
 fn keyboard_seat_refusal(request: &PanelRequest) -> Option<ControlReply> {
-    request.seat.as_deref().filter(|seat| *seat != "human").map(|seat| {
-        ControlReply::refused("seat_unavailable", json!({"seat": seat, "hint": {"seat": "human"}}))
-    })
+    request
+        .seat
+        .as_deref()
+        .filter(|seat| *seat != "human")
+        .map(|seat| {
+            ControlReply::refused(
+                "seat_unavailable",
+                json!({"seat": seat, "hint": {"seat": "human"}}),
+            )
+        })
 }
 
 #[test]
