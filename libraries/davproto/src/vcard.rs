@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-//! JSContact (RFC 9553) → vCard 4.0 (RFC 6350) emit.
-//!
-//! v1 maps the indexed fields (UID, FN, EMAIL, ORG) plus a JSContact
-//! `name.full` fallback for FN. Multi-valued emails/phones and structured
-//! N are a later refinement; the JSContact payload is the authority and is
-//! preserved verbatim in storage. Built by hand (the mapped field set is
-//! small and the escaping is well-defined) rather than pulling a builder
-//! dep; the `vcard4` *parser* arrives with the M3 write path.
+//! JSContact (RFC 9553) ↔ vCard 4.0 (RFC 6350) conversion.
+//! Mapped fields include the structured name; unmapped properties survive
+//! DAV PUTs in the verbatim vCard stash.
+
+use std::collections::HashSet;
 
 /// Key under which a DAV PUT stashes the client's **verbatim** vCard in
 /// the stored JSContact `data`, for a lossless GET round-trip. JMAP-
@@ -68,6 +65,9 @@ pub fn contact_to_vcf(
         .or_else(|| jscontact_full_name(data))
         .unwrap_or(uid);
     lines.push(format!("FN:{}", esc(fn_val)));
+    if let Some(name) = structured_name(data) {
+        lines.push(format!("N:{name}"));
+    }
 
     if let Some(e) = email {
         lines.push(format!("EMAIL:{}", esc(e)));
@@ -122,6 +122,126 @@ fn unesc(s: &str) -> String {
     o
 }
 
+const NAME_KINDS: [&str; 7] = [
+    "surname",
+    "given",
+    "given2",
+    "title",
+    "credential",
+    "surname2",
+    "generation",
+];
+
+// Keep escape pairs intact until both levels of N's grammar have been split.
+fn split_escaped(value: &str, delimiter: char) -> Vec<&str> {
+    let mut start = 0;
+    let mut escaped = false;
+    let mut parts = Vec::new();
+    for (i, c) in value.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == delimiter {
+            parts.push(&value[start..i]);
+            start = i + c.len_utf8();
+        }
+    }
+    parts.push(&value[start..]);
+    parts
+}
+
+fn parse_name(value: &str) -> Vec<serde_json::Value> {
+    let fields: Vec<Vec<String>> = split_escaped(value, ';')
+        .into_iter()
+        .take(NAME_KINDS.len())
+        .map(|field| {
+            split_escaped(field, ',')
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .map(unesc)
+                .collect()
+        })
+        .collect();
+    fields
+        .iter()
+        .zip(NAME_KINDS)
+        .flat_map(|(values, kind)| {
+            // RFC 9555 §2.5.5. Prefer the explicit extended field to its
+            // backwards-compatible copy in the legacy field.
+            let preferred = match kind {
+                "surname" => fields.get(5),
+                "credential" => fields.get(6),
+                _ => None,
+            }
+            .map(|field| field.iter().map(String::as_str).collect::<HashSet<_>>());
+            values
+                .iter()
+                .filter(move |value| {
+                    !preferred
+                        .as_ref()
+                        .is_some_and(|field| field.contains(value.as_str()))
+                })
+                .map(move |value| serde_json::json!({"kind":kind,"value":value}))
+        })
+        .collect()
+}
+
+fn structured_name(data: &serde_json::Value) -> Option<String> {
+    let components = data["name"]["components"].as_array()?;
+    let mut fields = NAME_KINDS.map(|kind| {
+        components
+            .iter()
+            .filter(|c| c["kind"] == kind)
+            .filter_map(|c| c["value"].as_str())
+            .map(esc)
+            .collect::<Vec<_>>()
+    });
+    let extended = !fields[5].is_empty() || !fields[6].is_empty();
+    for (legacy, extra) in [(0, 5), (4, 6)] {
+        let compatibility = fields[extra].clone();
+        fields[legacy].extend(compatibility);
+    }
+    let count = if extended { NAME_KINDS.len() } else { 5 };
+    Some(
+        fields[..count]
+            .iter()
+            .map(|values| values.join(","))
+            .collect::<Vec<_>>()
+            .join(";"),
+    )
+}
+
+/// Synchronise N after a structured name edit, preserving unrelated properties.
+/// An absent components array removes N; an empty array emits five empty fields.
+pub fn patch_name(raw: &str, data: &serde_json::Value) -> String {
+    let name = structured_name(data);
+    let mut out = Vec::new();
+    let mut written = false;
+    for line in unfold(raw).lines() {
+        let line = line.trim_end_matches('\r');
+        let prop = line.split([';', ':']).next().unwrap_or("");
+        let prop = prop.rsplit('.').next().unwrap_or(prop);
+        if prop.eq_ignore_ascii_case("N") {
+            if !written && let Some(value) = &name {
+                let header = line.split_once(':').map(|(h, _)| h).unwrap_or("N");
+                out.push(format!("{header}:{value}"));
+                written = true;
+            }
+        } else {
+            if prop.eq_ignore_ascii_case("END")
+                && !written
+                && let Some(value) = &name
+            {
+                out.push(format!("N:{value}"));
+                written = true;
+            }
+            out.push(line.to_string());
+        }
+    }
+    out.join("\r\n") + "\r\n"
+}
+
 /// Parse an incoming vCard, extracting UID / FN / EMAIL / ORG (first of
 /// each) and stashing the verbatim body under [`RAW_VCARD_KEY`]. Only the
 /// mapped fields are interpreted; everything else survives via the raw
@@ -133,6 +253,7 @@ pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
     let mut email = None;
     let mut company = None;
     let mut phone = None;
+    let mut name = None;
 
     for raw_line in unfolded.lines() {
         let line = raw_line.trim_end_matches('\r');
@@ -145,11 +266,13 @@ pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
         let prop = name_and_params
             .split(';')
             .next()
+            .and_then(|name| name.rsplit('.').next())
             .unwrap_or("")
             .to_ascii_uppercase();
         match prop.as_str() {
             "UID" if uid.is_none() => uid = Some(unesc(value)),
             "FN" if full_name.is_none() => full_name = Some(unesc(value)),
+            "N" if name.is_none() => name = Some(parse_name(value)),
             "EMAIL" if email.is_none() => email = Some(unesc(value)),
             // ORG is `;`-structured (Company;Unit;…); take the first field.
             "ORG" if company.is_none() => {
@@ -171,6 +294,9 @@ pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
     }
     if let Some(n) = &full_name {
         data["name"] = serde_json::json!({ "full": n });
+    }
+    if let Some(components) = name.filter(|components| !components.is_empty()) {
+        data["name"]["components"] = serde_json::json!(components);
     }
     if let Some(p) = &phone {
         // JSContact phones map, so primary_phone() finds it structurally.
@@ -330,6 +456,27 @@ fn jscontact_full_name(data: &serde_json::Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_name_preserves_component_order_and_extended_values() {
+        let surnames: Vec<_> = (0..6_000).map(|n| format!("Surname{n}")).collect();
+        let extended: Vec<_> = surnames.iter().skip(1).step_by(2).rev().cloned().collect();
+        let name = format!(
+            "{};Ava;;;PhD,Jr.;{};Jr.",
+            surnames.join(","),
+            extended.join(",")
+        );
+        let component = |kind: &str, value: &str| serde_json::json!({"kind":kind,"value":value});
+        let expected: Vec<_> = surnames
+            .iter()
+            .step_by(2)
+            .map(|value| component("surname", value))
+            .chain([component("given", "Ava"), component("credential", "PhD")])
+            .chain(extended.iter().map(|value| component("surname2", value)))
+            .chain([component("generation", "Jr.")])
+            .collect();
+        assert_eq!(parse_name(&name), expected);
+    }
 
     #[test]
     fn retired_vcard_key_errors_before_raw_or_field_fallback() {

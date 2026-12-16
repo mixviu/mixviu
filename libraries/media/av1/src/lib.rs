@@ -4,7 +4,7 @@ use rav1e::prelude::*;
 use std::sync::Arc;
 mod decoder;
 pub mod reference;
-pub use decoder::{DecodedFrame, Decoder};
+pub use decoder::{DecodedFrame, Decoder, StillPicture, decode_still};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Target {
@@ -281,6 +281,26 @@ mod tests {
         assert!(enc.finish().unwrap().is_empty());
         assert!(enc.submit(&prepared).is_err());
     }
+
+    #[test]
+    fn still_side_limit_rejects_a_sequence_within_the_pixel_budget() {
+        let mut enc = Encoder::new(settings()).unwrap();
+        let src = media_frame::Bgra::solid(32, 32, [0, 0, 0, 255])
+            .unwrap()
+            .to_yuv420();
+        let prepared = enc.prepare(&src).unwrap();
+        let mut packets = enc.submit(&prepared).unwrap();
+        packets.extend(enc.finish().unwrap());
+        let bytes = &packets[0].data;
+        let picture = decode_still(&[], bytes, 32, 32 * 32).unwrap();
+        assert_eq!((picture.width, picture.height), (32, 32));
+        let error = decode_still(&[], bytes, 31, 32 * 32).err().unwrap();
+        assert_eq!(
+            error.0,
+            "UNSUPPORTED_AV1_SEQUENCE: exceeds still image limits"
+        );
+    }
+
     #[test]
     fn empty_finish() {
         let mut enc = Encoder::new(settings()).unwrap();

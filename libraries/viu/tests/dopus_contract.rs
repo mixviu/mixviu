@@ -73,7 +73,7 @@ fn retained_mix_filesystem_config_form_and_effect_checks_use_native_primitives()
 #[test]
 fn mix_chooser_renders_filters_choices_and_pins_replace_acceptance() {
     let dir = tempfile::tempdir().unwrap();
-    let existing = dir.path().join("existing.txt");
+    let existing = dir.path().join("existing.TAR.gz");
     std::fs::write(&existing, "retained").unwrap();
     std::fs::write(dir.path().join("ignore.png"), "png").unwrap();
     std::fs::create_dir(dir.path().join("folder")).unwrap();
@@ -84,7 +84,7 @@ fn mix_chooser_renders_filters_choices_and_pins_replace_acceptance() {
         wake.clone(),
     )
     .unwrap();
-    let opened=service.command("choose",&json!({"mode":"save","current_folder":dir.path(),"current_name":"existing.txt","filters":[{"name":"Text","patterns":["*.txt"],"mime_types":[]}],"choices":[{"id":"encoding","label":"Encoding","options":[{"id":"utf8","label":"UTF-8"},{"id":"ascii","label":"ASCII"}],"default":"utf8"}]}),"test");
+    let opened=service.command("choose",&json!({"mode":"save","current_folder":dir.path(),"current_name":"existing.TAR.gz","filters":[{"name":"Archives","patterns":["*.gz","*.tar.gz"],"mime_types":[]}],"choices":[{"id":"encoding","label":"Encoding","options":[{"id":"utf8","label":"UTF-8"},{"id":"ascii","label":"ASCII"}],"default":"utf8"}]}),"test");
     let id = opened["body"]["request"].as_str().unwrap();
     let request = service.prepared()[id].open.request.body().unwrap();
     service.command("ready", &json!({"request":id}), "host");
@@ -107,6 +107,7 @@ fn mix_chooser_renders_filters_choices_and_pins_replace_acceptance() {
         )
         .unwrap();
     let model = wait(&worker, &mut jobs, seq).0.model.unwrap();
+    assert_eq!(model["focus"], json!({"id":"name","selection":[0,8]}));
     assert_eq!(
         model["values"]["files"]["rows"].as_array().unwrap().len(),
         2

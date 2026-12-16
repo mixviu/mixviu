@@ -306,6 +306,9 @@ impl State {
         }
     }
     fn wake(&self) {
+        if self.window_menu.is_some() {
+            self.wake_window_menu();
+        }
         for wake in &self.wakes {
             wake();
         }
@@ -472,6 +475,26 @@ impl State {
             .min_by_key(|(accepted, name, _)| (*accepted, name.to_string()))
             .map(|(_, name, content)| (name, content))
     }
+
+    fn bar_inset(&self, output: &str, edge: edges::Edge, respect_reservation: bool) -> i32 {
+        let name = edge.as_str();
+        let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
+            return 0;
+        };
+        let snap = panel.snapshot();
+        if !snap.mapped
+            || (respect_reservation && snap.exclusive_zone_px > 0.0)
+            || self.effective_page(output, name).is_none()
+        {
+            return 0;
+        }
+        let gap = self
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap().min(i32::MAX as u32) as i32);
+        // Keep popups clear of the full bar while it opens or closes.
+        (snap.thickness_px as i32).saturating_add(gap)
+    }
 }
 enum Outgoing {
     #[cfg(test)]
@@ -560,6 +583,13 @@ impl LayerProgram for Program {
                 .as_f64()
             })
             .unwrap_or(0.0) as f32;
+        let edge = shell_edge(&self.edge).expect("panel edge");
+        let side = matches!(edge, edges::Edge::Left | edges::Edge::Right);
+        let before_inset = if side {
+            0
+        } else {
+            state.bar_inset(output, edge, false)
+        };
         let now = state.started.elapsed();
         state.fit_panel(output, &self.edge, content.map(|(name, _)| name), minimum);
         let model = state.panel(output, &self.edge);
@@ -570,12 +600,30 @@ impl LayerProgram for Program {
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        let edge = shell_edge(&self.edge).expect("panel edge");
         let gap = state
             .preferences
             .record(edge)
             .map_or(0, |r| r.preference.gap());
-        let layout = edges::panel_layout(edge, &snap, gap, has_content);
+        let mut layout = edges::panel_layout(edge, &snap, gap, has_content);
+        if side
+            && state
+                .holds
+                .get(&(output.into(), self.edge.clone()))
+                .is_some_and(|hold| hold.page.is_some())
+        {
+            layout.margin.0 =
+                layout
+                    .margin
+                    .0
+                    .saturating_add(state.bar_inset(output, edges::Edge::Top, true));
+            layout.margin.2 =
+                layout
+                    .margin
+                    .2
+                    .saturating_add(state.bar_inset(output, edges::Edge::Bottom, true));
+        } else if !side && before_inset != state.bar_inset(output, edge, false) {
+            state.wake();
+        }
         state.observe_panels();
         if mode_changed {
             state.bus_wake.notify_one();
@@ -606,7 +654,7 @@ impl LayerProgram for Program {
             input_regions: None,
             visible: has_content && snap.mapped,
             exclusive_zone: Some(layout.exclusive_zone),
-            size: Some(if self.edge == "left" || self.edge == "right" {
+            size: Some(if side {
                 (snap.thickness_px as u32, 0)
             } else {
                 (0, snap.thickness_px as u32)

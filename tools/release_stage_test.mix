@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $mix = env("MIX_TEST_MIX_EXE", "/usr/local/bin/mix")
+$key_out = env("MIX_TRY_LAB_KEY_DIR","")
 if uid() == 0 then
-  print(run_argv_must(["runuser","-u","nobody","--",$mix,realpath(script_path())], {timeout:30,env:{MIX_TEST_MIX_EXE:$mix,GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"safe.directory",GIT_CONFIG_VALUE_0:cwd()}}))
+  print(run_argv_must(["runuser","-u","nobody","--",$mix,realpath(script_path())], {timeout:60,env:{MIX_TEST_MIX_EXE:$mix,MIX_TRY_LAB_KEY_DIR:$key_out,GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"safe.directory",GIT_CONFIG_VALUE_0:cwd()}}))
   exit(0)
 end
 if which("ssh-keygen") == nil then
@@ -15,29 +16,46 @@ fn invoke($mix, $argv)
   print($r.stdout .. $r.stderr)
   return $r.stdout
 end
+fn check_release_directory_modes($prefix)
+  $dest = read_link($prefix)
+  for $dir in [dirname($dest),$dest]
+    if stat($dir).perm != 0o755 then raise("TEST","release directory is not mode 0755: " .. $dir) end
+  end
+  for $path in walk($dest,{include_dirs:true,follow_symlinks:false,strict:true})
+    $st = stat($path,{follow_symlinks:false})
+    if $st.is_dir and $st.perm != 0o755 then raise("TEST","release directory is not mode 0755: " .. $path) end
+  end
+end
 try
   -- PATH shims are confined to this fixture process and refuse mutations.
   mkdir($tmp .. "/shim")
   $fixture_pkg = load_data("etc/release/deps.conf.mix").desktop[0]
-  write_file($tmp .. "/shim/ldd", "#!" .. $mix .. "\nprint(\"libc.so.6 => /usr/lib/libc.so.6 (0x0)\")\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[0])) then print(\"fixture => \" .. args()[0] .. \" (0x0)\") end\n")
-  write_file($tmp .. "/shim/pacman", "#!" .. $mix .. "\nif args()[0] == \"-Qoq\" then\n  print(if ends_with(args()[1],\"/libc.so.6\") then \"glibc\" else " .. json_encode($fixture_pkg) .. " end)\n  exit(0)\nend\nif args()[0] == \"-T\" then\n  if is_file(" .. json_encode($tmp .. "/missing") .. ") then print(" .. json_encode($fixture_pkg) .. "); exit(127) end\n  exit(0)\nend\nraise(\"TEST\",\"fixture refuses package mutations\")\n")
+  write_file($tmp .. "/shim/ldd", "#!" .. $mix .. "\nprint(\"libc.so.6 => /usr/lib/libc.so.6 (0x0)\")\nif basename(args()[0]) == \"mix\" then print(\"/lib64/ld-linux-x86-64.so.2 => /usr/lib/ld-linux-x86-64.so.2 (0x0)\") end\nif basename(args()[0]) == \"mixd\" then print(\"/usr/lib/ld-linux-x86-64.so.2 (0x0)\") end\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[0])) then print(\"fixture => \" .. args()[0] .. \" (0x0)\") end\n")
+  write_file($tmp .. "/shim/pacman", "#!" .. $mix .. "\nif args()[0] == \"-Qoq\" then\n  print(if contains([\"libc.so.6\",\"ld-linux-x86-64.so.2\"],basename(args()[1])) then \"glibc\" else " .. json_encode($fixture_pkg) .. " end)\n  exit(0)\nend\nif args()[0] == \"-T\" then\n  if is_file(" .. json_encode($tmp .. "/missing") .. ") then print(" .. json_encode($fixture_pkg) .. "); exit(127) end\n  exit(0)\nend\nraise(\"TEST\",\"fixture refuses package mutations\")\n")
   chmod($tmp .. "/shim/ldd",0o755)
-  write_file($tmp .. "/shim/readelf", "#!" .. $mix .. "\nprint(\" 0x1 (NEEDED) Shared library: [libc.so.6]\")\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[1])) then print(\" 0x1 (NEEDED) Shared library: [fixture]\") end\n")
+  write_file($tmp .. "/shim/readelf", "#!" .. $mix .. "\nprint(\" 0x1 (NEEDED) Shared library: [libc.so.6]\")\nif contains([\"mix\",\"mixd\"],basename(args()[1])) then print(\" 0x1 (NEEDED) Shared library: [ld-linux-x86-64.so.2]\") end\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[1])) then print(\" 0x1 (NEEDED) Shared library: [fixture]\") end\n")
   chmod($tmp .. "/shim/readelf",0o755)
   chmod($tmp .. "/shim/pacman",0o755)
   export PATH = $tmp .. "/shim:" .. env("PATH")
   mkdir($tmp .. "/bin")
+  write_file($tmp .. "/bin/mix-static", "static bootstrap fixture")
   for $b in load_data("tools/release-set.conf.mix").binaries write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
   write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\nnoded fixture\")\n")
   chmod($tmp .. "/bin/mixd",0o755)
   run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$tmp .. "/key"])
-  write_file($tmp .. "/allowed_signers", "release@mixviu namespaces=\"mixviu-release\" " .. trim(read_file($tmp .. "/key.pub")) .. "\n")
+  $pub = join(slice(split(trim(read_file($tmp .. "/key.pub"))," "),0,2)," ")
+  write_file($tmp .. "/allowed_signers", "release@mixviu namespaces=\"mixviu-release\" " .. $pub .. "\n")
   write_file($tmp .. "/sign.mix", "#!" .. $mix .. "\nprint(run_argv_must([\"ssh-keygen\",\"-Y\",\"sign\",\"-f\"," .. json_encode($tmp .. "/key") .. ",\"-n\",\"mixviu-release\",args()[0]]))\n")
   chmod($tmp .. "/sign.mix",0o755)
   mkdir($tmp .. "/bundle/share/mixviu/licenses",{parents:true})
   write_file($tmp .. "/bundle/share/mixviu/THIRD-PARTY-NOTICES","fixture notices")
   write_file($tmp .. "/bundle/share/mixviu/licenses/fixture","fixture licence")
   write_file($tmp .. "/bundle/app-fixture","desktop")
+  chmod($tmp .. "/bundle",0o700)
+  chmod($tmp .. "/bundle/share/mixviu/licenses",0o700)
+  chmod($tmp .. "/bundle/app-fixture",0o640)
+  $units = require("bundle_units.mix")
+  $units.install($tmp .. "/bundle",lines(run_argv_must(["git","ls-files"])))
   tar_pack($tmp .. "/bundle",$tmp .. "/apps.tar",{codec:"none"})
   $stage = ["tools/release_stage.mix","--version","1.0.0-preview.1","--bin",$tmp .. "/bin","--apps",$tmp .. "/apps.tar","--sign-cmd",$tmp .. "/sign.mix","--out"]
   invoke($mix,concat($stage,[$tmp .. "/assets"]))
@@ -45,6 +63,18 @@ try
   if read_file($tmp .. "/assets/SHA256SUMS") != read_file($tmp .. "/again/SHA256SUMS") then raise("TEST","non-deterministic release") end
   $install = [$tmp .. "/assets/install.mix","--from",$tmp .. "/assets","--trust",$tmp .. "/allowed_signers","--prefix",$tmp .. "/prefix","--yes"]
   $sums = read_file($tmp .. "/assets/SHA256SUMS")
+  $manifest = load_data($tmp .. "/assets/MANIFEST.conf.mix")
+  for $asset in [{name:"mix-static-1.0.0-preview.1-x86_64-linux",src:$tmp .. "/bin/mix-static"},
+                 {name:"try-mixviu.mix",src:"share/quickstart/try-mixviu.mix"}]
+    $hash = hash_file($asset.src,"sha256")
+    $rows = filter($manifest.members,fn($m)= $m.path == $asset.name)
+    if len($rows) != 1 or $rows[0].archive != nil or $rows[0].sha256 != $hash then
+      raise("TEST","Invalid standalone manifest entry for " .. $asset.name)
+    end
+    if not contains($sums,$hash .. "  " .. $asset.name .. "\n") then
+      raise("TEST","Missing signed checksum for " .. $asset.name)
+    end
+  end
   $sig = read_file($tmp .. "/assets/SHA256SUMS.sig")
   -- A changed checksum list must fail before creating any installation.
   write_file($tmp .. "/assets/SHA256SUMS", $sums .. "tampered\n")
@@ -56,18 +86,44 @@ try
   $r = run_argv(concat([$mix],$install))
   if $r.ok or not contains($r.stderr,"SIGNATURE") or exists($tmp .. "/prefix.versions") then raise("TEST","wrong namespace accepted") end
   write_file($tmp .. "/assets/SHA256SUMS.sig", $sig)
+  $quickstart = ["share/quickstart/try-mixviu.mix","--dry-run","--test-root",$tmp .. "/host","--headless-host","--release-dir",$tmp .. "/assets","--trust-file",$tmp .. "/allowed_signers"]
+  mkdir($tmp .. "/host/etc",{parents:true})
+  mkdir($tmp .. "/host/sys/class/tty/tty0",{parents:true})
+  write_file($tmp .. "/host/etc/os-release","ID=debian\n")
+  write_file($tmp .. "/host/sys/class/tty/tty0/active","tty1\n")
+  $plan = invoke($mix,$quickstart)
+  if not contains($plan,"WARNING: LOCAL RELEASE TEST") or not contains($plan,"Headless host:") or exists($tmp .. "/host/var") then
+    raise("TEST","local release dry run missed its warning, headless mode or read-only guarantee")
+  end
+  $half = run_argv(concat([$mix],slice($quickstart,0,len($quickstart)-2)))
+  if $half.ok or not contains($half.stderr,"Supply both") then raise("TEST","unpaired local override accepted") end
+  $wrong = concat(slice($quickstart,0,len($quickstart)-1),[$tmp .. "/assets/allowed_signers"])
+  $r = run_argv(concat([$mix],$wrong))
+  if $r.ok or not contains($r.stderr,"SIGNATURE") then raise("TEST","local release accepted the wrong signer") end
+  write_file($tmp .. "/foreign-signers",replace(read_file($tmp .. "/allowed_signers"),"release@mixviu","someone@example.com"))
+  $wrong = concat(slice($quickstart,0,len($quickstart)-1),[$tmp .. "/foreign-signers"])
+  $r = run_argv(concat([$mix],$wrong))
+  if $r.ok or not contains($r.stderr,"TRUST") then raise("TEST","local release accepted the wrong principal") end
   -- Default trust is adjacent to the script, independent of cwd or --from.
   mkdir($tmp .. "/pinned")
   copy($tmp .. "/assets/install.mix",$tmp .. "/pinned/install.mix")
   copy($tmp .. "/allowed_signers",$tmp .. "/pinned/allowed_signers")
   copy($tmp .. "/assets/revoked_signers",$tmp .. "/pinned/revoked_signers")
   invoke($mix,[$tmp .. "/pinned/install.mix","--from",$tmp .. "/assets","--prefix",$tmp .. "/prefix","--yes","--profile","server"])
+  check_release_directory_modes($tmp .. "/prefix")
   if not is_file($tmp .. "/prefix/bin/mix") or is_file($tmp .. "/prefix/bin/viu") or read_link($tmp .. "/prefix/bin/noded") != "mixd" then raise("TEST","server layout") end
   $previous = read_link($tmp .. "/prefix")
   write_file($tmp .. "/missing", "missing")
   $r = run_argv(concat([$mix],concat($install,["--profile","desktop"])))
   if $r.ok or not contains($r.stdout,"sudo pacman -S --needed " .. $fixture_pkg) or read_link($tmp .. "/prefix") != $previous then raise("TEST","missing desktop packages accepted or sudo instruction absent") end
   invoke($mix,concat($install,["--profile","desktop","--skip-deps"]))
+  check_release_directory_modes($tmp .. "/prefix")
+  if stat($tmp .. "/prefix/app-fixture").perm != 0o640 or stat($tmp .. "/prefix/bin/mixd").perm != 0o755 then raise("TEST","installer changed release file modes") end
+  $target = "/share/mixviu/units/session@.target"
+  if is_file($previous .. $target) or read_file($tmp .. "/prefix" .. $target) != read_file("share/session/units/session@.target") then
+    raise("TEST","signed desktop install lost its canonical session target")
+  end
+  print("Installed server and desktop version directories are 0755 and release file modes are preserved")
   remove($tmp .. "/missing")
   if not is_file($tmp .. "/prefix/bin/viu") or not is_file($previous .. "/bin/mix") or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","desktop upgrade") end
   -- Correctly signed but ambiguous checksum lists are still refused.
@@ -86,6 +142,13 @@ try
   if $r.ok or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","corrupt archive changed install") end
   invoke($mix,concat($install,["--remove"]))
   if exists($tmp .. "/prefix",{follow_symlinks:false}) or is_dir($tmp .. "/prefix.versions") then raise("TEST","remove left installation") end
+  if $key_out != "" then
+    copy($tmp .. "/key",$key_out .. "/key")
+    chmod($key_out .. "/key",0o600)
+    copy($tmp .. "/allowed_signers",$key_out .. "/allowed_signers")
+    write_file($key_out .. "/sign.mix",replace(read_file($tmp .. "/sign.mix"),$tmp .. "/key",$key_out .. "/key"))
+    chmod($key_out .. "/sign.mix",0o755)
+  end
 catch $message, $error
   remove_dir($tmp); raise($error.code,$message)
 end

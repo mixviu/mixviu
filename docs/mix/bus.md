@@ -363,13 +363,26 @@ and address it.
 
 ## `emit` — fire-and-forget
 
-`emit <target> <command> [key=value …]` dispatches and returns immediately. No
-reply is awaited and **`$rc`/`$result` are not set** by `emit` — it is a
-statement that yields `nil`, used when you don't care about (or can't get) an
-answer, e.g. publishing to a topic or notifying a service.
+`emit <target> <command> [key=value …]` dispatches a one-way event and returns
+immediately. Event handlers run without sending a reply. Use `send` to call a
+command and get its response. `emit` yields `nil` and leaves **`$rc`/`$result`**
+untouched.
+
+`emit` always sends `type=event` without a request ID. Use `send` for broker
+commands such as `noded.ping`, `topic.subscribe`, and `topic.publish`. The broker
+refuses an event addressed to noded with a request-required error on the
+sender's connection. A Mix `emit` statement does not wait for that error.
+Topic publication uses a request for the publish receipt and fans out the
+inner event without subscriber replies.
+
+With mixed versions, an older sender may still put an ID on an explicit
+event, and an older citizen may answer an ID-less event. Updated brokers
+strip legacy event IDs and drop uncorrelated replies before routing. An
+older outbound broker can still allocate a mesh RPC ID and wait for its
+timeout. The sending node needs the updated broker for one-way mesh routing.
 
 ```mix
-emit noded noded.ping note=hi
+emit reader article.changed body={id:42}
 -- no $rc is written by emit; do not read it after an emit
 print("emitted")
 ```

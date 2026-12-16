@@ -505,6 +505,7 @@ mod tests {
                 headers: Default::default(),
                 reply,
                 close_after_reply: Default::default(),
+                dispatch: Default::default(),
                 delivery: Default::default(),
                 deferred: Default::default(),
             },

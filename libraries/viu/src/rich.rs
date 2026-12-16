@@ -210,6 +210,11 @@ pub fn validate(kind: &str, value: &Value) -> Result<(), String> {
             {
                 return Err("modal form field must be string or null".into());
             }
+            if let Some(selection) = value.get("field_selection")
+                && (!value["field"].is_string() || field_selection(selection).is_none())
+            {
+                return Err("modal form field_selection requires two character offsets".into());
+            }
             if value.get("fields").is_some_and(|f| {
                 f.as_array().is_none_or(|rows| {
                     rows.len() > 32
@@ -1090,6 +1095,16 @@ pub(crate) fn draw(
         }
         _ => ui.colored_label(egui::Color32::RED, "Unsupported rich widget"),
     }
+}
+
+/// Validated `[start, end]` character offsets of a dialog field's initial selection.
+pub(crate) fn field_selection(value: &Value) -> Option<[usize; 2]> {
+    let [start, end] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    let start = usize::try_from(crate::widgets::whole(start)?).ok()?;
+    let end = usize::try_from(crate::widgets::whole(end)?).ok()?;
+    (start <= end).then_some([start, end])
 }
 
 #[cfg(test)]
