@@ -5,6 +5,8 @@
 //! Mapped fields include the structured name; unmapped properties survive
 //! DAV PUTs in the verbatim vCard stash.
 
+use std::collections::HashSet;
+
 /// Key under which a DAV PUT stashes the client's **verbatim** vCard in
 /// the stored JSContact `data`, for a lossless GET round-trip. JMAP-
 /// created contacts have no such key and emit from their fields.
@@ -171,10 +173,15 @@ fn parse_name(value: &str) -> Vec<serde_json::Value> {
                 "surname" => fields.get(5),
                 "credential" => fields.get(6),
                 _ => None,
-            };
+            }
+            .map(|field| field.iter().map(String::as_str).collect::<HashSet<_>>());
             values
                 .iter()
-                .filter(move |value| !preferred.is_some_and(|field| field.contains(*value)))
+                .filter(move |value| {
+                    !preferred
+                        .as_ref()
+                        .is_some_and(|field| field.contains(value.as_str()))
+                })
                 .map(move |value| serde_json::json!({"kind":kind,"value":value}))
         })
         .collect()
@@ -449,6 +456,23 @@ fn jscontact_full_name(data: &serde_json::Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_name_preserves_component_order_and_extended_values() {
+        let surnames: Vec<_> = (0..6_000).map(|n| format!("Surname{n}")).collect();
+        let extended: Vec<_> = surnames.iter().skip(1).step_by(2).rev().cloned().collect();
+        let name = format!("{};Ava;;;PhD,Jr.;{};Jr.", surnames.join(","), extended.join(","));
+        let component = |kind: &str, value: &str| serde_json::json!({"kind":kind,"value":value});
+        let expected: Vec<_> = surnames
+            .iter()
+            .step_by(2)
+            .map(|value| component("surname", value))
+            .chain([component("given", "Ava"), component("credential", "PhD")])
+            .chain(extended.iter().map(|value| component("surname2", value)))
+            .chain([component("generation", "Jr.")])
+            .collect();
+        assert_eq!(parse_name(&name), expected);
+    }
 
     #[test]
     fn retired_vcard_key_errors_before_raw_or_field_fallback() {
