@@ -110,6 +110,10 @@ The Dopus comparison extends the same dispatch with virtual `tree-table`,
 remain in the application controller. Native controls emit typed intents and
 expose current subwidget geometry for Bus input automation.
 
+A `dialog-form` with a text `field` can supply `field_selection: [start, end]`
+to select that range on the field's first focus for the form instance. Offsets
+are zero-based character positions, with an exclusive end.
+
 `dock` allocates application-declared edges and a final fill child. Resizable
 edges use `min_fraction` and `max_fraction` for both native dragging and intent
 admission. `split` owns a divider, bounded ratio and double-click reset. Numeric
