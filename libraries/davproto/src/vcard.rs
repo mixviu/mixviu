@@ -288,7 +288,7 @@ pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
     if let Some(n) = &full_name {
         data["name"] = serde_json::json!({ "full": n });
     }
-    if let Some(components) = name {
+    if let Some(components) = name.filter(|components| !components.is_empty()) {
         data["name"]["components"] = serde_json::json!(components);
     }
     if let Some(p) = &phone {
