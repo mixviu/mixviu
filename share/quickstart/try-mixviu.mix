@@ -45,7 +45,7 @@ fn paths_for($base)
   return {state:$base .. "/var/lib/mixviu-try", root:$base .. "/var/lib/machines/mixviu-try", config:$base .. "/etc/systemd/nspawn/mixviu-try.nspawn", drop:$base .. "/etc/systemd/system/systemd-nspawn@mixviu-try.service.d/80-try.conf"}
 end
 fn change_list($p, $vt)
-  return ["Arch and MixViu desktop under " .. $p.root, "Downloads, verification keys and progress under " .. $p.state,
+  return ["Arch and MixViu desktop under " .. $p.root .. " (with the guest console gettys masked)", "Downloads, verification keys and progress under " .. $p.state,
     "Device binds and host networking in " .. $p.config, "Device permissions in " .. $p.drop,
     "Start mixviu-try and switch to VT" .. to_string($vt) .. "; no automatic start at host boot"]
 end
@@ -278,7 +278,22 @@ fn install_release($p,$version,$source,$trust,$revoked,$release_key)
   return inside($p.root,["/root/release/mix-" .. $version .. "-x86_64-linux","/root/release/install.mix","--profile","desktop","--version",$version,"--from","/root/release","--trust","/root/release/allowed_signers","--yes"])
 end
 
+fn mask_guest_gettys($root)
+  $dir = "/etc/systemd/system"
+  mkdir(guest_path($root,$dir),{parents:true})
+  -- tty0 is available for VT control, but the guest has no login consoles.
+  -- Keep the masks in the guest so removing its root also removes them.
+  for $name in ["getty@.service","getty@tty1.service","autovt@.service","console-getty.service","serial-getty@.service"]
+    $mask = guest_path($root,$dir .. "/" .. $name,false)
+    if exists($mask,{follow_symlinks:false}) and stat($mask,{follow_symlinks:false}).is_symlink and read_link($mask) == "/dev/null" then continue end
+    $temp = $mask .. ".mixviu-try-" .. to_string(pid())
+    symlink("/dev/null",$temp)
+    rename($temp,$mask)
+  end
+end
+
 fn render_units($root,$vt,$graphics_gids,$audio_gids)
+  mask_guest_gettys($root)
   mkdir(guest_path($root,"/etc/mix/session"),{parents:true})
   write_file(guest_path($root,"/etc/mix/node.conf.mix"),data_encode({node:"try",mesh:"example.internal",noded:{account:"mix",listen:[],unix_socket:"/run/mix/session/" .. to_string($vt) .. "/noded/bus.sock"}},true))
   $session = "/run/mix/session/" .. to_string($vt)
@@ -312,6 +327,61 @@ fn render_units($root,$vt,$graphics_gids,$audio_gids)
     "d " .. $session .. "/noded 0711 mix mix -", ""],"\n"))
 end
 
+fn degraded_boot_message($machine,$query)
+  $base = "The machine booted degraded."
+  $next = " Inspect with sudo journalctl -M " .. $machine .. " -b -p err, then run sudo ./mix-static try-mixviu.mix stop and retry start."
+  $failed = $query(["systemctl","-M",$machine,"--failed","--plain","--full","--no-legend","--no-pager"])
+  if not $failed.ok then
+    return $base .. " Failed units unavailable. Run sudo systemctl -M " .. $machine .. " --failed." .. $next
+  end
+  $units = filter(map(lines($failed.stdout),fn($line)=re_split(trim($line),'\s+')[0]),fn($unit)=$unit != nil and $unit != "")
+  if len($units) == 0 then return $base .. " No failed units listed." .. $next end
+  $details = []
+  for $name in $units
+    $journal = $query(["journalctl","-M",$machine,"-b","-u",$name,"-p","err","-n","+1","-o","cat","-q","--no-pager"])
+    $first = if $journal.ok then trim(lines(trim($journal.stdout))[0] ?? "") else "" end
+    push($details,$name .. if $first == "" then " (no journal error available)" else ": " .. $first end)
+  end
+  return $base .. " Failed units: " .. join($details," | ") .. "." .. $next
+end
+
+fn check_getty_masks($dir)
+  for $name in ["getty@.service","getty@tty1.service","autovt@.service","console-getty.service","serial-getty@.service"]
+    $path = $dir .. "/" .. $name
+    if not stat($path,{follow_symlinks:false}).is_symlink or read_link($path) != "/dev/null" then
+      raise("TEST","guest console unit is not masked: " .. $name)
+    end
+  end
+end
+
+fn test_guest_boot($base)
+  $root = $base .. "/fresh-guest"
+  mask_guest_gettys($root)
+  $dir = $root .. "/etc/systemd/system"
+  $before = stat($dir .. "/getty@tty1.service",{follow_symlinks:false}).ino
+  mask_guest_gettys($root)
+  check_getty_masks($dir)
+  if stat($dir .. "/getty@tty1.service",{follow_symlinks:false}).ino != $before then raise("TEST","retry replaced an existing mask") end
+
+  fn boot_probe($argv)
+    if deep_eq($argv,["systemctl","-M","mixviu-try","--failed","--plain","--full","--no-legend","--no-pager"]) then
+      return {ok:true,stdout:"getty@tty1.service loaded failed failed Getty on tty1\nexample.service loaded failed failed Example\n"}
+    end
+    if deep_eq($argv,["journalctl","-M","mixviu-try","-b","-u","getty@tty1.service","-p","err","-n","+1","-o","cat","-q","--no-pager"]) then
+      return {ok:true,stdout:"Failed at step STDIN spawning /usr/bin/agetty: No such file or directory\n"}
+    end
+    if deep_eq($argv,["journalctl","-M","mixviu-try","-b","-u","example.service","-p","err","-n","+1","-o","cat","-q","--no-pager"]) then
+      return {ok:true,stdout:""}
+    end
+    raise("TEST","unexpected boot diagnostic command: " .. join($argv," "))
+  end
+  $message = degraded_boot_message("mixviu-try",fn($argv)=boot_probe($argv))
+  if not contains($message,"getty@tty1.service: Failed at step STDIN") or not contains($message,"example.service (no journal error available)") then
+    raise("TEST","degraded boot report omitted failed units or their first journal error")
+  end
+  print("Guest getty masks and degraded boot report tests PASS")
+end
+
 fn test_guest_resume($base)
   $p = paths_for($base .. "/resume")
   mkdir($p.state,{parents:true})
@@ -332,6 +402,7 @@ fn test_guest_resume($base)
   mkdir($p.root .. "/usr/lib/session-units",{parents:true})
   symlink("../../usr/lib/session-units",$p.root .. "/etc/systemd/system")
   render_units($p.root,$completed.vt,"","")
+  check_getty_masks($p.root .. "/usr/lib/session-units")
   if read_file($p.root .. "/usr/lib/session-units/noded@.service") != "ExecStart=/opt/mix/bin/noded@.service" then
     raise("TEST","resume did not render the installed guest templates")
   end
@@ -370,6 +441,7 @@ try
     $fake = fixture_root(args()[1] ?? "")
     $o = os_release("ID=debian\nVERSION_ID=\"13\"\n# comment\nBAD LINE\n")
     test_guest_resume($fake)
+    test_guest_boot($fake)
     if $o.ID != "debian" or $o.VERSION_ID != "13" or len(keys($o)) != 2 then raise("TEST", "os-release") end
     if not contains(split(packages("arch")," "),"kbd") or not contains(split(packages($o.ID)," "),"systemd-container") then raise("TEST","host prerequisites") end
     if release_age({RELEASE_DATE:"2026-12-01"},date_parse("2026-12-13")) != 12 or release_age($o,time()) != nil then raise("TEST","release age") end
@@ -463,7 +535,7 @@ try
   $unit = "systemd-nspawn@" .. $machine .. ".service"
   if uid() != 0 then refuse("ROOT", "Run " .. join(concat(["sudo","./mix-static","try-mixviu.mix"],if len(args()) == 0 then ["start"] else map(args(),fn($v)=shell_quote($v)) end)," ")) end
   $os = os_release(read_file("/etc/os-release"))
-  $tools = if $action == "start" then ["systemd-nspawn","systemctl","loginctl","uname","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
+  $tools = if $action == "start" then ["systemd-nspawn","systemctl","journalctl","loginctl","uname","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
   if contains(["stop","remove"],$action) then $tools = concat($tools,["chvt","machinectl","rmdir"]) end
   for $tool in $tools
     if which($tool) == nil then refuse("PREREQUISITE", "Missing " .. $tool .. ". Run: " .. packages($os.ID ?? "")) end
@@ -584,9 +656,7 @@ try
       $boot = run_argv(["systemctl","-M",$machine,"is-system-running"],{timeout:5})
       $state = trim($boot.stdout)
       if $state == "degraded" then
-        $failed = run_argv(["systemctl","-M",$machine,"--failed","--no-pager"],{timeout:10})
-        print($failed.stdout .. $failed.stderr)
-        refuse("BOOT","The machine booted degraded. Inspect with sudo journalctl -M mixviu-try -b -p warning, then run sudo ./mix-static try-mixviu.mix stop and retry start")
+        refuse("BOOT",degraded_boot_message($machine,fn($argv)=run_argv($argv,{timeout:10})))
       end
       if $state == "running" then $ready = true; break end
       sleep(1)

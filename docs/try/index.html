@@ -69,7 +69,7 @@ fn paths_for($base)
   return {state:$base .. &quot;/var/lib/mixviu-try&quot;, root:$base .. &quot;/var/lib/machines/mixviu-try&quot;, config:$base .. &quot;/etc/systemd/nspawn/mixviu-try.nspawn&quot;, drop:$base .. &quot;/etc/systemd/system/systemd-nspawn@mixviu-try.service.d/80-try.conf&quot;}
 end
 fn change_list($p, $vt)
-  return [&quot;Arch and MixViu desktop under &quot; .. $p.root, &quot;Downloads, verification keys and progress under &quot; .. $p.state,
+  return [&quot;Arch and MixViu desktop under &quot; .. $p.root .. &quot; (with the guest console gettys masked)&quot;, &quot;Downloads, verification keys and progress under &quot; .. $p.state,
     &quot;Device binds and host networking in &quot; .. $p.config, &quot;Device permissions in &quot; .. $p.drop,
     &quot;Start mixviu-try and switch to VT&quot; .. to_string($vt) .. &quot;; no automatic start at host boot&quot;]
 end
@@ -302,7 +302,22 @@ fn install_release($p,$version,$source,$trust,$revoked,$release_key)
   return inside($p.root,[&quot;/root/release/mix-&quot; .. $version .. &quot;-x86_64-linux&quot;,&quot;/root/release/install.mix&quot;,&quot;--profile&quot;,&quot;desktop&quot;,&quot;--version&quot;,$version,&quot;--from&quot;,&quot;/root/release&quot;,&quot;--trust&quot;,&quot;/root/release/allowed_signers&quot;,&quot;--yes&quot;])
 end
 
+fn mask_guest_gettys($root)
+  $dir = &quot;/etc/systemd/system&quot;
+  mkdir(guest_path($root,$dir),{parents:true})
+  -- tty0 is available for VT control, but the guest has no login consoles.
+  -- Keep the masks in the guest so removing its root also removes them.
+  for $name in [&quot;getty@.service&quot;,&quot;getty@tty1.service&quot;,&quot;autovt@.service&quot;,&quot;console-getty.service&quot;,&quot;serial-getty@.service&quot;]
+    $mask = guest_path($root,$dir .. &quot;/&quot; .. $name,false)
+    if exists($mask,{follow_symlinks:false}) and stat($mask,{follow_symlinks:false}).is_symlink and read_link($mask) == &quot;/dev/null&quot; then continue end
+    $temp = $mask .. &quot;.mixviu-try-&quot; .. to_string(pid())
+    symlink(&quot;/dev/null&quot;,$temp)
+    rename($temp,$mask)
+  end
+end
+
 fn render_units($root,$vt,$graphics_gids,$audio_gids)
+  mask_guest_gettys($root)
   mkdir(guest_path($root,&quot;/etc/mix/session&quot;),{parents:true})
   write_file(guest_path($root,&quot;/etc/mix/node.conf.mix&quot;),data_encode({node:&quot;try&quot;,mesh:&quot;example.internal&quot;,noded:{account:&quot;mix&quot;,listen:[],unix_socket:&quot;/run/mix/session/&quot; .. to_string($vt) .. &quot;/noded/bus.sock&quot;}},true))
   $session = &quot;/run/mix/session/&quot; .. to_string($vt)
@@ -336,6 +351,61 @@ fn render_units($root,$vt,$graphics_gids,$audio_gids)
     &quot;d &quot; .. $session .. &quot;/noded 0711 mix mix -&quot;, &quot;&quot;],&quot;\n&quot;))
 end
 
+fn degraded_boot_message($machine,$query)
+  $base = &quot;The machine booted degraded.&quot;
+  $next = &quot; Inspect with sudo journalctl -M &quot; .. $machine .. &quot; -b -p err, then run sudo ./mix-static try-mixviu.mix stop and retry start.&quot;
+  $failed = $query([&quot;systemctl&quot;,&quot;-M&quot;,$machine,&quot;--failed&quot;,&quot;--plain&quot;,&quot;--full&quot;,&quot;--no-legend&quot;,&quot;--no-pager&quot;])
+  if not $failed.ok then
+    return $base .. &quot; Failed units unavailable. Run sudo systemctl -M &quot; .. $machine .. &quot; --failed.&quot; .. $next
+  end
+  $units = filter(map(lines($failed.stdout),fn($line)=re_split(trim($line),&#x27;\s+&#x27;)[0]),fn($unit)=$unit != nil and $unit != &quot;&quot;)
+  if len($units) == 0 then return $base .. &quot; No failed units listed.&quot; .. $next end
+  $details = []
+  for $name in $units
+    $journal = $query([&quot;journalctl&quot;,&quot;-M&quot;,$machine,&quot;-b&quot;,&quot;-u&quot;,$name,&quot;-p&quot;,&quot;err&quot;,&quot;-n&quot;,&quot;+1&quot;,&quot;-o&quot;,&quot;cat&quot;,&quot;-q&quot;,&quot;--no-pager&quot;])
+    $first = if $journal.ok then trim(lines(trim($journal.stdout))[0] ?? &quot;&quot;) else &quot;&quot; end
+    push($details,$name .. if $first == &quot;&quot; then &quot; (no journal error available)&quot; else &quot;: &quot; .. $first end)
+  end
+  return $base .. &quot; Failed units: &quot; .. join($details,&quot; | &quot;) .. &quot;.&quot; .. $next
+end
+
+fn check_getty_masks($dir)
+  for $name in [&quot;getty@.service&quot;,&quot;getty@tty1.service&quot;,&quot;autovt@.service&quot;,&quot;console-getty.service&quot;,&quot;serial-getty@.service&quot;]
+    $path = $dir .. &quot;/&quot; .. $name
+    if not stat($path,{follow_symlinks:false}).is_symlink or read_link($path) != &quot;/dev/null&quot; then
+      raise(&quot;TEST&quot;,&quot;guest console unit is not masked: &quot; .. $name)
+    end
+  end
+end
+
+fn test_guest_boot($base)
+  $root = $base .. &quot;/fresh-guest&quot;
+  mask_guest_gettys($root)
+  $dir = $root .. &quot;/etc/systemd/system&quot;
+  $before = stat($dir .. &quot;/getty@tty1.service&quot;,{follow_symlinks:false}).ino
+  mask_guest_gettys($root)
+  check_getty_masks($dir)
+  if stat($dir .. &quot;/getty@tty1.service&quot;,{follow_symlinks:false}).ino != $before then raise(&quot;TEST&quot;,&quot;retry replaced an existing mask&quot;) end
+
+  fn boot_probe($argv)
+    if deep_eq($argv,[&quot;systemctl&quot;,&quot;-M&quot;,&quot;mixviu-try&quot;,&quot;--failed&quot;,&quot;--plain&quot;,&quot;--full&quot;,&quot;--no-legend&quot;,&quot;--no-pager&quot;]) then
+      return {ok:true,stdout:&quot;getty@tty1.service loaded failed failed Getty on tty1\nexample.service loaded failed failed Example\n&quot;}
+    end
+    if deep_eq($argv,[&quot;journalctl&quot;,&quot;-M&quot;,&quot;mixviu-try&quot;,&quot;-b&quot;,&quot;-u&quot;,&quot;getty@tty1.service&quot;,&quot;-p&quot;,&quot;err&quot;,&quot;-n&quot;,&quot;+1&quot;,&quot;-o&quot;,&quot;cat&quot;,&quot;-q&quot;,&quot;--no-pager&quot;]) then
+      return {ok:true,stdout:&quot;Failed at step STDIN spawning /usr/bin/agetty: No such file or directory\n&quot;}
+    end
+    if deep_eq($argv,[&quot;journalctl&quot;,&quot;-M&quot;,&quot;mixviu-try&quot;,&quot;-b&quot;,&quot;-u&quot;,&quot;example.service&quot;,&quot;-p&quot;,&quot;err&quot;,&quot;-n&quot;,&quot;+1&quot;,&quot;-o&quot;,&quot;cat&quot;,&quot;-q&quot;,&quot;--no-pager&quot;]) then
+      return {ok:true,stdout:&quot;&quot;}
+    end
+    raise(&quot;TEST&quot;,&quot;unexpected boot diagnostic command: &quot; .. join($argv,&quot; &quot;))
+  end
+  $message = degraded_boot_message(&quot;mixviu-try&quot;,fn($argv)=boot_probe($argv))
+  if not contains($message,&quot;getty@tty1.service: Failed at step STDIN&quot;) or not contains($message,&quot;example.service (no journal error available)&quot;) then
+    raise(&quot;TEST&quot;,&quot;degraded boot report omitted failed units or their first journal error&quot;)
+  end
+  print(&quot;Guest getty masks and degraded boot report tests PASS&quot;)
+end
+
 fn test_guest_resume($base)
   $p = paths_for($base .. &quot;/resume&quot;)
   mkdir($p.state,{parents:true})
@@ -356,6 +426,7 @@ fn test_guest_resume($base)
   mkdir($p.root .. &quot;/usr/lib/session-units&quot;,{parents:true})
   symlink(&quot;../../usr/lib/session-units&quot;,$p.root .. &quot;/etc/systemd/system&quot;)
   render_units($p.root,$completed.vt,&quot;&quot;,&quot;&quot;)
+  check_getty_masks($p.root .. &quot;/usr/lib/session-units&quot;)
   if read_file($p.root .. &quot;/usr/lib/session-units/noded@.service&quot;) != &quot;ExecStart=/opt/mix/bin/noded@.service&quot; then
     raise(&quot;TEST&quot;,&quot;resume did not render the installed guest templates&quot;)
   end
@@ -394,6 +465,7 @@ try
     $fake = fixture_root(args()[1] ?? &quot;&quot;)
     $o = os_release(&quot;ID=debian\nVERSION_ID=\&quot;13\&quot;\n# comment\nBAD LINE\n&quot;)
     test_guest_resume($fake)
+    test_guest_boot($fake)
     if $o.ID != &quot;debian&quot; or $o.VERSION_ID != &quot;13&quot; or len(keys($o)) != 2 then raise(&quot;TEST&quot;, &quot;os-release&quot;) end
     if not contains(split(packages(&quot;arch&quot;),&quot; &quot;),&quot;kbd&quot;) or not contains(split(packages($o.ID),&quot; &quot;),&quot;systemd-container&quot;) then raise(&quot;TEST&quot;,&quot;host prerequisites&quot;) end
     if release_age({RELEASE_DATE:&quot;2026-12-01&quot;},date_parse(&quot;2026-12-13&quot;)) != 12 or release_age($o,time()) != nil then raise(&quot;TEST&quot;,&quot;release age&quot;) end
@@ -487,7 +559,7 @@ try
   $unit = &quot;systemd-nspawn@&quot; .. $machine .. &quot;.service&quot;
   if uid() != 0 then refuse(&quot;ROOT&quot;, &quot;Run &quot; .. join(concat([&quot;sudo&quot;,&quot;./mix-static&quot;,&quot;try-mixviu.mix&quot;],if len(args()) == 0 then [&quot;start&quot;] else map(args(),fn($v)=shell_quote($v)) end),&quot; &quot;)) end
   $os = os_release(read_file(&quot;/etc/os-release&quot;))
-  $tools = if $action == &quot;start&quot; then [&quot;systemd-nspawn&quot;,&quot;systemctl&quot;,&quot;loginctl&quot;,&quot;uname&quot;,&quot;curl&quot;,&quot;gpg&quot;,&quot;ssh-keygen&quot;,&quot;tar&quot;,&quot;zstd&quot;,&quot;fgconsole&quot;,&quot;chvt&quot;,&quot;fuser&quot;,&quot;df&quot;] else [&quot;systemctl&quot;] end
+  $tools = if $action == &quot;start&quot; then [&quot;systemd-nspawn&quot;,&quot;systemctl&quot;,&quot;journalctl&quot;,&quot;loginctl&quot;,&quot;uname&quot;,&quot;curl&quot;,&quot;gpg&quot;,&quot;ssh-keygen&quot;,&quot;tar&quot;,&quot;zstd&quot;,&quot;fgconsole&quot;,&quot;chvt&quot;,&quot;fuser&quot;,&quot;df&quot;] else [&quot;systemctl&quot;] end
   if contains([&quot;stop&quot;,&quot;remove&quot;],$action) then $tools = concat($tools,[&quot;chvt&quot;,&quot;machinectl&quot;,&quot;rmdir&quot;]) end
   for $tool in $tools
     if which($tool) == nil then refuse(&quot;PREREQUISITE&quot;, &quot;Missing &quot; .. $tool .. &quot;. Run: &quot; .. packages($os.ID ?? &quot;&quot;)) end
@@ -608,9 +680,7 @@ try
       $boot = run_argv([&quot;systemctl&quot;,&quot;-M&quot;,$machine,&quot;is-system-running&quot;],{timeout:5})
       $state = trim($boot.stdout)
       if $state == &quot;degraded&quot; then
-        $failed = run_argv([&quot;systemctl&quot;,&quot;-M&quot;,$machine,&quot;--failed&quot;,&quot;--no-pager&quot;],{timeout:10})
-        print($failed.stdout .. $failed.stderr)
-        refuse(&quot;BOOT&quot;,&quot;The machine booted degraded. Inspect with sudo journalctl -M mixviu-try -b -p warning, then run sudo ./mix-static try-mixviu.mix stop and retry start&quot;)
+        refuse(&quot;BOOT&quot;,degraded_boot_message($machine,fn($argv)=run_argv($argv,{timeout:10})))
       end
       if $state == &quot;running&quot; then $ready = true; break end
       sleep(1)
