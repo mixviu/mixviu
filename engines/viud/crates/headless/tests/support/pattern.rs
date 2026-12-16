@@ -914,7 +914,11 @@ impl Pattern {
     }
 
     pub fn launch_token(&mut self) -> String {
-        let input = self.state.last_press.clone().expect("launcher received a press");
+        let input = self
+            .state
+            .last_press
+            .clone()
+            .expect("launcher received a press");
         self.activation(Some(input), None);
         self.state.activation_token.take().unwrap()
     }

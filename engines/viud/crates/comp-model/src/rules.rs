@@ -24,7 +24,12 @@ thread_local! {
 impl Rules {
     pub fn parse(value: Option<&Value>) -> Self {
         let mut rules = Self::default();
-        for (index, entry) in value.and_then(Value::as_array).into_iter().flatten().enumerate() {
+        for (index, entry) in value
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
             match parse_rule(entry) {
                 Ok(spec) => rules.valid.push((entry.clone(), spec)),
                 Err((field, reason)) => rules.skipped.push(json!({
@@ -61,7 +66,9 @@ pub fn matching(app_id: &str, count: u32) -> Option<ExpectPlacement> {
             .find(|(_, spec)| spec.app_id.as_deref() == Some(app_id))?;
         let mut spec = spec.clone();
         spec.workspace = entry.get("workspace").map(|ws| {
-            ws.as_u64().unwrap_or(u64::from(count)).min(u64::from(count)) as u32
+            ws.as_u64()
+                .unwrap_or(u64::from(count))
+                .min(u64::from(count)) as u32
         });
         Some(spec)
     })
@@ -69,13 +76,25 @@ pub fn matching(app_id: &str, count: u32) -> Option<ExpectPlacement> {
 
 fn parse_rule(entry: &Value) -> Result<ExpectPlacement, (String, &'static str)> {
     let bad = |field: &str, reason| (field.to_owned(), reason);
-    let mut hint = entry.as_object().cloned().ok_or_else(|| bad("entry", "expected a map"))?;
-    let allowed = ["app_id", "workspace", "placement", "output", "geometry", "keep_above", "all_workspaces"];
+    let mut hint = entry
+        .as_object()
+        .cloned()
+        .ok_or_else(|| bad("entry", "expected a map"))?;
+    let allowed = [
+        "app_id",
+        "workspace",
+        "placement",
+        "output",
+        "geometry",
+        "keep_above",
+        "all_workspaces",
+    ];
     if let Some(field) = hint.keys().find(|field| !allowed.contains(&field.as_str())) {
         return Err(bad(field, "unknown field"));
     }
     if let Some(ws) = hint.remove("workspace")
-        && ws.as_str() != Some("last") && !ws.as_u64().is_some_and(|n| n >= 1)
+        && ws.as_str() != Some("last")
+        && ws.as_u64().is_none_or(|n| n == 0)
     {
         return Err(bad("workspace", "expected a positive integer or last"));
     }
@@ -87,9 +106,15 @@ fn parse_rule(entry: &Value) -> Result<ExpectPlacement, (String, &'static str)> 
         if entry["placement"] == "maximized" {
             return Err(bad("geometry", "geometry requires floating placement"));
         }
-        let g = geometry.as_object().filter(|g| {
-            g.len() == 4 && ["x", "y", "width", "height"].iter().all(|k| g.contains_key(*k))
-        }).ok_or_else(|| bad("geometry", "expected x, y, width and height"))?;
+        let g = geometry
+            .as_object()
+            .filter(|g| {
+                g.len() == 4
+                    && ["x", "y", "width", "height"]
+                        .iter()
+                        .all(|k| g.contains_key(*k))
+            })
+            .ok_or_else(|| bad("geometry", "expected x, y, width and height"))?;
         *geometry = json!({"x":g["x"],"y":g["y"],"w":g["width"],"h":g["height"]});
     }
     for field in ["keep_above", "all_workspaces", "output"] {

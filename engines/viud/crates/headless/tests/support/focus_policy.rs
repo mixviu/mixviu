@@ -85,7 +85,8 @@ fn placement_window_rules() {
         return;
     }
     let mut f = Fixture::new("window-rules", false, 0, "titlebar");
-    let current = |f: &Fixture| f.bus.call(COMP, "comp.workspaces.list", json!({}))["current"].clone();
+    let current =
+        |f: &Fixture| f.bus.call(COMP, "comp.workspaces.list", json!({}))["current"].clone();
     let set_rules = |f: &mut Fixture, rules: Value, valid: Value| {
         Fixture::set(&f.bus, json!({"windows.rules": rules}));
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -132,7 +133,10 @@ fn placement_window_rules() {
     assert_eq!(listed["skipped"].as_array().unwrap().len(), 1);
 
     let (mut mail, row) = map(&mut f, "example.mail");
-    assert_eq!(row["workspace"], 2, "matching rule must place the first window");
+    assert_eq!(
+        row["workspace"], 2,
+        "matching rule must place the first window"
+    );
     assert_eq!(row["placement"], "maximized", "{row}");
     assert_eq!(current(&f), 1);
 
@@ -150,17 +154,32 @@ fn placement_window_rules() {
     }
     assert_eq!(f.human_pointer()["keyboard_focus"]["id"], row["id"]);
     let (_unmatched, row) = map(&mut f, "Example.Mail");
-    assert_eq!(row["workspace"], 2, "unmatched window joins the current workspace");
-    for (count, app) in [(3, "example.browser"), (5, "example.browser2"), (5, "example.clamp")] {
-        f.bus.call(COMP, "comp.workspaces.set_count", json!({"count":count}));
+    assert_eq!(
+        row["workspace"], 2,
+        "unmatched window joins the current workspace"
+    );
+    for (count, app) in [
+        (3, "example.browser"),
+        (5, "example.browser2"),
+        (5, "example.clamp"),
+    ] {
+        f.bus.call(
+            COMP,
+            "comp.workspaces.set_count",
+            json!({"count":count,"persist":false}),
+        );
         let (_client, row) = map(&mut f, app);
         assert_eq!(row["workspace"], count);
         assert_eq!(current(&f), 2);
     }
 
-    f.bus.call(COMP, "comp.window.expect", json!({
-        "app_id":"example.restore","workspace":1,"placement":"floating"
-    }));
+    f.bus.call(
+        COMP,
+        "comp.window.expect",
+        json!({
+            "app_id":"example.restore","workspace":1,"placement":"floating"
+        }),
+    );
     let (_restored, row) = map(&mut f, "example.restore");
     assert_eq!(row["workspace"], 1, "pending expect wins");
     assert_eq!(row["placement"], "floating");
