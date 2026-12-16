@@ -379,3 +379,11 @@ per sender and 1024 total. notifyd failures return errors naming notifyd.
 Summary and body text are never logged. Sender departures are handled by
 `NameOwnerChanged`; native Bus lifecycle events retire stale mappings.
 Notification state follows events without periodic reads.
+
+When you choose a notification action, portald asks the compositor to switch
+to the sender's workspace, raise its window and focus it before delivering
+`ActionInvoked`. It uses the process ID reported by the session D-Bus broker
+and picks the normal window with the highest window ID for that process.
+Sender hints are ignored for window selection. The focus attempt has a
+500 ms budget. The action still reaches the sender if its process ID is
+unknown, no window matches or the compositor cannot focus it.

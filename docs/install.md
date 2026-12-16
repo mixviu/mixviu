@@ -2,7 +2,13 @@
 
 Solstice is `1.0.0-preview.1`, a GitHub pre-release. **Arch x86_64 only;
 desktop preview, proven in Proxmox CTs.** Binaries use the Arch glibc runtime;
-other distributions and older glibc versions are not supported.
+other distributions and older glibc versions cannot use that desktop binary
+directly. The standalone host bootstrap is `mix-static`, a musl build of the
+same `mix` crate with no shared libraries. Non-Arch hosts use it for the
+[Try MixViu nspawn path](try.md); the desktop inside that machine uses Arch
+and the normal glibc release. The static asset is named
+`mix-static-VERSION-x86_64-linux` and is covered by the same signed SHA256SUMS.
+It must be staged and signed in a release before these download links work.
 
 OpenSSH is a prerequisite: install `openssh` (`pacman -S openssh`) before
 bootstrapping. Releases are signed with one Ed25519 key, fingerprint
@@ -59,6 +65,9 @@ Choose `--profile desktop` to install server plus the desktop and Mix apps.
 Installation puts unit templates under `share/mixviu/units`; it does not
 enable services or start a session. Review and configure the templates before
 enabling them. Their `@{prefix}` placeholders need your chosen prefix.
+On first start with an empty scene directory, the shipped desktop scene
+service installs and enables the factory scenes, including the top bar and
+launcher. Existing scene profiles keep their layout.
 
 Install optional semantic indexing with `mix install.mix --with-indexd`.
 Use the same version and prefix options as your base install. The installer
@@ -86,7 +95,8 @@ the installer. Missing OpenSSH or any failed verification stops installation.
 
 For tests and offline rehearsals only, `--insecure-no-sig --from DIR` skips
 signature verification and prints a loud warning. Checksums remain mandatory.
-This switch is refused without `--from`; never use it for a public install.
+This switch requires `--from`. Installing the indexd overlay with
+`--with-indexd` always requires a valid signature.
 
 Remove an installation, including all retained versions:
 
@@ -154,6 +164,17 @@ Signing keys and publication are managed separately. A signature identifies
 what the release process published; it does not prove a clean or reproducible
 build. The bootstrap must be verified with system tools before the installer
 can verify its archives.
+
+On the build service, run `mix tools/release_static.mix` before staging.
+It builds only `mix` for `x86_64-unknown-linux-musl` with
+`-C target-feature=+crt-static`, rejects ELF interpreter/shared-library entries,
+prints `ldd`, and places `mix-static` beside the normal release binaries.
+The worker needs that Rust target and a musl C compiler (bundled SQLite and
+ring compile for musl). `release_stage_check.mix` includes this build.
+When staging from a fetched release set, supply the CBC-built `mix-static`
+from the same commit alongside the Arch binaries in `--bin DIR`.
+`release_stage.mix` adds the versioned bootstrap and `try-mixviu.mix`
+to the manifest and SHA256SUMS before invoking the signer.
 
 After release verification, the installer checks the selected profile's packages
 with `pacman -T`. Root installs print missing packages and ask for confirmation

@@ -219,6 +219,180 @@ async fn tls_info(state: &AppState) -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn directed_events_deliver_one_frame_per_reader_without_replies() {
+    let (states, _, mut tasks) = tls_brokers().await;
+    // Pin the sender to real Unix ingress so enforce mode allows mesh egress.
+    let root = std::path::PathBuf::from(format!("/tmp/noded-events-{:032x}", rand::random::<u128>()));
+    std::fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let mut urls = Vec::new();
+    for state in &states[..2] {
+        let path = root.join(&state.node_name);
+        let (listener, guard) = crate::native_ingress::bind(&path).await.unwrap();
+        urls.push(format!("unix://{}", path.display()));
+        let app = axum::Router::new()
+            .route("/ws", axum::routing::get(super::unix_ws_handler))
+            .with_state(state.clone());
+        tasks.push(tokio::spawn(async move {
+            let _guard = guard;
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<crate::native_ingress::UnixPeer>(),
+            )
+            .await
+            .unwrap();
+        }));
+    }
+    let (mut sender, mut replies) = raw_connect(&urls[0]).await;
+    raw_register(&mut sender, &mut replies, "writer").await;
+    let mut readers = Vec::new();
+    for (node, name, address) in [
+        (0, "first", "first"),
+        (0, "second", "second"),
+        (1, "third", "third.beta.bus"),
+    ] {
+        let (mut sink, mut stream) = raw_connect(&urls[node]).await;
+        raw_register(&mut sink, &mut stream, name).await;
+        readers.push((address, sink, stream));
+    }
+    async fn frame(stream: &mut (impl StreamExt<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>> + Unpin)) -> BusMessage {
+        let frame = tokio::time::timeout(Duration::from_secs(3), stream.next())
+            .await
+            .expect("delivery timeout")
+            .expect("socket closed")
+            .expect("WebSocket frame");
+        let WsMessage::Text(text) = frame else {
+            panic!("expected a Bus frame, got {frame:?}");
+        };
+        bus_mod::parse(&text).unwrap()
+    }
+    for (address, _, _) in &readers {
+        let mut event = BusMessage::new()
+            .with_header("type", "event")
+            .with_header("command", "article.changed")
+            .with_header("to", address)
+            .with_body(r#"{"id":42}"#);
+        if *address == "third.beta.bus" {
+            event.set("id", "legacy-event-id");
+        }
+        sender.send(WsMessage::Text(event.to_wire().into())).await.unwrap();
+    }
+    for (address, sink, stream) in &mut readers {
+        let event = frame(stream).await;
+        assert_eq!(event.message_type(), Some("event"));
+        assert_eq!(event.command_name(), Some("article.changed"));
+        assert_eq!(event.get("id"), None, "event acquired a correlation ID");
+        assert_eq!(event.body, r#"{"id":42}"#);
+        // An old reader answers the event as if it were a command.
+        let return_address = if *address == "third.beta.bus" {
+            "writer.alpha.bus"
+        } else {
+            "writer"
+        };
+        let mut reply = BusMessage::new()
+            .with_header("command", event.command_name().unwrap())
+            .with_header("to", return_address)
+            .with_header("rc", "0");
+        if *address != "second" {
+            reply.set("type", "response");
+        }
+        sink.send(WsMessage::Text(reply.to_wire().into())).await.unwrap();
+    }
+    // Missing local and remote recipients must also leave the sender silent.
+    for address in ["missing", "missing.beta.bus"] {
+        let event = BusMessage::new()
+            .with_header("type", "event")
+            .with_header("command", "article.changed")
+            .with_header("to", address);
+        sender.send(WsMessage::Text(event.to_wire().into())).await.unwrap();
+    }
+    for (address, sink, stream) in &mut readers {
+        let request = BusMessage::new()
+            .with_header("type", "request")
+            .with_header("command", "article.read")
+            .with_header("to", address)
+            .with_header("id", "read-42");
+        sender.send(WsMessage::Text(request.to_wire().into())).await.unwrap();
+        let received = frame(stream).await;
+        assert_eq!(received.command_name(), Some("article.read"));
+        assert_eq!(received.message_type(), Some("request"));
+        let response = BusMessage::new()
+            .with_header("type", "response")
+            .with_header("command", "article.read")
+            .with_header("id", received.get("id").unwrap())
+            .with_header("rc", "0")
+            .with_body("answer");
+        sink.send(WsMessage::Text(response.to_wire().into())).await.unwrap();
+        let reply = frame(&mut replies).await;
+        assert_eq!(reply.message_type(), Some("response"));
+        assert_eq!(reply.get("id"), Some("read-42"));
+        assert_eq!(reply.body, "answer");
+    }
+    for (address, sink, stream) in &mut readers[..2] {
+        let subscribe = BusMessage::new()
+            .with_header("command", "topic.subscribe")
+            .with_header("name", "articles")
+            .with_header("id", address);
+        assert_eq!(raw_call(sink, stream, subscribe, address).await.rc(), Some(0));
+    }
+    let topic_event = BusMessage::new()
+        .with_header("type", "event")
+        .with_header("id", "old-topic-event")
+        .with_header("command", "article.changed")
+        .with_body(r#"{"id":43}"#);
+    let publish = BusMessage::new()
+        .with_header("command", "topic.publish")
+        .with_header("id", "publish")
+        .with_header("name", "articles")
+        .with_body(&topic_event.to_wire());
+    sender.send(WsMessage::Text(publish.to_wire().into())).await.unwrap();
+    // The publish itself is an RPC. The two inner event deliveries have no replies.
+    let receipt = frame(&mut replies).await;
+    assert_eq!(receipt.get("id"), Some("publish"));
+    assert_eq!(receipt.rc(), Some(0));
+    for (_, _, stream) in &mut readers[..2] {
+        let event = frame(stream).await;
+        assert_eq!(event.message_type(), Some("event"));
+        assert_eq!(event.command_name(), Some("article.changed"));
+        assert_eq!(event.get("topic"), Some("articles"));
+        assert_eq!(event.get("id"), None);
+        assert_eq!(event.body, r#"{"id":43}"#);
+    }
+    for (target, command) in [
+        ("noded", "noded.ping"),
+        ("alpha.bus", "noded.ping"),
+        ("noded.beta.bus", "noded.ping"),
+        ("beta.bus", "noded.ping"),
+        ("noded", "noded.session.open"),
+    ] {
+        let event = BusMessage::new()
+            .with_header("type", "event")
+            .with_header("command", command)
+            .with_header("to", target);
+        sender.send(WsMessage::Text(event.to_wire().into())).await.unwrap();
+        let refusal = frame(&mut replies).await;
+        assert_eq!(refusal.message_type(), Some("response"));
+        assert_eq!(refusal.get("id"), None);
+        assert_eq!(refusal.rc(), Some(10));
+        assert_eq!(refusal.get("error_code"), Some("REQUEST_REQUIRED"));
+        assert!(refusal.error_message().contains("Broker commands require send"));
+    }
+    for stream in readers.iter_mut().map(|(_, _, stream)| stream).chain([&mut replies]) {
+        assert!(tokio::time::timeout(Duration::from_millis(100), stream.next()).await.is_err());
+    }
+    println!("directed event frames: local=2, remote=1, command frames from legacy replies=0; request replies: local=2, remote=1; topic events=2, topic event replies=0");
+    for task in tasks {
+        task.abort();
+    }
+}
+
+#[tokio::test]
 async fn tls_brokers_prove_both_directions_and_revoke_either_exact_key_only() {
     for revoked in [None, Some("d2"), Some("bus-tls")] {
         let (states, peers, tasks) = tls_brokers().await;

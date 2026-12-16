@@ -2,15 +2,35 @@
 //! Native window, macro and diagnostic facilities shared by Mix applications.
 use crate::{
     bundle::Manifest,
-    native_bus::{Endpoint, Request},
+    native_bus::{Endpoint, Notice, Request},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
     sync::{Arc, mpsc},
+    time::{Duration, Instant},
 };
 type Reply = tokio::sync::oneshot::Sender<(u8, Value)>;
+// The hint lane can have one publication ahead of this one, each with a
+// two-second broker deadline.
+const PUBLISH_ACK_TIMEOUT: Duration = Duration::from_secs(5);
+const PUBLISH_BACKOFF: Duration = Duration::from_secs(1);
+
+enum Publication {
+    Crash { path: PathBuf, row: Value },
+    Event(Value),
+}
+
+struct Publishing {
+    id: u64,
+    deadline: Instant,
+    publication: Publication,
+}
+
 pub struct Facilities {
+    crashes: VecDeque<(PathBuf, Value)>,
+    crash_retry_at: Option<Instant>,
     app: String,
     service: String,
     app_commands: std::collections::BTreeSet<String>,
@@ -34,7 +54,7 @@ pub struct Facilities {
     wake: crate::runtime::Wake,
     journal: toolkit::executed::Journal,
     events: crate::native_events::Events,
-    publishing: Option<(String, Value)>,
+    publishing: Option<Publishing>,
 }
 #[cfg(test)]
 #[test]
@@ -138,6 +158,8 @@ impl Facilities {
         });
         let (complete, completed) = mpsc::channel();
         Self {
+            crashes: crate::app_crash::pending(&app),
+            crash_retry_at: None,
             app,
             service: std::env::var("MIX_VIU_SERVICE").unwrap_or_else(|_| manifest.service.clone()),
             ui: manifest.native_ui || manifest.native_drive,
@@ -201,15 +223,69 @@ impl Facilities {
             self.events
                 .push(format!("{}.macros.finished", self.service), body, 0);
         }
-        if self.publishing.is_none()
-            && let Some((topic, body)) = self.events.front()
-            && bus.hint(topic.clone(), body.clone()).is_ok()
-        {
-            self.events.accepted();
-            self.publishing = Some((topic, body));
-        }
+        self.publish_pending(
+            ctx,
+            Instant::now(),
+            bus.client().is_some_and(|client| client.is_connected()),
+            |topic, body| bus.hint_tracked(topic, body),
+        );
         if self.ui {
             self.answers(ctx, toolkit::drive::logic(ctx));
+        }
+    }
+    fn publish_pending(
+        &mut self,
+        ctx: &egui::Context,
+        now: Instant,
+        connected: bool,
+        mut hint: impl FnMut(String, Value) -> Result<u64, String>,
+    ) {
+        if let Some(publishing) = &self.publishing {
+            if now < publishing.deadline {
+                ctx.request_repaint_after(publishing.deadline - now);
+                return;
+            }
+            self.finish_publish(false, now);
+        }
+        if !connected {
+            return;
+        }
+        if !self.crashes.is_empty() {
+            let retry_at = self.crash_retry_at.unwrap_or(now);
+            if now < retry_at {
+                ctx.request_repaint_after(retry_at - now);
+            } else {
+                let (_, row) = self.crashes.front().unwrap();
+                match hint(format!("{}.history", self.app), row.clone()) {
+                    Ok(id) => {
+                        let (path, row) = self.crashes.pop_front().unwrap();
+                        self.publishing = Some(Publishing {
+                            id,
+                            deadline: now + PUBLISH_ACK_TIMEOUT,
+                            publication: Publication::Crash { path, row },
+                        });
+                        ctx.request_repaint_after(PUBLISH_ACK_TIMEOUT);
+                        return;
+                    }
+                    Err(_) => {
+                        self.crash_retry_at = Some(now + PUBLISH_BACKOFF);
+                        ctx.request_repaint_after(PUBLISH_BACKOFF);
+                    }
+                }
+            }
+        }
+        if let Some((topic, body)) = self.events.front() {
+            if let Ok(id) = hint(topic, body.clone()) {
+                self.events.accepted();
+                self.publishing = Some(Publishing {
+                    id,
+                    deadline: now + PUBLISH_ACK_TIMEOUT,
+                    publication: Publication::Event(body),
+                });
+                ctx.request_repaint_after(PUBLISH_ACK_TIMEOUT);
+            } else {
+                ctx.request_repaint_after(PUBLISH_BACKOFF);
+            }
         }
     }
     pub fn record(&mut self, args: &Value) -> Result<Value, String> {
@@ -240,18 +316,30 @@ impl Facilities {
             BTreeMap::from([("viu_input".into(), "physical".into())])
         }
     }
-    pub fn notice(&mut self, command: &str, args: &Value) {
-        if command == "bus.hint.completed"
+    pub fn notice(&mut self, notice: &Notice) {
+        // Incoming Bus events carry headers. Only the native endpoint posts
+        // this local completion, with the id of the accepted hint.
+        if notice.command == "bus.hint.completed"
+            && notice.headers.is_empty()
             && self
                 .publishing
                 .as_ref()
-                .is_some_and(|(topic, _)| args["topic"] == topic.as_str())
+                .is_some_and(|publishing| notice.args["id"].as_u64() == Some(publishing.id))
         {
-            let (_, body) = self.publishing.take().unwrap();
-            if args["ok"] != true {
-                self.events.failed(&body);
-            }
+            self.finish_publish(notice.args["ok"] == true, Instant::now());
             (self.wake)();
+        }
+    }
+    fn finish_publish(&mut self, ok: bool, now: Instant) {
+        let publishing = self.publishing.take().unwrap();
+        match publishing.publication {
+            Publication::Crash { path, .. } if ok => crate::app_crash::acknowledged(&path),
+            Publication::Crash { path, row } => {
+                self.crashes.push_back((path, row));
+                self.crash_retry_at = Some(now + PUBLISH_BACKOFF);
+            }
+            Publication::Event(body) if !ok => self.events.failed(&body),
+            Publication::Event(_) => {}
         }
     }
     fn answers(&mut self, ctx: &egui::Context, answers: Vec<toolkit::drive::Answer>) {
@@ -275,6 +363,9 @@ impl Facilities {
         }
     }
     pub fn request(&mut self, mut r: Request, ctx: &egui::Context) -> Option<Request> {
+        if !r.dispatch.begin() {
+            return None;
+        }
         if self
             .surface
             .as_ref()
@@ -415,5 +506,131 @@ impl Drop for Facilities {
             }
             let _ = session.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+
+    fn facilities() -> Facilities {
+        let manifest = Manifest {
+            service: "fixture".into(),
+            ..Default::default()
+        };
+        let mut facilities = Facilities::new(&manifest, Arc::new(|| {}));
+        facilities.crashes.clear();
+        facilities
+    }
+
+    fn queue_crash(facilities: &mut Facilities, dir: &std::path::Path, seq: u64) -> PathBuf {
+        let path = dir.join(format!("{seq}.pending.json"));
+        std::fs::write(&path, "local evidence").unwrap();
+        facilities
+            .crashes
+            .push_back((path.clone(), json!({"seq":seq})));
+        path
+    }
+
+    fn completion(id: u64, ok: bool) -> Notice {
+        Notice {
+            command: "bus.hint.completed".into(),
+            args: json!({"id":id,"ok":ok}),
+            headers: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn crash_is_published_once_and_only_a_matching_local_ack_marks_it_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut facilities = facilities();
+        let path = queue_crash(&mut facilities, dir.path(), 1);
+        let now = Instant::now();
+        facilities.publish_pending(&ctx, now, true, |topic, row| {
+            assert_eq!(topic, "fixture.history");
+            assert_eq!(row["seq"], 1);
+            Ok(10)
+        });
+        facilities.publish_pending(&ctx, now, true, |_, _| panic!("already in flight"));
+
+        let mut remote = completion(10, true);
+        remote.headers.insert("type".into(), "event".into());
+        facilities.notice(&remote);
+        facilities.notice(&completion(9, true));
+        assert!(path.is_file());
+
+        facilities.notice(&completion(10, true));
+        facilities.publish_pending(&ctx, now, true, |_, _| panic!("already reported"));
+        assert!(!path.exists());
+        assert!(path.with_extension("reported").is_file());
+    }
+
+    #[test]
+    fn failed_hint_and_nack_retain_the_crash_and_back_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut facilities = facilities();
+        let path = queue_crash(&mut facilities, dir.path(), 1);
+        let now = Instant::now();
+        facilities.publish_pending(&ctx, now, true, |_, _| Err("busy".into()));
+        assert_eq!(facilities.crashes.len(), 1);
+        facilities.publish_pending(&ctx, now, true, |_, _| panic!("hint backoff"));
+
+        facilities.publish_pending(&ctx, now + PUBLISH_BACKOFF, true, |_, _| Ok(10));
+        facilities.notice(&completion(10, false));
+        assert!(path.is_file());
+        assert_eq!(facilities.crashes.len(), 1);
+        let retry_at = facilities.crash_retry_at.unwrap();
+        facilities.publish_pending(&ctx, retry_at - Duration::from_millis(1), true, |_, _| {
+            panic!("nack backoff")
+        });
+        facilities.publish_pending(&ctx, retry_at, true, |_, row| {
+            assert_eq!(row["seq"], 1);
+            Ok(11)
+        });
+        facilities.notice(&completion(11, true));
+        assert!(path.with_extension("reported").is_file());
+    }
+
+    #[test]
+    fn lost_ack_allows_events_and_later_crashes_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut facilities = facilities();
+        let first = queue_crash(&mut facilities, dir.path(), 1);
+        let second = queue_crash(&mut facilities, dir.path(), 2);
+        facilities.event("fixture.action.executed".into(), json!({"seq":3}));
+        let now = Instant::now();
+        facilities.publish_pending(&ctx, now, true, |_, row| {
+            assert_eq!(row["seq"], 1);
+            Ok(10)
+        });
+        facilities.publish_pending(&ctx, now + PUBLISH_ACK_TIMEOUT, true, |topic, body| {
+            assert_eq!(topic, "fixture.action.executed");
+            assert_eq!(body["seq"], 3);
+            Ok(11)
+        });
+        facilities.notice(&completion(10, true));
+        assert_eq!(facilities.publishing.as_ref().unwrap().id, 11);
+        facilities.notice(&completion(11, true));
+
+        let retry_at = facilities.crash_retry_at.unwrap();
+        facilities.publish_pending(&ctx, retry_at, true, |topic, row| {
+            assert_eq!(topic, "fixture.history");
+            assert_eq!(row["seq"], 2);
+            Ok(12)
+        });
+        facilities.notice(&completion(10, true));
+        assert!(first.is_file() && second.is_file());
+        facilities.notice(&completion(12, true));
+        assert!(first.is_file());
+        assert!(second.with_extension("reported").is_file());
+        facilities.publish_pending(&ctx, retry_at, true, |_, row| {
+            assert_eq!(row["seq"], 1);
+            Ok(13)
+        });
+        facilities.notice(&completion(13, true));
+        assert!(first.with_extension("reported").is_file());
     }
 }

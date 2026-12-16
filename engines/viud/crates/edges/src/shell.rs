@@ -82,19 +82,14 @@ pub struct PanelLayout {
 }
 
 pub fn panel_layout(edge: Edge, panel: &PanelSnapshot, gap: u32, active: bool) -> PanelLayout {
-    // The top edge remains scene-owned.
-    let gap = if edge == Edge::Top {
-        0
-    } else {
-        gap.min(i32::MAX as u32) as i32
-    };
+    let gap = gap.min(i32::MAX as u32) as i32;
     let offset =
         ((1.0 - panel.visible_fraction) * (panel.thickness_px + gap as f32)).round() as i32;
     let margin = match edge {
         Edge::Left => (gap, 0, gap, gap - offset),
         Edge::Right => (gap, gap - offset, gap, 0),
         Edge::Bottom => (0, gap, gap - offset, gap),
-        Edge::Top => (-offset, 0, 0, 0),
+        Edge::Top => (gap - offset, gap, 0, gap),
     };
     let zone = if active && panel.mapped {
         panel.exclusive_zone_px

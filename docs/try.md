@@ -1,0 +1,147 @@
+# Try MixViu on the Linux box you have
+
+This path is awaiting a signed release containing `mix-static` and physical
+display tests on Arch and a non-Arch host. It is not yet a verified hardware
+support claim. The commands below are the release procedure users will follow.
+
+Use a recent x86_64 Linux desktop booted with systemd, a Wayland login, GPU
+with a DRM card and render node, keyboard, and a free VT between 2 and 6.
+Allow 12 GiB under `/var/lib`. No Proxmox or preinstalled MixViu image is needed.
+The host keeps its desktop; Arch and MixViu live in one removable machine.
+
+1. Download the static Mix bootstrap and trust files from the same release.
+   Follow [the release-key verification](install.md) first: pin
+   `allowed_signers` and `revoked_signers`, check the public key fingerprint
+   independently at <https://mixviu.ai/release-key/>, and keep both trust files
+   beside the script. Download `SHA256SUMS` and `SHA256SUMS.sig` too.
+2. Download `try-mixviu.mix`, shown in full on [the HTML page](try/index.html).
+   Verify the signature and the exact checksum entries for both files before
+   making the bootstrap executable. These commands run in your existing shell:
+
+```text
+curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/mix-static-1.0.0-preview.1-x86_64-linux https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/try-mixviu.mix https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS.sig
+ssh-keygen -Y verify -f allowed_signers -r revoked_signers -I release@mixviu -n mixviu-release -s SHA256SUMS.sig < SHA256SUMS
+test "$(grep -cE '^[0-9a-f]{64}  mix-static-1\.0\.0-preview\.1-x86_64-linux$' SHA256SUMS)" = 1 && test "$(grep -cE '^[0-9a-f]{64}  try-mixviu\.mix$' SHA256SUMS)" = 1 && grep -E '^[0-9a-f]{64}  (mix-static-1\.0\.0-preview\.1-x86_64-linux|try-mixviu\.mix)$' SHA256SUMS > try.SHA256SUMS && sha256sum -c try.SHA256SUMS
+chmod +x mix-static-1.0.0-preview.1-x86_64-linux
+mv mix-static-1.0.0-preview.1-x86_64-linux mix-static
+sudo ./mix-static try-mixviu.mix
+```
+
+Stop if any verification command fails. The script prints every host path it
+will change and asks for one `yes`. `--dry-run` only checks and prints;
+`--yes` skips confirmation. It reports missing host tools and the distro's
+install command, then stops. It never installs host packages. os-release does
+not consistently contain release dates; an unknown age produces a warning.
+
+It verifies the official Arch bootstrap with GnuPG/WKD and the pinned primary
+fingerprint `3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C`, then initialises Arch's
+keyring and updates only the new machine. See [Arch's verification
+instructions](https://archlinux.org/download/). It verifies the MixViu release
+with the pinned OpenSSH trust files and reuses the desktop installer in Arch.
+Allow time for downloads and package installation. Failed runs keep their
+progress for a retry or removal.
+
+The trial starts the desktop release's session target, including the shell,
+settings, wallpaper, notifications, private D-Bus session and PipeWire audio.
+The plan lists three omissions:
+
+- `hostd.service` needs host-management privileges that the guest drops.
+- `hostd.socket` would activate `hostd`.
+- `inputd.service` needs `/dev/uinput` for host input injection. Seatd and
+  libinput handle the trial's keyboard and pointer.
+
+XWayland is disabled, matching the desk install's native Wayland setup.
+The desktop service seeds the factory scenes on first start. The trial
+reports a ready desk after the guest Bus confirms a visible top bar and a
+full-frame capture shows more than one colour with the pointer excluded.
+If either check fails, the script prints the failing check and the guest
+journal command.
+
+On the first start, the trial estimates output scale from connected displays'
+DRM modes and EDID sizes. A single scale applies to all outputs, so it uses
+the highest estimate. It aims for roughly 96 logical DPI in quarter steps
+from 1 to 3, with a step up to 2 when a 4K display rounds to 1.75. When no
+usable display size is available, the plan shows scale 1 and the command
+to override it.
+
+Use a decimal from 0.5 to 4 to set the scale explicitly:
+
+`sudo ./mix-static try-mixviu.mix --scale 2.5 start`
+
+The trial saves the selected scale. Running `start` with a different scale
+changes the guest session environment and restarts a running desktop session
+using the existing installation. Include your original release and host
+options when rerunning `start`.
+
+No browser is preinstalled. Setup installs `gtk3` and `alsa-lib` inside the
+machine so Firefox's one-click Install can work. The dry run prints a dated
+estimate of their extra download against the desktop baseline with an empty
+package cache. Firefox is one click away under Applications, Other.
+
+The script prints the selected VT and your return VT. Use **Ctrl+Alt+F2**
+(or the printed function key) for MixViu and the printed return key for your
+host desktop. It switches once on start; the host Wayland session keeps its VT.
+From the host terminal:
+
+```text
+sudo ./mix-static try-mixviu.mix status
+sudo ./mix-static try-mixviu.mix stop
+sudo ./mix-static try-mixviu.mix start
+sudo ./mix-static try-mixviu.mix remove
+```
+
+The trial masks the host getty and autovt units on its VT at runtime. Stop
+releases those masks. The trial refuses a persistent override for that VT
+and rolls back new masks if either unit cannot be masked. A later startup
+failure prints the command to release the VT. Removal also deletes the trial root, state, nspawn
+configuration and unit drop-in, plus any empty parent directories it created.
+It keeps your downloaded bootstrap, script and trust files. Use `journalctl -u
+systemd-nspawn@mixviu-try.service` and `journalctl -M mixviu-try` for diagnostics.
+With the machine stopped, read the last guest boot from its journal directory.
+
+```sh
+sudo journalctl -D /var/lib/machines/mixviu-try/var/log/journal -b 0 --no-pager \
+  -u 'session@*.target' -u 'viud@*.service' -u 'noded@*.service' -u 'seatd@*.service'
+```
+
+The machine shares the host network namespace for outbound connections and
+runs no network services. The quickstart masks network and clock services
+before boot, drops network administration and other host-sensitive
+capabilities, and uses the host's resolver configuration. Its Bus uses a Unix
+socket.
+It binds DRM, input, the selected VT, udev metadata and optional sound devices.
+Seatd handles the seat; PipeWire and WirePlumber run in the machine. Device
+sharing requires privileges: this is for trusted software, not hostile apps.
+
+ARM, X11-only hosts, missing VTs, nested desktops and proprietary GPU
+driver compatibility are not covered. Audio, hotplug, suspend and switching
+back still require the physical test matrix. Recent distro versions are the
+target, not a guarantee from the host distro's name alone.
+
+## Testing an unpublished build
+
+Use a lab release set and its independently trusted `allowed_signers`. From
+the directory containing both, check the signature and the stamped files
+before running either download:
+
+```text
+ssh-keygen -Y verify -f allowed_signers -r revoked_signers -I release@mixviu -n mixviu-release -s SHA256SUMS.sig < SHA256SUMS &&
+  sha256sum -c SHA256SUMS
+```
+
+After both checks succeed:
+
+```text
+chmod +x mix-static-1.0.0-preview.1-x86_64-linux
+ln -s mix-static-1.0.0-preview.1-x86_64-linux mix-static
+sudo ./mix-static try-mixviu.mix --release-dir . --trust-file ./allowed_signers --dry-run
+sudo ./mix-static try-mixviu.mix --release-dir . --trust-file ./allowed_signers start
+```
+
+Both release options are required. The plan warns that it uses a lab key, and
+the installer still verifies all signed assets. Arch bootstrap and package
+downloads still need internet access. On a console-only host, add
+`--headless-host` to both commands. The compositor drives the physical GPU
+and VT directly, so a host graphical login is unnecessary. You still need a
+working DRM card and render node, an input device, and a connected display
+to see the desk. The return key goes to the host text console.

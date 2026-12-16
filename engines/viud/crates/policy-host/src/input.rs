@@ -376,7 +376,10 @@ fn payload_inner(
         {
             return ControlReply::refused(
                 "no_pointer_target",
-                json!({"message":"agent pointer is off; send a pointer move or a targeted call with window and x/y first"}),
+                json!({
+                    "message":"agent pointer is off; untargeted button and scroll have no surface",
+                    "hint":"send comp.input.pointer.move with window, x and y first; a pointer.button that names its window still works and presses at the window centre"
+                }),
             );
         }
         // Global bindings and reserved corners do not require a client focus.

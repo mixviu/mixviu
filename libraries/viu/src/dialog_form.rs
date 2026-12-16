@@ -133,6 +133,7 @@ fn options(widget: &Widget, value: &Value) -> Value {
         "multiline",
         "rows",
         "placeholder",
+        "field_selection",
     ] {
         if let Some(value) = value.get(name) {
             options[name] = value.clone();
@@ -217,11 +218,16 @@ fn field(
         if options["enabled"] != false && focus.field.is_none() {
             focus.field = Some(response.id);
             if opening && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
+                // The whole text unless the owner names a range, e.g. a
+                // file name's stem without its extension.
+                let len = buffer.chars().count();
+                let [start, end] =
+                    crate::rich::field_selection(&options["field_selection"]).unwrap_or([0, len]);
                 state
                     .cursor
                     .set_char_range(Some(egui::text::CCursorRange::two(
-                        egui::text::CCursor::new(0),
-                        egui::text::CCursor::new(buffer.chars().count()),
+                        egui::text::CCursor::new(start.min(len)),
+                        egui::text::CCursor::new(end.min(len)),
                     )));
                 state.store(ui.ctx(), response.id);
             }

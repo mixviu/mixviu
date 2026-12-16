@@ -6,6 +6,7 @@
 $s=nil
 $config=require("config.mix")
 $files=require("core.mix")
+$names=require("lib/name.mix")
 $presentation=require("presentation.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 fn ch_item($id,$label)
@@ -154,8 +155,15 @@ on chooser.open
     $s.sort="name";$s.ascending=true;$s.expanded={};$s.revision=0
     $s.location=viu_files("display-path",{path:$s.folder})
     if $r.mode=="save" then
-      $parts=split($name,".");$stem=if len($parts)>1 then join(slice($parts,0,len($parts)-1),".") else $name end
-      $s.focus={id:"name",selection:[0,if $stem!="" then len($stem) else len($name) end]}
+      $filters=$r.filters ?? []
+      if len($filters)==0 and $r.current_filter!=nil then $filters=[$r.current_filter] end
+      $suffixes=[]
+      for $filter in $filters
+        for $pattern in $filter.patterns
+          if re_match($pattern,'^\*\.[^*?\[\]/]+$') then push($suffixes,slice($pattern,2)) end
+        end
+      end
+      $s.focus={id:"name",selection:[0,$names.stem_len($name,$suffixes)]}
     end
     $configuration=if $event.args.profile==nil then $config.dp_defaults() else $config.dp_load_config(path_join($event.args.profile,"config.conf.mix")).value end
     $s.places=$config.dp_places($configuration)

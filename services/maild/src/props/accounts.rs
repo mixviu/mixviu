@@ -929,7 +929,10 @@ fn seed_default_personal_collections(conn: &Arc<Mutex<Connection>>, account_id: 
     )?;
     let ab_id = Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT OR IGNORE INTO addressbooks (id, account_id, name) VALUES (?1, ?2, ?3)",
+        "INSERT OR IGNORE INTO addressbooks (id, account_id, name, is_default)
+         VALUES (?1, ?2, ?3, NOT EXISTS(
+             SELECT 1 FROM addressbooks WHERE account_id = ?2 AND is_default = 1
+         ))",
         params![ab_id, account_id, "Contacts"],
     )?;
     Ok(())
@@ -1168,15 +1171,12 @@ mod tests {
         let mds_dir = tmp.path().join("mds");
         std::fs::create_dir_all(&mds_dir).unwrap();
 
-        // Maild's connection — runs the application schema.
-        let app_conn = Connection::open(&db_path).unwrap();
-        app_conn
-            .execute_batch(
-                "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
-            )
+        let blob_dir = tmp.path().join("blobs");
+        let db = crate::db::Db::connect(db_path.to_str().unwrap(), blob_dir.to_str().unwrap())
+            .await
             .unwrap();
-        app_conn.execute_batch(crate::db::SCHEMA).unwrap();
-        let db_conn = Arc::new(Mutex::new(app_conn));
+        db.migrate().await.unwrap();
+        let db_conn = db.conn.clone();
 
         // Substrate's connection — separate handle to the same file.
         let props_conn = Connection::open(&db_path).unwrap();
@@ -1270,14 +1270,14 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(cal_count, 1, "default calendar seeded");
-            let ab_count: i64 = conn
+            let default_books: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM addressbooks WHERE account_id = ?1",
+                    "SELECT COUNT(*) FROM addressbooks WHERE account_id = ?1 AND is_default = 1",
                     params![id],
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(ab_count, 1, "default addressbook seeded");
+            assert_eq!(default_books, 1, "default addressbook seeded");
             id
         };
 

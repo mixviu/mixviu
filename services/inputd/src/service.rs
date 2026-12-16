@@ -3,10 +3,9 @@
 //! The `input.*` Bus command surface, dispatched over the shared [`Resolver`].
 //!
 //! This module needs no keyboard at all: an agent can query and rebind the
-//! keymap whether or not the evdev reader is running. Every command is
-//! reachable by node-local and mesh callers (full mesh access): the broker
-//! stamps `broker_origin` (`local` or `mesh`) from the source socket, and
-//! membership of the mesh is the whole authorization.
+//! keymap whether or not the evdev reader is running. Keymap commands and
+//! device discovery remain reachable by local and mesh callers. Key and pointer
+//! injection requires `broker_origin: local`, stamped by the broker from the source socket.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -139,11 +138,22 @@ pub fn dispatch(
         commands::UNBIND => guard_mutation(cmd, || unbind(resolver, store, &cmd.body)),
         commands::MODE => guard_mutation(cmd, || mode(resolver, &cmd.body)),
         commands::RELOAD => guard_mutation(cmd, || reload(resolver, store)),
-        commands::KEY => key(injector, &cmd.body),
+        commands::KEY => guard_injection(cmd, || key(injector, &cmd.body)),
         commands::POINTER_MOVE | commands::POINTER_BUTTON | commands::POINTER_SCROLL => {
-            pointer(injector, &cmd.command, &cmd.body)
+            guard_injection(cmd, || pointer(injector, &cmd.command, &cmd.body))
         }
         other => error(&format!("unknown input command: {other}")),
+    }
+}
+
+fn guard_injection(cmd: &IncomingCommand, apply: impl FnOnce() -> (u8, String)) -> (u8, String) {
+    // noded stamps broker_origin from the source connection. Its
+    // stamp_broker_origin (services/noded/src/subscription.rs) replaces any
+    // caller-supplied value. See broker_origin_stamp_overwrites_every_client_spelling
+    // in services/noded/src/noded.rs.
+    match cmd.header("broker_origin") {
+        Some("local") => apply(),
+        _ => error("input injection requires a local broker-stamped caller (broker_origin local)"),
     }
 }
 
@@ -478,7 +488,64 @@ mod tests {
     }
 
     #[test]
-    fn mesh_injection_dispatch_emits_exact_frames_without_a_reader() {
+    fn injection_origin_table_refuses_without_writing() {
+        for (name, body) in [
+            (commands::KEY, json!({"key":"F9","action":"press"})),
+            (commands::POINTER_MOVE, json!({"dx":1,"dy":2})),
+            (
+                commands::POINTER_BUTTON,
+                json!({"button":"left","action":"press"}),
+            ),
+            (commands::POINTER_SCROLL, json!({"dy":1})),
+        ] {
+            for origin in [Some("mesh"), None] {
+                let (writer, mut reader) = UnixStream::pair().unwrap();
+                reader.set_nonblocking(true).unwrap();
+                let mut injector = Injector::with_test_file(File::from(OwnedFd::from(writer)));
+                let (rc, reply) = dispatch(
+                    &resolver(),
+                    &Store::default(),
+                    &mut injector,
+                    &command(name, body.clone(), origin),
+                );
+                assert_eq!(rc, 10, "{name} {origin:?}: {reply}");
+                assert!(reply.contains("broker_origin local"));
+                assert_eq!(
+                    reader.read(&mut [0; 24]).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                // The same valid request from a local caller reaches this device.
+                assert_eq!(
+                    dispatch(
+                        &resolver(),
+                        &Store::default(),
+                        &mut injector,
+                        &command(name, body.clone(), Some("local"))
+                    )
+                    .0,
+                    0
+                );
+                assert!(reader.read(&mut [0; 96]).unwrap() > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn mesh_injection_is_refused_before_parsing() {
+        let resolver = resolver();
+        let store = Store::default();
+        let mut injector = Injector::default();
+        for name in [commands::KEY, commands::POINTER_MOVE] {
+            let mut cmd = command(name, json!({}), Some("mesh"));
+            cmd.body = "{".into();
+            let (rc, reply) = dispatch(&resolver, &store, &mut injector, &cmd);
+            assert_eq!(rc, 10, "{name}: {reply}");
+            assert!(reply.contains("broker_origin local"), "{name}: {reply}");
+        }
+    }
+
+    #[test]
+    fn local_injection_dispatch_emits_exact_frames_without_a_reader() {
         let (writer, mut reader) = UnixStream::pair().unwrap();
         reader
             .set_read_timeout(Some(Duration::from_secs(1)))
@@ -540,24 +607,21 @@ mod tests {
                 cases.push((commands::KEY, json!({"key": key, "action": action}), events));
             }
         }
-        // Reuse one injector across calls, for mesh, local and unstamped callers.
-        for origin in [Some("mesh"), Some("local"), None] {
-            for (command_name, body, expected) in &cases {
-                let cmd = command(command_name, body.clone(), origin);
-                let (rc, reply) = dispatch(&resolver, &Store::default(), &mut injector, &cmd);
-                assert_eq!(rc, 0, "{reply}");
-                assert_eq!(
-                    serde_json::from_str::<Value>(&reply).unwrap(),
-                    json!({"ok": true})
-                );
-                for &(kind, code, value) in expected {
-                    let mut event = [0; 24];
-                    reader.read_exact(&mut event).unwrap();
-                    assert_eq!(&event[..16], &[0; 16]);
-                    assert_eq!(u16::from_ne_bytes(event[16..18].try_into().unwrap()), kind);
-                    assert_eq!(u16::from_ne_bytes(event[18..20].try_into().unwrap()), code);
-                    assert_eq!(i32::from_ne_bytes(event[20..24].try_into().unwrap()), value);
-                }
+        for (command_name, body, expected) in &cases {
+            let cmd = command(command_name, body.clone(), Some("local"));
+            let (rc, reply) = dispatch(&resolver, &Store::default(), &mut injector, &cmd);
+            assert_eq!(rc, 0, "{reply}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&reply).unwrap(),
+                json!({"ok": true})
+            );
+            for &(kind, code, value) in expected {
+                let mut event = [0; 24];
+                reader.read_exact(&mut event).unwrap();
+                assert_eq!(&event[..16], &[0; 16]);
+                assert_eq!(u16::from_ne_bytes(event[16..18].try_into().unwrap()), kind);
+                assert_eq!(u16::from_ne_bytes(event[18..20].try_into().unwrap()), code);
+                assert_eq!(i32::from_ne_bytes(event[20..24].try_into().unwrap()), value);
             }
         }
         // No extra frames, and dropping the injector closes the owned fd.
@@ -598,12 +662,12 @@ mod tests {
             (commands::POINTER_BUTTON, json!(null)),
             (commands::POINTER_MOVE, json!([])),
         ] {
-            let cmd = command(command_name, body, Some("mesh"));
+            let cmd = command(command_name, body, Some("local"));
             let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
             assert_eq!(rc, 10);
             assert!(reply.contains("invalid pointer request"), "{reply}");
         }
-        let mut cmd = command(commands::POINTER_MOVE, json!({}), None);
+        let mut cmd = command(commands::POINTER_MOVE, json!({}), Some("local"));
         cmd.body = "{".into();
         let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
         assert_eq!(rc, 10);
@@ -626,7 +690,7 @@ mod tests {
             let cmd = command(
                 commands::KEY,
                 json!({"key": key, "action": "tap"}),
-                Some("mesh"),
+                Some("local"),
             );
             let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
             assert_eq!(rc, 10);
@@ -644,12 +708,12 @@ mod tests {
             json!(null),
             json!([]),
         ] {
-            let cmd = command(commands::KEY, body, Some("mesh"));
+            let cmd = command(commands::KEY, body, Some("local"));
             let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
             assert_eq!(rc, 10);
             assert!(reply.contains("invalid key request"), "{reply}");
         }
-        let mut cmd = command(commands::KEY, json!({}), None);
+        let mut cmd = command(commands::KEY, json!({}), Some("local"));
         cmd.body = "{".into();
         let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
         assert_eq!(rc, 10);
@@ -663,7 +727,7 @@ mod tests {
         let cmd = command(
             commands::POINTER_MOVE,
             json!({"dx": 1, "dy": 0}),
-            Some("mesh"),
+            Some("local"),
         );
         let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
         assert_eq!(rc, 10);
@@ -671,7 +735,7 @@ mod tests {
         let cmd = command(
             commands::KEY,
             json!({"key": "F9", "action": "tap"}),
-            Some("mesh"),
+            Some("local"),
         );
         let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
         assert_eq!(rc, 10);
@@ -679,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn mesh_injection_reaches_the_device() {
+    fn local_injection_reaches_the_device() {
         let (writer, mut reader) = UnixStream::pair().unwrap();
         reader
             .set_read_timeout(Some(Duration::from_secs(1)))
@@ -690,7 +754,7 @@ mod tests {
             (commands::KEY, json!({"key": "F9", "action": "press"}), 2),
             (commands::POINTER_MOVE, json!({"dx": 1, "dy": 2}), 3),
         ] {
-            let cmd = command(command_name, body, Some("mesh"));
+            let cmd = command(command_name, body, Some("local"));
             let (rc, reply) = dispatch(&resolver(), &store, &mut injector, &cmd);
             assert_eq!(rc, 0, "{command_name}: {reply}");
             let mut event = [0; 24];
@@ -718,6 +782,17 @@ mod tests {
         let cmd = command(command_name, body, origin);
         let (rc, reply) = dispatch(resolver, store, &mut injector, &cmd);
         (rc, serde_json::from_str(&reply).unwrap())
+    }
+
+    #[test]
+    fn a_mesh_caller_can_read_keymap_and_devices() {
+        let resolver = resolver();
+        let store = Store::default();
+        *store.devices.lock().unwrap() = Some(Report::default());
+        for name in [commands::QUERY, commands::DEVICES] {
+            let (rc, reply) = run_as(&resolver, &store, Some("mesh"), name, json!({}));
+            assert_eq!(rc, 0, "{name}: {reply}");
+        }
     }
 
     #[test]

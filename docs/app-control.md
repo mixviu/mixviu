@@ -1,5 +1,32 @@
 # Application control
 
+App-host deadline replies retain `TIMEOUT` (deferred behaviour) or
+`OWNER_TIMEOUT` (host admission/reply deadline) and add `dispatched`,
+`outcome`, `effect` and `safe_to_retry`. `outcome: "dropped"` means the
+deadline won before dispatch: the host will never run that request, so a
+retry is safe. `outcome: "may_apply"` means dispatch won and the work may
+still finish. `effect: "reads"` identifies a Query (the registered read-only
+command class); it is safe to retry even after dispatch. Other classes,
+including Intent and unknown commands, use `effect: "may_apply"` and must
+not be blindly retried after dispatch. Check state before repeating an edit.
+An outer caller/transport deadline without these fields proves neither case.
+
+Each app-host process installs one panic hook. It omits the complete panic
+payload, including user text. For a valid app ID, the hook saves a forced
+backtrace under `Var/apps/<app>/crashes` (directory mode 0700, files mode
+0600). The hook also sees panics the app catches. It does no Bus work and
+replaces the default hook, which could print user text.
+On the next launch, the host publishes each pending record on `<app>.history`
+through its native Bus connection. The row envelope is `ts_utc`, `node`,
+`source`, `seq`, `kind: "crash"`, `class: "operator"`, `ref`, `data`;
+data contains only the process id. No payload, backtrace or document text
+crosses the Bus. Broker acknowledgement marks the local record reported.
+Failed publications and acknowledgement timeouts leave the record pending
+with a delay before retry. An acknowledgement timeout or a restart before
+marking can repeat a row. Consumers can deduplicate by source, node and seq.
+This topic adds no remote history query or access grant. Backtraces remain
+local private diagnostic evidence.
+
 `apps.handler {"scheme":"https"}` is a local-origin, read-only lookup. It
 returns `{id}` for an allowlisted scheme with an installed handler, or rc 14
 `not_found`. Scheme names are case insensitive. Both it and `apps.open`

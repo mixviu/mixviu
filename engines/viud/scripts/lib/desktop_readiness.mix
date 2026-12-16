@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$desktop = require("desktop_scenes.mix")
+
+-- comp.capture.frame writes this exact P6 header followed by RGB8 pixels.
+fn frame_kind($bytes)
+  $header = bytes_to_string(slice($bytes,0,128),{lossy:true})
+  $rows = re_find($header,'^P6\n([1-9][0-9]{0,5}) ([1-9][0-9]{0,5})\n255\n')
+  if len($rows) == 0 then return "invalid" end
+  $width = to_number($rows[0].groups[0])
+  $height = to_number($rows[0].groups[1])
+  $offset = $rows[0].end
+  $end = len($bytes)
+  if $end - $offset != $width * $height * 3 then return "invalid" end
+  -- Equality at a one-pixel offset proves that every RGB pixel is the same.
+  return if deep_eq(slice($bytes,$offset,$end-3),slice($bytes,$offset+3,$end)) then "flat" else "varied" end
+end
+
+fn check_desktop($host,$rpc,$capture)
+  $inventory = $rpc("scenes","scenes.list",{})
+  if not $desktop.topbar_ready($inventory) then return "scenes.list did not report an enabled, mounted and ready topbar" end
+  $top = $rpc($host,"shell.panel.state",{edge:"top"})
+  if type($top) != "map" or $top.page != "scene-topbar" or $top.mapped != true or $top.visible != true then
+    return "shell.panel.state did not report a visible top bar"
+  end
+  $frame = $capture()
+  if $frame == "flat" then return "comp.capture.frame returned a single-colour frame with the cursor excluded" end
+  if $frame != "varied" then return "comp.capture.frame returned an invalid or oversized full-frame PPM" end
+  return nil
+end

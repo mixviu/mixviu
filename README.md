@@ -104,8 +104,8 @@ it is not a finished product. There is no packaged release yet.
   [preferences](apps/prefs), a [text editor](apps/ced),
   [slide decks](apps/deck), a live [Bus tap](apps/bustap), the agent
   [workshop](apps/workshop) and the [widget gallery](apps/gallery).
-- **Pure-Rust media.** The [`av`](services/av) service renders timelines to
-  AV1 and Opus WebM with no ffmpeg.
+- **Pure-Rust media.** [`av`](services/av/README.md) runs on its own for audio,
+  video and image conversion. It renders timelines to AV1 and Opus WebM.
 - **Self-disclosure.** The node daemon keeps a rotating history of Bus
   traffic, so the system can show you what it did. This is the first step of
   a wider plan.
@@ -114,6 +114,11 @@ it is not a finished product. There is no packaged release yet.
   clearly marked agent surface.
 
 ## Where it runs
+
+To try it on the Linux box you have, see [Try MixViu](docs/try.md): a
+commented Mix script installs Arch and the desktop in a systemd-nspawn machine
+on a spare VT. The static host bootstrap needs no Arch runtime. This path is
+awaiting physical display tests and publication of the signed static asset.
 
 MixViu's recommended foundation is [Proxmox VE](https://www.proxmox.com/), a
 Debian-based virtualisation platform, with

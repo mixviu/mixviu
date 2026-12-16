@@ -488,6 +488,9 @@ impl Shell {
         }
     }
     fn request(&mut self, request: Request, ctx: &egui::Context) {
+        if !request.dispatch.begin() {
+            return;
+        }
         let command = request.command.clone();
         match command.as_str() {
             "files.view" => {

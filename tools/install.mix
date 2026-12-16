@@ -10,6 +10,7 @@ try
   if $with_indexd and ($g.opts.extra != nil or $g.opts.remove) then raise("USAGE", "--with-indexd applies only when installing a MixViu profile") end
   $insecure = $g.opts["insecure-no-sig"] ?? false
   if $insecure then
+    if $with_indexd then raise("SIGNATURE", "--with-indexd requires a signed release") end
     if $g.opts.from == nil then raise("SIGNATURE", "--insecure-no-sig requires --from DIR; never allowed for network installs") end
     print("WARNING: INSECURE OFFLINE REHEARSAL: signature verification DISABLED")
   end
@@ -121,13 +122,14 @@ try
     remove_dir($versions)
     exit(0)
   end
+  if link_target($versions) != nil then raise("PREFIX", "version directory is a symlink; choose a new prefix") end
   $managed = managed($p)
+  if (is_dir($p) or is_file($p) or link_target($p) != nil) and not $managed then raise("PREFIX", "existing prefix is unmanaged; choose a new prefix") end
   $previous = if $managed then load_data($p .. "/.mixviu-install") else {} end
   $profile = $g.opts.profile ?? (if $with_indexd then $previous.profile ?? "server" else "server" end)
   if not contains(["server","desktop"],$profile) then raise("PROFILE", "use server or desktop") end
   $v = $g.opts.version ?? "latest"
   if $v != "latest" and not re_match($v,'^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid version") end
-  if (is_dir($p) or is_file($p) or link_target($p) != nil) and not $managed then raise("PREFIX", "existing prefix is unmanaged; choose a new prefix") end
   -- Refuse an unrelated /usr/local/bin/mix before anything changes, so the
   -- refusal never leaves the new prefix already switched in.
   $link_mix = $p == "/opt/mix" and uid() == 0
@@ -212,9 +214,17 @@ try
       end
     end
     mkdir($versions, {parents:true})
+    chmod($versions,0o755)
     $dest = $versions .. "/" .. $v .. "-" .. $profile .. "-" .. to_string(pid())
     mkdir($dest)
     for $pr in $profiles run_argv_must(["cp","-a",$tmp .. "/" .. $pr .. "/.",$dest]) end
+    -- cp -a can carry private staging directory modes into the release.
+    -- Open the directories before publishing the prefix. Keep file modes.
+    chmod($dest,0o755)
+    for $path in walk($dest,{include_dirs:true,follow_symlinks:false,strict:true})
+      $st = stat($path,{follow_symlinks:false})
+      if $st.is_dir and $st.perm != 0o755 then chmod($path,0o755) end
+    end
     for $name in $manifest.personalities
       if not re_match($name,'^[a-z][a-z0-9-]*$') or $name == "mixd" then raise("PERSONALITY", "invalid personality") end
       remove($dest .. "/bin/" .. $name)

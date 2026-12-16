@@ -291,6 +291,10 @@ mod tests {
             let chrome = look.chrome(style);
             assert_eq!(chrome.deco.style, style);
             assert!(chrome.deco.metrics.title_size_px > 0.0);
+            assert_eq!(
+                chrome.action_style.double_click_seconds(),
+                look.theme.style().double_click_seconds(),
+            );
         }
         for roundness in ["square", "round"] {
             snapshot.values.remove("appearance.roundness");

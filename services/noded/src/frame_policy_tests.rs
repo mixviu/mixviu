@@ -319,7 +319,7 @@ async fn serve_mesh_receiver_policy_delivers_observe_and_drops_enforce() {
                     BusMessage::new()
                         .with_header("from", from)
                         .with_header("to", to)
-                        .with_header("id", "bad")
+                        .with_header("marker", "bad")
                         .with_header("type", "event")
                 };
                 if from == "absent" {
@@ -328,9 +328,17 @@ async fn serve_mesh_receiver_policy_delivers_observe_and_drops_enforce() {
                 let good = BusMessage::new()
                     .with_header("from", "hostd.beta.bus")
                     .with_header("to", "recipient.alpha.bus")
-                    .with_header("id", "good")
+                    .with_header("marker", "good")
                     .with_header("type", "event");
-                for frame in [bad, good] {
+                let old_reply = BusMessage::new()
+                    .with_header("from", "hostd.beta.bus")
+                    .with_header("to", "recipient.alpha.bus")
+                    .with_header("type", "response")
+                    .with_header("command", "probe.echo")
+                    .with_header("rc", "0");
+                let mut typeless_reply = old_reply.clone();
+                typeless_reply.headers.remove("type");
+                for frame in [bad, old_reply, typeless_reply, good] {
                     socket
                         .send(WsMessage::Text(frame.to_wire().into()))
                         .await
@@ -355,14 +363,14 @@ async fn serve_mesh_receiver_policy_delivers_observe_and_drops_enforce() {
                 .unwrap();
             let first = bus_mod::parse(&first).unwrap();
             if mode == AdmissionMode::Enforce || from.is_empty() {
-                assert_eq!(first.get("id"), Some("good"));
+                assert_eq!(first.get("marker"), Some("good"));
             } else {
-                assert_eq!(first.get("id"), Some("bad"));
+                assert_eq!(first.get("marker"), Some("bad"));
                 let next = tokio::time::timeout(Duration::from_secs(2), received.recv())
                     .await
                     .unwrap()
                     .unwrap();
-                assert_eq!(bus_mod::parse(&next).unwrap().get("id"), Some("good"));
+                assert_eq!(bus_mod::parse(&next).unwrap().get("marker"), Some("good"));
             }
             assert!(received.try_recv().is_err());
             let _ = stop.send(());
@@ -382,6 +390,7 @@ async fn solicited_mesh_responses_check_source_before_client_delivery() {
             state.frame_policy = mode;
             let (stop, stopped) = oneshot::channel();
             let (answered, answer_sent) = oneshot::channel();
+            let (event_seen, event_on_wire) = oneshot::channel();
             let server = tokio::spawn(async move {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -391,6 +400,14 @@ async fn solicited_mesh_responses_check_source_before_client_delivery() {
                     .unwrap();
                 prove_policy_peer(&mut socket).await;
                 next_mesh_frame(&mut socket).await;
+                // Read the egress socket before the peer broker could strip
+                // the id. MeshPeers::call always assigns a fresh hop id.
+                let event = next_mesh_frame(&mut socket).await;
+                assert_eq!(event.message_type(), Some("event"));
+                assert_eq!(event.command_name(), Some("probe.changed"));
+                assert_eq!(event.get("hop_limit"), Some("0"));
+                assert_eq!(event.get("id"), None, "mesh event used the RPC path");
+                event_seen.send(()).unwrap();
                 let request = next_mesh_frame(&mut socket).await;
                 assert_eq!(request.get("hop_limit"), Some("0"));
                 let response = BusMessage::new()
@@ -428,6 +445,18 @@ async fn solicited_mesh_responses_check_source_before_client_delivery() {
             });
             let url = format!("unix://{}", path.display());
             let (mut sink, mut stream) = raw_connect(&url).await;
+            let event = BusMessage::new()
+                .with_header("to", "hostd.beta.bus")
+                .with_header("command", "probe.changed")
+                .with_header("type", "event")
+                .with_header("id", "old-client-id");
+            sink.send(WsMessage::Text(event.to_wire().into())).await.unwrap();
+            // The server sees events and RPCs on the same link. Wait until
+            // the event has crossed it before letting the request race it.
+            tokio::time::timeout(Duration::from_secs(3), event_on_wire)
+                .await
+                .expect("mesh event was not sent")
+                .unwrap();
             let request = BusMessage::new()
                 .with_header("to", "hostd.beta.bus")
                 .with_header("command", "probe.echo")

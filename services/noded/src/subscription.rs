@@ -752,6 +752,12 @@ impl SubscriptionBroker {
             Ok(m) => m,
             Err(_) => return Err(PublishError::MalformedPayload),
         };
+        if inner.is_uncorrelated_reply() {
+            return Err(PublishError::MalformedPayload);
+        }
+        if inner.message_type() == Some("event") {
+            inner.headers.remove("id");
+        }
         if matches!(
             inner.command_name(),
             Some("noded.session.lifecycle" | "noded.session.lifecycle.gap")
