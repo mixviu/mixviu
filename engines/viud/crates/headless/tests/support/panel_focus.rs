@@ -73,7 +73,9 @@ fn hover_panel(bus: &Bus, bottom: bool) {
 
 fn activate_panel_fixture(process: &process::Process) {
     let control = process.control.as_ref().unwrap();
-    control.send(b"a").expect("request panel test seat activation");
+    control
+        .send(b"a")
+        .expect("request panel test seat activation");
     let mut ack = [0];
     // The fixture control socket has a read deadline. A plain viud binary
     // ignores this opcode, so surface that mismatch before waiting for input.
