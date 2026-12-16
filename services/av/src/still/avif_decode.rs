@@ -1282,7 +1282,8 @@ mod tests {
     #[test]
     fn grid_decodes_with_last_row_and_column_overhang() {
         let payload = tile_payload();
-        let canvas = render_grid(2, 2, (23, 25), (16, 16), &[2, 3, 4, 5], &[&payload; 4]).unwrap();
+        let payloads = [payload.as_slice(); 4];
+        let canvas = render_grid(2, 2, (23, 25), (16, 16), &[2, 3, 4, 5], &payloads).unwrap();
         assert_eq!((canvas.w, canvas.h), (23, 25));
         assert_eq!(canvas.data.len(), 23 * 25 * 3);
         assert!(canvas.data.iter().all(|&sample| sample > 0));
