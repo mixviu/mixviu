@@ -16,6 +16,8 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Entry {
     owner: String,
+    pid: Option<u32>,
+    desktop_entry: Option<String>,
     native: u64,
     generation: u64,
 }
@@ -103,16 +105,71 @@ impl Notifications {
             tracing::warn!("Notifications: NotificationClosed delivery failed");
         }
     }
+    async fn focus_sender(&self, entry: &Entry) {
+        let focus = async {
+            let Ok(PortReply::Ok { rc: 0, value }) = self
+                .client
+                .call_typed("comp", "comp.windows.list", json!({}))
+                .await
+            else {
+                return Err("window list unavailable");
+            };
+            let (id, generation) = value["windows"]
+                .as_array()
+                .and_then(|rows| sender_window(rows, entry.pid, entry.desktop_entry.as_deref()))
+                .ok_or("no matching window")?;
+            match self
+                .client
+                .call_typed(
+                    "comp",
+                    "comp.window.focus",
+                    json!({"id": id, "generation": generation, "raise": true}),
+                )
+                .await
+            {
+                Ok(PortReply::Ok { rc: 0, value }) if value["focused"].as_bool() == Some(true) => {
+                    Ok(())
+                }
+                _ => Err("window focus failed or unavailable"),
+            }
+        };
+        match tokio::time::timeout(TIMEOUT, focus).await {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => tracing::debug!(reason, "Notifications: sender window not focused"),
+            Err(_) => tracing::debug!("Notifications: sender window focus timed out"),
+        }
+    }
+    async fn emit_outcome(
+        &self,
+        connection: &Connection,
+        id: u32,
+        entry: &Entry,
+        outcome: &Value,
+        reason: u32,
+    ) {
+        if outcome["kind"].as_str() == Some("action")
+            && let Some(action) = outcome["action"].as_str()
+        {
+            self.focus_sender(entry).await;
+            let _ = connection
+                .emit_signal(
+                    Some(entry.owner.as_str()),
+                    OBJECT_PATH,
+                    BUS_NAME,
+                    "ActionInvoked",
+                    &(id, action),
+                )
+                .await;
+        }
+        Self::closed(connection, id, entry, reason).await;
+    }
     async fn outcome(&self, connection: &Connection, value: &Value) {
         let Some(native) = value["id"].as_u64() else {
             return;
         };
-        let kind = value["outcome"]["kind"].as_str().unwrap_or("");
-        let reason = match kind {
-            "action" | "dismissed" => 2,
-            "expired" => 1,
-            "closed" => 3,
-            _ => return,
+        let outcome = &value["outcome"];
+        let Some(reason) = close_reason(outcome) else {
+            return;
         };
         let mut registry = self.registry.lock().await;
         let id = registry.entries.iter().find_map(|(id, e)| {
@@ -122,20 +179,8 @@ impl Notifications {
         });
         if let Some(id) = id {
             let entry = registry.entries.remove(&id).unwrap();
-            if kind == "action"
-                && let Some(action) = value["outcome"]["action"].as_str()
-            {
-                let _ = connection
-                    .emit_signal(
-                        Some(entry.owner.as_str()),
-                        OBJECT_PATH,
-                        BUS_NAME,
-                        "ActionInvoked",
-                        &(id, action),
-                    )
-                    .await;
-            }
-            Self::closed(connection, id, &entry, reason).await;
+            drop(registry);
+            self.emit_outcome(connection, id, &entry, outcome, reason).await;
         }
     }
     /// Export on the portal connection; an existing notification owner is harmless.
@@ -192,6 +237,30 @@ impl Notifications {
             }
         }
     }
+}
+
+fn close_reason(outcome: &Value) -> Option<u32> {
+    match outcome["kind"].as_str()? {
+        "expired" => Some(1),
+        "action" | "dismissed" => Some(2),
+        "closed" => Some(3),
+        _ => None,
+    }
+}
+
+fn sender_window(rows: &[Value], pid: Option<u32>, desktop_entry: Option<&str>) -> Option<(u64, u64)> {
+    let pid = pid.map(u64::from);
+    let desktop_entry = desktop_entry.filter(|entry| !entry.is_empty());
+    rows.iter()
+        .filter(|row| row["band"].as_str() == Some("normal"))
+        .filter_map(|row| {
+            let pid_matches = pid.is_some() && row["pid"].as_u64() == pid;
+            let hint_matches = desktop_entry.is_some() && row["app_id"].as_str() == desktop_entry;
+            (pid_matches || hint_matches).then_some(())?;
+            Some((pid_matches, row["id"].as_u64()?, row["generation"].as_u64()?))
+        })
+        .max_by_key(|&(pid_matches, id, _)| (pid_matches, id))
+        .map(|(_, id, generation)| (id, generation))
 }
 
 fn sender(header: &Header<'_>) -> zbus::fdo::Result<String> {
@@ -267,31 +336,15 @@ impl Notifications {
         if replacing {
             let old = registry.entries.get(&replaces_id).unwrap().native;
             let current = self.call("notify.get", json!({"id":old})).await?;
-            if !current["outcome"].is_null() {
+            let outcome = &current["outcome"];
+            if !outcome.is_null() {
                 let entry = registry.entries.remove(&replaces_id).unwrap();
-                let kind = current["outcome"]["kind"].as_str().unwrap_or("closed");
-                if kind == "action"
-                    && let Some(action) = current["outcome"]["action"].as_str()
-                {
-                    let _ = connection
-                        .emit_signal(
-                            Some(entry.owner.as_str()),
-                            OBJECT_PATH,
-                            BUS_NAME,
-                            "ActionInvoked",
-                            &(replaces_id, action),
-                        )
-                        .await;
-                }
-                Self::closed(
+                self.emit_outcome(
                     connection,
                     replaces_id,
                     &entry,
-                    match kind {
-                        "expired" => 1,
-                        "action" | "dismissed" => 2,
-                        _ => 3,
-                    },
+                    outcome,
+                    close_reason(outcome).unwrap_or(3),
                 )
                 .await;
                 replacing = false;
@@ -354,10 +407,9 @@ impl Notifications {
         };
         // A caller can disconnect while notifyd is answering, before insertion.
         let proxy = zbus::fdo::DBusProxy::new(connection).await?;
-        if !proxy
-            .name_has_owner(zbus::names::BusName::try_from(owner.as_str()).unwrap())
-            .await?
-        {
+        let name = zbus::names::BusName::try_from(owner.as_str()).unwrap();
+        let pid = proxy.get_connection_unix_process_id(name.clone()).await.ok();
+        if !proxy.name_has_owner(name).await? {
             let _ = self.call("notify.close", json!({"id":native})).await;
             return Err(zbus::fdo::Error::Failed(
                 "Notifications: sender disconnected".into(),
@@ -367,6 +419,11 @@ impl Notifications {
             id,
             Entry {
                 owner,
+                pid,
+                desktop_entry: hints
+                    .get("desktop-entry")
+                    .and_then(|value| value.downcast_ref::<&str>().ok())
+                    .map(str::to_owned),
                 native,
                 generation,
             },
@@ -399,5 +456,56 @@ impl Notifications {
         let entry = registry.entries.remove(&id).unwrap();
         Self::closed(connection, id, &entry, 3).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(id: u64, pid: u32, app_id: &str, band: &str) -> Value {
+        json!({"id": id, "generation": id + 10, "pid": pid, "app_id": app_id, "band": band})
+    }
+
+    #[test]
+    fn pid_match_takes_precedence_over_desktop_entry() {
+        let rows = [
+            window(1, 42, "sender", "normal"),
+            window(2, 43, "hint", "normal"),
+        ];
+        assert_eq!(sender_window(&rows, Some(42), Some("hint")), Some((1, 11)));
+    }
+
+    #[test]
+    fn highest_id_wins_for_the_same_pid() {
+        let rows = [
+            window(4, 42, "sender", "normal"),
+            window(2, 42, "sender", "normal"),
+        ];
+        assert_eq!(sender_window(&rows, Some(42), None), Some((4, 14)));
+    }
+
+    #[test]
+    fn skips_windows_outside_the_normal_band() {
+        let rows = [
+            window(1, 42, "sender", "normal"),
+            window(2, 42, "sender", "bottom"),
+            window(3, 43, "hint", "top"),
+        ];
+        assert_eq!(sender_window(&rows, Some(42), None), Some((1, 11)));
+        assert_eq!(sender_window(&rows, None, Some("hint")), None);
+    }
+
+    #[test]
+    fn falls_back_to_desktop_entry() {
+        let rows = [window(1, 43, "hint", "normal")];
+        assert_eq!(sender_window(&rows, Some(42), Some("hint")), Some((1, 11)));
+        assert_eq!(sender_window(&rows, None, Some("hint")), Some((1, 11)));
+    }
+
+    #[test]
+    fn no_matching_pid_or_desktop_entry_returns_none() {
+        let rows = [window(1, 43, "other", "normal")];
+        assert_eq!(sender_window(&rows, Some(42), Some("hint")), None);
     }
 }

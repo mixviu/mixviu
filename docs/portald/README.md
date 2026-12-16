@@ -379,3 +379,10 @@ per sender and 1024 total. notifyd failures return errors naming notifyd.
 Summary and body text are never logged. Sender departures are handled by
 `NameOwnerChanged`; native Bus lifecycle events retire stale mappings.
 Notification state follows events without periodic reads.
+
+When you choose a notification action, portald asks the compositor to switch
+to the sender's workspace, raise its window and focus it before delivering
+`ActionInvoked`. It looks for a normal window with the sender's process ID,
+using the highest window ID if several match, then falls back to an exact
+`desktop-entry` hint match against the window's app ID. The action still
+reaches the sender if no window matches or the compositor cannot focus it.
