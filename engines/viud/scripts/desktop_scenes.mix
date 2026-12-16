@@ -33,3 +33,4 @@ fn show_factory_topbar()
   raise("SCENES_DESKTOP","The factory top bar did not become visible; check scenes.list and shell.panel.state")
 end
 if $desktop.seed($root,$io.rpc,fn()=show_factory_topbar()) then print("Installed the default desktop scenes") end
+exit(0)

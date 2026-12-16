@@ -36,3 +36,4 @@ if $problem != nil then
   exit(1)
 end
 print("Top bar visible and full-frame capture contains more than one colour")
+exit(0)
