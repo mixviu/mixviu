@@ -71,8 +71,20 @@ fn hover_panel(bus: &Bus, bottom: bool) {
     }
 }
 
+fn activate_panel_fixture(process: &process::Process) {
+    let control = process.control.as_ref().unwrap();
+    control.send(b"a").expect("request panel test seat activation");
+    let mut ack = [0];
+    // The fixture control socket has a read deadline. A plain viud binary
+    // ignores this opcode, so surface that mismatch before waiting for input.
+    control
+        .recv(&mut ack)
+        .expect("panel test seat did not activate (requires viud/test-support)");
+    assert_eq!(ack, *b"a");
+}
+
 fn wait_keyboard_return(clients: &mut [&mut Pattern], previous: u64) {
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + Duration::from_secs(10);
     while clients[0].state.keyboard_enters <= previous {
         assert!(
             Instant::now() < until,
@@ -90,7 +102,7 @@ fn physical_input(
     clients: &mut [&mut Pattern],
 ) -> String {
     process.control.as_ref().unwrap().send(&[command]).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(10);
     let title = format!("physical-input-{}", command as char);
     loop {
         // comp.windows.list deliberately hides windows while locked. The
@@ -134,11 +146,7 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
     let mut owner = Pattern::named(connect(&mut process), "corner-owner", false);
     owner.wait_callback(0);
     bus.ready();
-    let control = process.control.as_ref().unwrap();
-    control.send(b"A").unwrap();
-    let mut ack = [0];
-    control.recv(&mut ack).unwrap();
-    assert_eq!(ack, *b"A");
+    activate_panel_fixture(&process);
     let prior_row = bus.window_for("corner-prior", &mut [&mut prior]);
     bus.call(
         "comp.window.focus",
@@ -223,11 +231,8 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     surface.commit();
     owner.pump();
     bus.ready();
+    activate_panel_fixture(&process);
     let control = process.control.as_ref().unwrap();
-    control.send(b"A").unwrap();
-    let mut ack = [0];
-    control.recv(&mut ack).unwrap();
-    assert_eq!(ack, *b"A");
     let prior_row = bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner]);
     let reporter = Reporter::named(&bus, "panel-focus-gate");
     let second = Reporter::named(&bus, "panel-focus-other");
@@ -411,7 +416,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     );
     locked_release.unlock_and_destroy();
     owner.pump();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"] != true
     {
         assert!(
@@ -731,7 +736,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     // Change visibility before focus settlement: release must check its saved target.
     control.send(b"W").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let row = bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner]);
         if row["workspace"] == 2 {

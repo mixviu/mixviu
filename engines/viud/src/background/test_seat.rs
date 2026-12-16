@@ -492,6 +492,12 @@ pub fn install(
                     let _ = socket.send(&[seat.borrow().handovers]);
                     return Ok(PostAction::Continue);
                 }
+                #[cfg(feature = "test-support")]
+                b'a' => {
+                    // Acknowledge activation only when the panel fixture hooks are available.
+                    activate(&seat, state, command[0]);
+                    return Ok(PostAction::Continue);
+                }
                 b'A' | b'Q' => {
                     // Q arms an offscreen timer immediately before activation.
                     if command[0] == b'Q' {
