@@ -13,7 +13,9 @@ The pinned upstream files are [LICENSE-MIT](licences/craft-libs/LICENSE-MIT),
 [LICENSE-APACHE](licences/craft-libs/LICENSE-APACHE) and
 [NOTICE](licences/craft-libs/NOTICE).
 
-Thanks to the ArtCraft team for the H.264, ISO BMFF and AAC implementations.
+Thanks to the ArtCraft team for the H.264, ISO BMFF, Ogg, AAC, MP3, FLAC and
+Vorbis implementations. The audio integration uses the native per-codec
+features and the Ogg container feature, with default features disabled.
 
 ## Code imports
 

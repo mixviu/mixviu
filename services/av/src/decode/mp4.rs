@@ -103,6 +103,16 @@ impl<'a> Source<'a> {
         Ok(Self { file, movie })
     }
 
+    pub(super) fn is_audio_only(&self) -> bool {
+        self.movie.tracks.iter().all(|t| t.kind != TrackKind::Video)
+            && self.movie.tracks.iter().any(|t| {
+                t.kind == TrackKind::Audio
+                    && t.entries
+                        .first()
+                        .is_some_and(|entry| matches!(entry.codec, CodecConfig::Aac(_)))
+            })
+    }
+
     fn track<'b, C>(
         &'b self,
         kind: TrackKind,
