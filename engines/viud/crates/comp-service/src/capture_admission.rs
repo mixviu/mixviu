@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! Capture authority until native session roles and grants are defined.
+//! Local operator admission for capture and Human-seat input.
 use bus::native_session::{Assurance, BrokerPrincipal};
 use comp_model::catalogue::CommandClass;
 
@@ -93,6 +93,14 @@ pub fn admit(
     if class != Some(CommandClass::Capture) {
         return Ok(());
     }
+    admit_operator(principal, protected_recipient, own_uid)
+}
+
+pub fn admit_operator(
+    principal: Option<&BrokerPrincipal>,
+    protected_recipient: bool,
+    own_uid: u32,
+) -> Result<(), Refusal> {
     let principal = principal
         .filter(|_| protected_recipient)
         .ok_or(Refusal::CallerUnverified)?;
@@ -105,6 +113,49 @@ pub fn admit(
         return Err(Refusal::CallerUid);
     }
     Ok(())
+}
+
+/// The parser wraps Agent ops, including commands without a wire seat.
+/// Unwrapped parsed ops drive Human input except bare both-seat cleanup.
+pub fn admit_input(
+    op: &comp_model::request::InputOp,
+    operator: Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    use comp_model::request::InputOp;
+    use surfaces::SeatKind;
+    match op {
+        InputOp::OnSeat {
+            seat: SeatKind::Agent,
+            ..
+        }
+        | InputOp::ReleaseAll => Ok(()),
+        _ => operator,
+    }
+}
+
+pub fn admit_long(
+    op: &comp_model::request::LongOp,
+    operator: Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    use comp_model::request::LongOp;
+    match op {
+        LongOp::Sequence(steps) | LongOp::SeatedSequence { steps, .. } => {
+            // The wrapper's seat has already supplied defaults during parsing.
+            // At runtime it only labels the reply; the steps drive the seats.
+            for step in steps {
+                admit_input(&step.op, operator)?;
+            }
+            Ok(())
+        }
+        // Capture has its own gate, motion is Agent-only, and the remaining
+        // operations do not inject input.
+        LongOp::CaptureFrame(_)
+        | LongOp::Record(_)
+        | LongOp::Motion(_)
+        | LongOp::RegionSelect { .. }
+        | LongOp::Wait(_)
+        | LongOp::ForceClose { .. } => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -149,21 +200,35 @@ mod tests {
         for p in [&local, &session, &other, &root] {
             p.validate().unwrap();
         }
-        for (label, caller, protected, expected) in [
-            ("no principal", None, true, Err(Refusal::CallerUnverified)),
+        for (label, caller, protected, own_uid, expected) in [
+            (
+                "no principal",
+                None,
+                true,
+                1000,
+                Err(Refusal::CallerUnverified),
+            ),
             (
                 "TCP recipient",
                 Some(&local),
                 false,
+                1000,
                 Err(Refusal::CallerUnverified),
             ),
-            ("other uid", Some(&other), true, Err(Refusal::CallerUid)),
-            ("root", Some(&root), true, Err(Refusal::CallerUid)),
-            ("local", Some(&local), true, Ok(())),
-            ("session", Some(&session), true, Ok(())),
+            (
+                "other uid",
+                Some(&other),
+                true,
+                1000,
+                Err(Refusal::CallerUid),
+            ),
+            ("root", Some(&root), true, 1000, Err(Refusal::CallerUid)),
+            ("local", Some(&local), true, 1000, Ok(())),
+            ("session", Some(&session), true, 1000, Ok(())),
+            ("root compositor", Some(&root), true, 0, Ok(())),
         ] {
             assert_eq!(
-                admit(Some(CommandClass::Capture), caller, protected, 1000),
+                admit(Some(CommandClass::Capture), caller, protected, own_uid),
                 expected,
                 "{label}"
             );
@@ -171,12 +236,53 @@ mod tests {
                 None,
                 Some(CommandClass::Read),
                 Some(CommandClass::Window),
-                Some(CommandClass::Input),
                 Some(CommandClass::Debug),
             ] {
-                assert_eq!(admit(class, caller, protected, 1000), Ok(()), "{label}");
+                assert_eq!(admit(class, caller, protected, own_uid), Ok(()), "{label}");
+            }
+            use comp_model::request::parse_input_op;
+            let operator = admit_operator(caller, protected, own_uid);
+            for (seat, verdict) in [("human", expected), ("agent", Ok(()))] {
+                let op = parse_input_op(
+                    "comp.input.key",
+                    &serde_json::json!({"seat":seat,"key":"a"}),
+                )
+                .unwrap();
+                assert_eq!(admit_input(&op, operator), verdict, "{label}: {seat}");
             }
         }
+    }
+
+    #[test]
+    fn cleanup_and_sequence_admission_use_parsed_seats() {
+        use comp_model::request::{parse_input_op, parse_sequence};
+        use serde_json::json;
+        let refused = Err(Refusal::CallerUnverified);
+        for (args, expected) in [
+            (json!({}), Ok(())),
+            (json!({"seat":"agent"}), Ok(())),
+            (json!({"seat":"human"}), refused),
+        ] {
+            let op = parse_input_op("comp.input.release_all", &args).unwrap();
+            assert_eq!(admit_input(&op, refused), expected);
+        }
+        let seq = parse_sequence(&json!({"seat":"human","steps":[
+            {"command":"comp.input.release_all","args":{"seat":"agent"}},
+            {"command":"comp.input.release_all"}
+        ]}))
+        .unwrap();
+        assert_eq!(admit_long(&seq, refused), refused);
+        assert_eq!(admit_long(&seq, Ok(())), Ok(()));
+        // Former Input-class admission was open: this control must differ.
+        let op = parse_input_op("comp.input.key", &json!({"seat":"human","key":"a"})).unwrap();
+        assert_ne!(
+            admit_input(&op, refused),
+            admit(Some(CommandClass::Input), None, false, 1000)
+        );
+        assert_eq!(
+            admit_operator(Some(&principal(0, Assurance::LocalUnix)), true, 0),
+            Ok(())
+        );
     }
 
     #[test]

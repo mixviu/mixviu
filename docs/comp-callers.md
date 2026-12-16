@@ -380,6 +380,30 @@ This blocks unverified and cross-uid capture. It does not separate the taskbar
 from other same-uid processes until step 2 defines roles and grants. Window,
 output, thumbnail and recording paths use the same rule.
 
+## Human-seat input admission
+
+Human-seat `comp.input.*` uses the same admission rule as Capture: a protected
+recipient and a supervised LocalUnix or SessionBound principal whose `unix_uid`
+equals viud's effective uid. Viud uses its effective uid: when it runs as root,
+only uid 0 can drive the Human seat. Missing principals and unprotected
+recipients return `caller_unverified`; a different uid returns `caller_uid`.
+Caller headers supply no authority.
+
+Input without a seat defaults to Agent and needs no operator. Bare
+`comp.input.release_all` is open and releases injected holds on both seats.
+An explicit cleanup seat limits the release to that seat. Human cleanup
+requires the operator.
+
+Admission checks the parsed input operation before compositor ingress. Any
+unadmitted Human step, including an inherited sequence seat, refuses the whole
+sequence before its first step runs. Step seats override the sequence default,
+so a Human wrapper with all-Agent steps is open. The wrapper seat labels the
+reply, and the steps drive only their own seats.
+
+An input refusal includes a `hint` to use the local session socket as the
+compositor user or select `seat: "agent"`. The compositor logs the refused
+command and verdict.
+
 ### Agent pointer resting state
 
 Human-seat events pause agent input to their receiving surface for 500 ms.
