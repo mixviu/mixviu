@@ -116,6 +116,9 @@ pub struct PanelRequest {
     /// anonymous caller). Set by the dispatch boundary, never by the body.
     #[serde(skip)]
     pub sender: String,
+    /// The broker-stamped connection of the reporter, when available.
+    #[serde(skip)]
+    pub sender_connection: Option<String>,
 }
 
 impl PanelRequest {

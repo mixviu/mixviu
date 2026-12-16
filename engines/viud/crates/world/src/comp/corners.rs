@@ -45,6 +45,7 @@ type PanelClaim = (
     Option<u64>,
     String,
     String,
+    Option<String>,
 );
 static PANEL_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn enable_panel_input() {
@@ -467,6 +468,7 @@ fn panel_claim(panels: &super::panels::Panels, output: &str, corner: Corner) -> 
         holder.generation,
         holder.reporter.clone()?,
         holder.surface.clone(),
+        holder.reporter_connection.clone(),
     ))
 }
 
@@ -540,7 +542,7 @@ pub fn panel_button_on(
             phase: "clicked",
             ..
         } = topic
-            && let Some((output, edge, owner, generation, reporter, surface)) =
+            && let Some((output, edge, owner, generation, reporter, surface, reporter_connection)) =
                 panel_claim(&comp.panels, output, *corner)
         {
             let layer = comp.panels.holders[&(output.clone(), edge.clone())]
@@ -553,6 +555,7 @@ pub fn panel_button_on(
                 super::panels::CornerFocusClick {
                     serial: smithay::utils::SERIAL_COUNTER.next_serial(),
                     reporter,
+                    reporter_connection,
                     generation,
                     surface,
                     owner,
@@ -734,6 +737,7 @@ fn resample_and_claim(
                 && now.3 == claim.3
                 && now.4 == claim.4
                 && now.5 == claim.5
+                && now.6 == claim.6
                 && (claim.2.is_none() || now.2 == claim.2)
         }) || locked
         {
@@ -935,6 +939,7 @@ mod tests {
             Some(1),
             "shell".into(),
             "surface".into(),
+            None,
         ))
     }
 

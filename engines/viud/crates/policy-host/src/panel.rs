@@ -92,8 +92,13 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
             .is_none_or(|reporter| reporter == request.sender);
     let reporting = request.mode.is_some() && from_reporter;
     let foreign_report = request.mode.is_some() && !reporting && reporter.is_some();
-    // Generations only move forward.
+    // A reporter can restart before the names-only registry shows its
+    // departure. Its self-reported generation is scoped to its connection.
+    let connection_changed = reporting
+        && reporter.is_some()
+        && lp.inner.comp.panels.holders[&key].reporter_connection != request.sender_connection;
     if reporting
+        && !connection_changed
         && let (Some(generation), Some(current)) = (request.generation, current_generation)
         && generation < current
     {
@@ -134,12 +139,15 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         {
             replace.apply(panel);
         }
-        // A newer Bus generation of the holder: its predecessor's holds end.
-        if reporting
-            && let (Some(generation), Some(current)) = (request.generation, panel.generation)
-            && generation > current
+        if connection_changed
+            || (reporting
+                && matches!((request.generation, panel.generation),
+                    (Some(generation), Some(current)) if generation > current))
         {
             panel.drop_holds();
+        }
+        if connection_changed {
+            panel.generation = None;
         }
     }
     if request.holder.as_deref() == Some("popup")
@@ -159,10 +167,11 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
     let focus = world::comp::corners::panel_input_enabled()
         && reporting
         && request.mode.as_deref() == Some("pinned")
-        && !panels
-            .holders
-            .get(&key)
-            .is_some_and(|p| p.mode == "pinned" && p.generation == request.generation);
+        && (connection_changed
+            || !panels
+                .holders
+                .get(&key)
+                .is_some_and(|p| p.mode == "pinned" && p.generation == request.generation));
     let op = PanelOp {
         output: &request.output,
         edge: &request.edge,
@@ -184,6 +193,7 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         }
         if reporting {
             panel.reporter = Some(request.sender.clone());
+            panel.reporter_connection.clone_from(&request.sender_connection);
             panel.reported_surface = Some(request.surface.clone());
             panel.generation = request.generation.or(panel.generation);
         }
@@ -1363,6 +1373,7 @@ fn retire_panel_reporters(panels: &mut Panels, live: &BTreeSet<String>) {
         {
             panel.drop_holds();
             panel.reporter = None;
+            panel.reporter_connection = None;
             panel.reported_surface = None;
             panel.generation = None;
         }
@@ -1379,10 +1390,12 @@ fn unbound_corner_click_cannot_outlive_the_reporter() {
     let reporter = "panel".to_owned();
     let mut holder = Holders::new(namespace.into(), None);
     holder.reporter = Some(reporter.clone());
+    holder.reporter_connection = Some("connection-a".into());
     holder.reported_surface = Some(namespace.into());
     let click = CornerFocusClick {
         serial: Serial::from(1),
         reporter: reporter.clone(),
+        reporter_connection: holder.reporter_connection.clone(),
         generation: None,
         surface: namespace.into(),
         owner: None,
@@ -1396,6 +1409,9 @@ fn unbound_corner_click_cannot_outlive_the_reporter() {
     holder.generation = Some(2);
     assert!(!click.matches(&holder));
     holder.generation = None;
+    holder.reporter_connection = Some("connection-b".into());
+    assert!(!click.matches(&holder));
+    holder.reporter_connection.clone_from(&click.reporter_connection);
     let mut panels = Panels::default();
     panels.holders.insert(key.clone(), holder);
     panels.corner_focus.insert(corner.clone(), click);
@@ -1409,6 +1425,7 @@ fn unbound_corner_click_cannot_outlive_the_reporter() {
     // Same service and namespace with no reported generation on either side.
     let holder = panels.holders.get_mut(&key).unwrap();
     assert!(holder.reporter.is_none());
+    assert!(holder.reporter_connection.is_none());
     holder.reporter = Some(reporter);
     holder.reported_surface = Some(namespace.into());
     assert!(!panels.corner_focus.contains_key(&corner));

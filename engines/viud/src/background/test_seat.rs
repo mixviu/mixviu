@@ -235,7 +235,7 @@ pub fn install(
                         state.flush_surface_events();
                         // Enter the RPC handler before any service pass.
                         let (key, holder) = state.inner.comp.panels.holders.iter().find(|(_, h)| h.id == state.inner.comp.focused()).unwrap();
-                        let request = comp_model::observation::PanelRequest { keyboard:true, seat:None, output:key.0.clone(), edge:key.1.clone(), surface:holder.surface.clone(), holder:None, acquire:Some(false), mode:None, generation:holder.generation, sender:holder.reporter.clone().unwrap() };
+                        let request = comp_model::observation::PanelRequest { keyboard:true, seat:None, output:key.0.clone(), edge:key.1.clone(), surface:holder.surface.clone(), holder:None, acquire:Some(false), mode:None, generation:holder.generation, sender:holder.reporter.clone().unwrap(), sender_connection:holder.reporter_connection.clone() };
                         policy_host::panel::request(state, &request);
                         assert!(state.state.seat.seat.get_keyboard().unwrap().current_focus().as_ref() == Some(&target), "roundtrip retained stale saved return (release before service)");
                     }

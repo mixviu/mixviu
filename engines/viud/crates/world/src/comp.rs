@@ -1115,6 +1115,7 @@ mod panel_return_tests {
         comp.panels.corner_focus.insert(
             corner_key.clone(),
             panels::CornerFocusClick {
+                reporter_connection: None,
                 serial: smithay::utils::Serial::from(1),
                 reporter: "shell".into(),
                 generation: None,

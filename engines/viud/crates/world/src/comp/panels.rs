@@ -38,6 +38,7 @@ pub type CornerFocus = BTreeMap<(String, String, SeatKind), CornerFocusClick>;
 pub struct CornerFocusClick {
     pub serial: Serial,
     pub reporter: String,
+    pub reporter_connection: Option<String>,
     pub generation: Option<u64>,
     pub surface: String,
     pub owner: Option<ClientId>,
@@ -49,6 +50,7 @@ pub struct CornerFocusClick {
 impl CornerFocusClick {
     pub fn matches(&self, holder: &Holders) -> bool {
         holder.reporter.as_ref() == Some(&self.reporter)
+            && holder.reporter_connection == self.reporter_connection
             && holder.generation == self.generation
             && holder.reported_surface.as_ref() == Some(&self.surface)
             && (self.owner.is_none() || holder.owner == self.owner)
@@ -428,6 +430,7 @@ fn motion_preserves_a_corner_pin_and_typing_elsewhere_invalidates_it() {
     let click = CornerFocusClick {
         serial: smithay::utils::SERIAL_COUNTER.next_serial(),
         reporter: "shell".into(),
+        reporter_connection: None,
         generation: None,
         surface: "viu-panel-bottom".into(),
         owner: None,
