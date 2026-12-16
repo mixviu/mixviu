@@ -10,12 +10,16 @@ if $check.frame_kind($flat) != "flat" or $check.frame_kind($varied) != "varied" 
 end
 
 $top = {name:"topbar",enabled:true,mounted:true,ready:true,edge:"top"}
-fn rpc($target,$command,$args)
+fn rpc($target,$command,$args,$scale=1)
   if $command == "scenes.list" then return {scenes:[$top]} end
-  return {page:"scene-topbar",mapped:true,visible:true}
+  return {page:"scene-topbar",mapped:true,visible:true,scale:$scale}
 end
 if not contains($check.check_desktop("shell",fn($t,$c,$a)=rpc($t,$c,$a),fn()="flat"),"single-colour") then raise("TEST","flat desk accepted") end
-if $check.check_desktop("shell",fn($t,$c,$a)=rpc($t,$c,$a),fn()="varied") != nil then raise("TEST","visible, non-flat desk refused") end
+for $scale in [0.5,1,2.5,4]
+  if $check.check_desktop("shell",fn($t,$c,$a)=rpc($t,$c,$a,$scale),fn()=$check.frame_kind($varied)) != nil then
+    raise("TEST","visible, non-flat desk refused at scale " .. to_string($scale))
+  end
+end
 $top.mounted = false
 if not contains($check.check_desktop("shell",fn($t,$c,$a)=rpc($t,$c,$a),fn()=raise("TEST","capture ran before mounting")),"scenes.list") then raise("TEST","unmounted top bar accepted") end
 print("Desktop readiness tests PASS")

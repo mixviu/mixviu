@@ -57,6 +57,22 @@ full-frame capture shows more than one colour with the pointer excluded.
 If either check fails, the script prints the failing check and the guest
 journal command.
 
+On the first start, the trial estimates output scale from connected displays'
+DRM modes and EDID sizes. A single scale applies to all outputs, so it uses
+the highest estimate. It aims for roughly 96 logical DPI in quarter steps
+from 1 to 3, with a step up to 2 when a 4K display rounds to 1.75. When no
+usable display size is available, the plan shows scale 1 and the command
+to override it.
+
+Use a decimal from 0.5 to 4 to set the scale explicitly:
+
+`sudo ./mix-static try-mixviu.mix --scale 2.5 start`
+
+The trial saves the selected scale. Running `start` with a different scale
+changes the guest session environment and restarts a running desktop session
+using the existing installation. Include your original release and host
+options when rerunning `start`.
+
 No browser is preinstalled. Setup installs `gtk3` and `alsa-lib` inside the
 machine so Firefox's one-click Install can work. The dry run prints a dated
 estimate of their extra download against the desktop baseline with an empty

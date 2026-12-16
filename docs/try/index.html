@@ -79,6 +79,75 @@ end
 fn vtnum($value)
   return if re_match(trim($value), &#x27;^([1-9]|[1-5][0-9]|6[0-3])$&#x27;) then to_number(trim($value)) else nil end
 end
+fn normalise_scale($value)
+  if not re_match(to_string($value),&#x27;^([0-9]+(\.[0-9]*)?|\.[0-9]+)$&#x27;) then return nil end
+  $number = to_number($value)
+  if $number == nil or $number &lt; 0.5 or $number &gt; 4 then return nil end
+  return $number
+end
+fn edid_size($edid)
+  if len($edid) &lt; 128 or slice($edid,0,8) != bytes_from([0,255,255,255,255,255,255,0]) then return nil end
+  $total = 0
+  for $i in range(0,127) $total = $total + $edid[$i] end
+  if $total % 256 != 0 then return nil end
+  -- The base block gives centimetres. A detailed timing can give millimetres
+  -- even when the base fields only describe an aspect ratio.
+  if $edid[21] != 0 and $edid[22] != 0 then return [$edid[21]*10,$edid[22]*10] end
+  for $offset in [54,72,90,108]
+    if $edid[$offset] == 0 and $edid[$offset+1] == 0 then continue end
+    $size_high = $edid[$offset+14]
+    $width = $edid[$offset+12] + floor($size_high/16)*256
+    $height = $edid[$offset+13] + ($size_high % 16)*256
+    if $width != 0 and $height != 0 then return [$width,$height] end
+  end
+  return nil
+end
+fn drm_scale($connector)
+  try
+    if trim(read_file($connector .. &quot;/status&quot;)) != &quot;connected&quot; then return nil end
+    $mode = trim(lines(read_file($connector .. &quot;/modes&quot;))[0] ?? &quot;&quot;)
+    if not re_match($mode,&#x27;^[0-9]+x[0-9]+$&#x27;) then return nil end
+    $pixels = map(split($mode,&quot;x&quot;),fn($n)=to_number($n))
+    if $pixels[0] == 0 or $pixels[1] == 0 then return nil end
+    $size = edid_size(read_file_bytes($connector .. &quot;/edid&quot;,128))
+    if $size == nil then return nil end
+    $dpi = 25.4 * sqrt($pixels[0]*$pixels[0]+$pixels[1]*$pixels[1]) / sqrt($size[0]*$size[0]+$size[1]*$size[1])
+    $scale = max(1,min(3,round(4*$dpi/96)/4))
+    -- A 27-inch UHD monitor rounds to 1.75. Give that case the next
+    -- quarter-step so desktop text is a little larger.
+    if max($pixels[0],$pixels[1]) &gt;= 3840 and min($pixels[0],$pixels[1]) &gt;= 2160 and $scale == 1.75 then $scale = 2 end
+    return {value:$scale,note:basename($connector) .. &quot; &quot; .. $mode .. &quot;, EDID&quot;}
+  catch $message
+    -- Connectors can disappear while reading sysfs.
+    return nil
+  end
+end
+fn choose_scale($requested,$saved,$env_scale,$drm)
+  if $requested != nil then return {value:$requested,note:&quot;--scale&quot;} end
+  if $saved != nil then return {value:$saved,note:&quot;saved&quot;} end
+  -- Before scale was saved the script always wrote 1. Preserve a manual
+  -- override, but let the factory value adopt the new automatic default.
+  if $env_scale != nil and $env_scale != 1 then return {value:$env_scale,note:&quot;existing session setting&quot;} end
+  $best = nil
+  for $status in sort(glob($drm .. &quot;/card*-*/status&quot;))
+    $scale = drm_scale(dirname($status))
+    if $scale != nil and ($best == nil or $scale.value &gt; $best.value) then $best = $scale end
+  end
+  return $best ?? {value:1,note:&quot;no usable display size&quot;,fallback:true}
+end
+fn scale_needs_restart($running,$saved,$env_scale,$scale)
+  return $running and (($saved.scale_pending ?? false) or $env_scale != $scale)
+end
+fn show_scale($scale,$version,$source,$headless,$restart)
+  print(&quot;  Output scale &quot; .. to_string($scale.value) .. &quot; (&quot; .. $scale.note .. &quot;)&quot;)
+  if $scale.fallback ?? false then
+    $command = &quot;sudo ./mix-static try-mixviu.mix --version &quot; .. shell_quote($version)
+    if $source != nil then $command = $command .. &quot; --release-dir &quot; .. shell_quote($source.dir) .. &quot; --trust-file &quot; .. shell_quote($source.trust) end
+    if $headless then $command = $command .. &quot; --headless-host&quot; end
+    print(&quot;  To set a scale, run &quot; .. $command .. &quot; --scale 2.5 start&quot;)
+  end
+  if $restart then print(&quot;  Rewrite the guest session environment and restart the session using the existing install&quot;) end
+end
 fn fixture_root($path)
   if contains(split($path,&quot;/&quot;),&quot;..&quot;) or not is_dir($path) then
     refuse(&quot;USAGE&quot;,&quot;Use a fresh fixture from mktemp -d /tmp/mixviu-test.XXXXXX&quot;)
@@ -143,6 +212,9 @@ fn progress($p,$action)
     $s = json_parse(read_file($p.state .. &quot;/progress.json&quot;))
     if type($s) != &quot;map&quot; or not contains([nil,2,3,4,5,6],$s.vt) or ($s.back != nil and vtnum(to_string($s.back)) == nil) then
       refuse(&quot;STATE&quot;,&quot;Invalid checkpoint&quot;)
+    end
+    if ($s.scale != nil and (type($s.scale) != &quot;number&quot; or normalise_scale($s.scale) == nil)) or ($s.scale_pending != nil and type($s.scale_pending) != &quot;bool&quot;) then
+      refuse(&quot;STATE&quot;,&quot;Invalid output scale checkpoint&quot;)
     end
     return $s
   catch $message
@@ -313,7 +385,7 @@ fn show_source($source)
     print(&quot;WARNING: LOCAL RELEASE TEST. Using &quot; .. $source.dir .. &quot; with explicitly supplied trust file &quot; .. $source.trust .. &quot; instead of the published MixViu key.&quot;)
   end
 end
-fn offline_plan($base,$source,$version,$headless)
+fn offline_plan($base,$source,$version,$headless,$requested_scale)
   $p = paths_for($base)
   check_paths($p)
   $os = os_release(read_file($base .. &quot;/etc/os-release&quot;))
@@ -322,6 +394,8 @@ fn offline_plan($base,$source,$version,$headless)
   $active = to_number(replace(trim(read_file($base .. &quot;/sys/class/tty/tty0/active&quot;)),&quot;tty&quot;,&quot;&quot;))
   $vt = $progress.vt ?? select_vt($active,[])
   show_plan($p,$vt)
+  $scale = choose_scale($requested_scale,$progress.scale,read_session_scale($p.root,$vt),$base .. &quot;/sys/class/drm&quot;)
+  show_scale($scale,$version,$source,$headless,false)
   show_source($source)
   if $headless then print(&quot;Headless host: the desk uses the physical GPU and VT directly&quot;) end
   if $source != nil then
@@ -693,7 +767,36 @@ fn render_session_template($template)
   return $template
 end
 
-fn render_units($root,$vt,$graphics_groups,$audio_groups)
+fn session_env_path($root,$vt)
+  return guest_path($root,&quot;/etc/mix/session/&quot; .. to_string($vt) .. &quot;.env&quot;)
+end
+fn read_session_scale($root,$vt)
+  $path = session_env_path($root,$vt)
+  if not is_file($path) then return nil end
+  $scale = nil
+  for $line in lines(read_file($path))
+    $row = re_find($line,&#x27;^\s*MIX_VIUD_OUTPUT_SCALE\s*=\s*(.*?)\s*$&#x27;)
+    if len($row) != 0 then $scale = normalise_scale(trim($row[0].groups[0],&quot;&#x27;\&quot;&quot;)) end
+  end
+  return $scale
+end
+fn rewrite_session_scale($root,$vt,$scale)
+  $path = session_env_path($root,$vt)
+  if not is_file($path) then
+    refuse(&quot;STATE&quot;,&quot;Guest session environment is missing. Run sudo ./mix-static try-mixviu.mix stop, then retry start with the same options&quot;)
+  end
+  $env = read_file($path)
+  $key = &#x27;(?m)^[ \t]*MIX_VIUD_OUTPUT_SCALE[ \t]*=[^\r\n]*&#x27;
+  $setting = &quot;MIX_VIUD_OUTPUT_SCALE=&quot; .. to_string($scale)
+  if re_match($env,$key) then
+    $env = re_replace($env,$key,$setting)
+  else
+    if not ends_with($env,&quot;\n&quot;) then $env = $env .. &quot;\n&quot; end
+    $env = $env .. $setting .. &quot;\n&quot;
+  end
+  write_atomic($path,$env,{durability:&quot;full&quot;,mode:stat($path).perm})
+end
+fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale)
   mask_guest_gettys($root)
   $session = &quot;/run/mix/session/&quot; .. to_string($vt)
   $audio = $session .. &quot;/audio&quot;
@@ -706,10 +809,10 @@ fn render_units($root,$vt,$graphics_groups,$audio_groups)
     &quot;XDG_RUNTIME_DIR=&quot; .. $session .. &quot;/desktop&quot;, &quot;XDG_SESSION_TYPE=wayland&quot;, &quot;XDG_CURRENT_DESKTOP=MixViu&quot;,
     &quot;XDG_CONFIG_HOME=/home/mix/.config&quot;, &quot;XDG_DATA_HOME=/home/mix/.local/share&quot;, &quot;XDG_DATA_DIRS=/opt/mix/share:/usr/share&quot;,
     &quot;SCENES_DIR=/home/mix/.config/mix/scenes&quot;, &quot;SCENES_TEMPLATES=/opt/mix/share/scenes&quot;, &quot;SCENE_HOST=shell&quot;,
-    &quot;WAYLAND_DISPLAY=wayland-mix&quot;, &quot;MIX_VIUD_XWAYLAND=0&quot;, &quot;MIX_VIUD_OUTPUT_SCALE=1&quot;, &quot;MIX_VIUD_CONFIG=/home/mix/.config/mix/viud.json&quot;,
+    &quot;WAYLAND_DISPLAY=wayland-mix&quot;, &quot;MIX_VIUD_XWAYLAND=0&quot;, &quot;MIX_VIUD_OUTPUT_SCALE=&quot; .. to_string($scale), &quot;MIX_VIUD_CONFIG=/home/mix/.config/mix/viud.json&quot;,
     &quot;DBUS_SESSION_BUS_ADDRESS=unix:path=&quot; .. $session .. &quot;/dbus/bus&quot;, &quot;SEATD_SOCK=/run/seatd.sock&quot;,
     &quot;PIPEWIRE_RUNTIME_DIR=&quot; .. $audio, &quot;PULSE_SERVER=unix:&quot; .. $audio .. &quot;/pulse-native&quot;, &quot;&quot;],&quot;\n&quot;)
-  write_file(guest_path($root,&quot;/etc/mix/session/&quot; .. to_string($vt) .. &quot;.env&quot;),$envtext)
+  write_file(session_env_path($root,$vt),$envtext)
 
   $target = guest_unit_source($root,&quot;session@.target&quot;)
   $skips = session_skips()
@@ -853,10 +956,64 @@ fn test_guest_boot($base)
   print(&quot;Guest getty masks and degraded boot report tests PASS&quot;)
 end
 
+fn test_output_scale($base)
+  fn fixture_edid($cm_w,$cm_h)
+    $data = [0,255,255,255,255,255,255,0]
+    for $i in range(8,127) push($data,0) end
+    $data[21] = $cm_w
+    $data[22] = $cm_h
+    if $cm_w == 0 then
+      $data[54] = 1
+      -- First detailed timing: 600 × 340 mm.
+      $data[66] = 88
+      $data[67] = 84
+      $data[68] = 33
+    end
+    $sum = 0
+    for $byte in $data $sum = $sum + $byte end
+    $data[127] = (256 - $sum % 256) % 256
+    return bytes_from($data)
+  end
+  $drm = $base .. &quot;/drm&quot;
+  $hd = $drm .. &quot;/card0-HDMI-A-1&quot;
+  $uhd = $drm .. &quot;/card1-DP-1&quot;
+  mkdir($hd,{parents:true})
+  mkdir($base .. &quot;/devices/card1-DP-1&quot;,{parents:true})
+  symlink(&quot;../devices/card1-DP-1&quot;,$uhd)
+  write_file($hd .. &quot;/status&quot;,&quot;connected\n&quot;)
+  write_file($hd .. &quot;/modes&quot;,&quot;1920x1080\n1280x720\n&quot;)
+  write_file($hd .. &quot;/edid&quot;,fixture_edid(53,30))
+  write_file($uhd .. &quot;/status&quot;,&quot;disconnected\n&quot;)
+  write_file($uhd .. &quot;/modes&quot;,&quot;3840x2160\n1920x1080\n&quot;)
+  write_file($uhd .. &quot;/edid&quot;,fixture_edid(60,34))
+  $scale = choose_scale(nil,nil,1,$drm)
+  if $scale.value != 1 or not contains($scale.note,&quot;1920x1080&quot;) then raise(&quot;TEST&quot;,&quot;24-inch 1080p did not select scale 1&quot;) end
+  write_file($uhd .. &quot;/status&quot;,&quot;connected\n&quot;)
+  $scale = choose_scale(nil,nil,nil,$drm)
+  if $scale.value != 2 or not contains($scale.note,&quot;3840x2160&quot;) then raise(&quot;TEST&quot;,&quot;27-inch 4K did not select scale 2&quot;) end
+  write_file($uhd .. &quot;/edid&quot;,fixture_edid(0,0))
+  if choose_scale(nil,nil,nil,$drm).value != 2 then raise(&quot;TEST&quot;,&quot;detailed EDID image size was ignored&quot;) end
+  write_file($uhd .. &quot;/edid&quot;,fixture_edid(30,17))
+  if choose_scale(nil,nil,nil,$drm).value != 3 then raise(&quot;TEST&quot;,&quot;automatic scale was not capped at 3&quot;) end
+  write_file($uhd .. &quot;/edid&quot;,&quot;truncated&quot;)
+  write_file($hd .. &quot;/edid&quot;,bytes_from([slice(fixture_edid(53,30),0,127),0]))
+  $scale = choose_scale(nil,nil,nil,$drm)
+  if $scale.value != 1 or not $scale.fallback then raise(&quot;TEST&quot;,&quot;invalid EDID did not fall back to scale 1&quot;) end
+  if choose_scale(nil,nil,2.5,$drm).value != 2.5 or choose_scale(nil,2.5,1,$drm).value != 2.5 or choose_scale(4,2.5,1,$drm).value != 4 then
+    raise(&quot;TEST&quot;,&quot;explicit, saved and legacy scale priority&quot;)
+  end
+  for $invalid in [&quot;&quot;,&quot;NaN&quot;,&quot;Infinity&quot;,&quot;0.49&quot;,&quot;4.01&quot;,&quot;2.5x&quot;,&quot;2e0&quot;,true]
+    if normalise_scale($invalid) != nil then raise(&quot;TEST&quot;,&quot;invalid output scale: &quot; .. to_string($invalid)) end
+  end
+  if normalise_scale(&quot;0.5&quot;) != 0.5 or normalise_scale(&quot;2.5&quot;) != 2.5 or normalise_scale(&quot;4&quot;) != 4 then
+    raise(&quot;TEST&quot;,&quot;valid decimal scale or range endpoint refused&quot;)
+  end
+  print(&quot;Output scale EDID, bounds and priority tests PASS&quot;)
+end
 fn test_guest_resume($base,$catalogue)
   $p = paths_for($base .. &quot;/resume&quot;)
   mkdir($p.state,{parents:true})
-  save_progress($p,{vt:3,back:5,unpacked:true,arch:true,release:true,browser_libraries:true,session_packages:true})
+  save_progress($p,{vt:3,back:5,scale:2.5,unpacked:true,arch:true,release:true,browser_libraries:true,session_packages:true})
   $completed = progress($p,&quot;start&quot;)
   $unexpected = fn()=raise(&quot;TEST&quot;,&quot;resume tried to download or reinstall a completed phase&quot;)
   install_phases($p,$completed,{unpacked:$unexpected,arch:$unexpected,release:$unexpected,browser_libraries:$unexpected,session_packages:$unexpected})
@@ -903,7 +1060,33 @@ fn test_guest_resume($base,$catalogue)
   ensure_device_membership($groups,$read_gids,fn($names)=add_gids($p.root,$membership,$names))
   ensure_device_membership($groups,$read_gids,fn($names)=$unexpected())
   if not deep_eq($read_gids(),[&quot;1000&quot;,&quot;44&quot;,&quot;993&quot;,&quot;997&quot;]) then raise(&quot;TEST&quot;,&quot;device membership clobbered existing groups or missed a colliding GID&quot;) end
-  render_units($p.root,$completed.vt,[$groups[&quot;993&quot;],$groups[&quot;997&quot;]],[$groups[&quot;44&quot;],$groups[&quot;997&quot;]])
+  render_units($p.root,$completed.vt,[$groups[&quot;993&quot;],$groups[&quot;997&quot;]],[$groups[&quot;44&quot;],$groups[&quot;997&quot;]],$completed.scale)
+  $session_env = session_env_path($p.root,$completed.vt)
+  $before = read_file($session_env)
+  if read_session_scale($p.root,$completed.vt) != 2.5 or not contains($before,&quot;MIX_VIUD_OUTPUT_SCALE=2.5\n&quot;) then
+    raise(&quot;TEST&quot;,&quot;resumed guest session did not render its saved scale&quot;)
+  end
+  $updated = choose_scale(0.5,$completed.scale,2.5,$base .. &quot;/drm&quot;)
+  if not scale_needs_restart(true,$completed,2.5,$updated.value) or scale_needs_restart(false,$completed,2.5,$updated.value) then
+    raise(&quot;TEST&quot;,&quot;changing scale must restart only a running session&quot;)
+  end
+  $completed.scale = $updated.value
+  $completed.scale_pending = true
+  save_progress($p,$completed)
+  chmod($session_env,0o640)
+  rewrite_session_scale($p.root,$completed.vt,$updated.value)
+  rewrite_session_scale($p.root,$completed.vt,$updated.value)
+  $after = read_session_scale($p.root,$completed.vt)
+  if $after != 0.5 or read_file($session_env) != replace($before,&quot;MIX_VIUD_OUTPUT_SCALE=2.5\n&quot;,&quot;MIX_VIUD_OUTPUT_SCALE=0.5\n&quot;) or stat($session_env).perm != 0o640 then
+    raise(&quot;TEST&quot;,&quot;scale change rewrote other session settings or changed file permissions&quot;)
+  end
+  $resumed = progress($p,&quot;start&quot;)
+  if $resumed.scale != $after or not scale_needs_restart(true,$resumed,$after,$resumed.scale) then
+    raise(&quot;TEST&quot;,&quot;interrupted session restart did not remain pending&quot;)
+  end
+  $resumed.scale_pending = false
+  if scale_needs_restart(true,$resumed,$after,$resumed.scale) then raise(&quot;TEST&quot;,&quot;unchanged scale restarted a healthy session&quot;) end
+  print(&quot;Output scale persistence, session rewrite and restart tests PASS&quot;)
   for $name in [&quot;viud&quot;,&quot;pipewire&quot;,&quot;pipewire-pulse&quot;,&quot;wireplumber&quot;]
     $expected = if $name == &quot;viud&quot; then &quot;video disk mixviu-try-dev-997-1 guest-audio&quot; else &quot;guest-audio mixviu-try-dev-997-1&quot; end
     if not contains(lines(read_file($p.root .. &quot;/usr/lib/session-units/&quot; .. $name .. &quot;@.service&quot;)),&quot;SupplementaryGroups=&quot; .. $expected) then
@@ -1049,6 +1232,7 @@ try
     end
     test_host_masks($fake .. &quot;/host-masks&quot;,env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path()))
     $o = os_release(&quot;ID=debian\nVERSION_ID=\&quot;13\&quot;\n# comment\nBAD LINE\n&quot;)
+    test_output_scale($fake)
     test_guest_resume($fake,args()[3])
     fn readiness_refusal($argv)
       if not contains($argv,&quot;--property=User=mix&quot;) or not contains($argv,&quot;--property=EnvironmentFile=/etc/mix/session/2.env&quot;) or not contains($argv,&quot;/opt/mix/share/viud/scripts/desktop_ready.mix&quot;) then
@@ -1099,17 +1283,31 @@ try
     if exists($p.state) or exists($p.root) then raise(&quot;TEST&quot;, &quot;dry plan mutated root&quot;) end
     $first = run_argv([env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path()),&quot;--version&quot;,&quot;1.0.0-preview.1&quot;,&quot;--dry-run&quot;,&quot;--test-root&quot;,$fake],{timeout:5})
     if not $first.ok or not contains($first.stdout,&quot;VT2&quot;) or exists($p.state) then raise(&quot;TEST&quot;,&quot;fresh CLI dry run: &quot; .. $first.stderr) end
+    if not contains($first.stdout,&quot;Output scale 1 (no usable display size)&quot;) or not contains($first.stdout,&quot;--scale 2.5 start&quot;) then
+      raise(&quot;TEST&quot;,&quot;fallback scale or next command missing&quot;)
+    end
+    $cli = [env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path())]
+    $help = run_argv(concat($cli,[&quot;--help&quot;]),{timeout:5})
+    if not $help.ok or not contains($help.stdout,&quot;--scale N&quot;) or not contains($help.stdout,&quot;0.5 to 4&quot;) then raise(&quot;TEST&quot;,&quot;scale help missing&quot;) end
+    $bad_scale = run_argv(concat($cli,[&quot;--scale&quot;,&quot;4.1&quot;,&quot;start&quot;]),{timeout:5})
+    if $bad_scale.exit_code != 1 or len(lines(trim($bad_scale.stderr))) != 1 or not starts_with($bad_scale.stderr,&quot;SCALE:&quot;) or not contains($bad_scale.stderr,&quot;--scale 2.5 start&quot;) then
+      raise(&quot;TEST&quot;,&quot;invalid --scale did not print its clean refusal&quot;)
+    end
+    $override = run_argv(concat($cli,[&quot;--dry-run&quot;,&quot;--test-root&quot;,$fake,&quot;--scale&quot;,&quot;2.5&quot;,&quot;start&quot;]),{timeout:5})
+    if not $override.ok or not contains($override.stdout,&quot;Output scale 2.5 (--scale)&quot;) or exists($p.state) then
+      raise(&quot;TEST&quot;,&quot;dry run did not show the override: &quot; .. $override.stderr)
+    end
     if not re_match($first.stdout,&#x27;Firefox system libraries \(gtk3, alsa-lib\): [0-9]+ bytes \([0-9]+(\.[0-9]+)? MiB\) extra download, measured [0-9]{4}-[0-9]{2}-[0-9]{2}&#x27;) then
       raise(&quot;TEST&quot;,&quot;dated browser library download estimate missing from dry run&quot;)
     end
     mkdir($p.state, {parents:true})
     write_file($p.state .. &quot;/owner&quot;, &quot;mixviu-try-v1\n&quot;)
     write_file($p.state .. &quot;/keep&quot;, &quot;keep&quot;)
-    save_progress($p,{vt:6,unpacked:true})
+    save_progress($p,{vt:6,scale:2.5,unpacked:true})
     for $i in [1,2]
       if not owned($p) then raise(&quot;TEST&quot;, &quot;rerun ownership&quot;) end
       $result = run_argv([env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path()),&quot;--dry-run&quot;,&quot;--test-root&quot;,$fake],{timeout:5})
-      if not $result.ok or not contains($result.stdout,&quot;VT6&quot;) or not contains($result.stdout,&quot;Dry run: no changes made&quot;) then raise(&quot;TEST&quot;,$result.stdout .. $result.stderr) end
+      if not $result.ok or not contains($result.stdout,&quot;VT6&quot;) or not contains($result.stdout,&quot;Output scale 2.5 (saved)&quot;) or not contains($result.stdout,&quot;Dry run: no changes made&quot;) then raise(&quot;TEST&quot;,$result.stdout .. $result.stderr) end
       print($result.stdout)
     end
     if read_file($p.state .. &quot;/keep&quot;) != &quot;keep&quot; or len(change_list($p,6)) != 5 then raise(&quot;TEST&quot;, &quot;idempotent plan&quot;) end
@@ -1138,10 +1336,24 @@ try
 
   -- 3. Read options before doing anything. A dry run reads the host and prints
   -- the plan; it makes no directories and downloads nothing.
-  $g = getopt(args(), {yes:{}, &quot;dry-run&quot;:{}, version:{arg:true}, &quot;test-root&quot;:{arg:true},
-    &quot;release-dir&quot;:{arg:true}, &quot;trust-file&quot;:{arg:true}, &quot;headless-host&quot;:{}})
+  $g = getopt(args(), {help:{}, yes:{}, &quot;dry-run&quot;:{}, version:{arg:true}, &quot;test-root&quot;:{arg:true},
+    &quot;release-dir&quot;:{arg:true}, &quot;trust-file&quot;:{arg:true}, &quot;headless-host&quot;:{}, scale:{arg:true}})
+  $usage = &quot;sudo ./mix-static try-mixviu.mix [--yes] [--dry-run] [--version V] [--headless-host] [--scale N] [--release-dir DIR --trust-file FILE] [start|stop|status|remove]&quot;
   $action = $g.rest[0] ?? &quot;start&quot;
-  if len($g.errors) != 0 or len($g.rest)&gt;1 or not contains([&quot;start&quot;,&quot;stop&quot;,&quot;status&quot;,&quot;remove&quot;],$action) then refuse(&quot;USAGE&quot;, &quot;sudo ./mix-static try-mixviu.mix [--yes] [--dry-run] [--version V] [--headless-host] [--release-dir DIR --trust-file FILE] [start|stop|status|remove]&quot;) end
+  if len($g.errors) != 0 or len($g.rest)&gt;1 or not contains([&quot;start&quot;,&quot;stop&quot;,&quot;status&quot;,&quot;remove&quot;],$action) then refuse(&quot;USAGE&quot;,$usage) end
+  if $g.opts.help then
+    print($usage)
+    print(&quot;  --scale N   Output scale from 0.5 to 4 (decimals allowed). The first start otherwise estimates it from the display.&quot;)
+    print(&quot;              The trial saves the scale. Changing it on start restarts the session using the existing install.&quot;)
+    exit(0)
+  end
+  $requested_scale = nil
+  if $g.opts.scale != nil then
+    $requested_scale = normalise_scale($g.opts.scale)
+    if $requested_scale == nil or $action != &quot;start&quot; then
+      refuse(&quot;SCALE&quot;,&quot;Use a decimal from 0.5 to 4 with start, for example sudo ./mix-static try-mixviu.mix --scale 2.5 start&quot;)
+    end
+  end
   $command = &quot;sudo ./mix-static try-mixviu.mix &quot; .. $action
   $headless = $g.opts[&quot;headless-host&quot;] ?? false
   $source = release_source($g.opts)
@@ -1150,7 +1362,7 @@ try
   -- Offline fixture planning is read-only and cannot select a mutation path.
   if $g.opts[&quot;test-root&quot;] != nil then
     if not ($g.opts[&quot;dry-run&quot;] ?? false) then refuse(&quot;USAGE&quot;,&quot;Use ./mix-static try-mixviu.mix --dry-run --test-root /tmp/FIXTURE&quot;) end
-    offline_plan(fixture_root($g.opts[&quot;test-root&quot;]),$source,$version,$headless)
+    offline_plan(fixture_root($g.opts[&quot;test-root&quot;]),$source,$version,$headless,$requested_scale)
     exit(0)
   end
   $p = paths_for(&quot;&quot;)
@@ -1331,9 +1543,13 @@ try
   elif $age &gt; 366 or $age &lt; 0 then refuse(&quot;DISTRO_AGE&quot;,&quot;Host release date is outside the past year. Compare date -I and cat /etc/os-release; on a current systemd host run &quot; .. $command) end
   $sound = is_dir(&quot;/dev/snd&quot;)
   $binds = binds_for($vt,$sound)
+  $env_scale = read_session_scale($p.root,$vt)
+  $scale = choose_scale($requested_scale,$saved.scale,$env_scale,&quot;/sys/class/drm&quot;)
+  $scale_restart = scale_needs_restart($running,$saved,$env_scale,$scale.value)
   show_source($source)
   if $headless then print(&quot;Headless host: the desk uses the physical GPU and VT directly. Attach a display to see it; the return VT is the host text console.&quot;) end
   show_plan($p,$vt)
+  show_scale($scale,$version,$source,$headless,$scale_restart)
   for $line in $binds print(&quot;  &quot; .. $line) end
   for $parent in [dirname($p.root),dirname($p.config),dirname($p.drop)]
     if not is_dir($parent) then print(&quot;  Create &quot; .. $parent .. &quot;; remove later if empty&quot;) end
@@ -1347,7 +1563,8 @@ try
   if $g.opts[&quot;dry-run&quot;] ?? false then print(&quot;Dry run: no changes made&quot;); exit(0) end
   $target = &quot;session@&quot; .. to_string($vt) .. &quot;.target&quot;
   $compositor = &quot;viud@&quot; .. to_string($vt) .. &quot;.service&quot;
-  if $running and unit_active($machine,$target) and unit_active($machine,$compositor) then
+  $session_active = $running and unit_active($machine,$target) and unit_active($machine,$compositor)
+  if $session_active and not $scale_restart and $saved.scale != nil then
     verify_desktop($machine,$vt)
     print(&quot;MixViu is already running. Switch to it with Ctrl+Alt+F&quot; .. to_string($vt))
     exit(0)
@@ -1372,10 +1589,25 @@ try
   $saved.release_version = $version
   $saved.release_key = $fingerprint
   $saved.local_release = $source != nil
+  $saved.scale = $scale.value
+  -- Keep the restart pending across a failure or interruption between the
+  -- environment write and a successful session restart.
+  $saved.scale_pending = $scale_restart
   save_progress($p,$saved)
   if $running then
+    if $session_active and not $scale_restart then
+      verify_desktop($machine,$vt)
+      print(&quot;MixViu is already running. Switch to it with Ctrl+Alt+F&quot; .. to_string($vt))
+      exit(0)
+    end
     mask_gettys($p,$vt,&quot;&quot;,fn($argv)=run_argv($argv,{timeout:30}))
+    if $scale_restart then
+      rewrite_session_scale($p.root,$vt,$scale.value)
+      print(&quot;Restarting &quot; .. $target .. &quot; at output scale &quot; .. to_string($scale.value) .. &quot; using the existing install.&quot;)
+    end
     launch_session($machine,$unit,$vt,$saved.back,true)
+    $saved.scale_pending = false
+    save_progress($p,$saved)
     exit(0)
   end
   -- 7. Each phase checkpoints independently. A retry skips completed downloads
@@ -1406,7 +1638,7 @@ try
     fn($names)=inside($p.root,[&quot;usermod&quot;,&quot;--append&quot;,&quot;--groups&quot;,join($names,&quot;,&quot;),&quot;mix&quot;]))
   $graphics_groups = map($graphics_gids,fn($gid)=$groups[to_string($gid)])
   $audio_groups = map($audio_gids,fn($gid)=$groups[to_string($gid)])
-  render_units($p.root,$vt,$graphics_groups,$audio_groups)
+  render_units($p.root,$vt,$graphics_groups,$audio_groups,$scale.value)
   $session_uid = to_number(trim(run_argv_must(guest_command($p.root,[&quot;id&quot;,&quot;-u&quot;,&quot;mix&quot;]))))
   $session_gid = to_number(trim(run_argv_must(guest_command($p.root,[&quot;id&quot;,&quot;-g&quot;,&quot;mix&quot;]))))
   prepare_session_dirs($p.root,$vt,$session_uid,$session_gid)
@@ -1459,6 +1691,7 @@ end
 <li><code>hostd.socket</code> would activate <code>hostd</code>.</li>
 <li><code>inputd.service</code> needs <code>/dev/uinput</code> for host input injection. Seatd and libinput handle the trial's keyboard and pointer.</li>
 </ul>
+<p>The first start estimates output scale from connected displays' DRM modes and EDID sizes, or uses 1 when the size is unavailable. Use <code>sudo ./mix-static try-mixviu.mix --scale 2.5 start</code> to choose a scale from 0.5 to 4. The trial saves it. Changing it on a later start restarts the session using the existing installation. Keep your original release and host options.</p>
 <p>No browser is preinstalled. Setup installs <code>gtk3</code> and <code>alsa-lib</code> inside the machine so Firefox's one-click Install can work. The dry run prints a dated estimate of their extra download against the desktop baseline with an empty cache. Firefox is one click away under Applications, Other.</p>
 <p>Allow time for downloads and package installation. The official Arch bootstrap is verified with GnuPG in a private key directory. Its pinned primary key is <code>3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C</code>, obtained via WKD for <code>pierre@archlinux.org</code>; compare it with <a href="https://archlinux.org/download/">Arch's verification instructions</a>. Only the new machine's packages are updated. The MixViu installer checks the signed release again. Interrupted setup keeps checkpoints for a rerun or removal.</p>
 <p>The script prints the chosen VT and the host's return VT. Use <strong>Ctrl+Alt+F2</strong> (or its printed function key) to reach MixViu, and the printed return key to reach your host desktop. It switches once on start. From a terminal on the host:</p>
