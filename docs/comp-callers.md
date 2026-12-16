@@ -389,11 +389,20 @@ only uid 0 can drive the Human seat. Missing principals and unprotected
 recipients return `caller_unverified`; a different uid returns `caller_uid`.
 Caller headers supply no authority.
 
+Input without a seat defaults to Agent and needs no operator. Bare
+`comp.input.release_all` is open and releases injected holds on both seats.
+An explicit cleanup seat limits the release to that seat. Human cleanup
+requires the operator.
+
 Admission checks the parsed input operation before compositor ingress. Any
 unadmitted Human step, including an inherited sequence seat, refuses the whole
-sequence before its first step runs. Agent-seat input remains open. Bare
-`comp.input.release_all` remains open; explicitly Human cleanup follows the
-Human-seat rule.
+sequence before its first step runs. Step seats override the sequence default,
+so a Human wrapper with all-Agent steps is open. The wrapper seat labels the
+reply, and the steps drive only their own seats.
+
+An input refusal includes a `hint` to use the local session socket as the
+compositor user or select `seat: "agent"`. The compositor logs the refused
+command and verdict.
 
 ### Agent pointer resting state
 

@@ -3218,10 +3218,14 @@ async fn viud_truth_is_admitted_as_a_control_and_near_misses_stay_unknown() {
     assert!(source.try_recv().is_err(), "a near miss is never admitted");
     responders.abort_all();
 }
+
 #[tokio::test]
 async fn human_input_refusal_never_reaches_compositor_ingress() {
+    use crate::capture_admission::Refusal;
+
     for operator in [
-        Err(crate::capture_admission::Refusal::CallerUnverified),
+        Err(Refusal::CallerUnverified),
+        Err(Refusal::CallerUid),
         Ok(()),
     ] {
         let (ingress, source, depth) = test_ingress();
@@ -3242,6 +3246,13 @@ async fn human_input_refusal_never_reaches_compositor_ingress() {
                     {"command":"comp.input.pointer.move","args":{"x":31,"y":41}}
                 ]}),
             ),
+            (
+                "comp.input.sequence",
+                json!({"seat":"agent","steps":[
+                    {"command":"comp.input.key","args":{"key":"a"}},
+                    {"command":"comp.input.key","args":{"seat":"human","key":"b"}}
+                ]}),
+            ),
             ("comp.input.release_all", json!({"seat":"human"})),
         ] {
             let mut incoming = command(name, 1);
@@ -3259,20 +3270,26 @@ async fn human_input_refusal_never_reaches_compositor_ingress() {
                 operator,
             );
         }
-        if operator.is_err() {
+        if let Err(refusal) = operator {
             // No Input or Long request can run: no holds, pointer changes,
             // counted events, human activity clock or idle resets are possible.
             assert!(source.try_recv().is_err());
             assert_eq!(depth.load(Ordering::Acquire), 0);
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let reply = replies.try_recv().unwrap();
                 assert_eq!(reply.rc, 10);
-                assert!(reply.body.contains("caller_unverified"));
+                let body: Value = serde_json::from_str(&reply.body).unwrap();
+                assert_eq!(body["error"], refusal.as_str());
+                assert_eq!(body["error_code"], refusal.as_str());
+                assert!(body["message"].as_str().unwrap().contains("Human-seat input"));
+                let hint = body["hint"].as_str().unwrap();
+                assert!(hint.contains("local session socket"));
+                assert!(hint.contains("seat: \"agent\""));
             }
         } else {
             // Negative control for the former open admission: the same calls
             // enter the queue and violate the refusal/no-trace assertions.
-            assert_eq!(depth.load(Ordering::Acquire), 3);
+            assert_eq!(depth.load(Ordering::Acquire), 4);
             assert!(source.try_recv().is_ok());
             assert!(replies.try_recv().is_err());
         }

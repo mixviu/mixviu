@@ -1114,6 +1114,27 @@ impl PendingReply {
             body,
         }
     }
+
+    fn human_input_refused(
+        command: bus::IncomingCommand,
+        refusal: crate::capture_admission::Refusal,
+    ) -> Self {
+        let verdict = refusal.as_str();
+        tracing::info!(
+            target: "viud::comp::input",
+            command = %command.command,
+            verdict,
+            "Human-seat input refused"
+        );
+        let reply = ControlReply::refused(
+            verdict,
+            json!({
+                "message": "Human-seat input requires a supervised local same-UID operator",
+                "hint": "Use the local session socket as the compositor user, or select seat: \"agent\" for open Agent input."
+            }),
+        );
+        Self::new(command, reply.into_wire())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1686,7 +1707,7 @@ fn dispatch_incoming(
                 queue_reply(
                     reply_sender,
                     reply_timeouts,
-                    PendingReply::new(command, error(refusal.as_str())),
+                    PendingReply::human_input_refused(command, refusal),
                 );
                 return;
             }
@@ -1755,7 +1776,7 @@ fn dispatch_incoming(
                         queue_reply(
                             reply_sender,
                             reply_timeouts,
-                            PendingReply::new(command, error(refusal.as_str())),
+                            PendingReply::human_input_refused(command, refusal),
                         );
                         return;
                     }

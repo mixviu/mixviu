@@ -115,8 +115,8 @@ pub fn admit_operator(
     Ok(())
 }
 
-/// Unwrapped input is Human input in the parsed model. Bare cleanup is
-/// deliberately open; an explicit seat wrapper scopes cleanup too.
+/// The parser wraps Agent ops, including commands without a wire seat.
+/// Unwrapped parsed ops drive Human input except bare both-seat cleanup.
 pub fn admit_input(
     op: &comp_model::request::InputOp,
     operator: Result<(), Refusal>,
@@ -140,12 +140,21 @@ pub fn admit_long(
     use comp_model::request::LongOp;
     match op {
         LongOp::Sequence(steps) | LongOp::SeatedSequence { steps, .. } => {
+            // The wrapper's seat has already supplied defaults during parsing.
+            // At runtime it only labels the reply; the steps drive the seats.
             for step in steps {
                 admit_input(&step.op, operator)?;
             }
             Ok(())
         }
-        _ => Ok(()),
+        // Capture has its own gate, motion is Agent-only, and the remaining
+        // operations do not inject input.
+        LongOp::CaptureFrame(_)
+        | LongOp::Record(_)
+        | LongOp::Motion(_)
+        | LongOp::RegionSelect { .. }
+        | LongOp::Wait(_)
+        | LongOp::ForceClose { .. } => Ok(()),
     }
 }
 
