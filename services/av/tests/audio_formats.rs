@@ -368,9 +368,10 @@ fn mismatches_print_copyable_commands_and_receipts() {
                 "out.webm",
                 "--mp3-kbps",
                 "160",
+                "--json",
             ],
         ),
-        "av audio audio.json --out out.mp3 --mp3-kbps 160",
+        "av audio audio.json --out out.mp3 --mp3-kbps 160 --json",
     );
     refusal_hint(
         run(
@@ -382,9 +383,10 @@ fn mismatches_print_copyable_commands_and_receipts() {
                 "Coast mix.m4a",
                 "--title",
                 "Coast at dusk",
+                "--json",
             ],
         ),
-        "av audio audio.json --out 'Coast mix.mp3' --title 'Coast at dusk'",
+        "av audio audio.json --out 'Coast mix.mp3' --title 'Coast at dusk' --json",
     );
     refusal_hint(
         run(
@@ -396,9 +398,10 @@ fn mismatches_print_copyable_commands_and_receipts() {
                 "song.mp3",
                 "--aac-kbps",
                 "192",
+                "--json",
             ],
         ),
-        "av audio audio.json --out song.mp4 --aac-kbps 192",
+        "av audio audio.json --out song.mp4 --aac-kbps 192 --json",
     );
     receipt(run(root, &["audio", "audio.json", "--out", "out.flac"]));
     refusal_hint(
@@ -411,9 +414,10 @@ fn mismatches_print_copyable_commands_and_receipts() {
                 "out.y4m",
                 "--max-output-bytes",
                 "999999",
+                "--json",
             ],
         ),
-        "av decode out.flac --wav out.wav --max-output-bytes 999999",
+        "av decode out.flac --wav out.wav --max-output-bytes 999999 --json",
     );
 }
 
@@ -429,6 +433,7 @@ fn render_audio_options_offer_a_working_audio_command() {
             "mix.mp3",
             "--title",
             "Coast",
+            "--json",
         ],
     );
     let diagnostic = String::from_utf8_lossy(&refused.stderr);
@@ -436,7 +441,10 @@ fn render_audio_options_offer_a_working_audio_command() {
         diagnostic.contains("--title is an audio option. av render does not write audio tags.")
     );
     assert!(diagnostic.contains("The alternative requires an audio timeline."));
-    refusal_hint(refused, "av audio audio.json --out mix.mp3 --title Coast");
+    refusal_hint(
+        refused,
+        "av audio audio.json --out mix.mp3 --title Coast --json",
+    );
     receipt(run(
         root.path(),
         &[
@@ -446,6 +454,7 @@ fn render_audio_options_offer_a_working_audio_command() {
             "mix.mp3",
             "--title",
             "Coast",
+            "--json",
         ],
     ));
 
@@ -489,8 +498,8 @@ fn av_opus_extension_probes_and_decodes_as_webm() {
     let probe = receipt(run(root, &["probe", "out.opus"]));
     assert_eq!(probe["tracks"][0]["codec"], "A_OPUS");
     refusal_hint(
-        run(root, &["decode", "out.opus"]),
-        "av decode out.opus --wav out.wav",
+        run(root, &["decode", "out.opus", "--json"]),
+        "av decode out.opus --wav out.wav --json",
     );
     receipt(run(root, &["decode", "out.opus", "--wav", "out.wav"]));
     assert_eq!(
@@ -510,7 +519,7 @@ fn foreign_ogg_opus_names_the_unsupported_format() {
     bytes.extend(writer.finish(None));
     fs::write(root.path().join("foreign.ogg"), bytes).unwrap();
     for verb in ["probe", "decode"] {
-        let result = run(root.path(), &[verb, "foreign.ogg"]);
+        let result = run(root.path(), &[verb, "foreign.ogg", "--json"]);
         assert!(
             String::from_utf8_lossy(&result.stderr).contains("Ogg Opus reading is unsupported")
         );
