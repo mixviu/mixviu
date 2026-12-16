@@ -85,6 +85,22 @@ fn activate_panel_fixture(process: &process::Process) {
     assert_eq!(ack, *b"a");
 }
 
+fn expect_fixture_ack(process: &process::Process, opcode: u8, expected: &str) {
+    let control = process.control.as_ref().unwrap();
+    let budget = process
+        .before_watchdog(Duration::from_secs(8))
+        .saturating_duration_since(Instant::now());
+    assert!(!budget.is_zero(), "watchdog deadline while waiting for {expected}");
+    let previous = control.read_timeout().unwrap();
+    control.set_read_timeout(Some(budget)).unwrap();
+    control.send(&[opcode]).unwrap();
+    let mut ack = [0];
+    let result = control.recv(&mut ack);
+    control.set_read_timeout(previous).unwrap();
+    assert_eq!(result.unwrap_or_else(|error| panic!("waiting for {expected}: {error}")), 1);
+    assert_eq!(ack, [opcode], "waiting for {expected}");
+}
+
 fn wait_keyboard_return(clients: &mut [&mut Pattern], previous: u64) {
     let until = Instant::now() + Duration::from_secs(10);
     while clients[0].state.keyboard_enters <= previous {
@@ -213,6 +229,45 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
             "{seat} focus changed without a click"
         );
     }
+
+    let corner_click = || {
+        for (x, y) in [(600, 100), (1, 719)] {
+            bus.call(
+                "comp.input.pointer.move",
+                json!({"seat":"human","output":"headless-0","x":x,"y":y}),
+            );
+        }
+        bus.call(
+            "comp.input.pointer.button",
+            json!({"seat":"human","button":"left","action":"click"}),
+        );
+    };
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
+    corner_click();
+    let keys = prior.state.keys;
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    pump_patterns(&mut [&mut owner, &mut prior]);
+    assert!(prior.state.keys > keys, "keystroke missed the focused window");
+    let enters = owner.state.keyboard_enters;
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned"})), 0);
+    assert_eq!(seats()["human"]["keyboard_focus"], before["human"]["keyboard_focus"]);
+    pump_patterns(&mut [&mut owner, &mut prior]);
+    assert_eq!(owner.state.keyboard_enters, enters, "pin stole focus after typing");
+
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
+    corner_click();
+    role.destroy();
+    surface.destroy();
+    owner.roundtrip();
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned"})), 0);
+    // Same client and namespace, with no input after the original layer ended.
+    let (replacement, replacement_role) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+    replacement_role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    replacement.commit();
+    owner.roundtrip();
+    assert_eq!(seats()["human"]["keyboard_focus"], before["human"]["keyboard_focus"]);
+    owner.roundtrip();
+    assert_eq!(owner.state.keyboard_enters, enters, "replacement inherited the corner click");
 }
 
 #[test]
@@ -265,7 +320,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         b'v',
         &mut [&mut prior, &mut top, &mut owner],
     );
-    let owed_lock = owner.lock_session();
+    let owed_lock = owner.lock_session_before(process.before_watchdog(Duration::from_secs(5)));
     physical_input(
         &bus,
         &process,
@@ -368,7 +423,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
-    let locked = owner.lock_session();
+    let locked = owner.lock_session_before(process.before_watchdog(Duration::from_secs(5)));
     pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
     let restore_enters = owner.state.keyboard_enters;
     locked.unlock_and_destroy();
@@ -403,7 +458,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
-    let locked_release = owner.lock_session();
+    let locked_release = owner.lock_session_before(process.before_watchdog(Duration::from_secs(5)));
     pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(
@@ -479,7 +534,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         b'J',
         &mut [&mut prior, &mut top, &mut owner],
     );
-    let lock = owner.lock_session();
+    let lock = owner.lock_session_before(process.before_watchdog(Duration::from_secs(5)));
     assert_eq!(
         physical_input(
             &bus,
@@ -508,14 +563,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
-    control.send(b"G").unwrap();
-    let until = Instant::now() + Duration::from_secs(60);
-    while bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["title"]
-        != "touch-gesture-consumed"
-    {
-        assert!(Instant::now() < until, "touch gesture was not applied");
-        pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
-    }
+    expect_fixture_ack(&process, b'G', "consumed touch gesture");
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     // Pointer already belongs to W; keyboard stays on the panel. Rearm by key,
     // then motion within W (no enter) must revoke that authority.
@@ -666,7 +714,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     let mut unknown = args(json!({"acquire":true}));
     unknown["edge"] = json!("right");
     reporter.call(&bus, "comp.panel.focus", unknown, 10);
-    let lock = owner.lock_session();
+    let lock = owner.lock_session_before(process.before_watchdog(Duration::from_secs(5)));
     let focus_path = json!({"path":"input.seats.human.keyboard_focus"});
     let locked_focus = bus.call("comp.props.get", focus_path.clone());
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
@@ -814,6 +862,20 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
         true
     );
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    hover_panel(&bus, false);
+    let enters = prior.state.keyboard_enters;
+    expect_fixture_ack(&process, b'j', "panel B click and unmap before arbitration");
+    prior.roundtrip();
+    assert!(prior.state.keyboard_enters > enters, "panel B teardown lost the lower window's return");
+    other_role.destroy();
+    other_surface.destroy();
+    top.roundtrip();
+    let (other_surface, other_role) = top.layer("viu-panel-left", Layer::Top, 0xff213243);
+    other_role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    other_surface.commit();
+    top.roundtrip();
     // Keep both layers alive for the concurrent destruction case below.
     let (_foreign_surface, _foreign_role) = top.layer("foreign-panel", Layer::Top, 0xff213243);
     let mut foreign = args(json!({"acquire":true}));

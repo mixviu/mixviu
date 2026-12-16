@@ -441,16 +441,30 @@ pub fn install(
                         state,
                     );
                     state.inner.touch.reset();
-                    let comp = &mut state.inner.comp;
-                    let prior = comp
-                        .panels
-                        .keyboard_returns
-                        .values()
-                        .find_map(|(_, p)| *p)
-                        .unwrap();
-                    comp.registry
-                        .set_title(prior, Some("touch-gesture-consumed".into()))
-                        .unwrap();
+                    let _ = socket.send(b"G");
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
+                b'j' => {
+                    use dispatcher::wire::trait_::surface_event::SurfaceEvent;
+                    let a = state.inner.comp.focused().expect("panel A focused");
+                    assert!(state.inner.comp.panels.keyboard_returns.contains_key(&a));
+                    let b = state.inner.comp.panels.holders
+                        .get(&("headless-0".into(), "left".into()))
+                        .and_then(|holder| holder.id)
+                        .expect("panel B bound");
+                    assert!(!state.inner.comp.panels.keyboard_returns.contains_key(&b));
+                    seat::inject::button(state, 0x110, true, 1);
+                    seat::inject::button(state, 0x110, false, 2);
+                    state.flush_surface_events();
+                    assert_eq!(state.inner.comp.focused(), Some(b), "OnDemand click missed panel B");
+                    assert_eq!(state.inner.comp.panels.focus_changes.last(), Some(&(Some(b.0), Some(a.0), false)));
+                    // Force the buffer loss into the same dispatch as the
+                    // click, before panel service can save B's return.
+                    let handle = state.inner.comp.registry.get(b).unwrap().handle().clone();
+                    state.inner.comp.apply(SurfaceEvent::Buffer { handle, attached: false });
+                    policy_host::panel::service(state, std::time::Instant::now());
+                    let _ = socket.send(b"j");
                     return Ok(PostAction::Continue);
                 }
                 #[cfg(feature = "test-support")]

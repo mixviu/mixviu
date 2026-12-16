@@ -23,7 +23,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use policy::panel::{PanelHolders, PopupRestore};
-use smithay::reexports::wayland_server::backend::ClientId;
+use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::Serial;
 use smithay::wayland::compositor::with_states;
@@ -41,6 +41,8 @@ pub struct CornerFocusClick {
     pub generation: Option<u64>,
     pub surface: String,
     pub owner: Option<ClientId>,
+    /// The layer present at release, if the panel had one.
+    pub layer: Option<(SurfaceId, u64)>,
     pub claimed: bool,
 }
 
@@ -70,7 +72,7 @@ pub struct Panels {
     pub input_authority: BTreeMap<SurfaceId, (u64, Serial)>,
     /// Latest delivered input, including ordinary typing without a focus change.
     pub latest_input: Option<(
-        Option<smithay::reexports::wayland_server::backend::ObjectId>,
+        Option<ObjectId>,
         Serial,
     )>,
     /// Entry is tentative until the first delivery; nested entries cannot reset it.
@@ -328,7 +330,74 @@ fn input_serial_wraps_without_accepting_equal_or_old_authority() {
     assert!(!newer(Serial::from(1), Some(Serial::from(1))));
 }
 
+#[test]
+fn typing_in_the_focused_window_invalidates_a_corner_pin() {
+    let mut comp = super::CompState::default();
+    let focus = Some(Serial::from(1));
+    let click = CornerFocusClick {
+        serial: Serial::from(2),
+        reporter: "shell".into(),
+        generation: None,
+        surface: "viu-panel-bottom".into(),
+        owner: None,
+        layer: None,
+        claimed: true,
+    };
+    assert!(comp.panels.corner_is_current(&click, SeatKind::Human, focus, None));
+    // A delivered keystroke advances the input serial without moving focus.
+    note_routed_input(&mut comp, Serial::from(3));
+    assert!(!comp.panels.corner_is_current(&click, SeatKind::Human, focus, None));
+}
+
 impl Panels {
+    pub fn corner_is_current(
+        &self,
+        click: &CornerFocusClick,
+        seat: SeatKind,
+        focus: Option<Serial>,
+        target: Option<&ObjectId>,
+    ) -> bool {
+        // latest_input tracks the primary seat only.
+        newer(click.serial, focus)
+            && (seat != SeatKind::Human
+                || self.latest_input.as_ref().is_none_or(|(recipient, serial)| {
+                    (target.is_some() && recipient.as_ref() == target) || click.serial > *serial
+                }))
+    }
+
+    pub(super) fn revoke_corner_focus(&mut self, id: SurfaceId) {
+        self.corner_focus.retain(|(output, edge, seat), click| {
+            let ended = click.layer.is_some_and(|(layer, _)| layer == id);
+            if ended && click.claimed {
+                let key = (output.clone(), edge.clone());
+                if self.focus_owed.get(&key).is_some_and(|claim| claim.2 == *seat) {
+                    self.focus_owed.remove(&key);
+                }
+            }
+            !ended
+        });
+    }
+
+    /// Recover a departure's saved return before teardown erases its destination.
+    pub(super) fn queued_panel_return(&self, id: SurfaceId) -> Option<(u64, Option<SurfaceId>)> {
+        let (index, (_, from, guarded)) = self
+            .focus_changes
+            .iter()
+            .enumerate()
+            .rfind(|(_, (to, _, _))| *to == Some(id.0))?;
+        let from = (*from)?;
+        // Arbitration would already have cleared a return after an earlier
+        // deliberate departure from this source.
+        if *guarded
+            || self.focus_changes[..index]
+                .iter()
+                .any(|(_, earlier, guarded)| *earlier == Some(from) && !guarded)
+        {
+            return None;
+        }
+        self.keyboard_returns.get(&SurfaceId(from)).copied()
+    }
+
     /// End only this incarnation's side; preserve the other endpoint and FIFO order.
     pub fn forget_focus_endpoint(&mut self, id: SurfaceId) {
         for (to, from, _) in &mut self.focus_changes {

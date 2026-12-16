@@ -602,12 +602,20 @@ impl CompState {
     }
 
     fn end_panel_authority(&mut self, id: SurfaceId) {
+        let focused = self.focused == Some(id);
+        let saved = self.panels.keyboard_returns.remove(&id).or_else(|| {
+            if focused {
+                self.panels.queued_panel_return(id)
+            } else {
+                None
+            }
+        });
+        self.panels.revoke_corner_focus(id);
         self.panels.forget_focus_endpoint(id);
         self.panels.released_returns.remove(&id);
         let protected = self.panels.protected_returns.remove(&id);
         self.panels.input_authority.remove(&id);
-        let saved = self.panels.keyboard_returns.remove(&id);
-        if (self.focused == Some(id) || (protected && self.panels.ended_return.is_none()))
+        if (focused || (protected && self.panels.ended_return.is_none()))
             && let Some((_, prior)) = saved
         {
             self.panels.ended_return = Some((id, prior));
@@ -1111,6 +1119,7 @@ mod panel_return_tests {
     fn ended_target_keeps_the_survivors_departure_in_order() {
         let mut comp = CompState::default();
         let (a, b, w) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
+        comp.focused = Some(b);
         comp.panels.keyboard_returns.insert(a, (1, Some(w)));
         comp.panels.protected_returns.insert(a);
         comp.panels.focus_changes = vec![(Some(b.0), Some(a.0), false), (Some(9), Some(8), true)];
@@ -1123,6 +1132,7 @@ mod panel_return_tests {
         for (_, from, guarded) in std::mem::take(&mut comp.panels.focus_changes) {
             comp.panels.note_departure(from, guarded);
         }
+        assert_eq!(comp.panels.ended_return, Some((b, Some(w))));
         assert!(
             !comp.panels.keyboard_returns.contains_key(&a),
             "survivor kept stale return"

@@ -148,6 +148,7 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
     {
         record_popup_focus(lp, popup);
     }
+    let target = id.and_then(|id| surface_of(lp, id)).map(|surface| surface.id());
     let panels = &mut lp.inner.comp.panels;
     // Resynchronisation: a report lifts the exclusion; a conceal still owed
     // is owed again with a fresh grace.
@@ -227,14 +228,10 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         let human = (key.0.clone(), key.1.clone(), SeatKind::Human);
         let agent = (key.0.clone(), key.1.clone(), SeatKind::Agent);
         let human_clicked = panels.corner_focus.get(&human).is_some_and(|click| {
-            lp.state
-                .keyboard_focus_serial
-                .is_none_or(|last| click.serial > last)
+            panels.corner_is_current(click, human.2, lp.state.keyboard_focus_serial, target.as_ref())
         });
         let agent_clicked = panels.corner_focus.get(&agent).is_some_and(|click| {
-            lp.state
-                .agent_keyboard_focus_serial
-                .is_none_or(|last| click.serial > last)
+            panels.corner_is_current(click, agent.2, lp.state.agent_keyboard_focus_serial, None)
         });
         let seat_key =
             if agent_clicked && (!human_clicked || request.seat.as_deref() == Some("agent")) {
@@ -242,7 +239,9 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
             } else {
                 human
             };
-        if let Some(click) = panels.corner_focus.get_mut(&seat_key) {
+        if (seat_key.2 == SeatKind::Agent || human_clicked)
+            && let Some(click) = panels.corner_focus.get_mut(&seat_key)
+        {
             click.claimed = true;
         }
         panels.focus_owed.insert(
@@ -507,15 +506,25 @@ fn service_panel_focus(lp: &mut Loop) {
         if keyboard.is_grabbed() || seat.input_method().keyboard_grabbed() {
             continue;
         }
-        let mapped = panel.id.and_then(|id| {
-            lp.inner
-                .comp
-                .registry
-                .get(id)
-                .filter(|r| r.mapped())
-                .and_then(|_| surface_of(lp, id))
-                .map(|surface| (id, surface))
+        let last_focus = if human {
+            lp.state.keyboard_focus_serial
+        } else {
+            lp.state.agent_keyboard_focus_serial
+        };
+        let record = panel.id.and_then(|id| lp.inner.comp.registry.get(id));
+        let layer = record.map(|r| (r.id(), r.generation()));
+        let target = record.and_then(|r| match r.handle() {
+            SurfaceHandle::Wl(object) => Some(object),
+            _ => None,
         });
+        let click = click.filter(|click| {
+            click.claimed
+                && click.layer.is_none_or(|expected| Some(expected) == layer)
+                && lp.inner.comp.panels.corner_is_current(click, claim.2, last_focus, target)
+        });
+        let mapped = record
+            .filter(|r| r.mapped())
+            .and_then(|r| surface_of(lp, r.id()).map(|surface| (r.id(), surface)));
         let Some((id, surface)) = mapped else {
             lp.inner.comp.panels.focus_owed.insert(key, claim);
             if let Some(click) = click {
@@ -523,16 +532,8 @@ fn service_panel_focus(lp: &mut Loop) {
             }
             continue;
         };
-        let last_focus = if human {
-            lp.state.keyboard_focus_serial
-        } else {
-            lp.state.agent_keyboard_focus_serial
-        };
-        let corner_is_current = click.is_some_and(|click| {
-            click.claimed && last_focus.is_none_or(|last| click.serial > last)
-        });
         if world::comp::panels::concealed(&surface)
-            || !(corner_is_current
+            || !(click.is_some()
                 || (human
                     && world::comp::panels::input_is_current(&surface, &lp.inner.comp, last_focus)))
         {

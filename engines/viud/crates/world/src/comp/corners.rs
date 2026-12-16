@@ -543,6 +543,11 @@ pub fn panel_button_on(
             && let Some((output, edge, owner, generation, reporter, surface)) =
                 panel_claim(&comp.panels, output, *corner)
         {
+            let layer = comp.panels.holders[&(output.clone(), edge.clone())]
+                .id
+                .and_then(|id| comp.registry.get(id))
+                .filter(|record| record.role() == surfaces::SurfaceRole::Layer)
+                .map(|record| (record.id(), record.generation()));
             comp.panels.corner_focus.insert(
                 (output, edge, seat),
                 super::panels::CornerFocusClick {
@@ -551,6 +556,7 @@ pub fn panel_button_on(
                     generation,
                     surface,
                     owner,
+                    layer,
                     claimed: false,
                 },
             );

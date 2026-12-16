@@ -719,6 +719,11 @@ impl Pattern {
         }
     }
 
+    #[cfg(feature = "compositor-fixtures")]
+    pub fn roundtrip(&mut self) {
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
     pub fn commit(&mut self, damage: bool) {
         if self.state.scale_probe && damage {
             let scale = self.state.scale120;
@@ -990,6 +995,10 @@ impl Pattern {
     }
 
     pub fn lock_session(&mut self) -> ExtSessionLockV1 {
+        self.lock_session_before(Instant::now() + Duration::from_secs(5))
+    }
+
+    pub fn lock_session_before(&mut self, deadline: Instant) -> ExtSessionLockV1 {
         self.state.locked = false;
         let (n, _, v) = self
             .state
@@ -999,10 +1008,9 @@ impl Pattern {
             .unwrap();
         let manager: ExtSessionLockManagerV1 = self.registry.bind(*n, *v, &self.queue.handle(), ());
         let lock = manager.lock(&self.queue.handle(), ());
-        let deadline = Instant::now() + Duration::from_secs(60);
         while !self.state.locked {
+            assert!(Instant::now() < deadline, "waiting for ext_session_lock_v1.locked");
             self.pump();
-            assert!(Instant::now() < deadline, "session lock not accepted");
             thread::sleep(Duration::from_millis(5));
         }
         lock
