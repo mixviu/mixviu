@@ -121,15 +121,23 @@ try
     remove_dir($versions)
     exit(0)
   end
-  $profile = $g.opts.profile ?? (if $with_indexd and managed($p) then load_data($p .. "/.mixviu-install").profile else "server" end)
+  $managed = managed($p)
+  $previous = if $managed then load_data($p .. "/.mixviu-install") else {} end
+  $profile = $g.opts.profile ?? (if $with_indexd then $previous.profile ?? "server" else "server" end)
   if not contains(["server","desktop"],$profile) then raise("PROFILE", "use server or desktop") end
   $v = $g.opts.version ?? "latest"
   if $v != "latest" and not re_match($v,'^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid version") end
-  if (is_dir($p) or is_file($p) or link_target($p) != nil) and not managed($p) then raise("PREFIX", "existing prefix is unmanaged; choose a new prefix") end
+  if (is_dir($p) or is_file($p) or link_target($p) != nil) and not $managed then raise("PREFIX", "existing prefix is unmanaged; choose a new prefix") end
   -- Refuse an unrelated /usr/local/bin/mix before anything changes, so the
   -- refusal never leaves the new prefix already switched in.
   $link_mix = $p == "/opt/mix" and uid() == 0
   if $link_mix and is_file("/usr/local/bin/mix") and link_target("/usr/local/bin/mix") != "/opt/mix/bin/mix" then raise("LINK", "refusing to replace unrelated /usr/local/bin/mix") end
+  if $managed and not $with_indexd and ($previous.indexd == true or exists($p .. "/bin/indexd",{follow_symlinks:false})) then
+    eprint("WARNING: The current install has indexd. This upgrade can remove it from the active prefix. To keep indexd, run mix install.mix --with-indexd with your install options.")
+    if not $g.opts.yes and run_stream(["test","-t","0"]) != 0 then
+      raise("INDEXD", "pass --yes to confirm this upgrade without --with-indexd when running non-interactively")
+    end
+  end
   confirm_change("Install " .. $profile .. (if $with_indexd then " with indexd" else "" end) .. " " .. $v .. " at " .. $p .. "; keep previous versions in " .. $versions, $g.opts.yes ?? false)
   $tmp = trim(run_argv_must(["mktemp","-d"]))
   try
@@ -218,7 +226,7 @@ try
     if $link_mix and link_target("/usr/local/bin/mix") == nil then symlink("/opt/mix/bin/mix","/usr/local/bin/mix") end
     print("Installed " .. $v .. ". Set PATH=" .. $p .. "/bin:$PATH and MIX_PREFIX=" .. $p)
     if $with_indexd then
-      print("Installed indexd and its unit template in " .. $p .. "/share/mixviu/units/indexd.service")
+      print("Installed " .. $p .. "/bin/indexd, the indexd.service, indexd.sysusers.conf and indexd.tmpfiles.conf templates in " .. $p .. "/share/mixviu/units, and the example config in " .. $p .. "/share/indexd/examples/config.conf.mix")
     elif not contains($manifest.personalities, "indexd") then
       print("Optional indexd is available with: mix install.mix --with-indexd")
     end

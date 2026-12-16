@@ -51,11 +51,9 @@ fn check($service, $argv, $standalone = false)
       if not any($listed, fn($l) = starts_with($l, $personality .. " ")) then
         raise("PACKAGE_EXECSTART", $name .. " names unavailable personality " .. $personality)
       end
-      if contains($checked, $personality) then continue end
-      if not $standalone then
-        $exe = $case .. "/bin/" .. $personality
-        if not is_file($exe) then symlink($binary, $exe) end
-      end
+      if $standalone or contains($checked, $personality) then continue end
+      $exe = $case .. "/bin/" .. $personality
+      if not is_file($exe) then symlink($binary, $exe) end
       $r = run_argv([$exe, "--version", "--json"], {timeout: 1})
       if not $r.ok then raise("PACKAGE_EXECSTART", $name .. " personality dispatch failed") end
       $actual = json_parse($r.stdout)
@@ -64,7 +62,8 @@ fn check($service, $argv, $standalone = false)
       end
       push($checked, $personality)
     end
-    print($service .. " package: binary identity, installed unit bytes and ExecStart dispatch passed")
+    $exec_check = if $standalone then "ExecStart binary path" else "ExecStart dispatch" end
+    print($service .. " package: binary identity, installed unit bytes and " .. $exec_check .. " passed")
   finally
     remove_dir($case)
   end

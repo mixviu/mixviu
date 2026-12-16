@@ -42,15 +42,18 @@ try
   -- Headless runtime closure and raw unit templates; the desktop overlay
   -- retains the full apps bundle. Templates are not enabled by installation.
   for $f in lines(trim(run_argv_must(["git", "ls-files", "etc", "libraries", "services", "engines"])))
+    if starts_with($f, "services/indexd/") then
+      if starts_with($f, "services/indexd/units/") then
+        $name = if basename($f) == "sysusers.conf" then "indexd.sysusers.conf" else basename($f) end
+        place($indexd, $f, "share/mixviu/units/" .. $name)
+      end
+      continue
+    end
     if starts_with($f, "etc/") then place($server, $f, $f) end
     if ends_with($f, ".mix") and contains($f, "/mix/") and not contains($f, "/tests/") and not starts_with($f, "libraries/viu/") then
       place($server, $f, "share/mixviu/" .. $f)
     end
     $owner = split($f, "/")[1] ?? ""
-    if $owner == "indexd" and contains($f, "/units/") then
-      $name = if basename($f) == "sysusers.conf" then "indexd.sysusers.conf" else basename($f) end
-      place($indexd, $f, "share/mixviu/units/" .. $name)
-    end
     if contains($personalities, $owner) or $owner == "mixd" then
       if contains($f, "/units/") then place($server, $f, "share/mixviu/units/" .. basename($f)) end
       if contains($f, "/scripts/") and ends_with($f, ".mix") then

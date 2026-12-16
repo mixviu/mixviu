@@ -54,5 +54,7 @@ fn check($bin, $conf)
   return $derived
 end
 fn docs($conf)
-  return "<!-- release-deps:start -->\n## System packages\n\nGenerated from `etc/release/deps.conf.mix`. Arch x86_64 requires `glibc`\nand `openssh` for both profiles. Additional packages that provide the binaries'\ndirect dynamic libraries (pacman installs their own dependencies):\n\n- Server: " .. (if len($conf.server) == 0 then "none." else "`" .. join($conf.server, "`, `") .. "`." end) .. "\n- Desktop (in addition to server): `" .. join($conf.desktop, "`, `") .. "`.\n- Optional indexd: `" .. join($conf.indexd, "`, `") .. "`.\n\nMesa supplies userspace graphics libraries; ensure the appropriate Mesa\ndrivers for the host GPU are installed and available to the desktop.\n<!-- release-deps:end -->"
+  $extra = filter($conf.indexd, fn($pkg) = not contains($conf.server, $pkg))
+  $indexd = if len($extra) == 0 then "" else "- Optional indexd (in addition to server): `" .. join($extra, "`, `") .. "`.\n" end
+  return "<!-- release-deps:start -->\n## System packages\n\nGenerated from `etc/release/deps.conf.mix`. Arch x86_64 requires `glibc`\nand `openssh` for both profiles. Additional packages that provide the binaries'\ndirect dynamic libraries (pacman installs their own dependencies):\n\n- Server: " .. (if len($conf.server) == 0 then "none." else "`" .. join($conf.server, "`, `") .. "`." end) .. "\n- Desktop (in addition to server): `" .. join($conf.desktop, "`, `") .. "`.\n" .. $indexd .. "\nMesa supplies userspace graphics libraries; ensure the appropriate Mesa\ndrivers for the host GPU are installed and available to the desktop.\n<!-- release-deps:end -->"
 end

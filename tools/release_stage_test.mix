@@ -13,7 +13,14 @@ fn invoke($mix, $argv)
   $r = run_argv(concat([$mix],$argv), {timeout:5})
   if not $r.ok then raise("CHILD",$r.stdout .. $r.stderr) end
   print($r.stdout .. $r.stderr)
-  return $r.stdout
+  return $r.stdout .. $r.stderr
+end
+fn assert_no_indexd($label, $paths)
+  for $path in $paths
+    if contains(split($path,"/"),"indexd") or contains(["indexd.service","indexd.sysusers.conf","indexd.tmpfiles.conf"],basename($path)) then
+      raise("TEST",$label .. " included " .. $path)
+    end
+  end
 end
 try
   -- PATH shims are confined to this fixture process and refuse mutations.
@@ -43,7 +50,13 @@ try
   invoke($mix,concat($stage,[$tmp .. "/assets"]))
   invoke($mix,concat($stage,[$tmp .. "/again"]))
   if read_file($tmp .. "/assets/SHA256SUMS") != read_file($tmp .. "/again/SHA256SUMS") then raise("TEST","non-deterministic release") end
-  $install = [$tmp .. "/assets/install.mix","--from",$tmp .. "/assets","--trust",$tmp .. "/allowed_signers","--prefix",$tmp .. "/prefix","--yes"]
+  for $profile in ["server","desktop"]
+    $archive = $tmp .. "/assets/mixviu-" .. $profile .. "-1.0.0-preview.1-x86_64.tar.zst"
+    assert_no_indexd($profile .. " archive",map(tar_list($archive),fn($entry) = $entry.name))
+  end
+  $prefix = $tmp .. "/prefix"
+  $install_base = [$tmp .. "/assets/install.mix","--from",$tmp .. "/assets","--trust",$tmp .. "/allowed_signers","--prefix",$prefix]
+  $install = concat($install_base,["--yes"])
   $sums = read_file($tmp .. "/assets/SHA256SUMS")
   $sig = read_file($tmp .. "/assets/SHA256SUMS.sig")
   -- A changed checksum list must fail before creating any installation.
@@ -63,7 +76,7 @@ try
   copy($tmp .. "/assets/revoked_signers",$tmp .. "/pinned/revoked_signers")
   invoke($mix,[$tmp .. "/pinned/install.mix","--from",$tmp .. "/assets","--prefix",$tmp .. "/prefix","--yes","--profile","server"])
   if not is_file($tmp .. "/prefix/bin/mix") or is_file($tmp .. "/prefix/bin/viu") or read_link($tmp .. "/prefix/bin/noded") != "mixd" then raise("TEST","server layout") end
-  if exists($tmp .. "/prefix/bin/indexd") or exists($tmp .. "/prefix/share/mixviu/units/indexd.service") then raise("TEST","server installed indexd by default") end
+  assert_no_indexd("server install",walk(realpath($prefix),{include_dirs:true}))
   $previous = read_link($tmp .. "/prefix")
   write_file($tmp .. "/missing", "missing")
   $r = run_argv(concat([$mix],concat($install,["--profile","desktop"])))
@@ -71,12 +84,31 @@ try
   invoke($mix,concat($install,["--profile","desktop","--skip-deps"]))
   remove($tmp .. "/missing")
   if not is_file($tmp .. "/prefix/bin/viu") or not is_file($previous .. "/bin/mix") or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","desktop upgrade") end
-  if exists($tmp .. "/prefix/bin/indexd") or exists($tmp .. "/prefix/share/mixviu/units/indexd.service") then raise("TEST","desktop installed indexd by default") end
-  invoke($mix,concat($install,["--with-indexd"]))
-  if read_file($tmp .. "/prefix/bin/indexd") != "fixture indexd" or stat($tmp .. "/prefix/bin/indexd",{follow_symlinks:false}).is_symlink or not is_file($tmp .. "/prefix/bin/viu") then raise("TEST","indexd overlay did not preserve the desktop or install the standalone binary") end
-  for $name in ["indexd.service","indexd.sysusers.conf","indexd.tmpfiles.conf"]
-    if not is_file($tmp .. "/prefix/share/mixviu/units/" .. $name) then raise("TEST","indexd overlay missing " .. $name) end
+  assert_no_indexd("desktop install",walk(realpath($prefix),{include_dirs:true}))
+  -- Model a pre-overlay desktop. The legacy receipt predates the indexd key.
+  $legacy = read_link($prefix)
+  write_file($legacy .. "/.mixviu-install", data_encode({version:"1.0.0-preview.1",profile:"desktop"}))
+  symlink("mixd",$legacy .. "/bin/indexd")
+  $keep_indexd = "mix install.mix --with-indexd"
+  $r = run_argv(concat([$mix],$install_base), {stdin:"yes\n",timeout:5})
+  if $r.exit_code != 1 or not contains($r.stderr,"WARNING: The current install has indexd") or not contains($r.stderr,$keep_indexd) or not contains($r.stderr,"pass --yes") or read_link($prefix) != $legacy or read_link($prefix .. "/bin/indexd") != "mixd" then
+    raise("TEST","legacy indexd upgrade without --yes changed the install or omitted the warning")
   end
+  $out = invoke($mix,concat($install,["--with-indexd"]))
+  if read_file($prefix .. "/bin/indexd") != "fixture indexd" or stat($prefix .. "/bin/indexd",{follow_symlinks:false}).is_symlink or not is_file($prefix .. "/bin/viu") or read_link($legacy .. "/bin/indexd") != "mixd" then raise("TEST","indexd overlay did not preserve the old version or install the standalone binary on the desktop") end
+  for $path in ["bin/indexd","share/mixviu/units/indexd.service","share/mixviu/units/indexd.sysusers.conf","share/mixviu/units/indexd.tmpfiles.conf","share/indexd/examples/config.conf.mix"]
+    if not is_file($prefix .. "/" .. $path) or not contains($out,basename($path)) then raise("TEST","indexd overlay omitted " .. $path .. " or its install notice") end
+  end
+  -- A missing binary still counts as a previous opt-in via the receipt.
+  $opted_in = read_link($prefix)
+  remove($prefix .. "/bin/indexd")
+  $r = run_argv(concat([$mix],$install_base), {stdin:{null:true},timeout:5})
+  if $r.exit_code != 1 or not contains($r.stderr,$keep_indexd) or not contains($r.stderr,"pass --yes") or read_link($prefix) != $opted_in then
+    raise("TEST","installer ignored the indexd receipt")
+  end
+  $out = invoke($mix,concat($install,["--profile","desktop"]))
+  if not contains($out,"WARNING: The current install has indexd") or not contains($out,$keep_indexd) or read_link($prefix) == $opted_in then raise("TEST","confirmed upgrade did not warn and switch the prefix") end
+  assert_no_indexd("confirmed upgrade",walk(realpath($prefix),{include_dirs:true}))
   -- Correctly signed but ambiguous checksum lists are still refused.
   $entry = filter(lines($sums),fn($l)=ends_with($l,"  mixviu-server-1.0.0-preview.1-x86_64.tar.zst"))[0]
   write_file($tmp .. "/assets/SHA256SUMS",$sums .. $entry .. "\n")

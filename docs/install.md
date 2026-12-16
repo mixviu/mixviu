@@ -64,7 +64,9 @@ Install optional semantic indexing with `mix install.mix --with-indexd`.
 Use the same version and prefix options as your base install. The installer
 downloads the signed indexd overlay and installs the standalone binary,
 `indexd.service`, its sysusers and tmpfiles templates, and an example config.
-Keep `--with-indexd` on upgrades of an indexing node. See the
+Keep `--with-indexd` on upgrades of an indexing node. If the current
+install has indexd and you omit the flag, confirm the change at the prompt
+or pass `--yes` for a non-interactive upgrade. See the
 [indexd setup](../services/indexd/README.md) before enabling the service.
 
 Re-run the command to upgrade. Versions remain in `<prefix>.versions`, and
@@ -169,7 +171,6 @@ direct dynamic libraries (pacman installs their own dependencies):
 
 - Server: `libgcc`.
 - Desktop (in addition to server): `libgcc`, `libinput`, `libpipewire`, `libstdc++`, `libxkbcommon`, `mesa`, `pixman`, `seatd`, `systemd-libs`.
-- Optional indexd: `libgcc`.
 
 Mesa supplies userspace graphics libraries; ensure the appropriate Mesa
 drivers for the host GPU are installed and available to the desktop.

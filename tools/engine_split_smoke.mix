@@ -61,6 +61,13 @@ for $p in ["noded", "settingsd", "editd", "monitord", "dnsd", "blobd", "hostd", 
   $fails = $fails + check($p .. " personality answers --version", $r.ok and contains($r.stdout, $p), trim($r.stdout .. $r.stderr))
   $fails = $fails + check("mixd lists " .. $p, $listed.ok and contains($listed.stdout, $p .. " "), "")
 end
+$indexd = path_join($pers, "indexd")
+symlink($mixd, $indexd)
+$indexd_refusal = "mixd: indexd is a separate download. Run `mix install.mix --with-indexd` using the release installer, then run `indexd` directly.\n"
+for $command in [[$indexd, "--version"], [$mixd, "indexd"]]
+  $r = run_argv($command, {timeout: 30})
+  $fails = $fails + check(join($command, " ") .. " names the indexd opt-in and exits 2", $r.exit_code == 2 and $r.stderr == $indexd_refusal, trim($r.stderr))
+end
 -- has_builtin answers for the binary it runs in
 $r = run_argv([$mix, "-c", "print(has_builtin(\"markdown\"))"], {timeout: 30})
 $fails = $fails + check("shell mix: has_builtin(markdown) is false", $r.ok and trim($r.stdout) == "false", trim($r.stdout .. $r.stderr))
