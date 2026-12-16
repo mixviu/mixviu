@@ -14,7 +14,7 @@ const MAX_TOTAL_GROUP_DESCRIPTIONS: u32 = MAX_TRACKS * MAX_GROUP_DESCRIPTIONS;
 
 #[derive(Debug)]
 pub(in crate::decode) struct EntryLimit {
-    kind: &'static str,
+    pub(in crate::decode) kind: &'static str,
     count: u32,
     cap: u32,
     total: bool,
@@ -105,7 +105,7 @@ impl Scan<'_> {
                 (b"stbl", b"stsz" | b"stz2" | b"stts" | b"ctts") | (b"traf", b"trun") => {
                     self.table(kind, body, pos - body)?;
                 }
-                (b"edts", b"elst") | (b"stbl", b"sgpd") => {
+                (b"edts", b"elst") | (b"stbl" | b"traf", b"sgpd") => {
                     self.check_entry_count(kind, body, pos - body)?;
                 }
                 _ => {}
@@ -123,8 +123,10 @@ impl Scan<'_> {
                 return Err("MP4: truncated sgpd box".into());
             }
             self.file.read_exact_at(&mut version, body)?;
-            // FullBox header, grouping type, then versioned default fields.
-            let offset = 8 + 4 * u64::from(version[0].min(2));
+            // Match craft-media's sgpd layout: it reads default_length
+            // from v1 and default_sample_description_index from v2 onwards.
+            let version = version[0];
+            let offset = 8 + 4 * u64::from(version >= 1) + 4 * u64::from(version >= 2);
             ("sgpd", MAX_GROUP_DESCRIPTIONS, offset)
         };
         if len < offset + 4 {

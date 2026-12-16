@@ -573,7 +573,8 @@ fn flac20() -> (Vec<u8>, [i32; 5]) {
 }
 
 fn append_ape_footer(bytes: &mut Vec<u8>) {
-    let item = b"\x01\0\0\0\0\0\0\0Title\0x";
+    // The title starts with TAG inside the padded ID3v1 search window.
+    let item = [b"\x62\0\0\0\0\0\0\0Title\0TAG".as_slice(), &[b'x'; 95]].concat();
     let record = |bytes: &mut Vec<u8>, flags| {
         bytes.extend_from_slice(b"APETAGEX");
         for field in [2000, (item.len() + 32) as u32, 1, flags, 0, 0] {

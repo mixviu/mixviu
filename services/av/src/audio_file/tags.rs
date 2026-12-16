@@ -196,7 +196,12 @@ fn id3v1_offset(bytes: &[u8], nonzero: usize) -> Option<usize> {
     // fields may contain zeros, so look for its start within that window.
     let start = nonzero.saturating_sub(128);
     let end = nonzero.saturating_sub(3).min(exact);
-    (start..=end).find(|&at| is_tag(at))
+    (start..=end).find(|&at| {
+        is_tag(at)
+            && bytes[at + 93..at + 97]
+                .iter()
+                .all(|&byte| byte.is_ascii_digit() || matches!(byte, 0 | b' '))
+    })
 }
 
 fn read_text(bytes: &[u8], comment: bool) -> Option<String> {

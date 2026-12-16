@@ -106,9 +106,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
             OsString::from(if probe { "probe" } else { "decode" }),
             path.as_os_str().to_owned(),
         ];
-        if !probe {
-            argv.extend(flags.iter().cloned());
-        }
+        argv.extend(flags.iter().cloned());
         if !probe && needs_video && y4m.is_none() && framemd5.is_none() {
             argv.extend([
                 OsString::from("--y4m"),
@@ -200,8 +198,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     }
     let source = if is_mp4 {
         let source = mp4_rewrite(mp4::Source::open(&file), input_path, |path| {
-            (probe || y4m.is_some() || framemd5.is_some() || wav.is_some())
-                .then(|| decoded_command(path, false))
+            decoded_command(path, wav.is_none())
         })?;
         if source.has_hevc() {
             return transcode(crate::hint::HEVC);
@@ -269,12 +266,12 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         if let Source::Mp4(source) = &source {
             let default_wav = input_path.with_extension("wav");
             mp4_rewrite(source.check_audio_edits(), input_path, |path| {
-                Some(wav_command(
+                wav_command(
                     path.as_os_str(),
                     wav.as_deref().unwrap_or(default_wav.as_os_str()),
                     max_output_bytes,
                     json,
-                ))
+                )
             })?;
         }
         return wav_only(&input, wav.as_deref(), max_output_bytes, json);
@@ -287,7 +284,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     }
     let edit_result = |result: Result<()>| -> Result<()> {
         mp4_rewrite(result, input_path, |path| {
-            Some(decoded_command(path, false))
+            decoded_command(path, false)
         })
     };
     let input_path = lexical_path(input_path)?;
@@ -675,16 +672,20 @@ fn wav_command(input: &OsStr, wav: &OsStr, limit: Option<u64>, json: bool) -> St
 pub(super) fn mp4_rewrite<T>(
     result: Result<T>,
     input: &Path,
-    next: impl FnOnce(&Path) -> Option<String>,
+    next: impl FnOnce(&Path) -> String,
 ) -> Result<T> {
     let error = match result {
         Ok(value) => return Ok(value),
         Err(error) => error,
     };
     let source = crate::hint::ffmpeg_path(input);
-    let (rewrite, explanation) = if error.is::<mp4::EntryLimit>()
-        || error.is::<mp4::UnsupportedEdit>()
-    {
+    let entry_limit = error.downcast_ref::<mp4::EntryLimit>();
+    let (rewrite, explanation) = if entry_limit.is_some_and(|limit| limit.kind == "sgpd") {
+        (
+            format!("ffmpeg -n -i {source} -sn -dn -c:v libx264 -pix_fmt yuv420p -c:a aac"),
+            "External ffmpeg re-encodes the audio and video into new MP4 sample tables. Re-encoding can change decoded samples.",
+        )
+    } else if entry_limit.is_some() || error.is::<mp4::UnsupportedEdit>() {
         (
             format!("ffmpeg -ignore_editlist 1 -i {source} -c copy -use_editlist 0"),
             "External ffmpeg rebuilds the MP4 tables without edit lists, dropping any edit timing and AAC priming trim.",
@@ -703,11 +704,7 @@ pub(super) fn mp4_rewrite<T>(
     rewritten.push(".rewritten.mp4");
     let rewritten = Path::new(&rewritten);
     let output = crate::hint::ffmpeg_path(rewritten);
-    let mut command = format!("{rewrite} {output}");
-    if let Some(next) = next(rewritten) {
-        command.push_str(" && ");
-        command.push_str(&next);
-    }
+    let command = format!("{rewrite} {output} && {}", next(rewritten));
     crate::hint::refuse(format!("{error}. {explanation}"), command)
 }
 

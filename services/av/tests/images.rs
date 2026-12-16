@@ -100,8 +100,15 @@ fn frame_exports_use_bounded_file_descriptors() {
     let partial = root.path().join("partial");
     fs::create_dir(&partial).unwrap();
     fs::write(partial.join("000070.png"), b"existing").unwrap();
-    let result = run(&root, &["frames", "long.mp4", "partial"]);
+    let result = run(&root, &["frames", "long.mp4", "partial", "--json"]);
     assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("Retry in a fresh output directory."), "{stderr}");
+    let hint: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        hint["hint"]["command"],
+        "av frames long.mp4 partial.retry-1 --json"
+    );
     assert_eq!(fs::read_dir(&partial).unwrap().count(), 65);
     assert!(partial.join("000064.png").is_file());
     assert_eq!(fs::read(partial.join("000070.png")).unwrap(), b"existing");
