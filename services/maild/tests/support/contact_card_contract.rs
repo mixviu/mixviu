@@ -4,6 +4,198 @@ use super::Fixture;
 use serde_json::{Value, json};
 
 #[tokio::test]
+async fn structured_names_roundtrip_between_carddav_and_contactcard() {
+    let f = Fixture::new().await;
+    let books = f
+        .call("AddressBook/set", json!({"create":{"b":{"name":"Names"}}}))
+        .await;
+    let book = books["created"]["b"]["id"].as_str().unwrap();
+    let cases = [
+        (
+            "山田;Zoë;;;",
+            json!([
+                {"kind":"surname","value":"山田"}, {"kind":"given","value":"Zoë"}
+            ]),
+        ),
+        (
+            "Doe;John;Q.,R.;Dr.;Jr.",
+            json!([
+                {"kind":"surname","value":"Doe"}, {"kind":"given","value":"John"},
+                {"kind":"given2","value":"Q."}, {"kind":"given2","value":"R."},
+                {"kind":"title","value":"Dr."}, {"kind":"credential","value":"Jr."}
+            ]),
+        ),
+        (
+            r"Doe\;山田;Zoë\,Jo;Q\\R;Dr\nProf;Jr\;III",
+            json!([
+                {"kind":"surname","value":"Doe;山田"}, {"kind":"given","value":"Zoë,Jo"},
+                {"kind":"given2","value":"Q\\R"}, {"kind":"title","value":"Dr\nProf"},
+                {"kind":"credential","value":"Jr;III"}
+            ]),
+        ),
+        (
+            "Doe;;Q.;;",
+            json!([
+                {"kind":"surname","value":"Doe"}, {"kind":"given2","value":"Q."}
+            ]),
+        ),
+        (";;;;", Value::Null),
+        (
+            r"Doe,Smith;John,Jack;;;",
+            json!([
+                {"kind":"surname","value":"Doe"}, {"kind":"surname","value":"Smith"},
+                {"kind":"given","value":"John"}, {"kind":"given","value":"Jack"}
+            ]),
+        ),
+        (
+            "García,López;Ana;;;Jr.;López;Jr.",
+            json!([
+                {"kind":"surname","value":"García"}, {"kind":"given","value":"Ana"},
+                {"kind":"surname2","value":"López"}, {"kind":"generation","value":"Jr."}
+            ]),
+        ),
+    ];
+    for (i, (n, components)) in cases.into_iter().enumerate() {
+        let uid = format!("dav-name-{i}");
+        let url = format!("{}/dav/addressbooks/1/{book}/{uid}.vcf", f.url);
+        // Fold inside a component to exercise logical-line unfolding too.
+        let folded = n.replace("Zoë", "Zo\r\n ë");
+        let property = if i == 0 { "item1.N" } else { "N" };
+        let raw = format!(
+            "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{uid}\r\nFN:Display\r\n{property}:{folded}\r\nX-KEEP:yes\r\nEND:VCARD\r\n"
+        );
+        let put = f
+            .client
+            .put(&url)
+            .basic_auth("alice@example.com", Some("password"))
+            .header("content-type", "text/vcard")
+            .body(raw.clone())
+            .send()
+            .await
+            .unwrap();
+        assert!(put.status().is_success(), "{}", put.status());
+        let found = f
+            .call("ContactCard/query", json!({"filter":{"uid":uid}}))
+            .await;
+        let id = found["ids"][0].as_str().unwrap();
+        let got = f.call("ContactCard/get", json!({"ids":[id]})).await;
+        assert_eq!(got["list"][0]["name"]["components"], components, "N:{n}");
+        let text = f
+            .client
+            .get(&url)
+            .basic_auth("alice@example.com", Some("password"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(text, raw);
+        if i == 0 {
+            let changed = raw.replace(&format!("{property}:{folded}"), "item1.N:Brown;Jan;;;");
+            let put = f
+                .client
+                .put(&url)
+                .basic_auth("alice@example.com", Some("password"))
+                .header("content-type", "text/vcard")
+                .body(changed)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(put.status(), 204);
+            let card = f.call("ContactCard/get", json!({"ids":[id]})).await;
+            assert_eq!(
+                card["list"][0]["name"]["components"],
+                json!([
+                    {"kind":"surname","value":"Brown"}, {"kind":"given","value":"Jan"}
+                ])
+            );
+        }
+
+        // Create independently through JMAP: a raw DAV stash cannot mask emission bugs.
+        let mut name = json!({"full":"Display"});
+        if !components.is_null() {
+            name["components"] = components.clone();
+        }
+        let created = f
+            .call(
+                "ContactCard/set",
+                json!({"create":{"c":{
+                    "uid":format!("jmap-name-{i}"),"addressBookIds":{book:true},
+                    "name":name
+                }}}),
+            )
+            .await;
+        assert!(created["created"]["c"]["id"].is_string(), "{created}");
+        let jmap_url = format!("{}/dav/addressbooks/1/{book}/jmap-name-{i}.vcf", f.url);
+        let text = f
+            .client
+            .get(&jmap_url)
+            .basic_auth("alice@example.com", Some("password"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        if components.is_null() {
+            assert!(!text.contains("\r\nN:"), "{text}");
+        } else {
+            assert!(text.contains(&format!("\r\nN:{n}\r\n")), "{text}");
+        }
+        let parsed = davproto::vcard::parse_vcf(&text).unwrap();
+        assert_eq!(parsed.data["name"]["components"], components);
+
+        let empty = f
+            .call(
+                "ContactCard/set",
+                json!({"update":{id:{"name/components":[]}}}),
+            )
+            .await;
+        assert_eq!(empty["notUpdated"][id]["type"], "invalidProperties");
+        assert_eq!(empty["notUpdated"][id]["properties"], json!(["name"]));
+        assert_eq!(empty["oldState"], empty["newState"]);
+
+        // Replace a DAV-seeded name, then remove the components altogether.
+        for replacement in [
+            json!([{"kind":"given","value":"New;Zoë,山田"}]),
+            Value::Null,
+        ] {
+            let edited = f
+                .call(
+                    "ContactCard/set",
+                    json!({"update":{id:{"name/components":replacement}}}),
+                )
+                .await;
+            assert!(
+                edited["updated"].as_object().unwrap().contains_key(id),
+                "{edited}"
+            );
+            let text = f
+                .client
+                .get(&url)
+                .basic_auth("alice@example.com", Some("password"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(text.contains("X-KEEP:yes\r\n"), "{text}");
+            let parsed = davproto::vcard::parse_vcf(&text).unwrap();
+            assert_eq!(parsed.data["name"]["components"], replacement);
+            if i == 0 {
+                assert_eq!(
+                    text.matches("\r\nitem1.N:").count(),
+                    usize::from(!replacement.is_null())
+                );
+                assert!(!text.contains("\r\nN:"), "{text}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn contact_methods_enforce_object_limits() {
     let f = Fixture::new().await;
     let ids = (0..501).map(|n| format!("missing{n}")).collect::<Vec<_>>();
