@@ -1250,10 +1250,11 @@ async fn oversized_reply_headers_do_not_hide_body() {
     assert_eq!(email["attachments"].as_array().unwrap().len(), 1);
 }
 
-/// Each fixture's runtime leaves descriptors open after its test ends, and
-/// this binary builds 60+ fixtures, so the default 1024 soft limit runs out
-/// (EMFILE, batch #763 gate). Lift the soft limit to the hard limit once per
-/// process; the leak itself is tracked in the hub's TODO-maild.
+/// This binary builds 60+ fixtures and ran out of descriptors at the default
+/// 1024 soft limit even with one test thread (EMFILE, batch #763 gate). The
+/// suspected cause, not yet established, is that each fixture leaves
+/// descriptors open after its test; that is tracked in the hub's TODO-maild.
+/// Until it is fixed, lift the soft limit to the hard limit once per process.
 fn raise_fd_soft_limit() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -1261,13 +1262,23 @@ fn raise_fd_soft_limit() {
             rlim_cur: 0,
             rlim_max: 0,
         };
-        // SAFETY: getrlimit/setrlimit only read and write the local struct.
+        // SAFETY: both calls take a valid pointer to this local struct;
+        // setrlimit raises only this test process's own soft limit.
         unsafe {
-            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0
-                && limit.rlim_cur < limit.rlim_max
-            {
-                limit.rlim_cur = limit.rlim_max;
-                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                eprintln!("jmap_import: getrlimit(RLIMIT_NOFILE) failed; fd limit unchanged");
+                return;
+            }
+            if limit.rlim_cur >= limit.rlim_max {
+                eprintln!(
+                    "jmap_import: fd soft limit already at hard limit {}",
+                    limit.rlim_max
+                );
+                return;
+            }
+            limit.rlim_cur = limit.rlim_max;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                eprintln!("jmap_import: setrlimit(RLIMIT_NOFILE) failed; fd limit unchanged");
             }
         }
     });
