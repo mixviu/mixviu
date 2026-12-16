@@ -180,7 +180,8 @@ impl Notifications {
         if let Some(id) = id {
             let entry = registry.entries.remove(&id).unwrap();
             drop(registry);
-            self.emit_outcome(connection, id, &entry, outcome, reason).await;
+            self.emit_outcome(connection, id, &entry, outcome, reason)
+                .await;
         }
     }
     /// Export on the portal connection; an existing notification owner is harmless.
@@ -248,7 +249,11 @@ fn close_reason(outcome: &Value) -> Option<u32> {
     }
 }
 
-fn sender_window(rows: &[Value], pid: Option<u32>, desktop_entry: Option<&str>) -> Option<(u64, u64)> {
+fn sender_window(
+    rows: &[Value],
+    pid: Option<u32>,
+    desktop_entry: Option<&str>,
+) -> Option<(u64, u64)> {
     let pid = pid.map(u64::from);
     let desktop_entry = desktop_entry.filter(|entry| !entry.is_empty());
     rows.iter()
@@ -257,7 +262,11 @@ fn sender_window(rows: &[Value], pid: Option<u32>, desktop_entry: Option<&str>) 
             let pid_matches = pid.is_some() && row["pid"].as_u64() == pid;
             let hint_matches = desktop_entry.is_some() && row["app_id"].as_str() == desktop_entry;
             (pid_matches || hint_matches).then_some(())?;
-            Some((pid_matches, row["id"].as_u64()?, row["generation"].as_u64()?))
+            Some((
+                pid_matches,
+                row["id"].as_u64()?,
+                row["generation"].as_u64()?,
+            ))
         })
         .max_by_key(|&(pid_matches, id, _)| (pid_matches, id))
         .map(|(_, id, generation)| (id, generation))
@@ -408,7 +417,10 @@ impl Notifications {
         // A caller can disconnect while notifyd is answering, before insertion.
         let proxy = zbus::fdo::DBusProxy::new(connection).await?;
         let name = zbus::names::BusName::try_from(owner.as_str()).unwrap();
-        let pid = proxy.get_connection_unix_process_id(name.clone()).await.ok();
+        let pid = proxy
+            .get_connection_unix_process_id(name.clone())
+            .await
+            .ok();
         if !proxy.name_has_owner(name).await? {
             let _ = self.call("notify.close", json!({"id":native})).await;
             return Err(zbus::fdo::Error::Failed(
