@@ -284,6 +284,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                 },
             },
         ),
+        WindowOp::ListRules => Some(ControlReply::Body(comp_model::rules::list())),
         WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
             Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
             Err(error) => {

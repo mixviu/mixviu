@@ -295,6 +295,8 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     // The shared deferral check retains off-world candidates. Camera, usable
     // area and draw-order policy below require this owner to be current.
     debug_assert_eq!(owner_world, state.inner.worlds.spawn_target());
+    let (comp, space) = state.inner.comp_space_of_mut(owner_world);
+    world::comp::expected::prepare_map(comp, space, &window);
     // Clients ask for tearing through wp_tearing_control_v1; nothing is
     // inferred from the window's process.
     // A toplevel that maps while an `xdg_toplevel_drag_v1` is ALREADY carrying it

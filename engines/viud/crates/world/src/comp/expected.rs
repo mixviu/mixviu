@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Bounded, one-shot placement hints. No polling or post-map window movement.
+//! Initial placement from one-shot launch hints and persistent app rules.
 use super::{CompState, Placement, TileSlot};
 use comp_model::{
     reply::ControlReply,
@@ -11,6 +11,7 @@ use smithay::{
     utils::{Logical, Rectangle},
 };
 use std::time::{Duration, Instant};
+use surfaces::SurfaceId;
 
 #[derive(Default)]
 pub struct Pending(Vec<(Instant, ExpectPlacement)>);
@@ -52,18 +53,67 @@ impl Pending {
 /// Geometry retained until initial map; the frame hook must not centre it again.
 pub struct InitialArea(pub std::sync::Mutex<Option<Rectangle<i32, Logical>>>);
 
+struct Expected;
+
 pub fn prepare(comp: &mut CompState, space: &Space<Window>, window: &Window, pid: Option<u32>) {
+    let Some(id) = window_id(comp, window) else {
+        return;
+    };
     let names = ident::names(window);
     let Some(spec) = comp.expected.take(pid, names.app_id.as_deref()) else {
         return;
     };
-    let Some(handle) = dispatcher::wire::trait_::surface_event::SurfaceHandle::of_window(window)
+    window.user_data().insert_if_missing(|| Expected);
+    apply(comp, space, id, window, &spec);
+}
+
+/// Read the current rules at the actual first map, after any launch hint
+/// was offered in the initial xdg configure.
+pub fn prepare_map(comp: &mut CompState, space: &Space<Window>, window: &Window) {
+    if window.user_data().get::<Expected>().is_some() {
+        return;
+    }
+    let Some(id) = window_id(comp, window) else {
+        return;
+    };
+    let Some(row) = comp
+        .registry
+        .get(id)
+        .filter(|row| row.role().managed_toplevel())
     else {
         return;
     };
-    let Some(id) = comp.registry.id_for_handle(&handle) else {
+    if comp.placed.contains(&id) {
         return;
+    }
+    let names = ident::names(window);
+    let app = names.app_id.as_deref();
+    // X11 has no initial xdg configure, so consume its launch hint here.
+    let expected = if window.is_x11() {
+        comp.expected
+            .take(row.pid().and_then(|pid| pid.try_into().ok()), app)
+    } else {
+        None
     };
+    if let Some(spec) = expected
+        .or_else(|| app.and_then(|app| comp_model::rules::matching(app, comp.workspaces.count)))
+    {
+        apply(comp, space, id, window, &spec);
+    }
+}
+
+fn window_id(comp: &CompState, window: &Window) -> Option<SurfaceId> {
+    let handle = dispatcher::wire::trait_::surface_event::SurfaceHandle::of_window(window)?;
+    comp.registry.id_for_handle(&handle)
+}
+
+fn apply(
+    comp: &mut CompState,
+    space: &Space<Window>,
+    id: SurfaceId,
+    window: &Window,
+    spec: &ExpectPlacement,
+) {
     let _ = comp.registry.set_keep_above(id, spec.keep_above);
     let _ = comp.registry.set_all_workspaces(id, spec.all_workspaces);
     if let Some(ws) = spec.workspace.filter(|ws| *ws <= comp.workspaces.count) {

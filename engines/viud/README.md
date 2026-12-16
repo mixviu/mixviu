@@ -10,6 +10,32 @@ Its private crates live in `crates/`, its units in `units/` (`viud@`,
 variables are `VIUD_*` (and `MIX_VIUD_CONFIG`). The Bus service is still
 `comp` with its `comp.*` commands: that is the protocol name.
 
+## Window management
+
+Set `windows.rules` in settingsd to place new windows by exact `app_id`.
+The default is `[]`, and the list accepts up to 64 entries. For example:
+
+```mix
+[{app_id: "mixviu.term", workspace: 1, placement: "maximized"}, {app_id: "thunderbird", workspace: 2, placement: "maximized"}, {app_id: "firefox", workspace: "last", placement: "maximized"}]
+```
+
+A pending `comp.window.expect` takes precedence, including one issued by
+startup session restore. Otherwise the first matching valid rule applies.
+Without either, the window joins the current workspace.
+
+Each rule can set a 1-based `workspace` or `"last"`, `placement` of
+`floating` or `maximized`, `output` by name or key, floating `geometry`
+as `{x, y, width, height}` in logical pixels, and boolean `keep_above`
+and `all_workspaces` flags. The workspace count at map time resolves
+`"last"` and clamps larger indices. The view stays on the current
+workspace until the client presents a valid launch activation token or
+the user switches workspaces. Local `apps.launch` calls can pass
+`activation_token` to the client as `XDG_ACTIVATION_TOKEN`.
+
+Settings changes apply on subsequent first maps. Existing windows keep
+their placement. Invalid entries are logged and skipped individually.
+Use `comp.rules.list` to inspect the live rules and validation errors.
+
 `comp.window.place` accepts persistent visual attributes alongside geometry:
 `opacity` (number 0–1), `z` (signed 32-bit integer), `visible` (boolean), and
 `clip` (`{x,y,width,height}` in window-local logical coordinates, non-negative
