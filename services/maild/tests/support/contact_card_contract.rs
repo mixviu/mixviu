@@ -39,7 +39,7 @@ async fn structured_names_roundtrip_between_carddav_and_contactcard() {
                 {"kind":"surname","value":"Doe"}, {"kind":"given2","value":"Q."}
             ]),
         ),
-        (";;;;", json!([])),
+        (";;;;", Value::Null),
         (
             r"Doe,Smith;John,Jack;;;",
             json!([
@@ -113,12 +113,16 @@ async fn structured_names_roundtrip_between_carddav_and_contactcard() {
         }
 
         // Create independently through JMAP: a raw DAV stash cannot mask emission bugs.
+        let mut name = json!({"full":"Display"});
+        if !components.is_null() {
+            name["components"] = components.clone();
+        }
         let created = f
             .call(
                 "ContactCard/set",
                 json!({"create":{"c":{
                     "uid":format!("jmap-name-{i}"),"addressBookIds":{book:true},
-                    "name":{"full":"Display","components":components}
+                    "name":name
                 }}}),
             )
             .await;
@@ -134,7 +138,11 @@ async fn structured_names_roundtrip_between_carddav_and_contactcard() {
             .text()
             .await
             .unwrap();
-        assert!(text.contains(&format!("\r\nN:{n}\r\n")), "{text}");
+        if components.is_null() {
+            assert!(!text.contains("\r\nN:"), "{text}");
+        } else {
+            assert!(text.contains(&format!("\r\nN:{n}\r\n")), "{text}");
+        }
         let parsed = davproto::vcard::parse_vcf(&text).unwrap();
         assert_eq!(parsed.data["name"]["components"], components);
 
