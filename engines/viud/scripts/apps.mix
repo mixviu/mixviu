@@ -186,14 +186,28 @@ fn local_origin()
   return $event.headers.broker_origin == "local"
 end
 
+$PLACE_PROPERTIES = {
+  workspace: {type: "integer", minimum: 1, maximum: 16},
+  output: {type: "string", minLength: 1, description: "Output name"},
+  placement: {enum: ["floating", "maximized", "tiled"]},
+  slot: {description: "Required for tiled placement only", enum: ["left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"]},
+  geometry: {type: "object", description: "Remembered window rectangle {x, y, w, h} in logical coordinates"},
+  ordinal: {type: "integer", minimum: 1, maximum: 8},
+  keep_above: {type: "boolean"},
+  all_workspaces: {type: "boolean"}
+}
+
 fn start_app($request, $activation_token = nil)
   global $serial
   global $live
   global $last_used
-  if has_key($request, "workspace") or has_key($request, "output") then
-    return {rc: 10, body: {error: "invalid_args", hint: "Use place: {workspace: 3} or place: {output: \"example-output\"}. To set both, put both fields in place."}}
-  end
   $bad = $a.request_error("invalid_request")
+  if type($request) != "map" then return $bad end
+  $flat_fields = filter(keys($PLACE_PROPERTIES), fn($key) = has_key($request, $key))
+  if len($flat_fields) > 0 then
+    $fields = map($flat_fields, fn($key) = $key .. ": " .. data_encode($request[$key]))
+    return {rc: 10, body: {error: "invalid_args", hint: "Use place: {" .. join($fields, ", ") .. "}"}}
+  end
   if not $a.start_valid($request) then return $bad end
   -- Bus native_session/bootstrap.rs SessionError::rc maps both Forbidden
   -- and ResourceLimit to bus::RC_ERROR (10); error_code distinguishes them.
@@ -391,16 +405,7 @@ fn stop_apps($request)
 end
 
 on apps.actions desc "describe the apps.launch request"
-  $place = {type: "object", additionalProperties: false, properties: {
-    workspace: {type: "integer", minimum: 1, maximum: 16},
-    output: {type: "string", minLength: 1, description: "Output name"},
-    placement: {enum: ["floating", "maximized", "tiled"]},
-    slot: {description: "Required for tiled placement only", enum: ["left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"]},
-    geometry: {type: "object", description: "Remembered window rectangle {x, y, w, h} in logical coordinates"},
-    ordinal: {type: "integer", minimum: 1, maximum: 8},
-    keep_above: {type: "boolean"},
-    all_workspaces: {type: "boolean"}
-  }}
+  $place = {type: "object", additionalProperties: false, properties: $PLACE_PROPERTIES}
   $schema = {type: "object", oneOf: [
     {required: ["id"], additionalProperties: false, properties: {
       id: {type: "string", minLength: 1, description: "Desktop app id"},
@@ -417,13 +422,13 @@ on apps.actions desc "describe the apps.launch request"
 end
 
 -- Both names call this same implementation and return the identical superset.
-on apps.start desc "start an app by desktop id or locally authorised argv"
-  $r = start_app(event_args())
+on apps.start desc "start an app by desktop id or locally authorised argv; see apps.actions for the request schema"
+  $r = start_app($event.args)
   record_row($r.rc == 0 ? "start" : "refused", $r.body)
   reply($r.rc, json_encode($r.body))
 end
 on apps.launch desc "alias of apps.start; see apps.actions for the request schema"
-  $r = start_app(event_args())
+  $r = start_app($event.args)
   record_row($r.rc == 0 ? "start" : "refused", $r.body)
   reply($r.rc, json_encode($r.body))
 end
