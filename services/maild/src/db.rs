@@ -100,6 +100,10 @@ pub enum UpsertOutcome {
     PreconditionFailed,
     /// The target collection doesn't exist for this account → 404.
     CollectionMissing,
+    /// The account already has this contact UID in another address book.
+    ContactUidConflict,
+    /// The stored representation would exceed the resource size limit → 413.
+    PayloadTooLarge,
 }
 
 /// Outcome of a conditional delete.
@@ -231,6 +235,52 @@ impl Db {
                 if let Err(e) = conn.execute(&format!("ALTER TABLE accounts ADD COLUMN {column}"), [])
                     && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
             }
+            let addressbook_columns = conn
+                .prepare("PRAGMA table_info(addressbooks)")?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let tx = conn.transaction()?;
+            if !addressbook_columns.iter().any(|column| column == "is_default") {
+                tx.execute("ALTER TABLE addressbooks ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0", [])?;
+            }
+            if !addressbook_columns.iter().any(|column| column == "is_subscribed") {
+                tx.execute("ALTER TABLE addressbooks ADD COLUMN is_subscribed INTEGER NOT NULL DEFAULT 1", [])?;
+            }
+            // Older binaries can write Contact history even after the columns exist.
+            // Match only stale rows and use the account/type indexes. Preserve the
+            // row ids so existing JMAP states and DAV sync tokens still work.
+            tx.execute_batch(
+                "UPDATE addressbooks AS book SET is_default = 1 WHERE id = (
+                     SELECT id FROM addressbooks WHERE account_id = book.account_id
+                     ORDER BY sort_order, name, id LIMIT 1
+                 ) AND NOT EXISTS (
+                     SELECT 1 FROM addressbooks WHERE account_id = book.account_id AND is_default = 1
+                 );
+                 UPDATE changelog SET object_type='ContactCard'
+                 WHERE account_id IN (SELECT id FROM accounts) AND object_type='Contact';
+                 UPDATE dav_tombstones SET object_type='ContactCard'
+                 WHERE account_id IN (SELECT id FROM accounts) AND object_type='Contact';",
+            )?;
+            let single_departure_key: bool = tx.query_row(
+                "SELECT pk = 0 FROM pragma_table_info('dav_contact_moves') WHERE name = 'collection_id'",
+                [],
+                |row| row.get(0),
+            )?;
+            if single_departure_key {
+                tx.execute_batch(
+                    "CREATE TABLE dav_contact_moves_multi (
+                         change_id INTEGER NOT NULL REFERENCES changelog(id) ON DELETE CASCADE,
+                         collection_id TEXT NOT NULL,
+                         uid TEXT NOT NULL,
+                         PRIMARY KEY (change_id, collection_id, uid)
+                     );
+                     INSERT INTO dav_contact_moves_multi (change_id, collection_id, uid)
+                         SELECT change_id, collection_id, uid FROM dav_contact_moves;
+                     DROP TABLE dav_contact_moves;
+                     ALTER TABLE dav_contact_moves_multi RENAME TO dav_contact_moves;",
+                )?;
+            }
+            tx.commit()?;
             // (email-2FA): per-account opt-in second-factor flag. Pre-existing
             // accounts tables lack the column, so the COALESCE(mfa_enabled, 0)
             // SELECTs in props/accounts.rs would fail without it; an additive
@@ -509,6 +559,15 @@ CREATE TABLE IF NOT EXISTS dav_tombstones (
     deleted_at      TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_tombstones_acct ON dav_tombstones (account_id, object_type);
+
+-- ContactCard updates can remove a DAV member without destroying the card.
+-- Record each source href at the update's changelog position.
+CREATE TABLE IF NOT EXISTS dav_contact_moves (
+    change_id       INTEGER NOT NULL REFERENCES changelog(id) ON DELETE CASCADE,
+    collection_id   TEXT NOT NULL,
+    uid             TEXT NOT NULL,
+    PRIMARY KEY (change_id, collection_id, uid)
+);
 
 -- FTS5 for email search
 CREATE VIRTUAL TABLE IF NOT EXISTS emails_fts USING fts5(

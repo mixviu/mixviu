@@ -11,6 +11,7 @@ pub fn registration_provenance() -> bus::RegisterProvenance {
 }
 
 pub mod annotation;
+mod app_crash;
 pub mod app_facilities;
 pub mod app_host;
 pub mod appearance;

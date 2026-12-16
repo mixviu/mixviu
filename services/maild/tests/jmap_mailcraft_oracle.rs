@@ -35,9 +35,8 @@ fn decode<T: DeserializeOwned>(value: &Value) -> T {
     })
 }
 
-// Do not merely decode the envelope: each method's arguments have their own
-// independent model, including the individual objects inside /get and /set.
-fn shapes(kind: RequestKind, body: &[u8]) {
+// Decode both envelopes and the object shapes exercised by the oracle.
+fn shapes(kind: RequestKind, body: &[u8], request: Option<&Value>) {
     if !matches!(kind, RequestKind::Session | RequestKind::Api) {
         return;
     }
@@ -75,6 +74,24 @@ fn shapes(kind: RequestKind, body: &[u8]) {
             "Email/query" => {
                 let _: wire::QueryResponse = decode(args);
             }
+            "ContactCard/query" => {
+                let _: wire::QueryResponse = decode(args);
+            }
+            "AddressBook/get" | "ContactCard/get" => {
+                let request = request.unwrap()["methodCalls"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|request| request[2] == call[2])
+                    .unwrap();
+                contact_shapes::get(call[0].as_str().unwrap(), args, &request[1]["properties"]);
+            }
+            "AddressBook/set" | "ContactCard/set" => {
+                contact_shapes::set(call[0].as_str().unwrap(), args);
+            }
+            "AddressBook/changes" | "ContactCard/changes" => {
+                let _: wire::ChangesResponse = decode(args);
+            }
             "Identity/get" => {
                 let _: wire::GetResponse<wire::Identity> = decode(args);
             }
@@ -95,10 +112,18 @@ fn shapes(kind: RequestKind, body: &[u8]) {
 struct RouterExchange {
     router: Router,
     emails: RefCell<Vec<wire::Email>>,
+    calls: RefCell<Vec<Value>>,
 }
 
 impl HttpExchange for RouterExchange {
     async fn exchange(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        let api_request = (request.kind() == RequestKind::Api)
+            .then(|| serde_json::from_slice::<Value>(request.body()).unwrap());
+        if let Some(value) = &api_request {
+            self.calls
+                .borrow_mut()
+                .extend(value["methodCalls"].as_array().unwrap().iter().cloned());
+        }
         let url: axum::http::Uri = request.url().parse().expect("client URL");
         let mut builder = Request::builder()
             .method(request.method().as_str())
@@ -117,7 +142,7 @@ impl HttpExchange for RouterExchange {
             .await
             .map_err(|_| TransportError::BodyTooLarge)?;
         if parts.status.is_success() {
-            shapes(request.kind(), &bytes);
+            shapes(request.kind(), &bytes, api_request.as_ref());
             if request.kind() == RequestKind::Api {
                 let value: Value = serde_json::from_slice(&bytes).unwrap();
                 for call in value["methodResponses"].as_array().unwrap() {
@@ -249,6 +274,7 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
         rule_stats_dir: Some(tmp.path().join("rules").display().to_string()),
         base_url: "https://mail.example.com".into(),
         hostname: "example.com".into(),
+        smtp_inbound: None,
         spam_enabled: Some(false),
         ..Default::default()
     };
@@ -301,6 +327,7 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
     let http = RouterExchange {
         router: built.router.clone(),
         emails: RefCell::new(Vec::new()),
+        calls: RefCell::new(Vec::new()),
     };
     let connection =
         Connection::connect(http, SESSION, Credentials::basic(ALICE, PASSWORD)?).await?;
@@ -451,6 +478,7 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
         RouterExchange {
             router: built.router.clone(),
             emails: RefCell::new(Vec::new()),
+            calls: RefCell::new(Vec::new()),
         },
         SESSION,
         Credentials::basic(BOB, PASSWORD)?,
@@ -467,6 +495,12 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
     );
     Ok(())
 }
+
+#[path = "support/mailcraft_contacts.rs"]
+mod contacts;
+
+#[path = "support/mailcraft_contact_shapes.rs"]
+mod contact_shapes;
 
 async fn create_account(built: &maild::runtime::BuiltMaild, email: &str) -> Result<()> {
     use props::{

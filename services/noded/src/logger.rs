@@ -1925,13 +1925,17 @@ mod tests {
                 })
                 .to_string(),
             );
+        let routed_forgery = |row: &Value| {
+            row["message_type"] == "event"
+                && row["direction"] == "local"
+                && row["outcome"] == "delivered"
+                && row["correlation_id"].is_null()
+                && row["command"] == "unknown"
+        };
         client.send_raw(&forged).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                if rows(&tmp.0)
-                    .iter()
-                    .any(|r| r["correlation_id"] == "example-forgery" && r["command"] == "unknown")
-                {
+                if rows(&tmp.0).iter().any(routed_forgery) {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1972,9 +1976,7 @@ mod tests {
         );
         assert!(r.iter().all(|r| r.get("payload").is_none()));
         assert_eq!(
-            r.iter()
-                .find(|row| row["correlation_id"] == "example-forgery")
-                .unwrap()["from"],
+            r.iter().find(|row| routed_forgery(row)).unwrap()["from"],
             "svc-1"
         );
         assert!(

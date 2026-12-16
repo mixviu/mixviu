@@ -169,6 +169,7 @@ const PREFIX_DEPENDENCIES: &[&str] = &[
     "av1_grain",
     "av_data",
     "av_scenechange",
+    "avif_serialize",
     "strict_num",
     "system_configuration",
     "system_configuration_sys",

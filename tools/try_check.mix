@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Bounded CBC job: build the bootstrap, then test its real script runtime.
+if which("ssh-keygen") == nil then raise("TEST","ssh-keygen is required for the signed release fixture") end
+print(run_argv_must(["mix","tools/release_static.mix"],{timeout:7200,stdout:"inherit",stderr:"inherit"}))
+$static = realpath("target/release/mix-static")
+for $file in ["share/quickstart/try-mixviu.mix","apps/quickstart/policy-test.mix","tools/try_check.mix","tools/try_download_size.mix","tools/release_static.mix","tools/release_deps.mix","tools/release_stage.mix","tools/release_stage_check.mix","tools/release_stage_test.mix","tools/install.mix","tools/bundle_units.mix",
+  "engines/viud/scripts/desktop_scenes.mix","engines/viud/scripts/lib/desktop_scenes.mix","engines/viud/scripts/lib/scenes.mix","engines/viud/tests/desktop-scenes.mix",
+  "engines/viud/scripts/desktop_ready.mix","engines/viud/scripts/lib/desktop_readiness.mix","engines/viud/tests/desktop-readiness.mix"]
+  print(run_argv_must([$static,"lint",$file],{timeout:10}))
+end
+print(run_argv_must([$static,"apps/quickstart/policy-test.mix"],{timeout:45,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$static}}))
+for $test in ["engines/viud/tests/desktop-scenes.mix","engines/viud/tests/desktop-readiness.mix"]
+  print(run_argv_must([$static,$test],{timeout:15,stdout:"inherit",stderr:"inherit"}))
+end
+$lab = deep_eq(args(),["--stage-lab"])
+if len(args()) != 0 and not $lab then raise("USAGE","Run mix tools/try_check.mix [--stage-lab] on CBC") end
+$key = if $lab then trim(run_argv_must(["mktemp","-d","/tmp/mixviu-lab-key.XXXXXX"])) else "" end
+try
+  if $lab and uid() == 0 then run_argv_must(["chown","nobody",$key]) end
+  print(run_argv_must([$static,"tools/release_stage_test.mix"],{timeout:90,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$static,MIX_TRY_LAB_KEY_DIR:$key}}))
+  if $lab then print(run_argv_must([$static,"tools/release_stage_check.mix","--lab-key-dir",$key],{timeout:14400,stdout:"inherit",stderr:"inherit"})) end
+finally
+  if $lab then remove_dir($key) end
+end

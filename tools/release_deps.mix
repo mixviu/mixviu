@@ -14,11 +14,23 @@ fn derive($bin)
   for $b in load_data("tools/release-set.conf.mix").binaries
     $r = run_argv(["ldd", $bin .. "/" .. $b.name])
     if not $r.ok or contains($r.stdout, "not found") then raise("RELEASE_DEPS", "ldd failed for " .. $b.name .. ": " .. $r.stdout .. $r.stderr) end
-    -- soname => path, as this host's loader resolves it.
+    -- ldd can show the ELF interpreter by absolute path, even when
+    -- DT_NEEDED refers to it by soname.
     $where = {}
     for $line in lines($r.stdout)
       $m = re_find($line, "^\\s*(\\S+) => (/\\S+)")
-      if len($m) > 0 then $where[$m[0].groups[0]] = $m[0].groups[1] end
+      if len($m) > 0 then
+        $name = $m[0].groups[0]
+        $where[$name] = $m[0].groups[1]
+        if starts_with($name,"/") then $where[basename($name)] = $m[0].groups[1] end
+      else
+        $m = re_find($line, '^\s*(/\S+)\s+\(0x[0-9a-fA-F]+\)')
+        if len($m) > 0 then
+          $path = $m[0].groups[0]
+          $where[$path] = $path
+          $where[basename($path)] = $path
+        end
+      end
     end
     $e = run_argv(["readelf", "-d", $bin .. "/" .. $b.name])
     if not $e.ok then raise("RELEASE_DEPS", "readelf failed for " .. $b.name .. ": " .. $e.stdout .. $e.stderr) end

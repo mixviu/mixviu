@@ -5,6 +5,7 @@
 
 pub mod calendar;
 pub mod contact;
+pub mod contact_card;
 pub mod email;
 pub mod mailbox;
 mod mutation;
@@ -31,6 +32,7 @@ use crate::mailstore::{MailStore, SqliteMailStore};
 use types::*;
 
 const PUSH_CHANNEL_CAPACITY: usize = 256;
+const MAX_OBJECTS_PER_CALL: usize = 500;
 
 /// Push is advisory: poisoned locks must never fail an already committed write.
 pub(crate) fn recover_push_lock<T>(name: &'static str, error: std::sync::PoisonError<T>) -> T {
@@ -193,8 +195,8 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
             "maxSizeRequest": 10_000_000,
             "maxConcurrentRequests": 4,
             "maxCallsInRequest": 16,
-            "maxObjectsInGet": 500,
-            "maxObjectsInSet": 500,
+            "maxObjectsInGet": MAX_OBJECTS_PER_CALL,
+            "maxObjectsInSet": MAX_OBJECTS_PER_CALL,
             "collationAlgorithms": [],
         }),
     );
@@ -222,11 +224,17 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
             "submissionExtensions": {},
         }),
     );
-    account_caps.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
+    account_caps.insert(
+        CAPABILITY_PIM.into(),
+        serde_json::json!({
+            "maxSizeContactCard": db::contact::MAX_CARD_BYTES,
+            "maxSizeContactMedia": contact_card::MAX_MEDIA_BYTES,
+        }),
+    );
     account_caps.insert(
         CAPABILITY_CONTACTS.into(),
         serde_json::json!({
-            "maxAddressBooksPerCard": null,
+            "maxAddressBooksPerCard": 1,
             "mayCreateAddressBook": true,
         }),
     );
@@ -356,16 +364,32 @@ pub async fn api(
                 }
                 // Mail mutations are announced by the committed store transaction.
                 // PIM/submission types still use their legacy changelog.
-                if (method.ends_with("/set") || method.ends_with("/import"))
+                if (method.ends_with("/set")
+                    || method.ends_with("/import")
+                    || method == "ContactCard/copy")
                     && !matches!(method.split('/').next(), Some("Email" | "Mailbox"))
                 {
-                    let object_type = method.split('/').next().unwrap_or("");
+                    let object_type = match method.split('/').next().unwrap_or("") {
+                        "Contact" => "ContactCard",
+                        kind => kind,
+                    };
                     if let Ok(new_state) =
                         db::changelog::current_state(&state.db.conn, account_id, object_type).await
                     {
                         let _ = state.state_tx.send(StateChange::single(
                             account_id,
                             object_type.into(),
+                            new_state,
+                        ));
+                    }
+                    if method == "AddressBook/set"
+                        && let Ok(new_state) =
+                            db::changelog::current_state(&state.db.conn, account_id, "ContactCard")
+                                .await
+                    {
+                        let _ = state.state_tx.send(StateChange::single(
+                            account_id,
+                            "ContactCard".into(),
                             new_state,
                         ));
                     }
@@ -474,10 +498,17 @@ async fn dispatch(
         "CalendarEvent/set" => calendar::event_set(db, account_id, args).await,
         "CalendarEvent/changes" => calendar::event_changes(db, account_id, args).await,
 
-        "AddressBook/get" => contact::get(db, account_id, args).await,
+        "AddressBook/get"
+        | "ContactCard/get"
+        | "ContactCard/query"
+        | "ContactCard/queryChanges"
+        | "ContactCard/set"
+        | "ContactCard/copy" => {
+            contact_card::call(db, mailstore, account_id, method, args, None).await
+        }
         "AddressBook/query" => contact::query(db, account_id, args).await,
-        "AddressBook/set" => contact::set(db, account_id, args).await,
-        "AddressBook/changes" => contact::changes(db, account_id, args).await,
+        "AddressBook/changes" => contact_card::changes(db, account_id, "AddressBook", args).await,
+        "ContactCard/changes" => contact_card::changes(db, account_id, "ContactCard", args).await,
 
         "Contact/get" => contact::contact_get(db, account_id, args).await,
         "Contact/query" => contact::contact_query(db, account_id, args).await,

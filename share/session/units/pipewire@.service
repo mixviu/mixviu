@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[Unit]
+Description=PipeWire for MixViu session %i
+PartOf=session@%i.target
+After=session-dbus@%i.service
+
+[Service]
+User=mix
+EnvironmentFile=@{etc}/session/%i.env
+ExecStart=/usr/bin/pipewire
+Restart=on-failure
+RestartSec=2

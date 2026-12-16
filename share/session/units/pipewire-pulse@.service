@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[Unit]
+Description=PipeWire PulseAudio server for MixViu session %i
+PartOf=session@%i.target
+Requires=pipewire@%i.service
+After=pipewire@%i.service
+
+[Service]
+User=mix
+EnvironmentFile=@{etc}/session/%i.env
+ExecStart=/usr/bin/pipewire-pulse
+Restart=on-failure
+RestartSec=2

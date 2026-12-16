@@ -181,7 +181,8 @@ end
 
 on refresh async
   $state.queued = false
-  $r.respond($r.refresh_result(fn() = refresh()))
+  $out = $r.refresh_result(fn() = refresh())
+  if $event.headers.type == "request" then $r.respond($out) end
 end
 fn set_tab($tab)
   if not contains(["mixviu", "craft", "other"], $tab) then return $r.failure("invalid_args", "Unknown application tab") end

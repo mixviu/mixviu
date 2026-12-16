@@ -950,33 +950,16 @@ impl BusHandler for MixBusHandler {
             // `call` instead, or pass a single non-Map arg. Any Map arg is
             // treated as a header set; `body=` is the explicit body channel.
             //
-            // Both `send` and `send_with_headers` are fire-and-forget at
-            // the broker (no rc parsed), so any error here is transport.
-            // Mark Lost (if our Arc is still the cached one) and raise.
-            if let Value::Map(map) = args {
-                let (mut headers, body) = split_headers_body(map)?;
-                headers.extend(macro_headers());
-                return match client
-                    .send_with_headers(target, command, &headers, &body)
-                    .await
-                {
-                    Ok(()) => Ok(()),
-                    Err(e) => {
-                        self.mark_lost_if_current(&client).await;
-                        Err(mesh_unavailable(&format!(
-                            "emit send_with_headers({target}, {command}) failed: {e}"
-                        )))
-                    }
-                };
-            }
-
-            let json_args = value_to_json(args);
-            match client.send(target, command, json_args).await {
+            let (headers, body) = emit_parts(args, macro_headers())?;
+            match client
+                .send_with_headers(target, command, &headers, &body)
+                .await
+            {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     self.mark_lost_if_current(&client).await;
                     Err(mesh_unavailable(&format!(
-                        "emit send({target}, {command}) failed: {e}"
+                        "emit send_with_headers({target}, {command}) failed: {e}"
                     )))
                 }
             }
@@ -1670,6 +1653,88 @@ mod connection_events_tests {
     }
 
     #[tokio::test]
+    async fn serve_emit_dispatches_an_idless_event_and_send_still_gets_a_reply() {
+        use ::bus::native_client::{NodedClient, SupervisedClient};
+        use mix::evaluator::{Evaluator, SharedBuf};
+        use std::{rc::Rc, sync::Arc, time::Duration};
+
+        let broker = test_broker::Broker::start();
+        let supervised = Arc::new(
+            SupervisedClient::connect_supervised("reader", &broker.url)
+                .await
+                .unwrap(),
+        );
+        let handler = Rc::new(MixServeHandler::new(supervised.clone()));
+        let stderr = SharedBuf::new();
+        let mut eval = Evaluator::with_output(Box::new(SharedBuf::new()), Box::new(stderr.clone()));
+        eval.set_bus_handler(handler.clone());
+        eval.execute_script_source(
+            r#"
+$seen = nil
+$reply_refused = false
+on article.changed
+  global $seen, $reply_refused
+  $seen = $event.args.id
+  try
+    reply("unexpected")
+  catch $error
+    $reply_refused = true
+  end
+end
+on article.read
+  reply("answer")
+end
+emit reader article.changed body={id:42}
+"#,
+        )
+        .await
+        .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = handler.next_incoming().await.unwrap();
+                if event.command == "article.changed" {
+                    break event;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(event.headers.get("type").map(String::as_str), Some("event"));
+        assert!(!event.headers.contains_key("id"));
+        eval.dispatch_event(event).await.unwrap();
+        assert_eq!(eval.get_global("seen"), Some(Value::Number(42.0)));
+        assert_eq!(eval.get_global("reply_refused"), Some(Value::Bool(true)));
+        assert!(
+            stderr.to_string_lossy().is_empty(),
+            "{}",
+            stderr.to_string_lossy()
+        );
+
+        let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
+        let headers = BTreeMap::new();
+        let call = caller.call_with_headers_raw_within(
+            "reader",
+            "article.read",
+            &headers,
+            "",
+            Duration::from_secs(3),
+        );
+        let receive = async {
+            let request = tokio::time::timeout(Duration::from_secs(3), handler.next_incoming())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.command, "article.read");
+            eval.dispatch_event(request).await.unwrap();
+        };
+        let (reply, ()) = tokio::join!(call, receive);
+        let (rc, body, _) = reply.unwrap();
+        assert_eq!((rc, body.as_str()), (0, "answer"));
+        supervised.close().await;
+        caller.close().await;
+    }
+
+    #[tokio::test]
     async fn shutdown_refused_handler_reply_reaches_caller_through_drain() {
         use ::bus::native_client::{NodedClient, SupervisedClient};
         use mix::{
@@ -1830,24 +1895,15 @@ impl BusHandler for MixServeHandler {
             // mesh_unavailable — exactly like the transient handler's
             // broker link. A citizen that needs delivery uses
             // `send`/`call` and inspects the rc.
-            if let Value::Map(map) = args {
-                let (headers, body) = split_headers_body(map)?;
-                return match self
-                    .supervised
-                    .send_with_headers(target, command, &headers, &body)
-                    .await
-                {
-                    Ok(()) => Ok(()),
-                    Err(e) => Err(mesh_unavailable(&format!(
-                        "serve emit send_with_headers({target}, {command}) transport failure: {e}"
-                    ))),
-                };
-            }
-            let json_args = value_to_json(args);
-            match self.supervised.send(target, command, json_args).await {
+            let (headers, body) = emit_parts(args, BTreeMap::new())?;
+            match self
+                .supervised
+                .send_with_headers(target, command, &headers, &body)
+                .await
+            {
                 Ok(()) => Ok(()),
                 Err(e) => Err(mesh_unavailable(&format!(
-                    "serve emit send({target}, {command}) transport failure: {e}"
+                    "serve emit send_with_headers({target}, {command}) transport failure: {e}"
                 ))),
             }
         })
@@ -2089,6 +2145,19 @@ fn wants_header_routing(command: &str, map: &IndexMap<String, Value>) -> bool {
     map.contains_key("body") || (command.contains(".props.") && map.contains_key("namespace"))
 }
 
+fn emit_parts(
+    args: &Value,
+    additional_headers: BTreeMap<String, String>,
+) -> MixResult<(BTreeMap<String, String>, String)> {
+    let (mut headers, body) = match args {
+        Value::Map(map) => split_headers_body(map)?,
+        _ => (BTreeMap::new(), rpc_body(&value_to_json(args))),
+    };
+    headers.extend(additional_headers);
+    headers.insert("type".into(), "event".into());
+    Ok((headers, body))
+}
+
 fn split_headers_body(
     map: &IndexMap<String, Value>,
 ) -> MixResult<(BTreeMap<String, String>, String)> {
@@ -2148,6 +2217,32 @@ fn split_headers_body(
     }
 
     Ok((headers, body))
+}
+
+#[cfg(test)]
+mod emit_tests {
+    use super::*;
+
+    #[test]
+    fn non_map_emit_bodies_match_the_legacy_send_encoding() {
+        for value in [
+            Value::Nil,
+            Value::Bool(true),
+            Value::Number(42.0),
+            Value::String("quoted \"text\"".into()),
+            json_to_value(&serde_json::json!([1, "two", null])),
+        ] {
+            let old_args = value_to_json(&value);
+            let old_body = if old_args.is_null() {
+                String::new()
+            } else {
+                serde_json::to_string(&old_args).unwrap()
+            };
+            let (headers, body) = emit_parts(&value, BTreeMap::new()).unwrap();
+            assert_eq!(headers["type"], "event");
+            assert_eq!(body, old_body);
+        }
+    }
 }
 
 /// Convert a Mix Value to serde_json::Value.
