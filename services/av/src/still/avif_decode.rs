@@ -13,6 +13,7 @@ use super::{Image, MAX_PIXELS, MAX_SIDE, Result};
 const MAX_DEPTH: u32 = 8;
 /// Most boxes, items, properties, associations or extents accepted: far above real files.
 const MAX_ITEMS: usize = 1 << 16;
+const MAX_GRID_TILES: usize = 4096;
 const GRID_PIXEL_FACTOR: u64 = 4;
 /// The `auxC` types of an alpha plane (AVIF and the older HEVC-in-HEIF spelling).
 const ALPHA_URNS: [&[u8]; 2] = [
@@ -428,6 +429,12 @@ impl Container<'_> {
             .filter_map(|&i| i.checked_sub(1).and_then(|i| self.props.get(i)))
     }
     fn data(&self, id: u32) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.visit_data(id, |chunk| out.extend_from_slice(chunk))?;
+        Ok(out)
+    }
+    /// Visit the validated extents and return their concatenated length.
+    fn visit_data(&self, id: u32, mut visit: impl FnMut(&[u8])) -> Result<u64> {
         let loc = self
             .locs
             .iter()
@@ -439,7 +446,7 @@ impl Container<'_> {
             1 => self.idat,
             _ => return Err(unsupported("item data by reference to another item")),
         };
-        let mut out = Vec::new();
+        let mut bytes = 0u64;
         for e in &loc.extents {
             let start = loc
                 .base
@@ -459,19 +466,19 @@ impl Container<'_> {
                 .ok_or_else(|| bad("item data runs past the end of the file"))?;
             // Every byte comes from the file, so a real item is never larger than it; repeated or
             // overlapping extents that add up to more are refused before they allocate.
-            if out.len().saturating_add(chunk.len()) > self.file.len() {
-                return Err(bad("item data is larger than the file"));
-            }
-            out.extend_from_slice(chunk);
+            bytes = bytes
+                .checked_add(chunk.len() as u64)
+                .filter(|&bytes| bytes <= self.file.len() as u64)
+                .ok_or_else(|| bad("item data is larger than the file"))?;
+            visit(chunk);
         }
-        Ok(out)
+        Ok(bytes)
     }
-    fn refs_from(&self, kind: &[u8; 4], from: u32) -> Vec<u32> {
+    fn refs_from(&self, kind: [u8; 4], from: u32) -> impl Iterator<Item = u32> {
         self.refs
             .iter()
-            .filter(|r| &r.0 == kind && r.1 == from)
+            .filter(move |r| r.0 == kind && r.1 == from)
             .flat_map(|r| r.2.iter().copied())
-            .collect()
     }
     /// Items with a `kind` reference to `to`.
     fn refs_to(&self, kind: &[u8; 4], to: u32) -> impl Iterator<Item = u32> {
@@ -488,6 +495,14 @@ impl Container<'_> {
                 None
             }
         })
+    }
+    fn av1_config(&self, id: u32) -> &[u8] {
+        self.props_of(id)
+            .find_map(|p| match p {
+                Prop::Av1c(config) => Some(config.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
     /// The item's transformative properties in association order. HEIF allows each of `clap`,
     /// `irot` and `imir` at most once per item; a file that associates one more often (repeated
@@ -541,7 +556,7 @@ impl Container<'_> {
     }
     /// The primary item's colour is premultiplied by its alpha (`prem` from colour to alpha).
     fn premultiplied(&self, alpha: u32) -> bool {
-        self.refs_from(b"prem", self.primary).contains(&alpha)
+        self.refs_from(*b"prem", self.primary).any(|id| id == alpha)
     }
     /// The first item of a metadata kind that describes (`cdsc`) the primary item.
     fn metadata_item(&self, is: impl Fn(&Item) -> bool) -> Option<u32> {
@@ -605,15 +620,9 @@ fn decode_av1(c: &Container, id: u32, max_pixels: u32) -> Result<Pic> {
         check_buffer(w, h, ChannelLayout::Rgb, SampleType::U16)?;
     }
     let data = c.data(id)?;
-    let config = c.props_of(id).find_map(|p| {
-        if let Prop::Av1c(o) = p {
-            Some(o.as_slice())
-        } else {
-            None
-        }
-    });
+    let config = c.av1_config(id);
     let p = catch_unwind(AssertUnwindSafe(|| {
-        media_av1::decode_still(config.unwrap_or_default(), &data, MAX_SIDE, max_pixels)
+        media_av1::decode_still(config, &data, MAX_SIDE, max_pixels)
     }))
     .map_err(|_| bad("the AV1 decoder failed on this file"))??;
     check_buffer(p.width, p.height, ChannelLayout::Rgb, SampleType::U16)?;
@@ -807,8 +816,14 @@ fn render(
         return Ok((p.bits, p.cicp));
     }
     let (rows, cols, _) = grid_header(&c.data(id)?)?;
-    let tiles = c.refs_from(b"dimg", id);
-    if tiles.is_empty() || tiles.len() as u64 != u64::from(rows) * u64::from(cols) {
+    let tile_count = (rows * cols) as usize;
+    if tile_count > MAX_GRID_TILES {
+        return Err(bad(format!(
+            "grid tile count exceeds the {MAX_GRID_TILES}-tile limit"
+        )));
+    }
+    let tiles: Vec<_> = c.refs_from(*b"dimg", id).take(tile_count + 1).collect();
+    if tiles.len() != tile_count {
         return Err(bad("grid tile count doesn't match its rows and columns"));
     }
     let mut seen = HashSet::with_capacity(tiles.len());
@@ -829,16 +844,15 @@ fn render(
             "grid tile overhang is allowed only in the last row and column",
         ));
     }
-    let tile_pixels = tile_w * tile_h;
-    if u64::from(tile_pixels) * tiles.len() as u64
-        > GRID_PIXEL_FACTOR * canvas.w as u64 * canvas.h as u64
-    {
+    let tile_pixels = u64::from(tile_w) * u64::from(tile_h);
+    if tile_pixels * tile_count as u64 > GRID_PIXEL_FACTOR * canvas.w as u64 * canvas.h as u64 {
         return Err(bad(
             "grid tiles exceed the decoded-pixel budget of four times the canvas area",
         ));
     }
     // Every tile must match the size used in the budget. Check the item sizes before
     // decoding and cap the decoder too, since the AV1 payload may disagree with ispe.
+    let mut coded_bytes_left = c.file.len() as u64;
     for &tile in &tiles {
         if c.item_type(tile) != Some(*b"av01") {
             return Err(unsupported("an image tile is not an AV1 image"));
@@ -846,7 +860,13 @@ fn render(
         if c.ispe(tile) != Some((tile_w, tile_h)) {
             return Err(bad("grid tile item sizes (ispe) must match"));
         }
+        // Charge every decode for its extent bytes and configuration OBUs, even when shared.
+        coded_bytes_left = coded_bytes_left
+            .checked_sub(c.visit_data(tile, |_| {})?)
+            .and_then(|left| left.checked_sub(c.av1_config(tile).len() as u64))
+            .ok_or_else(|| bad("grid tiles exceed the coded-byte budget of one file length"))?;
     }
+    let tile_pixels = u32::try_from(tile_pixels)?;
     let mut first = None;
     let grid_cicp = c.nclx(id);
     for (i, &t) in tiles.iter().enumerate() {
@@ -1104,7 +1124,7 @@ mod tests {
         (w, h): (u16, u16),
         (tw, th): (u32, u32),
         tiles: &[u32],
-        payload: &[u8],
+        payloads: &[&[u8]],
     ) -> Result<Canvas> {
         let header = [
             [0, 0, rows - 1, cols - 1].as_slice(),
@@ -1112,7 +1132,15 @@ mod tests {
             &h.to_be_bytes(),
         ]
         .concat();
-        let file = [header.as_slice(), payload].concat();
+        let mut file = header.clone();
+        let mut extents = Vec::new();
+        for payload in payloads {
+            extents.push(Extent {
+                offset: file.len() as u64,
+                length: payload.len() as u64,
+            });
+            file.extend_from_slice(payload);
+        }
         let mut container = Container {
             file: &file,
             refs: vec![(*b"dimg", 1, tiles.to_vec())],
@@ -1134,21 +1162,19 @@ mod tests {
             )],
             ..Container::default()
         };
-        for &id in tiles {
+        for (i, &id) in tiles.iter().enumerate() {
             container.items.push(Item {
                 id,
                 kind: *b"av01",
                 content_type: None,
             });
             container.assoc.push((id, vec![1]));
-            if !payload.is_empty() {
+            // One payload is shared. One per tile gives each tile its own extent.
+            if let Some(extent) = extents.get(if extents.len() == 1 { 0 } else { i }) {
                 container.locs.push((
                     id,
                     Loc {
-                        extents: vec![Extent {
-                            offset: header.len() as u64,
-                            length: payload.len() as u64,
-                        }],
+                        extents: vec![extent.clone()],
                         ..Loc::default()
                     },
                 ));
@@ -1159,6 +1185,29 @@ mod tests {
             cv.put_colour(p, p.cicp, x, y)
         })?;
         Ok(canvas)
+    }
+
+    #[test]
+    fn grid_refuses_more_than_4096_tiles() {
+        let tiles: Vec<u32> = (2..2 + 65 * 64).collect();
+        let error = render_grid(65, 64, (64, 65), (1, 1), &tiles, &[])
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "malformed AVIF: grid tile count exceeds the 4096-tile limit"
+        );
+    }
+
+    #[test]
+    fn grid_charges_shared_tile_extent_bytes_to_each_tile() {
+        let error = render_grid(1, 2, (4, 2), (2, 2), &[2, 3], &[&[0; 16]])
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "malformed AVIF: grid tiles exceed the coded-byte budget of one file length"
+        );
     }
 
     #[test]
@@ -1205,20 +1254,35 @@ mod tests {
         );
     }
 
+    fn tile_payload() -> Vec<u8> {
+        super::super::av1_image(
+            16,
+            16,
+            false,
+            80,
+            |_, plane| {
+                if plane == 0 { 100 } else { 128 }
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn grid_refuses_a_decoded_tile_smaller_than_ispe() {
+        let payload = tile_payload();
+        let error = render_grid(1, 1, (32, 32), (32, 32), &[2], &[&payload])
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "malformed AVIF: grid tile AV1 picture size differs from its declared size (ispe)"
+        );
+    }
+
     #[test]
     fn grid_decodes_with_last_row_and_column_overhang() {
-        let payload =
-            super::super::av1_image(
-                16,
-                16,
-                false,
-                80,
-                |_, plane| {
-                    if plane == 0 { 100 } else { 128 }
-                },
-            )
-            .unwrap();
-        let canvas = render_grid(2, 2, (23, 25), (16, 16), &[2, 3, 4, 5], &payload).unwrap();
+        let payload = tile_payload();
+        let canvas = render_grid(2, 2, (23, 25), (16, 16), &[2, 3, 4, 5], &[&payload; 4]).unwrap();
         assert_eq!((canvas.w, canvas.h), (23, 25));
         assert_eq!(canvas.data.len(), 23 * 25 * 3);
         assert!(canvas.data.iter().all(|&sample| sample > 0));
