@@ -5,6 +5,10 @@
 -- directory. No host packages, user files, boot services or firewall changes.
 -- Downloaded files must pass the signed release checks before running this.
 
+fn refuse($code,$message)
+  raise("QUICKSTART_REFUSAL",$code .. ": " .. $message)
+end
+
 -- 1. Small pure functions keep policy readable and testable. os-release is
 -- data, never shell source. Unknown release dates produce a warning later.
 fn os_release($text)
@@ -35,7 +39,7 @@ fn select_vt($active, $busy)
   for $n in [2,3,4,5,6]
     if $n != $active and not contains($busy, $n) then return $n end
   end
-  raise("VT", "No free VT between 2 and 6. Inspect logins with loginctl list-sessions. On an unused VT only, run sudo systemctl stop getty@tty6.service autovt@tty6.service, then retry")
+  refuse("VT", "No free VT between 2 and 6. Inspect logins with loginctl list-sessions. On an unused VT only, run sudo systemctl stop getty@tty6.service autovt@tty6.service, then retry")
 end
 fn paths_for($base)
   return {state:$base .. "/var/lib/mixviu-try", root:$base .. "/var/lib/machines/mixviu-try", config:$base .. "/etc/systemd/nspawn/mixviu-try.nspawn", drop:$base .. "/etc/systemd/system/systemd-nspawn@mixviu-try.service.d/80-try.conf"}
@@ -53,10 +57,10 @@ fn vtnum($value)
 end
 fn fixture_root($path)
   if contains(split($path,"/"),"..") or not is_dir($path) then
-    raise("TEST","Use a fresh fixture from mktemp -d /tmp/mixviu-test.XXXXXX")
+    refuse("USAGE","Use a fresh fixture from mktemp -d /tmp/mixviu-test.XXXXXX")
   end
   $resolved = realpath($path)
-  if not starts_with($resolved,"/tmp/") then raise("TEST","Use a fresh fixture from mktemp -d /tmp/mixviu-test.XXXXXX") end
+  if not starts_with($resolved,"/tmp/") then refuse("USAGE","Use a fresh fixture from mktemp -d /tmp/mixviu-test.XXXXXX") end
   return $resolved
 end
 fn check_paths($p)
@@ -64,21 +68,57 @@ fn check_paths($p)
     $part = $path
     while $part != "/"
       if exists($part,{follow_symlinks:false}) and stat($part,{follow_symlinks:false}).is_symlink then
-        raise("PATH","Refusing symlink " .. $part .. ". Inspect it with sudo readlink -- " .. shell_quote($part) .. " and restore a regular path before retrying")
+        refuse("PATH","Refusing symlink " .. $part .. ". Inspect it with sudo readlink -- " .. shell_quote($part) .. " and restore a regular path before retrying")
       end
       $part = dirname($part)
     end
   end
 end
+-- Resolve guest links as the guest kernel would. Walk with lstat so an
+-- absolute target can never send a host-side operation to the host's /opt.
+-- Use follow_final=false when replacing resolv.conf itself.
+fn guest_path($root,$path,$follow_final=true)
+  $parts = split($path,"/")
+  $resolved = []
+  $links = 0
+  while len($parts) != 0
+    $part = shift($parts)
+    if $part == "" or $part == "." then continue end
+    if $part == ".." then
+      if len($resolved) == 0 then refuse("GUEST_PATH","A guest link escapes its root. Inspect the guest with sudo ls -ld -- " .. shell_quote($root)) end
+      pop($resolved)
+      continue
+    end
+    $candidate = $root .. "/" .. join(concat($resolved,[$part]),"/")
+    if ($follow_final or len($parts) != 0) and exists($candidate,{follow_symlinks:false}) and stat($candidate,{follow_symlinks:false}).is_symlink then
+      $links = $links + 1
+      if $links > 40 then refuse("GUEST_PATH","Too many guest links. Inspect with sudo readlink -- " .. shell_quote($candidate)) end
+      $target = read_link($candidate)
+      if starts_with($target,"/") then $resolved = [] end
+      $parts = concat(split($target,"/"),$parts)
+    else
+      push($resolved,$part)
+    end
+  end
+  return $root .. "/" .. join($resolved,"/")
+end
 fn save_progress($p,$saved)
   write_atomic($p.state .. "/progress.json",json_encode($saved),{durability:"full",mode:0o600})
+end
+fn install_phases($p,$saved,$steps)
+  for $phase in ["unpacked","arch","release","browser_libraries"]
+    if ($saved[$phase] ?? false) or ($phase == "unpacked" and ($saved.arch ?? false)) then continue end
+    $steps[$phase]()
+    $saved[$phase] = true
+    save_progress($p,$saved)
+  end
 end
 fn progress($p,$action)
   if not is_file($p.state .. "/progress.json") then return {} end
   try
     $s = json_parse(read_file($p.state .. "/progress.json"))
     if type($s) != "map" or not contains([nil,2,3,4,5,6],$s.vt) or ($s.back != nil and vtnum(to_string($s.back)) == nil) then
-      raise("STATE","Invalid checkpoint")
+      refuse("STATE","Invalid checkpoint")
     end
     return $s
   catch $message
@@ -86,7 +126,7 @@ fn progress($p,$action)
       print("WARNING: unreadable progress.json; recovering the VT masks from the ownership markers")
       return {}
     end
-    raise("STATE","Bad progress.json. Clean up with sudo ./mix-static try-mixviu.mix remove, then start again")
+    refuse("STATE","Bad progress.json. Clean up with sudo ./mix-static try-mixviu.mix remove, then start again")
   end
 end
 fn vt_units($vt)
@@ -107,11 +147,11 @@ fn release_source($opts)
   $dir = $opts["release-dir"]
   $trust = $opts["trust-file"]
   if ($dir == nil) != ($trust == nil) then
-    raise("USAGE","Supply both: sudo ./mix-static try-mixviu.mix --release-dir DIR --trust-file FILE --dry-run")
+    refuse("USAGE","Supply both: sudo ./mix-static try-mixviu.mix --release-dir DIR --trust-file FILE --dry-run")
   end
   if $dir == nil then return nil end
   if not is_dir($dir) or not is_file($trust) then
-    raise("TRUST","Check both paths with ls -ld -- " .. shell_quote($dir) .. " " .. shell_quote($trust))
+    refuse("TRUST","Check both paths with ls -ld -- " .. shell_quote($dir) .. " " .. shell_quote($trust))
   end
   return {dir:realpath($dir),trust:realpath($trust)}
 end
@@ -121,32 +161,35 @@ fn release_files($version)
 end
 fn check_signer($path,$published)
   $hint = "Inspect " .. shell_quote($path) .. " with cat -- " .. shell_quote($path) .. "; follow docs/install.md to obtain the correct trust file"
-  if not is_file($path) then raise("TRUST",$hint) end
+  if not is_file($path) then refuse("TRUST",$hint) end
   $rows = filter(map(lines(read_file($path)),fn($l)=trim($l)),fn($l)=$l != "" and not starts_with($l,"#"))
   if len($rows) != 1 or not re_match($rows[0], '^release@mixviu namespaces="mixviu-release" ssh-ed25519 [A-Za-z0-9+/]+={0,2}$') then
-    raise("TRUST","Expected one Ed25519 key for release@mixviu in mixviu-release. " .. $hint)
+    refuse("TRUST","Expected one Ed25519 key for release@mixviu in mixviu-release. " .. $hint)
   end
   $key = join(slice(split($rows[0]," "),2)," ")
   $fp = run_argv(["ssh-keygen","-E","sha256","-lf","/dev/stdin"],{stdin:$key .. "\n",timeout:5})
-  if not $fp.ok then raise("TRUST","Cannot read the Ed25519 key. " .. $hint) end
+  if not $fp.ok then refuse("TRUST","Cannot read the Ed25519 key. " .. $hint) end
   $fingerprint = split(trim($fp.stdout)," ")[1]
   if $published and $fingerprint != "SHA256:tUxpB9HCtW8K7kQTEfhS1iutkxk5u8X3drw8igQd5gs" then
-    raise("TRUST","MixViu release key fingerprint differs. " .. $hint)
+    refuse("TRUST","MixViu release key fingerprint differs. " .. $hint)
   end
   return $fingerprint
 end
-fn check_release($assets,$trust,$revoked,$version)
+fn check_release($assets,$trust,$revoked,$version,$path=nil)
+  if $path == nil then $path = fn($name)=$assets .. "/" .. $name end
   for $name in ["SHA256SUMS","SHA256SUMS.sig"]
-    if not is_file($assets .. "/" .. $name) then raise("RELEASE","Missing release metadata. Check with ls -l -- " .. shell_quote($assets .. "/" .. $name)) end
+    if not is_file($path($name)) then refuse("RELEASE","Missing release metadata. Check with ls -l -- " .. shell_quote($path($name))) end
   end
-  $sums = read_file($assets .. "/SHA256SUMS")
-  $verify = ["ssh-keygen","-Y","verify","-f",$trust,"-r",$revoked,"-I","release@mixviu","-n","mixviu-release","-s",$assets .. "/SHA256SUMS.sig"]
+  $sum_file = $path("SHA256SUMS")
+  $sums = read_file($sum_file)
+  $verify = ["ssh-keygen","-Y","verify","-f",$trust,"-r",$revoked,"-I","release@mixviu","-n","mixviu-release","-s",$path("SHA256SUMS.sig")]
   $r = run_argv($verify,{stdin:$sums,timeout:10})
-  if not $r.ok then raise("SIGNATURE",$r.stdout .. $r.stderr .. "Check with " .. join(map($verify,fn($v)=shell_quote($v))," ") .. " < " .. shell_quote($assets .. "/SHA256SUMS")) end
+  if not $r.ok then refuse("SIGNATURE",trim($r.stdout .. $r.stderr) .. ". Check with " .. join(map($verify,fn($v)=shell_quote($v))," ") .. " < " .. shell_quote($sum_file)) end
   for $f in release_files($version)
     $rows = filter(lines($sums),fn($l)=ends_with($l,"  " .. $f))
-    if len($rows)!=1 or not is_file($assets .. "/" .. $f) or $rows[0] != hash_file($assets .. "/" .. $f,"sha256") .. "  " .. $f then
-      raise("CHECKSUM","Missing or invalid signed asset " .. $f .. ". Inspect the set with cd " .. shell_quote($assets) .. " && sha256sum -c SHA256SUMS")
+    $file = $path($f)
+    if len($rows)!=1 or not is_file($file) or $rows[0] != hash_file($file,"sha256") .. "  " .. $f then
+      refuse("CHECKSUM","Missing or invalid signed asset " .. $f .. ". Inspect the set with cd " .. shell_quote($assets) .. " && sha256sum -c SHA256SUMS")
     end
   end
 end
@@ -177,319 +220,13 @@ fn seat_policy($sessions,$active,$back,$headless)
   return any($sessions,fn($s)= $s.id == $active and $s.seat == "seat0" and $s.active and $s.kind == "wayland" and $s.vt == $back)
 end
 
--- 2. A test invocation touches only a supplied disposable root, and never
--- calls a service manager. The app-test entry runs this on CBC.
-if args()[0] == "--self-test" then
-  $fake = fixture_root(args()[1] ?? "")
-  $o = os_release("ID=debian\nVERSION_ID=\"13\"\n# comment\nBAD LINE\n")
-  if $o.ID != "debian" or $o.VERSION_ID != "13" or len(keys($o)) != 2 then raise("TEST", "os-release") end
-  if not contains(split(packages("arch")," "),"kbd") or not contains(split(packages($o.ID)," "),"systemd-container") then raise("TEST","host prerequisites") end
-  if release_age({RELEASE_DATE:"2026-12-01"},date_parse("2026-12-13")) != 12 or release_age($o,time()) != nil then raise("TEST","release age") end
-  if select_vt(2, [3,4,5]) != 6 or select_vt(1, []) != 2 then raise("TEST", "VT selection") end
-  $refused = false
-  try select_vt(1, [2,3,4,5,6]) catch $message $refused = true end
-  if not $refused then raise("TEST", "busy VTs accepted") end
-  $p = paths_for($fake)
-  check_paths($p)
-  $rejected = false
-  try fixture_root($fake .. "/../" .. basename($fake)) catch $message $rejected = true end
-  if not $rejected then raise("TEST","fixture accepted a parent traversal") end
-  symlink("/",$fake .. "/escape")
-  $rejected = false
-  try fixture_root($fake .. "/escape") catch $message $rejected = true end
-  remove($fake .. "/escape")
-  if not $rejected then raise("TEST","fixture accepted a symlink escape") end
-  mkdir(dirname($p.config),{parents:true})
-  symlink("/dev/null",$p.config)
-  $rejected = false
-  try check_paths($p) catch $message $rejected = true end
-  remove($p.config)
-  if not $rejected then raise("TEST","managed config accepted a symlink") end
-  check_signer(args()[2],true)
-  $session = [{id:"1",seat:"seat0",active:true,kind:"wayland",vt:2}]
-  if not seat_policy($session,"1",2,false) or seat_policy($session,"1",3,false) or seat_policy($session,"2",2,false) or seat_policy($session,"1",2,true) or not seat_policy([],"",1,true) then
-    raise("TEST","active graphical seat or console-only policy")
-  end
-  mkdir($fake .. "/etc",{parents:true})
-  mkdir($fake .. "/sys/class/tty/tty0",{parents:true})
-  write_file($fake .. "/etc/os-release","ID=debian\nVERSION_ID=13\n")
-  write_file($fake .. "/sys/class/tty/tty0/active","tty1\n")
-  show_plan($p, 6)
-  if exists($p.state) or exists($p.root) then raise("TEST", "dry plan mutated root") end
-  $first = run_argv([env("MIX_TEST_MIX_EXE",which("mix")),realpath(script_path()),"--version","1.0.0-preview.1","--dry-run","--test-root",$fake],{timeout:5})
-  if not $first.ok or not contains($first.stdout,"VT2") or exists($p.state) then raise("TEST","fresh CLI dry run: " .. $first.stderr) end
-  if not contains($first.stdout,"43942652 bytes (41.9 MiB) extra download") then raise("TEST","browser library download missing from dry run") end
-  mkdir($p.state, {parents:true})
-  write_file($p.state .. "/owner", "mixviu-try-v1\n")
-  write_file($p.state .. "/keep", "keep")
-  save_progress($p,{vt:6,unpacked:true})
-  for $i in [1,2]
-    if not owned($p) then raise("TEST", "rerun ownership") end
-    $result = run_argv([env("MIX_TEST_MIX_EXE",which("mix")),realpath(script_path()),"--dry-run","--test-root",$fake],{timeout:5})
-    if not $result.ok or not contains($result.stdout,"VT6") or not contains($result.stdout,"Dry run: no changes made") then raise("TEST",$result.stdout .. $result.stderr) end
-    print($result.stdout)
-  end
-  if read_file($p.state .. "/keep") != "keep" or len(change_list($p,6)) != 5 then raise("TEST", "idempotent plan") end
-  write_file($p.state .. "/progress.json","broken")
-  if not deep_eq(progress($p,"remove"),{}) then raise("TEST","cleanup cannot recover from corrupt progress") end
-  print("try-mixviu pure tests PASS")
-  exit(0)
-end
-
--- 3. Read options before doing anything. A dry run reads the host and prints
--- the plan; it makes no directories and downloads nothing.
-$g = getopt(args(), {yes:{}, "dry-run":{}, version:{arg:true}, "test-root":{arg:true},
-  "release-dir":{arg:true}, "trust-file":{arg:true}, "headless-host":{}})
-$action = $g.rest[0] ?? "start"
-if len($g.errors) != 0 or len($g.rest)>1 or not contains(["start","stop","status","remove"],$action) then raise("USAGE", "sudo ./mix-static try-mixviu.mix [--yes] [--dry-run] [--version V] [--headless-host] [--release-dir DIR --trust-file FILE] [start|stop|status|remove]") end
-$command = "sudo ./mix-static try-mixviu.mix " .. $action
-$headless = $g.opts["headless-host"] ?? false
-$source = release_source($g.opts)
-$version = $g.opts.version ?? "1.0.0-preview.1"
-if not re_match($version, '^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "Use " .. $command .. " --version 1.0.0-preview.1") end
--- Offline fixture planning is read-only and cannot select a mutation path.
-if $g.opts["test-root"] != nil then
-  if not ($g.opts["dry-run"] ?? false) then raise("TEST","Use ./mix-static try-mixviu.mix --dry-run --test-root /tmp/FIXTURE") end
-  offline_plan(fixture_root($g.opts["test-root"]),$source,$version,$headless)
-  exit(0)
-end
-$p = paths_for("")
-$machine = "mixviu-try"
-$unit = "systemd-nspawn@" .. $machine .. ".service"
-if uid() != 0 then raise("ROOT", "Run " .. join(concat(["sudo","./mix-static","try-mixviu.mix"],if len(args()) == 0 then ["start"] else map(args(),fn($v)=shell_quote($v)) end)," ")) end
-$os = os_release(read_file("/etc/os-release"))
-$tools = if $action == "start" then ["systemd-nspawn","systemctl","loginctl","uname","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
-if contains(["stop","remove"],$action) then $tools = concat($tools,["chvt","machinectl","rmdir"]) end
-for $tool in $tools
-  if which($tool) == nil then raise("PREREQUISITE", "Missing " .. $tool .. ". Run: " .. packages($os.ID ?? "")) end
-end
-if not is_dir("/run/systemd/system") then raise("SYSTEMD", "Boot a systemd host and retry " .. $command .. "; check PID 1 with ps -p 1 -o comm=") end
-if $action == "start" and trim(run_argv_must(["uname","-m"])) != "x86_64" then raise("ARCH", "Use an x86_64 host. Check with uname -m, then run " .. $command) end
-
--- 4. Existing machines are recognised by our private marker. Never adopt a
--- machine or overwrite configuration belonging to somebody else.
-check_paths($p)
-if not owned($p) and $action == "start" then
-  for $f in [$p.root,$p.state,$p.config,dirname($p.drop)]
-    if exists($f, {follow_symlinks:false}) then raise("COLLISION", "Refusing an unowned path. Inspect with sudo ls -ld -- " .. shell_quote($f) .. " before retrying " .. $command) end
-  end
-end
-$saved = if owned($p) then progress($p,$action) else {} end
-if $action == "status" then
-  print($saved)
-  $r = run_argv(["systemctl","status","--no-pager",$unit]); print($r.stdout .. $r.stderr); exit($r.exit_code)
-end
-fn release_masks($p)
-  for $marker in glob($p.state .. "/mask-*")
-    $name = substr(basename($marker),5)
-    if not re_match($name,'^(getty|autovt)@tty[2-6]\.service$') then continue end
-    $path = "/run/systemd/system/" .. $name
-    if exists($path,{follow_symlinks:false}) and stat($path,{follow_symlinks:false}).is_symlink and read_link($path) == "/dev/null" then remove($path) end
-    remove($marker)
-  end
-end
-fn report($argv,$timeout)
-  $r = run_argv($argv,{timeout:$timeout})
-  if not $r.ok then print("WARNING: " .. join($argv," ") .. "\n" .. $r.stdout .. $r.stderr) end
-  return $r.ok
-end
-fn mask_gettys($p,$vt)
-  if getty_active($vt) then raise("VT",getty_hint($vt)) end
-  for $name in vt_units($vt)
-    $path = "/run/systemd/system/" .. $name
-    if exists($path,{follow_symlinks:false}) then
-      if not stat($path,{follow_symlinks:false}).is_symlink or read_link($path) != "/dev/null" then
-        raise("VT","Runtime unit already exists. Inspect with sudo systemctl cat " .. $name .. " and free this VT before retrying")
-      end
-    else
-      write_atomic($p.state .. "/mask-" .. $name,"")
-      symlink("/dev/null",$path)
-    end
-  end
-  print(run_argv_must(["systemctl","daemon-reload"]))
-  if getty_active($vt) then raise("VT",getty_hint($vt)) end
-end
-if $action == "stop" or $action == "remove" then
-  if not owned($p) then raise("STATE", "No owned installation. Inspect with sudo systemctl status " .. $unit .. "; for a manually managed unit, run sudo systemctl stop " .. $unit) end
-  print("Stop " .. $machine .. if $action == "remove" then " and remove only its machine, state, nspawn file and drop-in" else "" end)
-  if $action == "remove" then for $path in [$p.root,$p.state,$p.config,$p.drop] print("  " .. $path) end end
-  print("  Release this trial's runtime getty masks")
-  if $g.opts["dry-run"] ?? false then exit(0) end
-  if not ($g.opts.yes ?? false) and readline("Continue? Type yes: ") != "yes" then exit(0) end
-  check_paths($p)
-  if not flock($p.state .. "/lock") then raise("STATE","A trial operation is in progress. Check with sudo ./mix-static try-mixviu.mix status, then retry " .. $command) end
-  $saved = progress($p,$action)
-  $stopped = report(["systemctl","stop",$unit],90)
-  if not $stopped and run_argv(["machinectl","show",$machine]).ok then report(["machinectl","terminate",$machine],30) end
-  $state = run_argv(["systemctl","is-active",$unit],{timeout:10})
-  if not contains(["inactive","failed","unknown"],trim($state.stdout)) or run_argv(["machinectl","show",$machine]).ok then
-    raise("STOP","The machine has not stopped. Run sudo machinectl terminate " .. $machine .. ", then " .. $command)
-  end
-  if $saved.back != nil and is_file("/sys/class/tty/tty0/active") and trim(read_file("/sys/class/tty/tty0/active")) == "tty" .. to_string($saved.vt) then
-    report(["chvt",to_string($saved.back)],10)
-  end
-  release_masks($p)
-  if $action == "remove" then
-    if exists($p.root) then remove_dir($p.root) end
-    if is_file($p.config) then remove($p.config) end
-    if is_file($p.drop) then remove($p.drop) end
-    for $parent in [dirname($p.drop),dirname($p.config),dirname($p.root)]
-      if is_dir($parent) and ($parent == dirname($p.drop) or is_file($p.state .. "/parent-" .. hash_sha256($parent))) then
-        report(["rmdir","--ignore-fail-on-non-empty",$parent],10)
-      end
-    end
-    remove_dir($p.state)
-  end
-  report(["systemctl","daemon-reload"],30)
-  exit(0)
-end
-
--- 5. Check seat0, the seat that owns the kernel VTs. An SSH session, a
--- background Wayland session or a login on another seat is not the host VT.
-fn seat_sessions()
-  $out = []
-  for $line in lines(trim(run_argv_must(["loginctl","list-sessions","--no-legend","--no-pager"])))
-    $id = re_split(trim($line),'\s+')[0]
-    if $id == nil or $id == "" then continue end
-    $r = run_argv(["loginctl","show-session",$id,"-p","Type","-p","Seat","-p","Active","-p","VTNr"])
-    if not $r.ok then continue end
-    $fields = {}
-    for $entry in lines($r.stdout)
-      $pair = split($entry,"=")
-      if len($pair) == 2 then $fields[$pair[0]] = $pair[1] end
-    end
-    push($out,{id:$id,kind:$fields.Type,seat:$fields.Seat,active:$fields.Active == "yes",vt:vtnum($fields.VTNr ?? "")})
-  end
-  return $out
-end
-fn getty_active($vt)
-  return any(vt_units($vt),fn($name)=run_argv(["systemctl","is-active","--quiet",$name]).ok)
-end
-fn getty_hint($vt)
-  return "If nobody is logged into this VT, run sudo systemctl stop " .. join(vt_units($vt)," ") .. ", then retry sudo ./mix-static try-mixviu.mix start"
-end
-fn unit_active($machine,$name)
-  return run_argv(["systemctl","-M",$machine,"is-active","--quiet",$name]).ok
-end
-fn launch_session($machine,$unit,$vt,$back,$repair)
-  $ready = false
-  for $attempt in range(0,30)
-    $boot = run_argv(["systemctl","-M",$machine,"is-system-running"],{timeout:5})
-    $state = trim($boot.stdout)
-    if $state == "degraded" then
-      $failed = run_argv(["systemctl","-M",$machine,"--failed","--no-pager"],{timeout:10})
-      print($failed.stdout .. $failed.stderr)
-      raise("BOOT","The machine booted degraded. Inspect with sudo journalctl -M mixviu-try -b -p warning, then run sudo ./mix-static try-mixviu.mix stop and retry start")
-    end
-    if $state == "running" then $ready = true; break end
-    sleep(1)
-  end
-  if not $ready then raise("BOOT","Machine did not boot. Run sudo journalctl -u " .. $unit .. " -b --no-pager") end
-  if not report(["chvt",to_string($vt)],10) then raise("VT","Could not switch VT. From the host console try sudo chvt " .. to_string($vt) .. " and inspect sudo journalctl -u " .. $unit) end
-  $action = if $repair then "restart" else "start" end
-  $r = run_argv(["systemctl","-M",$machine,$action,"session@" .. to_string($vt) .. ".target"],{timeout:90})
-  if not $r.ok then
-    if $back != nil then report(["chvt",to_string($back)],10) end
-    raise("SESSION",$r.stdout .. $r.stderr .. "Inspect with sudo journalctl -M mixviu-try -b -u viud@" .. to_string($vt) .. ".service")
-  end
-end
-$running = run_argv(["systemctl","is-active","--quiet",$unit]).ok
-$trust = if $source != nil then $source.trust else dirname(realpath(script_path())) .. "/allowed_signers" end
-$revoked = (if $source != nil then $source.dir else dirname($trust) end) .. "/revoked_signers"
-$fingerprint = check_signer($trust,$source == nil)
-if not is_file($revoked) then raise("TRUST","Find the matching revoked_signers file with ls -ld -- " .. shell_quote(dirname($revoked))) end
-if $saved.release_version != nil and ($saved.release_version != $version or $saved.release_key != $fingerprint or $saved.local_release != ($source != nil)) then
-  raise("RELEASE","This trial uses different release options. Reuse the original start arguments or run sudo ./mix-static try-mixviu.mix remove, then start this release")
-end
-if $running and $saved.vt == nil then raise("STATE","The running unit has no saved VT. Inspect with sudo systemctl status " .. $unit .. " or use sudo ./mix-static try-mixviu.mix remove") end
-$seat = seat_sessions()
-$console = run_argv(["fgconsole"])
-$back = if $console.ok then vtnum($console.stdout) else nil end
-if $back == nil and $headless and is_file("/sys/class/tty/tty0/active") then
-  $back = vtnum(replace(trim(read_file("/sys/class/tty/tty0/active")),"tty",""))
-end
-if $back == nil then
-  raise("VT","Cannot read the foreground VT. From a local Wayland terminal run " .. $command .. "; on a console-only GPU host try " .. $command .. " --headless-host. Check for Linux VTs with ls -l /dev/tty0")
-end
-$active = run_argv(["loginctl","show-seat","seat0","-p","ActiveSession","--value"])
-if not seat_policy($seat,trim($active.stdout),$back,$headless) then
-  if $headless then raise("SEAT","A graphical login exists. Inspect it with loginctl list-sessions, then run " .. $command .. " from the active Wayland login on seat0") end
-  raise("WAYLAND","Open the active seat0 Wayland login and run " .. $command .. ". On a console-only GPU host run " .. $command .. " --headless-host")
-end
-$busy = map(filter($seat,fn($s)=$s.vt != nil and $s.seat == "seat0"),fn($s)=$s.vt)
-for $n in [2,3,4,5,6]
-  if not exists("/dev/tty" .. to_string($n)) or getty_active($n) or run_argv(["fuser","/dev/tty" .. to_string($n)]).ok then push($busy,$n) end
-end
-$vt = $saved.vt ?? select_vt($back,$busy)
-if $saved.vt != nil and not $running and ($vt == $back or contains($busy,$vt)) then
-  if getty_active($vt) then raise("VT",getty_hint($vt)) end
-  raise("VT","VT" .. to_string($vt) .. " is occupied. Check with loginctl list-sessions and sudo fuser /dev/tty" .. to_string($vt) .. "; free it before retrying " .. $command)
-end
-if $running and getty_active($vt) then raise("VT",getty_hint($vt)) end
-if len(glob("/dev/dri/card*")) == 0 or len(glob("/dev/dri/renderD*")) == 0 or len(glob("/dev/input/event*")) == 0 then
-  raise("DEVICES","Need a DRM card, render node and input device. Attach a keyboard and check the host GPU and input with ls -l /dev/dri /dev/input, then retry " .. $command)
-end
-$space = re_split(trim(run_argv_must(["df","-Pk","/var/lib"])), '\s+')
--- df's final row ends with: blocks used available capacity mountpoint.
-if to_number($space[len($space)-3]) < 12582912 then raise("DISK", "Free 12 GiB under /var/lib. Check with df -h /var/lib, then retry " .. $command) end
-print("Host " .. ($os.PRETTY_NAME ?? "unknown"))
-$age = release_age($os,time())
-if $age == nil then
-  print("Warning: distro age unknown in os-release; continue only with a desktop released within the past year.")
-elif $age > 366 or $age < 0 then raise("DISTRO_AGE","Host release date is outside the past year. Compare date -I and cat /etc/os-release; on a current systemd host run " .. $command) end
-$binds = binds_for($vt,is_dir("/dev/snd"))
-show_source($source)
-if $headless then print("Headless host: the desk uses the physical GPU and VT directly. Attach a display to see it; the return VT is the host text console.") end
-show_plan($p,$vt)
-for $line in $binds print("  " .. $line) end
-for $parent in [dirname($p.root),dirname($p.config),dirname($p.drop)]
-  if not is_dir($parent) then print("  Create " .. $parent .. "; remove later if empty") end
-end
-for $name in vt_units($vt) print("  Runtime mask /run/systemd/system/" .. $name .. " while the trial owns the VT") end
-print("Return: Ctrl+Alt+F" .. to_string(if $back == $vt then $saved.back else $back end) .. "; MixViu: Ctrl+Alt+F" .. to_string($vt))
-print("From the host: sudo ./mix-static try-mixviu.mix stop; sudo ./mix-static try-mixviu.mix remove")
-if $source != nil and ($g.opts["dry-run"] ?? false) then check_release($source.dir,$trust,$revoked,$version) end
-if $g.opts["dry-run"] ?? false then print("Dry run: no changes made"); exit(0) end
-$target = "session@" .. to_string($vt) .. ".target"
-$compositor = "viud@" .. to_string($vt) .. ".service"
-if $running and unit_active($machine,$target) and unit_active($machine,$compositor) then
-  print("MixViu is already running. Switch to it with Ctrl+Alt+F" .. to_string($vt))
-  exit(0)
-end
-if not ($g.opts.yes ?? false) and readline("Continue? Type yes: ") != "yes" then exit(0) end
-
--- 6. Reserve our paths and checkpoint each completed phase. Downloads and
--- partial machine setup stay here for a retry or explicit remove.
-check_paths($p)
-mkdir($p.state,{parents:true}); chmod($p.state,0o700)
-if not flock($p.state .. "/lock") then raise("STATE","A trial operation is in progress. Check with sudo ./mix-static try-mixviu.mix status, then retry " .. $command) end
-if not deep_eq(progress($p,"start"),$saved) then raise("STATE","The trial changed while the plan was open. Recheck with " .. $command .. " --dry-run, then retry") end
-write_atomic($p.state .. "/owner","mixviu-try-v1\n")
-for $parent in [dirname($p.root),dirname($p.config),dirname($p.drop)]
-  if not is_dir($parent) then
-    write_atomic($p.state .. "/parent-" .. hash_sha256($parent),"")
-    mkdir($parent,{parents:true})
-  end
-end
-$saved.vt = $vt
-if $back != $vt then $saved.back = $back end
-$saved.release_version = $version
-$saved.release_key = $fingerprint
-$saved.local_release = $source != nil
-save_progress($p,$saved)
-if $running then
-  mask_gettys($p,$vt)
-  launch_session($machine,$unit,$vt,$saved.back,true)
-  exit(0)
-end
 fn fetch($url,$path)
   print(run_argv_must(["curl","--proto","=https","--tlsv1.2","-fL","--retry","3","-o",$path,$url],{timeout:1800}))
 end
 fn inside($root,$argv)
   return run_argv_must(concat(["systemd-nspawn","--quiet","--settings=no","--register=no","-D",$root,"--"],$argv),{timeout:1800,stdout:"inherit",stderr:"inherit"})
 end
-if not ($saved.arch ?? false) then
-  if not ($saved.unpacked ?? false) then
+fn unpack_arch($p)
   -- Arch's official bootstrap is not a prebuilt MixViu image. Pin the
   -- primary key, verify in an isolated GnuPG home, then and only then unpack.
   $arch_fingerprint = "3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C"
@@ -498,127 +235,517 @@ if not ($saved.arch ?? false) then
   $gp = ["gpg","--batch","--homedir",$p.state .. "/gnupg"]
   run_argv_must(concat($gp,["--auto-key-locate","clear,wkd","--locate-external-key","pierre@archlinux.org"]),{timeout:120})
   $keys = run_argv_must(concat($gp,["--with-colons","--fingerprint","pierre@archlinux.org"]))
-  if not contains($keys,"fpr:::::::::" .. $arch_fingerprint .. ":") then raise("ARCH_KEY","Unexpected Arch bootstrap key. Check the official key with gpg --auto-key-locate clear,wkd --locate-external-key pierre@archlinux.org") end
+  if not contains($keys,"fpr:::::::::" .. $arch_fingerprint .. ":") then refuse("ARCH_KEY","Unexpected Arch bootstrap key. Check the official key with gpg --auto-key-locate clear,wkd --locate-external-key pierre@archlinux.org") end
   $url = "https://geo.mirror.pkgbuild.com/iso/latest/archlinux-bootstrap-x86_64.tar.zst"
   fetch($url,$p.state .. "/arch.tar.zst"); fetch($url .. ".sig",$p.state .. "/arch.sig")
-  $proof = run_argv_must(concat($gp,["--status-fd","1","--verify",$p.state .. "/arch.sig",$p.state .. "/arch.tar.zst"]))
-  if not contains($proof,"[GNUPG:] VALIDSIG " .. $arch_fingerprint .. " ") and not re_match($proof,'(?m)^\[GNUPG:\] VALIDSIG .* ' .. $arch_fingerprint .. '$') then
-    raise("ARCH_SIGNATURE","Bootstrap signature does not match the pinned key. Inspect with sudo gpg --homedir /var/lib/mixviu-try/gnupg --verify /var/lib/mixviu-try/arch.sig /var/lib/mixviu-try/arch.tar.zst")
+  $proof = run_argv(concat($gp,["--status-fd","1","--verify",$p.state .. "/arch.sig",$p.state .. "/arch.tar.zst"]))
+  if not $proof.ok or (not contains($proof.stdout,"[GNUPG:] VALIDSIG " .. $arch_fingerprint .. " ") and not re_match($proof.stdout,'(?m)^\[GNUPG:\] VALIDSIG .* ' .. $arch_fingerprint .. '$')) then
+    refuse("ARCH_SIGNATURE","Bootstrap signature does not match the pinned key. Inspect with sudo gpg --homedir /var/lib/mixviu-try/gnupg --verify /var/lib/mixviu-try/arch.sig /var/lib/mixviu-try/arch.tar.zst")
   end
   mkdir($p.root,{parents:true})
   print(run_argv_must(["tar","--zstd","--numeric-owner","--strip-components=1","-xpf",$p.state .. "/arch.tar.zst","-C",$p.root],{timeout:300}))
-  $saved.unpacked = true; save_progress($p,$saved)
-  end
-  if exists($p.root .. "/etc/resolv.conf",{follow_symlinks:false}) then remove($p.root .. "/etc/resolv.conf") end
-  write_file($p.root .. "/etc/resolv.conf",read_file("/etc/resolv.conf"))
-  write_file($p.root .. "/etc/pacman.d/mirrorlist",'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' .. "\n")
+end
+fn install_arch_packages($p)
+  $resolv = guest_path($p.root,"/etc/resolv.conf",false)
+  if exists($resolv,{follow_symlinks:false}) then remove($resolv) end
+  write_file($resolv,read_file("/etc/resolv.conf"))
+  write_file(guest_path($p.root,"/etc/pacman.d/mirrorlist"),'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' .. "\n")
   inside($p.root,["pacman-key","--init"]); inside($p.root,["pacman-key","--populate","archlinux"])
-  inside($p.root,["pacman","-Syu","--noconfirm","base","seatd","mesa","libinput","libxkbcommon","xkeyboard-config","pipewire","wireplumber","openssh","curl","ttf-dejavu"])
-  $saved.arch = true; save_progress($p,$saved)
+  return inside($p.root,["pacman","-Syu","--noconfirm","base","seatd","mesa","libinput","libxkbcommon","xkeyboard-config","pipewire","wireplumber","openssh","curl","ttf-dejavu"])
 end
 
--- 7. Verify the release before executing its bootstrap. The inner installer
--- verifies the same staged set again using the explicit trust file.
-if not ($saved.release ?? false) then
+-- Verify the release before the inner installer verifies it again.
+fn install_release($p,$version,$source,$trust,$revoked,$release_key)
   $base = "https://github.com/mixviu/mixviu/releases/download/v" .. $version .. "/"
-  $assets = $p.root .. "/root/release"
+  $assets = guest_path($p.root,"/root/release")
+  $asset = fn($name)=guest_path($p.root,"/root/release/" .. $name)
   mkdir($assets,{parents:true})
-  copy($trust,$assets .. "/allowed_signers")
-  copy($revoked,$assets .. "/revoked_signers")
-  if check_signer($assets .. "/allowed_signers",$source == nil) != $saved.release_key then
-    raise("TRUST","The trust file changed while staging. Inspect with cat -- " .. shell_quote($trust) .. "; restore the selected key and retry")
+  copy($trust,$asset("allowed_signers"))
+  copy($revoked,$asset("revoked_signers"))
+  if check_signer($asset("allowed_signers"),$source == nil) != $release_key then
+    refuse("TRUST","The trust file changed while staging. Inspect with cat -- " .. shell_quote($trust) .. "; restore the selected key and retry")
   end
   for $f in concat(["SHA256SUMS","SHA256SUMS.sig"],release_files($version))
     if $source != nil then
-      if not is_file($source.dir .. "/" .. $f) then raise("RELEASE","Missing asset. Check with ls -l -- " .. shell_quote($source.dir .. "/" .. $f)) end
-      copy($source.dir .. "/" .. $f,$assets .. "/" .. $f)
+      if not is_file($source.dir .. "/" .. $f) then refuse("RELEASE","Missing asset. Check with ls -l -- " .. shell_quote($source.dir .. "/" .. $f)) end
+      copy($source.dir .. "/" .. $f,$asset($f))
     else
-      fetch($base .. $f,$assets .. "/" .. $f)
+      fetch($base .. $f,$asset($f))
     end
   end
-  check_release($assets,$assets .. "/allowed_signers",$assets .. "/revoked_signers",$version)
-  chmod($assets .. "/mix-" .. $version .. "-x86_64-linux",0o755)
-  inside($p.root,["/root/release/mix-" .. $version .. "-x86_64-linux","/root/release/install.mix","--profile","desktop","--version",$version,"--from","/root/release","--trust","/root/release/allowed_signers","--yes"])
-  $saved.release = true; save_progress($p,$saved)
-end
-if not ($saved.browser_libraries ?? false) then
-  -- Firefox's system libraries, so the one-click Install works; no browser is installed.
-  inside($p.root,["pacman","-S","--needed","--noconfirm","gtk3","alsa-lib"])
-  $saved.browser_libraries = true; save_progress($p,$saved)
+  check_release($assets,$asset("allowed_signers"),$asset("revoked_signers"),$version,$asset)
+  chmod($asset("mix-" .. $version .. "-x86_64-linux"),0o755)
+  return inside($p.root,["/root/release/mix-" .. $version .. "-x86_64-linux","/root/release/install.mix","--profile","desktop","--version",$version,"--from","/root/release","--trust","/root/release/allowed_signers","--yes"])
 end
 
--- 8. Render the shipped native session templates. No mesh configuration or
--- TCP listener is enabled. The desktop user has its own home in the machine.
-$account = run_argv(["systemd-nspawn","--quiet","--settings=no","--register=no","-D",$p.root,"--","id","-u","mix"])
-if not $account.ok then inside($p.root,["useradd","--create-home","--shell","/opt/mix/bin/mix","mix"]) end
--- PrivateUsers=no preserves the host device GIDs. Give the guest's units
--- those numeric supplementary groups even when Arch uses different names.
-fn device_gids($patterns)
-  $gids = []
-  for $pattern in $patterns
-    for $path in glob($pattern)
-      try
-        $st = stat($path)
-        if $st.mode - $st.perm == 0o020000 and $st.gid != 0 then push($gids,$st.gid) end
-      catch $message
-        if exists($path) then raise("DEVICES","Cannot inspect " .. $path .. ". Check with ls -l -- " .. shell_quote($path)) end
+fn render_units($root,$vt,$graphics_gids,$audio_gids)
+  mkdir(guest_path($root,"/etc/mix/session"),{parents:true})
+  write_file(guest_path($root,"/etc/mix/node.conf.mix"),data_encode({node:"try",mesh:"example.internal",noded:{account:"mix",listen:[],unix_socket:"/run/mix/session/" .. to_string($vt) .. "/noded/bus.sock"}},true))
+  $session = "/run/mix/session/" .. to_string($vt)
+  $envtext = join(["PATH=/opt/mix/bin:/usr/bin", "HOME=/home/mix", "MIX_PREFIX=/opt/mix", "MIX_ETC=/etc/mix", "MIX_VAR=/var/lib/mix", "MIX_RUN=" .. $session,
+    "MIX_SHARE=/opt/mix/share", "MIX_NODE_CONFIG=/etc/mix/node.conf.mix", "MIX_NODED_URL=unix://" .. $session .. "/noded/bus.sock",
+    "XDG_RUNTIME_DIR=" .. $session .. "/desktop", "XDG_SESSION_TYPE=wayland", "XDG_CURRENT_DESKTOP=MixViu",
+    "WAYLAND_DISPLAY=wayland-mix", "MIX_VIUD_OUTPUT_SCALE=1", "MIX_VIUD_CONFIG=/home/mix/.config/mix/viud.json",
+    "SEATD_SOCK=/run/seatd.sock", "PIPEWIRE_RUNTIME_DIR=" .. $session .. "/desktop", ""],"\n")
+  write_file(guest_path($root,"/etc/mix/session/" .. to_string($vt) .. ".env"),$envtext)
+  for $name in ["noded@.service","viud@.service","apps@.service","scenes@.service"]
+    $template = read_file(guest_path($root,"/opt/mix/share/mixviu/units/" .. $name))
+    for $pair in [["prefix","/opt/mix"],["run","/run/mix"],["var","/var/lib/mix"],["etc","/etc/mix"],["share","/opt/mix/share"]]
+      $template = replace($template,"@{" .. $pair[0] .. "}",$pair[1])
+    end
+    if contains($template,"@{") then refuse("TEMPLATE","Unresolved path in " .. $name .. ". Inspect with sudo systemd-nspawn --register=no --settings=no -D " .. shell_quote($root) .. " -- cat /opt/mix/share/mixviu/units/" .. $name) end
+    -- Use the existing video group for the seat socket; no host groups change.
+    $template = replace($template,"SupplementaryGroups=seat","SupplementaryGroups=video " .. $graphics_gids .. " " .. $audio_gids)
+    write_file(guest_path($root,"/etc/systemd/system/" .. $name),$template)
+  end
+  write_file(guest_path($root,"/etc/systemd/system/seatd@.service"), "[Unit]\nDescription=Seat for MixViu VT%i\nPartOf=session@%i.target\n[Service]\nExecStart=/usr/bin/seatd -g video\nRestart=on-failure\n")
+  for $name in ["pipewire","wireplumber"]
+    $groups = if $audio_gids == "" then "" else "SupplementaryGroups=" .. $audio_gids .. "\n" end
+    write_file(guest_path($root,"/etc/systemd/system/" .. $name .. "@.service"), "[Unit]\nDescription=" .. $name .. " for MixViu\nPartOf=session@%i.target\nAfter=viud@%i.service\n[Service]\nUser=mix\n" .. $groups .. "EnvironmentFile=/etc/mix/session/%i.env\nExecStart=/usr/bin/" .. $name .. "\nRestart=on-failure\n")
+  end
+  write_file(guest_path($root,"/etc/systemd/system/session@.target"),"[Unit]\nDescription=MixViu trial session on VT%i\n# The shipped viud@ unit requires, orders after and binds to seatd@%i.service.\nRequires=noded@%i.service viud@%i.service\nWants=apps@%i.service scenes@%i.service pipewire@%i.service wireplumber@%i.service\nAfter=noded@%i.service viud@%i.service\n")
+  -- Runtime directories must also be recreated at every boot, before the units.
+  mkdir(guest_path($root,"/etc/tmpfiles.d"),{parents:true})
+  write_file(guest_path($root,"/etc/tmpfiles.d/mixviu-try.conf"),join([
+    "d /run/mix 0755 root root -", "d /run/mix/session 0755 root root -",
+    "d " .. $session .. " 0711 mix mix -", "d " .. $session .. "/desktop 0700 mix mix -",
+    "d " .. $session .. "/noded 0711 mix mix -", ""],"\n"))
+end
+
+fn test_guest_resume($base)
+  $p = paths_for($base .. "/resume")
+  mkdir($p.state,{parents:true})
+  save_progress($p,{vt:3,back:5,unpacked:true,arch:true,release:true,browser_libraries:true})
+  $completed = progress($p,"start")
+  $unexpected = fn()=raise("TEST","resume tried to download or reinstall a completed phase")
+  install_phases($p,$completed,{unpacked:$unexpected,arch:$unexpected,release:$unexpected,browser_libraries:$unexpected})
+  if not deep_eq(progress($p,"start"),$completed) then raise("TEST","resume changed the completed checkpoints") end
+
+  $templates = "/share/mixviu/units/"
+  $prefix = "/opt/mix.versions/1.0.0-preview.1-desktop-1"
+  mkdir($p.root .. $prefix .. $templates,{parents:true})
+  symlink($prefix,$p.root .. "/opt/mix")
+  for $name in ["noded@.service","viud@.service","apps@.service","scenes@.service"]
+    write_file($p.root .. $prefix .. $templates .. $name,"ExecStart=@{prefix}/bin/" .. $name)
+  end
+  mkdir($p.root .. "/etc/systemd",{parents:true})
+  mkdir($p.root .. "/usr/lib/session-units",{parents:true})
+  symlink("../../usr/lib/session-units",$p.root .. "/etc/systemd/system")
+  render_units($p.root,$completed.vt,"","")
+  if read_file($p.root .. "/usr/lib/session-units/noded@.service") != "ExecStart=/opt/mix/bin/noded@.service" then
+    raise("TEST","resume did not render the installed guest templates")
+  end
+
+  -- Give the host and guest distinct files at the same absolute target.
+  -- This reproduces the host collision without touching its real /opt/mix.
+  $host = $base .. "/host/opt/mix"
+  mkdir($host .. $templates,{parents:true})
+  mkdir($p.root .. $host .. $templates,{parents:true})
+  write_file($host .. $templates .. "noded@.service","wrong host unit")
+  write_file($p.root .. $host .. $templates .. "noded@.service","right guest unit")
+  remove($p.root .. "/opt/mix")
+  symlink($host,$p.root .. "/opt/mix")
+  $path = "/opt/mix" .. $templates .. "noded@.service"
+  if read_file($p.root .. $path) != "wrong host unit" or read_file(guest_path($p.root,$path)) != "right guest unit" then
+    raise("TEST","absolute guest unit link leaked to the host")
+  end
+  symlink("../outside",$p.root .. "/escape")
+  symlink("/loop",$p.root .. "/loop")
+  for $link in ["/escape/file","/loop"]
+    $rejected = false
+    try guest_path($p.root,$link) catch $message,$error $rejected = $error.code == "QUICKSTART_REFUSAL" end
+    if not $rejected then raise("TEST","unsafe guest link accepted: " .. $link) end
+  end
+  symlink("/run/systemd/resolve/stub-resolv.conf",$p.root .. "/etc/resolv.conf")
+  if guest_path($p.root,"/etc/resolv.conf",false) != $p.root .. "/etc/resolv.conf" then raise("TEST","resolv.conf must replace the link itself") end
+  print("Guest path and checkpoint resume tests PASS")
+end
+
+-- The public command prints expected refusals once on stderr. Unexpected
+-- faults retain Mix's error reporting so they can be diagnosed.
+try
+  -- 2. A test invocation touches only a supplied disposable root, and never
+  -- calls a service manager. The app-test entry runs this on CBC.
+  if args()[0] == "--self-test" then
+    $fake = fixture_root(args()[1] ?? "")
+    $o = os_release("ID=debian\nVERSION_ID=\"13\"\n# comment\nBAD LINE\n")
+    test_guest_resume($fake)
+    if $o.ID != "debian" or $o.VERSION_ID != "13" or len(keys($o)) != 2 then raise("TEST", "os-release") end
+    if not contains(split(packages("arch")," "),"kbd") or not contains(split(packages($o.ID)," "),"systemd-container") then raise("TEST","host prerequisites") end
+    if release_age({RELEASE_DATE:"2026-12-01"},date_parse("2026-12-13")) != 12 or release_age($o,time()) != nil then raise("TEST","release age") end
+    if select_vt(2, [3,4,5]) != 6 or select_vt(1, []) != 2 then raise("TEST", "VT selection") end
+    $refused = false
+    try select_vt(1, [2,3,4,5,6]) catch $message $refused = true end
+    if not $refused then raise("TEST", "busy VTs accepted") end
+    $p = paths_for($fake)
+    check_paths($p)
+    $rejected = false
+    try fixture_root($fake .. "/../" .. basename($fake)) catch $message $rejected = true end
+    if not $rejected then raise("TEST","fixture accepted a parent traversal") end
+    symlink("/",$fake .. "/escape")
+    $rejected = false
+    try fixture_root($fake .. "/escape") catch $message $rejected = true end
+    remove($fake .. "/escape")
+    if not $rejected then raise("TEST","fixture accepted a symlink escape") end
+    mkdir(dirname($p.config),{parents:true})
+    symlink("/dev/null",$p.config)
+    $rejected = false
+    try check_paths($p) catch $message $rejected = true end
+    remove($p.config)
+    if not $rejected then raise("TEST","managed config accepted a symlink") end
+    check_signer(args()[2],true)
+    $session = [{id:"1",seat:"seat0",active:true,kind:"wayland",vt:2}]
+    if not seat_policy($session,"1",2,false) or seat_policy($session,"1",3,false) or seat_policy($session,"2",2,false) or seat_policy($session,"1",2,true) or not seat_policy([],"",1,true) then
+      raise("TEST","active graphical seat or console-only policy")
+    end
+    mkdir($fake .. "/etc",{parents:true})
+    mkdir($fake .. "/sys/class/tty/tty0",{parents:true})
+    write_file($fake .. "/etc/os-release","ID=debian\nVERSION_ID=13\n")
+    write_file($fake .. "/sys/class/tty/tty0/active","tty1\n")
+    show_plan($p, 6)
+    if exists($p.state) or exists($p.root) then raise("TEST", "dry plan mutated root") end
+    $first = run_argv([env("MIX_TEST_MIX_EXE",which("mix")),realpath(script_path()),"--version","1.0.0-preview.1","--dry-run","--test-root",$fake],{timeout:5})
+    if not $first.ok or not contains($first.stdout,"VT2") or exists($p.state) then raise("TEST","fresh CLI dry run: " .. $first.stderr) end
+    if not contains($first.stdout,"43942652 bytes (41.9 MiB) extra download") then raise("TEST","browser library download missing from dry run") end
+    mkdir($p.state, {parents:true})
+    write_file($p.state .. "/owner", "mixviu-try-v1\n")
+    write_file($p.state .. "/keep", "keep")
+    save_progress($p,{vt:6,unpacked:true})
+    for $i in [1,2]
+      if not owned($p) then raise("TEST", "rerun ownership") end
+      $result = run_argv([env("MIX_TEST_MIX_EXE",which("mix")),realpath(script_path()),"--dry-run","--test-root",$fake],{timeout:5})
+      if not $result.ok or not contains($result.stdout,"VT6") or not contains($result.stdout,"Dry run: no changes made") then raise("TEST",$result.stdout .. $result.stderr) end
+      print($result.stdout)
+    end
+    if read_file($p.state .. "/keep") != "keep" or len(change_list($p,6)) != 5 then raise("TEST", "idempotent plan") end
+    write_file($p.state .. "/progress.json","broken")
+    if not deep_eq(progress($p,"remove"),{}) then raise("TEST","cleanup cannot recover from corrupt progress") end
+    $mix = env("MIX_TEST_MIX_EXE",which("mix"))
+    $script = realpath(script_path())
+    $bad = run_argv([$mix,$script,"--dry-run","--release-dir",$fake],{timeout:5})
+    if $bad.exit_code != 1 or $bad.stdout != "" or trim($bad.stderr) != "USAGE: Supply both: sudo ./mix-static try-mixviu.mix --release-dir DIR --trust-file FILE --dry-run" then
+      raise("TEST","usage refusal was not one clean line: " .. $bad.stderr)
+    end
+    if uid() == 0 then
+      $bad = run_argv([$mix,$script,"--dry-run"],{timeout:5,env:{PATH:$fake}})
+      if $bad.exit_code != 1 or $bad.stdout != "" or trim($bad.stderr) != "PREREQUISITE: Missing systemd-nspawn. Run: " .. packages(os_release(read_file("/etc/os-release")).ID ?? "") then
+        raise("TEST","prerequisite refusal was not one clean line: " .. $bad.stderr)
+      end
+    else
+      $bad = run_argv([$mix,$script,"stop"],{timeout:5})
+      if $bad.exit_code != 1 or $bad.stdout != "" or trim($bad.stderr) != "ROOT: Run sudo ./mix-static try-mixviu.mix 'stop'" then
+        raise("TEST","root refusal was not one clean line: " .. $bad.stderr)
       end
     end
+    print("try-mixviu pure tests PASS")
+    exit(0)
   end
-  return join(map(sort(unique($gids)),fn($gid)=to_string($gid))," ")
-end
-$graphics_gids = device_gids(["/dev/dri/*","/dev/input/event*"])
-$audio_gids = device_gids(["/dev/snd/*"])
-$units = $p.root .. "/etc/systemd/system"
-$etc = $p.root .. "/etc/mix"
-mkdir($etc .. "/session",{parents:true})
-write_file($etc .. "/node.conf.mix",data_encode({node:"try",mesh:"example.internal",noded:{account:"mix",listen:[],unix_socket:"/run/mix/session/" .. to_string($vt) .. "/noded/bus.sock"}},true))
-$session = "/run/mix/session/" .. to_string($vt)
-$envtext = join(["PATH=/opt/mix/bin:/usr/bin", "HOME=/home/mix", "MIX_PREFIX=/opt/mix", "MIX_ETC=/etc/mix", "MIX_VAR=/var/lib/mix", "MIX_RUN=" .. $session,
-  "MIX_SHARE=/opt/mix/share", "MIX_NODE_CONFIG=/etc/mix/node.conf.mix", "MIX_NODED_URL=unix://" .. $session .. "/noded/bus.sock",
-  "XDG_RUNTIME_DIR=" .. $session .. "/desktop", "XDG_SESSION_TYPE=wayland", "XDG_CURRENT_DESKTOP=MixViu",
-  "WAYLAND_DISPLAY=wayland-mix", "MIX_VIUD_OUTPUT_SCALE=1", "MIX_VIUD_CONFIG=/home/mix/.config/mix/viud.json",
-  "SEATD_SOCK=/run/seatd.sock", "PIPEWIRE_RUNTIME_DIR=" .. $session .. "/desktop", ""],"\n")
-write_file($etc .. "/session/" .. to_string($vt) .. ".env",$envtext)
-for $name in ["noded@.service","viud@.service","apps@.service","scenes@.service"]
-  $template = read_file($p.root .. "/opt/mix/share/mixviu/units/" .. $name)
-  for $pair in [["prefix","/opt/mix"],["run","/run/mix"],["var","/var/lib/mix"],["etc","/etc/mix"],["share","/opt/mix/share"]]
-    $template = replace($template,"@{" .. $pair[0] .. "}",$pair[1])
+
+  -- 3. Read options before doing anything. A dry run reads the host and prints
+  -- the plan; it makes no directories and downloads nothing.
+  $g = getopt(args(), {yes:{}, "dry-run":{}, version:{arg:true}, "test-root":{arg:true},
+    "release-dir":{arg:true}, "trust-file":{arg:true}, "headless-host":{}})
+  $action = $g.rest[0] ?? "start"
+  if len($g.errors) != 0 or len($g.rest)>1 or not contains(["start","stop","status","remove"],$action) then refuse("USAGE", "sudo ./mix-static try-mixviu.mix [--yes] [--dry-run] [--version V] [--headless-host] [--release-dir DIR --trust-file FILE] [start|stop|status|remove]") end
+  $command = "sudo ./mix-static try-mixviu.mix " .. $action
+  $headless = $g.opts["headless-host"] ?? false
+  $source = release_source($g.opts)
+  $version = $g.opts.version ?? "1.0.0-preview.1"
+  if not re_match($version, '^[0-9][A-Za-z0-9.+-]*$') then refuse("VERSION", "Use " .. $command .. " --version 1.0.0-preview.1") end
+  -- Offline fixture planning is read-only and cannot select a mutation path.
+  if $g.opts["test-root"] != nil then
+    if not ($g.opts["dry-run"] ?? false) then refuse("USAGE","Use ./mix-static try-mixviu.mix --dry-run --test-root /tmp/FIXTURE") end
+    offline_plan(fixture_root($g.opts["test-root"]),$source,$version,$headless)
+    exit(0)
   end
-  if contains($template,"@{") then raise("TEMPLATE","Unresolved path in " .. $name .. ". Inspect with sudo cat /var/lib/machines/mixviu-try/opt/mix/share/mixviu/units/" .. $name) end
-  -- Use the existing video group for the seat socket; no host groups change.
-  $template = replace($template,"SupplementaryGroups=seat","SupplementaryGroups=video " .. $graphics_gids .. " " .. $audio_gids)
-  write_file($units .. "/" .. $name,$template)
-end
-write_file($units .. "/seatd@.service", "[Unit]\nDescription=Seat for MixViu VT%i\nPartOf=session@%i.target\n[Service]\nExecStart=/usr/bin/seatd -g video\nRestart=on-failure\n")
-for $name in ["pipewire","wireplumber"]
-  $groups = if $audio_gids == "" then "" else "SupplementaryGroups=" .. $audio_gids .. "\n" end
-  write_file($units .. "/" .. $name .. "@.service", "[Unit]\nDescription=" .. $name .. " for MixViu\nPartOf=session@%i.target\nAfter=viud@%i.service\n[Service]\nUser=mix\n" .. $groups .. "EnvironmentFile=/etc/mix/session/%i.env\nExecStart=/usr/bin/" .. $name .. "\nRestart=on-failure\n")
-end
-write_file($units .. "/session@.target","[Unit]\nDescription=MixViu trial session on VT%i\n# The shipped viud@ unit requires, orders after and binds to seatd@%i.service.\nRequires=noded@%i.service viud@%i.service\nWants=apps@%i.service scenes@%i.service pipewire@%i.service wireplumber@%i.service\nAfter=noded@%i.service viud@%i.service\n")
-for $dir in [$session .. "/desktop",$session .. "/noded","/var/lib/mix/session/" .. to_string($vt),"/home/mix/.config/mix"]
-  inside($p.root,["install","-d","-o","mix","-g","mix","-m","0700",$dir])
-end
--- Runtime directories must also be recreated at every boot, before the units.
-mkdir($p.root .. "/etc/tmpfiles.d",{parents:true})
-write_file($p.root .. "/etc/tmpfiles.d/mixviu-try.conf",join([
-  "d /run/mix 0755 root root -", "d /run/mix/session 0755 root root -",
-  "d " .. $session .. " 0711 mix mix -", "d " .. $session .. "/desktop 0700 mix mix -",
-  "d " .. $session .. "/noded 0711 mix mix -", ""],"\n"))
+  $p = paths_for("")
+  $machine = "mixviu-try"
+  $unit = "systemd-nspawn@" .. $machine .. ".service"
+  if uid() != 0 then refuse("ROOT", "Run " .. join(concat(["sudo","./mix-static","try-mixviu.mix"],if len(args()) == 0 then ["start"] else map(args(),fn($v)=shell_quote($v)) end)," ")) end
+  $os = os_release(read_file("/etc/os-release"))
+  $tools = if $action == "start" then ["systemd-nspawn","systemctl","loginctl","uname","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
+  if contains(["stop","remove"],$action) then $tools = concat($tools,["chvt","machinectl","rmdir"]) end
+  for $tool in $tools
+    if which($tool) == nil then refuse("PREREQUISITE", "Missing " .. $tool .. ". Run: " .. packages($os.ID ?? "")) end
+  end
+  if not is_dir("/run/systemd/system") then refuse("SYSTEMD", "Boot a systemd host and retry " .. $command .. "; check PID 1 with ps -p 1 -o comm=") end
+  if $action == "start" and trim(run_argv_must(["uname","-m"])) != "x86_64" then refuse("ARCH", "Use an x86_64 host. Check with uname -m, then run " .. $command) end
 
--- 9. nspawn uses the host network namespace: no veth, bridge, DHCP or host
--- firewall changes. The native Bus has only a Unix socket. This privileged
--- device-sharing trial is for trusted code, not isolation of hostile apps.
-check_paths($p)
-$config = ["[Exec]","Boot=yes","PrivateUsers=no","Capability=CAP_SYS_TTY_CONFIG","ResolvConf=copy-host",
-  "[Network]","VirtualEthernet=no","Private=no","[Files]"]
-write_file($p.config,join(concat($config,$binds),"\n") .. "\n")
-write_file($p.drop,join(["[Service]","DeviceAllow=char-drm rwm","DeviceAllow=char-input rwm","DeviceAllow=char-alsa rwm",
-  "DeviceAllow=/dev/tty0 rwm","DeviceAllow=/dev/tty rwm","DeviceAllow=/dev/tty" .. to_string($vt) .. " rwm",""],"\n"))
-mask_gettys($p,$vt)
+  -- 4. Existing machines are recognised by our private marker. Never adopt a
+  -- machine or overwrite configuration belonging to somebody else.
+  check_paths($p)
+  if not owned($p) and $action == "start" then
+    for $f in [$p.root,$p.state,$p.config,dirname($p.drop)]
+      if exists($f, {follow_symlinks:false}) then refuse("COLLISION", "Refusing an unowned path. Inspect with sudo ls -ld -- " .. shell_quote($f) .. " before retrying " .. $command) end
+    end
+  end
+  $saved = if owned($p) then progress($p,$action) else {} end
+  if $action == "status" then
+    print($saved)
+    $r = run_argv(["systemctl","status","--no-pager",$unit]); print($r.stdout .. $r.stderr); exit($r.exit_code)
+  end
+  fn release_masks($p)
+    for $marker in glob($p.state .. "/mask-*")
+      $name = substr(basename($marker),5)
+      if not re_match($name,'^(getty|autovt)@tty[2-6]\.service$') then continue end
+      $path = "/run/systemd/system/" .. $name
+      if exists($path,{follow_symlinks:false}) and stat($path,{follow_symlinks:false}).is_symlink and read_link($path) == "/dev/null" then remove($path) end
+      remove($marker)
+    end
+  end
+  fn report($argv,$timeout)
+    $r = run_argv($argv,{timeout:$timeout})
+    if not $r.ok then print("WARNING: " .. join($argv," ") .. "\n" .. $r.stdout .. $r.stderr) end
+    return $r.ok
+  end
+  fn mask_gettys($p,$vt)
+    if getty_active($vt) then refuse("VT",getty_hint($vt)) end
+    for $name in vt_units($vt)
+      $path = "/run/systemd/system/" .. $name
+      if exists($path,{follow_symlinks:false}) then
+        if not stat($path,{follow_symlinks:false}).is_symlink or read_link($path) != "/dev/null" then
+          refuse("VT","Runtime unit already exists. Inspect with sudo systemctl cat " .. $name .. " and free this VT before retrying")
+        end
+      else
+        write_atomic($p.state .. "/mask-" .. $name,"")
+        symlink("/dev/null",$path)
+      end
+    end
+    print(run_argv_must(["systemctl","daemon-reload"]))
+    if getty_active($vt) then refuse("VT",getty_hint($vt)) end
+  end
+  if $action == "stop" or $action == "remove" then
+    if not owned($p) then refuse("STATE", "No owned installation. Inspect with sudo systemctl status " .. $unit .. "; for a manually managed unit, run sudo systemctl stop " .. $unit) end
+    print("Stop " .. $machine .. if $action == "remove" then " and remove only its machine, state, nspawn file and drop-in" else "" end)
+    if $action == "remove" then for $path in [$p.root,$p.state,$p.config,$p.drop] print("  " .. $path) end end
+    print("  Release this trial's runtime getty masks")
+    if $g.opts["dry-run"] ?? false then exit(0) end
+    if not ($g.opts.yes ?? false) and readline("Continue? Type yes: ") != "yes" then exit(0) end
+    check_paths($p)
+    if not flock($p.state .. "/lock") then refuse("STATE","A trial operation is in progress. Check with sudo ./mix-static try-mixviu.mix status, then retry " .. $command) end
+    $saved = progress($p,$action)
+    $stopped = report(["systemctl","stop",$unit],90)
+    if not $stopped and run_argv(["machinectl","show",$machine]).ok then report(["machinectl","terminate",$machine],30) end
+    $state = run_argv(["systemctl","is-active",$unit],{timeout:10})
+    if not contains(["inactive","failed","unknown"],trim($state.stdout)) or run_argv(["machinectl","show",$machine]).ok then
+      refuse("STOP","The machine has not stopped. Run sudo machinectl terminate " .. $machine .. ", then " .. $command)
+    end
+    if $saved.back != nil and is_file("/sys/class/tty/tty0/active") and trim(read_file("/sys/class/tty/tty0/active")) == "tty" .. to_string($saved.vt) then
+      report(["chvt",to_string($saved.back)],10)
+    end
+    release_masks($p)
+    if $action == "remove" then
+      if exists($p.root) then remove_dir($p.root) end
+      if is_file($p.config) then remove($p.config) end
+      if is_file($p.drop) then remove($p.drop) end
+      for $parent in [dirname($p.drop),dirname($p.config),dirname($p.root)]
+        if is_dir($parent) and ($parent == dirname($p.drop) or is_file($p.state .. "/parent-" .. hash_sha256($parent))) then
+          report(["rmdir","--ignore-fail-on-non-empty",$parent],10)
+        end
+      end
+      remove_dir($p.state)
+    end
+    report(["systemctl","daemon-reload"],30)
+    exit(0)
+  end
 
--- 10. Start only this machine, then the session. Record the return VT before
--- switching. Ctrl+Alt+F keys are also available if startup fails.
-print("Firefox is one click away under Applications, Other.")
-if not report(["systemctl","start",$unit],120) then raise("BOOT","Inspect with sudo journalctl -u " .. $unit .. " -b --no-pager") end
-launch_session($machine,$unit,$vt,$saved.back,false)
+  -- 5. Check seat0, the seat that owns the kernel VTs. An SSH session, a
+  -- background Wayland session or a login on another seat is not the host VT.
+  fn seat_sessions()
+    $out = []
+    $sessions = run_argv(["loginctl","list-sessions","--no-legend","--no-pager"])
+    if not $sessions.ok then refuse("SEAT","Cannot inspect host sessions. Run loginctl list-sessions --no-pager") end
+    for $line in lines(trim($sessions.stdout))
+      $id = re_split(trim($line),'\s+')[0]
+      if $id == nil or $id == "" then continue end
+      $r = run_argv(["loginctl","show-session",$id,"-p","Type","-p","Seat","-p","Active","-p","VTNr"])
+      if not $r.ok then continue end
+      $fields = {}
+      for $entry in lines($r.stdout)
+        $pair = split($entry,"=")
+        if len($pair) == 2 then $fields[$pair[0]] = $pair[1] end
+      end
+      push($out,{id:$id,kind:$fields.Type,seat:$fields.Seat,active:$fields.Active == "yes",vt:vtnum($fields.VTNr ?? "")})
+    end
+    return $out
+  end
+  fn getty_active($vt)
+    return any(vt_units($vt),fn($name)=run_argv(["systemctl","is-active","--quiet",$name]).ok)
+  end
+  fn getty_hint($vt)
+    return "If nobody is logged into this VT, run sudo systemctl stop " .. join(vt_units($vt)," ") .. ", then retry sudo ./mix-static try-mixviu.mix start"
+  end
+  fn unit_active($machine,$name)
+    return run_argv(["systemctl","-M",$machine,"is-active","--quiet",$name]).ok
+  end
+  fn launch_session($machine,$unit,$vt,$back,$repair)
+    $ready = false
+    for $attempt in range(0,30)
+      $boot = run_argv(["systemctl","-M",$machine,"is-system-running"],{timeout:5})
+      $state = trim($boot.stdout)
+      if $state == "degraded" then
+        $failed = run_argv(["systemctl","-M",$machine,"--failed","--no-pager"],{timeout:10})
+        print($failed.stdout .. $failed.stderr)
+        refuse("BOOT","The machine booted degraded. Inspect with sudo journalctl -M mixviu-try -b -p warning, then run sudo ./mix-static try-mixviu.mix stop and retry start")
+      end
+      if $state == "running" then $ready = true; break end
+      sleep(1)
+    end
+    if not $ready then refuse("BOOT","Machine did not boot. Run sudo journalctl -u " .. $unit .. " -b --no-pager") end
+    if not run_argv(["chvt",to_string($vt)],{timeout:10}).ok then refuse("VT","Could not switch VT. From the host console try sudo chvt " .. to_string($vt) .. " and inspect sudo journalctl -u " .. $unit) end
+    $action = if $repair then "restart" else "start" end
+    $r = run_argv(["systemctl","-M",$machine,$action,"session@" .. to_string($vt) .. ".target"],{timeout:90})
+    if not $r.ok then
+      if $back != nil then report(["chvt",to_string($back)],10) end
+      refuse("SESSION",$r.stdout .. $r.stderr .. "Inspect with sudo journalctl -M mixviu-try -b -u viud@" .. to_string($vt) .. ".service")
+    end
+  end
+  $running = run_argv(["systemctl","is-active","--quiet",$unit]).ok
+  $trust = if $source != nil then $source.trust else dirname(realpath(script_path())) .. "/allowed_signers" end
+  $revoked = (if $source != nil then $source.dir else dirname($trust) end) .. "/revoked_signers"
+  $fingerprint = check_signer($trust,$source == nil)
+  if not is_file($revoked) then refuse("TRUST","Find the matching revoked_signers file with ls -ld -- " .. shell_quote(dirname($revoked))) end
+  if $saved.release_version != nil and ($saved.release_version != $version or $saved.release_key != $fingerprint or $saved.local_release != ($source != nil)) then
+    refuse("RELEASE","This trial uses different release options. Reuse the original start arguments or run sudo ./mix-static try-mixviu.mix remove, then start this release")
+  end
+  if $running and $saved.vt == nil then refuse("STATE","The running unit has no saved VT. Inspect with sudo systemctl status " .. $unit .. " or use sudo ./mix-static try-mixviu.mix remove") end
+  $seat = seat_sessions()
+  $console = run_argv(["fgconsole"])
+  $back = if $console.ok then vtnum($console.stdout) else nil end
+  if $back == nil and $headless and is_file("/sys/class/tty/tty0/active") then
+    $back = vtnum(replace(trim(read_file("/sys/class/tty/tty0/active")),"tty",""))
+  end
+  if $back == nil then
+    refuse("VT","Cannot read the foreground VT. From a local Wayland terminal run " .. $command .. "; on a console-only GPU host try " .. $command .. " --headless-host. Check for Linux VTs with ls -l /dev/tty0")
+  end
+  $active = run_argv(["loginctl","show-seat","seat0","-p","ActiveSession","--value"])
+  if not seat_policy($seat,trim($active.stdout),$back,$headless) then
+    if $headless then refuse("SEAT","A graphical login exists. Inspect it with loginctl list-sessions, then run " .. $command .. " from the active Wayland login on seat0") end
+    refuse("WAYLAND","Open the active seat0 Wayland login and run " .. $command .. ". On a console-only GPU host run " .. $command .. " --headless-host")
+  end
+  $busy = map(filter($seat,fn($s)=$s.vt != nil and $s.seat == "seat0"),fn($s)=$s.vt)
+  for $n in [2,3,4,5,6]
+    if not exists("/dev/tty" .. to_string($n)) or getty_active($n) or run_argv(["fuser","/dev/tty" .. to_string($n)]).ok then push($busy,$n) end
+  end
+  $vt = $saved.vt ?? select_vt($back,$busy)
+  if $saved.vt != nil and not $running and ($vt == $back or contains($busy,$vt)) then
+    if getty_active($vt) then refuse("VT",getty_hint($vt)) end
+    refuse("VT","VT" .. to_string($vt) .. " is occupied. Check with loginctl list-sessions and sudo fuser /dev/tty" .. to_string($vt) .. "; free it before retrying " .. $command)
+  end
+  if $running and getty_active($vt) then refuse("VT",getty_hint($vt)) end
+  if len(glob("/dev/dri/card*")) == 0 or len(glob("/dev/dri/renderD*")) == 0 or len(glob("/dev/input/event*")) == 0 then
+    refuse("DEVICES","Need a DRM card, render node and input device. Attach a keyboard and check the host GPU and input with ls -l /dev/dri /dev/input, then retry " .. $command)
+  end
+  $space = re_split(trim(run_argv_must(["df","-Pk","/var/lib"])), '\s+')
+  -- df's final row ends with: blocks used available capacity mountpoint.
+  if to_number($space[len($space)-3]) < 12582912 then refuse("DISK", "Free 12 GiB under /var/lib. Check with df -h /var/lib, then retry " .. $command) end
+  print("Host " .. ($os.PRETTY_NAME ?? "unknown"))
+  $age = release_age($os,time())
+  if $age == nil then
+    print("Warning: distro age unknown in os-release; continue only with a desktop released within the past year.")
+  elif $age > 366 or $age < 0 then refuse("DISTRO_AGE","Host release date is outside the past year. Compare date -I and cat /etc/os-release; on a current systemd host run " .. $command) end
+  $binds = binds_for($vt,is_dir("/dev/snd"))
+  show_source($source)
+  if $headless then print("Headless host: the desk uses the physical GPU and VT directly. Attach a display to see it; the return VT is the host text console.") end
+  show_plan($p,$vt)
+  for $line in $binds print("  " .. $line) end
+  for $parent in [dirname($p.root),dirname($p.config),dirname($p.drop)]
+    if not is_dir($parent) then print("  Create " .. $parent .. "; remove later if empty") end
+  end
+  for $name in vt_units($vt) print("  Runtime mask /run/systemd/system/" .. $name .. " while the trial owns the VT") end
+  print("Return: Ctrl+Alt+F" .. to_string(if $back == $vt then $saved.back else $back end) .. "; MixViu: Ctrl+Alt+F" .. to_string($vt))
+  print("From the host: sudo ./mix-static try-mixviu.mix stop; sudo ./mix-static try-mixviu.mix remove")
+  if $source != nil and ($g.opts["dry-run"] ?? false) then check_release($source.dir,$trust,$revoked,$version) end
+  if $g.opts["dry-run"] ?? false then print("Dry run: no changes made"); exit(0) end
+  $target = "session@" .. to_string($vt) .. ".target"
+  $compositor = "viud@" .. to_string($vt) .. ".service"
+  if $running and unit_active($machine,$target) and unit_active($machine,$compositor) then
+    print("MixViu is already running. Switch to it with Ctrl+Alt+F" .. to_string($vt))
+    exit(0)
+  end
+  if not ($g.opts.yes ?? false) and readline("Continue? Type yes: ") != "yes" then exit(0) end
+
+  -- 6. Reserve our paths and checkpoint each completed phase. Downloads and
+  -- partial machine setup stay here for a retry or explicit remove.
+  check_paths($p)
+  mkdir($p.state,{parents:true}); chmod($p.state,0o700)
+  if not flock($p.state .. "/lock") then refuse("STATE","A trial operation is in progress. Check with sudo ./mix-static try-mixviu.mix status, then retry " .. $command) end
+  if not deep_eq(progress($p,"start"),$saved) then refuse("STATE","The trial changed while the plan was open. Recheck with " .. $command .. " --dry-run, then retry") end
+  write_atomic($p.state .. "/owner","mixviu-try-v1\n")
+  for $parent in [dirname($p.root),dirname($p.config),dirname($p.drop)]
+    if not is_dir($parent) then
+      write_atomic($p.state .. "/parent-" .. hash_sha256($parent),"")
+      mkdir($parent,{parents:true})
+    end
+  end
+  $saved.vt = $vt
+  if $back != $vt then $saved.back = $back end
+  $saved.release_version = $version
+  $saved.release_key = $fingerprint
+  $saved.local_release = $source != nil
+  save_progress($p,$saved)
+  if $running then
+    mask_gettys($p,$vt)
+    launch_session($machine,$unit,$vt,$saved.back,true)
+    exit(0)
+  end
+  -- 7. Each phase checkpoints independently. A retry skips completed downloads
+  -- and installs, then renders the units again from the installed release.
+  install_phases($p,$saved,{
+    unpacked:fn()=unpack_arch($p),
+    arch:fn()=install_arch_packages($p),
+    release:fn()=install_release($p,$version,$source,$trust,$revoked,$saved.release_key),
+    browser_libraries:fn()=inside($p.root,["pacman","-S","--needed","--noconfirm","gtk3","alsa-lib"])
+  })
+
+  -- 8. Render the shipped native session templates. No mesh configuration or
+  -- TCP listener is enabled. The desktop user has its own home in the machine.
+  $account = run_argv(["systemd-nspawn","--quiet","--settings=no","--register=no","-D",$p.root,"--","id","-u","mix"])
+  if not $account.ok then inside($p.root,["useradd","--create-home","--shell","/opt/mix/bin/mix","mix"]) end
+  -- PrivateUsers=no preserves the host device GIDs. Give the guest's units
+  -- those numeric supplementary groups even when Arch uses different names.
+  fn device_gids($patterns)
+    $gids = []
+    for $pattern in $patterns
+      for $path in glob($pattern)
+        try
+          $st = stat($path)
+          if $st.mode - $st.perm == 0o020000 and $st.gid != 0 then push($gids,$st.gid) end
+        catch $message
+          if exists($path) then refuse("DEVICES","Cannot inspect " .. $path .. ". Check with ls -l -- " .. shell_quote($path)) end
+        end
+      end
+    end
+    return join(map(sort(unique($gids)),fn($gid)=to_string($gid))," ")
+  end
+  $graphics_gids = device_gids(["/dev/dri/*","/dev/input/event*"])
+  $audio_gids = device_gids(["/dev/snd/*"])
+  render_units($p.root,$vt,$graphics_gids,$audio_gids)
+  $session = "/run/mix/session/" .. to_string($vt)
+  for $dir in [$session .. "/desktop",$session .. "/noded","/var/lib/mix/session/" .. to_string($vt),"/home/mix/.config/mix"]
+    inside($p.root,["install","-d","-o","mix","-g","mix","-m","0700",$dir])
+  end
+
+  -- 9. nspawn uses the host network namespace: no veth, bridge, DHCP or host
+  -- firewall changes. The native Bus has only a Unix socket. This privileged
+  -- device-sharing trial is for trusted code, not isolation of hostile apps.
+  check_paths($p)
+  $config = ["[Exec]","Boot=yes","PrivateUsers=no","Capability=CAP_SYS_TTY_CONFIG","ResolvConf=copy-host",
+    "[Network]","VirtualEthernet=no","Private=no","[Files]"]
+  write_file($p.config,join(concat($config,$binds),"\n") .. "\n")
+  write_file($p.drop,join(["[Service]","DeviceAllow=char-drm rwm","DeviceAllow=char-input rwm","DeviceAllow=char-alsa rwm",
+    "DeviceAllow=/dev/tty0 rwm","DeviceAllow=/dev/tty rwm","DeviceAllow=/dev/tty" .. to_string($vt) .. " rwm",""],"\n"))
+  mask_gettys($p,$vt)
+
+  -- 10. Start only this machine, then the session. Record the return VT before
+  -- switching. Ctrl+Alt+F keys are also available if startup fails.
+  print("Firefox is one click away under Applications, Other.")
+  if not run_argv(["systemctl","start",$unit],{timeout:120}).ok then refuse("BOOT","Could not start the machine. Inspect with sudo journalctl -u " .. $unit .. " -b --no-pager") end
+  launch_session($machine,$unit,$vt,$saved.back,false)
+catch $message,$error
+  if $error.code == "QUICKSTART_REFUSAL" then
+    eprint(re_replace(trim($message),'[\r\n]+'," "))
+    exit(1)
+  end
+  raise($error.code,$message)
+end
