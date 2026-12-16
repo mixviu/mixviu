@@ -31,6 +31,9 @@ end
 fn bundle_text($path)
   if contains($path, "/tests/") or ends_with($path, "-test.mix") or ends_with($path, "_test.mix") then return false end
   if not re_match($path, '\.(mix|mx|md|json|desktop)$') then return false end
+  -- The Try MixViu bootstrap is a standalone release asset, never installed
+  -- under the prefix; its /etc/mix and /var/lib/mix are the nspawn guest's.
+  if starts_with($path, "share/quickstart/") then return false end
   if starts_with($path, "apps/") then
     return not starts_with($path, "apps/gallery-reference/") and not contains($path, "/src/") and not contains($path, "/rust-core/") and not contains(["gate.mix", "capture-build.mix"], basename($path))
   end
