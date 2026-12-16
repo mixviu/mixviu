@@ -792,10 +792,11 @@ fn set(
                 .map(str::to_owned),
         )
         .collect::<Vec<_>>();
-    let mut all: HashMap<_, _> = selected_rows(c, a, books, true, (!books).then_some(ids.as_slice()))?
-        .into_iter()
-        .map(|v| (v["id"].as_str().unwrap().to_owned(), v))
-        .collect();
+    let mut all: HashMap<_, _> =
+        selected_rows(c, a, books, true, (!books).then_some(ids.as_slice()))?
+            .into_iter()
+            .map(|v| (v["id"].as_str().unwrap().to_owned(), v))
+            .collect();
     let mut has_default_book = books && all.values().any(|book| book["isDefault"] == true);
     for (op, bucket, errors) in [
         ("create", "created", "notCreated"),
@@ -828,11 +829,7 @@ fn set(
                     );
                     continue;
                 };
-                let current = if op == "update" {
-                    all.get(key)
-                } else {
-                    None
-                };
+                let current = if op == "update" { all.get(key) } else { None };
                 if op == "update" && current.is_none() {
                     fail(&mut r, errors, key, "notFound", "id");
                     continue;
