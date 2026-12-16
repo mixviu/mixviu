@@ -95,8 +95,8 @@ pub fn prepare_map(comp: &mut CompState, space: &Space<Window>, window: &Window)
     } else {
         None
     };
-    if let Some(spec) =
-        expected.or_else(|| app.and_then(|app| comp_model::rules::matching(app, comp.workspaces.count)))
+    if let Some(spec) = expected
+        .or_else(|| app.and_then(|app| comp_model::rules::matching(app, comp.workspaces.count)))
     {
         apply(comp, space, id, window, &spec);
     }

@@ -132,6 +132,14 @@ fn placement_window_rules() {
     assert_eq!(listed["skipped"][0]["field"], "workspace");
     assert_eq!(listed["skipped"].as_array().unwrap().len(), 1);
 
+    // The focused launcher receives Human seat input and obtains its token
+    // before launch. The client presents it after mapping its surface.
+    f.focus("a", true);
+    f.motion("human", "a", 120, 100);
+    f.click("human");
+    f.pump_for(30);
+    let token = f.a.launch_token();
+
     let (mut mail, row) = map(&mut f, "example.mail");
     assert_eq!(
         row["workspace"], 2,
@@ -140,13 +148,7 @@ fn placement_window_rules() {
     assert_eq!(row["placement"], "maximized", "{row}");
     assert_eq!(current(&f), 1);
 
-    // The focused launcher receives Human seat input and passes its token
-    // to the client, which presents it with the usual xdg request.
-    f.focus("a", true);
-    f.motion("human", "a", 120, 100);
-    f.click("human");
-    f.pump_for(30);
-    mail.present_launch_token(f.a.launch_token());
+    mail.present_launch_token(token);
     let deadline = Instant::now() + Duration::from_secs(5);
     while current(&f) != 2 {
         assert!(Instant::now() < deadline, "valid activation did not follow");
