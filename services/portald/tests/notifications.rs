@@ -356,7 +356,10 @@ async fn notifications_native_and_session_contract() {
                     let windows = json!({"windows":[
                         {"id":7,"generation":8,"pid":pid,"app_id":"other-app","band":"normal"}
                     ]});
-                    compositor.respond(&list, 0, &windows.to_string()).await.unwrap();
+                    compositor
+                        .respond(&list, 0, &windows.to_string())
+                        .await
+                        .unwrap();
                     if case != "foreign desktop-entry" {
                         let focus = requests.recv().await.unwrap();
                         assert_eq!(focus.command, "comp.window.focus");
@@ -386,7 +389,10 @@ async fn notifications_native_and_session_contract() {
                     .unwrap(),
                 (id, 2)
             );
-            assert!(requests.try_recv().is_err(), "{case}: unexpected compositor call");
+            assert!(
+                requests.try_recv().is_err(),
+                "{case}: unexpected compositor call"
+            );
         })
         .await
         .unwrap_or_else(|_| panic!("{case}: action delivery stalled"));

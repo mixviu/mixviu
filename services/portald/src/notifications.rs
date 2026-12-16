@@ -476,13 +476,19 @@ mod tests {
     #[test]
     fn skips_windows_with_a_different_pid() {
         let rows = [window(1, 42, "normal"), window(2, 43, "normal")];
-        assert_eq!(sender_window(&rows, NonZeroU32::new(42).unwrap()), Some((1, 11)));
+        assert_eq!(
+            sender_window(&rows, NonZeroU32::new(42).unwrap()),
+            Some((1, 11))
+        );
     }
 
     #[test]
     fn highest_id_wins_for_the_same_pid() {
         let rows = [window(4, 42, "normal"), window(2, 42, "normal")];
-        assert_eq!(sender_window(&rows, NonZeroU32::new(42).unwrap()), Some((4, 14)));
+        assert_eq!(
+            sender_window(&rows, NonZeroU32::new(42).unwrap()),
+            Some((4, 14))
+        );
     }
 
     #[test]
@@ -492,7 +498,10 @@ mod tests {
             window(2, 42, "bottom"),
             window(3, 42, "top"),
         ];
-        assert_eq!(sender_window(&rows, NonZeroU32::new(42).unwrap()), Some((1, 11)));
+        assert_eq!(
+            sender_window(&rows, NonZeroU32::new(42).unwrap()),
+            Some((1, 11))
+        );
     }
 
     #[test]
