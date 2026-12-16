@@ -1452,7 +1452,10 @@ fn panel_rereport_on_a_new_connection_drops_holds_and_clicks() {
         },
     );
     output.change_current_state(
-        Some(Mode { size: (800, 600).into(), refresh: 60_000 }),
+        Some(Mode {
+            size: (800, 600).into(),
+            refresh: 60_000,
+        }),
         None,
         None,
         Some((0, 0).into()),
@@ -1470,16 +1473,27 @@ fn panel_rereport_on_a_new_connection_drops_holds_and_clicks() {
     let corner = (key.0.clone(), key.1.clone(), SeatKind::Human);
     let accepted = |lp: &mut Loop, report: &PanelRequest| {
         let result = request(lp, report);
-        assert!(matches!(result, ControlReply::Body(ref body) if body["accepted"] == true), "{result:?}");
+        assert!(
+            matches!(result, ControlReply::Body(ref body) if body["accepted"] == true),
+            "{result:?}"
+        );
     };
     // Only hidden mode keeps explicit holds across an ordinary report.
     accepted(&mut lp, &report);
-    lp.inner.comp.panels.holders.get_mut(&key).unwrap().held.insert(
-        "pointer".into(),
-        (report.surface.clone(), SurfaceId(1)),
-    );
+    lp.inner
+        .comp
+        .panels
+        .holders
+        .get_mut(&key)
+        .unwrap()
+        .held
+        .insert("pointer".into(), (report.surface.clone(), SurfaceId(1)));
     accepted(&mut lp, &report);
-    assert!(lp.inner.comp.panels.holders[&key].held.contains_key("pointer"));
+    assert!(
+        lp.inner.comp.panels.holders[&key]
+            .held
+            .contains_key("pointer")
+    );
     report.sender_connection = Some("connection-b".into());
     accepted(&mut lp, &report);
     assert!(lp.inner.comp.panels.holders[&key].held.is_empty());
@@ -1487,22 +1501,28 @@ fn panel_rereport_on_a_new_connection_drops_holds_and_clicks() {
     // Pinned mode can retain an unbound click pending the layer's arrival.
     report.mode = Some("pinned".into());
     accepted(&mut lp, &report);
-    lp.inner.comp.panels.corner_focus.insert(corner.clone(), CornerFocusClick {
-        serial: Serial::from(1),
-        reporter: report.sender.clone(),
-        reporter_connection: report.sender_connection.clone(),
-        generation: report.generation,
-        surface: report.surface.clone(),
-        owner: None,
-        layer: None,
-        claimed: true,
-    });
+    lp.inner.comp.panels.corner_focus.insert(
+        corner.clone(),
+        CornerFocusClick {
+            serial: Serial::from(1),
+            reporter: report.sender.clone(),
+            reporter_connection: report.sender_connection.clone(),
+            generation: report.generation,
+            surface: report.surface.clone(),
+            owner: None,
+            layer: None,
+            claimed: true,
+        },
+    );
     accepted(&mut lp, &report);
     assert!(lp.inner.comp.panels.corner_focus.contains_key(&corner));
     report.sender_connection = Some("connection-c".into());
     accepted(&mut lp, &report);
     assert!(!lp.inner.comp.panels.corner_focus.contains_key(&corner));
-    assert_eq!(lp.inner.comp.panels.holders[&key].reporter_connection, report.sender_connection);
+    assert_eq!(
+        lp.inner.comp.panels.holders[&key].reporter_connection,
+        report.sender_connection
+    );
 }
 
 #[test]

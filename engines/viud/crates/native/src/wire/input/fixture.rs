@@ -3,10 +3,10 @@
 
 use seat::inject::{InjectedDevice, Key};
 use smithay::backend::input::{
-    AbsolutePositionEvent, Event, InputBackend, InputEvent, KeyState, ProximityState, TabletToolAxisEvent,
-    TabletToolCapabilities, TabletToolDescriptor, TabletToolEvent, TabletToolProximityEvent,
-    TabletToolType, TouchDownEvent, TouchEvent, TouchFrameEvent, TouchMotionEvent, TouchSlot,
-    TouchUpEvent, UnusedEvent,
+    AbsolutePositionEvent, Event, InputBackend, InputEvent, KeyState, ProximityState,
+    TabletToolAxisEvent, TabletToolCapabilities, TabletToolDescriptor, TabletToolEvent,
+    TabletToolProximityEvent, TabletToolType, TouchDownEvent, TouchEvent, TouchFrameEvent,
+    TouchMotionEvent, TouchSlot, TouchUpEvent, UnusedEvent,
 };
 use world::state::{CoordinateTrait, Loop};
 

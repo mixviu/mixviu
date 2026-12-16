@@ -177,8 +177,14 @@ fn deliberate_input_to_two_surfaces_revokes_the_corner_click() {
     let mut handle = display.handle();
     let (server, _peer) = UnixStream::pair().unwrap();
     let client = handle.insert_client(server, Arc::new(())).unwrap();
-    let window = client.create_resource::<WlSurface, (), State>(&handle, 1, ()).unwrap().id();
-    let panel = client.create_resource::<WlSurface, (), State>(&handle, 1, ()).unwrap().id();
+    let window = client
+        .create_resource::<WlSurface, (), State>(&handle, 1, ())
+        .unwrap()
+        .id();
+    let panel = client
+        .create_resource::<WlSurface, (), State>(&handle, 1, ())
+        .unwrap()
+        .id();
     let click = Serial::from(1);
     let event = Serial::from(2);
     let mut input = CornerInput::default();
