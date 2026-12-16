@@ -144,14 +144,18 @@ fn project(app: &str, row: &Value) -> Option<Value> {
     if ts.len() > 64
         || datetime::DateTime::parse_from_rfc3339(ts).is_err()
         || node.len() > 255
-        || !node.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        || !node
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         || seq <= 0
         || pid == 0
     {
         return None;
     }
-    Some(json!({"ts_utc":ts,"node":node,"source":app,"seq":seq,"kind":"crash",
-        "class":"operator","ref":null,"data":{"pid":pid}}))
+    Some(
+        json!({"ts_utc":ts,"node":node,"source":app,"seq":seq,"kind":"crash",
+        "class":"operator","ref":null,"data":{"pid":pid}}),
+    )
 }
 
 pub fn acknowledged(path: &Path) {
@@ -178,7 +182,10 @@ mod tests {
         let mut value = record("example", "private backtrace".into());
         value["row"]["data"]["text"] = json!("private document");
         save(dir.path(), &value).unwrap();
-        assert_eq!(dir.path().metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            dir.path().metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         let pending = pending_in("example", dir.path());
         assert_eq!(pending.len(), 1);
         let (path, row) = &pending[0];
@@ -225,8 +232,11 @@ mod tests {
         for (i, (field, bad)) in invalid.into_iter().enumerate() {
             let mut corrupt = value.clone();
             *corrupt.pointer_mut(field).unwrap() = bad;
-            std::fs::write(dir.path().join(format!("invalid-{i}.pending.json")), corrupt.to_string())
-                .unwrap();
+            std::fs::write(
+                dir.path().join(format!("invalid-{i}.pending.json")),
+                corrupt.to_string(),
+            )
+            .unwrap();
         }
         let pending = pending_in("example", dir.path());
         assert_eq!(pending.len(), 1);
@@ -250,7 +260,10 @@ mod tests {
         });
         let records = pending_in("example", dir.path());
         assert_eq!(records.len(), 8);
-        let sequences: Vec<_> = records.iter().map(|(_, row)| row["seq"].as_i64().unwrap()).collect();
+        let sequences: Vec<_> = records
+            .iter()
+            .map(|(_, row)| row["seq"].as_i64().unwrap())
+            .collect();
         assert!(sequences.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
@@ -283,9 +296,14 @@ mod tests {
             if app == "example" {
                 let pending = pending_in(app, &crashes);
                 assert_eq!(pending.len(), 1);
-                let value: Value = serde_json::from_slice(&std::fs::read(&pending[0].0).unwrap()).unwrap();
+                let value: Value =
+                    serde_json::from_slice(&std::fs::read(&pending[0].0).unwrap()).unwrap();
                 assert_eq!(value["message"], "<redacted>");
-                assert!(value["backtrace"].as_str().is_some_and(|trace| !trace.is_empty()));
+                assert!(
+                    value["backtrace"]
+                        .as_str()
+                        .is_some_and(|trace| !trace.is_empty())
+                );
                 assert!(!value.to_string().contains(PAYLOAD));
             } else {
                 assert!(!dir.path().join("apps").exists());

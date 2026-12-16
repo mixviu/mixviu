@@ -526,7 +526,9 @@ mod publication_tests {
     fn queue_crash(facilities: &mut Facilities, dir: &std::path::Path, seq: u64) -> PathBuf {
         let path = dir.join(format!("{seq}.pending.json"));
         std::fs::write(&path, "local evidence").unwrap();
-        facilities.crashes.push_back((path.clone(), json!({"seq":seq})));
+        facilities
+            .crashes
+            .push_back((path.clone(), json!({"seq":seq})));
         path
     }
 

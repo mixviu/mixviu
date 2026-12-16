@@ -569,7 +569,12 @@ impl Endpoint {
         }
         let id = self.next_hint.fetch_add(1, Ordering::Relaxed);
         self.hints
-            .try_send(Hint { id, topic, body, probe })
+            .try_send(Hint {
+                id,
+                topic,
+                body,
+                probe,
+            })
             .map_err(|_| "native hint slot is busy or closed".to_owned())?;
         Ok(id)
     }
