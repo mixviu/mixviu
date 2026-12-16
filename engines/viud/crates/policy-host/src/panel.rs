@@ -193,7 +193,9 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         }
         if reporting {
             panel.reporter = Some(request.sender.clone());
-            panel.reporter_connection.clone_from(&request.sender_connection);
+            panel
+                .reporter_connection
+                .clone_from(&request.sender_connection);
             panel.reported_surface = Some(request.surface.clone());
             panel.generation = request.generation.or(panel.generation);
         }
@@ -1411,7 +1413,9 @@ fn unbound_corner_click_cannot_outlive_the_reporter() {
     holder.generation = None;
     holder.reporter_connection = Some("connection-b".into());
     assert!(!click.matches(&holder));
-    holder.reporter_connection.clone_from(&click.reporter_connection);
+    holder
+        .reporter_connection
+        .clone_from(&click.reporter_connection);
     let mut panels = Panels::default();
     panels.holders.insert(key.clone(), holder);
     panels.corner_focus.insert(corner.clone(), click);
