@@ -3281,7 +3281,12 @@ async fn human_input_refusal_never_reaches_compositor_ingress() {
                 let body: Value = serde_json::from_str(&reply.body).unwrap();
                 assert_eq!(body["error"], refusal.as_str());
                 assert_eq!(body["error_code"], refusal.as_str());
-                assert!(body["message"].as_str().unwrap().contains("Human-seat input"));
+                assert!(
+                    body["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Human-seat input")
+                );
                 let hint = body["hint"].as_str().unwrap();
                 assert!(hint.contains("local session socket"));
                 assert!(hint.contains("seat: \"agent\""));

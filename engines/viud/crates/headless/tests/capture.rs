@@ -706,7 +706,10 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     let bare = bus.tcp_request("comp.input.pointer.move", json!({"x":40,"y":50}));
     assert_eq!(bare["rc"], 0, "{bare}");
     let bare: Value = serde_json::from_str(bare["body"].as_str().unwrap()).unwrap();
-    assert_eq!(bare["seat"], "agent", "bare input drives Agent without an operator");
+    assert_eq!(
+        bare["seat"], "agent",
+        "bare input drives Agent without an operator"
+    );
     assert_ne!(
         capture("on"),
         fresh,
@@ -729,7 +732,10 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     assert_eq!(sequence["seat"], "human", "wrapper seat labels the reply");
     assert_eq!(sequence["steps"][0]["seat"], "agent");
     let human_after = bus.call("comp.props.get", json!({"path":"input.seats"}))["human"].clone();
-    assert_eq!(human_after, human_before, "wrapper has no Human seat effects");
+    assert_eq!(
+        human_after, human_before,
+        "wrapper has no Human seat effects"
+    );
     let second = capture("second-position");
     assert_ne!(first, second);
     let header = b"P6\n1280 720\n255\n";
