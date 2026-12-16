@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! RFC 9610 surface over the shared JSContact/CardDAV store.
-use super::types::JmapMethodError;
+use super::{MAX_OBJECTS_PER_CALL, types::JmapMethodError};
 use crate::db::{self, Db, contact::MAX_CARD_BYTES};
 use crate::mailstore::{BlobId, BlobRefLookup, MailStore, SqliteMailStore};
 use anyhow::Result;
@@ -44,6 +44,24 @@ fn error(kind: &str, field: &str) -> anyhow::Error {
     }
     .into()
 }
+
+pub(super) fn validate_request_size(method: &str, args: &Value) -> Result<()> {
+    let count = match method {
+        "AddressBook/get" | "ContactCard/get" => args["ids"].as_array().map_or(0, Vec::len),
+        "AddressBook/set" | "ContactCard/set" => {
+            args["create"].as_object().map_or(0, serde_json::Map::len)
+                + args["update"].as_object().map_or(0, serde_json::Map::len)
+                + args["destroy"].as_array().map_or(0, Vec::len)
+        }
+        "ContactCard/copy" => args["create"].as_object().map_or(0, serde_json::Map::len),
+        _ => return Ok(()),
+    };
+    if count > MAX_OBJECTS_PER_CALL {
+        return Err(error("requestTooLarge", "too many objects"));
+    }
+    Ok(())
+}
+
 const CARD: &[&str] = &[
     "id",
     "addressBookIds",
@@ -491,11 +509,28 @@ fn fail(r: &mut Value, bucket: &str, id: &str, kind: &str, field: &str) {
 }
 fn patch(v: &mut Value, p: &Value) -> std::result::Result<(), String> {
     let m = p.as_object().ok_or("patch")?;
+    // Index raw path segments so deep paths hash each segment only once per pass.
+    let mut edges = HashMap::new();
+    let mut is_key = vec![false];
+    for path in m.keys() {
+        let mut node = 0;
+        for part in path.split('/') {
+            node = *edges.entry((node, part)).or_insert_with(|| {
+                is_key.push(false);
+                is_key.len() - 1
+            });
+        }
+        is_key[node] = true;
+    }
     for (path, value) in m {
-        if m.keys()
-            .any(|k| k != path && path.starts_with(&(k.to_owned() + "/")))
-        {
-            return Err(path.clone());
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            let mut node = 0;
+            for part in parent.split('/') {
+                node = edges[&(node, part)];
+                if is_key[node] {
+                    return Err(path.clone());
+                }
+            }
         }
         let parts: Vec<_> = path
             .split('/')
@@ -757,7 +792,11 @@ fn set(
                 .map(str::to_owned),
         )
         .collect::<Vec<_>>();
-    let mut all = selected_rows(c, a, books, true, (!books).then_some(ids.as_slice()))?;
+    let mut all: HashMap<_, _> = selected_rows(c, a, books, true, (!books).then_some(ids.as_slice()))?
+        .into_iter()
+        .map(|v| (v["id"].as_str().unwrap().to_owned(), v))
+        .collect();
+    let mut has_default_book = books && all.values().any(|book| book["isDefault"] == true);
     for (op, bucket, errors) in [
         ("create", "created", "notCreated"),
         ("update", "updated", "notUpdated"),
@@ -790,7 +829,7 @@ fn set(
                     continue;
                 };
                 let current = if op == "update" {
-                    all.iter().find(|v| v["id"] == key.as_str())
+                    all.get(key)
                 } else {
                     None
                 };
@@ -884,7 +923,7 @@ fn set(
                 }
                 let result = if books {
                     if op == "create" {
-                        let default = !all.iter().any(|book| book["isDefault"] == true);
+                        let default = !has_default_book;
                         v["isDefault"] = default.into();
                         c.execute("INSERT INTO addressbooks(id,account_id,name,description,sort_order,is_subscribed,is_default) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,a,v["name"].as_str(),v["description"].as_str(),v["sortOrder"].as_i64(),v["isSubscribed"].as_bool(),default])
                     } else {
@@ -983,8 +1022,8 @@ fn set(
                             }
                             r[bucket][key]["media"] = v["media"].clone();
                         }
-                        all.retain(|v| v["id"] != id);
-                        all.push(v);
+                        has_default_book |= books && v["isDefault"] == true;
+                        all.insert(id, v);
                     }
                     Err(e) => fail(&mut r, errors, key, "invalidProperties", &e.to_string()),
                 }
@@ -1008,7 +1047,7 @@ fn set(
             if !seen.insert(key.to_owned()) {
                 continue;
             }
-            let Some(v) = all.iter().find(|v| v["id"] == key) else {
+            let Some(v) = all.get(key) else {
                 fail(&mut r, "notDestroyed", key, "notFound", "id");
                 continue;
             };
@@ -1156,6 +1195,7 @@ pub async fn call(
     if !args.is_object() {
         return Err(error("invalidArguments", "arguments"));
     }
+    validate_request_size(method, &args)?;
     if method.ends_with("/copy") {
         for key in ["fromAccountId", "accountId"] {
             if !args[key].is_string() {
@@ -1305,6 +1345,30 @@ pub async fn changes(db: &Db, a: i32, kind: &str, args: Value) -> Result<Value> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_patch_rejects_only_slash_prefix_conflicts() {
+        let mut card = json!({"nested": {}});
+        let mut changes = serde_json::Map::new();
+        for n in 0..10_000 {
+            changes.insert(format!("top{n}"), json!(n));
+            changes.insert(format!("nested/key{n}"), json!(n));
+        }
+        changes.insert("nested/key~1name".into(), json!("escaped"));
+        let mut changes = Value::Object(changes);
+        patch(&mut card, &changes).unwrap();
+        assert_eq!(card.as_object().unwrap().len(), 10_001);
+        assert_eq!(card["nested"].as_object().unwrap().len(), 10_001);
+        assert_eq!(card["top9999"], 9_999);
+        assert_eq!(card["nested"]["key9999"], 9_999);
+        assert_eq!(card["nested"]["key/name"], "escaped");
+
+        changes["nested/key~1name/detail"] = json!(true);
+        assert_eq!(
+            patch(&mut card, &changes),
+            Err("nested/key~1name/detail".into())
+        );
+    }
 
     #[test]
     fn contact_projection_supplies_missing_jscontact_metadata() {

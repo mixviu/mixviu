@@ -4,6 +4,51 @@ use super::Fixture;
 use serde_json::{Value, json};
 
 #[tokio::test]
+async fn contact_methods_enforce_object_limits() {
+    let f = Fixture::new().await;
+    let ids = (0..501).map(|n| format!("missing{n}")).collect::<Vec<_>>();
+    let creates = ids
+        .iter()
+        .map(|id| (id.clone(), json!({"id": id})))
+        .collect::<serde_json::Map<_, _>>();
+    let response = f
+        .request(json!([
+            ["ContactCard/get", {"accountId": "1", "ids": ids}, "cg"],
+            ["AddressBook/get", {"accountId": "1", "ids": ids}, "bg"],
+            ["ContactCard/set", {
+                "accountId": "1",
+                "ifInState": "stale",
+                "create": {"new": {}},
+                "update": {"missing": {}},
+                "destroy": &ids[..499]
+            }, "cs"],
+            ["AddressBook/set", {
+                "accountId": "1",
+                "ifInState": "stale",
+                "create": {"new": {}},
+                "update": {"missing": {}},
+                "destroy": &ids[..499]
+            }, "bs"],
+            ["ContactCard/copy", {
+                "fromAccountId": "1",
+                "accountId": "1",
+                "ifFromInState": "stale",
+                "create": creates
+            }, "cc"]
+        ]))
+        .await;
+    assert_eq!(response["methodResponses"].as_array().unwrap().len(), 5);
+    for call in response["methodResponses"].as_array().unwrap() {
+        assert_eq!(call[0], "error", "{call}");
+        assert_eq!(call[1]["type"], "requestTooLarge", "{call}");
+    }
+    for method in ["ContactCard/get", "AddressBook/get"] {
+        let result = f.call(method, json!({"ids": &ids[..500]})).await;
+        assert_eq!(result["notFound"], json!(&ids[..500]));
+    }
+}
+
+#[tokio::test]
 async fn photo_upload_rejects_non_images_and_unknown_blobs() {
     let f = Fixture::new().await;
     let b = f

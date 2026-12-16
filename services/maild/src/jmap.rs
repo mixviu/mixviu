@@ -32,6 +32,7 @@ use crate::mailstore::{MailStore, SqliteMailStore};
 use types::*;
 
 const PUSH_CHANNEL_CAPACITY: usize = 256;
+const MAX_OBJECTS_PER_CALL: usize = 500;
 
 /// Push is advisory: poisoned locks must never fail an already committed write.
 pub(crate) fn recover_push_lock<T>(name: &'static str, error: std::sync::PoisonError<T>) -> T {
@@ -194,8 +195,8 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
             "maxSizeRequest": 10_000_000,
             "maxConcurrentRequests": 4,
             "maxCallsInRequest": 16,
-            "maxObjectsInGet": 500,
-            "maxObjectsInSet": 500,
+            "maxObjectsInGet": MAX_OBJECTS_PER_CALL,
+            "maxObjectsInSet": MAX_OBJECTS_PER_CALL,
             "collationAlgorithms": [],
         }),
     );
