@@ -49,12 +49,19 @@ impl Dispatch {
             .is_err()
             && self.0.load(Ordering::Acquire) == 1
     }
+    fn should_close_after_reply(&self, requested: bool, rc: u8, sent: bool) -> bool {
+        requested && rc == 0 && sent && self.0.load(Ordering::Acquire) == 1
+    }
 }
 pub(crate) fn timeout_body(code: &str, dispatched: bool, reads: bool) -> Value {
-    json!({"error_code":code,"dispatched":dispatched,
+    let mut body = json!({"error_code":code,"dispatched":dispatched,
         "outcome":if dispatched {"may_apply"} else {"dropped"},
         "effect":if reads {"reads"} else {"may_apply"},
-        "safe_to_retry":!dispatched || reads})
+        "safe_to_retry":!dispatched || reads});
+    if code == "TIMEOUT" {
+        body["message"] = json!("deferred request expired");
+    }
+    body
 }
 pub struct Notice {
     pub command: String,
@@ -102,11 +109,13 @@ fn passive_frame_stats(
     )
 }
 struct Hint {
+    id: u64,
     topic: String,
     body: Value,
     probe: Option<String>,
 }
-type HintFuture = std::pin::Pin<Box<dyn std::future::Future<Output = (String, bool, bool)> + Send>>;
+type HintFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = (u64, String, bool, bool)> + Send>>;
 #[derive(Clone, Default)]
 pub struct Policy {
     pub pid_fallback: bool,
@@ -186,7 +195,7 @@ pub fn activate_existing_plan(
     })
 }
 
-async fn send_hint(native: Arc<SupervisedClient>, hint: Hint) -> (String, bool, bool) {
+async fn send_hint(native: Arc<SupervisedClient>, hint: Hint) -> (u64, String, bool, bool) {
     let mut frame = ::bus::BusMessage::new();
     frame.set("command", &hint.topic);
     frame.body = hint.body.to_string();
@@ -223,7 +232,7 @@ async fn send_hint(native: Arc<SupervisedClient>, hint: Hint) -> (String, bool, 
     } else {
         true
     };
-    (hint.topic, matches!(result, Ok((0, _, _))), probe)
+    (hint.id, hint.topic, matches!(result, Ok((0, _, _))), probe)
 }
 
 pub struct Endpoint {
@@ -238,6 +247,7 @@ pub struct Endpoint {
     runtime_handle: Arc<Mutex<Option<tokio::runtime::Handle>>>,
     stats: Arc<Mutex<BTreeMap<String, egui::Context>>>,
     hints: tokio::sync::mpsc::Sender<Hint>,
+    next_hint: AtomicU64,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -280,6 +290,7 @@ impl Endpoint {
             runtime_handle: Arc::default(),
             stats: Arc::default(),
             hints,
+            next_hint: AtomicU64::new(0),
             stop: None,
             thread: None,
         }
@@ -424,7 +435,7 @@ impl Endpoint {
                         _=&mut stopped=>break,
                         _=responses.join_next(),if !responses.is_empty()=>continue,
                         hint=hint_rx.recv(),if publishing.is_none()=>{if let Some(hint)=hint {publishing=Some(Box::pin(send_hint(native.clone(),hint)));}continue;},
-                        (topic,ok,probe_ok)=async{publishing.as_mut().expect("guarded hint future").await},if publishing.is_some()=>{publishing=None;post(Notice{command:"bus.hint.completed".into(),args:json!({"topic":topic,"ok":ok,"probe_ok":probe_ok}),headers:BTreeMap::new()});continue;},
+                        (id,topic,ok,probe_ok)=async{publishing.as_mut().expect("guarded hint future").await},if publishing.is_some()=>{publishing=None;post(Notice{command:"bus.hint.completed".into(),args:json!({"id":id,"topic":topic,"ok":ok,"probe_ok":probe_ok}),headers:BTreeMap::new()});continue;},
                         changed=state.changed()=>{if changed.is_err(){break;}let connected=native.is_connected();if !connected {responses.abort_all();}post(Notice{command:if connected{"bus.connected"}else{"bus.disconnected"}.into(),args:json!({"generation":native.connection_generation(),"service":registered}),headers:BTreeMap::new()});continue;},
                         event=incoming.recv()=>match event{Some(event)=>event,None=>break}
                     };
@@ -466,7 +477,7 @@ impl Endpoint {
 
                         let sent=matches!(tokio::time::timeout(Duration::from_secs(2),native.respond(&command,answer.0,&wire_body(&answer.1,text_replies))).await,Ok(Ok(())));
                         ack.state.store(if sent{1}else{2},Ordering::Release);wake();
-                        if (quit||close_after_reply.load(Ordering::Acquire))&&answer.0==0&&sent{close.store(true,Ordering::Release);wake();}
+                        if dispatch.should_close_after_reply(quit||close_after_reply.load(Ordering::Acquire),answer.0,sent){close.store(true,Ordering::Release);wake();}
                     });
                 }
                 responses.abort_all();while responses.join_next().await.is_some(){}
@@ -488,6 +499,7 @@ impl Endpoint {
             runtime_handle,
             stats,
             hints,
+            next_hint: AtomicU64::new(0),
             stop: Some(stop),
             thread: Some(thread),
         }
@@ -528,6 +540,9 @@ impl Endpoint {
     /// The owner coalesces data and retries a refused/failed hint; no transport
     /// or service identity is created. Completion is a native owner notice.
     pub fn hint(&self, topic: String, body: Value) -> Result<(), String> {
+        self.hint_tracked(topic, body).map(|_| ())
+    }
+    pub(crate) fn hint_tracked(&self, topic: String, body: Value) -> Result<u64, String> {
         self.queue_hint(topic, body, None)
     }
     /// The same one-slot native hint lane, with a bounded existing-host ping.
@@ -546,15 +561,17 @@ impl Endpoint {
         {
             return Err("invalid native probe service".into());
         }
-        self.queue_hint(topic, body, Some(service))
+        self.queue_hint(topic, body, Some(service)).map(|_| ())
     }
-    fn queue_hint(&self, topic: String, body: Value, probe: Option<String>) -> Result<(), String> {
+    fn queue_hint(&self, topic: String, body: Value, probe: Option<String>) -> Result<u64, String> {
         if topic.is_empty() || topic.len() > 256 || body.to_string().len() > 4096 {
             return Err("hint exceeds topic/body budget".into());
         }
+        let id = self.next_hint.fetch_add(1, Ordering::Relaxed);
         self.hints
-            .try_send(Hint { topic, body, probe })
-            .map_err(|_| "native hint slot is busy or closed".into())
+            .try_send(Hint { id, topic, body, probe })
+            .map_err(|_| "native hint slot is busy or closed".to_owned())?;
+        Ok(id)
     }
 }
 struct Delivery {
@@ -1018,6 +1035,23 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn only_a_dispatched_successful_and_delivered_quit_may_close() {
+        let fresh = Dispatch::default();
+        assert!(!fresh.should_close_after_reply(true, 0, true));
+        assert!(!fresh.expire());
+        assert!(!fresh.begin());
+        assert!(!fresh.should_close_after_reply(true, 0, true));
+        assert!(!fresh.should_close_after_reply(true, 20, true));
+
+        let dispatched = Dispatch::default();
+        assert!(dispatched.begin());
+        assert!(dispatched.expire());
+        assert!(dispatched.should_close_after_reply(true, 0, true));
+        assert!(!dispatched.should_close_after_reply(false, 0, true));
+        assert!(!dispatched.should_close_after_reply(true, 20, true));
+        assert!(!dispatched.should_close_after_reply(true, 0, false));
     }
     #[test]
     fn explicitly_offline_subscriptions_fail_without_waiting_for_registration() {

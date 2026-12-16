@@ -12,16 +12,18 @@ not be blindly retried after dispatch. Check state before repeating an edit.
 An outer caller/transport deadline without these fields proves neither case.
 
 Each app-host process installs one panic hook. It omits the complete panic
-payload, including user text, and writes a forced backtrace under the app's
-private `Var/apps/<app>/crashes` directory (files mode 0600). It does no Bus
-work and does not invoke the default hook, which could print user text.
+payload, including user text. For a valid app ID, the hook saves a forced
+backtrace under `Var/apps/<app>/crashes` (directory mode 0700, files mode
+0600). The hook also sees panics the app catches. It does no Bus work and
+replaces the default hook, which could print user text.
 On the next launch, the host publishes each pending record on `<app>.history`
 through its native Bus connection. The row envelope is `ts_utc`, `node`,
 `source`, `seq`, `kind: "crash"`, `class: "operator"`, `ref`, `data`;
 data contains only the process id. No payload, backtrace or document text
-crosses the Bus. Broker acknowledgement marks the local record reported;
-failed publications remain pending. A restart between acknowledgement and
-marking may repeat a row; consumers can deduplicate by source, node and seq.
+crosses the Bus. Broker acknowledgement marks the local record reported.
+Failed publications and acknowledgement timeouts leave the record pending
+with a delay before retry. An acknowledgement timeout or a restart before
+marking can repeat a row. Consumers can deduplicate by source, node and seq.
 This topic adds no remote history query or access grant. Backtraces remain
 local private diagnostic evidence.
 

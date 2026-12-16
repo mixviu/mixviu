@@ -1751,7 +1751,7 @@ impl Host {
                     if let Some(saved) = &self.saved {
                         saved.notice_topic(&n.command);
                     }
-                    self.facilities.notice(&n.command, &n.args);
+                    self.facilities.notice(&n);
                     if self.drive.is_some() && n.command == "bus.connected" {
                         toolkit::drive::set_service(ctx, Some(&self.service));
                     }
@@ -2377,11 +2377,11 @@ impl Drop for Host {
     fn drop(&mut self) {
         self.runtime.shutdown();
         self.terminals.shutdown();
-        for (_, (_, _, reply, _)) in std::mem::take(&mut self.deferred_replies) {
+        for (_, (_, _, reply, reads)) in std::mem::take(&mut self.deferred_replies) {
             self.calls.finish(
                 &reply,
                 20,
-                json!({"error_code":"APP_CLOSED","message":"request owner closed"}),
+                crate::native_bus::timeout_body("TIMEOUT", true, reads),
                 false,
             );
         }
