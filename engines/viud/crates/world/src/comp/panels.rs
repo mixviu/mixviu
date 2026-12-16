@@ -155,7 +155,9 @@ impl CornerInput {
 
 #[test]
 fn deliberate_input_to_two_surfaces_revokes_the_corner_click() {
-    use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle};
+    use smithay::reexports::wayland_server::{
+        Client, DataInit, Dispatch, Display, DisplayHandle, Resource,
+    };
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
 
