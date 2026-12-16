@@ -788,6 +788,7 @@ fn resample_and_claim(
             None,
             String::new(),
             String::new(),
+            None,
         )
     });
     if !corners.press_with_contact(button, modifiers, locked, true) {
