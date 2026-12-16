@@ -258,16 +258,13 @@ fn main() -> ExitCode {
                     let reason = format!("{flag} is an audio option. av render {action}.");
                     let audio_timeline = plain
                         .first()
-                        .and_then(|path| std::fs::File::open(path).ok())
-                        .and_then(|file| {
-                            serde_json::from_reader::<_, media_audio::timeline::Timeline>(
-                                io::BufReader::new(file),
-                            )
-                            .ok()
-                        })
-                        .is_some_and(|timeline| timeline.validate().is_ok());
+                        .is_some_and(|path| render::check_audio_timeline(Path::new(path)).is_ok());
                     if !audio_timeline {
-                        return hint::refuse(reason, retry());
+                        let video_ext = ext.filter(|ext| matches!(*ext, "mp4" | "webm")).unwrap_or("mp4");
+                        return hint::refuse(
+                            reason,
+                            encode_alternative("render", &plain, video_ext, options, json),
+                        );
                     }
                     (option_ext.unwrap_or("mp3"), reason)
                 }
