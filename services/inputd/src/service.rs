@@ -147,6 +147,10 @@ pub fn dispatch(
 }
 
 fn guard_injection(cmd: &IncomingCommand, apply: impl FnOnce() -> (u8, String)) -> (u8, String) {
+    // noded stamps broker_origin from the source connection. Its
+    // stamp_broker_origin (services/noded/src/subscription.rs) replaces any
+    // caller-supplied value. See broker_origin_stamp_overwrites_every_client_spelling
+    // in services/noded/src/noded.rs.
     match cmd.header("broker_origin") {
         Some("local") => apply(),
         _ => error("input injection requires a local broker-stamped caller (broker_origin local)"),
@@ -527,6 +531,20 @@ mod tests {
     }
 
     #[test]
+    fn mesh_injection_is_refused_before_parsing() {
+        let resolver = resolver();
+        let store = Store::default();
+        let mut injector = Injector::default();
+        for name in [commands::KEY, commands::POINTER_MOVE] {
+            let mut cmd = command(name, json!({}), Some("mesh"));
+            cmd.body = "{".into();
+            let (rc, reply) = dispatch(&resolver, &store, &mut injector, &cmd);
+            assert_eq!(rc, 10, "{name}: {reply}");
+            assert!(reply.contains("broker_origin local"), "{name}: {reply}");
+        }
+    }
+
+    #[test]
     fn local_injection_dispatch_emits_exact_frames_without_a_reader() {
         let (writer, mut reader) = UnixStream::pair().unwrap();
         reader
@@ -764,6 +782,17 @@ mod tests {
         let cmd = command(command_name, body, origin);
         let (rc, reply) = dispatch(resolver, store, &mut injector, &cmd);
         (rc, serde_json::from_str(&reply).unwrap())
+    }
+
+    #[test]
+    fn a_mesh_caller_can_read_keymap_and_devices() {
+        let resolver = resolver();
+        let store = Store::default();
+        *store.devices.lock().unwrap() = Some(Report::default());
+        for name in [commands::QUERY, commands::DEVICES] {
+            let (rc, reply) = run_as(&resolver, &store, Some("mesh"), name, json!({}));
+            assert_eq!(rc, 0, "{name}: {reply}");
+        }
     }
 
     #[test]
