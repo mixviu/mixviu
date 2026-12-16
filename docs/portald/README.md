@@ -382,7 +382,8 @@ Notification state follows events without periodic reads.
 
 When you choose a notification action, portald asks the compositor to switch
 to the sender's workspace, raise its window and focus it before delivering
-`ActionInvoked`. It looks for a normal window with the sender's process ID,
-using the highest window ID if several match, then falls back to an exact
-`desktop-entry` hint match against the window's app ID. The action still
-reaches the sender if no window matches or the compositor cannot focus it.
+`ActionInvoked`. It uses the process ID reported by the session D-Bus broker
+and picks the normal window with the highest window ID for that process.
+Sender hints are ignored for window selection. The focus attempt has a
+500 ms budget. The action still reaches the sender if its process ID is
+unknown, no window matches or the compositor cannot focus it.

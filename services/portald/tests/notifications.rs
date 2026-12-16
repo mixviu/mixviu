@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Private session bus and real native broker, with a scripted notify citizen.
+//! Private session bus and real native broker, with scripted notify and comp citizens.
 use bus::native_client::SupervisedClient;
 use futures_util::StreamExt;
 use portald::notifications::{BUS_NAME, Notifications, OBJECT_PATH, Source};
@@ -12,7 +12,10 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
-use zbus::{Connection, MatchRule, MessageStream, zvariant::OwnedValue};
+use zbus::{
+    Connection, MatchRule, MessageStream,
+    zvariant::{OwnedValue, Str},
+};
 
 struct Daemon(Child);
 impl Drop for Daemon {
@@ -35,6 +38,22 @@ async fn notify(
     actions: Vec<&str>,
     urgency: u8,
 ) -> zbus::Result<u32> {
+    notify_with_hints(
+        proxy,
+        replace,
+        timeout,
+        actions,
+        HashMap::from([("urgency", OwnedValue::from(urgency))]),
+    )
+    .await
+}
+async fn notify_with_hints(
+    proxy: &zbus::Proxy<'_>,
+    replace: u32,
+    timeout: i32,
+    actions: Vec<&str>,
+    hints: HashMap<&str, OwnedValue>,
+) -> zbus::Result<u32> {
     proxy
         .call(
             "Notify",
@@ -45,7 +64,7 @@ async fn notify(
                 "Summary",
                 "<b>plain</b>",
                 actions,
-                HashMap::from([("urgency", OwnedValue::from(urgency))]),
+                hints,
                 timeout,
             ),
         )
@@ -296,6 +315,84 @@ async fn notifications_native_and_session_contract() {
             (id, reason)
         );
     }
+
+    let compositor = SupervisedClient::connect_options("comp", &broker.url)
+        .with_commands(
+            ["comp.windows.list", "comp.window.focus"]
+                .into_iter()
+                .map(|s| bus::CommandDescriptor::new(s, &[], "test", false))
+                .collect(),
+        )
+        .connect()
+        .await
+        .unwrap();
+    let mut requests = compositor.incoming().unwrap();
+    for (native_id, case) in (108..).zip([
+        "foreign desktop-entry",
+        "window list error",
+        "window list timeout",
+        "window focus error",
+        "window focus timeout",
+    ]) {
+        let id = notify_with_hints(
+            &proxy,
+            0,
+            0,
+            vec!["default", "Go"],
+            HashMap::from([("desktop-entry", OwnedValue::from(Str::from("other-app")))]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(seen.recv().await.unwrap().0, "notify.send");
+        publish(&provider, native_id, "action").await;
+        tokio::time::timeout(Duration::from_millis(1500), async {
+            let list = requests.recv().await.unwrap();
+            assert_eq!(list.command, "comp.windows.list");
+            match case {
+                "window list error" => compositor.respond(&list, 10, "failure").await.unwrap(),
+                "window list timeout" => {}
+                _ => {
+                    let pid = std::process::id() + u32::from(case == "foreign desktop-entry");
+                    let windows = json!({"windows":[
+                        {"id":7,"generation":8,"pid":pid,"app_id":"other-app","band":"normal"}
+                    ]});
+                    compositor.respond(&list, 0, &windows.to_string()).await.unwrap();
+                    if case != "foreign desktop-entry" {
+                        let focus = requests.recv().await.unwrap();
+                        assert_eq!(focus.command, "comp.window.focus");
+                        assert_eq!(
+                            serde_json::from_str::<Value>(&focus.body).unwrap(),
+                            json!({"id":7,"generation":8,"raise":true})
+                        );
+                        if case == "window focus error" {
+                            compositor.respond(&focus, 10, "failure").await.unwrap();
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                signal(&mut signals, "ActionInvoked")
+                    .await
+                    .body()
+                    .deserialize::<(u32, String)>()
+                    .unwrap(),
+                (id, "default".into())
+            );
+            assert_eq!(
+                signal(&mut signals, "NotificationClosed")
+                    .await
+                    .body()
+                    .deserialize::<(u32, u32)>()
+                    .unwrap(),
+                (id, 2)
+            );
+            assert!(requests.try_recv().is_err(), "{case}: unexpected compositor call");
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{case}: action delivery stalled"));
+    }
+    compositor.close().await;
+
     assert!(
         tokio::time::timeout(Duration::from_millis(50), other_signals.next())
             .await

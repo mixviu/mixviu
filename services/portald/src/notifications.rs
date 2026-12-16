@@ -6,18 +6,18 @@ use bus::{
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, num::NonZeroU32, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
 use zbus::{Connection, message::Header, zvariant::OwnedValue};
 
 pub const BUS_NAME: &str = "org.freedesktop.Notifications";
 pub const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
 const TIMEOUT: Duration = Duration::from_secs(2);
+const FOCUS_TIMEOUT: Duration = Duration::from_millis(500);
 
 struct Entry {
     owner: String,
-    pid: Option<u32>,
-    desktop_entry: Option<String>,
+    pid: Option<NonZeroU32>,
     native: u64,
     generation: u64,
 }
@@ -105,37 +105,42 @@ impl Notifications {
             tracing::warn!("Notifications: NotificationClosed delivery failed");
         }
     }
+    async fn compositor_call(&self, command: &str, body: Value) -> anyhow::Result<Value> {
+        match self.client.call_typed("comp", command, body).await {
+            Ok(PortReply::Ok { rc: 0, value }) => Ok(value),
+            // Keep reply text out of the diagnostic.
+            Ok(PortReply::Ok { rc, .. } | PortReply::AppError { rc, .. }) => {
+                anyhow::bail!("{command} returned rc {rc}")
+            }
+            Err(error) => anyhow::bail!("{command}: {error}"),
+        }
+    }
     async fn focus_sender(&self, entry: &Entry) {
+        let Some(pid) = entry.pid else {
+            return;
+        };
         let focus = async {
-            let Ok(PortReply::Ok { rc: 0, value }) = self
-                .client
-                .call_typed("comp", "comp.windows.list", json!({}))
-                .await
-            else {
-                return Err("window list unavailable");
-            };
-            let (id, generation) = value["windows"]
+            let value = self.compositor_call("comp.windows.list", json!({})).await?;
+            let Some((id, generation)) = value["windows"]
                 .as_array()
-                .and_then(|rows| sender_window(rows, entry.pid, entry.desktop_entry.as_deref()))
-                .ok_or("no matching window")?;
-            match self
-                .client
-                .call_typed(
-                    "comp",
+                .and_then(|rows| sender_window(rows, pid))
+            else {
+                return Ok(());
+            };
+            let value = self
+                .compositor_call(
                     "comp.window.focus",
                     json!({"id": id, "generation": generation, "raise": true}),
                 )
-                .await
-            {
-                Ok(PortReply::Ok { rc: 0, value }) if value["focused"].as_bool() == Some(true) => {
-                    Ok(())
-                }
-                _ => Err("window focus failed or unavailable"),
+                .await?;
+            if value["focused"].as_bool() != Some(true) {
+                anyhow::bail!("comp.window.focus returned rc 0 without focusing the window");
             }
+            Ok(())
         };
-        match tokio::time::timeout(TIMEOUT, focus).await {
+        match tokio::time::timeout(FOCUS_TIMEOUT, focus).await {
             Ok(Ok(())) => {}
-            Ok(Err(reason)) => tracing::debug!(reason, "Notifications: sender window not focused"),
+            Ok(Err(error)) => tracing::debug!(%error, "Notifications: sender window not focused"),
             Err(_) => tracing::debug!("Notifications: sender window focus timed out"),
         }
     }
@@ -249,27 +254,12 @@ fn close_reason(outcome: &Value) -> Option<u32> {
     }
 }
 
-fn sender_window(
-    rows: &[Value],
-    pid: Option<u32>,
-    desktop_entry: Option<&str>,
-) -> Option<(u64, u64)> {
-    let pid = pid.map(u64::from);
-    let desktop_entry = desktop_entry.filter(|entry| !entry.is_empty());
+fn sender_window(rows: &[Value], pid: NonZeroU32) -> Option<(u64, u64)> {
+    let pid = Some(u64::from(pid.get()));
     rows.iter()
-        .filter(|row| row["band"].as_str() == Some("normal"))
-        .filter_map(|row| {
-            let pid_matches = pid.is_some() && row["pid"].as_u64() == pid;
-            let hint_matches = desktop_entry.is_some() && row["app_id"].as_str() == desktop_entry;
-            (pid_matches || hint_matches).then_some(())?;
-            Some((
-                pid_matches,
-                row["id"].as_u64()?,
-                row["generation"].as_u64()?,
-            ))
-        })
-        .max_by_key(|&(pid_matches, id, _)| (pid_matches, id))
-        .map(|(_, id, generation)| (id, generation))
+        .filter(|row| row["band"].as_str() == Some("normal") && row["pid"].as_u64() == pid)
+        .filter_map(|row| Some((row["id"].as_u64()?, row["generation"].as_u64()?)))
+        .max_by_key(|&(id, _)| id)
 }
 
 fn sender(header: &Header<'_>) -> zbus::fdo::Result<String> {
@@ -348,6 +338,7 @@ impl Notifications {
             let outcome = &current["outcome"];
             if !outcome.is_null() {
                 let entry = registry.entries.remove(&replaces_id).unwrap();
+                drop(registry);
                 self.emit_outcome(
                     connection,
                     replaces_id,
@@ -356,6 +347,12 @@ impl Notifications {
                     close_reason(outcome).unwrap_or(3),
                 )
                 .await;
+                registry = self.registry.lock().await;
+                if settings::native::live_generation(&self.client) != Some(generation) {
+                    return Err(zbus::fdo::Error::Failed(
+                        "notifyd: native Bus changed during Notify".into(),
+                    ));
+                }
                 replacing = false;
             }
         }
@@ -420,7 +417,8 @@ impl Notifications {
         let pid = proxy
             .get_connection_unix_process_id(name.clone())
             .await
-            .ok();
+            .ok()
+            .and_then(NonZeroU32::new);
         if !proxy.name_has_owner(name).await? {
             let _ = self.call("notify.close", json!({"id":native})).await;
             return Err(zbus::fdo::Error::Failed(
@@ -432,10 +430,6 @@ impl Notifications {
             Entry {
                 owner,
                 pid,
-                desktop_entry: hints
-                    .get("desktop-entry")
-                    .and_then(|value| value.downcast_ref::<&str>().ok())
-                    .map(str::to_owned),
                 native,
                 generation,
             },
@@ -475,49 +469,35 @@ impl Notifications {
 mod tests {
     use super::*;
 
-    fn window(id: u64, pid: u32, app_id: &str, band: &str) -> Value {
-        json!({"id": id, "generation": id + 10, "pid": pid, "app_id": app_id, "band": band})
+    fn window(id: u64, pid: u32, band: &str) -> Value {
+        json!({"id": id, "generation": id + 10, "pid": pid, "band": band})
     }
 
     #[test]
-    fn pid_match_takes_precedence_over_desktop_entry() {
-        let rows = [
-            window(1, 42, "sender", "normal"),
-            window(2, 43, "hint", "normal"),
-        ];
-        assert_eq!(sender_window(&rows, Some(42), Some("hint")), Some((1, 11)));
+    fn skips_windows_with_a_different_pid() {
+        let rows = [window(1, 42, "normal"), window(2, 43, "normal")];
+        assert_eq!(sender_window(&rows, NonZeroU32::new(42).unwrap()), Some((1, 11)));
     }
 
     #[test]
     fn highest_id_wins_for_the_same_pid() {
-        let rows = [
-            window(4, 42, "sender", "normal"),
-            window(2, 42, "sender", "normal"),
-        ];
-        assert_eq!(sender_window(&rows, Some(42), None), Some((4, 14)));
+        let rows = [window(4, 42, "normal"), window(2, 42, "normal")];
+        assert_eq!(sender_window(&rows, NonZeroU32::new(42).unwrap()), Some((4, 14)));
     }
 
     #[test]
     fn skips_windows_outside_the_normal_band() {
         let rows = [
-            window(1, 42, "sender", "normal"),
-            window(2, 42, "sender", "bottom"),
-            window(3, 43, "hint", "top"),
+            window(1, 42, "normal"),
+            window(2, 42, "bottom"),
+            window(3, 42, "top"),
         ];
-        assert_eq!(sender_window(&rows, Some(42), None), Some((1, 11)));
-        assert_eq!(sender_window(&rows, None, Some("hint")), None);
+        assert_eq!(sender_window(&rows, NonZeroU32::new(42).unwrap()), Some((1, 11)));
     }
 
     #[test]
-    fn falls_back_to_desktop_entry() {
-        let rows = [window(1, 43, "hint", "normal")];
-        assert_eq!(sender_window(&rows, Some(42), Some("hint")), Some((1, 11)));
-        assert_eq!(sender_window(&rows, None, Some("hint")), Some((1, 11)));
-    }
-
-    #[test]
-    fn no_matching_pid_or_desktop_entry_returns_none() {
-        let rows = [window(1, 43, "other", "normal")];
-        assert_eq!(sender_window(&rows, Some(42), Some("hint")), None);
+    fn skips_windows_with_unknown_pid() {
+        let rows = [window(1, 0, "normal")];
+        assert_eq!(sender_window(&rows, NonZeroU32::new(42).unwrap()), None);
     }
 }
