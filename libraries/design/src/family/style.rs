@@ -761,6 +761,13 @@ style! {
     header_padding_left: f64 = LENGTH,
 }
 
+impl ResolvedStyle {
+    /// Maximum interval between clicks for client and server title bars.
+    pub fn double_click_seconds(&self) -> f64 {
+        self.double_click_time
+    }
+}
+
 /// Tokens earlier designs authored that no longer select anything. They are
 /// accepted and ignored, so a design saved before they were retired still
 /// compiles: `base` (the light or dark base is now the palette's own).
