@@ -437,6 +437,7 @@ async fn session_urls_follow_only_allowed_forwarded_hosts() -> Result<()> {
         create_account(&built, ACCOUNT_EMAIL, ACCOUNT_PASSWORD).await?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}/.well-known/jmap", listener.local_addr()?);
+        let api_url = format!("http://{}/jmap", listener.local_addr()?);
         let router = built.router.clone();
         let task = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
@@ -460,6 +461,13 @@ async fn session_urls_follow_only_allowed_forwarded_hosts() -> Result<()> {
                 req = req.header("x-forwarded-host", host);
             }
             let session: Value = req.send().await?.error_for_status()?.json().await?;
+            let mut api = client.post(&api_url).basic_auth(ACCOUNT_EMAIL, Some(ACCOUNT_PASSWORD))
+                .json(&json!({"using":["urn:ietf:params:jmap:core"],"methodCalls":[["Core/echo",{},"echo"]]}));
+            if let Some(host) = host {
+                api = api.header("x-forwarded-host", host);
+            }
+            let response: Value = api.send().await?.error_for_status()?.json().await?;
+            assert_eq!(session["state"], response["sessionState"]);
             let base = if cfg.jmap_origins.is_empty() {
                 cfg.base_url.as_str()
             } else {

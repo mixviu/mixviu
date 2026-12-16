@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+#[path = "support/contact_card_contract.rs"]
+mod contact_card_contract;
+
 struct Fixture {
     _dir: tempfile::TempDir,
     built: BuiltMaild,
@@ -433,7 +436,7 @@ async fn push_dav_put_has_one_contact_event() {
     let f = Fixture::new().await;
     let books = f.call("AddressBook/get", json!({})).await;
     let book = books["list"][0]["id"].as_str().unwrap();
-    let mut events = f.events("types=Contact&ping=0").await;
+    let mut events = f.events("types=ContactCard&ping=0").await;
     f.client
         .put(format!("{}/dav/addressbooks/1/{book}/push.vcf", f.url))
         .basic_auth("alice@example.com", Some("password"))
@@ -446,8 +449,8 @@ async fn push_dav_put_has_one_contact_event() {
         .unwrap();
     let changed = events.state().await;
     assert_eq!(
-        changed["Contact"],
-        f.call("Contact/get", json!({})).await["state"]
+        changed["ContactCard"],
+        f.call("ContactCard/get", json!({})).await["state"]
     );
     assert_eq!(changed.as_object().unwrap().len(), 1);
     events.quiet().await;
@@ -522,14 +525,17 @@ async fn session_and_download_contract() {
         json!({"maxDelayedSend":0,"submissionExtensions":{}})
     );
     for level in [&s["capabilities"], caps] {
-        assert_eq!(level["https://mixviu.ai/jmap/pim"], json!({}));
         assert!(level.get("urn:ietf:params:jmap:calendars").is_none());
     }
+    let pim = "https://mixviu.ai/jmap/pim";
+    assert_eq!(s["capabilities"][pim], json!({}));
+    assert_eq!(caps[pim]["maxSizeContactCard"], 2 * 1024 * 1024);
+    assert_eq!(caps[pim]["maxSizeContactMedia"], 1024 * 1024);
     let contacts = "urn:ietf:params:jmap:contacts";
     assert_eq!(s["capabilities"][contacts], json!({}));
     assert_eq!(
         caps[contacts],
-        json!({"maxAddressBooksPerCard": null, "mayCreateAddressBook": true})
+        json!({"maxAddressBooksPerCard": 1, "mayCreateAddressBook": true})
     );
     assert_eq!(s["primaryAccounts"][contacts], "1");
     assert!(
