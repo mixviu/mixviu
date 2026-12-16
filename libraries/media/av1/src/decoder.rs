@@ -17,6 +17,7 @@ pub struct DecodedFrame {
     pub planes: [Vec<u8>; 3],
     /// ITU-T H.273 colour description for the decoded samples.
     pub primaries: u16,
+    pub transfer: u16,
     pub matrix: u16,
     pub full_range: bool,
 }
@@ -52,10 +53,15 @@ impl Drop for Picture {
 }
 impl Decoder {
     pub fn new(threads: u8, max_frames: u64) -> Result<Self, Error> {
-        Self::open(threads, max_frames, None)
+        Self::open(threads, max_frames, None, 8192 * 4320)
     }
 
-    fn open(threads: u8, max_frames: u64, still_side: Option<u32>) -> Result<Self, Error> {
+    fn open(
+        threads: u8,
+        max_frames: u64,
+        still_side: Option<u32>,
+        max_pixels: u32,
+    ) -> Result<Self, Error> {
         if threads == 0 || threads > 64 || max_frames == 0 {
             return Err(Error("invalid decoder threads or frame limit".into()));
         }
@@ -67,11 +73,7 @@ impl Decoder {
         };
         settings.n_threads = threads.into();
         settings.max_frame_delay = 1;
-        settings.frame_size_limit = if still_side.is_some() {
-            STILL_PIXELS
-        } else {
-            8192 * 4320
-        };
+        settings.frame_size_limit = max_pixels;
         settings.strict_std_compliance = 1;
         // SAFETY: the pinned Dav1dLogger is two nullable pointer Options;
         // all-zero sets both cookie and callback to None, disabling stderr logs.
@@ -222,6 +224,7 @@ fn video_frame(p: &Dav1dPicture) -> Result<DecodedFrame, Error> {
         timestamp_ns: p.m.timestamp,
         planes,
         primaries: seq.pri as u16,
+        transfer: seq.trc as u16,
         matrix: seq.mtrx as u16,
         full_range: seq.color_range != 0,
     })
@@ -243,8 +246,16 @@ pub struct StillPicture {
 }
 
 /// Decode one AV1 still, retaining native chroma sampling and bit depth.
-pub fn decode_still(config: &[u8], data: &[u8], max_side: u32) -> Result<StillPicture, Error> {
-    let mut decoder = Decoder::open(1, 1, Some(max_side))?;
+pub fn decode_still(
+    config: &[u8],
+    data: &[u8],
+    max_side: u32,
+    max_pixels: u32,
+) -> Result<StillPicture, Error> {
+    if max_pixels == 0 {
+        return Err(Error("invalid still pixel limit".into()));
+    }
+    let mut decoder = Decoder::open(1, 1, Some(max_side), max_pixels.min(STILL_PIXELS))?;
     let mut picture = None;
     let mut emit = |p: &Dav1dPicture| {
         picture = Some(still_picture(p)?);

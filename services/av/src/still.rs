@@ -13,7 +13,7 @@ mod png_image;
 mod rgb_profiles;
 
 use image::{ChannelLayout, SampleType};
-pub use image::{Image, luma_weights};
+pub use image::{Cicp, Image, luma_weights};
 use serde_json::{Value, json};
 use std::{
     fs::File,
