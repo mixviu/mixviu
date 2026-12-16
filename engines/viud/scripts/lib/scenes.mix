@@ -2,6 +2,7 @@
 -- crash deadline yields, outside this module, with a generation fence.
 -- Bus/process I/O is injected so tests exercise this exact reconciliation path.
 
+$desktop_defaults = require("desktop_scenes.mix")
 $EDGES = ["left", "right", "top", "bottom"]
 $VIEWS = ["gallery", "installed", "arrange"]
 $STATE_UNREADABLE = "state.conf.mix could not be read; refusing to write it"
@@ -2273,6 +2274,8 @@ end
 
 fn first_run($s)
   if not $s.first_run_enabled or not $s.state_ok or $s.scenes.editor.dismissed or not needs_setup($s) then return $s end
+  -- The desktop unit seeds a new profile through the loader's Bus API.
+  if env("SCENES_FACTORY_DEFAULTS","0") == "1" and $desktop_defaults.needs_seed($s.root) then return $s end
   -- A hot-reload commit is not a boot: never re-summon the editor gallery.
   if $s.reload_commit == true then return $s end
   if $s.editor_app == true and $s.editor_activation_failed == true then return $s end

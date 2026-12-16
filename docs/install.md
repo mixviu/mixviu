@@ -65,6 +65,9 @@ Choose `--profile desktop` to install server plus the desktop and Mix apps.
 Installation puts unit templates under `share/mixviu/units`; it does not
 enable services or start a session. Review and configure the templates before
 enabling them. Their `@{prefix}` placeholders need your chosen prefix.
+On first start with an empty scene directory, the shipped desktop scene
+service installs and enables the factory scenes, including the top bar and
+launcher. Existing scene profiles keep their layout.
 
 Re-run the command to upgrade. Versions remain in `<prefix>.versions`, and
 the prefix link switches after verification and extraction succeed. Keep
