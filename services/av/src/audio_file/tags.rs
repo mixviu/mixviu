@@ -185,17 +185,18 @@ pub(super) fn strip_trailing_metadata<'a>(
 
 fn id3v1_offset(bytes: &[u8], nonzero: usize) -> Option<usize> {
     let exact = bytes.len().checked_sub(128)?;
-    if bytes[exact..].starts_with(b"TAG") {
+    let is_tag = |at: usize| {
+        // A preceding APEv2 footer also contains the bytes "TAG".
+        bytes[at..].starts_with(b"TAG") && (at < 3 || !bytes[at - 3..].starts_with(b"APETAGEX"))
+    };
+    if is_tag(exact) {
         return Some(exact);
     }
     // A padded tag must still cover the last nonzero byte. Its own trailing
     // fields may contain zeros, so look for its start within that window.
     let start = nonzero.saturating_sub(128);
-    let end = nonzero.min(exact + 3);
-    bytes[start..end]
-        .windows(3)
-        .position(|header| header == b"TAG")
-        .map(|offset| start + offset)
+    let end = nonzero.saturating_sub(3).min(exact);
+    (start..=end).find(|&at| is_tag(at))
 }
 
 fn read_text(bytes: &[u8], comment: bool) -> Option<String> {
