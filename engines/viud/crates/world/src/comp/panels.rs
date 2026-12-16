@@ -116,7 +116,11 @@ impl CornerInput {
     }
 
     fn record(&mut self, recipient: Option<ObjectId>, serial: Serial) {
-        if self.latest.as_ref().is_some_and(|(last, _)| *last != recipient) {
+        if self
+            .latest
+            .as_ref()
+            .is_some_and(|(last, _)| *last != recipient)
+        {
             self.previous = self.latest.take();
         }
         self.latest = Some((recipient, serial));
@@ -138,9 +142,12 @@ impl CornerInput {
     fn permits(&self, click: Serial, target: Option<&ObjectId>) -> bool {
         newer(click, self.pending)
             && newer(click, self.protocol)
-            && [&self.latest, &self.previous].into_iter().flatten().all(|(recipient, serial)| {
-                (target.is_some() && recipient.as_ref() == target) || click > *serial
-            })
+            && [&self.latest, &self.previous]
+                .into_iter()
+                .flatten()
+                .all(|(recipient, serial)| {
+                    (target.is_some() && recipient.as_ref() == target) || click > *serial
+                })
     }
 }
 
@@ -276,7 +283,12 @@ fn late_protocol_revocation_cannot_be_hidden_by_motion() {
         !comp.panels.input_authority.contains_key(&SurfaceId(1)),
         "late injection left stale authority"
     );
-    assert!(!comp.panels.corner_input.permits(Serial::from(u32::MAX), None));
+    assert!(
+        !comp
+            .panels
+            .corner_input
+            .permits(Serial::from(u32::MAX), None)
+    );
     assert!(comp.panels.corner_input.permits(Serial::from(2), None));
     assert!(
         comp.panels.input_authority.contains_key(&SurfaceId(2)),
@@ -400,28 +412,57 @@ fn motion_preserves_a_corner_pin_and_typing_elsewhere_invalidates_it() {
     };
     for kind in [input::Kind::Motion, input::Kind::Revoke] {
         let _event = input::Scope::begin(&mut comp, kind);
-        assert!(comp.panels.corner_is_current(&click, SeatKind::Human, None, None));
-        assert_eq!(comp.panels.latest_input.as_ref().unwrap().1, input::serial());
+        assert!(
+            comp.panels
+                .corner_is_current(&click, SeatKind::Human, None, None)
+        );
+        assert_eq!(
+            comp.panels.latest_input.as_ref().unwrap().1,
+            input::serial()
+        );
     }
     let target = ObjectId::null();
     {
         let _key = input::Scope::begin(&mut comp, input::Kind::Deliberate);
-        comp.panels.corner_input.deliver(target.clone(), input::serial());
-        assert!(comp.panels.corner_is_current(&click, SeatKind::Human, None, Some(&target)));
-        assert!(!comp.panels.corner_is_current(&click, SeatKind::Human, None, None));
+        comp.panels
+            .corner_input
+            .deliver(target.clone(), input::serial());
+        assert!(
+            comp.panels
+                .corner_is_current(&click, SeatKind::Human, None, Some(&target))
+        );
+        assert!(
+            !comp
+                .panels
+                .corner_is_current(&click, SeatKind::Human, None, None)
+        );
     }
     {
         let _key_elsewhere = input::Scope::begin(&mut comp, input::Kind::Deliberate);
-        assert!(!comp.panels.corner_is_current(&click, SeatKind::Human, None, Some(&target)));
+        assert!(
+            !comp
+                .panels
+                .corner_is_current(&click, SeatKind::Human, None, Some(&target))
+        );
     }
     {
         let _motion = input::Scope::begin(&mut comp, input::Kind::Motion);
         note_latest(&mut comp.panels, Some(target.clone()), input::serial());
-        assert!(!comp.panels.corner_is_current(&click, SeatKind::Human, None, Some(&target)));
+        assert!(
+            !comp
+                .panels
+                .corner_is_current(&click, SeatKind::Human, None, Some(&target))
+        );
     }
     let _button = input::Scope::begin(&mut comp, input::Kind::Deliberate);
-    comp.panels.corner_input.deliver(target.clone(), input::serial());
-    assert!(!comp.panels.corner_is_current(&click, SeatKind::Human, None, Some(&target)));
+    comp.panels
+        .corner_input
+        .deliver(target.clone(), input::serial());
+    assert!(
+        !comp
+            .panels
+            .corner_is_current(&click, SeatKind::Human, None, Some(&target))
+    );
 }
 
 impl Panels {

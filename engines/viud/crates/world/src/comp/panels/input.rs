@@ -40,7 +40,11 @@ impl Scope {
         Self(previous, std::marker::PhantomData)
     }
     pub fn begin(comp: &mut super::super::CompState, kind: Kind) -> Self {
-        Self::with_deliberation(comp, kind, matches!(kind, Kind::Deliberate | Kind::Operator))
+        Self::with_deliberation(
+            comp,
+            kind,
+            matches!(kind, Kind::Deliberate | Kind::Operator),
+        )
     }
     /// Classify corner input independently of the event's hover authority.
     pub fn with_deliberation(
@@ -105,7 +109,10 @@ pub fn preceding() -> PreviousInput {
 }
 
 pub(super) fn deliberate(serial: Serial) -> bool {
-    ACTIVE.with_borrow(|v| v.as_ref().is_some_and(|e| e.deliberate && e.serial == serial))
+    ACTIVE.with_borrow(|v| {
+        v.as_ref()
+            .is_some_and(|e| e.deliberate && e.serial == serial)
+    })
 }
 
 #[test]
