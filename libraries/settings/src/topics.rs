@@ -23,10 +23,11 @@ pub const LOOK_TOPIC_PREFIX: &str = "settingsd.desktop.look.";
 pub const SNAPSHOT_TOPIC_PREFIX: &str = "settingsd.desktop.snapshot.";
 
 /// The prefixes with a topic of their own, one per prefs page.
-pub const PREFIXES: [&str; 24] = [
+pub const PREFIXES: [&str; 25] = [
     "wallpaper",
     "appearance",
     "window",
+    "windows",
     "menu",
     "shell.panels",
     "workspaces",

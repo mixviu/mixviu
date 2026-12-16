@@ -22,14 +22,9 @@ thread_local! {
 }
 
 impl Rules {
-    pub fn parse(value: Option<&Value>) -> Self {
+    pub fn parse(value: &Value) -> Self {
         let mut rules = Self::default();
-        for (index, entry) in value
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
+        for (index, entry) in value.as_array().into_iter().flatten().enumerate() {
             match parse_rule(entry) {
                 Ok(spec) => rules.valid.push((entry.clone(), spec)),
                 Err((field, reason)) => rules.skipped.push(json!({

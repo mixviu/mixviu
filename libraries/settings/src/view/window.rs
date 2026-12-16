@@ -3,6 +3,7 @@
 //! `window.*`: viud's chrome and behaviour, and the framing the toolkit and
 //! viud decor share.
 use super::{Reader, View};
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
@@ -29,6 +30,8 @@ pub struct Window {
     pub focus_delay_ms: u32,
     pub cursor_follows_focus: bool,
     pub framing: Framing,
+    /// Entries are validated individually by the compositor.
+    pub rules: Value,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +93,7 @@ impl View for Window {
             focus_delay_ms: r.uint("window.focus_delay_ms"),
             cursor_follows_focus: r.bool("window.cursor_follows_focus"),
             framing: View::read(r),
+            rules: r.value("windows.rules"),
         }
     }
 }

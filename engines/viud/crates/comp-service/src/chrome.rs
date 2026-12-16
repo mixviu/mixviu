@@ -194,9 +194,6 @@ pub(crate) async fn run(
         let mut focus_policy = None;
         let pending = consumer.pending().cloned();
         if let Some(update) = &pending {
-            rules = Some(comp_model::rules::Rules::parse(
-                update.snapshot().values.get("windows.rules"),
-            ));
             screen_off = Some(
                 update
                     .snapshot()
@@ -206,6 +203,7 @@ pub(crate) async fn run(
             );
             use settings::view::View;
             let window = settings::view::Window::of(&update.snapshot().values);
+            rules = Some(comp_model::rules::Rules::parse(&window.rules));
             focus_policy = Some(decor::window::FocusPolicy {
                 follows: window.focus_follows_cursor,
                 delay_ms: window.focus_delay_ms,
