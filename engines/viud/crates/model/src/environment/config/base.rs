@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::sync::OnceLock;
 
 /// The compositor's complete runtime configuration, read from a JSON file
 /// (`~/.config/mix/viud/settings.json`, override with `--config-file=<path>`).
-/// Every field is REQUIRED — no optionals, no defaults; startup panics otherwise.
+/// A missing file is seeded with defaults. Existing files must supply every
+/// required field after schema migration.
 /// This is the ONE place the compositor reads its own configuration.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -293,27 +298,12 @@ pub fn config_file_arg(args: impl Iterator<Item = String>) -> Option<String> {
 }
 
 /// Read and parse the settings file exactly once, as the very first thing in
-/// `main()` (before logging, which reads `log_level`). Panics with a clear message
-/// if the file is unavailable or any required field is missing/invalid. This crate
-/// has no logging dep, so it uses `panic!` rather than `abort!`.
+/// `main()` (before logging, which reads `log_level`). Creates a missing file
+/// with defaults. Panics if the file cannot be loaded or created, or a required
+/// field is missing or invalid.
+/// Deleting the file causes it to be recreated and logged on the next start.
 pub fn init() {
-    let path = resolve_path();
-    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-        panic!(
-            "cannot read settings file {}: {e}. Create it with the settings editor, \
-             or pass --config-file=<path>.",
-            path.display()
-        )
-    });
-    let mut value: serde_json::Value = serde_json::from_str(&raw)
-        .unwrap_or_else(|e| panic!("settings file {} is not valid JSON: {e}.", path.display()));
-    migrate(&mut value);
-    let mut parsed: Environment = serde_json::from_value(value).unwrap_or_else(|e| {
-        panic!(
-            "settings file {} is invalid: {e}. Every field is required.",
-            path.display()
-        )
-    });
+    let mut parsed = load_settings(&resolve_path());
     if let Some(node) = SCANOUT_OVERRIDE.get() {
         parsed.scanout_node = node.clone();
     }
@@ -325,11 +315,60 @@ pub fn init() {
     }
 }
 
+fn load_settings(path: &Path) -> Environment {
+    let raw = match fs::read_to_string(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let defaults = serde_json::to_string_pretty(&default_settings())
+                .expect("serialize default settings");
+            match create_settings(path, &defaults) {
+                Ok(()) => {
+                    eprintln!("Created default settings file {}", path.display());
+                    Ok(defaults)
+                }
+                // Re-read the path if creation found an existing entry.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => fs::read_to_string(path),
+                Err(e) => panic!("cannot create settings file {}: {e}.", path.display()),
+            }
+        }
+        result => result,
+    };
+    let raw = raw.unwrap_or_else(|e| {
+        panic!(
+            "cannot read settings file {}: {e}. Create it with the settings editor, \
+             or pass --config-file=<path>.",
+            path.display()
+        )
+    });
+    let mut value: serde_json::Value = serde_json::from_str(&raw)
+        .unwrap_or_else(|e| panic!("settings file {} is not valid JSON: {e}.", path.display()));
+    migrate(&mut value);
+    serde_json::from_value(value).unwrap_or_else(|e| {
+        panic!(
+            "settings file {} is invalid: {e}. Every field is required.",
+            path.display()
+        )
+    })
+}
+
+fn create_settings(path: &Path, json: &str) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(json.as_bytes())?;
+    tmp.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o644))?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(path).map_err(|e| e.error)?;
+    fs::File::open(dir)?.sync_all()
+}
+
 /// Install an already-built environment instead of reading the settings file:
 /// the headless harness (testkit) passes [`default_settings`]. First call
 /// wins and later ones are ignored, so every test in one process may call it;
-/// returns the environment in force. viud's `main` never calls this — it uses
-/// [`init`], which still refuses to start without a complete file.
+/// returns the environment in force. viud's `main` uses [`init`] instead.
 pub fn init_with(environment: Environment) -> &'static Environment {
     ENV.get_or_init(|| environment)
 }
@@ -352,12 +391,7 @@ pub fn late_latch_enabled() -> bool {
         && !*DISABLED.get_or_init(|| std::env::var_os("MIX_VIUD_DISABLE_LATE_LATCH").is_some())
 }
 
-/// Canonical complete starting settings — the single source of default values shared by
-/// the configuration TOOLS: the settings editor and the installer's seed.
-/// NOT used by the compositor at runtime — [`init`] still requires a fully-populated file
-/// and never falls back to these, so a real config can't be silently half-default. Living
-/// here (with the struct) means the editor and the installer agree on one set of values
-/// across the full schema, so any seeded file is always complete and valid.
+/// Canonical complete starting settings shared by first-run setup and the settings editor.
 pub fn default_settings() -> Environment {
     Environment {
         version: SCHEMA_VERSION,
@@ -423,6 +457,69 @@ pub fn save(env: &Environment) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{create_settings, default_settings, load_settings};
+    use std::fs;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn creates_and_loads_missing_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mix/viud.json");
+        let expected = serde_json::to_value(default_settings()).unwrap();
+        let first = load_settings(&path);
+        assert_eq!(serde_json::to_value(first).unwrap(), expected);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            serde_json::to_string_pretty(&default_settings()).unwrap()
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert_eq!(
+            serde_json::to_value(load_settings(&path)).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn losing_creation_race_preserves_existing_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("viud.json");
+        let mut existing = default_settings();
+        existing.desktop_name = "Existing desktop".into();
+        let existing_json = serde_json::to_vec(&existing).unwrap();
+        fs::write(&path, &existing_json).unwrap();
+
+        let defaults = serde_json::to_string_pretty(&default_settings()).unwrap();
+        let error = create_settings(&path, &defaults).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), existing_json);
+        assert_eq!(load_settings(&path).desktop_name, existing.desktop_name);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not valid JSON")]
+    fn invalid_json_still_panics() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("viud.json");
+        fs::write(&path, "{").unwrap();
+        load_settings(&path);
+    }
+
+    #[test]
+    #[should_panic(expected = "missing field `desktop_name`")]
+    fn missing_required_field_still_panics() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("viud.json");
+        let mut value = serde_json::to_value(default_settings()).unwrap();
+        value.as_object_mut().unwrap().remove("desktop_name");
+        fs::write(&path, value.to_string()).unwrap();
+        load_settings(&path);
+    }
+
     #[test]
     fn late_latch_migrates_old_settings_and_preserves_authored_overrides() {
         let mut value = serde_json::to_value(super::default_settings()).unwrap();
