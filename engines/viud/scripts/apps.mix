@@ -204,7 +204,9 @@ fn start_app($request, $activation_token = nil)
   $bad = $a.request_error("invalid_request")
   if type($request) != "map" then return $bad end
   $flat_fields = filter(keys($PLACE_PROPERTIES), fn($key) = has_key($request, $key))
-  if len($flat_fields) > 0 then
+  -- Placement applies to desktop-ID launches only; start_valid refuses
+  -- {argv, place}, so an argv request must not be hinted towards place.
+  if len($flat_fields) > 0 and not has_key($request, "argv") then
     $fields = map($flat_fields, fn($key) = $key .. ": " .. data_encode($request[$key]))
     return {rc: 10, body: {error: "invalid_args", hint: "Use place: {" .. join($fields, ", ") .. "}"}}
   end

@@ -565,6 +565,8 @@ try
   check(len(call("comp", "fake.expected", "{}").result) == $before, "placement refusals must not arm the compositor")
   $argv_place = call("apps", "apps.launch", '{"argv":["/usr/bin/true"],"place":{"workspace":3}}')
   check($argv_place.rc == 10 and $argv_place.reply.error == "invalid_request", "argv placement must remain desktop-ID-only")
+  $argv_flat = call("apps", "apps.launch", '{"argv":["/usr/bin/true"],"workspace":3}')
+  check($argv_flat.rc == 10 and $argv_flat.reply.error == "invalid_request" and $argv_flat.reply.hint == nil, "argv with a top-level place field must not be hinted towards place")
   $r = call("apps", "apps.launch", json_encode({id: "plain", place: {workspace: 4, placement: "maximized"}}))
   check($r.rc == 0 and $r.result.place.status == "pending", "launch placement status")
   $expected = call("comp", "fake.expected", "{}").result
