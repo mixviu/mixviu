@@ -799,9 +799,8 @@ fn mp4_preflight_caps_edit_and_group_description_entries() {
         body.extend(count.to_be_bytes());
         boxed(b"sgpd", &body)
     }
-    let track = |kind: &[u8; 4], children: &[u8]| {
-        boxed(b"moov", &boxed(b"trak", &boxed(kind, children)))
-    };
+    let track =
+        |kind: &[u8; 4], children: &[u8]| boxed(b"moov", &boxed(b"trak", &boxed(kind, children)));
     let sample_groups = |groups: &[u8]| track(b"mdia", &boxed(b"minf", &boxed(b"stbl", groups)));
     let fragment = |groups: &[u8]| boxed(b"moof", &boxed(b"traf", groups));
 
@@ -828,9 +827,23 @@ fn mp4_preflight_caps_edit_and_group_description_entries() {
         &format!("{edit_rewrite} && av probe nested/tables.mp4.rewritten.mp4 --json"),
     );
     check(
-        &["decode", input, "--json", "--y4m", "out.y4m", "--framemd5", "out.md5", "--wav", "out.wav", "--max-output-bytes", "12000"],
+        &[
+            "decode",
+            input,
+            "--json",
+            "--y4m",
+            "out.y4m",
+            "--framemd5",
+            "out.md5",
+            "--wav",
+            "out.wav",
+            "--max-output-bytes",
+            "12000",
+        ],
         edit_limit,
-        &format!("{edit_rewrite} && av decode nested/tables.mp4.rewritten.mp4 --json --y4m out.y4m --framemd5 out.md5 --wav out.wav --max-output-bytes 12000"),
+        &format!(
+            "{edit_rewrite} && av decode nested/tables.mp4.rewritten.mp4 --json --y4m out.y4m --framemd5 out.md5 --wav out.wav --max-output-bytes 12000"
+        ),
     );
 
     let group_rewrite = "ffmpeg -n -i nested/tables.mp4 -sn -dn -c:v libx264 -pix_fmt yuv420p -c:a aac nested/tables.mp4.rewritten.mp4 && av probe nested/tables.mp4.rewritten.mp4 --json";

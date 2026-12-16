@@ -283,9 +283,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         );
     }
     let edit_result = |result: Result<()>| -> Result<()> {
-        mp4_rewrite(result, input_path, |path| {
-            decoded_command(path, false)
-        })
+        mp4_rewrite(result, input_path, |path| decoded_command(path, false))
     };
     let input_path = lexical_path(input_path)?;
     let paths: Vec<_> = [&y4m, &framemd5, &wav]

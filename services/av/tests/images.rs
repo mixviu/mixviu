@@ -103,7 +103,10 @@ fn frame_exports_use_bounded_file_descriptors() {
     let result = run(&root, &["frames", "long.mp4", "partial", "--json"]);
     assert!(!result.status.success());
     let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(stderr.contains("Retry in a fresh output directory."), "{stderr}");
+    assert!(
+        stderr.contains("Retry in a fresh output directory."),
+        "{stderr}"
+    );
     let hint: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(
         hint["hint"]["command"],

@@ -215,7 +215,10 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
             return error;
         }
         let name = output.file_name().unwrap_or_else(|| OsStr::new("frames"));
-        let parent = output.file_name().and_then(|_| output.parent()).unwrap_or(output);
+        let parent = output
+            .file_name()
+            .and_then(|_| output.parent())
+            .unwrap_or(output);
         let retry = (1..)
             .map(|n| {
                 let mut name = name.to_owned();
@@ -262,8 +265,8 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
                 fs::create_dir_all(output)?;
                 output.join(format!("{:06}.png", count + 1))
             };
-            let mut pending = Pending::new(&path)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
+            let mut pending =
+                Pending::new(&path).map_err(|error| format!("{}: {error}", path.display()))?;
             still::encode(&mut pending.file, &image, format, 80, false)?;
             files.push(pending);
             // Keep only one batch open. Earlier committed batches survive a
