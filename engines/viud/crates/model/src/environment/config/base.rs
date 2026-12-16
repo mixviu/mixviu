@@ -357,7 +357,8 @@ fn create_settings(path: &Path, json: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(json.as_bytes())?;
-    tmp.as_file().set_permissions(fs::Permissions::from_mode(0o644))?;
+    tmp.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o644))?;
     tmp.persist_noclobber(path).map_err(|e| e.error)?;
     Ok(())
 }
@@ -469,8 +470,14 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             serde_json::to_string_pretty(&default_settings()).unwrap()
         );
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
-        assert_eq!(serde_json::to_value(load_settings(&path)).unwrap(), expected);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert_eq!(
+            serde_json::to_value(load_settings(&path)).unwrap(),
+            expected
+        );
     }
 
     #[test]
