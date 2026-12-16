@@ -20,6 +20,9 @@ name = "av"
 path = "src/main.rs"
 
 [dependencies]
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["h264-encode", "h264-decode", "threads"] }
+craft-media = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["isobmff"] }
+craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["aac-encode", "aac-decode"] }
 media-audio = { path = "../../libraries/media/audio" }
 media-av1 = { path = "../../libraries/media/av1", features = ["asm"] }
 media-webm = { path = "../../libraries/media/webm" }
