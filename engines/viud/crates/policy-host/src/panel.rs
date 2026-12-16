@@ -148,7 +148,9 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
     {
         record_popup_focus(lp, popup);
     }
-    let target = id.and_then(|id| surface_of(lp, id)).map(|surface| surface.id());
+    let target = id
+        .and_then(|id| surface_of(lp, id))
+        .map(|surface| surface.id());
     let panels = &mut lp.inner.comp.panels;
     // Resynchronisation: a report lifts the exclusion; a conceal still owed
     // is owed again with a fresh grace.
@@ -228,7 +230,12 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         let human = (key.0.clone(), key.1.clone(), SeatKind::Human);
         let agent = (key.0.clone(), key.1.clone(), SeatKind::Agent);
         let human_clicked = panels.corner_focus.get(&human).is_some_and(|click| {
-            panels.corner_is_current(click, human.2, lp.state.keyboard_focus_serial, target.as_ref())
+            panels.corner_is_current(
+                click,
+                human.2,
+                lp.state.keyboard_focus_serial,
+                target.as_ref(),
+            )
         });
         let agent_clicked = panels.corner_focus.get(&agent).is_some_and(|click| {
             panels.corner_is_current(click, agent.2, lp.state.agent_keyboard_focus_serial, None)
@@ -520,7 +527,11 @@ fn service_panel_focus(lp: &mut Loop) {
         let click = click.filter(|click| {
             click.claimed
                 && click.layer.is_none_or(|expected| Some(expected) == layer)
-                && lp.inner.comp.panels.corner_is_current(click, claim.2, last_focus, target)
+                && lp
+                    .inner
+                    .comp
+                    .panels
+                    .corner_is_current(click, claim.2, last_focus, target)
         });
         let mapped = record
             .filter(|r| r.mapped())

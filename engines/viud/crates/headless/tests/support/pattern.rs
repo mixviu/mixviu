@@ -1009,7 +1009,10 @@ impl Pattern {
         let manager: ExtSessionLockManagerV1 = self.registry.bind(*n, *v, &self.queue.handle(), ());
         let lock = manager.lock(&self.queue.handle(), ());
         while !self.state.locked {
-            assert!(Instant::now() < deadline, "waiting for ext_session_lock_v1.locked");
+            assert!(
+                Instant::now() < deadline,
+                "waiting for ext_session_lock_v1.locked"
+            );
             self.pump();
             thread::sleep(Duration::from_millis(5));
         }

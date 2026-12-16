@@ -516,7 +516,10 @@ fn spawn_options(options: Options<'_>) -> Process {
     let fired = watchdog_fired.clone();
     let watchdog_deadline = Instant::now() + Duration::from_secs(45);
     let watchdog = thread::spawn(move || {
-        if stopped.recv_timeout(watchdog_deadline.saturating_duration_since(Instant::now())).is_err() {
+        if stopped
+            .recv_timeout(watchdog_deadline.saturating_duration_since(Instant::now()))
+            .is_err()
+        {
             fired.store(true, Ordering::SeqCst);
             dump_stacks(pid);
             // Break a stuck Wayland roundtrip too; never leave the child behind.

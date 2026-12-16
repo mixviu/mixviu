@@ -71,10 +71,7 @@ pub struct Panels {
     pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
     pub input_authority: BTreeMap<SurfaceId, (u64, Serial)>,
     /// Latest delivered input, including ordinary typing without a focus change.
-    pub latest_input: Option<(
-        Option<ObjectId>,
-        Serial,
-    )>,
+    pub latest_input: Option<(Option<ObjectId>, Serial)>,
     /// Entry is tentative until the first delivery; nested entries cannot reset it.
     /// Only one physical input is in flight at a time, routed synchronously.
     latest_input_pending: bool,
@@ -343,10 +340,17 @@ fn typing_in_the_focused_window_invalidates_a_corner_pin() {
         layer: None,
         claimed: true,
     };
-    assert!(comp.panels.corner_is_current(&click, SeatKind::Human, focus, None));
+    assert!(
+        comp.panels
+            .corner_is_current(&click, SeatKind::Human, focus, None)
+    );
     // A delivered keystroke advances the input serial without moving focus.
     note_routed_input(&mut comp, Serial::from(3));
-    assert!(!comp.panels.corner_is_current(&click, SeatKind::Human, focus, None));
+    assert!(
+        !comp
+            .panels
+            .corner_is_current(&click, SeatKind::Human, focus, None)
+    );
 }
 
 impl Panels {
@@ -360,9 +364,12 @@ impl Panels {
         // latest_input tracks the primary seat only.
         newer(click.serial, focus)
             && (seat != SeatKind::Human
-                || self.latest_input.as_ref().is_none_or(|(recipient, serial)| {
-                    (target.is_some() && recipient.as_ref() == target) || click.serial > *serial
-                }))
+                || self
+                    .latest_input
+                    .as_ref()
+                    .is_none_or(|(recipient, serial)| {
+                        (target.is_some() && recipient.as_ref() == target) || click.serial > *serial
+                    }))
     }
 
     pub(super) fn revoke_corner_focus(&mut self, id: SurfaceId) {
@@ -370,7 +377,11 @@ impl Panels {
             let ended = click.layer.is_some_and(|(layer, _)| layer == id);
             if ended && click.claimed {
                 let key = (output.clone(), edge.clone());
-                if self.focus_owed.get(&key).is_some_and(|claim| claim.2 == *seat) {
+                if self
+                    .focus_owed
+                    .get(&key)
+                    .is_some_and(|claim| claim.2 == *seat)
+                {
                     self.focus_owed.remove(&key);
                 }
             }

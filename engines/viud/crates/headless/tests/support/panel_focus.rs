@@ -90,14 +90,20 @@ fn expect_fixture_ack(process: &process::Process, opcode: u8, expected: &str) {
     let budget = process
         .before_watchdog(Duration::from_secs(8))
         .saturating_duration_since(Instant::now());
-    assert!(!budget.is_zero(), "watchdog deadline while waiting for {expected}");
+    assert!(
+        !budget.is_zero(),
+        "watchdog deadline while waiting for {expected}"
+    );
     let previous = control.read_timeout().unwrap();
     control.set_read_timeout(Some(budget)).unwrap();
     control.send(&[opcode]).unwrap();
     let mut ack = [0];
     let result = control.recv(&mut ack);
     control.set_read_timeout(previous).unwrap();
-    assert_eq!(result.unwrap_or_else(|error| panic!("waiting for {expected}: {error}")), 1);
+    assert_eq!(
+        result.unwrap_or_else(|error| panic!("waiting for {expected}: {error}")),
+        1
+    );
     assert_eq!(ack, [opcode], "waiting for {expected}");
 }
 
@@ -247,12 +253,21 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
     let keys = prior.state.keys;
     bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
     pump_patterns(&mut [&mut owner, &mut prior]);
-    assert!(prior.state.keys > keys, "keystroke missed the focused window");
+    assert!(
+        prior.state.keys > keys,
+        "keystroke missed the focused window"
+    );
     let enters = owner.state.keyboard_enters;
     reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned"})), 0);
-    assert_eq!(seats()["human"]["keyboard_focus"], before["human"]["keyboard_focus"]);
+    assert_eq!(
+        seats()["human"]["keyboard_focus"],
+        before["human"]["keyboard_focus"]
+    );
     pump_patterns(&mut [&mut owner, &mut prior]);
-    assert_eq!(owner.state.keyboard_enters, enters, "pin stole focus after typing");
+    assert_eq!(
+        owner.state.keyboard_enters, enters,
+        "pin stole focus after typing"
+    );
 
     reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
     corner_click();
@@ -265,9 +280,15 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
     replacement_role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
     replacement.commit();
     owner.roundtrip();
-    assert_eq!(seats()["human"]["keyboard_focus"], before["human"]["keyboard_focus"]);
+    assert_eq!(
+        seats()["human"]["keyboard_focus"],
+        before["human"]["keyboard_focus"]
+    );
     owner.roundtrip();
-    assert_eq!(owner.state.keyboard_enters, enters, "replacement inherited the corner click");
+    assert_eq!(
+        owner.state.keyboard_enters, enters,
+        "replacement inherited the corner click"
+    );
 }
 
 #[test]
@@ -868,7 +889,10 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     let enters = prior.state.keyboard_enters;
     expect_fixture_ack(&process, b'j', "panel B click and unmap before arbitration");
     prior.roundtrip();
-    assert!(prior.state.keyboard_enters > enters, "panel B teardown lost the lower window's return");
+    assert!(
+        prior.state.keyboard_enters > enters,
+        "panel B teardown lost the lower window's return"
+    );
     other_role.destroy();
     other_surface.destroy();
     top.roundtrip();
