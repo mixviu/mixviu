@@ -138,10 +138,19 @@ async fn structured_names_roundtrip_between_carddav_and_contactcard() {
         let parsed = davproto::vcard::parse_vcf(&text).unwrap();
         assert_eq!(parsed.data["name"]["components"], components);
 
+        let empty = f
+            .call(
+                "ContactCard/set",
+                json!({"update":{id:{"name/components":[]}}}),
+            )
+            .await;
+        assert_eq!(empty["notUpdated"][id]["type"], "invalidProperties");
+        assert_eq!(empty["notUpdated"][id]["properties"], json!(["name"]));
+        assert_eq!(empty["oldState"], empty["newState"]);
+
         // Replace a DAV-seeded name, then remove the components altogether.
         for replacement in [
             json!([{"kind":"given","value":"New;Zoë,山田"}]),
-            json!([]),
             Value::Null,
         ] {
             let edited = f
