@@ -633,6 +633,26 @@ fn merge_dav_contact(
     Ok(())
 }
 
+/// Record the DAV hrefs lost during a ContactCard update. Use the same
+/// transaction as the membership update and its changelog row.
+pub fn record_book_departures(
+    conn: &Connection,
+    change_id: i64,
+    uid: &str,
+    before: &serde_json::Map<String, serde_json::Value>,
+    after: &serde_json::Map<String, serde_json::Value>,
+) -> rusqlite::Result<()> {
+    for (book, member) in before {
+        if member == true && after.get(book).and_then(serde_json::Value::as_bool) != Some(true) {
+            conn.execute(
+                "INSERT INTO dav_contact_moves (change_id, collection_id, uid) VALUES (?1, ?2, ?3)",
+                params![change_id, book, uid],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn moved_contact_uids(
     conn: &Arc<Mutex<Connection>>,
     account: i32,
