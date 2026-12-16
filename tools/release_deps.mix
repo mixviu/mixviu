@@ -5,11 +5,11 @@
 -- pacman's job and differ between hosts (desk4's libinput links lua, the
 -- workers' does not), so listing them made staging host-dependent.
 -- glibc is the bootstrap prerequisite, not optional.
-fn profile($name)
-  return if contains(["mix", "mixd", "mix-mcp"], $name) then "server" else "desktop" end
+fn profile($binary)
+  return $binary.profile ?? (if contains(["mix", "mixd", "mix-mcp"], $binary.name) then "server" else "desktop" end)
 end
 fn derive($bin)
-  $packages = {schema:1, server:[], desktop:[]}
+  $packages = {schema:1, server:[], desktop:[], indexd:[]}
   $owners = {}
   for $b in load_data("tools/release-set.conf.mix").binaries
     $r = run_argv(["ldd", $bin .. "/" .. $b.name])
@@ -37,7 +37,7 @@ fn derive($bin)
         if not re_match($owner, '^[a-z0-9][a-z0-9@._+-]*$') then raise("RELEASE_DEPS", "invalid package owner for " .. $lib) end
         $owners[$lib] = $owner
       end
-      $pr = profile($b.name)
+      $pr = profile($b)
       if $owners[$lib] != "glibc" then $packages[$pr] = sort(unique(concat($packages[$pr], [$owners[$lib]]))) end
     end
   end
@@ -45,7 +45,7 @@ fn derive($bin)
 end
 fn check($bin, $conf)
   $derived = derive($bin)
-  for $pr in ["server", "desktop"]
+  for $pr in ["server", "desktop", "indexd"]
     for $pkg in $derived[$pr]
       if not contains($conf[$pr], $pkg) then raise("RELEASE_DEPS", $pr .. " requires unlisted Arch package " .. $pkg .. "; regenerate etc/release/deps.conf.mix on the release worker") end
     end
@@ -54,5 +54,5 @@ fn check($bin, $conf)
   return $derived
 end
 fn docs($conf)
-  return "<!-- release-deps:start -->\n## System packages\n\nGenerated from `etc/release/deps.conf.mix`. Arch x86_64 requires `glibc`\nand `openssh` for both profiles. Additional packages that provide the binaries'\ndirect dynamic libraries (pacman installs their own dependencies):\n\n- Server: " .. (if len($conf.server) == 0 then "none." else "`" .. join($conf.server, "`, `") .. "`." end) .. "\n- Desktop (in addition to server): `" .. join($conf.desktop, "`, `") .. "`.\n\nMesa supplies userspace graphics libraries; ensure the appropriate Mesa\ndrivers for the host GPU are installed and available to the desktop.\n<!-- release-deps:end -->"
+  return "<!-- release-deps:start -->\n## System packages\n\nGenerated from `etc/release/deps.conf.mix`. Arch x86_64 requires `glibc`\nand `openssh` for both profiles. Additional packages that provide the binaries'\ndirect dynamic libraries (pacman installs their own dependencies):\n\n- Server: " .. (if len($conf.server) == 0 then "none." else "`" .. join($conf.server, "`, `") .. "`." end) .. "\n- Desktop (in addition to server): `" .. join($conf.desktop, "`, `") .. "`.\n- Optional indexd: `" .. join($conf.indexd, "`, `") .. "`.\n\nMesa supplies userspace graphics libraries; ensure the appropriate Mesa\ndrivers for the host GPU are installed and available to the desktop.\n<!-- release-deps:end -->"
 end

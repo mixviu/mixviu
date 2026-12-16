@@ -31,10 +31,11 @@ end
 
 -- Preserve the template closure in apps.tar. Repository-relative sources do
 -- not exist on an installed host; the bundled manifest names its own copies.
-fn bundle($here, $dest)
+fn bundle($here, $dest, $include = fn($entry) = true)
   mkdir($dest .. "/sources", {parents: true})
   $files = []
   for $entry in entries($here)
+    if not $include($entry) then continue end
     $source = $here .. "/" .. $entry.source
     if not is_file($source) then raise("LAYOUT_SOURCE", "missing template " .. $source) end
     $name = "sources/" .. hash_sha256($entry.source) .. "-" .. basename($source)

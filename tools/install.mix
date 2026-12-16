@@ -4,8 +4,10 @@
 -- Every stop below raises CODE: message; the outer catch prints that one line
 -- and exits 1, so a newcomer sees the reason without a Mix traceback.
 try
-  $g = getopt(args(), {profile:{arg:true}, version:{arg:true}, from:{arg:true}, prefix:{arg:true}, extra:{arg:true}, agents:{}, "config-home":{arg:true}, trust:{arg:true}, "insecure-no-sig":{}, "skip-deps":{}, remove:{}, yes:{}})
-  if len($g.errors) != 0 or len($g.rest) != 0 then raise("USAGE", "install.mix --profile server|desktop [--version V|latest] [--from DIR] [--prefix P] [--trust FILE] [--insecure-no-sig --from DIR] [--skip-deps] [--remove] [--extra APP [--version TAG] [--remove] | --extra APP --agents [--config-home DIR] [--remove]] [--yes]") end
+  $g = getopt(args(), {profile:{arg:true}, version:{arg:true}, from:{arg:true}, prefix:{arg:true}, "with-indexd":{}, extra:{arg:true}, agents:{}, "config-home":{arg:true}, trust:{arg:true}, "insecure-no-sig":{}, "skip-deps":{}, remove:{}, yes:{}})
+  if len($g.errors) != 0 or len($g.rest) != 0 then raise("USAGE", "install.mix --profile server|desktop [--with-indexd] [--version V|latest] [--from DIR] [--prefix P] [--trust FILE] [--insecure-no-sig --from DIR] [--skip-deps] [--remove] [--extra APP [--version TAG] [--remove] | --extra APP --agents [--config-home DIR] [--remove]] [--yes]") end
+  $with_indexd = $g.opts["with-indexd"] ?? false
+  if $with_indexd and ($g.opts.extra != nil or $g.opts.remove) then raise("USAGE", "--with-indexd applies only when installing a MixViu profile") end
   $insecure = $g.opts["insecure-no-sig"] ?? false
   if $insecure then
     if $g.opts.from == nil then raise("SIGNATURE", "--insecure-no-sig requires --from DIR; never allowed for network installs") end
@@ -119,7 +121,7 @@ try
     remove_dir($versions)
     exit(0)
   end
-  $profile = $g.opts.profile ?? "server"
+  $profile = $g.opts.profile ?? (if $with_indexd and managed($p) then load_data($p .. "/.mixviu-install").profile else "server" end)
   if not contains(["server","desktop"],$profile) then raise("PROFILE", "use server or desktop") end
   $v = $g.opts.version ?? "latest"
   if $v != "latest" and not re_match($v,'^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid version") end
@@ -128,7 +130,7 @@ try
   -- refusal never leaves the new prefix already switched in.
   $link_mix = $p == "/opt/mix" and uid() == 0
   if $link_mix and is_file("/usr/local/bin/mix") and link_target("/usr/local/bin/mix") != "/opt/mix/bin/mix" then raise("LINK", "refusing to replace unrelated /usr/local/bin/mix") end
-  confirm_change("Install " .. $profile .. " " .. $v .. " at " .. $p .. "; keep previous versions in " .. $versions, $g.opts.yes ?? false)
+  confirm_change("Install " .. $profile .. (if $with_indexd then " with indexd" else "" end) .. " " .. $v .. " at " .. $p .. "; keep previous versions in " .. $versions, $g.opts.yes ?? false)
   $tmp = trim(run_argv_must(["mktemp","-d"]))
   try
     $local = $g.opts.from
@@ -155,6 +157,13 @@ try
     $v = $manifest.version
     if not re_match($v,'^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid manifest version") end
     $profiles = if $profile == "desktop" then ["server","desktop"] else ["server"] end
+    if $with_indexd then
+      $indexd_asset = "mixviu-indexd-" .. $v .. "-x86_64.tar.zst"
+      if not any(lines($sums), fn($l) = substr($l,66) == $indexd_asset) then
+        raise("INDEXD", "release " .. $v .. " has no indexd overlay; select a release that ships it with mix install.mix --with-indexd --version V")
+      end
+      push($profiles, "indexd")
+    end
     for $pr in $profiles
       $name = "mixviu-" .. $pr .. "-" .. $v .. "-x86_64.tar.zst"
       if $local != nil then copy($local .. "/" .. $name, $tmp .. "/" .. $name) else fetch($base .. $name, $tmp .. "/" .. $name) end
@@ -171,6 +180,7 @@ try
       $deps = load_data($tmp .. "/server/etc/release/deps.conf.mix")
       $packages = $deps.server
       if $profile == "desktop" then $packages = concat($packages, $deps.desktop) end
+      if $with_indexd then $packages = concat($packages, $deps.indexd) end
       $packages = sort(unique($packages))
       for $pkg in $packages
         if not re_match($pkg,'^[a-z0-9][a-z0-9@._+-]*$') then raise("DEPS", "invalid system package name") end
@@ -202,11 +212,16 @@ try
       remove($dest .. "/bin/" .. $name)
       symlink("mixd",$dest .. "/bin/" .. $name)
     end
-    write_file($dest .. "/.mixviu-install", data_encode({version:$v,profile:$profile},true))
+    write_file($dest .. "/.mixviu-install", data_encode({version:$v,profile:$profile,indexd:$with_indexd},true))
     symlink($dest,$p .. ".new-" .. to_string(pid()))
     run_argv_must(["mv","-Tf",$p .. ".new-" .. to_string(pid()),$p])
     if $link_mix and link_target("/usr/local/bin/mix") == nil then symlink("/opt/mix/bin/mix","/usr/local/bin/mix") end
     print("Installed " .. $v .. ". Set PATH=" .. $p .. "/bin:$PATH and MIX_PREFIX=" .. $p)
+    if $with_indexd then
+      print("Installed indexd and its unit template in " .. $p .. "/share/mixviu/units/indexd.service")
+    elif not contains($manifest.personalities, "indexd") then
+      print("Optional indexd is available with: mix install.mix --with-indexd")
+    end
   catch $message, $error
     remove_dir($tmp); raise($error.code,$message)
   end

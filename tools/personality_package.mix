@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Bounded checks of the release bundle's raw units and real argv[0] dispatch.
 $units = require("bundle_units.mix")
-fn check($service, $argv)
+fn check($service, $argv, $standalone = false)
   if len($argv) < 1 or len($argv) > 2 then
-    raise("USAGE", "package_test.mix PATH_TO_BUILT_MIXD [BUNDLED_UNITS_DIR]")
+    raise("USAGE", "package_test.mix PATH_TO_BUILT_BINARY [BUNDLED_UNITS_DIR]")
   end
   $binary = realpath($argv[0]) ?? raise("MISSING_BINARY", $argv[0])
   $version = toml_parse(read_file("Cargo.toml")).workspace.package.version
@@ -14,16 +14,18 @@ fn check($service, $argv)
   try
     $units.install($case, $paths)
     $shipped = if len($argv) == 2 then realpath($argv[1]) ?? raise("PACKAGE_UNIT", "missing bundled units directory") else $case .. "/share/mixviu/units" end
-    -- Same symlink naming as the installer; never execute a standalone daemon.
-    $link = $case .. "/bin/" .. $service
-    symlink($binary, $link)
-    $r = run_argv([$link, "--version", "--json"], {timeout: 1})
+    $exe = $binary
+    if not $standalone then
+      $exe = $case .. "/bin/" .. $service
+      symlink($binary, $exe)
+    end
+    $r = run_argv([$exe, "--version", "--json"], {timeout: 1})
     if not $r.ok then raise("PACKAGE_IDENTITY", $service .. " version invocation failed: " .. $r.stderr) end
     $identity = json_parse($r.stdout)
     if $identity.component != $service or $identity.version != $version then
       raise("PACKAGE_IDENTITY", $service .. " expected component/version " .. $service .. "/" .. $version .. ", got " .. json_encode($identity))
     end
-    $listed = lines(trim(run_argv_must([$binary, "--personalities"], {timeout: 1})))
+    $listed = if $standalone then [$service .. " " .. $version] else lines(trim(run_argv_must([$binary, "--personalities"], {timeout: 1}))) end
     $checked = []
     for $source in $paths
       $name = basename($source)
@@ -50,8 +52,10 @@ fn check($service, $argv)
         raise("PACKAGE_EXECSTART", $name .. " names unavailable personality " .. $personality)
       end
       if contains($checked, $personality) then continue end
-      $exe = $case .. "/bin/" .. $personality
-      if not is_file($exe) then symlink($binary, $exe) end
+      if not $standalone then
+        $exe = $case .. "/bin/" .. $personality
+        if not is_file($exe) then symlink($binary, $exe) end
+      end
       $r = run_argv([$exe, "--version", "--json"], {timeout: 1})
       if not $r.ok then raise("PACKAGE_EXECSTART", $name .. " personality dispatch failed") end
       $actual = json_parse($r.stdout)
@@ -60,7 +64,7 @@ fn check($service, $argv)
       end
       push($checked, $personality)
     end
-    print($service .. " package: mixd identity, installed unit bytes and ExecStart dispatch passed")
+    print($service .. " package: binary identity, installed unit bytes and ExecStart dispatch passed")
   finally
     remove_dir($case)
   end

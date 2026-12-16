@@ -63,6 +63,7 @@ try
   copy($tmp .. "/assets/revoked_signers",$tmp .. "/pinned/revoked_signers")
   invoke($mix,[$tmp .. "/pinned/install.mix","--from",$tmp .. "/assets","--prefix",$tmp .. "/prefix","--yes","--profile","server"])
   if not is_file($tmp .. "/prefix/bin/mix") or is_file($tmp .. "/prefix/bin/viu") or read_link($tmp .. "/prefix/bin/noded") != "mixd" then raise("TEST","server layout") end
+  if exists($tmp .. "/prefix/bin/indexd") or exists($tmp .. "/prefix/share/mixviu/units/indexd.service") then raise("TEST","server installed indexd by default") end
   $previous = read_link($tmp .. "/prefix")
   write_file($tmp .. "/missing", "missing")
   $r = run_argv(concat([$mix],concat($install,["--profile","desktop"])))
@@ -70,6 +71,12 @@ try
   invoke($mix,concat($install,["--profile","desktop","--skip-deps"]))
   remove($tmp .. "/missing")
   if not is_file($tmp .. "/prefix/bin/viu") or not is_file($previous .. "/bin/mix") or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","desktop upgrade") end
+  if exists($tmp .. "/prefix/bin/indexd") or exists($tmp .. "/prefix/share/mixviu/units/indexd.service") then raise("TEST","desktop installed indexd by default") end
+  invoke($mix,concat($install,["--with-indexd"]))
+  if read_file($tmp .. "/prefix/bin/indexd") != "fixture indexd" or stat($tmp .. "/prefix/bin/indexd",{follow_symlinks:false}).is_symlink or not is_file($tmp .. "/prefix/bin/viu") then raise("TEST","indexd overlay did not preserve the desktop or install the standalone binary") end
+  for $name in ["indexd.service","indexd.sysusers.conf","indexd.tmpfiles.conf"]
+    if not is_file($tmp .. "/prefix/share/mixviu/units/" .. $name) then raise("TEST","indexd overlay missing " .. $name) end
+  end
   -- Correctly signed but ambiguous checksum lists are still refused.
   $entry = filter(lines($sums),fn($l)=ends_with($l,"  mixviu-server-1.0.0-preview.1-x86_64.tar.zst"))[0]
   write_file($tmp .. "/assets/SHA256SUMS",$sums .. $entry .. "\n")

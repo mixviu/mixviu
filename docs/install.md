@@ -60,6 +60,13 @@ Installation puts unit templates under `share/mixviu/units`; it does not
 enable services or start a session. Review and configure the templates before
 enabling them. Their `@{prefix}` placeholders need your chosen prefix.
 
+Install optional semantic indexing with `mix install.mix --with-indexd`.
+Use the same version and prefix options as your base install. The installer
+downloads the signed indexd overlay and installs the standalone binary,
+`indexd.service`, its sysusers and tmpfiles templates, and an example config.
+Keep `--with-indexd` on upgrades of an indexing node. See the
+[indexd setup](../services/indexd/README.md) before enabling the service.
+
 Re-run the command to upgrade. Versions remain in `<prefix>.versions`, and
 the prefix link switches after verification and extraction succeed. Keep
 your configuration and data outside these immutable version directories.
@@ -162,6 +169,7 @@ direct dynamic libraries (pacman installs their own dependencies):
 
 - Server: `libgcc`.
 - Desktop (in addition to server): `libgcc`, `libinput`, `libpipewire`, `libstdc++`, `libxkbcommon`, `mesa`, `pixman`, `seatd`, `systemd-libs`.
+- Optional indexd: `libgcc`.
 
 Mesa supplies userspace graphics libraries; ensure the appropriate Mesa
 drivers for the host GPU are installed and available to the desktop.
