@@ -461,7 +461,11 @@ mod tests {
     fn large_name_preserves_component_order_and_extended_values() {
         let surnames: Vec<_> = (0..6_000).map(|n| format!("Surname{n}")).collect();
         let extended: Vec<_> = surnames.iter().skip(1).step_by(2).rev().cloned().collect();
-        let name = format!("{};Ava;;;PhD,Jr.;{};Jr.", surnames.join(","), extended.join(","));
+        let name = format!(
+            "{};Ava;;;PhD,Jr.;{};Jr.",
+            surnames.join(","),
+            extended.join(",")
+        );
         let component = |kind: &str, value: &str| serde_json::json!({"kind":kind,"value":value});
         let expected: Vec<_> = surnames
             .iter()
