@@ -818,7 +818,9 @@ fn render(
     let (rows, cols, _) = grid_header(&c.data(id)?)?;
     let tile_count = (rows * cols) as usize;
     if tile_count > MAX_GRID_TILES {
-        return Err(bad(format!("grid tile count exceeds the {MAX_GRID_TILES}-tile limit")));
+        return Err(bad(format!(
+            "grid tile count exceeds the {MAX_GRID_TILES}-tile limit"
+        )));
     }
     let tiles: Vec<_> = c.refs_from(*b"dimg", id).take(tile_count + 1).collect();
     if tiles.len() != tile_count {
@@ -843,9 +845,7 @@ fn render(
         ));
     }
     let tile_pixels = u64::from(tile_w) * u64::from(tile_h);
-    if tile_pixels * tile_count as u64
-        > GRID_PIXEL_FACTOR * canvas.w as u64 * canvas.h as u64
-    {
+    if tile_pixels * tile_count as u64 > GRID_PIXEL_FACTOR * canvas.w as u64 * canvas.h as u64 {
         return Err(bad(
             "grid tiles exceed the decoded-pixel budget of four times the canvas area",
         ));
@@ -1255,9 +1255,16 @@ mod tests {
     }
 
     fn tile_payload() -> Vec<u8> {
-        super::super::av1_image(16, 16, false, 80, |_, plane| {
-            if plane == 0 { 100 } else { 128 }
-        }).unwrap()
+        super::super::av1_image(
+            16,
+            16,
+            false,
+            80,
+            |_, plane| {
+                if plane == 0 { 100 } else { 128 }
+            },
+        )
+        .unwrap()
     }
 
     #[test]

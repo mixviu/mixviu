@@ -295,7 +295,10 @@ mod tests {
         let picture = decode_still(&[], bytes, 32, 32 * 32).unwrap();
         assert_eq!((picture.width, picture.height), (32, 32));
         let error = decode_still(&[], bytes, 31, 32 * 32).err().unwrap();
-        assert_eq!(error.0, "UNSUPPORTED_AV1_SEQUENCE: exceeds still image limits");
+        assert_eq!(
+            error.0,
+            "UNSUPPORTED_AV1_SEQUENCE: exceeds still image limits"
+        );
     }
 
     #[test]
