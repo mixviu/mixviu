@@ -534,8 +534,21 @@ try
     if call("comp", "fake.clear", "{}").rc == 0 then break end
     sleep(0.005)
   end
-  -- A reachable comp with no owned window must neither duplicate nor stop
+  $actions = call("apps", "apps.actions", "{}")
+  $launch = filter($actions.result.actions, fn($row) = $row.id == "apps.launch")
+  check($actions.rc == 0 and len($launch) == 1, "apps.actions advertises launch")
+  $id_args = $launch[0].schema.oneOf[0].properties
+  for $field in ["workspace", "output", "placement", "slot"]
+    check(has_key($id_args.place.properties, $field), "launch place schema missing " .. $field)
+  end
   $before = len(call("comp", "fake.expected", "{}").result)
+  for $verb in ["apps.launch", "apps.start"]
+    for $args in [{id: "plain", workspace: 3}, {id: "plain", output: "example-output"}]
+      $refused = call("apps", $verb, json_encode($args))
+      check($refused.rc == 10 and $refused.result.error == "invalid_args", $verb .. " must refuse top-level placement")
+      check(contains($refused.result.hint, "place: {workspace: 3}") and contains($refused.result.hint, 'place: {output: "example-output"}'), $verb .. " missing nested placement hint")
+    end
+  end
   $r = call("apps", "apps.launch", json_encode({id: "plain", place: {workspace: 4, placement: "maximized"}}))
   check($r.rc == 0 and $r.result.place.status == "pending", "launch placement status")
   $expected = call("comp", "fake.expected", "{}").result
@@ -564,6 +577,7 @@ try
     check(len(call("comp", "fake.expected", "{}").result) == $before_restore + 1, $verb .. " refuses unknown key before expect")
     check(not is_file($tmp .. "/launched-restore-recorder"), $verb .. " refuses unknown key before spawn")
   end
+  -- A reachable comp with no owned window must neither duplicate nor stop
   -- the handle on toggle. Explicit stop must TERM immediately, not at 40%.
   $r = call("apps", "apps.start", json_encode({id: "hold"}))
   check($r.rc == 0, "start windowless fixture")
