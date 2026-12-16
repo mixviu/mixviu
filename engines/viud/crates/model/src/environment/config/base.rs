@@ -301,6 +301,7 @@ pub fn config_file_arg(args: impl Iterator<Item = String>) -> Option<String> {
 /// `main()` (before logging, which reads `log_level`). Creates a missing file
 /// with defaults. Panics if the file cannot be loaded or created, or a required
 /// field is missing or invalid.
+/// Deleting the file causes it to be recreated and logged on the next start.
 pub fn init() {
     let mut parsed = load_settings(&resolve_path());
     if let Some(node) = SCANOUT_OVERRIDE.get() {
@@ -324,7 +325,7 @@ fn load_settings(path: &Path) -> Environment {
                     eprintln!("Created default settings file {}", path.display());
                     Ok(defaults)
                 }
-                // Another process may have created the file since our first read.
+                // Re-read the path if creation found an existing entry.
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => fs::read_to_string(path),
                 Err(e) => panic!("cannot create settings file {}: {e}.", path.display()),
             }
@@ -359,8 +360,9 @@ fn create_settings(path: &Path, json: &str) -> io::Result<()> {
     tmp.write_all(json.as_bytes())?;
     tmp.as_file()
         .set_permissions(fs::Permissions::from_mode(0o644))?;
+    tmp.as_file().sync_all()?;
     tmp.persist_noclobber(path).map_err(|e| e.error)?;
-    Ok(())
+    fs::File::open(dir)?.sync_all()
 }
 
 /// Install an already-built environment instead of reading the settings file:
@@ -455,8 +457,9 @@ pub fn save(env: &Environment) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{default_settings, load_settings};
+    use super::{create_settings, default_settings, load_settings};
     use std::fs;
+    use std::io::ErrorKind;
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -478,6 +481,23 @@ mod tests {
             serde_json::to_value(load_settings(&path)).unwrap(),
             expected
         );
+    }
+
+    #[test]
+    fn losing_creation_race_preserves_existing_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("viud.json");
+        let mut existing = default_settings();
+        existing.desktop_name = "Existing desktop".into();
+        let existing_json = serde_json::to_vec(&existing).unwrap();
+        fs::write(&path, &existing_json).unwrap();
+
+        let defaults = serde_json::to_string_pretty(&default_settings()).unwrap();
+        let error = create_settings(&path, &defaults).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), existing_json);
+        assert_eq!(load_settings(&path).desktop_name, existing.desktop_name);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
