@@ -111,7 +111,8 @@ impl ChangePlan {
                 .filter(|(k, _)| {
                     k.starts_with("window.")
                         || k.starts_with("shell.")
-                        || (shell && (k.starts_with("agent_seat.") || k.as_str() == "windows.rules"))
+                        || (shell
+                            && (k.starts_with("agent_seat.") || k.as_str() == "windows.rules"))
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()
