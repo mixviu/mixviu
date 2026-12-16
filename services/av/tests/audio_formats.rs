@@ -440,7 +440,6 @@ fn render_audio_options_offer_a_working_audio_command() {
     assert!(
         diagnostic.contains("--title is an audio option. av render does not write audio tags.")
     );
-    assert!(diagnostic.contains("The alternative requires an audio timeline."));
     refusal_hint(
         refused,
         "av audio audio.json --out mix.mp3 --title Coast --json",
@@ -525,6 +524,11 @@ fn foreign_ogg_opus_names_the_unsupported_format() {
         );
         refusal_hint(result, "ffmpeg -i foreign.ogg foreign.wav");
     }
+    fs::rename(root.path().join("foreign.ogg"), root.path().join("-i.ogg")).unwrap();
+    refusal_hint(
+        run(root.path(), &["decode", "-i.ogg", "--json"]),
+        "ffmpeg -i './-i.ogg' './-i.wav'",
+    );
 }
 
 #[test]
@@ -619,6 +623,7 @@ fn id3_versions_and_mp3_trailers() {
     let mut legacy = [0; 128];
     legacy[..9].copy_from_slice(b"TAGLegacy");
     id3v22.extend(legacy);
+    id3v22.extend([0; 192]);
     fs::write(root.join("v22.mp3"), id3v22).unwrap();
     let probe = receipt(run(root, &["probe", "v22.mp3"]));
     assert_eq!(probe["tags"]["title"], "Legacy");

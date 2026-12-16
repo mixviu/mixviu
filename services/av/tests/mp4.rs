@@ -537,7 +537,9 @@ fn audio_m4a_masters_probes_and_decodes() {
             < 1e-6
     );
 
-    let edit = movie.tracks[0].edits[0];
+    let &[edit] = movie.tracks[0].edits.as_slice() else {
+        panic!("expected one media edit on the decoded AAC fixture");
+    };
     let gap = isobmff::Edit {
         segment_duration: 480,
         media_time: -1,
@@ -607,6 +609,16 @@ fn audio_m4a_masters_probes_and_decodes() {
     assert!(nested_hint["hint"]["command"].as_str().unwrap().contains(
         "nested/segments.m4a.rewritten.mp4 && av decode nested/segments.m4a.rewritten.mp4"
     ));
+    let bare = refusal(
+        root,
+        &["decode", "nested/segments.m4a", "--json"],
+        "unsupported AAC edit list",
+    );
+    let bare_hint: Value = serde_json::from_slice(&bare.stdout).unwrap();
+    assert_eq!(
+        bare_hint["hint"]["command"],
+        "ffmpeg -ignore_editlist 1 -i nested/segments.m4a -c copy -use_editlist 0 nested/segments.m4a.rewritten.mp4 && av decode nested/segments.m4a.rewritten.mp4 --wav nested/segments.wav --json"
+    );
     assert!(
         command.contains("segments.m4a")
             && command.contains("&& av decode")
@@ -628,6 +640,29 @@ fn audio_m4a_masters_probes_and_decodes() {
             "segments.wav",
         ],
     ));
+}
+
+#[test]
+fn video_timeline_with_audio_options_retries_render() {
+    let root = fixture();
+    let error = refusal(
+        root.path(),
+        &[
+            "render",
+            "timeline.json",
+            "--out",
+            "video.mp4",
+            "--title",
+            "Title",
+            "--json",
+        ],
+        "av render does not write audio tags",
+    );
+    let hint: Value = serde_json::from_slice(&error.stdout).unwrap();
+    assert_eq!(
+        hint["hint"]["command"],
+        "av render timeline.json --out video.mp4 --json"
+    );
 }
 
 #[test]
@@ -745,6 +780,41 @@ fn refusal(root: &std::path::Path, args: &[&str], reason: &str) -> std::process:
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains(reason), "{stderr}");
     output
+}
+
+#[test]
+fn mp4_preflight_caps_edit_and_group_description_entries() {
+    fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        [&((8 + body.len()) as u32).to_be_bytes(), &kind[..], body].concat()
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("nested")).unwrap();
+    let input = "nested/tables.mp4";
+    let ftyp = boxed(b"ftyp", b"isom\0\0\0\0isom");
+    let mut elst = [0, 0, 0, 0, 0, 0, 0, 17].to_vec();
+    elst.extend([0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0].repeat(17));
+    let edts = boxed(b"edts", &boxed(b"elst", &elst));
+    let mut sgpd = b"\x01\0\0\0roll\0\0\0\x02\0\0\x01\x01".to_vec();
+    sgpd.extend([0xff, 0xff].repeat(257));
+    let stbl = boxed(b"stbl", &boxed(b"sgpd", &sgpd));
+    let mdia = boxed(b"mdia", &boxed(b"minf", &stbl));
+
+    // Only the targeted tables are needed. Refusal must precede demux.
+    for (track, reason) in [
+        (edts, "elst box has 17 entries, exceeding the cap of 16"),
+        (mdia, "sgpd box has 257 entries, exceeding the cap of 256"),
+    ] {
+        let moov = boxed(b"moov", &boxed(b"trak", &track));
+        fs::write(root.path().join(input), [&ftyp[..], &moov].concat()).unwrap();
+        for verb in ["probe", "decode"] {
+            let refused = refusal(root.path(), &[verb, input, "--json"], reason);
+            let hint: Value = serde_json::from_slice(&refused.stdout).unwrap();
+            assert!(hint["hint"]["command"].as_str().unwrap().starts_with(
+                "ffmpeg -ignore_editlist 1 -i nested/tables.mp4 -c copy -use_editlist 0 nested/tables.mp4.rewritten.mp4"
+            ));
+        }
+    }
 }
 
 #[test]

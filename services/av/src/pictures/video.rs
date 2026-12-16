@@ -13,6 +13,7 @@ use std::{
 
 const SECOND: u64 = 1_000_000_000;
 const MAX_OUTPUT_FRAMES: usize = 10_000;
+const FRAME_BATCH: usize = 64;
 const MAX_SLIDES: usize = 256;
 
 #[derive(Debug)]
@@ -119,19 +120,17 @@ fn picture(frame: &media_av1::DecodedFrame) -> Result<Image> {
     Ok(image)
 }
 
-fn video_hint(command: &str, args: &Args, input: &Path, output: &Path) -> String {
-    hint::video(input, |video| {
-        let mut argv = vec![
-            OsString::from("av"),
-            command.into(),
-            video.into(),
-            output.into(),
-        ];
-        for (key, value) in &args.options {
-            argv.extend([key.into(), value.clone()]);
-        }
-        hint::command(argv)
-    })
+fn extract_command(command: &str, args: &Args, input: &Path, output: &Path) -> String {
+    let mut argv = vec![
+        OsString::from("av"),
+        command.into(),
+        input.into(),
+        output.into(),
+    ];
+    for (key, value) in &args.options {
+        argv.extend([key.into(), value.clone()]);
+    }
+    hint::command(argv)
 }
 
 pub fn extract(command: &str, args: &Args) -> Result<u8> {
@@ -232,6 +231,12 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
             let mut pending = Pending::new(&path)?;
             still::encode(&mut pending.file, &image, format, 80, false)?;
             files.push(pending);
+            // Keep only one batch open. Earlier committed batches survive a
+            // later failure. Pending rolls back files from an uncommitted batch.
+            if files.len() == FRAME_BATCH {
+                publish(&mut files)?;
+                files.clear();
+            }
         }
         count += 1;
         Ok(())
@@ -275,7 +280,15 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
             } else {
                 format!("{error}. av takes AV1 WebM or H.264 MP4 for this job. Use ffmpeg first.")
             };
-            return hint::refuse(message, video_hint(command, args, input, output));
+            return hint::refuse(
+                message,
+                hint::video(input, |path| extract_command(command, args, path, output)),
+            );
+        }
+        Err(error) if !found => {
+            return decode::mp4_rewrite(Err(error), input, |path| {
+                Some(extract_command(command, args, path, output))
+            });
         }
         other => {
             other?;

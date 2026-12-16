@@ -301,8 +301,8 @@ pub(super) enum Samples<'a> {
 impl Samples<'_> {
     pub(super) fn frames(&self) -> usize {
         match self {
-            Self::Float(planes) => planes[0].len(),
-            Self::Int(planes) => planes[0].len(),
+            Self::Float(planes) => planes.first().map_or(0, Vec::len),
+            Self::Int(planes) => planes.first().map_or(0, Vec::len),
         }
     }
 }
@@ -505,6 +505,9 @@ impl<'a> Source<'a> {
                 let [id, comment, setup, ..] = stream.headers.as_slice() else {
                     return Err("Ogg: missing Vorbis headers".into());
                 };
+                if timing.starts.len() != stream.packets.len() {
+                    return Err("Ogg: Vorbis timing count differs from packet count".into());
+                }
                 let mut decoder = vorbis::decoder::Decoder::new(id, comment, setup)?;
                 let mut packet = Vec::new();
                 let mut frames = 0;

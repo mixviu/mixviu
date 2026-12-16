@@ -7,6 +7,38 @@ use std::{fs::File, os::unix::fs::FileExt};
 const MAX_SAMPLES: u64 = 1_000_000;
 const MAX_TRACKS: u32 = 256;
 const MAX_BOXES: u32 = 250_000;
+const MAX_EDITS: u32 = 16;
+const MAX_GROUP_DESCRIPTIONS: u32 = 256;
+// Multiple sgpd boxes on a track can have different grouping types.
+const MAX_TOTAL_GROUP_DESCRIPTIONS: u32 = MAX_TRACKS * MAX_GROUP_DESCRIPTIONS;
+
+#[derive(Debug)]
+pub(in crate::decode) struct EntryLimit {
+    kind: &'static str,
+    count: u32,
+    cap: u32,
+    total: bool,
+}
+
+impl std::fmt::Display for EntryLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.total {
+            write!(
+                f,
+                "MP4: {} boxes have at least {} entries in total, exceeding the file cap of {}",
+                self.kind, self.count, self.cap
+            )
+        } else {
+            write!(
+                f,
+                "MP4: {} box has {} entries, exceeding the cap of {}",
+                self.kind, self.count, self.cap
+            )
+        }
+    }
+}
+
+impl std::error::Error for EntryLimit {}
 
 pub(super) fn check(file: &File, len: u64) -> Result<()> {
     Scan {
@@ -15,6 +47,7 @@ pub(super) fn check(file: &File, len: u64) -> Result<()> {
         samples_left: sample_limit(len),
         tracks: 0,
         boxes_left: MAX_BOXES,
+        group_descriptions: 0,
     }
     .boxes(*b"root", 0, len)
 }
@@ -30,6 +63,7 @@ struct Scan<'a> {
     samples_left: u64,
     tracks: u32,
     boxes_left: u32,
+    group_descriptions: u32,
 }
 
 impl Scan<'_> {
@@ -64,14 +98,60 @@ impl Scan<'_> {
                     self.boxes(kind, body, pos)?;
                 }
                 (b"root", b"moov" | b"moof")
-                | (b"trak", b"mdia")
+                | (b"trak", b"mdia" | b"edts")
                 | (b"mdia", b"minf")
                 | (b"minf", b"stbl")
                 | (b"moof", b"traf") => self.boxes(kind, body, pos)?,
                 (b"stbl", b"stsz" | b"stz2" | b"stts" | b"ctts") | (b"traf", b"trun") => {
                     self.table(kind, body, pos - body)?;
                 }
+                (b"edts", b"elst") | (b"stbl", b"sgpd") => {
+                    self.check_entry_count(kind, body, pos - body)?;
+                }
                 _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn check_entry_count(&mut self, kind: [u8; 4], body: u64, len: u64) -> Result<()> {
+        let (name, cap, offset) = if &kind == b"elst" {
+            ("elst", MAX_EDITS, 4)
+        } else {
+            let mut version = [0];
+            if len == 0 {
+                return Err("MP4: truncated sgpd box".into());
+            }
+            self.file.read_exact_at(&mut version, body)?;
+            // FullBox header, grouping type, then versioned default fields.
+            let offset = 8 + 4 * u64::from(version[0].min(2));
+            ("sgpd", MAX_GROUP_DESCRIPTIONS, offset)
+        };
+        if len < offset + 4 {
+            return Err(format!("MP4: truncated {name} box").into());
+        }
+        let mut count = [0; 4];
+        self.file.read_exact_at(&mut count, body + offset)?;
+        let count = u32::from_be_bytes(count);
+        if count > cap {
+            return Err(EntryLimit {
+                kind: name,
+                count,
+                cap,
+                total: false,
+            }
+            .into());
+        }
+        if &kind == b"sgpd" {
+            self.group_descriptions += count;
+            if self.group_descriptions > MAX_TOTAL_GROUP_DESCRIPTIONS {
+                return Err(EntryLimit {
+                    kind: name,
+                    count: self.group_descriptions,
+                    cap: MAX_TOTAL_GROUP_DESCRIPTIONS,
+                    total: true,
+                }
+                .into());
             }
         }
         Ok(())

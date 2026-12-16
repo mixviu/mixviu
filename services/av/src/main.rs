@@ -255,12 +255,21 @@ fn main() -> ExitCode {
                     } else {
                         "does not write audio tags"
                     };
-                    (
-                        option_ext.unwrap_or("mp3"),
-                        format!(
-                            "{flag} is an audio option. av render {action}. The alternative requires an audio timeline."
-                        ),
-                    )
+                    let reason = format!("{flag} is an audio option. av render {action}.");
+                    let audio_timeline = plain
+                        .first()
+                        .and_then(|path| std::fs::File::open(path).ok())
+                        .and_then(|file| {
+                            serde_json::from_reader::<_, media_audio::timeline::Timeline>(
+                                io::BufReader::new(file),
+                            )
+                            .ok()
+                        })
+                        .is_some_and(|timeline| timeline.validate().is_ok());
+                    if !audio_timeline {
+                        return hint::refuse(reason, retry());
+                    }
+                    (option_ext.unwrap_or("mp3"), reason)
                 }
                 Some(needed) if ext != Some(needed) => {
                     (needed, format!("{flag} requires .{needed} output"))
