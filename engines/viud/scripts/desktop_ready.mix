@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Run as the session user with the session's environment and native Bus.
+$check = require("lib/desktop_readiness.mix")
+$io = require("lib/scenes_io.mix")
+$host = env("SCENE_HOST","shell")
+$dir = trim(run_argv_must(["mktemp","-d",env("MIX_VAR") .. "/.desk-check.XXXXXX"]))
+$path = $dir .. "/frame.ppm"
+fn capture_full_frame()
+  $io.rpc("comp","comp.capture.frame",{format:"ppm",path:$path,cursor:false})
+  try
+    return $check.frame_kind(read_file_bytes($path,134217729))
+  catch $message
+    raise("DESK_FRAME",$message,{command:"comp.capture.frame"})
+  end
+end
+$problem = nil
+try
+  $deadline = monotonic() + 25
+  loop
+    try
+      $problem = $check.check_desktop($host,$io.rpc,fn()=capture_full_frame())
+    catch $message,$error
+      $details = $error.details ?? {}
+      $problem = ($details.command ?? "desktop probe") .. " failed: " .. $message
+      if type($details.upstream) == "map" and $details.upstream.message != nil then $problem = $problem .. " (" .. $details.upstream.message .. ")" end
+    end
+    if $problem == nil or monotonic() >= $deadline then break end
+    sleep(1)
+  end
+finally
+  remove_dir($dir)
+end
+if $problem != nil then
+  eprint($problem)
+  exit(1)
+end
+print("Top bar visible and full-frame capture contains more than one colour")

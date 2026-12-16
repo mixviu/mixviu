@@ -51,6 +51,11 @@ The plan lists three omissions:
   libinput handle the trial's keyboard and pointer.
 
 XWayland is disabled, matching the desk install's native Wayland setup.
+The desktop service seeds the factory scenes on first start. The trial
+reports a ready desk after the guest Bus confirms a visible top bar and a
+full-frame capture shows more than one colour with the pointer excluded.
+If either check fails, the script prints the failing check and the guest
+journal command.
 
 No browser is preinstalled. Setup installs `gtk3` and `alsa-lib` inside the
 machine so Firefox's one-click Install can work. The dry run reports their

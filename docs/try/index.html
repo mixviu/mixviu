@@ -521,6 +521,41 @@ fn ensure_device_groups($root,$gids,$create)
   return $selected
 end
 
+fn ensure_device_membership($groups,$read,$add)
+  $current = $read()
+  $missing = filter(sort(keys($groups)),fn($gid)=not contains($current,$gid))
+  if len($missing) == 0 then return end
+  $add(map($missing,fn($gid)=$groups[$gid]))
+  $current = $read()
+  if not all(keys($groups),fn($gid)=contains($current,$gid)) then
+    refuse(&quot;GROUPS&quot;,&quot;The desktop user is missing guest device groups. Check with sudo systemd-nspawn --register=no --settings=no -D /var/lib/machines/mixviu-try -- id -G mix&quot;)
+  end
+end
+
+fn session_journal($machine,$vt)
+  $instance = &quot;@&quot; .. to_string($vt)
+  $units = [&quot;session&quot; .. $instance .. &quot;.target&quot;]
+  for $name in [&quot;viud&quot;,&quot;noded&quot;,&quot;seatd&quot;,&quot;scenes&quot;,&quot;viu-host&quot;,&quot;editd&quot;,&quot;apps&quot;] push($units,$name .. $instance .. &quot;.service&quot;) end
+  return &quot;sudo journalctl -M &quot; .. $machine .. &quot; -b --no-pager -u &quot; .. join($units,&quot; -u &quot;)
+end
+
+fn desktop_probe($machine,$vt,$query)
+  return $query([&quot;systemd-run&quot;,&quot;-M&quot;,$machine,&quot;--quiet&quot;,&quot;--wait&quot;,&quot;--pipe&quot;,&quot;--collect&quot;,&quot;--property=User=mix&quot;,
+    &quot;--property=RuntimeMaxSec=45s&quot;,&quot;--property=EnvironmentFile=/etc/mix/session/&quot; .. to_string($vt) .. &quot;.env&quot;,
+    &quot;/opt/mix/bin/mix&quot;,&quot;--serve&quot;,&quot;/opt/mix/share/viud/scripts/desktop_ready.mix&quot;,&quot;--name&quot;,&quot;try-readiness-&quot; .. substr(uuid(),0,8)])
+end
+
+fn desktop_probe_error($r,$machine,$vt)
+  $detail = trim($r.stderr ?? &quot;&quot;)
+  if $detail == &quot;&quot; then $detail = trim($r.stdout ?? &quot;&quot;) end
+  if $detail == &quot;&quot; then $detail = &quot;The guest desktop probe did not complete.&quot; end
+  return $detail .. &quot; Inspect with &quot; .. session_journal($machine,$vt)
+end
+
+fn desktop_probe_ready($r)
+  return $r.ok and contains(lines($r.stdout),&quot;Top bar visible and full-frame capture contains more than one colour&quot;)
+end
+
 fn session_unit_members($target,$key)
   $units = []
   for $line in lines($target)
@@ -766,19 +801,30 @@ fn test_guest_resume($base,$catalogue)
   mkdir($p.root .. &quot;/usr/lib/session-units&quot;,{parents:true})
   symlink(&quot;../../usr/lib/session-units&quot;,$p.root .. &quot;/etc/systemd/system&quot;)
   $group_file = $p.root .. &quot;/etc/group&quot;
-  write_file($group_file,&quot;video:x:985:\nguest-audio:x:44:\nmixviu-try-dev-997:x:986:\n&quot;)
+  write_file($group_file,&quot;video:x:985:\nguest-audio:x:44:\ndisk:x:993:\nmixviu-try-dev-997:x:986:\n&quot;)
   $gids = [44,993,997,997]
   $groups = ensure_device_groups($p.root,$gids,fn($name,$gid)=append_file($group_file,$name .. &quot;:x:&quot; .. $gid .. &quot;:\n&quot;))
-  if not deep_eq($groups,{&quot;44&quot;:&quot;guest-audio&quot;,&quot;993&quot;:&quot;mixviu-try-dev-993&quot;,&quot;997&quot;:&quot;mixviu-try-dev-997-1&quot;}) then
+  if not deep_eq($groups,{&quot;44&quot;:&quot;guest-audio&quot;,&quot;993&quot;:&quot;disk&quot;,&quot;997&quot;:&quot;mixviu-try-dev-997-1&quot;}) then
     raise(&quot;TEST&quot;,&quot;device GIDs did not reuse or create the expected guest groups&quot;)
   end
   if not deep_eq($groups,ensure_device_groups($p.root,$gids,fn($name,$gid)=$unexpected())) then
     raise(&quot;TEST&quot;,&quot;device groups changed on resume&quot;)
   end
   if guest_group_ids($p.root)[&quot;mixviu-try-dev-997&quot;] != 986 then raise(&quot;TEST&quot;,&quot;existing guest group was changed&quot;) end
+  $membership = $p.root .. &quot;/membership&quot;
+  write_file($membership,&quot;1000 44&quot;)
+  $read_gids = fn()=split(read_file($membership),&quot; &quot;)
+  fn add_gids($root,$membership,$names)
+    if not deep_eq($names,[&quot;disk&quot;,&quot;mixviu-try-dev-997-1&quot;]) then raise(&quot;TEST&quot;,&quot;wrong device membership, including existing disk group&quot;) end
+    $ids = guest_group_ids($root)
+    return append_file($membership,&quot; &quot; .. join(map($names,fn($name)=to_string($ids[$name])),&quot; &quot;))
+  end
+  ensure_device_membership($groups,$read_gids,fn($names)=add_gids($p.root,$membership,$names))
+  ensure_device_membership($groups,$read_gids,fn($names)=$unexpected())
+  if not deep_eq($read_gids(),[&quot;1000&quot;,&quot;44&quot;,&quot;993&quot;,&quot;997&quot;]) then raise(&quot;TEST&quot;,&quot;device membership clobbered existing groups or missed a colliding GID&quot;) end
   render_units($p.root,$completed.vt,[$groups[&quot;993&quot;],$groups[&quot;997&quot;]],[$groups[&quot;44&quot;],$groups[&quot;997&quot;]])
   for $name in [&quot;viud&quot;,&quot;pipewire&quot;,&quot;pipewire-pulse&quot;,&quot;wireplumber&quot;]
-    $expected = if $name == &quot;viud&quot; then &quot;video mixviu-try-dev-993 mixviu-try-dev-997-1 guest-audio&quot; else &quot;guest-audio mixviu-try-dev-997-1&quot; end
+    $expected = if $name == &quot;viud&quot; then &quot;video disk mixviu-try-dev-997-1 guest-audio&quot; else &quot;guest-audio mixviu-try-dev-997-1&quot; end
     if not contains(lines(read_file($p.root .. &quot;/usr/lib/session-units/&quot; .. $name .. &quot;@.service&quot;)),&quot;SupplementaryGroups=&quot; .. $expected) then
       raise(&quot;TEST&quot;,$name .. &quot; did not use the registered guest device group names&quot;)
     end
@@ -861,6 +907,17 @@ try
     $fake = fixture_root(args()[1] ?? &quot;&quot;)
     $o = os_release(&quot;ID=debian\nVERSION_ID=\&quot;13\&quot;\n# comment\nBAD LINE\n&quot;)
     test_guest_resume($fake,args()[3])
+    fn readiness_refusal($argv)
+      if not contains($argv,&quot;--property=User=mix&quot;) or not contains($argv,&quot;--property=EnvironmentFile=/etc/mix/session/2.env&quot;) or not contains($argv,&quot;/opt/mix/share/viud/scripts/desktop_ready.mix&quot;) then
+        raise(&quot;TEST&quot;,&quot;Desktop probe did not run in the guest session&quot;)
+      end
+      return {ok:false,stderr:&quot;comp.capture.frame produced a single-colour frame&quot;}
+    end
+    $probe = desktop_probe(&quot;mixviu-try&quot;,2,fn($argv)=readiness_refusal($argv))
+    $message = desktop_probe_error($probe,&quot;mixviu-try&quot;,2)
+    if desktop_probe_ready($probe) or desktop_probe_ready({ok:true,stdout:&quot;&quot;}) or not contains($message,&quot;single-colour&quot;) or not contains($message,&quot;sudo journalctl -M mixviu-try -b --no-pager&quot;) or not contains($message,&quot;-u scenes@2.service -u viu-host@2.service&quot;) then
+      raise(&quot;TEST&quot;,&quot;Desktop refusal lost its check or journal command&quot;)
+    end
     test_guest_boot($fake)
     test_guest_network($fake)
     if $o.ID != &quot;debian&quot; or $o.VERSION_ID != &quot;13&quot; or len(keys($o)) != 2 then raise(&quot;TEST&quot;, &quot;os-release&quot;) end
@@ -956,7 +1013,7 @@ try
   $unit = &quot;systemd-nspawn@&quot; .. $machine .. &quot;.service&quot;
   if uid() != 0 then refuse(&quot;ROOT&quot;, &quot;Run &quot; .. join(concat([&quot;sudo&quot;,&quot;./mix-static&quot;,&quot;try-mixviu.mix&quot;],if len(args()) == 0 then [&quot;start&quot;] else map(args(),fn($v)=shell_quote($v)) end),&quot; &quot;)) end
   $os = os_release(read_file(&quot;/etc/os-release&quot;))
-  $tools = if $action == &quot;start&quot; then [&quot;systemd-nspawn&quot;,&quot;systemctl&quot;,&quot;machinectl&quot;,&quot;journalctl&quot;,&quot;loginctl&quot;,&quot;uname&quot;,&quot;curl&quot;,&quot;gpg&quot;,&quot;ssh-keygen&quot;,&quot;tar&quot;,&quot;zstd&quot;,&quot;fgconsole&quot;,&quot;chvt&quot;,&quot;fuser&quot;,&quot;df&quot;] else [&quot;systemctl&quot;] end
+  $tools = if $action == &quot;start&quot; then [&quot;systemd-nspawn&quot;,&quot;systemctl&quot;,&quot;systemd-run&quot;,&quot;machinectl&quot;,&quot;journalctl&quot;,&quot;loginctl&quot;,&quot;uname&quot;,&quot;curl&quot;,&quot;gpg&quot;,&quot;ssh-keygen&quot;,&quot;tar&quot;,&quot;zstd&quot;,&quot;fgconsole&quot;,&quot;chvt&quot;,&quot;fuser&quot;,&quot;df&quot;] else [&quot;systemctl&quot;] end
   if contains([&quot;stop&quot;,&quot;remove&quot;],$action) then $tools = concat($tools,[&quot;chvt&quot;,&quot;machinectl&quot;,&quot;rmdir&quot;]) end
   for $tool in $tools
     if which($tool) == nil then refuse(&quot;PREREQUISITE&quot;, &quot;Missing &quot; .. $tool .. &quot;. Run: &quot; .. packages($os.ID ?? &quot;&quot;)) end
@@ -1071,6 +1128,12 @@ try
   fn unit_active($machine,$name)
     return run_argv([&quot;systemctl&quot;,&quot;-M&quot;,$machine,&quot;is-active&quot;,&quot;--quiet&quot;,$name]).ok
   end
+  fn verify_desktop($machine,$vt,$back=nil)
+    $r = desktop_probe($machine,$vt,fn($argv)=run_argv($argv,{timeout:50}))
+    if desktop_probe_ready($r) then return end
+    if $back != nil then report([&quot;chvt&quot;,to_string($back)],10) end
+    refuse(&quot;DESKTOP&quot;,desktop_probe_error($r,$machine,$vt))
+  end
   fn launch_session($machine,$unit,$vt,$back,$repair)
     $ready = false
     for $attempt in range(0,30)
@@ -1086,12 +1149,14 @@ try
     assert_guest_capabilities($machine)
     if not run_argv([&quot;chvt&quot;,to_string($vt)],{timeout:10}).ok then refuse(&quot;VT&quot;,&quot;Could not switch VT. From the host console try sudo chvt &quot; .. to_string($vt) .. &quot; and inspect sudo journalctl -u &quot; .. $unit) end
     $action = if $repair then &quot;restart&quot; else &quot;start&quot; end
-    $r = run_argv([&quot;systemctl&quot;,&quot;-M&quot;,$machine,$action,&quot;session@&quot; .. to_string($vt) .. &quot;.target&quot;],{timeout:90})
+    $r = run_argv([&quot;systemctl&quot;,&quot;-M&quot;,$machine,$action,&quot;session@&quot; .. to_string($vt) .. &quot;.target&quot;],{timeout:180})
     if not $r.ok then
       if $back != nil then report([&quot;chvt&quot;,to_string($back)],10) end
       $details = failed_guest_units($machine,fn($argv)=run_argv($argv,{timeout:10}))
-      refuse(&quot;SESSION&quot;,trim($r.stdout .. $r.stderr) .. &quot; &quot; .. $details .. &quot; Inspect with sudo journalctl -M &quot; .. $machine .. &quot; -b -u session@&quot; .. to_string($vt) .. &quot;.target -u viud@&quot; .. to_string($vt) .. &quot;.service -u noded@&quot; .. to_string($vt) .. &quot;.service -u seatd@&quot; .. to_string($vt) .. &quot;.service&quot;)
+      refuse(&quot;SESSION&quot;,trim($r.stdout .. $r.stderr) .. &quot; &quot; .. $details .. &quot; Inspect with &quot; .. session_journal($machine,$vt))
     end
+    verify_desktop($machine,$vt,$back)
+    print(&quot;MixViu desk is ready. The top bar is visible and the full frame is rendered.&quot;)
   end
   $running = run_argv([&quot;systemctl&quot;,&quot;is-active&quot;,&quot;--quiet&quot;,$unit]).ok
   $trust = if $source != nil then $source.trust else dirname(realpath(script_path())) .. &quot;/allowed_signers&quot; end
@@ -1105,9 +1170,9 @@ try
   if $running then
     assert_guest_network($p.root)
     assert_guest_capabilities($machine)
-    if not ($saved.desktop_session ?? false) then
+    if not ($saved.device_membership ?? false) then
       $retry = &quot;sudo ./mix-static try-mixviu.mix &quot; .. join(map(args(),fn($v)=shell_quote($v)),&quot; &quot;)
-      refuse(&quot;STATE&quot;,&quot;The guest needs the full desktop session installed offline. Run sudo ./mix-static try-mixviu.mix stop, then &quot; .. trim($retry))
+      refuse(&quot;STATE&quot;,&quot;The guest needs its desktop device groups updated offline. Run sudo ./mix-static try-mixviu.mix stop, then &quot; .. trim($retry))
     end
   end
   $seat = seat_sessions()
@@ -1162,6 +1227,7 @@ try
   $target = &quot;session@&quot; .. to_string($vt) .. &quot;.target&quot;
   $compositor = &quot;viud@&quot; .. to_string($vt) .. &quot;.service&quot;
   if $running and unit_active($machine,$target) and unit_active($machine,$compositor) then
+    verify_desktop($machine,$vt)
     print(&quot;MixViu is already running. Switch to it with Ctrl+Alt+F&quot; .. to_string($vt))
     exit(0)
   end
@@ -1212,6 +1278,11 @@ try
   $audio_gids = if $sound then device_gids([&quot;/dev/snd/*&quot;]) else [] end
   $groups = ensure_device_groups($p.root,concat($graphics_gids,$audio_gids),
     fn($name,$gid)=inside($p.root,[&quot;groupadd&quot;,&quot;--gid&quot;,$gid,$name]))
+  -- Device access also applies to EGL clients, app children and other units
+  -- started as mix, not only viud and audio&#x27;s explicit supplementary groups.
+  $read_gids = fn()=re_split(trim(run_argv_must(guest_command($p.root,[&quot;id&quot;,&quot;-G&quot;,&quot;mix&quot;]))),&#x27;\s+&#x27;)
+  ensure_device_membership($groups,$read_gids,
+    fn($names)=inside($p.root,[&quot;usermod&quot;,&quot;--append&quot;,&quot;--groups&quot;,join($names,&quot;,&quot;),&quot;mix&quot;]))
   $graphics_groups = map($graphics_gids,fn($gid)=$groups[to_string($gid)])
   $audio_groups = map($audio_gids,fn($gid)=$groups[to_string($gid)])
   render_units($p.root,$vt,$graphics_groups,$audio_groups)
@@ -1223,7 +1294,7 @@ try
   inside($p.root,[&quot;runuser&quot;,&quot;-u&quot;,&quot;mix&quot;,&quot;--&quot;,&quot;env&quot;,&quot;MIX_ETC=/etc/mix&quot;,&quot;/opt/mix/bin/settingsd&quot;,&quot;seed&quot;,&quot;--instance&quot;,&quot;mixviu-try&quot;,&quot;--allow-create&quot;])
   $saved = progress($p,&quot;start&quot;)
   $saved.device_groups = $groups
-  $saved.desktop_session = true
+  $saved.device_membership = true
   save_progress($p,$saved)
 
   -- 9. The guest can make outbound connections through the host network.
@@ -1242,9 +1313,9 @@ try
   -- 10. Start only this machine, then the session. Record the return VT before
   -- switching. Ctrl+Alt+F keys are also available if startup fails.
   assert_guest_network($p.root)
-  print(&quot;Firefox is one click away under Applications, Other.&quot;)
   if not run_argv([&quot;systemctl&quot;,&quot;start&quot;,$unit],{timeout:120}).ok then refuse(&quot;BOOT&quot;,&quot;Could not start the machine. Inspect with sudo journalctl -u &quot; .. $unit .. &quot; -b --no-pager&quot;) end
   launch_session($machine,$unit,$vt,$saved.back,false)
+  print(&quot;Firefox is one click away under Applications, Other.&quot;)
 catch $message,$error
   if $error.code == &quot;QUICKSTART_REFUSAL&quot; then
     eprint(re_replace(trim($message),&#x27;[\r\n]+&#x27;,&quot; &quot;))
@@ -1259,6 +1330,7 @@ end
 <p>The script checks prerequisites, prints every host path it will change, then asks for one <code>yes</code>. <code>--dry-run</code> only checks and prints; <code>--yes</code> skips confirmation. Missing tools produce your distro's install command and stop; the script never installs host packages. Unknown distro age produces a warning.</p>
 <h2>What to expect</h2>
 <p>The trial starts the desktop release's session target, including the shell, settings, wallpaper, notifications, private D-Bus session and PipeWire audio. XWayland is disabled, as on MixViu desks.</p>
+<p>The desktop service installs the factory scenes on first start. The trial checks for a visible top bar and captures a full frame with the pointer excluded. A failed check prints the reason and the guest journal command.</p>
 <ul>
 <li><code>hostd.service</code> needs host-management privileges that the guest drops.</li>
 <li><code>hostd.socket</code> would activate <code>hostd</code>.</li>
