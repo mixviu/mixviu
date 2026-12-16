@@ -8,7 +8,7 @@ for $file in ["share/quickstart/try-mixviu.mix","apps/quickstart/policy-test.mix
   "engines/viud/scripts/desktop_ready.mix","engines/viud/scripts/lib/desktop_readiness.mix","engines/viud/tests/desktop-readiness.mix"]
   print(run_argv_must([$static,"lint",$file],{timeout:10}))
 end
-print(run_argv_must([$static,"apps/quickstart/policy-test.mix"],{timeout:30,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$static}}))
+print(run_argv_must([$static,"apps/quickstart/policy-test.mix"],{timeout:45,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$static}}))
 for $test in ["engines/viud/tests/desktop-scenes.mix","engines/viud/tests/desktop-readiness.mix"]
   print(run_argv_must([$static,$test],{timeout:15,stdout:"inherit",stderr:"inherit"}))
 end

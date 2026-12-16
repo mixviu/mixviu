@@ -7,7 +7,7 @@ try
   if not contains(read_file($root .. "/docs/try/index.html"),html_escape(read_file($root .. "/share/quickstart/try-mixviu.mix"))) then raise("TEST","HTML script is stale") end
   $units = require("../../tools/bundle_units.mix")
   $units.install($tmp .. "/release",lines(run_argv_must(["git","-C",$root,"ls-files"])),$root)
-  $r = run_argv([$mix,$root .. "/share/quickstart/try-mixviu.mix","--self-test",$tmp,$root .. "/etc/release/allowed_signers",$tmp .. "/release/share/mixviu/units"],{timeout:15})
+  $r = run_argv([$mix,$root .. "/share/quickstart/try-mixviu.mix","--self-test",$tmp,$root .. "/etc/release/allowed_signers",$tmp .. "/release/share/mixviu/units"],{timeout:30})
   if not $r.ok or not contains($r.stdout,"pure tests PASS") then raise("TEST",$r.stdout .. $r.stderr) end
   print($r.stdout)
 catch $message, $error

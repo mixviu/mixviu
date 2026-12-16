@@ -58,11 +58,9 @@ If either check fails, the script prints the failing check and the guest
 journal command.
 
 No browser is preinstalled. Setup installs `gtk3` and `alsa-lib` inside the
-machine so Firefox's one-click Install can work. The dry run reports their
-measured extra download: 43,942,652 bytes (41.9 MiB), compared with a fresh
-desktop baseline with an empty package cache on 2026-12-13. Rolling package
-versions may change that estimate. Firefox is one click away under
-Applications, Other.
+machine so Firefox's one-click Install can work. The dry run prints a dated
+estimate of their extra download against the desktop baseline with an empty
+package cache. Firefox is one click away under Applications, Other.
 
 The script prints the selected VT and your return VT. Use **Ctrl+Alt+F2**
 (or the printed function key) for MixViu and the printed return key for your
@@ -77,7 +75,9 @@ sudo ./mix-static try-mixviu.mix remove
 ```
 
 The trial masks the host getty and autovt units on its VT at runtime. Stop
-releases those masks. Removal also deletes the trial root, state, nspawn
+releases those masks. The trial refuses a persistent override for that VT
+and rolls back new masks if either unit cannot be masked. A later startup
+failure prints the command to release the VT. Removal also deletes the trial root, state, nspawn
 configuration and unit drop-in, plus any empty parent directories it created.
 It keeps your downloaded bootstrap, script and trust files. Use `journalctl -u
 systemd-nspawn@mixviu-try.service` and `journalctl -M mixviu-try` for diagnostics.

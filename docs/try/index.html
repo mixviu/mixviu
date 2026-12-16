@@ -156,6 +156,88 @@ end
 fn vt_units($vt)
   return map([&quot;getty&quot;,&quot;autovt&quot;],fn($name)=$name .. &quot;@tty&quot; .. to_string($vt) .. &quot;.service&quot;)
 end
+fn host_getty_active($vt,$ctl)
+  return any(vt_units($vt),fn($name)=$ctl([&quot;systemctl&quot;,&quot;is-active&quot;,&quot;--quiet&quot;,$name]).ok)
+end
+fn getty_hint($vt)
+  return &quot;If nobody is logged into this VT, run sudo systemctl stop &quot; .. join(vt_units($vt),&quot; &quot;) .. &quot;, then retry sudo ./mix-static try-mixviu.mix start&quot;
+end
+fn check_getty_overrides($base,$vt)
+  for $name in vt_units($vt)
+    $unit_file = $base .. &quot;/etc/systemd/system/&quot; .. $name
+    $drop = $unit_file .. &quot;.d&quot;
+    $paths = [$unit_file]
+    if exists($drop,{follow_symlinks:false}) and stat($drop,{follow_symlinks:false}).is_symlink then push($paths,$drop) end
+    $paths = concat($paths,sort(glob($drop .. &quot;/*.conf&quot;)))
+    for $path in $paths
+      if not exists($path,{follow_symlinks:false}) then continue end
+      refuse(&quot;VT&quot;,&quot;Persistent configuration for &quot; .. $name .. &quot; takes precedence over the trial runtime mask. Inspect with sudo systemctl cat &quot; .. $name .. &quot;. To set it aside, run sudo mv -i -- &quot; .. shell_quote($path) .. &quot; &quot; .. shell_quote($path .. &quot;.mixviu-disabled&quot;) .. &quot; then sudo systemctl daemon-reload&quot;)
+    end
+  end
+end
+fn owned_mask_units($p)
+  $names = map(glob($p.state .. &quot;/mask-*&quot;),fn($path)=substr(basename($path),5))
+  return filter($names,fn($name)=re_match($name,&#x27;^(getty|autovt)@tty[2-6]\.service$&#x27;))
+end
+fn runtime_mask($path)
+  return exists($path,{follow_symlinks:false}) and stat($path,{follow_symlinks:false}).is_symlink and read_link($path) == &quot;/dev/null&quot;
+end
+fn release_masks($p,$base=&quot;&quot;,$names=nil)
+  for $name in ($names ?? owned_mask_units($p))
+    $marker = $p.state .. &quot;/mask-&quot; .. $name
+    if not is_file($marker) then continue end
+    $path = $base .. &quot;/run/systemd/system/&quot; .. $name
+    if runtime_mask($path) then remove($path) end
+    remove($marker)
+  end
+end
+fn mask_gettys($p,$vt,$base,$ctl)
+  check_getty_overrides($base,$vt)
+  if host_getty_active($vt,$ctl) then refuse(&quot;VT&quot;,getty_hint($vt)) end
+  $created = []
+  try
+    for $name in vt_units($vt)
+      $path = $base .. &quot;/run/systemd/system/&quot; .. $name
+      if exists($path,{follow_symlinks:false}) then
+        if not runtime_mask($path) then refuse(&quot;VT&quot;,&quot;Runtime unit already exists. Inspect with sudo systemctl cat &quot; .. $name .. &quot; and free this VT before retrying&quot;) end
+        continue
+      end
+      $marker = $p.state .. &quot;/mask-&quot; .. $name
+      write_atomic($marker,&quot;&quot;)
+      try
+        symlink(&quot;/dev/null&quot;,$path)
+      catch $message
+        remove($marker)
+        refuse(&quot;VT&quot;,&quot;Cannot mask &quot; .. $name .. &quot;: &quot; .. $message .. &quot;. Inspect with sudo ls -ld -- &quot; .. shell_quote($path))
+      end
+      push($created,$name)
+    end
+    if not $ctl([&quot;systemctl&quot;,&quot;daemon-reload&quot;]).ok then refuse(&quot;VT&quot;,&quot;Cannot reload the host unit definitions. Run sudo systemctl daemon-reload, then retry sudo ./mix-static try-mixviu.mix start&quot;) end
+    for $name in vt_units($vt)
+      $query = [&quot;systemctl&quot;,&quot;show&quot;,$name,&quot;-p&quot;,&quot;LoadState&quot;,&quot;--value&quot;]
+      $state = $ctl($query)
+      if not $state.ok or trim($state.stdout) != &quot;masked&quot; then
+        refuse(&quot;VT&quot;,&quot;The runtime mask is ineffective for &quot; .. $name .. &quot;. Inspect with sudo &quot; .. join($query,&quot; &quot;) .. &quot; and sudo systemctl cat &quot; .. $name)
+      end
+    end
+    if host_getty_active($vt,$ctl) then refuse(&quot;VT&quot;,getty_hint($vt)) end
+  catch $message,$error
+    if len($created) != 0 then
+      release_masks($p,$base,$created)
+      if not $ctl([&quot;systemctl&quot;,&quot;daemon-reload&quot;]).ok then
+        refuse(&quot;VT&quot;,$message .. &quot; The new mask links were removed. Run sudo systemctl daemon-reload to apply the rollback&quot;)
+      end
+    end
+    raise($error.code,$message)
+  end
+end
+fn mask_cleanup_hint($p)
+  if $p == nil or len(owned_mask_units($p)) == 0 then return &quot;&quot; end
+  return &quot; Release the trial VT with sudo ./mix-static try-mixviu.mix stop or sudo ./mix-static try-mixviu.mix remove.&quot;
+end
+fn failure_line($message,$hint)
+  return re_replace(trim($message .. $hint),&#x27;[\r\n]+&#x27;,&quot; &quot;)
+end
 fn binds_for($vt,$sound)
   $binds = [&quot;Bind=/dev/dri&quot;,&quot;Bind=/dev/input&quot;,&quot;Bind=/dev/tty0&quot;,&quot;Bind=/dev/tty&quot; .. to_string($vt),&quot;BindReadOnly=/run/udev&quot;]
   if $sound then push($binds,&quot;Bind=/dev/snd&quot;) end
@@ -166,9 +248,8 @@ fn show_plan($p, $vt)
   print(&quot;  Use the release desktop session with XWayland disabled, as on MixViu desks&quot;)
   $skips = session_skips()
   for $unit in sort(keys($skips)) print(&quot;  Skip &quot; .. $unit .. &quot;: &quot; .. $skips[$unit]) end
-  -- Measured by tools/try_download_size.mix on 2026-12-13 against the fresh
-  -- desktop baseline, with an empty package cache. Rolling packages may change.
-  print(&quot;  Firefox system libraries (gtk3, alsa-lib): 43942652 bytes (41.9 MiB) extra download, measured 2026-12-13; current packages may differ&quot;)
+  -- Generated by tools/try_download_size.mix --apply from a CBC measurement.
+  print(&quot;  Firefox system libraries (gtk3, alsa-lib): 40745679 bytes (38.9 MiB) extra download, measured 2026-12-16; current packages may differ&quot;)
 end
 fn session_skips()
   return {
@@ -898,13 +979,75 @@ fn test_guest_resume($base,$catalogue)
   print(&quot;Guest path, checkpoint resume, directory permissions and device group tests PASS&quot;)
 end
 
+fn test_host_masks($base,$mix,$script)
+  $p = paths_for($base)
+  $runtime = $base .. &quot;/run/systemd/system/&quot;
+  $persistent = $base .. &quot;/etc/systemd/system/&quot;
+  mkdir($p.state,{parents:true})
+  mkdir($runtime,{parents:true})
+  mkdir($persistent,{parents:true})
+  $getty = &quot;getty@tty3.service&quot;
+  $autovt = &quot;autovt@tty3.service&quot;
+  fn mask_control($argv)
+    if $argv[1] == &quot;is-active&quot; then return {ok:false} end
+    return {ok:true,stdout:&quot;masked\n&quot;}
+  end
+  $ctl = fn($argv)=mask_control($argv)
+  mkdir($persistent .. $autovt .. &quot;.d&quot;)
+  for $relative in [$getty,$autovt .. &quot;.d/override.conf&quot;]
+    $path = $persistent .. $relative
+    write_file($path,&quot;administrator override&quot;)
+    $reason = &quot;&quot;
+    try mask_gettys($p,3,$base,$ctl) catch $message $reason = $message end
+    if not contains($reason,&quot;sudo mv -i -- &quot; .. shell_quote($path)) or len(owned_mask_units($p)) != 0 or len(glob($runtime .. &quot;*&quot;)) != 0 then
+      raise(&quot;TEST&quot;,&quot;Persistent VT unit or drop-in did not refuse before masking&quot;)
+    end
+    remove($path)
+  end
+  write_file($runtime .. $autovt,&quot;existing runtime unit&quot;)
+  $blocked = false
+  try mask_gettys($p,3,$base,$ctl) catch $message $blocked = contains($message,&quot;Runtime unit already exists&quot;) end
+  if not $blocked or exists($runtime .. $getty,{follow_symlinks:false}) or len(owned_mask_units($p)) != 0 or read_file($runtime .. $autovt) != &quot;existing runtime unit&quot; then
+    raise(&quot;TEST&quot;,&quot;Failure masking the second unit did not roll back only the first&quot;)
+  end
+  remove($runtime .. $autovt)
+  $blocked = false
+  try
+    mask_gettys($p,3,$base,fn($argv)={ok:$argv[1] != &quot;is-active&quot;,stdout:&quot;loaded&quot;})
+  catch $message
+    $blocked = contains($message,&quot;runtime mask is ineffective&quot;)
+  end
+  if not $blocked or len(glob($runtime .. &quot;*&quot;)) != 0 or len(owned_mask_units($p)) != 0 then
+    raise(&quot;TEST&quot;,&quot;Ineffective host VT masks were not refused and rolled back&quot;)
+  end
+  symlink(&quot;/dev/null&quot;,$runtime .. $autovt)
+  mask_gettys($p,3,$base,$ctl)
+  if not deep_eq(owned_mask_units($p),[$getty]) then raise(&quot;TEST&quot;,&quot;Trial adopted an existing host runtime mask&quot;) end
+  $failed = run_argv([$mix,$script,&quot;--self-test&quot;,$base,&quot;&quot;,&quot;&quot;,&quot;mask-failure&quot;],{timeout:5})
+  $expected = &quot;BOOT: Machine did not boot. Inspect with sudo journalctl -u systemd-nspawn@mixviu-try.service&quot; .. mask_cleanup_hint($p)
+  if $failed.exit_code != 1 or $failed.stdout != &quot;&quot; or trim($failed.stderr) != $expected or not contains($expected,&quot;sudo ./mix-static try-mixviu.mix stop or sudo ./mix-static try-mixviu.mix remove&quot;) then
+    raise(&quot;TEST&quot;,&quot;Failure after masking did not give one clean cleanup command: &quot; .. $failed.stderr)
+  end
+  release_masks($p,$base)
+  if exists($runtime .. $getty,{follow_symlinks:false}) or not runtime_mask($runtime .. $autovt) or mask_cleanup_hint($p) != &quot;&quot; then
+    raise(&quot;TEST&quot;,&quot;Cleanup removed a pre-existing mask or left an owned mask&quot;)
+  end
+  print(&quot;Host VT mask precedence, rollback and startup refusal tests PASS&quot;)
+end
+
 -- The public command prints expected refusals once on stderr. Unexpected
 -- faults retain Mix&#x27;s error reporting so they can be diagnosed.
+$start_paths = nil
 try
   -- 2. A test invocation touches only a supplied disposable root, and never
   -- calls a service manager. The app-test entry runs this on CBC.
   if args()[0] == &quot;--self-test&quot; then
     $fake = fixture_root(args()[1] ?? &quot;&quot;)
+    if args()[4] == &quot;mask-failure&quot; then
+      $start_paths = paths_for($fake)
+      refuse(&quot;BOOT&quot;,&quot;Machine did not boot.\nInspect with sudo journalctl -u systemd-nspawn@mixviu-try.service&quot;)
+    end
+    test_host_masks($fake .. &quot;/host-masks&quot;,env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path()))
     $o = os_release(&quot;ID=debian\nVERSION_ID=\&quot;13\&quot;\n# comment\nBAD LINE\n&quot;)
     test_guest_resume($fake,args()[3])
     fn readiness_refusal($argv)
@@ -956,7 +1099,9 @@ try
     if exists($p.state) or exists($p.root) then raise(&quot;TEST&quot;, &quot;dry plan mutated root&quot;) end
     $first = run_argv([env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path()),&quot;--version&quot;,&quot;1.0.0-preview.1&quot;,&quot;--dry-run&quot;,&quot;--test-root&quot;,$fake],{timeout:5})
     if not $first.ok or not contains($first.stdout,&quot;VT2&quot;) or exists($p.state) then raise(&quot;TEST&quot;,&quot;fresh CLI dry run: &quot; .. $first.stderr) end
-    if not contains($first.stdout,&quot;43942652 bytes (41.9 MiB) extra download&quot;) then raise(&quot;TEST&quot;,&quot;browser library download missing from dry run&quot;) end
+    if not re_match($first.stdout,&#x27;Firefox system libraries \(gtk3, alsa-lib\): [0-9]+ bytes \([0-9]+(\.[0-9]+)? MiB\) extra download, measured [0-9]{4}-[0-9]{2}-[0-9]{2}&#x27;) then
+      raise(&quot;TEST&quot;,&quot;dated browser library download estimate missing from dry run&quot;)
+    end
     mkdir($p.state, {parents:true})
     write_file($p.state .. &quot;/owner&quot;, &quot;mixviu-try-v1\n&quot;)
     write_file($p.state .. &quot;/keep&quot;, &quot;keep&quot;)
@@ -1024,6 +1169,7 @@ try
   -- 4. Existing machines are recognised by our private marker. Never adopt a
   -- machine or overwrite configuration belonging to somebody else.
   check_paths($p)
+  if $action == &quot;start&quot; then $start_paths = $p end
   if not owned($p) and $action == &quot;start&quot; then
     for $f in [$p.root,$p.state,$p.config,dirname($p.drop)]
       if exists($f, {follow_symlinks:false}) then refuse(&quot;COLLISION&quot;, &quot;Refusing an unowned path. Inspect with sudo ls -ld -- &quot; .. shell_quote($f) .. &quot; before retrying &quot; .. $command) end
@@ -1034,35 +1180,10 @@ try
     print($saved)
     $r = run_argv([&quot;systemctl&quot;,&quot;status&quot;,&quot;--no-pager&quot;,$unit]); print($r.stdout .. $r.stderr); exit($r.exit_code)
   end
-  fn release_masks($p)
-    for $marker in glob($p.state .. &quot;/mask-*&quot;)
-      $name = substr(basename($marker),5)
-      if not re_match($name,&#x27;^(getty|autovt)@tty[2-6]\.service$&#x27;) then continue end
-      $path = &quot;/run/systemd/system/&quot; .. $name
-      if exists($path,{follow_symlinks:false}) and stat($path,{follow_symlinks:false}).is_symlink and read_link($path) == &quot;/dev/null&quot; then remove($path) end
-      remove($marker)
-    end
-  end
   fn report($argv,$timeout)
     $r = run_argv($argv,{timeout:$timeout})
     if not $r.ok then print(&quot;WARNING: &quot; .. join($argv,&quot; &quot;) .. &quot;\n&quot; .. $r.stdout .. $r.stderr) end
     return $r.ok
-  end
-  fn mask_gettys($p,$vt)
-    if getty_active($vt) then refuse(&quot;VT&quot;,getty_hint($vt)) end
-    for $name in vt_units($vt)
-      $path = &quot;/run/systemd/system/&quot; .. $name
-      if exists($path,{follow_symlinks:false}) then
-        if not stat($path,{follow_symlinks:false}).is_symlink or read_link($path) != &quot;/dev/null&quot; then
-          refuse(&quot;VT&quot;,&quot;Runtime unit already exists. Inspect with sudo systemctl cat &quot; .. $name .. &quot; and free this VT before retrying&quot;)
-        end
-      else
-        write_atomic($p.state .. &quot;/mask-&quot; .. $name,&quot;&quot;)
-        symlink(&quot;/dev/null&quot;,$path)
-      end
-    end
-    print(run_argv_must([&quot;systemctl&quot;,&quot;daemon-reload&quot;]))
-    if getty_active($vt) then refuse(&quot;VT&quot;,getty_hint($vt)) end
   end
   if $action == &quot;stop&quot; or $action == &quot;remove&quot; then
     if not owned($p) then refuse(&quot;STATE&quot;, &quot;No owned installation. Inspect with sudo systemctl status &quot; .. $unit .. &quot;; for a manually managed unit, run sudo systemctl stop &quot; .. $unit) end
@@ -1109,7 +1230,7 @@ try
       $id = re_split(trim($line),&#x27;\s+&#x27;)[0]
       if $id == nil or $id == &quot;&quot; then continue end
       $r = run_argv([&quot;loginctl&quot;,&quot;show-session&quot;,$id,&quot;-p&quot;,&quot;Type&quot;,&quot;-p&quot;,&quot;Seat&quot;,&quot;-p&quot;,&quot;Active&quot;,&quot;-p&quot;,&quot;VTNr&quot;])
-      if not $r.ok then continue end
+      if not $r.ok then print(&quot;WARNING: Could not inspect login session &quot; .. $id .. &quot;. Retry with loginctl show-session &quot; .. shell_quote($id)); continue end
       $fields = {}
       for $entry in lines($r.stdout)
         $pair = split($entry,&quot;=&quot;)
@@ -1120,10 +1241,7 @@ try
     return $out
   end
   fn getty_active($vt)
-    return any(vt_units($vt),fn($name)=run_argv([&quot;systemctl&quot;,&quot;is-active&quot;,&quot;--quiet&quot;,$name]).ok)
-  end
-  fn getty_hint($vt)
-    return &quot;If nobody is logged into this VT, run sudo systemctl stop &quot; .. join(vt_units($vt),&quot; &quot;) .. &quot;, then retry sudo ./mix-static try-mixviu.mix start&quot;
+    return host_getty_active($vt,fn($argv)=run_argv($argv,{timeout:10}))
   end
   fn unit_active($machine,$name)
     return run_argv([&quot;systemctl&quot;,&quot;-M&quot;,$machine,&quot;is-active&quot;,&quot;--quiet&quot;,$name]).ok
@@ -1194,6 +1312,7 @@ try
     if not exists(&quot;/dev/tty&quot; .. to_string($n)) or getty_active($n) or run_argv([&quot;fuser&quot;,&quot;/dev/tty&quot; .. to_string($n)]).ok then push($busy,$n) end
   end
   $vt = $saved.vt ?? select_vt($back,$busy)
+  check_getty_overrides(&quot;&quot;,$vt)
   if $saved.vt != nil and not $running and ($vt == $back or contains($busy,$vt)) then
     if getty_active($vt) then refuse(&quot;VT&quot;,getty_hint($vt)) end
     refuse(&quot;VT&quot;,&quot;VT&quot; .. to_string($vt) .. &quot; is occupied. Check with loginctl list-sessions and sudo fuser /dev/tty&quot; .. to_string($vt) .. &quot;; free it before retrying &quot; .. $command)
@@ -1220,7 +1339,9 @@ try
     if not is_dir($parent) then print(&quot;  Create &quot; .. $parent .. &quot;; remove later if empty&quot;) end
   end
   for $name in vt_units($vt) print(&quot;  Runtime mask /run/systemd/system/&quot; .. $name .. &quot; while the trial owns the VT&quot;) end
-  print(&quot;Return: Ctrl+Alt+F&quot; .. to_string(if $back == $vt then $saved.back else $back end) .. &quot;; MixViu: Ctrl+Alt+F&quot; .. to_string($vt))
+  $return_vt = if $back == $vt then $saved.back else $back end
+  print(if $return_vt == nil then &quot;No return VT is recorded. Use the host console&#x27;s function key&quot; else &quot;Return: Ctrl+Alt+F&quot; .. to_string($return_vt) end)
+  print(&quot;MixViu: Ctrl+Alt+F&quot; .. to_string($vt))
   print(&quot;From the host: sudo ./mix-static try-mixviu.mix stop; sudo ./mix-static try-mixviu.mix remove&quot;)
   if $source != nil and ($g.opts[&quot;dry-run&quot;] ?? false) then check_release($source.dir,$trust,$revoked,$version) end
   if $g.opts[&quot;dry-run&quot;] ?? false then print(&quot;Dry run: no changes made&quot;); exit(0) end
@@ -1253,7 +1374,7 @@ try
   $saved.local_release = $source != nil
   save_progress($p,$saved)
   if $running then
-    mask_gettys($p,$vt)
+    mask_gettys($p,$vt,&quot;&quot;,fn($argv)=run_argv($argv,{timeout:30}))
     launch_session($machine,$unit,$vt,$saved.back,true)
     exit(0)
   end
@@ -1308,7 +1429,7 @@ try
   write_file($p.drop,join([&quot;[Service]&quot;,&quot;CapabilityBoundingSet=~&quot; .. join($drop_caps,&quot; &quot;),
     &quot;DeviceAllow=char-drm rwm&quot;,&quot;DeviceAllow=char-input rwm&quot;,&quot;DeviceAllow=char-alsa rwm&quot;,
     &quot;DeviceAllow=/dev/tty0 rwm&quot;,&quot;DeviceAllow=/dev/tty rwm&quot;,&quot;DeviceAllow=/dev/tty&quot; .. to_string($vt) .. &quot; rwm&quot;,&quot;&quot;],&quot;\n&quot;))
-  mask_gettys($p,$vt)
+  mask_gettys($p,$vt,&quot;&quot;,fn($argv)=run_argv($argv,{timeout:30}))
 
   -- 10. Start only this machine, then the session. Record the return VT before
   -- switching. Ctrl+Alt+F keys are also available if startup fails.
@@ -1317,8 +1438,10 @@ try
   launch_session($machine,$unit,$vt,$saved.back,false)
   print(&quot;Firefox is one click away under Applications, Other.&quot;)
 catch $message,$error
-  if $error.code == &quot;QUICKSTART_REFUSAL&quot; then
-    eprint(re_replace(trim($message),&#x27;[\r\n]+&#x27;,&quot; &quot;))
+  $hint = mask_cleanup_hint($start_paths)
+  if $error.code == &quot;QUICKSTART_REFUSAL&quot; or $hint != &quot;&quot; then
+    $diagnostic = if $error.code == &quot;QUICKSTART_REFUSAL&quot; then $message else $error.code .. &quot;: &quot; .. $message end
+    eprint(failure_line($diagnostic,$hint))
     exit(1)
   end
   raise($error.code,$message)
@@ -1336,7 +1459,7 @@ end
 <li><code>hostd.socket</code> would activate <code>hostd</code>.</li>
 <li><code>inputd.service</code> needs <code>/dev/uinput</code> for host input injection. Seatd and libinput handle the trial's keyboard and pointer.</li>
 </ul>
-<p>No browser is preinstalled. Setup installs <code>gtk3</code> and <code>alsa-lib</code> inside the machine so Firefox's one-click Install can work. The dry run reports 43,942,652 bytes (41.9 MiB) of extra download, measured against a fresh desktop baseline with an empty cache on 2026-12-13. Rolling package versions may change that estimate. Firefox is one click away under Applications, Other.</p>
+<p>No browser is preinstalled. Setup installs <code>gtk3</code> and <code>alsa-lib</code> inside the machine so Firefox's one-click Install can work. The dry run prints a dated estimate of their extra download against the desktop baseline with an empty cache. Firefox is one click away under Applications, Other.</p>
 <p>Allow time for downloads and package installation. The official Arch bootstrap is verified with GnuPG in a private key directory. Its pinned primary key is <code>3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C</code>, obtained via WKD for <code>pierre@archlinux.org</code>; compare it with <a href="https://archlinux.org/download/">Arch's verification instructions</a>. Only the new machine's packages are updated. The MixViu installer checks the signed release again. Interrupted setup keeps checkpoints for a rerun or removal.</p>
 <p>The script prints the chosen VT and the host's return VT. Use <strong>Ctrl+Alt+F2</strong> (or its printed function key) to reach MixViu, and the printed return key to reach your host desktop. It switches once on start. From a terminal on the host:</p>
 <pre>sudo ./mix-static try-mixviu.mix status
