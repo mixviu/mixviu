@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Tablet and touch samples for the native compositor input lifecycle.
+//! Synthetic samples for the native compositor input lifecycle.
 
-use seat::inject::InjectedDevice;
+use seat::inject::{InjectedDevice, Key};
 use smithay::backend::input::{
-    AbsolutePositionEvent, Event, InputBackend, InputEvent, ProximityState, TabletToolAxisEvent,
+    AbsolutePositionEvent, Event, InputBackend, InputEvent, KeyState, ProximityState, TabletToolAxisEvent,
     TabletToolCapabilities, TabletToolDescriptor, TabletToolEvent, TabletToolProximityEvent,
     TabletToolType, TouchDownEvent, TouchEvent, TouchFrameEvent, TouchMotionEvent, TouchSlot,
     TouchUpEvent, UnusedEvent,
@@ -11,6 +11,21 @@ use smithay::backend::input::{
 use world::state::{CoordinateTrait, Loop};
 
 pub fn contact(state: &mut Loop, action: u8) -> bool {
+    if action == b'k' {
+        let time = state.inner.start_time.elapsed().as_millis() as u32;
+        for key_state in [KeyState::Pressed, KeyState::Released] {
+            let event = Key {
+                time,
+                code: smithay::input::keyboard::Keycode::new(38), // a (XKB)
+                state: key_state,
+            };
+            scenegraph::state::lifecycle::input::<seat::inject::Injected>(
+                state,
+                &InputEvent::Keyboard { event },
+            );
+        }
+        return true;
+    }
     let (width, height) = state.size_ctx_all().screen_size_physical;
     let mut event = Sample {
         time: state.inner.start_time.elapsed().as_millis() as u64 * 1000,

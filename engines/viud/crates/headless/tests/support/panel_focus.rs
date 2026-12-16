@@ -272,7 +272,7 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
     assert_eq!(owner.state.pointer_focus.as_ref(), Some(&surface));
     assert_eq!(prior.state.keyboard_focus.as_ref(), Some(&prior.surface));
     let keys = prior.state.keys;
-    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    expect_fixture_ack(&process, b"Yk", "native key in the focused window");
     pump_patterns(&mut [&mut owner, &mut prior]);
     assert!(
         prior.state.keys > keys,

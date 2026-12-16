@@ -1408,6 +1408,104 @@ fn retire_panel_reporters(panels: &mut Panels, live: &BTreeSet<String>) {
 }
 
 #[test]
+fn panel_rereport_on_a_new_connection_drops_holds_and_clicks() {
+    use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+    use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+    use world::comp::panels::CornerFocusClick;
+    use world::state::{Loader, Orchestrator};
+    use world::world::manager::{KERNEL, MAIN_WORLD, WorldManager};
+
+    use model::environment::config::base::{default_settings, init_with};
+    init_with(default_settings());
+    let display = Display::<dispatcher::state::Dispatch>::new().unwrap();
+    let dh = display.handle();
+    let event_loop: EventLoop<'static, Loop> = EventLoop::try_new().unwrap();
+    let kernel = Default::default();
+    let worlds = WorldManager::new(
+        world::kind::build::base::spatial(MAIN_WORLD, "main", vec![], &kernel),
+        world::kind::build::base::overlay(KERNEL, "kernel", vec![], &kernel),
+        &kernel,
+    );
+    let inner = Orchestrator::new(
+        world::environment::type_::base::Environment {
+            gpu: String::new(),
+            desktop_name: "test".into(),
+        },
+        false,
+        Loader {
+            socket_name: "test-panel-report".into(),
+            display_handle: dh.clone(),
+            loop_signal: event_loop.get_signal(),
+        },
+        kernel,
+        worlds,
+    );
+    let mut lp = Loop::new(inner, &dh, None, event_loop.handle());
+    let output = Output::new(
+        "example-output".into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Example".into(),
+            model: "Panel".into(),
+            serial_number: "test".into(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode { size: (800, 600).into(), refresh: 60_000 }),
+        None,
+        None,
+        Some((0, 0).into()),
+    );
+    lp.inner.host_space_mut().state.map_output(&output, (0, 0));
+
+    let mut report = PanelRequest::parse(
+        "comp.panel.mode",
+        &json!({"output":"example-output","edge":"bottom","surface":"panel","mode":"hidden","generation":1}),
+    )
+    .unwrap();
+    report.sender = "shell".into();
+    report.sender_connection = Some("connection-a".into());
+    let key = (report.output.clone(), report.edge.clone());
+    let corner = (key.0.clone(), key.1.clone(), SeatKind::Human);
+    let accepted = |lp: &mut Loop, report: &PanelRequest| {
+        let result = request(lp, report);
+        assert!(matches!(result, ControlReply::Body(ref body) if body["accepted"] == true), "{result:?}");
+    };
+    // Only hidden mode keeps explicit holds across an ordinary report.
+    accepted(&mut lp, &report);
+    lp.inner.comp.panels.holders.get_mut(&key).unwrap().held.insert(
+        "pointer".into(),
+        (report.surface.clone(), SurfaceId(1)),
+    );
+    accepted(&mut lp, &report);
+    assert!(lp.inner.comp.panels.holders[&key].held.contains_key("pointer"));
+    report.sender_connection = Some("connection-b".into());
+    accepted(&mut lp, &report);
+    assert!(lp.inner.comp.panels.holders[&key].held.is_empty());
+
+    // Pinned mode can retain an unbound click pending the layer's arrival.
+    report.mode = Some("pinned".into());
+    accepted(&mut lp, &report);
+    lp.inner.comp.panels.corner_focus.insert(corner.clone(), CornerFocusClick {
+        serial: Serial::from(1),
+        reporter: report.sender.clone(),
+        reporter_connection: report.sender_connection.clone(),
+        generation: report.generation,
+        surface: report.surface.clone(),
+        owner: None,
+        layer: None,
+        claimed: true,
+    });
+    accepted(&mut lp, &report);
+    assert!(lp.inner.comp.panels.corner_focus.contains_key(&corner));
+    report.sender_connection = Some("connection-c".into());
+    accepted(&mut lp, &report);
+    assert!(!lp.inner.comp.panels.corner_focus.contains_key(&corner));
+    assert_eq!(lp.inner.comp.panels.holders[&key].reporter_connection, report.sender_connection);
+}
+
+#[test]
 fn unbound_corner_click_cannot_outlive_the_reporter() {
     use world::comp::panels::{CornerFocusClick, Holders};
 

@@ -154,6 +154,44 @@ impl CornerInput {
 }
 
 #[test]
+fn deliberate_input_to_two_surfaces_revokes_the_corner_click() {
+    use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle};
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+
+    struct State;
+    impl Dispatch<WlSurface, ()> for State {
+        fn request(
+            _: &mut Self,
+            _: &Client,
+            _: &WlSurface,
+            _: <WlSurface as Resource>::Request,
+            _: &(),
+            _: &DisplayHandle,
+            _: &mut DataInit<'_, Self>,
+        ) {
+        }
+    }
+
+    let display = Display::<State>::new().unwrap();
+    let mut handle = display.handle();
+    let (server, _peer) = UnixStream::pair().unwrap();
+    let client = handle.insert_client(server, Arc::new(())).unwrap();
+    let window = client.create_resource::<WlSurface, (), State>(&handle, 1, ()).unwrap().id();
+    let panel = client.create_resource::<WlSurface, (), State>(&handle, 1, ()).unwrap().id();
+    let click = Serial::from(1);
+    let event = Serial::from(2);
+    let mut input = CornerInput::default();
+    assert!(input.permits(click, Some(&panel)));
+    input.begin(event);
+    input.deliver(window.clone(), event);
+    assert!(input.permits(click, Some(&window)));
+    input.deliver(panel.clone(), event);
+    assert!(!input.permits(click, Some(&panel)));
+    assert!(!input.permits(click, Some(&window)));
+}
+
+#[test]
 fn same_target_delivery_cannot_revive_a_corner_click_after_input_elsewhere() {
     let mut comp = super::CompState::default();
     let target = ObjectId::null();
