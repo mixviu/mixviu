@@ -582,7 +582,7 @@ fn append_ape_footer(bytes: &mut Vec<u8>) {
         }
     };
     record(bytes, 0xa000_0000);
-    bytes.extend_from_slice(item);
+    bytes.extend_from_slice(&item);
     record(bytes, 0x8000_0000);
 }
 
