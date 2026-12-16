@@ -261,6 +261,25 @@ impl Db {
                  UPDATE dav_tombstones SET object_type='ContactCard'
                  WHERE account_id IN (SELECT id FROM accounts) AND object_type='Contact';",
             )?;
+            let single_departure_key: bool = tx.query_row(
+                "SELECT pk = 0 FROM pragma_table_info('dav_contact_moves') WHERE name = 'collection_id'",
+                [],
+                |row| row.get(0),
+            )?;
+            if single_departure_key {
+                tx.execute_batch(
+                    "CREATE TABLE dav_contact_moves_multi (
+                         change_id INTEGER NOT NULL REFERENCES changelog(id) ON DELETE CASCADE,
+                         collection_id TEXT NOT NULL,
+                         uid TEXT NOT NULL,
+                         PRIMARY KEY (change_id, collection_id, uid)
+                     );
+                     INSERT INTO dav_contact_moves_multi (change_id, collection_id, uid)
+                         SELECT change_id, collection_id, uid FROM dav_contact_moves;
+                     DROP TABLE dav_contact_moves;
+                     ALTER TABLE dav_contact_moves_multi RENAME TO dav_contact_moves;",
+                )?;
+            }
             tx.commit()?;
             // (email-2FA): per-account opt-in second-factor flag. Pre-existing
             // accounts tables lack the column, so the COALESCE(mfa_enabled, 0)
@@ -544,9 +563,10 @@ CREATE INDEX IF NOT EXISTS idx_tombstones_acct ON dav_tombstones (account_id, ob
 -- ContactCard updates can remove a DAV member without destroying the card.
 -- Record each source href at the update's changelog position.
 CREATE TABLE IF NOT EXISTS dav_contact_moves (
-    change_id       INTEGER PRIMARY KEY REFERENCES changelog(id) ON DELETE CASCADE,
+    change_id       INTEGER NOT NULL REFERENCES changelog(id) ON DELETE CASCADE,
     collection_id   TEXT NOT NULL,
-    uid             TEXT NOT NULL
+    uid             TEXT NOT NULL,
+    PRIMARY KEY (change_id, collection_id, uid)
 );
 
 -- FTS5 for email search
