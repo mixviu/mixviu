@@ -203,9 +203,10 @@ impl InputBackend for Injected {
 /// Move the human cursor to `position`, physical pixels on the output it is
 /// on (the same space as a real absolute device).
 pub fn pointer_to(lp: &mut Loop, position: Point<f64, Physical>, time: u32) {
-    let _input = world::comp::panels::input::Scope::begin(
+    let _input = world::comp::panels::input::Scope::with_deliberation(
         &mut lp.inner.comp,
         world::comp::panels::input::Kind::Operator,
+        false,
     );
     let (width, height) = lp.size_ctx_all().screen_size_physical;
     let event = Abs {
@@ -218,9 +219,10 @@ pub fn pointer_to(lp: &mut Loop, position: Point<f64, Physical>, time: u32) {
 
 /// Move the human cursor by a relative device delta.
 pub fn pointer_by(lp: &mut Loop, dx: f64, dy: f64, time: u32) {
-    let _input = world::comp::panels::input::Scope::begin(
+    let _input = world::comp::panels::input::Scope::with_deliberation(
         &mut lp.inner.comp,
         world::comp::panels::input::Kind::Operator,
+        false,
     );
     crate::pointer::input::motion::relative::<Injected>(&Rel { time, dx, dy }, lp);
 }
@@ -305,9 +307,10 @@ pub fn button_on(lp: &mut Loop, seat: surfaces::SeatKind, button: u32, pressed: 
 }
 
 pub fn scroll(lp: &mut Loop, scroll: Scroll) {
-    let _input = world::comp::panels::input::Scope::begin(
+    let _input = world::comp::panels::input::Scope::with_deliberation(
         &mut lp.inner.comp,
         world::comp::panels::input::Kind::Operator,
+        false,
     );
     crate::pointer::input::axis::axis::<Injected>(&scroll, lp);
 }

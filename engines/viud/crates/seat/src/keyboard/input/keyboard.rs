@@ -429,9 +429,10 @@ fn input_event<I: InputBackend>(
 /// shortcuts. UI surface focused → dispatch to UI (modifier tracking + char);
 /// otherwise → forward to the focused client.
 pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32) {
-    let _input = world::comp::panels::input::Scope::begin(
+    let _input = world::comp::panels::input::Scope::with_deliberation(
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Revoke,
+        true,
     );
     let serial = world::comp::panels::input::serial();
     let keyboard = _loop.state.seat.seat.get_keyboard();

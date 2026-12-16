@@ -85,7 +85,7 @@ fn activate_panel_fixture(process: &process::Process) {
     assert_eq!(ack, *b"a");
 }
 
-fn expect_fixture_ack(process: &process::Process, opcode: u8, expected: &str) {
+fn expect_fixture_ack(process: &process::Process, command: &[u8], expected: &str) {
     let control = process.control.as_ref().unwrap();
     let budget = process
         .before_watchdog(Duration::from_secs(8))
@@ -96,7 +96,7 @@ fn expect_fixture_ack(process: &process::Process, opcode: u8, expected: &str) {
     );
     let previous = control.read_timeout().unwrap();
     control.set_read_timeout(Some(budget)).unwrap();
-    control.send(&[opcode]).unwrap();
+    control.send(command).unwrap();
     let mut ack = [0];
     let result = control.recv(&mut ack);
     control.set_read_timeout(previous).unwrap();
@@ -104,7 +104,7 @@ fn expect_fixture_ack(process: &process::Process, opcode: u8, expected: &str) {
         result.unwrap_or_else(|error| panic!("waiting for {expected}: {error}")),
         1
     );
-    assert_eq!(ack, [opcode], "waiting for {expected}");
+    assert_eq!(&ack, &command[..1], "waiting for {expected}");
 }
 
 fn wait_keyboard_return(clients: &mut [&mut Pattern], previous: u64) {
@@ -193,6 +193,11 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
         "comp.input.pointer.button",
         json!({"seat":"human","button":"left","action":"click"}),
     );
+    // Route a small physical motion before the shell reports the pin.
+    let mut motion = [0; 9];
+    motion[0] = b'M';
+    motion[1..5].copy_from_slice(&1_i32.to_le_bytes());
+    expect_fixture_ack(&process, &motion, "pointer motion after the corner click");
     // Report the pin before there is even a layer to receive input.
     reporter.call(
         &bus,
@@ -584,7 +589,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
-    expect_fixture_ack(&process, b'G', "consumed touch gesture");
+    expect_fixture_ack(&process, b"G", "consumed touch gesture");
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     // Pointer already belongs to W; keyboard stays on the panel. Rearm by key,
     // then motion within W (no enter) must revoke that authority.
@@ -887,7 +892,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     hover_panel(&bus, false);
     let enters = prior.state.keyboard_enters;
-    expect_fixture_ack(&process, b'j', "panel B click and unmap before arbitration");
+    expect_fixture_ack(&process, b"j", "panel B click and unmap before arbitration");
     prior.roundtrip();
     assert!(
         prior.state.keyboard_enters > enters,

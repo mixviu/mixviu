@@ -75,6 +75,7 @@ pub struct Panels {
     /// Entry is tentative until the first delivery; nested entries cannot reset it.
     /// Only one physical input is in flight at a time, routed synchronously.
     latest_input_pending: bool,
+    corner_input: CornerInput,
     pub holders: BTreeMap<(String, String), Holders>,
     /// The union of every edge's enforced layers, as last applied.
     pub enforced: BTreeSet<SurfaceId>,
@@ -93,6 +94,54 @@ pub struct Panels {
     pub last_focus_change: Option<(Option<u64>, Option<u64>)>,
     /// `panel.command`s owed: `(output, edge, surface, reveal)`.
     pub commands: Vec<(String, String, String, bool)>,
+}
+
+type RoutedInput = (Option<ObjectId>, Serial);
+
+#[derive(Debug, Default)]
+struct CornerInput {
+    pending: Option<Serial>,
+    latest: Option<RoutedInput>,
+    // Keep the latest different recipient so input to a panel cannot erase
+    // an intervening deliberate event elsewhere.
+    previous: Option<RoutedInput>,
+    protocol: Option<Serial>,
+}
+
+impl CornerInput {
+    fn begin(&mut self, serial: Serial) {
+        if let Some(unconfirmed) = self.pending.replace(serial) {
+            self.record(None, unconfirmed);
+        }
+    }
+
+    fn record(&mut self, recipient: Option<ObjectId>, serial: Serial) {
+        if self.latest.as_ref().is_some_and(|(last, _)| *last != recipient) {
+            self.previous = self.latest.take();
+        }
+        self.latest = Some((recipient, serial));
+    }
+
+    fn deliver(&mut self, recipient: ObjectId, serial: Serial) {
+        if self.pending == Some(serial) {
+            self.pending = None;
+            self.record(Some(recipient), serial);
+        } else if let Some((last, current)) = &mut self.latest
+            && *current == serial
+            && last.as_ref() != Some(&recipient)
+        {
+            // Multiple recipients make this event elsewhere for every panel.
+            *last = None;
+        }
+    }
+
+    fn permits(&self, click: Serial, target: Option<&ObjectId>) -> bool {
+        newer(click, self.pending)
+            && newer(click, self.protocol)
+            && [&self.latest, &self.previous].into_iter().flatten().all(|(recipient, serial)| {
+                (target.is_some() && recipient.as_ref() == target) || click > *serial
+            })
+    }
 }
 
 /// Authority and returns are bound to the registry's current layer generation.
@@ -141,7 +190,11 @@ pub fn note_delivery(comp: &mut super::CompState, surface: &WlSurface, serial: S
     {
         comp.panels.input_authority.remove(&id);
     }
-    note_latest(&mut comp.panels, Some(surface.id()), serial);
+    let recipient = surface.id();
+    if input::deliberate(serial) {
+        comp.panels.corner_input.deliver(recipient.clone(), serial);
+    }
+    note_latest(&mut comp.panels, Some(recipient), serial);
 }
 
 /// A fresh grant supersedes an older deferred release, never a later release.
@@ -180,6 +233,10 @@ pub fn note_protocol_input(comp: &mut super::CompState, serial: Serial) {
     comp.panels
         .input_authority
         .retain(|_, (_, authority)| *authority > serial);
+    let protocol = &mut comp.panels.corner_input.protocol;
+    if newer(serial, *protocol) {
+        *protocol = Some(serial);
+    }
     note_latest(&mut comp.panels, None, serial);
 }
 
@@ -219,6 +276,8 @@ fn late_protocol_revocation_cannot_be_hidden_by_motion() {
         !comp.panels.input_authority.contains_key(&SurfaceId(1)),
         "late injection left stale authority"
     );
+    assert!(!comp.panels.corner_input.permits(Serial::from(u32::MAX), None));
+    assert!(comp.panels.corner_input.permits(Serial::from(2), None));
     assert!(
         comp.panels.input_authority.contains_key(&SurfaceId(2)),
         "late injection revoked fresh authority"
@@ -328,11 +387,10 @@ fn input_serial_wraps_without_accepting_equal_or_old_authority() {
 }
 
 #[test]
-fn typing_in_the_focused_window_invalidates_a_corner_pin() {
+fn motion_preserves_a_corner_pin_and_typing_elsewhere_invalidates_it() {
     let mut comp = super::CompState::default();
-    let focus = Some(Serial::from(1));
     let click = CornerFocusClick {
-        serial: Serial::from(2),
+        serial: smithay::utils::SERIAL_COUNTER.next_serial(),
         reporter: "shell".into(),
         generation: None,
         surface: "viu-panel-bottom".into(),
@@ -340,17 +398,30 @@ fn typing_in_the_focused_window_invalidates_a_corner_pin() {
         layer: None,
         claimed: true,
     };
-    assert!(
-        comp.panels
-            .corner_is_current(&click, SeatKind::Human, focus, None)
-    );
-    // A delivered keystroke advances the input serial without moving focus.
-    note_routed_input(&mut comp, Serial::from(3));
-    assert!(
-        !comp
-            .panels
-            .corner_is_current(&click, SeatKind::Human, focus, None)
-    );
+    for kind in [input::Kind::Motion, input::Kind::Revoke] {
+        let _event = input::Scope::begin(&mut comp, kind);
+        assert!(comp.panels.corner_is_current(&click, SeatKind::Human, None, None));
+        assert_eq!(comp.panels.latest_input.as_ref().unwrap().1, input::serial());
+    }
+    let target = ObjectId::null();
+    {
+        let _key = input::Scope::begin(&mut comp, input::Kind::Deliberate);
+        comp.panels.corner_input.deliver(target.clone(), input::serial());
+        assert!(comp.panels.corner_is_current(&click, SeatKind::Human, None, Some(&target)));
+        assert!(!comp.panels.corner_is_current(&click, SeatKind::Human, None, None));
+    }
+    {
+        let _key_elsewhere = input::Scope::begin(&mut comp, input::Kind::Deliberate);
+        assert!(!comp.panels.corner_is_current(&click, SeatKind::Human, None, Some(&target)));
+    }
+    {
+        let _motion = input::Scope::begin(&mut comp, input::Kind::Motion);
+        note_latest(&mut comp.panels, Some(target.clone()), input::serial());
+        assert!(!comp.panels.corner_is_current(&click, SeatKind::Human, None, Some(&target)));
+    }
+    let _button = input::Scope::begin(&mut comp, input::Kind::Deliberate);
+    comp.panels.corner_input.deliver(target.clone(), input::serial());
+    assert!(!comp.panels.corner_is_current(&click, SeatKind::Human, None, Some(&target)));
 }
 
 impl Panels {
@@ -361,15 +432,9 @@ impl Panels {
         focus: Option<Serial>,
         target: Option<&ObjectId>,
     ) -> bool {
-        // latest_input tracks the primary seat only.
+        // Deliberate input tracks the primary seat only.
         newer(click.serial, focus)
-            && (seat != SeatKind::Human
-                || self
-                    .latest_input
-                    .as_ref()
-                    .is_none_or(|(recipient, serial)| {
-                        (target.is_some() && recipient.as_ref() == target) || click.serial > *serial
-                    }))
+            && (seat != SeatKind::Human || self.corner_input.permits(click.serial, target))
     }
 
     pub(super) fn revoke_corner_focus(&mut self, id: SurfaceId) {

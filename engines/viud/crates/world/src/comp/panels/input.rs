@@ -22,6 +22,7 @@ struct Context {
     serial: Serial,
     kind: Kind,
     preceding: PreviousInput,
+    deliberate: bool,
 }
 thread_local! { static ACTIVE: RefCell<Option<Context>> = const { RefCell::new(None) }; }
 
@@ -34,17 +35,30 @@ impl Scope {
             serial,
             kind: Kind::Repair,
             preceding: None,
+            deliberate: false,
         }));
         Self(previous, std::marker::PhantomData)
     }
     pub fn begin(comp: &mut super::super::CompState, kind: Kind) -> Self {
+        Self::with_deliberation(comp, kind, matches!(kind, Kind::Deliberate | Kind::Operator))
+    }
+    /// Classify corner input independently of the event's hover authority.
+    pub fn with_deliberation(
+        comp: &mut super::super::CompState,
+        kind: Kind,
+        deliberate: bool,
+    ) -> Self {
         let previous = ACTIVE.with_borrow(Clone::clone);
         let event = previous.clone().unwrap_or_else(|| Context {
             serial: SERIAL_COUNTER.next_serial(),
             kind,
             preceding: comp.panels.latest_input.clone(),
+            deliberate,
         });
         let serial = event.serial;
+        if previous.is_none() && event.deliberate {
+            comp.panels.corner_input.begin(serial);
+        }
         ACTIVE.replace(Some(event));
         super::note_routed_input(comp, serial);
         Self(previous, std::marker::PhantomData)
@@ -63,6 +77,9 @@ impl Scope {
             | InputEvent::TouchUp { .. } => Kind::Deliberate,
             InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. } => {
                 Kind::Motion
+            }
+            InputEvent::TabletToolTip { .. } | InputEvent::TabletToolButton { .. } => {
+                return Some(Self::with_deliberation(comp, Kind::Revoke, true));
             }
             _ => Kind::Revoke,
         };
@@ -85,6 +102,10 @@ pub fn kind() -> Option<Kind> {
 }
 pub fn preceding() -> PreviousInput {
     ACTIVE.with_borrow(|v| v.as_ref().and_then(|e| e.preceding.clone()))
+}
+
+pub(super) fn deliberate(serial: Serial) -> bool {
+    ACTIVE.with_borrow(|v| v.as_ref().is_some_and(|e| e.deliberate && e.serial == serial))
 }
 
 #[test]

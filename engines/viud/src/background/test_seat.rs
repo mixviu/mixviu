@@ -148,7 +148,7 @@ pub fn install(
                     let saved_input = state.inner.comp.panels.latest_input.clone();
                     let saved_authority = state.inner.comp.panels.input_authority.clone();
                     {
-                        let _grant = Scope::begin(&mut state.inner.comp, Kind::Operator);
+                        let _grant = Scope::with_deliberation(&mut state.inner.comp, Kind::Operator, false);
                         panels::note_input(&mut state.inner.comp, &panel, panels::input::serial());
                     }
                     assert!(panels::input_is_current(&panel, &state.inner.comp, None));
