@@ -342,7 +342,7 @@ print("[${x ?? $home}]")          -- nil value → default may be a variable…
 print("[${x ?? upper("hi")}]")    -- …or any expression
 </code></pre>
 <pre><code class="language-text">[none]
-[/home/you]
+[/home/user]
 [HI]
 </code></pre>
 <ul>
@@ -435,13 +435,13 @@ stays the literal text <code>~root/x</code> (no expansion, no error); only the r
 user's home expands.</p>
 <p><strong>Trap — tilde strings as <em>text</em>, not paths.</strong> The expansion is lexical, so it
 fires on any double-quoted literal, including one you meant as a search needle.
-<code>replace($s, "~/example/x", "~/new/x")</code> looks for the literal <code>/home/you/example/x</code> and
+<code>replace($s, "~/example/x", "~/new/x")</code> looks for the literal <code>/home/user/example/x</code> and
 silently matches nothing against file text that says <code>~/example/x</code> — no error, no
 change. The same applies to <code>contains</code>, <code>starts_with</code>, <code>split</code>, <code>index</code>, and to
 <code>"~" .. "/x"</code> (the bare <code>"~"</code> already expanded). For literal-tilde text use single
 quotes, and <code>grep_lines</code> the result after a rewrite:</p>
 <pre><code class="language-mix">$s = "see ~/example/x"
-print(replace($s, "~/example/x", "Z"))     -- needle became /home/you/example/x: no match
+print(replace($s, "~/example/x", "Z"))     -- needle became /home/user/example/x: no match
 print(replace($s, '~/example/x', "Z"))     -- single quotes: literal needle
 </code></pre>
 <pre><code class="language-text">see ~/example/x

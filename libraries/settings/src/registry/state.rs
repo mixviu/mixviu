@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.17 internal state keys: stored and sealed (the resolved mode depends
-//! on them), never shown in Prefs.
+//! on them), never shown in prefs.
 use super::{DefaultValue as D, Domain::*, KeyDef as K, Kind::*};
 
 pub(super) const KEYS: &[K] = &[
@@ -14,7 +14,7 @@ pub(super) const KEYS: &[K] = &[
         D::Null,
     )
     .domains(&[Paint])
-    // Prefs writes it while the mode is auto; the daylight citizen clears
+    // prefs writes it while the mode is auto; the daylight citizen clears
     // it at the next sunrise or sunset.
     .state("prefs"),
 ];

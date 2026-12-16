@@ -27,6 +27,20 @@ use std::rc::Rc;
 use world::state::Loop;
 use world::state::StatusSession;
 
+/// Send test motion through the same lifecycle as a native device.
+#[cfg(feature = "test-support")]
+pub fn fixture_pointer_motion(state: &mut Loop, dx: i32, dy: i32) {
+    let event = seat::inject::Rel {
+        time: state.inner.start_time.elapsed().as_millis() as u32,
+        dx: f64::from(dx),
+        dy: f64::from(dy),
+    };
+    scenegraph::state::lifecycle::input::<seat::inject::Injected>(
+        state,
+        &InputEvent::PointerMotion { event },
+    );
+}
+
 // Lifecycle events still own bookkeeping while the session drops human input.
 fn drop_paused_event(paused: bool, lifecycle: bool) -> bool {
     paused && !lifecycle

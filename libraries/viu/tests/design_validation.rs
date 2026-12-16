@@ -13,7 +13,7 @@ static HOST_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn bad_unused() -> String {
     let good = design::EMBEDDED_DEFAULT_SOURCE;
-    let needle = "when: { scheme: \"studio\", mode: \"light\" },";
+    let needle = "when: { scheme: \"crimson\", mode: \"light\" },";
     assert_eq!(good.matches(needle).count(), 1);
     let (before, after) = good.split_once(needle).unwrap();
     let pairs = "semantics: {\n          pairs: {";
@@ -258,7 +258,7 @@ fn generic_save_gets_late_report_and_bad_context_switch_is_refused() {
         &rt,
         &broker.url,
         "workshop.theme",
-        json!({"scheme":"studio","mode":"light"}),
+        json!({"scheme":"crimson","mode":"light"}),
     );
     assert_ne!(rc, 0, "bad context switch must fail: {error}");
     assert_eq!(error["error_code"], "DESIGN_VALIDATION");

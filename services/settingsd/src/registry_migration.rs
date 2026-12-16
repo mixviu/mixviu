@@ -374,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn same_batch_gate_keeps_existing_layout_and_surface_except_610_scroll_tokens() {
+    fn theming_preserves_layout_and_surface_with_current_scroll_geometry() {
         use settings::view::{Look, View};
         let before = registry::Values::from([("appearance.scheme".into(), json!("adwaita"))]);
         let mut after = before.clone();
@@ -405,6 +405,9 @@ mod tests {
             );
             let tokens = old.style.as_mut().unwrap();
             tokens.scroll_bars = design::family::style::ScrollBars::Solid;
+            tokens.scroll_allocated = 12.0;
+            tokens.scroll_width = 8.0;
+            tokens.scroll_width_hot = 20.0;
             tokens.scroll_handle_alpha_rest = 0.12;
             tokens.scroll_handle_alpha_hot = 0.22;
             tokens.scroll_handle_alpha_active = 0.28;
@@ -436,7 +439,7 @@ mod tests {
             }
             assert_eq!(
                 new_tokens, old_tokens,
-                "only #610's scroll tokens may change"
+                "the migration must preserve layout outside the approved scrollbar changes"
             );
             // The renderers use the shared surface, rather than the raw
             // authored chrome colour (which they replace during painting).

@@ -114,8 +114,7 @@ fn intent($s,$a)
     elif $a.id=="preview" then $s=canvas($s,$a)
     elif $a.id=="macros" then $s.ui.macros_open=false
     elif $a.id=="dialog" then
-      if $a.action=="edit" then $s.ui.path=$a.value
-      elif $a.action=="answer" and $a.value.instance==($s.dialog_serial ?? 0) then
+      if $a.action=="answer" and $a.value.instance==($s.dialog_serial ?? 0) then
         $arg={answer:$a.value.choice}
         if $a.value.field!=nil then $arg.path=$a.value.field end
         $s=$op.answer($s,$arg)

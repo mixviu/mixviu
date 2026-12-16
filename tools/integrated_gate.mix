@@ -24,7 +24,7 @@ try
   checked_step(["cargo","test","--locked","-p","mix","--no-fail-fast"])
   checked_step(["cargo","test","--locked","--workspace","--exclude","mix","--no-fail-fast"])
   for $case in ["core-test.mix","history-test.mix","wire-test.mix","fetch-test.mix"] checked_step([$policy_mix,"apps/monitor/"..$case]) end
-  -- Prefs policy scripts use native Viu settings admission and registry APIs.
+  -- prefs policy scripts use native Viu settings admission and registry APIs.
   checked_step(["cargo","test","--locked","-p","lib-viu","--test","prefs_parity"])
   checked_step([$policy_mix,"apps/screenshot/policy-test.mix"])
   for $case in ["core","document","schedule","launch","engine","train","wire"]

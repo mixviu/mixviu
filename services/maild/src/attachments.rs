@@ -18,6 +18,9 @@ pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_MESSAGE_IDS: usize = 100;
 pub(crate) const MAX_MESSAGE_ID_BYTES: usize = 900;
 pub(crate) const MAX_MESSAGE_ID_LIST_BYTES: usize = 16 * 1024;
+// Per-call limits for individual Email/get header properties.
+pub(crate) const MAX_HEADER_PROPERTIES: usize = 64;
+pub(crate) const MAX_HEADER_PROJECTION_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_PART: usize = 64 * 1024 * 1024;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_PARTS: usize = 1000;
@@ -225,6 +228,16 @@ pub fn inspect(
     selected: Option<&str>,
     body_values: bool,
 ) -> Result<Inspection, Error> {
+    inspect_projected(data, selected, body_values, |_, _| ()).map(|(inspection, ())| inspection)
+}
+
+/// Project owned metadata from the same parsed message, on the bounded MIME stack.
+pub(crate) fn inspect_projected<T: Send>(
+    data: &[u8],
+    selected: Option<&str>,
+    body_values: bool,
+    project: impl FnOnce(&Message<'_>, &Inspection) -> T + Send,
+) -> Result<(Inspection, T), Error> {
     if data.len() > MAX_MESSAGE {
         return Err(Error::TooLarge("raw message exceeds 64 MiB"));
     }
@@ -241,7 +254,9 @@ pub fn inspect(
         std::thread::Builder::new()
             .name("maild-mime".into())
             .stack_size(64 * 1024 * 1024)
-            .spawn_scoped(scope, || inspect_inner(data, selected, body_values))
+            .spawn_scoped(scope, || {
+                inspect_inner(data, selected, body_values, project)
+            })
             .map_err(|e| Error::Unreadable(format!("MIME thread: {e}")))?
             .join()
             .map_err(|_| Error::Unreadable("MIME worker panicked".into()))?
@@ -585,11 +600,12 @@ impl PreflightMedia {
     }
 }
 
-fn inspect_inner(
+fn inspect_inner<T>(
     data: &[u8],
     selected: Option<&str>,
     body_values: bool,
-) -> Result<Inspection, Error> {
+    project: impl FnOnce(&Message<'_>, &Inspection) -> T,
+) -> Result<(Inspection, T), Error> {
     let message = MessageParser::default()
         .parse(data)
         .ok_or_else(|| Error::Unreadable("cannot parse message".into()))?;
@@ -610,7 +626,8 @@ fn inspect_inner(
     if selected.is_some() && walker.result.extracted.is_none() {
         return Err(Error::NotFound);
     }
-    Ok(walker.result)
+    let projection = project(&message, &walker.result);
+    Ok((walker.result, projection))
 }
 
 fn message_ids(value: &mail_parser::HeaderValue<'_>) -> Result<Vec<String>, Error> {

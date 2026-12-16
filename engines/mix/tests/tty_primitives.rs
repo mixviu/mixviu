@@ -14,8 +14,8 @@ fn mix_bin() -> Command {
 
 #[test]
 fn stdin_copy_writes_incrementally_to_a_file() {
-    let dir = std::env::temp_dir().join(format!("mix-stdin-copy-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("tmp dir");
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let out_path = dir.join("captured");
     let mut child = mix_bin()
         .args(["-c", &format!("stdin_copy(\"{}\")", out_path.display())])
@@ -38,7 +38,6 @@ fn stdin_copy_writes_incrementally_to_a_file() {
     );
     let got = std::fs::read(&out_path).expect("read captured file");
     assert_eq!(got, b"hello keystrokes");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

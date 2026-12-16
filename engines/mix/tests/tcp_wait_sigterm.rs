@@ -20,9 +20,8 @@ fn sigterm_ends(name: &str, script: &str, within: Duration) {
 }
 
 fn sigterm_ends_with(name: &str, script: &str, within: Duration, envs: &[(&str, String)]) {
-    let dir = std::env::temp_dir().join(format!("tcp-sigterm-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let path = dir.join("t.mix");
     std::fs::write(&path, script).unwrap();
 
@@ -50,13 +49,11 @@ fn sigterm_ends_with(name: &str, script: &str, within: Duration, envs: &[(&str, 
         }
         if started.elapsed() > within {
             let _ = child.kill();
-            let _ = std::fs::remove_dir_all(&dir);
             panic!("{name}: SIGTERM not honoured within {within:?}");
         }
         std::thread::sleep(Duration::from_millis(20));
     };
     let out = child.wait_with_output().unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         status.code(),
         Some(128 + libc::SIGTERM),

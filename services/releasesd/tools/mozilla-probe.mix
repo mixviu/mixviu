@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Manual network probe, excluded from the offline *_test.mix suite.
--- mix services/releasesd/tests/mozilla-probe.mix --network
+-- mix services/releasesd/tools/mozilla-probe.mix --network
 if not deep_eq(args(), ["--network"]) then raise("USAGE", "pass --network for the manual Mozilla probe") end
 $r = require("../scripts/lib/releases.mix")
 $tmp = "/tmp/mozilla-live." .. uuid()

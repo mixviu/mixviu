@@ -517,13 +517,15 @@ async fn local_redirect_budget_preserves_each_recipients_filing_plan() -> Result
 async fn offsite_redirect_strips_private_headers_and_adds_received_trace() -> Result<()> {
     let f = Fixture::new().await?;
     f.script(r#"redirect "remote@example.net";"#).await?;
-    let mut bytes = b"X-Mix-Sieve-Hop: 1\r\nX-Mix-Spam-Verdict: HAM\r\nX-Mix-Spam-Score: 0\r\nX-Mix-Spam-Debug: private\r\n\tcontinued private\r\nReceived: from old.example.org by old.example.net; date\r\n".to_vec();
+    let mut bytes = b"X-Mix-Sieve-Hop: 1\r\nX-Mix-Spam-Verdict: HAM\r\nX-Mix-Spam-Score: 0\r\nX-Mix-Spam-Debug: private\r\n\tcontinued private\r\nX-MixOS-Spam-Debug: private\r\nReceived: from old.example.org by old.example.net; date\r\n".to_vec();
     bytes.extend_from_slice(MESSAGE);
     f.deliver(&bytes, true, false).await?;
     let queue = maild::smtp::queue::list(&f.db.conn, 10).await?;
     let bytes = f.ms.mds().get_blob(&queue[0].blob_hash.unwrap())?;
     let raw = String::from_utf8_lossy(&bytes);
-    assert!(!raw.to_ascii_lowercase().contains("x-mix-"));
+    let lower = raw.to_ascii_lowercase();
+    assert!(!lower.contains("x-mix-"));
+    assert!(!lower.contains("x-mixos-"));
     assert!(!raw.contains("continued private"));
     let parsed = mail_parser::MessageParser::default().parse(&bytes).unwrap();
     assert_eq!(parsed.header_values("Received").count(), 2);

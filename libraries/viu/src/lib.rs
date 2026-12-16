@@ -30,6 +30,7 @@ mod debug_recent;
 pub mod design_admission;
 mod design_style;
 mod design_validation;
+mod dialog_form;
 pub mod documents;
 pub mod editor;
 pub mod elide;

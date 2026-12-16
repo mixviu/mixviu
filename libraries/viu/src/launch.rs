@@ -382,7 +382,7 @@ mod tests {
                 "--app-id",
                 "mixviu.term",
                 "--title",
-                "Term",
+                "Terminal",
                 "--headless",
             ]
             .map(String::from),
@@ -391,7 +391,7 @@ mod tests {
         assert_eq!(bundle.manifest.service, "term");
         assert_eq!(bundle.manifest.app(), "term");
         assert_eq!(super::app_id(&bundle), "mixviu.term");
-        assert_eq!(bundle.manifest.title, "Term");
+        assert_eq!(bundle.manifest.title, "Terminal");
         assert!(bundle.program.source.contains("mixviu.term"));
         assert!(!bundle.startup.unwrap().source.contains("--service"));
     }

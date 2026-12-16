@@ -101,6 +101,7 @@ pub fn start(
         admitted + timeout,
         admitted + timeout + CLEANUP_BUDGET,
     );
+    lp.state.hover.cancel();
     begin(lp, run);
     Ok(())
 }

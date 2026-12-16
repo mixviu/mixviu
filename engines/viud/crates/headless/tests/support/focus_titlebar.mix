@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The app's existing titlebar declaration channel, including a forged-owner control.
+$state = {service:"focusa", bands:{"":32}, reads:0}
+on focusa.ui.titlebar.form
+  $state.reads = $state.reads + 1
+  reply(0,json_encode({service:$state.service,bands:$state.bands,hosted:false}))
+end
+on fixture.band
+  $state.service = $event.args.service
+  $state.bands = $event.args.bands
+  publish("focusa.ui.titlebar.changed", "{}")
+  reply(0,json_encode($state))
+end
+on fixture.state
+  reply(0,json_encode($state))
+end

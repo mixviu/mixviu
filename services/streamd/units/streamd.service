@@ -11,16 +11,16 @@ Description=MixViu work streams (streamd)
 # broker answers. The After= covers a user-manager noded where there is one.
 After=noded.service
 # No conf, no repositories: skip rather than fail and restart.
-ConditionPathExists=%E/mix/stream.conf.mix
+ConditionPathExists=%h/.config/mix/stream.conf.mix
 
 [Service]
 Type=simple
-Environment=MIX_STREAMD_CONF=%E/mix/stream.conf.mix
-Environment=MIX_STREAMD_DB=%S/mix/streamd/streams.db
-ExecStartPre=/usr/bin/mkdir -p %S/mix/streamd
-ExecStartPre=/usr/bin/test ! -L %S/mix/streamd
-ExecStartPre=/usr/bin/test -O %S/mix/streamd
-ExecStartPre=/usr/bin/chmod 0700 %S/mix/streamd
+Environment=MIX_STREAMD_CONF=%h/.config/mix/stream.conf.mix
+Environment=MIX_STREAMD_DB=%h/.local/state/mix/streamd/streams.db
+ExecStartPre=/usr/bin/mkdir -p %h/.local/state/mix/streamd
+ExecStartPre=/usr/bin/test ! -L %h/.local/state/mix/streamd
+ExecStartPre=/usr/bin/test -O %h/.local/state/mix/streamd
+ExecStartPre=/usr/bin/chmod 0700 %h/.local/state/mix/streamd
 ExecStart=@{prefix}/bin/mix --serve @{prefix}/lib/streamd/streamd.mix --name stream
 # streamd owns no long-running children: builds run detached in buildd and
 # agents in agentd, so a stop loses nothing; builds that end meanwhile are

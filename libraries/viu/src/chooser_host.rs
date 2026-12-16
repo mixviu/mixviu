@@ -334,6 +334,9 @@ impl Window {
                 }
             }
         }
+        if framed {
+            self.frame.content_edges(ui);
+        }
         if let Some(view) = &mut self.view {
             let events = ui.add_enabled_ui(self.ready, |ui| view.show(ui)).inner;
             for event in events {

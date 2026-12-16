@@ -22,7 +22,7 @@ pub const KEYS_TOPIC_PREFIX: &str = "settingsd.desktop.keys.";
 pub const LOOK_TOPIC_PREFIX: &str = "settingsd.desktop.look.";
 pub const SNAPSHOT_TOPIC_PREFIX: &str = "settingsd.desktop.snapshot.";
 
-/// The prefixes with a topic of their own, one per Prefs page.
+/// The prefixes with a topic of their own, one per prefs page.
 pub const PREFIXES: [&str; 24] = [
     "wallpaper",
     "appearance",

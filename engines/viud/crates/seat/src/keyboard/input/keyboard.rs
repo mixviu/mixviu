@@ -296,6 +296,13 @@ pub fn input_received_on<I: InputBackend>(
     );
 
     if seat == surfaces::SeatKind::Human
+        && keysym.raw() == smithay::input::keyboard::keysyms::KEY_Escape
+        && world::comp::placement_menu::escape(_loop, key_state == KeyState::Pressed)
+    {
+        return;
+    }
+
+    if seat == surfaces::SeatKind::Human
         && world::comp::tiling::key(
             &mut _loop.inner.comp,
             &mut _loop.state,

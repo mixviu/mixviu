@@ -54,7 +54,13 @@ pub(super) const KEYS: &[K] = &[
         &[Input],
     ),
     behaviour("window.edge_gravity"),
-    behaviour("window.focus_follows_cursor"),
+    k("window.focus_follows_cursor", Bool, D::Bool(true), &[Input]),
+    k(
+        "window.raise_on_click",
+        Enum(&["anywhere", "titlebar"]),
+        D::Text("titlebar"),
+        &[Input],
+    ),
     k(
         "window.focus_delay_ms",
         Int {

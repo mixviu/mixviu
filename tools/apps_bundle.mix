@@ -130,7 +130,7 @@ print(run_argv_must([$mix, "tools/third_party_notices.mix", "--dest", $stage], {
 for $f in tracked("share/scenes")
   if runtime_file($f) then place($stage, $f, $f) end
 end
--- Prefs and the panel import the same canonical scene/model source closure.
+-- prefs and the panel import the same canonical scene/model source closure.
 for $f in tracked("share/scenes/lib")
   if runtime_file($f) then place($stage, $f, "share/mixviu/" .. $f) end
 end

@@ -13,6 +13,11 @@ fn s7_export_projection_preserves_keys_and_names_every_look_change() {
         "../../tests/fixtures/day2-export-changes.json"
     ))
     .unwrap();
+    // Mark approved the post-walk contrast repair on 2026-12-13.
+    let repaired: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/contrast-repair-approved.json"
+    ))
+    .unwrap();
     let document = crate::parse_design_source(
         crate::SourceIdentity::new("embedded"),
         crate::EMBEDDED_DEFAULT_SOURCE,
@@ -37,6 +42,13 @@ fn s7_export_projection_preserves_keys_and_names_every_look_change() {
             // Keep the S7 discovery specimen immutable. The separate day-2
             // ledger pins only the listed fitted-primitive consequences.
             let mut after = after;
+            if let Some(entries) = repaired[&key].as_object() {
+                for (pointer, values) in entries {
+                    let actual = after.pointer_mut(pointer).expect("repaired export field");
+                    assert_eq!(*actual, values[1], "{key}{pointer} contrast repair");
+                    *actual = values[0].clone();
+                }
+            }
             if let Some(entries) = fitted[&key].as_object() {
                 for (pointer, values) in entries {
                     let actual = after.pointer_mut(pointer).expect("fitted export field");
