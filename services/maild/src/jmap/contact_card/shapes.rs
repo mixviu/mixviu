@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! JSContact 1.0 shapes accepted on ContactCard writes.
+//! JSContact shapes accepted on ContactCard writes.
 
 use serde_json::Value;
 
 pub(super) fn invalid_properties(card: &Value, previous: Option<&Value>) -> Vec<String> {
     let mut invalid = Vec::new();
-    for (field, expected) in [("@type", "Card"), ("version", "1.0")] {
-        if card[field] != expected && previous.is_none_or(|old| old.get(field) != card.get(field)) {
+    for (field, valid) in [
+        ("@type", card["@type"] == "Card"),
+        (
+            "version",
+            matches!(card["version"].as_str(), Some("1.0" | "2.0")),
+        ),
+    ] {
+        if !valid && previous.is_none_or(|old| old.get(field) != card.get(field)) {
             invalid.push(field.to_owned());
         }
     }
