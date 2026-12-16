@@ -138,10 +138,19 @@ async fn structured_names_roundtrip_between_carddav_and_contactcard() {
         let parsed = davproto::vcard::parse_vcf(&text).unwrap();
         assert_eq!(parsed.data["name"]["components"], components);
 
+        let empty = f
+            .call(
+                "ContactCard/set",
+                json!({"update":{id:{"name/components":[]}}}),
+            )
+            .await;
+        assert_eq!(empty["notUpdated"][id]["type"], "invalidProperties");
+        assert_eq!(empty["notUpdated"][id]["properties"], json!(["name"]));
+        assert_eq!(empty["oldState"], empty["newState"]);
+
         // Replace a DAV-seeded name, then remove the components altogether.
         for replacement in [
             json!([{"kind":"given","value":"New;Zoë,山田"}]),
-            json!([]),
             Value::Null,
         ] {
             let edited = f
@@ -380,11 +389,12 @@ async fn malformed_jscontact_shapes_return_the_invalid_property_names() {
         .call(
             "ContactCard/set",
             json!({"create":{
-                "bad":{"addressBookIds":{book:true},"@type":"Foo","version":"2.0","name":"bad",
+        "bad":{"addressBookIds":{book:true},"@type":"Foo","version":"9.0","name":"bad",
                     "emails":{"e":{"address":false}},"phones":[{"number":"1"}],
                     "organizations":{"o":{"units":[{}]}},"members":{"urn:example:member":false}},
                 "ok":{"addressBookIds":{book:true},"name":{"full":"Valid"},
-                    "created":"2024-01-01T00:00:00Z","kind":"example.com:custom"}
+            "created":"2024-01-01T00:00:00Z","kind":"example.com:custom"},
+        "v2":{"addressBookIds":{book:true},"version":"2.0"}
             }}),
         )
         .await;
@@ -403,6 +413,11 @@ async fn malformed_jscontact_shapes_return_the_invalid_property_names() {
         ])
     );
     let id = created["created"]["ok"]["id"].as_str().expect("valid card");
+    let v2_id = created["created"]["v2"]["id"]
+        .as_str()
+        .expect("valid JSContact 2.0 card");
+    let v2 = f.call("ContactCard/get", json!({"ids":[v2_id]})).await;
+    assert_eq!(v2["list"][0]["version"], "2.0");
     let rejected = f
         .call(
             "ContactCard/set",
