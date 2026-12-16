@@ -1399,7 +1399,9 @@ fn unbound_corner_click_cannot_outlive_the_reporter() {
     let mut panels = Panels::default();
     panels.holders.insert(key.clone(), holder);
     panels.corner_focus.insert(corner.clone(), click);
-    panels.focus_owed.insert(key.clone(), (reporter.clone(), None, SeatKind::Human));
+    panels
+        .focus_owed
+        .insert(key.clone(), (reporter.clone(), None, SeatKind::Human));
 
     retire_panel_reporters(&mut panels, &BTreeSet::from([reporter.clone()]));
     assert!(panels.corner_focus.contains_key(&corner));

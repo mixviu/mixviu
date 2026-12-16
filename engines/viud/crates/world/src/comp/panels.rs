@@ -169,7 +169,9 @@ fn same_target_delivery_cannot_revive_a_corner_click_after_input_elsewhere() {
     // Even if later deliberate input reaches the panel, the earlier key to
     // another recipient still applies through CornerInput::previous.
     let _event = input::Scope::begin(&mut comp, input::Kind::Deliberate);
-    comp.panels.corner_input.deliver(target.clone(), input::serial());
+    comp.panels
+        .corner_input
+        .deliver(target.clone(), input::serial());
     assert!(!comp.panels.corner_input.permits(click, Some(&target)));
 }
 
