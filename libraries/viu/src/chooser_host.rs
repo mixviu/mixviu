@@ -272,9 +272,6 @@ impl Window {
             self.effect = Some(json!({"command":"cancel","body":{"request":self.id}}));
         }
         while let Some(request) = self.requests.pop_front() {
-            if !request.dispatch.begin() {
-                continue;
-            }
             let Request {
                 command,
                 args,
@@ -491,6 +488,9 @@ impl Shell {
         }
     }
     fn request(&mut self, request: Request, ctx: &egui::Context) {
+        if !request.dispatch.begin() {
+            return;
+        }
         let command = request.command.clone();
         match command.as_str() {
             "files.view" => {
