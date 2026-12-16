@@ -585,7 +585,10 @@ fn merge_dav_contact(
             stored["name"] = json!({});
         }
         stored["name"]["full"] = full.into();
-    } else if let Some(name) = stored.get_mut("name").and_then(serde_json::Value::as_object_mut) {
+    } else if let Some(name) = stored
+        .get_mut("name")
+        .and_then(serde_json::Value::as_object_mut)
+    {
         name.remove("full");
         if !name.contains_key("components") {
             stored.as_object_mut().unwrap().remove("name");

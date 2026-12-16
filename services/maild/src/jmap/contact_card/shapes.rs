@@ -19,7 +19,13 @@ pub(super) fn invalid_properties(card: &Value, previous: Option<&Value>) -> Vec<
                 .map(|(field, _)| field.clone()),
         );
     }
+    let members_changed = previous
+        .is_none_or(|old| old["kind"] != card["kind"] || old["members"] != card["members"]);
+    if card.get("members").is_some() && card["kind"] != "group" && members_changed {
+        invalid.push("members".to_owned());
+    }
     invalid.sort_unstable();
+    invalid.dedup();
     invalid
 }
 
@@ -27,10 +33,18 @@ fn valid_property(field: &str, value: &Value) -> bool {
     match field {
         "created" | "updated" => utc(value),
         "kind" => value.as_str().is_some_and(|kind| {
-            ["individual", "group", "org", "location", "device", "application"].contains(&kind)
-                || kind.split_once(':').is_some_and(|(prefix, name)| {
-                    !prefix.is_empty() && !name.is_empty()
-                })
+            [
+                "individual",
+                "group",
+                "org",
+                "location",
+                "device",
+                "application",
+            ]
+            .contains(&kind)
+                || kind
+                    .split_once(':')
+                    .is_some_and(|(prefix, name)| !prefix.is_empty() && !name.is_empty())
         }),
         "language" | "prodId" | "grammaticalGender" => value.is_string(),
         "members" | "keywords" => true_set(value),
@@ -133,11 +147,15 @@ fn object(value: &Value, kind: &str) -> bool {
 }
 
 fn strings(value: &Value, fields: &[&str]) -> bool {
-    fields.iter().all(|field| value.get(field).is_none_or(Value::is_string))
+    fields
+        .iter()
+        .all(|field| value.get(field).is_none_or(Value::is_string))
 }
 
 fn map(value: &Value, check: impl Fn(&Value) -> bool) -> bool {
-    value.as_object().is_some_and(|items| items.values().all(check))
+    value
+        .as_object()
+        .is_some_and(|items| items.values().all(check))
 }
 
 fn true_set(value: &Value) -> bool {
@@ -150,15 +168,26 @@ fn string_map(value: &Value, kind: &str, field: &str) -> bool {
 
 fn components(value: &Value, kind: &str) -> bool {
     value.as_array().is_some_and(|parts| {
-        parts.iter().all(|part| {
-            object(part, kind) && part["kind"].is_string() && part["value"].is_string()
-        })
+        parts
+            .iter()
+            .all(|part| object(part, kind) && part["kind"].is_string() && part["value"].is_string())
     })
 }
 
 fn address(value: &Value) -> bool {
     object(value, "Address")
-        && strings(value, &["full", "defaultSeparator", "countryCode", "coordinates", "timeZone"])
+        && strings(
+            value,
+            &[
+                "full",
+                "defaultSeparator",
+                "countryCode",
+                "coordinates",
+                "timeZone",
+            ],
+        )
         && value.get("isOrdered").is_none_or(Value::is_boolean)
-        && value.get("components").is_none_or(|parts| components(parts, "AddressComponent"))
+        && value
+            .get("components")
+            .is_none_or(|parts| components(parts, "AddressComponent"))
 }

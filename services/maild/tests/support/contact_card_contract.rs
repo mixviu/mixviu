@@ -167,17 +167,29 @@ async fn default_switch_uses_the_initial_state_and_commits_with_the_create() {
         .await;
     assert_eq!(created["oldState"], initial["state"]);
     assert_eq!(created["created"]["new"]["isDefault"], true);
-    assert_eq!(created["updated"][old.as_str().unwrap()]["isDefault"], false);
+    assert_eq!(
+        created["updated"][old.as_str().unwrap()]["isDefault"],
+        false
+    );
 
     // Fail the default write inside SQLite, after the create has run.
-    f.built.app_state.db.conn.lock().unwrap().execute_batch(
-        "CREATE TRIGGER fail_default_switch BEFORE UPDATE OF is_default ON addressbooks
+    f.built
+        .app_state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_default_switch BEFORE UPDATE OF is_default ON addressbooks
          BEGIN SELECT RAISE(ABORT, 'fixture default-switch failure'); END;",
-    ).unwrap();
-    let result = f.request(json!([["AddressBook/set", {
+        )
+        .unwrap();
+    let result = f
+        .request(json!([["AddressBook/set", {
         "accountId":"1", "ifInState":created["newState"],
         "create":{"rollback":{"name":"Roll back"}}, "onSuccessSetIsDefault":"#rollback"
-    }, "set"]])).await;
+    }, "set"]]))
+        .await;
     assert_eq!(result["methodResponses"][0][1]["type"], "serverFail");
     let books = f.call("AddressBook/get", json!({})).await;
     assert_eq!(books["state"], created["newState"]);
@@ -189,22 +201,46 @@ async fn malformed_jscontact_shapes_return_the_invalid_property_names() {
     let f = Fixture::new().await;
     let books = f.call("AddressBook/get", json!({})).await;
     let book = books["list"][0]["id"].as_str().unwrap();
-    let created = f.call("ContactCard/set", json!({"create":{
-        "bad":{"addressBookIds":{book:true},"@type":"Foo","version":"2.0","name":"bad",
-            "emails":{"e":{"address":false}},"phones":[{"number":"1"}],
-            "organizations":{"o":{"units":[{}]}},"members":{"urn:example:member":false}},
-        "ok":{"addressBookIds":{book:true},"name":{"full":"Valid"},
-            "created":"2024-01-01T00:00:00Z","kind":"example.com:custom"}
-    }})).await;
+    let created = f
+        .call(
+            "ContactCard/set",
+            json!({"create":{
+                "bad":{"addressBookIds":{book:true},"@type":"Foo","version":"2.0","name":"bad",
+                    "emails":{"e":{"address":false}},"phones":[{"number":"1"}],
+                    "organizations":{"o":{"units":[{}]}},"members":{"urn:example:member":false}},
+                "ok":{"addressBookIds":{book:true},"name":{"full":"Valid"},
+                    "created":"2024-01-01T00:00:00Z","kind":"example.com:custom"}
+            }}),
+        )
+        .await;
     let bad = &created["notCreated"]["bad"];
     assert_eq!(bad["type"], "invalidProperties");
-    assert_eq!(bad["properties"], json!(["@type","emails","members","name","organizations","phones","version"]));
+    assert_eq!(
+        bad["properties"],
+        json!([
+            "@type",
+            "emails",
+            "members",
+            "name",
+            "organizations",
+            "phones",
+            "version"
+        ])
+    );
     let id = created["created"]["ok"]["id"].as_str().expect("valid card");
-    let rejected = f.call("ContactCard/set", json!({"update":{id:{
-        "name/full":false, "version":null, "updated":"not a timestamp"
-    }}})).await;
+    let rejected = f
+        .call(
+            "ContactCard/set",
+            json!({"update":{id:{
+                "name/full":false, "version":null, "updated":"not a timestamp"
+            }}}),
+        )
+        .await;
     assert_eq!(rejected["notUpdated"][id]["type"], "invalidProperties");
-    assert_eq!(rejected["notUpdated"][id]["properties"], json!(["name","updated","version"]));
+    assert_eq!(
+        rejected["notUpdated"][id]["properties"],
+        json!(["name", "updated", "version"])
+    );
     let intact = f.call("ContactCard/get", json!({"ids":[id]})).await;
     assert_eq!(intact["list"][0]["name"]["full"], "Valid");
     assert_eq!(intact["list"][0]["created"], "2024-01-01T00:00:00Z");
@@ -833,44 +869,82 @@ async fn copy_preserves_success_when_the_original_cannot_be_destroyed() {
     let f = Fixture::new().await;
     let books = f.call("AddressBook/get", json!({})).await;
     let book = books["list"][0]["id"].as_str().unwrap();
-    let card = f.call("ContactCard/set", json!({"create":{"source":{"addressBookIds":{book:true}}}})).await;
+    let card = f
+        .call(
+            "ContactCard/set",
+            json!({"create":{"source":{"addressBookIds":{book:true}}}}),
+        )
+        .await;
     let source = card["created"]["source"]["id"].as_str().unwrap();
-    let answer = f.request(json!([["ContactCard/copy",{
+    let answer = f
+        .request(json!([["ContactCard/copy",{
         "fromAccountId":"1", "accountId":"1", "onSuccessDestroyOriginal":true,
         "destroyFromIfInState":card["newState"], "create":{"copy":{"id":source,"uid":"copied"}}
-    },"copy"]])).await;
+    },"copy"]]))
+        .await;
     let responses = answer["methodResponses"].as_array().unwrap();
     assert_eq!(responses.len(), 2);
     assert_eq!(responses[0][0], "ContactCard/copy");
-    let copied = responses[0][1]["created"]["copy"]["id"].as_str().expect("committed copy");
-    assert_eq!(responses[1], json!(["error",{"type":"stateMismatch"},"copy"]));
-    let existing = f.call("ContactCard/get", json!({"ids":[source,copied]})).await;
+    let copied = responses[0][1]["created"]["copy"]["id"]
+        .as_str()
+        .expect("committed copy");
+    assert_eq!(
+        responses[1],
+        json!(["error",{"type":"stateMismatch"},"copy"])
+    );
+    let existing = f
+        .call("ContactCard/get", json!({"ids":[source,copied]}))
+        .await;
     assert_eq!(existing["list"].as_array().unwrap().len(), 2);
 
-    let malformed = f.request(json!([["ContactCard/copy",{
+    let malformed = f
+        .request(json!([["ContactCard/copy",{
         "fromAccountId":"1", "accountId":"1", "onSuccessDestroyOriginal":"true",
         "create":{"bad":{"id":source,"uid":"bad"}}
-    },"bad"]])).await;
-    assert_eq!(malformed["methodResponses"][0][1]["type"], "invalidArguments");
+    },"bad"]]))
+        .await;
+    assert_eq!(
+        malformed["methodResponses"][0][1]["type"],
+        "invalidArguments"
+    );
 }
 
 #[tokio::test]
 async fn dav_uid_conflict_and_missing_formatted_name() {
     let f = Fixture::new().await;
-    let books = f.call("AddressBook/set", json!({"create":{"a":{"name":"A"},"b":{"name":"B"}}})).await;
+    let books = f
+        .call(
+            "AddressBook/set",
+            json!({"create":{"a":{"name":"A"},"b":{"name":"B"}}}),
+        )
+        .await;
     let a = books["created"]["a"]["id"].as_str().unwrap();
     let b = books["created"]["b"]["id"].as_str().unwrap();
-    let card = f.call("ContactCard/set", json!({"create":{"card":{
-        "addressBookIds":{a:true},"uid":"same","name":{"full":"Name"}
-    }}})).await;
+    let card = f
+        .call(
+            "ContactCard/set",
+            json!({"create":{"card":{
+                "addressBookIds":{a:true},"uid":"same","name":{"full":"Name"}
+            }}}),
+        )
+        .await;
     let id = card["created"]["card"]["id"].as_str().unwrap();
     let put = |book: &str| {
-        f.client.put(format!("{}/dav/addressbooks/1/{book}/same.vcf", f.url))
+        f.client
+            .put(format!("{}/dav/addressbooks/1/{book}/same.vcf", f.url))
             .basic_auth("alice@example.com", Some("password"))
             .body("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:same\r\nEND:VCARD\r\n")
     };
     assert_eq!(put(b).send().await.unwrap().status(), 409);
-    assert_eq!(put(b).header("if-match", "*").send().await.unwrap().status(), 412);
+    assert_eq!(
+        put(b)
+            .header("if-match", "*")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        412
+    );
     assert_eq!(put(a).send().await.unwrap().status(), 204);
     let got = f.call("ContactCard/get", json!({"ids":[id]})).await;
     assert!(got["list"][0].get("name").is_none(), "{got}");
@@ -879,18 +953,33 @@ async fn dav_uid_conflict_and_missing_formatted_name() {
 #[tokio::test]
 async fn moving_a_card_reports_old_dav_hrefs_without_destroying_the_jmap_card() {
     let f = Fixture::new().await;
-    let books = f.call("AddressBook/set", json!({"create":{
-        "a":{"name":"Source"},"b":{"name":"Second source"},"c":{"name":"Destination"}
-    }})).await;
+    let books = f
+        .call(
+            "AddressBook/set",
+            json!({"create":{
+                "a":{"name":"Source"},"b":{"name":"Second source"},"c":{"name":"Destination"}
+            }}),
+        )
+        .await;
     let a = books["created"]["a"]["id"].as_str().unwrap();
     let b = books["created"]["b"]["id"].as_str().unwrap();
     let c = books["created"]["c"]["id"].as_str().unwrap();
-    let created = f.call("ContactCard/set", json!({"create":{"card":{
-        "uid":"moved","addressBookIds":{a:true},"name":{"full":"Mover"}
-    }}})).await;
+    let created = f
+        .call(
+            "ContactCard/set",
+            json!({"create":{"card":{
+                "uid":"moved","addressBookIds":{a:true},"name":{"full":"Mover"}
+            }}}),
+        )
+        .await;
     let id = created["created"]["card"]["id"].as_str().unwrap();
     let since = created["newState"].as_str().unwrap();
-    let change = |book| f.call("ContactCard/set", json!({"update":{id:{"addressBookIds":{book:true}}}}));
+    let change = |book: &str| {
+        f.call(
+            "ContactCard/set",
+            json!({"update":{id:{"addressBookIds":{book:true}}}}),
+        )
+    };
     assert!(change(b).await["updated"].get(id).is_some());
     let second = change(c).await;
     assert!(second["updated"].get(id).is_some());
@@ -909,14 +998,22 @@ async fn moving_a_card_reports_old_dav_hrefs_without_destroying_the_jmap_card() 
         let answer = report(book, &token).await.unwrap();
         assert_eq!(answer.status(), 207);
         let answer = answer.text().await.unwrap();
-        assert!(answer.contains(&format!("/dav/addressbooks/1/{book}/moved.vcf")), "{answer}");
+        assert!(
+            answer.contains(&format!("/dav/addressbooks/1/{book}/moved.vcf")),
+            "{answer}"
+        );
         assert!(answer.contains("404 Not Found"), "{answer}");
     }
     let destination = report(c, &token).await.unwrap().text().await.unwrap();
-    assert!(destination.contains("moved.vcf") && destination.contains("200 OK"), "{destination}");
+    assert!(
+        destination.contains("moved.vcf") && destination.contains("200 OK"),
+        "{destination}"
+    );
     let initial = report(a, "").await.unwrap().text().await.unwrap();
     assert!(!initial.contains("moved.vcf"), "{initial}");
-    let delta = f.call("ContactCard/changes", json!({"sinceState":since})).await;
+    let delta = f
+        .call("ContactCard/changes", json!({"sinceState":since}))
+        .await;
     assert_eq!(delta["updated"], json!([id]));
     assert_eq!(delta["destroyed"], json!([]));
 }

@@ -45,15 +45,17 @@ pub(super) async fn call(
                     "destroy": destroy,
                     "ifInState": args["destroyFromIfInState"],
                 });
-                Some(match invoke(state, account, "ContactCard/set", args).await {
-                    Ok(set) => ("ContactCard/set".into(), set),
-                    Err(error) => {
-                        let kind = error
-                            .downcast_ref::<JmapMethodError>()
-                            .map_or("serverFail", |typed| typed.error_type.as_str());
-                        ("error".into(), json!({"type":kind}))
-                    }
-                })
+                Some(
+                    match invoke(state, account, "ContactCard/set", args).await {
+                        Ok(set) => ("ContactCard/set".into(), set),
+                        Err(error) => {
+                            let kind = error
+                                .downcast_ref::<JmapMethodError>()
+                                .map_or("serverFail", |typed| typed.error_type.as_str());
+                            ("error".into(), json!({"type":kind}))
+                        }
+                    },
+                )
             };
             return Ok((result, extra));
         }

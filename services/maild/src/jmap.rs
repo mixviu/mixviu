@@ -502,7 +502,9 @@ async fn dispatch(
         | "ContactCard/query"
         | "ContactCard/queryChanges"
         | "ContactCard/set"
-        | "ContactCard/copy" => contact_card::call(db, mailstore, account_id, method, args, None).await,
+        | "ContactCard/copy" => {
+            contact_card::call(db, mailstore, account_id, method, args, None).await
+        }
         "AddressBook/query" => contact::query(db, account_id, args).await,
         "AddressBook/changes" => contact_card::changes(db, account_id, "AddressBook", args).await,
         "ContactCard/changes" => contact_card::changes(db, account_id, "ContactCard", args).await,

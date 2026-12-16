@@ -636,17 +636,26 @@ async fn addressbook_sync(
         live_hrefs.insert(href);
     }
 
-    if parsed.sync_token.as_deref().is_some_and(|token| !token.is_empty()) {
+    if parsed
+        .sync_token
+        .as_deref()
+        .is_some_and(|token| !token.is_empty())
+    {
         let mut removed: std::collections::BTreeSet<_> = db::contact::moved_contact_uids(
-            &state.db.conn, account, book_id, since, changes.new_state.parse()?,
+            &state.db.conn,
+            account,
+            book_id,
+            since,
+            changes.new_state.parse()?,
         )
         .await?
         .into_iter()
         .collect();
         let destroyed_ids = to_uuids(&changes.destroyed);
-        for tomb in crate::db::tombstone::lookup(
-            &state.db.conn, account, "ContactCard", &destroyed_ids,
-        ).await? {
+        for tomb in
+            crate::db::tombstone::lookup(&state.db.conn, account, "ContactCard", &destroyed_ids)
+                .await?
+        {
             if tomb.collection_id == book_id {
                 removed.insert(tomb.uid);
             }
