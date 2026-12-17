@@ -537,7 +537,9 @@ fn audio_m4a_masters_probes_and_decodes() {
             < 1e-6
     );
 
-    let edit = movie.tracks[0].edits[0];
+    let &[edit] = movie.tracks[0].edits.as_slice() else {
+        panic!("expected one media edit on the decoded AAC fixture");
+    };
     let gap = isobmff::Edit {
         segment_duration: 480,
         media_time: -1,
@@ -607,6 +609,16 @@ fn audio_m4a_masters_probes_and_decodes() {
     assert!(nested_hint["hint"]["command"].as_str().unwrap().contains(
         "nested/segments.m4a.rewritten.mp4 && av decode nested/segments.m4a.rewritten.mp4"
     ));
+    let bare = refusal(
+        root,
+        &["decode", "nested/segments.m4a", "--json"],
+        "unsupported AAC edit list",
+    );
+    let bare_hint: Value = serde_json::from_slice(&bare.stdout).unwrap();
+    assert_eq!(
+        bare_hint["hint"]["command"],
+        "ffmpeg -ignore_editlist 1 -i nested/segments.m4a -c copy -use_editlist 0 nested/segments.m4a.rewritten.mp4 && av decode nested/segments.m4a.rewritten.mp4 --wav nested/segments.wav --json"
+    );
     assert!(
         command.contains("segments.m4a")
             && command.contains("&& av decode")
@@ -628,6 +640,29 @@ fn audio_m4a_masters_probes_and_decodes() {
             "segments.wav",
         ],
     ));
+}
+
+#[test]
+fn video_timeline_with_audio_options_retries_render() {
+    let root = fixture();
+    let error = refusal(
+        root.path(),
+        &[
+            "render",
+            "timeline.json",
+            "--out",
+            "video.mp4",
+            "--title",
+            "Title",
+            "--json",
+        ],
+        "av render does not write audio tags",
+    );
+    let hint: Value = serde_json::from_slice(&error.stdout).unwrap();
+    assert_eq!(
+        hint["hint"]["command"],
+        "av render timeline.json --out video.mp4 --json"
+    );
 }
 
 #[test]
@@ -745,6 +780,89 @@ fn refusal(root: &std::path::Path, args: &[&str], reason: &str) -> std::process:
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains(reason), "{stderr}");
     output
+}
+
+#[test]
+fn mp4_preflight_caps_edit_and_group_description_entries() {
+    fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        [&((8 + body.len()) as u32).to_be_bytes(), &kind[..], body].concat()
+    }
+    fn group(version: u8, count: u32) -> Vec<u8> {
+        let mut body = vec![version, 0, 0, 0];
+        body.extend(b"roll");
+        if version >= 1 {
+            body.extend(2u32.to_be_bytes());
+        }
+        if version >= 2 {
+            body.extend(0u32.to_be_bytes());
+        }
+        body.extend(count.to_be_bytes());
+        boxed(b"sgpd", &body)
+    }
+    let track =
+        |kind: &[u8; 4], children: &[u8]| boxed(b"moov", &boxed(b"trak", &boxed(kind, children)));
+    let sample_groups = |groups: &[u8]| track(b"mdia", &boxed(b"minf", &boxed(b"stbl", groups)));
+    let fragment = |groups: &[u8]| boxed(b"moof", &boxed(b"traf", groups));
+
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("nested")).unwrap();
+    let input = "nested/tables.mp4";
+    let ftyp = boxed(b"ftyp", b"isom\0\0\0\0isom");
+    let mut elst = [0, 0, 0, 0, 0, 0, 0, 17].to_vec();
+    elst.extend([0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0].repeat(17));
+    let write = |boxes: &[u8]| {
+        fs::write(root.path().join(input), [&ftyp[..], boxes].concat()).unwrap();
+    };
+    let check = |args: &[&str], reason: &str, command: &str| {
+        let refused = refusal(root.path(), args, reason);
+        let hint: Value = serde_json::from_slice(&refused.stdout).unwrap();
+        assert_eq!(hint["hint"]["command"], command);
+    };
+    write(&track(b"edts", &boxed(b"elst", &elst)));
+    let edit_rewrite = "ffmpeg -ignore_editlist 1 -i nested/tables.mp4 -c copy -use_editlist 0 nested/tables.mp4.rewritten.mp4";
+    let edit_limit = "elst box has 17 entries, exceeding the cap of 16";
+    check(
+        &["probe", input, "--json"],
+        edit_limit,
+        &format!("{edit_rewrite} && av probe nested/tables.mp4.rewritten.mp4 --json"),
+    );
+    check(
+        &[
+            "decode",
+            input,
+            "--json",
+            "--y4m",
+            "out.y4m",
+            "--framemd5",
+            "out.md5",
+            "--wav",
+            "out.wav",
+            "--max-output-bytes",
+            "12000",
+        ],
+        edit_limit,
+        &format!(
+            "{edit_rewrite} && av decode nested/tables.mp4.rewritten.mp4 --json --y4m out.y4m --framemd5 out.md5 --wav out.wav --max-output-bytes 12000"
+        ),
+    );
+
+    let group_rewrite = "ffmpeg -n -i nested/tables.mp4 -sn -dn -c:v libx264 -pix_fmt yuv420p -c:a aac nested/tables.mp4.rewritten.mp4 && av probe nested/tables.mp4.rewritten.mp4 --json";
+    let group_limit = "sgpd box has 257 entries, exceeding the cap of 256";
+    // Stub tables suffice: preflight reads the declaration before demux.
+    for version in [0, 1, 2, 255] {
+        write(&sample_groups(&group(version, 257)));
+        check(&["probe", input, "--json"], group_limit, group_rewrite);
+    }
+    write(&fragment(&group(1, 257)));
+    check(&["probe", input, "--json"], group_limit, group_rewrite);
+
+    let stub = group(1, 256);
+    write(&[sample_groups(&stub), fragment(&stub.repeat(256))].concat());
+    check(
+        &["probe", input, "--json"],
+        "sgpd boxes have at least 65792 entries in total, exceeding the file cap of 65536",
+        group_rewrite,
+    );
 }
 
 #[test]

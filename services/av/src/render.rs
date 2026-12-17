@@ -236,6 +236,24 @@ fn opened_timeline(path: &Path) -> Result<(std::fs::File, PathBuf)> {
     let base = std::fs::canonicalize(resolved.parent().ok_or("timeline_directory")?)?;
     Ok((file, base))
 }
+
+fn read_timeline(file: std::fs::File) -> Result<Vec<u8>> {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > LIMIT {
+        return refuse("timeline_size_limit");
+    }
+    Ok(bytes)
+}
+
+/// Check whether the render CLI can suggest the same input to `av audio`.
+pub fn check_audio_timeline(path: &Path) -> Result<()> {
+    let (file, _) = opened_timeline(path)?;
+    let timeline: media_audio::timeline::Timeline = serde_json::from_slice(&read_timeline(file)?)?;
+    timeline.validate()
+}
+
 fn slot(s: &Segment, k: u64) -> Result<u64> {
     let delta = k
         .checked_sub(frame(s.at_s))
@@ -1339,13 +1357,8 @@ fn run_inner(
             return Ok(64);
         }
     };
-    let mut bytes = Vec::new();
     let (file, base) = opened_timeline(path)?;
-    file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 16 * 1024 * 1024 {
-        return refuse("timeline_size_limit");
-    }
-    let mut t: Timeline = serde_json::from_slice(&bytes)?;
+    let mut t: Timeline = serde_json::from_slice(&read_timeline(file)?)?;
     t.limits = limits;
     let requested = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
     let (mut starts, directories) = t.validate(&base)?;
