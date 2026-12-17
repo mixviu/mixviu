@@ -205,7 +205,7 @@ fn static_site_node_with_upstreams(
         db: None,
         jmap_upstream: jmap,
         noded_ws: ws,
-        docs_dir: None,
+        docs_dir: Some(td.path().join("docs")),
         dev_session_email: None,
         dev_session_password: None,
         public_read_email: None,
@@ -722,4 +722,129 @@ async fn static_site_tls_alpn_serves_h2_and_http1() {
     task.await.unwrap();
     drop(client);
     driver.abort();
+}
+
+#[tokio::test]
+async fn static_site_serves_mix_sources_as_utf8_text() {
+    let td = TempDir::new().unwrap();
+    let node = static_site_node(&td, None);
+    let root = node.vhosts.load().primaries[0].state.www_dir.clone();
+    std::fs::write(root.join("shot.mix"), b"print(1)\n").unwrap();
+    std::fs::write(root.join("site.conf.mix"), b"{a: 1}\n").unwrap();
+    std::fs::write(root.join("site.conf.mix.br"), b"brotli-mix").unwrap();
+    std::fs::write(root.join("apps.mx"), b"{apps: []}\n").unwrap();
+    std::fs::write(root.join("blob.bin"), b"\x00\x01").unwrap();
+    let app = build_router(node);
+    for path in ["/shot.mix?x=1", "/site.conf.mix", "/apps.mx"] {
+        let response = app
+            .clone()
+            .oneshot(req("site-a.example", path))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/plain; charset=utf-8",
+            "{path}"
+        );
+        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    }
+    // A precompressed sibling keeps its encoding and still gets the text type.
+    let mut request = req("site-a.example", "/site.conf.mix");
+    request
+        .headers_mut()
+        .insert("accept-encoding", "br".parse().unwrap());
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.headers()["content-encoding"], "br");
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(body_bytes(response).await, b"brotli-mix");
+    // Other unknown types are untouched.
+    let response = app
+        .oneshot(req("site-a.example", "/blob.bin"))
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/octet-stream"
+    );
+}
+
+#[tokio::test]
+async fn static_site_serves_percent_encoded_mix_extensions_as_utf8_text() {
+    let td = TempDir::new().unwrap();
+    let node = static_site_node(&td, None);
+    let root = node.vhosts.load().primaries[0].state.www_dir.clone();
+    std::fs::write(root.join("shot.mix"), b"print(1)\n").unwrap();
+    let app = build_router(node);
+    for path in ["/shot%2Emix", "/shot.%6Dix"] {
+        let response = app
+            .clone()
+            .oneshot(req("site-a.example", path))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/plain; charset=utf-8",
+            "{path}"
+        );
+        assert_eq!(body_bytes(response).await, b"print(1)\n", "{path}");
+    }
+}
+
+#[tokio::test]
+async fn static_site_serves_mix_assets_as_utf8_text() {
+    let td = TempDir::new().unwrap();
+    let node = static_site_node(&td, None);
+    let assets = td.path().join("docs/assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("shot.mix"), b"print(1)\n").unwrap();
+    let response = build_router(node)
+        .oneshot(req("site-a.example", "/assets/shot.mix"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(body_bytes(response).await, b"print(1)\n");
+}
+
+#[test]
+fn static_site_text_types_only_rewrites_generic_mix_answers() {
+    let octet = || {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "content-type",
+            "application/octet-stream".parse().unwrap(),
+        );
+        h
+    };
+    for (path, want) in [
+        ("/a/SHOT.MIX", "text/plain; charset=utf-8"),
+        ("/a/x.mx", "text/plain; charset=utf-8"),
+        ("/a.mix/readme", "application/octet-stream"),
+        ("/a/mix", "application/octet-stream"),
+        ("/a/x.mixer", "application/octet-stream"),
+        ("/a%ZZ/x.mix", "application/octet-stream"),
+        ("/a/x.mix%", "application/octet-stream"),
+    ] {
+        let mut h = octet();
+        static_site::text_types(path, &mut h);
+        assert_eq!(h["content-type"], want, "{path}");
+    }
+    // A type the guess already knows is left alone.
+    let mut h = HeaderMap::new();
+    h.insert("content-type", "text/html; charset=utf-8".parse().unwrap());
+    static_site::text_types("/x.mix", &mut h);
+    assert_eq!(h["content-type"], "text/html; charset=utf-8");
+    // No content-type (a 404) gets none.
+    let mut h = HeaderMap::new();
+    static_site::text_types("/x.mix", &mut h);
+    assert!(h.get("content-type").is_none());
 }

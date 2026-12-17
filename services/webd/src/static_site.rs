@@ -85,6 +85,45 @@ pub(crate) fn apply(response: &mut HeaderMap, defaults: &HeaderMap) {
     }
 }
 
+/// MixViu's own text formats, unknown to the generic MIME guess, which
+/// labels them `application/octet-stream` so browsers download them.
+/// Serve them as UTF-8 plain text instead, so a published script reads in
+/// the browser. Only an octet-stream answer is changed (a precompressed
+/// sibling keeps its `content-encoding`; the type is the original file's).
+pub(crate) fn text_types(path: &str, response: &mut HeaderMap) {
+    let generic = response
+        .get(axum::http::header::CONTENT_TYPE)
+        .is_some_and(|v| {
+            v.as_bytes()
+                .eq_ignore_ascii_case(b"application/octet-stream")
+        });
+    if !generic {
+        return;
+    }
+    // ServeDir resolves the decoded UTF-8 path. Skip malformed escapes.
+    let decoded;
+    let path = if path.contains('%') {
+        let Ok(bytes) = files::chooser::percent_decode(path) else {
+            return;
+        };
+        decoded = bytes;
+        let Ok(path) = std::str::from_utf8(&decoded) else {
+            return;
+        };
+        path
+    } else {
+        path
+    };
+    let file = path.rsplit('/').next().unwrap_or("");
+    let ext = file.rsplit_once('.').map(|(_, e)| e);
+    if ext.is_some_and(|e| e.eq_ignore_ascii_case("mix") || e.eq_ignore_ascii_case("mx")) {
+        response.insert(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+    }
+}
+
 pub(crate) fn ensure_vary(headers: &mut HeaderMap, token: &str) {
     let present = headers
         .get_all(axum::http::header::VARY)
