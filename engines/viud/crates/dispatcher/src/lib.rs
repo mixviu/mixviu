@@ -12,6 +12,7 @@ pub mod frame;
 pub mod hover;
 pub mod idle;
 pub mod idle_inhibit;
+pub mod protocol_input;
 pub mod state;
 pub mod wayland;
 pub mod wire;
