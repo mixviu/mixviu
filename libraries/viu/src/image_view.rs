@@ -31,6 +31,7 @@ pub fn validate(value: &Value) -> Result<(), String> {
 struct Slot {
     path: String,
     texture: Option<TextureHandle>,
+    texture_options: egui::TextureOptions,
     answered: bool,
     pixels: Option<std::sync::Arc<crate::raster::Pixels>>,
     _lease: Option<crate::raster::TextureLease>,
@@ -414,18 +415,12 @@ impl Images {
                     if decoded.size.iter().all(|s| *s as usize <= limit)
                         && let Ok(lease) = lease
                     {
-                        let image = egui::ColorImage::from_rgba_unmultiplied(
-                            [decoded.size[0] as usize, decoded.size[1] as usize],
-                            decoded.rgba.as_raw(),
-                        );
-                        let texture =
-                            ui.ctx()
-                                .load_texture(handle, image, egui::TextureOptions::LINEAR);
                         self.slots.insert(
                             id.into(),
                             Slot {
                                 path: path.into(),
-                                texture: Some(texture),
+                                texture: None,
+                                texture_options: egui::TextureOptions::LINEAR,
                                 answered: true,
                                 pixels: Some(pixels),
                                 _lease: Some(lease),
@@ -449,6 +444,7 @@ impl Images {
                     Slot {
                         path: path.into(),
                         texture: None,
+                        texture_options: egui::TextureOptions::LINEAR,
                         answered: !accepted && value["natural"] != true,
                         pixels: None,
                         _lease: None,
@@ -479,56 +475,86 @@ impl Images {
                 });
             }
         }
+        let ppp = ui.ctx().pixels_per_point();
+        let viewport = (fill
+            && value["canvas"] == true
+            && value["natural"] != true
+            && value["scene_size"].as_array().is_none())
+        .then(|| canvas_viewport(rect, value, ppp));
         if let Some(slot) = self.slots.get_mut(id)
             && let Some(pixels) = &slot.pixels
-            && let Some(animation) = &pixels.animation
-            && animation.delays.len() > 1
         {
-            let now = std::time::Instant::now();
-            let active = ui.input(|i| {
-                i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false)
-            });
-            if active {
-                if slot.active {
-                    slot.elapsed += now.saturating_duration_since(slot.last);
-                }
-                let total: std::time::Duration = animation.delays.iter().sum();
-                let mut time = std::time::Duration::from_secs_f64(
-                    slot.elapsed.as_secs_f64() % total.as_secs_f64(),
-                );
-                let mut frame = 0;
-                while frame + 1 < animation.delays.len() && time >= animation.delays[frame] {
-                    time -= animation.delays[frame];
-                    frame += 1;
-                }
-                if frame != slot.frame {
-                    let rgba = if frame == 0 {
-                        &pixels.decoded.rgba
+            let nearest = pixels.svg.is_none()
+                && value["navigation"] == true
+                && viewport.is_some_and(|vp| {
+                    let scale = if value["actual"] == true {
+                        value["zoom"].as_f64().unwrap() as f32
                     } else {
-                        &animation.frames[frame - 1]
+                        vp.scale * ppp
                     };
-                    if let Some(texture) = &mut slot.texture {
-                        texture.set(
-                            egui::ColorImage::from_rgba_unmultiplied(
-                                [rgba.width() as usize, rgba.height() as usize],
-                                rgba.as_raw(),
-                            ),
-                            egui::TextureOptions::LINEAR,
-                        );
-                    }
-                    slot.frame = frame;
+                    scale > 1.0
+                });
+            let options = if nearest {
+                egui::TextureOptions {
+                    magnification: egui::TextureFilter::Nearest,
+                    ..egui::TextureOptions::LINEAR
                 }
-                ui.ctx()
-                    .request_repaint_after(animation.delays[frame].saturating_sub(time));
+            } else {
+                egui::TextureOptions::LINEAR
+            };
+            let mut frame = slot.frame;
+            if let Some(animation) = &pixels.animation
+                && animation.delays.len() > 1
+            {
+                let now = std::time::Instant::now();
+                let active = ui.input(|i| {
+                    i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false)
+                });
+                if active {
+                    if slot.active {
+                        slot.elapsed += now.saturating_duration_since(slot.last);
+                    }
+                    let total: std::time::Duration = animation.delays.iter().sum();
+                    let mut time = std::time::Duration::from_secs_f64(
+                        slot.elapsed.as_secs_f64() % total.as_secs_f64(),
+                    );
+                    frame = 0;
+                    while frame + 1 < animation.delays.len() && time >= animation.delays[frame] {
+                        time -= animation.delays[frame];
+                        frame += 1;
+                    }
+                    ui.ctx()
+                        .request_repaint_after(animation.delays[frame].saturating_sub(time));
+                }
+                slot.last = now;
+                slot.active = active;
             }
-            slot.last = now;
-            slot.active = active;
+            let reload = slot.texture.is_none() || slot.texture_options != options;
+            if reload || frame != slot.frame {
+                let rgba = if frame == 0 {
+                    &pixels.decoded.rgba
+                } else {
+                    &pixels.animation.as_ref().unwrap().frames[frame - 1]
+                };
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [rgba.width() as usize, rgba.height() as usize],
+                    rgba.as_raw(),
+                );
+                if reload {
+                    let filter = if nearest { "n" } else { "l" };
+                    let key = format!("{}:{filter}", slot.path);
+                    slot.texture = Some(ui.ctx().load_texture(key, image, options));
+                    slot.texture_options = options;
+                } else if let Some(texture) = &mut slot.texture {
+                    texture.set(image, options);
+                }
+                slot.frame = frame;
+            }
         }
         if let Some(slot) = self.slots.get_mut(id)
             && let Some(svg) = slot.pixels.as_ref().and_then(|p| p.svg.as_ref())
             && let Some(texture) = slot.texture.as_mut()
         {
-            let ppp = ui.ctx().pixels_per_point();
             let zoom = value["zoom"].as_f64().unwrap_or(1.0) as f32;
             let scale = if value["actual"] == true {
                 zoom
@@ -606,36 +632,7 @@ impl Images {
             }
 
             if fill {
-                if value["canvas"] == true {
-                    use crate::annotation::{document::Point, viewport::Viewport};
-                    let mut vp = Viewport::fit(
-                        (
-                            value["width"].as_u64().unwrap() as u32,
-                            value["height"].as_u64().unwrap() as u32,
-                        ),
-                        (rect.width(), rect.height()),
-                        value["zoom"].as_f64().unwrap() as f32,
-                        Point {
-                            x: value["pan"]["x"].as_f64().unwrap() as f32,
-                            y: value["pan"]["y"].as_f64().unwrap() as f32,
-                        },
-                    );
-                    if value["navigation"] == true {
-                        if value["actual"] == true {
-                            vp.scale = value["zoom"].as_f64().unwrap() as f32
-                                / ui.ctx().pixels_per_point();
-                            vp.width = value["width"].as_u64().unwrap() as f32 * vp.scale;
-                            vp.height = value["height"].as_u64().unwrap() as f32 * vp.scale;
-                        }
-                        let pan = |key: &str, image: f32, view: f32| {
-                            let limit = ((image - view) / 2.0).max(0.0);
-                            (value["pan"][key].as_f64().unwrap() as f32).clamp(-limit, limit)
-                        };
-                        vp.origin.x =
-                            (rect.width() - vp.width) / 2.0 + pan("x", vp.width, rect.width());
-                        vp.origin.y =
-                            (rect.height() - vp.height) / 2.0 + pan("y", vp.height, rect.height());
-                    }
+                if let Some(vp) = viewport {
                     let image = egui::Rect::from_min_size(
                         rect.min + egui::vec2(vp.origin.x, vp.origin.y),
                         egui::vec2(vp.width, vp.height),
@@ -704,6 +701,33 @@ impl Images {
             ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())
         }
     }
+}
+fn canvas_viewport(
+    rect: egui::Rect,
+    value: &Value,
+    ppp: f32,
+) -> crate::annotation::viewport::Viewport {
+    use crate::annotation::{document::Point, viewport::Viewport};
+    let width = value["width"].as_u64().unwrap() as u32;
+    let height = value["height"].as_u64().unwrap() as u32;
+    let zoom = value["zoom"].as_f64().unwrap() as f32;
+    let pan = Point {
+        x: value["pan"]["x"].as_f64().unwrap() as f32,
+        y: value["pan"]["y"].as_f64().unwrap() as f32,
+    };
+    let mut vp = Viewport::fit((width, height), (rect.width(), rect.height()), zoom, pan);
+    if value["navigation"] == true {
+        if value["actual"] == true {
+            vp.scale = zoom / ppp;
+            vp.width = width as f32 * vp.scale;
+            vp.height = height as f32 * vp.scale;
+        }
+        let limit_x = ((vp.width - rect.width()) / 2.0).max(0.0);
+        let limit_y = ((vp.height - rect.height()) / 2.0).max(0.0);
+        vp.origin.x = (rect.width() - vp.width) / 2.0 + pan.x.clamp(-limit_x, limit_x);
+        vp.origin.y = (rect.height() - vp.height) / 2.0 + pan.y.clamp(-limit_y, limit_y);
+    }
+    vp
 }
 fn document_point_limit() -> usize {
     crate::annotation::document::MAX_POINTS - 1
@@ -996,6 +1020,63 @@ pub(crate) fn decode_document(path: &std::path::Path) -> Option<egui::ColorImage
 #[cfg(test)]
 mod retained_tests {
     use super::*;
+
+    #[test]
+    fn checkerboard_texture_changes_sampling_at_one_physical_pixel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("checkerboard.png");
+        image::RgbaImage::from_fn(2, 2, |x, y| {
+            let shade = if x == y { 0 } else { 255 };
+            image::Rgba([shade, shade, shade, 255])
+        })
+        .save(&path)
+        .unwrap();
+        let store = crate::raster::Rasters::default();
+        let loaded = store.load(&path).unwrap();
+        let handle = loaded["handle"].as_str().unwrap();
+        let mut images = Images::surface();
+        images.set_rasters(Some(store.clone()));
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(2.0);
+        let mut value = serde_json::json!({
+            "phase": "ready", "handle": handle, "canvas": true, "navigation": true,
+            "actual": true, "width": 2, "height": 2, "pan": {"x": 0, "y": 0},
+            "colour": "design.base", "fit": "fit"
+        });
+        let mut previous = None;
+        for (zoom, expected_filter, reload) in [
+            (4.0, egui::TextureFilter::Nearest, true),
+            (3.0, egui::TextureFilter::Nearest, false),
+            (1.0, egui::TextureFilter::Linear, true),
+            (0.5, egui::TextureFilter::Linear, false),
+            (4.0, egui::TextureFilter::Nearest, true),
+        ] {
+            value["zoom"] = serde_json::json!(zoom);
+            let output = ctx.run_ui(Default::default(), |ui| {
+                images.begin();
+                images.draw_fill(ui, "checkerboard", &value);
+                images.finish();
+            });
+            let id = images.slots["checkerboard"].texture.as_ref().unwrap().id();
+            let manager = ctx.tex_manager();
+            let manager = manager.read();
+            let metadata = manager.meta(id).unwrap();
+            assert_eq!(metadata.options.magnification, expected_filter);
+            assert_eq!(metadata.options.minification, egui::TextureFilter::Linear);
+            if let Some((old_id, old_key)) = previous {
+                assert_eq!(id != old_id, reload);
+                assert_eq!(metadata.name != old_key, reload);
+            } else {
+                // Filter changes can still upload from the slot's retained pixels.
+                store.release(handle);
+            }
+            assert_eq!(output.textures_delta.set.contains_key(&id), reload);
+            previous = Some((id, metadata.name.clone()));
+            drop(manager);
+            output.drop_without_applying_deltas();
+            assert_eq!(store.texture_bytes(), 16);
+        }
+    }
 
     #[test]
     fn viewer_exif_orientations_and_edge_rules() {
