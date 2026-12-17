@@ -69,6 +69,15 @@ On first start with an empty scene directory, the shipped desktop scene
 service installs and enables the factory scenes, including the top bar and
 launcher. Existing scene profiles keep their layout.
 
+Install optional semantic indexing with `mix install.mix --with-indexd`.
+Use the same version and prefix options as your base install. The installer
+downloads the signed indexd overlay and installs the standalone binary,
+`indexd.service`, its sysusers and tmpfiles templates, and an example config.
+Keep `--with-indexd` on upgrades of an indexing node. If the current
+install has indexd and you omit the flag, confirm the change at the prompt
+or pass `--yes` for a non-interactive upgrade. See the
+[indexd setup](../services/indexd/README.md) before enabling the service.
+
 Re-run the command to upgrade. Versions remain in `<prefix>.versions`, and
 the prefix link switches after verification and extraction succeed. Keep
 your configuration and data outside these immutable version directories.
@@ -86,7 +95,8 @@ the installer. Missing OpenSSH or any failed verification stops installation.
 
 For tests and offline rehearsals only, `--insecure-no-sig --from DIR` skips
 signature verification and prints a loud warning. Checksums remain mandatory.
-This switch is refused without `--from`; never use it for a public install.
+This switch requires `--from`. Installing the indexd overlay with
+`--with-indexd` always requires a valid signature.
 
 Remove an installation, including all retained versions:
 
