@@ -49,6 +49,7 @@ pub type PanelCommand = (String, String, String, bool);
 /// resolve the exact namespace on the named output, fence the incarnation by
 /// Wayland client, apply the request, owe the verdict.
 pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
+    // session_lock::enter clears pending panel grants on lock entry.
     if world::comp::session_lock::active(lp)
         && !(request.keyboard && request.acquire == Some(false))
     {
@@ -417,26 +418,6 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         let client = layer_facts(lp, id).and_then(|(_, client)| client);
         note_layer_ack(lp, id, client, serial, now);
     }
-    if !keyboard_guarded(lp)
-        && lp
-            .inner
-            .comp
-            .panels
-            .holders
-            .values()
-            .any(|panel| panel.id.is_some_and(|id| Some(id.0) == current))
-    {
-        for id in std::mem::take(&mut lp.inner.comp.panels.released_returns) {
-            release_keyboard(lp, id);
-        }
-    }
-    if lp.inner.comp.panels.holders.is_empty() {
-        lp.inner.comp.panels.focus_owed.clear();
-        lp.inner.comp.panels.corner_focus.clear();
-        apply_enforcement(lp);
-        service_popup_restores(lp);
-        return None;
-    }
     // An output that went away takes its edges' modes and holds with it.
     let live = live_outputs(lp);
     lp.inner
@@ -496,6 +477,14 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
                 _ => None,
             };
         }
+    }
+    drain_released_returns(lp, current.map(SurfaceId));
+    if lp.inner.comp.panels.holders.is_empty() {
+        lp.inner.comp.panels.focus_owed.clear();
+        lp.inner.comp.panels.corner_focus.clear();
+        apply_enforcement(lp);
+        service_popup_restores(lp);
+        return None;
     }
     let deadline = track(lp, now);
     apply_enforcement(lp);
@@ -601,7 +590,6 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     if let Some(refusal) = keyboard_seat_refusal(request) {
         return refusal;
     }
-    use smithay::wayland::input_method::InputMethodSeat as _;
     let key = (request.output.clone(), request.edge.clone());
     let Some(panel) = lp.inner.comp.panels.holders.get(&key) else {
         return ControlReply::refused("unknown_panel", json!({}));
@@ -620,30 +608,29 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     let Some(surface) = surface_of(lp, id) else {
         return ControlReply::refused("unknown_panel_surface", json!({}));
     };
+    let generation = lp.inner.comp.registry.get(id).unwrap().generation();
     if request.acquire == Some(false) {
-        let _ = prepare_focus_arbitration(lp);
+        let live = prepare_keyboard_request(lp, id, generation);
         lp.inner.comp.panels.focus_owed.remove(&key);
         lp.inner
             .comp
             .panels
             .corner_focus
             .retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
-        world::comp::panels::consume_input(&mut lp.inner.comp, id);
-        if keyboard_guarded(lp) {
-            lp.inner.comp.panels.released_returns.insert(id);
-        } else {
-            release_keyboard(lp, id);
+        if live && surface.is_alive() {
+            world::comp::panels::consume_input(&mut lp.inner.comp, id);
+            if keyboard_guarded(lp) {
+                lp.inner.comp.panels.released_returns.insert(id);
+            } else {
+                release_keyboard(lp, id);
+            }
         }
         return ControlReply::Body(json!({"accepted":true,"surface":request.surface}));
     }
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
         return ControlReply::refused("no_keyboard", json!({}));
     };
-    if world::comp::panels::concealed(&surface)
-        || world::comp::latch::active(lp)
-        || keyboard.is_grabbed()
-        || lp.state.seat.seat.input_method().keyboard_grabbed()
-    {
+    if world::comp::panels::concealed(&surface) || keyboard_guarded(lp) {
         return ControlReply::refused("keyboard_unavailable", json!({}));
     }
     if request.acquire == Some(true) {
@@ -654,7 +641,19 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         ) {
             return ControlReply::refused("panel_input_superseded", json!({}));
         }
-        let _ = prepare_focus_arbitration(lp);
+        if !prepare_keyboard_request(lp, id, generation) || !surface.is_alive() {
+            return ControlReply::refused("unknown_panel_surface", json!({}));
+        }
+        if keyboard_guarded(lp) {
+            return ControlReply::refused("keyboard_unavailable", json!({}));
+        }
+        if !world::comp::panels::input_is_current(
+            &surface,
+            &lp.inner.comp,
+            lp.state.keyboard_focus_serial,
+        ) {
+            return ControlReply::refused("panel_input_superseded", json!({}));
+        }
         remember_keyboard(lp, id);
         world::comp::panels::consume_grant(&mut lp.inner.comp, id);
         lp.state.focus_keyboard(
@@ -664,6 +663,14 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         );
     }
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
+}
+
+/// Flush queued events only after preflight, then check the same layer is live.
+fn prepare_keyboard_request(lp: &mut Loop, id: SurfaceId, generation: u64) -> bool {
+    let _ = prepare_focus_arbitration(lp);
+    lp.inner.comp.registry.get(id).is_some_and(|record| {
+        record.role() == SurfaceRole::Layer && record.mapped() && record.generation() == generation
+    })
 }
 
 fn keyboard_reporter_matches(panel: &Holders, request: &PanelRequest) -> bool {
@@ -748,6 +755,30 @@ fn keyboard_guarded(lp: &Loop) -> bool {
         || lp.state.seat.seat.input_method().keyboard_grabbed()
 }
 
+fn drain_released_returns(lp: &mut Loop, current: Option<SurfaceId>) {
+    let guarded = keyboard_guarded(lp);
+    let panels = &mut lp.inner.comp.panels;
+    if panels.released_returns.is_empty() {
+        return;
+    }
+    let held: BTreeSet<_> = panels.holders.values().filter_map(|panel| panel.id).collect();
+    // Surface teardown prunes its own returns. Reconciliation can also retire
+    // a holder while the layer is still alive (for example on output removal).
+    panels.released_returns.retain(|id| {
+        if held.contains(id) {
+            true
+        } else {
+            panels.keyboard_returns.remove(id);
+            false
+        }
+    });
+    if !guarded && current.is_some_and(|id| held.contains(&id)) {
+        for id in std::mem::take(&mut panels.released_returns) {
+            release_keyboard(lp, id);
+        }
+    }
+}
+
 fn release_keyboard(lp: &mut Loop, id: SurfaceId) {
     lp.inner.comp.panels.released_returns.remove(&id);
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
@@ -776,6 +807,7 @@ fn release_keyboard_return(panels: &mut Panels, id: SurfaceId, current: Option<(
             .values()
             .any(|panel| panel.id == Some(current))
     {
+        panels.released_returns.remove(&id);
         if let Some((_, prior)) = panels.keyboard_returns.remove(&id) {
             handoff_return(&mut panels.keyboard_returns, id, prior, current, generation);
         }
@@ -793,11 +825,11 @@ fn release_without_a_panel_successor_waits_for_panel_focus() {
 
     release_keyboard_return(&mut panels, panel, None);
     assert_eq!(panels.keyboard_returns[&panel], (1, Some(window)));
-    assert!(panels.released_returns.remove(&panel));
+    assert!(panels.released_returns.contains(&panel));
 
     release_keyboard_return(&mut panels, panel, Some((other, 2)));
     assert_eq!(panels.keyboard_returns[&panel], (1, Some(window)));
-    assert!(panels.released_returns.remove(&panel));
+    assert!(panels.released_returns.contains(&panel));
 
     panels.holders.insert(
         ("headless-0".into(), "top".into()),
@@ -1528,6 +1560,58 @@ fn refused_panel_requests_leave_focus_arbitration_pending() {
         assert_eq!(lp.inner.comp.panels.focus_changes, changes);
         assert_eq!(lp.inner.comp.panels.keyboard_returns[&panel], (1, None));
     }
+}
+
+#[test]
+fn keyboard_request_preparation_rejects_a_queued_destroy() {
+    use dispatcher::wire::trait_::surface_event::SurfaceEvent;
+
+    let (mut lp, _event_loop) = panel_test_loop();
+    let handle = SurfaceHandle::X11(1);
+    let registry = &mut lp.inner.comp.registry;
+    let (id, _) = registry
+        .take_role(handle.clone(), SurfaceRole::Layer, None)
+        .unwrap();
+    registry.set_mapped(id, true).unwrap();
+    let generation = registry.get(id).unwrap().generation();
+    assert!(prepare_keyboard_request(&mut lp, id, generation));
+
+    lp.state.push_surface_event(SurfaceEvent::Destroyed(handle));
+    assert!(lp.inner.comp.registry.get(id).is_some());
+    assert!(!prepare_keyboard_request(&mut lp, id, generation));
+    assert!(lp.inner.comp.registry.get(id).is_none());
+}
+
+#[test]
+fn destroyed_panel_leaves_no_deferred_release_to_drain() {
+    use dispatcher::wire::trait_::surface_event::SurfaceEvent;
+
+    let (mut lp, _event_loop) = panel_test_loop();
+    let handle = SurfaceHandle::X11(1);
+    let (id, generation) = lp
+        .inner
+        .comp
+        .registry
+        .take_role(handle.clone(), SurfaceRole::Layer, None)
+        .unwrap();
+    let panels = &mut lp.inner.comp.panels;
+    panels.keyboard_returns.insert(id, (generation, None));
+    release_keyboard_return(panels, id, None);
+    assert!(panels.released_returns.contains(&id));
+
+    lp.state.push_surface_event(SurfaceEvent::Destroyed(handle));
+    prepare_focus_arbitration(&mut lp);
+    assert!(lp.inner.comp.panels.released_returns.is_empty());
+    assert!(lp.inner.comp.panels.keyboard_returns.is_empty());
+
+    let successor = SurfaceId(2);
+    lp.inner.comp.panels.holders.insert(
+        ("example-output".into(), "top".into()),
+        Holders::new("successor".into(), Some(successor)),
+    );
+    drain_released_returns(&mut lp, Some(successor));
+    assert!(lp.inner.comp.panels.released_returns.is_empty());
+    assert!(lp.inner.comp.panels.keyboard_returns.is_empty());
 }
 
 #[test]

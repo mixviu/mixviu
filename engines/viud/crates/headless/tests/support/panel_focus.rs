@@ -325,6 +325,10 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
     owner.roundtrip();
     reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
     hover_panel(&bus, true);
+    owner.roundtrip();
+    assert_eq!(owner.state.pointer_focus.as_ref(), Some(&replacement));
+    let pinned_surface = seats()["human"]["pointer_focus"].clone();
+    assert!(pinned_surface.is_object(), "{pinned_surface}");
     bus.call(
         "comp.input.pointer.button",
         json!({"seat":"human","button":"left","action":"press"}),
@@ -349,17 +353,17 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
         0,
     );
     let after = seats();
-    assert!(after["agent"]["keyboard_focus"].is_object(), "{after}");
-    assert_ne!(
-        after["agent"]["keyboard_focus"],
-        grabbed["agent"]["keyboard_focus"]
-    );
+    assert_eq!(after["agent"]["keyboard_focus"], pinned_surface, "{after}");
     assert_eq!(
         after["human"]["keyboard_focus"],
         grabbed["human"]["keyboard_focus"]
     );
     popup.destroy();
     popup_surface.destroy();
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"release"}),
+    );
 }
 
 #[test]
