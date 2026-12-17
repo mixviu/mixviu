@@ -10,7 +10,19 @@ if not $guard.bundle_text($quickstart) then raise("HOST_ROOT_TEST", "quickstart 
 $source = read_file($quickstart)
 $guest_write = 'write_file(guest_path($root, "/etc/mix/x"), "guest")'
 $guard.check_text($quickstart, $source .. "\n" .. $guest_write)
+$guard.check_text($quickstart, $source .. "\n" .. "write_file(guest_path($root, '/etc/mix/x.conf'), 'guest')")
+-- A stale fragment fails closed: change one exempted line and the scan sees it.
+$stale = replace($source, '"MIX_ETC=/etc/mix", "MIX_VAR=', '"MIX_ETC=/etc/mix",  "MIX_VAR=')
+if $stale == $source then raise("HOST_ROOT_TEST", "stale-fragment fixture did not change the source") end
+$stale_refused = false
+try $guard.check_text($quickstart, $stale) catch $msg, $err
+  if $err.code != "HOST_ROOT" then raise("HOST_ROOT_TEST", $msg) end
+  $stale_refused = true
+end
+if not $stale_refused then raise("HOST_ROOT_TEST", "accepted a changed exempt line") end
 for $bad in [
+  'write_file(guest_path($root, "/../../../../etc/mix/x"), "host")',
+  "write_file(guest_path(\$root, '/var/lib/../../etc/mix/x'), 'host')",
   'write_file("/etc/mix/x", "host")',
   $guest_write .. '; write_file("/run/mix/x", "host")',
   'write_file(guest_path($root, "/etc/mix/" .. read_file("/etc/mix/x")), "guest")',

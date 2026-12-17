@@ -14,13 +14,22 @@ fn quickstart_host_text($text)
   -- call and line. Keep other strings and comments intact, even if they
   -- contain text that looks like a guest_path call.
   $resolver = '(?m)(?<call>(?:^|[^\w.$"\x27#])guest_path\([ \t]*\$(?:root|p\.root)[ \t]*,[ \t]*)'
-  $literal = '/[-\w./@%+]*'
+  -- A dot must be followed by a non-dot character, so a masked literal can
+  -- never hold `..` (parent traversal out of the guest root); such a path
+  -- stays unmasked and is scanned like any host path.
+  $literal = '/[-\w/@%+]*(?:\.[-\w/@%+]+)*'
   $path_arg = '(?:"' .. $literal .. '"|\x27' .. $literal .. '\x27)(?<suffix>[ \t]*(?:\.\.|,|\)))'
   $other = '(?<other>"(?:[^"\x5c]|\x5c.)*"|\x27[^\x27]*\x27|(?:--|#)[^\n]*)'
   $text = re_replace($text, $resolver .. $path_arg .. '|' .. $other, '${call}${suffix}${other}')
 
   -- Guest data that is resolved later or consumed inside the machine.
   -- Match complete source lines so extra operations still get scanned.
+  -- Maintenance: editing any of these lines in try-mixviu.mix turns the
+  -- gate red (fail closed). Re-check that the path is still only consumed
+  -- inside the guest, then update the fragment here in the same change.
+  -- Limit: a variable defined on a masked line (for example $session)
+  -- loses its literal, so a later host write through that variable is not
+  -- seen by this text scan; review such uses by hand.
   $guest_env = '  $envtext = join(["PATH=/opt/mix/bin:/usr/bin", "HOME=" .. $GUEST_HOME, "MIX_PREFIX=/opt/mix", "MIX_ETC=/etc/mix", "MIX_VAR=/var/lib/mix", "MIX_RUN=" .. $session,' .. "\n" ..
     '    "MIX_SHARE=/opt/mix/share", "MIX_NODE_CONFIG=/etc/mix/node.conf.mix", "MIX_NODED_URL=unix://" .. $session .. "/noded/bus.sock",'
   $guest_data = [
