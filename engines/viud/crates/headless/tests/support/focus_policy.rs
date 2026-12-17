@@ -1128,6 +1128,51 @@ fn placement_focus_11_map_keeps_input_and_draw_stacks_in_sync() {
 }
 
 #[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn placement_focus_15_new_map_and_bus_raise_use_both_stacks() {
+    if as_session_user("placement_focus_15_new_map_and_bus_raise_use_both_stacks") {
+        return;
+    }
+    let mut f = Fixture::new("focus-map-and-bus-raise", false, 0, "titlebar");
+    let a = f.row("a")["id"].clone();
+    let b = f.row("b")["id"].clone();
+    let mut client = Pattern::sized(
+        UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),
+        "dev.mix.focusc",
+        (300, 220),
+        false,
+    );
+    client.pump();
+    f.pump_for(50);
+    let c = f.row("c");
+    let mapped = f.stack_orders();
+    let map_focus = f.bus.call(COMP, "viud.truth", json!({}))["focus"]["window"].clone();
+
+    let mut args = target(&f.row("b"));
+    args["raise"] = json!(true);
+    let focused = f.bus.call(COMP, "comp.window.focus", args);
+    f.assert_focus("b");
+    let focus_raised = f.stack_orders();
+    let raised = f.bus.call(COMP, "comp.window.raise", target(&f.row("a")));
+    let explicit_raised = f.stack_orders();
+    f.assert_focus("b");
+
+    let expected = |order: Value| [order.clone(), order];
+    assert_eq!(
+        (mapped, map_focus, focused["focused"].clone(), focus_raised, raised["raised"].clone(), explicit_raised),
+        (
+            expected(json!([c["id"], a, b])),
+            target(&c),
+            json!(true),
+            expected(json!([b, c["id"], a])),
+            json!(true),
+            expected(json!([a, b, c["id"]])),
+        ),
+        "first map, focus with raise, and explicit Bus raise",
+    );
+}
+
+#[test]
 #[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
 fn placement_focus_12_titlebar_click_raises_on_press_without_motion() {
     if as_session_user("placement_focus_12_titlebar_click_raises_on_press_without_motion") {
