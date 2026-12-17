@@ -26,6 +26,7 @@
 --   share/mixviu/libraries/viu/mix/   the Viu Mix library the apps require
 --   share/mixviu/units/               unit templates (@{prefix} placeholders)
 --   share/mixviu/{LICENSE-*,NOTICE}, share/mixviu/BUNDLE.conf.mix (manifest)
+--   share/licenses/toolkit/          notices for embedded fonts and icons
 --   bin/<app>, share/applications/<id>.desktop   one per app with a desktop entry
 --   share/applications/mixviu-mimeapps.list     the desktop's default handlers
 --   share/scenes/, share/viud/scripts/
@@ -127,6 +128,9 @@ end
 place($stage, $mimeapps, $mimeapps)
 for $f in ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE"] place($stage, $f, "share/mixviu/" .. $f) end
 print(run_argv_must([$mix, "tools/third_party_notices.mix", "--dest", $stage], {timeout:1800, max_output:8000000}))
+$toolkit_licences = [$mix, "libraries/toolkit/scripts/install_licenses.mix", "--root", $stage .. "/share"]
+print(run_argv_must($toolkit_licences))
+print(run_argv_must(concat($toolkit_licences, ["--verify"])))
 for $f in tracked("share/scenes")
   if runtime_file($f) then place($stage, $f, $f) end
 end
