@@ -15,9 +15,20 @@ use std::os::unix::net::UnixStream;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::{
-    wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_keyboard,
-    wl_keyboard::WlKeyboard, wl_pointer, wl_pointer::WlPointer, wl_registry::WlRegistry,
-    wl_seat::WlSeat, wl_shm, wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_surface::WlSurface,
+    wl_buffer::WlBuffer,
+    wl_callback::WlCallback,
+    wl_compositor::WlCompositor,
+    wl_keyboard,
+    wl_keyboard::WlKeyboard,
+    wl_pointer,
+    wl_pointer::WlPointer,
+    wl_registry::WlRegistry,
+    wl_seat::WlSeat,
+    wl_shm,
+    wl_shm::WlShm,
+    wl_shm_pool::WlShmPool,
+    wl_surface::WlSurface,
+    wl_touch::{self, WlTouch},
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
 use wayland_protocols::ext::idle_notify::v1::client::{
@@ -57,6 +68,8 @@ pub struct ClientState {
     pub activation_tokens: Vec<String>,
     pub idle_events: Vec<bool>,
     pub tablet: tablet::State,
+    pub touch_focus: Option<WlSurface>,
+    pub touch_motions: usize,
     /// `(name, interface, version)` of every advertised global.
     pub globals: Vec<(u32, String, u32)>,
     /// `wl_display.sync` callbacks that have come back.
@@ -315,6 +328,10 @@ impl TestClient {
         }
     }
 
+    pub fn bind_touch(&mut self, seat: usize) {
+        self.seat(seat).get_touch(&self.qh, ());
+    }
+
     /// Bind the dock protocol on demand; ordinary fixtures need no mirror.
     pub fn bind_foreign_toplevels(&mut self) {
         let (name, version) = find_in(&self.state.globals, "zwlr_foreign_toplevel_manager_v1");
@@ -486,6 +503,24 @@ impl TestClient {
             }
         };
         (frame, index)
+    }
+}
+
+impl Dispatch<WlTouch, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_touch::Event::Down { surface, .. } => state.touch_focus = Some(surface),
+            wl_touch::Event::Motion { .. } => state.touch_motions += 1,
+            wl_touch::Event::Up { .. } | wl_touch::Event::Cancel => state.touch_focus = None,
+            _ => {}
+        }
     }
 }
 
