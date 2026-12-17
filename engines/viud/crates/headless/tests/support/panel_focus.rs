@@ -350,8 +350,14 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
     );
     let after = seats();
     assert!(after["agent"]["keyboard_focus"].is_object(), "{after}");
-    assert_ne!(after["agent"]["keyboard_focus"], grabbed["agent"]["keyboard_focus"]);
-    assert_eq!(after["human"]["keyboard_focus"], grabbed["human"]["keyboard_focus"]);
+    assert_ne!(
+        after["agent"]["keyboard_focus"],
+        grabbed["agent"]["keyboard_focus"]
+    );
+    assert_eq!(
+        after["human"]["keyboard_focus"],
+        grabbed["human"]["keyboard_focus"]
+    );
     popup.destroy();
     popup_surface.destroy();
 }
@@ -522,8 +528,16 @@ fn native_contact_input_preserves_pending_pin_focus_on_the_panel() {
     bus.ready();
     activate_panel_fixture(&process);
     let prior_row = bus.window_for("contact-prior", &mut [&mut prior]);
-    bus.call("comp.window.focus", place_args(&prior_row, json!({"raise":true})));
-    let focus = || bus.call("comp.props.get", json!({"path":"input.seats.human.keyboard_focus"}));
+    bus.call(
+        "comp.window.focus",
+        place_args(&prior_row, json!({"raise":true})),
+    );
+    let focus = || {
+        bus.call(
+            "comp.props.get",
+            json!({"path":"input.seats.human.keyboard_focus"}),
+        )
+    };
     let before = focus();
     let reporter = Reporter::named(&bus, "panel-contact-preservation-reporter");
     let args = |extra: Value| {
@@ -544,7 +558,7 @@ fn native_contact_input_preserves_pending_pin_focus_on_the_panel() {
     for (action, name) in [
         (b'm', "tracked touch motion on the panel"),
         (b'h', "below-threshold pen axis on the panel"),
-        (b'd', "pressure-derived pen down on the panel"),
+        (b'u', "pressure-derived pen up on the panel"),
     ] {
         reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
         match action {
@@ -556,8 +570,18 @@ fn native_contact_input_preserves_pending_pin_focus_on_the_panel() {
                 sample(b'p', "pen proximity on the panel", &mut panel);
                 assert_ne!(panel.state.tablet.proximity_serial, 0);
             }
+            b'u' => {
+                sample(b'd', "pen down on the panel", &mut panel);
+                assert!(matches!(panel.state.tablet.tips.as_slice(), [(_, true)]));
+            }
             _ => {}
         }
+        // The contact start can focus an OnDemand layer. Start the corner
+        // sequence with the keyboard back on the application.
+        bus.call(
+            "comp.window.focus",
+            place_args(&prior_row, json!({"raise":true})),
+        );
         for (x, y) in [(600, 100), (1, 719)] {
             bus.call(
                 "comp.input.pointer.move",
@@ -572,10 +596,19 @@ fn native_contact_input_preserves_pending_pin_focus_on_the_panel() {
         match action {
             b'm' => assert_eq!(panel.state.touch_motions, 1),
             b'h' => {
-                assert!(panel.state.tablet.pressure.is_some_and(|pressure| pressure > 0));
+                assert!(
+                    panel
+                        .state
+                        .tablet
+                        .pressure
+                        .is_some_and(|pressure| pressure > 0)
+                );
                 assert!(panel.state.tablet.tips.is_empty());
             }
-            b'd' => assert!(matches!(panel.state.tablet.tips.as_slice(), [(_, true)])),
+            b'u' => assert!(matches!(
+                panel.state.tablet.tips.as_slice(),
+                [(_, true), (_, false)]
+            )),
             _ => unreachable!(),
         }
         assert_eq!(focus(), before, "{name} changed focus before the pin");
@@ -583,13 +616,14 @@ fn native_contact_input_preserves_pending_pin_focus_on_the_panel() {
         let keys = panel.state.keys.len();
         bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
         roundtrip(&mut panel);
-        assert!(panel.state.keys.len() > keys, "pin after {name} did not grant the keyboard");
+        assert!(
+            panel.state.keys.len() > keys,
+            "pin after {name} did not grant the keyboard"
+        );
         reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
         assert_eq!(focus(), before, "release after {name} lost the prior focus");
-        match action {
-            b'm' => sample(b'e', "touch up", &mut panel),
-            b'd' => sample(b'u', "pen up", &mut panel),
-            _ => {}
+        if action == b'm' {
+            sample(b'e', "touch up", &mut panel);
         }
     }
 }

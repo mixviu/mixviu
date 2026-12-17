@@ -240,14 +240,15 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
     if focus {
         let human = (key.0.clone(), key.1.clone(), SeatKind::Human);
         let agent = (key.0.clone(), key.1.clone(), SeatKind::Agent);
-        let human_clicked = !focus_guarded && panels.corner_focus.get(&human).is_some_and(|click| {
-            panels.corner_is_current(
-                click,
-                human.2,
-                lp.state.keyboard_focus_serial,
-                target.as_ref(),
-            )
-        });
+        let human_clicked = !focus_guarded
+            && panels.corner_focus.get(&human).is_some_and(|click| {
+                panels.corner_is_current(
+                    click,
+                    human.2,
+                    lp.state.keyboard_focus_serial,
+                    target.as_ref(),
+                )
+            });
         let agent_clicked = panels.corner_focus.get(&agent).is_some_and(|click| {
             panels.corner_is_current(click, agent.2, lp.state.agent_keyboard_focus_serial, None)
         });
@@ -286,8 +287,16 @@ fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bo
         lp.inner.comp.panels.focus_owed.clear();
         lp.inner.comp.panels.corner_focus.clear();
     } else if keyboard_guarded(lp) {
-        lp.inner.comp.panels.focus_owed.retain(|_, claim| claim.2 != SeatKind::Human);
-        lp.inner.comp.panels.corner_focus.retain(|(_, _, seat), _| *seat != SeatKind::Human);
+        lp.inner
+            .comp
+            .panels
+            .focus_owed
+            .retain(|_, claim| claim.2 != SeatKind::Human);
+        lp.inner
+            .comp
+            .panels
+            .corner_focus
+            .retain(|(_, _, seat), _| *seat != SeatKind::Human);
     }
     let changes = std::mem::take(&mut lp.inner.comp.panels.focus_changes);
     let current = lp
@@ -409,7 +418,13 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         note_layer_ack(lp, id, client, serial, now);
     }
     if !keyboard_guarded(lp)
-        && lp.inner.comp.panels.holders.values().any(|panel| panel.id.is_some_and(|id| Some(id.0) == current))
+        && lp
+            .inner
+            .comp
+            .panels
+            .holders
+            .values()
+            .any(|panel| panel.id.is_some_and(|id| Some(id.0) == current))
     {
         for id in std::mem::take(&mut lp.inner.comp.panels.released_returns) {
             release_keyboard(lp, id);
@@ -718,8 +733,7 @@ fn panel_keyboard_request_refuses_agent_seat() {
 }
 
 fn all_keyboards_guarded(lp: &Loop) -> bool {
-    world::comp::session_lock::active(lp)
-        || world::comp::latch::active(lp)
+    world::comp::session_lock::active(lp) || world::comp::latch::active(lp)
 }
 
 fn keyboard_guarded(lp: &Loop) -> bool {
@@ -1488,7 +1502,11 @@ fn refused_panel_requests_leave_focus_arbitration_pending() {
     let panel = SurfaceId(1);
     let changes = vec![(None, Some(panel.0), false)];
     lp.inner.comp.panels.focus_changes.clone_from(&changes);
-    lp.inner.comp.panels.keyboard_returns.insert(panel, (1, None));
+    lp.inner
+        .comp
+        .panels
+        .keyboard_returns
+        .insert(panel, (1, None));
 
     for (action, body, code) in [
         (
@@ -1503,7 +1521,10 @@ fn refused_panel_requests_leave_focus_arbitration_pending() {
         ),
     ] {
         let request_body = PanelRequest::parse(action, &body).unwrap();
-        assert_eq!(request(&mut lp, &request_body).wire_json()["error_code"], code);
+        assert_eq!(
+            request(&mut lp, &request_body).wire_json()["error_code"],
+            code
+        );
         assert_eq!(lp.inner.comp.panels.focus_changes, changes);
         assert_eq!(lp.inner.comp.panels.keyboard_returns[&panel], (1, None));
     }
