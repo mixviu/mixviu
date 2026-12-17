@@ -57,7 +57,7 @@ impl<'a> Stream<'a> {
         }
         let (skip, frames) = if let Some((delay, padding)) = gapless {
             let trim = u64::from(delay) + u64::from(padding);
-            let skip = u64::from(delay + DECODER_DELAY);
+            let skip = u64::from(delay) + u64::from(DECODER_DELAY);
             (
                 skip,
                 samples
