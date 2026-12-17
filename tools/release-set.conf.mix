@@ -7,5 +7,6 @@
   {package: "av", name: "av"},
   {package: "inputd", name: "inputd"},
   {package: "portald", name: "portald"},
-  {package: "mix-mcp", name: "mix-mcp"}
+  {package: "mix-mcp", name: "mix-mcp"},
+  {package: "indexd", name: "indexd", profile: "indexd"}
 ]}

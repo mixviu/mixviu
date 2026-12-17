@@ -56,6 +56,7 @@ $forbid = $policy.strict_forbid ?? []
 -- Named, per-crate exceptions to the strict allowlist: decisions pending for
 -- the project lead, recorded so they cannot grow silently.
 $strict_exceptions = $policy.strict_exceptions ?? {}
+$strict_all_features_exceptions = $policy.strict_all_features_exceptions ?? {}
 $forbid_so = $policy.strict_forbid_so ?? []
 -- Mix ships Linux binaries only; other targets (android, haiku, macOS)
 -- never compile here.
@@ -140,11 +141,13 @@ for each $c in $strict
   end
   for each $mode in [[], ["--all-features"]]
     $label = len($mode) == 0 ? "default" : "all-features"
+    $exceptions = $strict_exceptions[$c] ?? []
+    if len($mode) != 0 then $exceptions = concat($exceptions, $strict_all_features_exceptions[$c] ?? []) end
     $names = closure($c, $mode, "normal,build", $TARGET)
     for each $f in keys($foreign)
       if $names[$f] == true then
         $reach[$f] = ($reach[$f] ?? "") .. " " .. $c .. "(" .. $label .. ")"
-        if ($admitted[$f] != nil or $allow[$f] == nil) and not contains($strict_exceptions[$c] ?? [], $f) then
+        if ($admitted[$f] != nil or $allow[$f] == nil) and not contains($exceptions, $f) then
           push($fail, "strict " .. $c .. " (" .. $label .. ") reaches foreign " .. $f .. " (not in allow)")
         end
       end
