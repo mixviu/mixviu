@@ -402,6 +402,8 @@ struct Timeline {
     #[serde(default)]
     chapters: Vec<Chapter>,
     video: Video,
+    /// Omitted, or with no sources: the output has no audio track.
+    #[serde(default = "silent_audio")]
     audio: Audio,
     encode: Encode,
     #[serde(skip)]
@@ -452,6 +454,18 @@ struct Audio {
     channels: u16,
     sources: Vec<media_audio::timeline::Source>,
     master: media_audio::timeline::Master,
+}
+fn silent_audio() -> Audio {
+    Audio {
+        sample_rate: 48000,
+        channels: 2,
+        sources: Vec::new(),
+        master: media_audio::timeline::Master {
+            integrated_lufs: -14.0,
+            true_peak_dbtp: -1.0,
+            accept_ceiling_limited: false,
+        },
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1517,6 +1531,20 @@ fn run_inner(
         }
         starts = mp4_starts(&t, options)?;
     }
+    if t.audio.sources.is_empty() {
+        // No sources: a silent programme has no loudness to master, so the
+        // output carries video only instead of refusing.
+        return silent(
+            &t,
+            &directories,
+            &starts,
+            progress,
+            out,
+            format,
+            requested,
+            overall,
+        );
+    }
     let audio_peak_estimate_bytes =
         media_audio::timeline::peak_memory_bytes(t.duration_s, &t.audio.sources, &base)?;
     let audio = media_audio::timeline::Timeline {
@@ -1641,6 +1669,57 @@ fn run_inner(
     if let Format::Mp4(options) = format {
         receipt["video_codec"] = serde_json::json!("h264");
         receipt["audio"]["codec"] = serde_json::json!("aac");
+        receipt["encode"] = options.receipt(true);
+    }
+    let receipt = serde_json::to_string(&receipt)?;
+    pending.publish()?;
+    pending.commit();
+    deliver_receipt(&receipt, 0)
+}
+
+/// `av render` for a timeline with no audio sources: video only, with the
+/// usual receipt (`audio` is null).
+#[allow(clippy::too_many_arguments)]
+fn silent(
+    t: &Timeline,
+    directories: &[Input],
+    starts: &[u64],
+    progress: &media_audio::progress::Progress,
+    out: &Path,
+    format: Format,
+    requested: serde_json::Value,
+    overall: Instant,
+) -> Result<u8> {
+    use std::io::{Seek, SeekFrom};
+    progress.event("input", "end", serde_json::json!({}));
+    let total_cpu = cpu();
+    let mut pending = media_audio::pending::Pending::new(out)?;
+    let mut spool = media_audio::pending::Pending::new(out)?;
+    let video = encode_video(t, directories, starts, progress, &mut spool.file, format)?;
+    let (encoded, scaled, scale_wall, video_wall) = (
+        video.encoded,
+        video.scaling.frames,
+        video.scaling.wall_s,
+        video.wall_s,
+    );
+    spool.file.seek(SeekFrom::Start(0))?;
+    let mut reader = io::BufReader::new(&mut spool.file);
+    progress.event("mux", "start", serde_json::json!({}));
+    let file = pending.file.try_clone()?;
+    let keyframes = match format {
+        Format::Mp4(_) => mp4::mux(file, &mut reader, t, video, None)?,
+        Format::Webm => mux_webm(file, &mut reader, t, video, None, &[], 0)?,
+    };
+    let size = pending.file.metadata()?.len();
+    progress.event("mux", "end", serde_json::json!({"bytes":size}));
+    let n = frame(t.duration_s);
+    let mut receipt = serde_json::json!({"peak_rss_kib":peak_rss_kib(), "scaling": {"filter":"bicubic_catmull_rom_gamma","frames":scaled,"sum_wall_s":scale_wall,"mean_ms":scale_wall*1000.0/scaled.max(1) as f64}, "frames_out": n, "frames_encoded": encoded, "repeats": n-encoded as u64, "keyframes": keyframes, "chunks": starts.len() - 1, "parallel_chunks": t.encode.chunks, "wall_s": overall.elapsed().as_secs_f64(), "cpu_s": cpu()-total_cpu, "effective_fps": n as f64/overall.elapsed().as_secs_f64(), "bytes": size, "audio": null});
+    receipt["limits"] = serde_json::json!({"cpu":t.limits.cpu,"mem_bytes":t.limits.mem.unwrap_or(8 * 1024 * 1024 * 1024)});
+    receipt["stages"] = serde_json::json!({"video": {"wall_s": video_wall, "codec_passes_per_chunk": 1, "codec_attempts": starts.len() - 1}});
+    receipt["encode_requested"] = requested;
+    receipt["encode_effective"] = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
+    if let Format::Mp4(options) = format {
+        receipt["video_codec"] = serde_json::json!("h264");
         receipt["encode"] = options.receipt(true);
     }
     let receipt = serde_json::to_string(&receipt)?;
