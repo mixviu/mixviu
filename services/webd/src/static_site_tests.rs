@@ -205,7 +205,7 @@ fn static_site_node_with_upstreams(
         db: None,
         jmap_upstream: jmap,
         noded_ws: ws,
-        docs_dir: None,
+        docs_dir: Some(td.path().join("docs")),
         dev_session_email: None,
         dev_session_password: None,
         public_read_email: None,
@@ -735,7 +735,7 @@ async fn static_site_serves_mix_sources_as_utf8_text() {
     std::fs::write(root.join("apps.mx"), b"{apps: []}\n").unwrap();
     std::fs::write(root.join("blob.bin"), b"\x00\x01").unwrap();
     let app = build_router(node);
-    for path in ["/shot.mix", "/site.conf.mix", "/apps.mx"] {
+    for path in ["/shot.mix?x=1", "/site.conf.mix", "/apps.mx"] {
         let response = app
             .clone()
             .oneshot(req("site-a.example", path))
@@ -772,6 +772,49 @@ async fn static_site_serves_mix_sources_as_utf8_text() {
     );
 }
 
+#[tokio::test]
+async fn static_site_serves_percent_encoded_mix_extensions_as_utf8_text() {
+    let td = TempDir::new().unwrap();
+    let node = static_site_node(&td, None);
+    let root = node.vhosts.load().primaries[0].state.www_dir.clone();
+    std::fs::write(root.join("shot.mix"), b"print(1)\n").unwrap();
+    let app = build_router(node);
+    for path in ["/shot%2Emix", "/shot.%6Dix"] {
+        let response = app
+            .clone()
+            .oneshot(req("site-a.example", path))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/plain; charset=utf-8",
+            "{path}"
+        );
+        assert_eq!(body_bytes(response).await, b"print(1)\n", "{path}");
+    }
+}
+
+#[tokio::test]
+async fn static_site_serves_mix_assets_as_utf8_text() {
+    let td = TempDir::new().unwrap();
+    let node = static_site_node(&td, None);
+    let assets = td.path().join("docs/assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("shot.mix"), b"print(1)\n").unwrap();
+    let response = build_router(node)
+        .oneshot(req("site-a.example", "/assets/shot.mix"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(body_bytes(response).await, b"print(1)\n");
+}
+
 #[test]
 fn static_site_text_types_only_rewrites_generic_mix_answers() {
     let octet = || {
@@ -788,6 +831,8 @@ fn static_site_text_types_only_rewrites_generic_mix_answers() {
         ("/a.mix/readme", "application/octet-stream"),
         ("/a/mix", "application/octet-stream"),
         ("/a/x.mixer", "application/octet-stream"),
+        ("/a%ZZ/x.mix", "application/octet-stream"),
+        ("/a/x.mix%", "application/octet-stream"),
     ] {
         let mut h = octet();
         static_site::text_types(path, &mut h);

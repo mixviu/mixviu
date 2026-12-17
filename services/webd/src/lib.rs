@@ -5522,6 +5522,7 @@ async fn serve_assets(
         *req.uri_mut() = uri;
     }
     let serve = ServeDir::new(&assets_root);
+    // Use the rewritten path that ServeDir receives.
     let path = req.uri().path().to_owned();
     match serve.oneshot(req).await {
         Ok(mut resp) => {
