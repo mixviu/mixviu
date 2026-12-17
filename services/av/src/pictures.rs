@@ -218,6 +218,44 @@ fn extension(path: &Path) -> &str {
     path.extension().and_then(OsStr::to_str).unwrap_or("")
 }
 
+/// Still formats a refusal hint may suggest, in order of preference.
+const STILL_HINTS: &[&str] = &["png", "jpg", "webp", "avif"];
+
+/// The output a refusal hint suggests: `output` with the first extension in
+/// `prefer` that this build writes and that does not name the input, so the
+/// hint does not point back at the source (`av convert a.png a.heic` suggests
+/// `a.jpg`, not `a.png`). When none fits, PNG under a `-converted` stem.
+/// The comparison is lexical (`./` ignored): good enough for advisory text.
+fn hint_output(input: &Path, output: &Path, prefer: &[&str]) -> PathBuf {
+    hint_output_with(input, output, prefer, Format::enabled)
+}
+
+fn hint_output_with(
+    input: &Path,
+    output: &Path,
+    prefer: &[&str],
+    writes: impl Fn(Format) -> bool,
+) -> PathBuf {
+    let strip_curdir = |path: &Path| -> PathBuf {
+        path.components()
+            .filter(|part| *part != std::path::Component::CurDir)
+            .collect()
+    };
+    let source = strip_curdir(input);
+    let distinct = |path: &PathBuf| strip_curdir(path) != source;
+    prefer
+        .iter()
+        .map(|ext| output.with_extension(ext))
+        .find(|path| distinct(path) && Format::from_path(path).is_some_and(&writes))
+        .or_else(|| Some(output.with_extension("png")).filter(distinct))
+        .unwrap_or_else(|| {
+            let stem = output.file_stem().unwrap_or(OsStr::new("output"));
+            let mut name = stem.to_os_string();
+            name.push("-converted.png");
+            output.with_file_name(name)
+        })
+}
+
 fn convert(args: &Args) -> Result<u8> {
     let max = args.number("--max-size", 1, still::MAX_SIDE)?;
     let size = args.size()?;
@@ -300,7 +338,7 @@ fn convert(args: &Args) -> Result<u8> {
                 "av convert writes PNG, JPEG, AVIF, WebP and GIF, or video from animated GIF and WebP",
                 args.convert_command(
                     input,
-                    &output.with_extension("png"),
+                    &hint_output(input, output, STILL_HINTS),
                     &["--quality", "--lossless"],
                     None,
                 ),
@@ -311,7 +349,7 @@ fn convert(args: &Args) -> Result<u8> {
                 format!("{} support is disabled in this build", format.name()),
                 args.convert_command(
                     input,
-                    &output.with_extension("png"),
+                    &hint_output(input, output, STILL_HINTS),
                     &["--quality", "--lossless"],
                     None,
                 ),
@@ -330,17 +368,18 @@ fn convert(args: &Args) -> Result<u8> {
             _ => None,
         } {
             let alternative = if lossless && format != Format::Png {
-                output.with_extension("webp")
+                hint_output(input, output, &["webp", "png"])
             } else {
                 output.clone()
             };
+            let keep_lossless = Format::from_path(&alternative) == Some(Format::Webp);
             return hint::refuse(
                 reason,
                 args.convert_command(
                     input,
                     &alternative,
                     &["--quality", "--lossless"],
-                    (lossless && format != Format::Png).then_some("--lossless"),
+                    (lossless && keep_lossless).then_some("--lossless"),
                 ),
             );
         }
@@ -440,4 +479,67 @@ fn publish(files: &mut [Pending]) -> Result<()> {
         file.commit();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STILL_HINTS, hint_output, hint_output_with};
+    use crate::still::Format;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn hint_output_never_names_the_input() {
+        for input in ["gallery.png", "./gallery.png"] {
+            let got = hint_output(Path::new(input), Path::new("gallery.heic"), STILL_HINTS);
+            assert_ne!(got, PathBuf::from("gallery.png"), "{input}");
+            assert!(
+                Format::from_path(&got).is_some_and(Format::enabled),
+                "{got:?}"
+            );
+        }
+        assert_eq!(
+            hint_output(Path::new("photo.jpg"), Path::new("photo.heic"), STILL_HINTS),
+            PathBuf::from("photo.png")
+        );
+        assert_eq!(
+            hint_output(Path::new("a.png"), Path::new("out/a.heic"), STILL_HINTS),
+            PathBuf::from("out/a.png")
+        );
+        assert_eq!(
+            hint_output(Path::new("a.webp"), Path::new("a.avif"), &["webp", "png"]),
+            PathBuf::from("a.png")
+        );
+    }
+
+    #[test]
+    fn png_only_build_still_avoids_the_input() {
+        let png_only = |format: Format| format == Format::Png;
+        assert_eq!(
+            hint_output_with(
+                Path::new("gallery.png"),
+                Path::new("gallery.heic"),
+                STILL_HINTS,
+                png_only
+            ),
+            PathBuf::from("gallery-converted.png")
+        );
+        assert_eq!(
+            hint_output_with(
+                Path::new("a.png"),
+                Path::new("a.avif"),
+                &["webp", "png"],
+                png_only
+            ),
+            PathBuf::from("a-converted.png")
+        );
+        assert_eq!(
+            hint_output_with(
+                Path::new("a.jpg"),
+                Path::new("a.heic"),
+                STILL_HINTS,
+                png_only
+            ),
+            PathBuf::from("a.png")
+        );
+    }
 }
