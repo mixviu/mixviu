@@ -398,7 +398,9 @@ impl Images {
                 job.halign = egui::Align::Center;
                 let galley = ui.painter().layout_job(job);
                 let pos = rect.center() - galley.rect.center().to_vec2();
-                ui.painter().with_clip_rect(rect).galley(pos, galley, colour);
+                ui.painter()
+                    .with_clip_rect(rect)
+                    .galley(pos, galley, colour);
                 return ui.allocate_rect(rect, egui::Sense::hover());
             }
             return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
