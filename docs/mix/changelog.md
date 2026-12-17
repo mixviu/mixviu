@@ -1,7 +1,6 @@
 ---
 title: mix — changelog
 description: Release notes of the mix component, mirrored from libraries/mix/CHANGELOG.md.
-generated: by docs/_build/gen-site.mix from libraries/mix/CHANGELOG.md; do not edit
 ---
 
 # Changelog

@@ -1,7 +1,6 @@
 ---
 title: inputd — changelog
 description: Release notes of the inputd component, mirrored from services/inputd/CHANGELOG.md.
-generated: by docs/_build/gen-site.mix from services/inputd/CHANGELOG.md; do not edit
 ---
 
 # inputd contract changes
