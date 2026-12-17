@@ -409,7 +409,12 @@ fn render_without_audio_sources_writes_video_only() {
     let root = tempfile::tempdir().unwrap();
     for (name, audio) in [
         ("omitted.webm", None),
-        ("empty.webm", Some(json!({"sample_rate":48000,"channels":2,"sources":[],"master":{"integrated_lufs":-14,"true_peak_dbtp":-1}}))),
+        (
+            "empty.webm",
+            Some(
+                json!({"sample_rate":48000,"channels":2,"sources":[],"master":{"integrated_lufs":-14,"true_peak_dbtp":-1}}),
+            ),
+        ),
         ("omitted.mp4", None),
     ] {
         let mut t = json!({"version":1,"duration_s":1,"video":{"width":32,"height":32,"fps":30,
@@ -429,7 +434,11 @@ fn render_without_audio_sources_writes_video_only() {
             .arg(&out)
             .output()
             .unwrap();
-        assert!(render.status.success(), "{name}: {}", String::from_utf8_lossy(&render.stderr));
+        assert!(
+            render.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&render.stderr)
+        );
         let receipt: Value = serde_json::from_slice(&render.stdout).unwrap();
         assert_eq!(receipt["frames_out"], 30, "{name}");
         assert!(receipt["audio"].is_null(), "{name}");

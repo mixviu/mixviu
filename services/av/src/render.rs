@@ -1376,7 +1376,16 @@ fn run_inner(
     if t.audio.sources.is_empty() {
         // No sources: a silent programme has no loudness to master, so the
         // output carries video only instead of refusing.
-        return silent(&t, &directories, &starts, progress, out, format, requested, overall);
+        return silent(
+            &t,
+            &directories,
+            &starts,
+            progress,
+            out,
+            format,
+            requested,
+            overall,
+        );
     }
     let audio_peak_estimate_bytes =
         media_audio::timeline::peak_memory_bytes(t.duration_s, &t.audio.sources, &base)?;
@@ -1529,8 +1538,12 @@ fn silent(
     let mut pending = media_audio::pending::Pending::new(out)?;
     let mut spool = media_audio::pending::Pending::new(out)?;
     let video = encode_video(t, directories, starts, progress, &mut spool.file, format)?;
-    let (encoded, scaled, scale_wall, video_wall) =
-        (video.encoded, video.scaling.frames, video.scaling.wall_s, video.wall_s);
+    let (encoded, scaled, scale_wall, video_wall) = (
+        video.encoded,
+        video.scaling.frames,
+        video.scaling.wall_s,
+        video.wall_s,
+    );
     spool.file.seek(SeekFrom::Start(0))?;
     let mut reader = io::BufReader::new(&mut spool.file);
     progress.event("mux", "start", serde_json::json!({}));
