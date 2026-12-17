@@ -64,8 +64,13 @@ fn inspect($body)
       -- A negated run ("Do not run the full suites before the ship") forbids
       -- the proofs rather than demanding them. Only a negation directly on
       -- running or waiting counts: "do not skip", "do not forget to run" and
-      -- "do not push without running" still demand them.
+      -- "do not push without running" still demand them. A plain "without
+      -- running/waiting for" waives them unless a negation comes first (a
+      -- double negative is a demand).
       $negated = re_match($clause, "(?i)\\b(?:do not|don['’]t|never|no need to) (?:run|wait for)\\b")
+      if not $negated and re_match($clause, "(?i)\\bwithout (?:running|waiting for)\\b") then
+        $negated = not re_match($clause, "(?i)\\b(?:do not|don['’]t|never|no)\\b.*\\bwithout\\b")
+      end
       if $suite and not $skip and not $negated and ($before or not $later) then
         $overrides = re_find($body, '(?m)^Override:[ \t]*([^\r\n]*)')
         if len($overrides) == 1 and trim($overrides[0].groups[0]) != "" then
