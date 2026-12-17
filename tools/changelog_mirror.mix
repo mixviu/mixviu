@@ -1,4 +1,4 @@
--- version: 0.1.0
+-- version: 0.1.1
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Run after editing a component CHANGELOG.md. Use --check to verify the mirrors.
 
@@ -10,6 +10,19 @@ end
 
 $repo = dirname(dirname(realpath($0)))
 $github = "https://github.com/mixviu/mixviu/blob/main/"
+
+-- The repository path of a source or mirror, refusing a symlink at any
+-- component so a PR tree cannot steer a read or write outside the checkout.
+fn repo_path($rel)
+  $p = $repo
+  for each $part in split($rel, "/")
+    $p = $p .. "/" .. $part
+    if exists($p, {follow_symlinks: false}) and (not exists($p) or realpath($p) != $p) then
+      raise("CHANGELOG_SYMLINK", $rel .. ": " .. $p .. " is a symlink; mirrors and sources must be regular paths in the checkout")
+    end
+  end
+  return $p
+end
 
 -- Preserve anchors and external links. Resolve source-relative links before
 -- moving the Markdown to docs/, retaining any query or fragment.
@@ -49,7 +62,7 @@ fn repo_links($md, $source)
 end
 
 fn mirror($name, $source)
-  $md = read_file($repo .. "/" .. $source)
+  $md = read_file(repo_path($source))
   $md = trim(re_replace($md, "^---\\r?\\n[\\s\\S]*?\\r?\\n---\\r?\\n?", ""))
   $md = repo_links($md, $source)
   $front = "---\ntitle: " .. $name .. " — changelog\n" ..
@@ -75,7 +88,8 @@ $changed = []
 for each $entry in $mirrors
   $path = "docs/" .. $entry.name .. "/changelog.md"
   $body = mirror($entry.name, $entry.source)
-  if not is_file($repo .. "/" .. $path) or read_file($repo .. "/" .. $path) != $body then
+  $dest = repo_path($path)
+  if not is_file($dest) or read_file($dest) != $body then
     push($changed, {path: $path, body: $body})
   end
 end
@@ -93,6 +107,6 @@ if $check then
 end
 
 for each $entry in $changed
-  write_file($repo .. "/" .. $entry.path, $entry.body)
+  write_file(repo_path($entry.path), $entry.body)
   print("wrote " .. $entry.path)
 end
