@@ -40,6 +40,8 @@ workflows.
 
 ## Agents
 
+See [the agent workflow](docs/agent-workflow.md) for the brief template and lint.
+
 Agent work is contribution work. The maintainers' own agents push and open
 PRs under the `mixviu-agent` GitHub App, never as a maintainer. Outside
 contributors and their agents use the fork-and-PR flow above; access to

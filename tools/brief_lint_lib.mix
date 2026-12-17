@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copyright 2026 Mark Constable
+-- Adapted from the MixViu maintainers' brief lint.
+
+$WRITE_KINDS = ["desk-bug", "fix", "feature", "tooling"]
+
+fn field($body, $name)
+  $matches = re_find($body, '(?mi)^(?:\*\*)?' .. $name .. ':(?:\*\*)?[ \t]*([^\r\n]*)')
+  if len($matches) == 0 then return nil end
+  return trim($matches[0].groups[0])
+end
+
+fn contract($body, $kind)
+  if contains($WRITE_KINDS, $kind) then
+    for $name in ["Verification", "Stop when"]
+      $value = field($body, $name)
+      if $value == nil or $value == "" then
+        return $kind .. " brief needs a non-empty " .. $name .. ": line. Give the exact verification command or gate and the state that ends the job."
+      end
+    end
+  end
+  if $kind == "review" then
+    $output = field($body, "Output")
+    if $output == nil or $output == "" then
+      return "review brief needs an Output: line, for example Output: reports/pr-1-review.md"
+    end
+    if re_match($output, '(?i)(^|/)last\.md\b') then
+      return "last.md is reserved for the worker's receipt. Use a dedicated review report path in Output:"
+    end
+  end
+  return nil
+end
+
+fn inspect($body)
+  $kinds = re_find($body, '(?m)^Kind:[ \t]*([^\r\n]*)')
+  if len($kinds) != 1 or not re_match(trim($kinds[0].groups[0]), '^[a-z][a-z0-9-]*$') then
+    return {error: "use one Kind: line with a lower-case job kind, for example Kind: feature"}
+  end
+  $kind = trim($kinds[0].groups[0])
+  $missing = contract($body, $kind)
+  if $missing != nil then return {kind: $kind, error: $missing} end
+  $result = {kind: $kind}
+  if $kind != "desk-bug" then return $result end
+
+  $finish = false
+  for $line in lines($body)
+    if re_match($line, '(?i)^#{1,6}\s') then $finish = false end
+    if re_match($line, '(?i)^(?:#{1,6}\s+.*\bFinish\b|(?:\*\*)?Finish:)') then $finish = true end
+    if not $finish then continue end
+    for $clause in split($line, ";")
+      $suite = re_match($clause, '(?i)\b(?:ci\.mix|clippy|suites?|cargo (?:test|nextest)|(?:all|every|full)[ -](?:the )?(?:proofs?|tests?|targets?)|(?:full|fast) gate|pr_gate)\b')
+      $later = re_match($clause, '(?i)\b(?:after (?:the )?(?:desk|ship)|second job|post.ship)')
+      $before = re_match($clause, '(?i)\b(?:before (?:the )?(?:desk|ship|push)|pre.ship)')
+      $skip = re_match($clause, '(?i)^\s*(?:[-*]\s*)?(?:no|skip) (?:the )?(?:full |crate )?suites?\b')
+      if $suite and not $skip and ($before or not $later) then
+        $overrides = re_find($body, '(?m)^Override:[ \t]*([^\r\n]*)')
+        if len($overrides) == 1 and trim($overrides[0].groups[0]) != "" then
+          $result.override = trim($overrides[0].groups[0])
+        else
+          $result.error = "desk-bug Finish requires suites or full proofs before shipping. Move them to a second job or add one Override: line with a reason."
+        end
+        return $result
+      end
+    end
+  end
+  return $result
+end

@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copyright 2026 Mark Constable
+-- Adapted from the brief-lint cases in the maintainers' fast-loop tests.
+
+$lint = require("brief_lint_lib.mix")
+
+fn verify($condition, $name)
+  if not $condition then raise("BRIEF_LINT_TEST", $name) end
+  print("PASS " .. $name)
+end
+
+verify($lint.inspect("# Old brief").error != nil, "Kind required")
+verify($lint.inspect("Kind: ").error != nil, "empty Kind refused")
+verify($lint.inspect("Kind: Feature").error != nil, "upper-case kind refused")
+verify($lint.inspect("Kind: desk-bug\nKind: review").error != nil, "duplicate Kind refused")
+
+$contract = "\nVerification: cargo test -p viud\nStop when: fix pushed and reported\n"
+verify($lint.inspect("Kind: tooling" .. $contract .. "## Finish\nRun suites.").error == nil, "tooling can require suites")
+verify($lint.inspect("Kind: fix\n## Finish\nPush.").error != nil, "fix without contract refused")
+verify($lint.inspect("Kind: fix\nVerification: cargo test\n").error != nil, "missing Stop when refused")
+verify($lint.inspect("Kind: feature\nVerification:   \nStop when: pushed\n").error != nil, "empty Verification refused")
+verify($lint.inspect("Kind: feature\n**Verification:** cargo test\n**Stop when:** pushed\n").error == nil, "bold contract fields accepted")
+verify($lint.inspect("Kind: desk-bug\n## Finish\nPush.").error != nil, "desk-bug needs contract")
+
+verify($lint.inspect("Kind: review\nRead the diff.").error != nil, "missing Output refused")
+verify($lint.inspect("Kind: review\nOutput:   \n").error != nil, "empty Output refused")
+verify($lint.inspect("Kind: review\nOutput: last.md\n").error != nil, "review Output last.md refused")
+verify($lint.inspect("Kind: review\nOutput: worktree/LAST.md\n").error != nil, "nested receipt path refused")
+verify($lint.inspect("Kind: review\nOutput: reports/pr-1-r1.md\n").error == nil, "dedicated review Output accepted")
+verify($lint.inspect("Kind: research\nRead the evidence.").error == nil, "other kinds accepted")
+
+$desk = "Kind: desk-bug" .. $contract .. "## Finish\n"
+$pre_ship = $desk .. "Run every proof and the crate suites before the desk ship."
+verify($lint.inspect($pre_ship).error != nil, "pre-ship suites refused")
+$overridden = $lint.inspect($pre_ship .. "\nOverride: required by maintainer")
+verify($overridden.error == nil and $overridden.override == "required by maintainer", "override carries reason")
+verify($lint.inspect($pre_ship .. "\nOverride:   ").error != nil, "empty override refused")
+verify($lint.inspect($pre_ship .. "\nOverride: first\nOverride: second").error != nil, "duplicate overrides refused")
+verify($lint.inspect($desk .. "Push the fix. Run the crate suites after the desk ship as a second job.").error == nil, "post-ship proof job allowed")
+verify($lint.inspect($desk .. "Push the fix.\n## Later work\nRun suites.").error == nil, "only Finish is checked")
+
+$template = read_file(path_join(dirname(script_path()), "../docs/templates/brief.md"))
+$fence = repeat(chr(96), 3)
+$blocks = re_find($template, "(?ms)^" .. $fence .. "markdown\n(.*?)^" .. $fence .. "$")
+verify(len($blocks) == 2, "both template blocks found")
+$general = $lint.inspect($blocks[0].groups[0])
+verify($general.kind == "feature" and $general.error == nil, "general template passes")
+$desk_bug = $lint.inspect($blocks[1].groups[0])
+verify($desk_bug.kind == "desk-bug" and $desk_bug.error == nil, "desk-bug template passes")
