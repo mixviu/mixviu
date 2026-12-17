@@ -12,9 +12,13 @@ use std::{
 struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
+        // Tests run in parallel threads and can read the same clock value,
+        // so a per-process counter keeps each directory unique.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "audio-oracle-{}-{}",
+            "audio-oracle-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
