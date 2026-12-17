@@ -807,6 +807,20 @@ pub fn run_repl() -> i32 {
                         if trace_shell && (first != "mix" || meta_plumbed) {
                             eprintln!("trace <repl> shell: {}", command.trim());
                         }
+                        if let Some(code) = exec::builtin_exec(&pipeline, &eval, || {
+                            if admitted.is_some() {
+                                return Err("exec would end the session before reporting the result; run the target directly");
+                            }
+                            if job_table.has_live_jobs() {
+                                return Err("exec refused while shell jobs are active; wait for them to finish first");
+                            }
+                            let _ = rl.save_history(&history_path);
+                            Ok(())
+                        }) {
+                            eval.set_global("status", Value::Number(f64::from(code)));
+                            record_builtin(&mut report, code, "exec");
+                            continue;
+                        }
                         // Set when a plumbed meta line records itself under
                         // its meta category, so the generic external-command
                         // tracking below doesn't ALSO record it as command

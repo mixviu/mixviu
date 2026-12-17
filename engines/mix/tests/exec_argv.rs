@@ -27,6 +27,102 @@ fn text(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
 }
 
+fn shell_command(source: &str) -> Command {
+    let mut command = Command::new(MIX);
+    command.args(["--no-prelude", "-c", source]).env("MIX_STATS", "off");
+    command
+}
+
+#[test]
+fn shell_exec_accepts_path_lookup_absolute_path_and_no_command() {
+    for source in ["exec true", "exec /usr/bin/true", "exec"] {
+        let out = shell_command(source)
+            .env("PATH", "/usr/bin")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{source}: {out:?}");
+        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    }
+}
+
+#[test]
+fn shell_exec_preserves_pid_argv_and_proxy_stdio() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("proxy.mix"),
+        "eprint(json_encode([pid(), args()]))\nwrite_stdout(read_stdin_bytes())\n",
+    )
+    .unwrap();
+    for name in ["a.proxy-arg", "b.proxy-arg"] {
+        std::fs::write(dir.path().join(name), "").unwrap();
+    }
+    let mut child = shell_command(
+        r#"exec "$PROXY_FIXTURE" --no-prelude ./proxy.mix "" "two words" '$HOME' '*.proxy-arg' *.proxy-arg ";" "$PROXY_WORD""#,
+    )
+    .env("PROXY_FIXTURE", MIX)
+    .env("PROXY_WORD", "expanded word")
+    .current_dir(dir.path())
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let pid = child.id();
+    let bytes = b"SSH-2.0-proxy\r\n\0\xff\xfe";
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, bytes);
+    let identity: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(
+        identity,
+        serde_json::json!([
+            pid,
+            ["", "two words", "$HOME", "*.proxy-arg", "a.proxy-arg", "b.proxy-arg", ";", "expanded word"]
+        ])
+    );
+}
+
+#[test]
+fn shell_exec_reports_missing_and_non_executable_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("denied"), "target").unwrap();
+    std::fs::set_permissions(dir.path().join("denied"), std::fs::Permissions::from_mode(0o644))
+        .unwrap();
+    for (target, status, reason) in [
+        ("missing-proxy", 127, "No such file or directory"),
+        ("denied", 126, "Permission denied"),
+    ] {
+        let out = shell_command(&format!("exec {target}"))
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(status), "{stderr}");
+        assert!(stderr.contains(target) && stderr.contains(reason), "{stderr}");
+    }
+}
+
+#[test]
+fn shell_exec_refuses_unsupported_plumbing() {
+    let dir = tempfile::tempdir().unwrap();
+    for (source, reason) in [
+        ("exec>out", "redirect the target"),
+        ("exec true | cat", "pipelines"),
+        ("printf ignored | exec true", "pipelines"),
+        ("exec true &", "background jobs"),
+        ("exec true && printf ignored", "command lists"),
+        ("exec true; printf ignored", "command lists"),
+        ("printf ignored; exec true", "command lists"),
+    ] {
+        let out = shell_command(source).current_dir(dir.path()).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{source}: {out:?}");
+        assert!(out.stdout.is_empty(), "{source}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(reason), "{source}: {out:?}");
+    }
+    assert!(!dir.path().join("out").exists());
+}
+
 fn fixture_command(mode: &str) -> Command {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", "fixture", "--nocapture"])

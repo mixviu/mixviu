@@ -5,7 +5,9 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
+use mix::Evaluator;
 use mix::evaluator::ShellVarResolver;
+use mix::value::Value;
 
 use crate::job_control::{ExecutionPolicy, Outcome, Stage};
 use crate::jobs::JobTable;
@@ -91,6 +93,67 @@ pub struct Pipeline {
     pub segments: Vec<PipeSegment>,
     pub background: bool,
 }
+
+impl Pipeline {
+    pub(crate) fn has_exec(&self) -> bool {
+        self.segments.iter().any(|segment| segment.program == "exec")
+    }
+}
+
+/// Intercept shell exec before spawning anything. The evaluator applies the
+/// same capability, managed-child and process replacement checks as exec_argv.
+pub(crate) fn builtin_exec(
+    pipeline: &Pipeline,
+    eval: &Evaluator,
+    prepare: impl FnOnce() -> Result<(), &'static str>,
+) -> Option<i32> {
+    if !pipeline.has_exec() {
+        return None;
+    }
+    let status = (|| {
+        let [segment] = pipeline.segments.as_slice() else {
+            return Err("exec is not supported in pipelines; run the target directly in the pipeline");
+        };
+        if pipeline.background {
+            return Err("exec is not supported in background jobs; run the target directly with &");
+        }
+        if !segment.redirects.is_empty() {
+            return Err("exec does not support redirects; redirect the target directly or redirect Mix before invoking exec");
+        }
+        let Some((program, args)) = segment.args.split_first() else {
+            return Ok(0);
+        };
+        prepare()?;
+        let argv = std::iter::once(program.clone())
+            .chain(expand_args_globs(args, &segment.quoted[1..]))
+            .map(Value::String)
+            .collect();
+        let env = segment
+            .env_vars
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+            .collect();
+        let opts = Value::map([("env".to_string(), Value::map(env))].into_iter().collect());
+        let error = eval.exec_argv(vec![Value::list(argv), opts]).unwrap_err();
+        let errno = error.info().and_then(|info| match &info.details {
+            Value::Map(details) => details.get("errno").and_then(Value::to_number),
+            _ => None,
+        });
+        eprintln!("mix: exec: {program}: {error}");
+        Ok(match errno {
+            Some(n) if n == f64::from(libc::ENOENT)
+                || n == f64::from(libc::ENOTDIR) => 127,
+            _ => 126,
+        })
+    })();
+    Some(status.unwrap_or_else(|reason| {
+        eprintln!("mix: {reason}");
+        2
+    }))
+}
+
+const EXEC_LIST_ERROR: &str =
+    "exec is not supported in command lists; run exec as a standalone foreground command";
 
 /// Control connector preceding a command-list item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -619,7 +682,14 @@ pub fn execute_command_list_with_policy(
         };
     }
     for (_, piece) in items {
-        if let Err(e) = parse_pipeline(piece, &NoVars) {
+        let validation = parse_pipeline(piece, &NoVars).and_then(|pipeline| {
+            if pipeline.has_exec() {
+                Err(EXEC_LIST_ERROR.to_string())
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(e) = validation {
             eprintln!("mix: {}", e);
             return ListOutcome {
                 code: 2,
@@ -662,6 +732,14 @@ pub fn execute_command_list_with_policy(
         };
         if let Some(first) = pipeline.segments.first() {
             commands.push(first.program.clone());
+        }
+        if pipeline.has_exec() {
+            eprintln!("mix: {EXEC_LIST_ERROR}");
+            return ListOutcome {
+                code: 2,
+                backgrounded,
+                commands,
+            };
         }
         // In-process `cd` inside a chain (`cd x && cmd`) — there is no external
         // `cd` binary, so without this a chain piece spawned-and-failed with
