@@ -928,18 +928,7 @@ pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage>
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    use image::ImageDecoder;
-    let mut decoder = reader.into_decoder().ok()?;
-    let mut orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    if let Ok(Some(mut exif)) = decoder.exif_metadata() {
-        normalise_orientation_long(&mut exif);
-        orientation = image::metadata::Orientation::from_exif_chunk(&exif)
-            .unwrap_or(image::metadata::Orientation::NoTransforms);
-    }
-    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
-    image.apply_orientation(orientation);
+    let image = crate::raster_decode::decode_upright(reader).ok()?.upright();
     if u64::from(image.width()) * u64::from(image.height()) > 16_777_216 {
         return None;
     }
@@ -952,7 +941,7 @@ pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage>
 
 // image 0.25 accepts SHORT only. Some cameras encode tag 274 as LONG;
 // normalise just that inline field, then let image parse/apply orientation.
-fn normalise_orientation_long(exif: &mut [u8]) {
+pub(crate) fn normalise_orientation_long(exif: &mut [u8]) {
     let little = match exif.get(..4) {
         Some(b"II\x2a\0") => true,
         Some(b"MM\0\x2a") => false,
