@@ -1,6 +1,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Pure script policy only; never boots a machine or changes a real host.
-$mix = env("MIX_TEST_MIX_EXE", "/usr/local/bin/mix")
+-- CI sets MIX_TEST_MIX_EXE to the tree's mix; otherwise use mix on PATH
+-- (builders keep it in /opt/mix/bin, not always /usr/local/bin).
+$mix = env("MIX_TEST_MIX_EXE", "")
+if $mix == "" then $mix = which("mix") end
+if $mix == nil or $mix == "" then raise("TEST", "no mix to run try-mixviu.mix: set MIX_TEST_MIX_EXE=$(realpath target/debug/mix) after cargo build -p mix, or put mix on PATH") end
 $root = dirname(dirname(dirname(realpath(script_path()))))
 $tmp = trim(run_argv_must(["mktemp","-d"]))
 try
