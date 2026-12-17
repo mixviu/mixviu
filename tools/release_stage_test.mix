@@ -143,6 +143,16 @@ try
   if $r.ok or not contains($r.stderr,"PREFIX: version directory is a symlink") or read_link($prefix .. ".versions") != $tmp .. "/foreign" then
     raise("TEST","indexd opt-in accepted a version directory symlink")
   end
+  -- --remove must refuse the symlinked version directory too, even when the
+  -- prefix looks managed through it, and leave what the link names alone.
+  remove($prefix)
+  mkdir($tmp .. "/foreign/v1")
+  write_file($tmp .. "/foreign/v1/.mixviu-install","receipt")
+  symlink($prefix .. ".versions/v1",$prefix)
+  $r = run_argv(concat([$mix],$install,["--remove"]))
+  if $r.ok or not contains($r.stderr,"PREFIX: version directory is a symlink") or not is_file($tmp .. "/foreign/v1/.mixviu-install") or read_link($prefix) != $prefix .. ".versions/v1" or read_link($prefix .. ".versions") != $tmp .. "/foreign" then
+    raise("TEST","--remove followed a version directory symlink")
+  end
   remove($prefix)
   remove($prefix .. ".versions")
   -- Model a signed release whose manifest and checksums omit the overlay.
