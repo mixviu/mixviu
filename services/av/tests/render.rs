@@ -401,3 +401,68 @@ fn repeats_chunks_scaled_fade_and_gap() {
     assert_eq!(refused.code(), Some(3));
     assert!(!root.join("next.webm").exists());
 }
+
+/// A frame folder is one inter-coded segment: 60 moving PNGs give one
+/// keyframe, where the same files as 60 stills start a keyframe each.
+#[test]
+fn frame_sequence_is_inter_coded_unlike_stills() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("seq")).unwrap();
+    for k in 0..60u32 {
+        let mut e = png::Encoder::new(
+            fs::File::create(root.path().join(format!("seq/f_{k:05}.png"))).unwrap(),
+            64,
+            64,
+        );
+        e.set_color(png::ColorType::Rgb);
+        // A soft gradient sliding one pixel a frame.
+        let pixels: Vec<u8> = (0..64u32 * 64)
+            .flat_map(|i| {
+                let x = (i % 64 + k) as u8;
+                [x.wrapping_mul(4), 90, 255 - x.wrapping_mul(2)]
+            })
+            .collect();
+        e.write_header().unwrap().write_image_data(&pixels).unwrap();
+    }
+    media_audio::Audio::new(
+        48000,
+        1,
+        (0..96000)
+            .map(|n| 0.1 * (n as f64 * 440.0 * std::f64::consts::TAU / 48000.0).sin())
+            .collect(),
+    )
+    .unwrap()
+    .write_wav(
+        fs::File::create(root.path().join("tone.wav")).unwrap(),
+        media_audio::WavFormat::Float32,
+    )
+    .unwrap();
+    let render = |name: &str, segments: Value| -> Value {
+        let t = json!({"version":1,"duration_s":2,"video":{"width":64,"height":64,"fps":30,
+            "segments":segments,"crossfades":[]},
+            "audio":{"sample_rate":48000,"channels":2,"sources":[{"path":"tone.wav","at_s":0}],"master":{"integrated_lufs":-14,"true_peak_dbtp":-1}},
+            "encode":{"speed":10,"qp":100,"tile_cols":1,"tile_rows":1,"threads":1,"chunks":1,"keyint_s":60}});
+        let timeline = root.path().join(format!("{name}.json"));
+        fs::write(&timeline, serde_json::to_vec(&t).unwrap()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_av"))
+            .arg("render")
+            .arg(&timeline)
+            .arg("--out")
+            .arg(root.path().join(format!("{name}.webm")))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let seq = render("seq", json!([{"frames":"seq","at_s":0,"duration_s":2}]));
+    let stills: Vec<Value> = (0..60)
+        .map(|k| json!({"still":format!("seq/f_{k:05}.png"),"at_s":k as f64 / 30.0,"duration_s":1.0 / 30.0}))
+        .collect();
+    let stills = render("stills", Value::Array(stills));
+    println!("FRAMES_VS_STILLS seq={seq} stills={stills}");
+    assert_eq!(seq["frames_out"], 60);
+    assert_eq!(seq["frames_encoded"], 60);
+    assert_eq!(seq["keyframes"], 1);
+    assert_eq!(stills["keyframes"], 60);
+    assert!(seq["bytes"].as_u64().unwrap() < stills["bytes"].as_u64().unwrap());
+}

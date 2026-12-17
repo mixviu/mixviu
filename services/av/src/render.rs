@@ -21,8 +21,23 @@ type Directories = Vec<Input>;
 enum Input {
     Vfl(Arc<Directory>),
     Still(Arc<Still>),
+    Frames(Arc<FrameSeq>),
     Solid([u8; 3]),
 }
+/// A folder of numbered PNG frames (for example a renderer's PNG sequence
+/// export), played one file per 30 fps slot in name order. It is one source
+/// and one segment, so the encoder predicts between its frames instead of
+/// starting a keyframe for every picture as separate stills would.
+#[derive(Debug)]
+struct FrameSeq {
+    base: PathBuf,
+    dir: PathBuf,
+    names: Vec<OsString>,
+    width: u32,
+    height: u32,
+}
+/// One hour at 30 fps: the longest a timeline may be.
+const FRAMES_LIMIT: usize = 10800 * 30;
 #[derive(Debug)]
 struct Still {
     file: std::fs::File,
@@ -66,23 +81,99 @@ fn png_reader(
     }
     Ok(reader)
 }
-fn open_still(base: &Path, relative: &Path) -> Result<(Input, u64, u64)> {
-    let base = std::fs::canonicalize(base)?;
+/// Open a PNG inside the canonical `base`: a regular file, no symlink escape,
+/// within the per-file size cap.
+fn open_confined_png(base: &Path, path: &Path) -> Result<std::fs::File> {
     let file = std::fs::File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(base.join(relative))?;
+        .open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return refuse("still_regular_file");
     }
     let resolved = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-    if !resolved.starts_with(&base) {
+    if !resolved.starts_with(base) {
         return refuse("segment_path_escape");
     }
     if meta.len() > STILL_FILE_BYTES_LIMIT {
         return refuse("still_file_bytes_limit");
     }
+    Ok(file)
+}
+/// Decode a PNG to BGRA, compositing any transparency onto black.
+fn decode_png(file: &std::fs::File) -> Result<Bgra> {
+    let mut r = png_reader(file)?;
+    let size = r
+        .output_buffer_size()
+        .filter(|n| *n <= STILL_DECODE_BYTES_LIMIT)
+        .ok_or("render: still_decode_bytes_limit")?;
+    let mut pixels = vec![0; size];
+    let info = r.next_frame(&mut pixels)?;
+    let mut bgra = Vec::with_capacity(info.width as usize * info.height as usize * 4);
+    let channels = info.color_type.samples();
+    for p in pixels[..info.buffer_size()].chunks_exact(channels) {
+        let (red, green, blue, alpha) = match info.color_type {
+            png::ColorType::Rgb => (p[0], p[1], p[2], 255),
+            png::ColorType::Rgba => (p[0], p[1], p[2], p[3]),
+            png::ColorType::Grayscale => (p[0], p[0], p[0], 255),
+            png::ColorType::GrayscaleAlpha => (p[0], p[0], p[0], p[1]),
+            _ => return refuse("still_colour_type"),
+        };
+        // Composite transparency onto the programme's black canvas.
+        for c in [blue, green, red] {
+            bgra.push(((u16::from(c) * u16::from(alpha) + 127) / 255) as u8);
+        }
+        bgra.push(255);
+    }
+    Ok(Bgra::new(info.width as usize, info.height as usize, bgra)?)
+}
+/// Catalogue a frame folder: its `.png` files in name order, sized by the
+/// first. Every later frame must match that size (checked as it decodes).
+fn open_frames(base: &Path, relative: &Path) -> Result<(Input, u64, u64)> {
+    let base = std::fs::canonicalize(base)?;
+    let dir = std::fs::canonicalize(base.join(relative))?;
+    if !dir.starts_with(&base) {
+        return refuse("segment_path_escape");
+    }
+    if !std::fs::metadata(&dir)?.is_dir() {
+        return refuse("frames_directory");
+    }
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&dir)? {
+        let name = entry?.file_name();
+        let png = Path::new(&name)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+        if png {
+            names.push(name);
+            if names.len() > FRAMES_LIMIT {
+                return refuse("frames_limit");
+            }
+        }
+    }
+    if names.is_empty() {
+        return refuse("frames_empty");
+    }
+    names.sort_unstable();
+    let first = open_confined_png(&base, &dir.join(&names[0]))?;
+    let reader = png_reader(&first)?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    Ok((
+        Input::Frames(Arc::new(FrameSeq {
+            base,
+            dir,
+            names,
+            width,
+            height,
+        })),
+        u64::from(width),
+        u64::from(height),
+    ))
+}
+fn open_still(base: &Path, relative: &Path) -> Result<(Input, u64, u64)> {
+    let base = std::fs::canonicalize(base)?;
+    let file = open_confined_png(&base, &base.join(relative))?;
     let reader = png_reader(&file)?;
     let (w, h) = (reader.info().width, reader.info().height);
     Ok((
@@ -109,6 +200,7 @@ struct SourceCatalog {
     paths: HashMap<PathBuf, Arc<VflSource>>,
     resolved: HashMap<PathBuf, Arc<VflSource>>,
     stills: HashMap<PathBuf, (Input, u64, u64)>,
+    frames: HashMap<PathBuf, (Input, u64, u64)>,
     #[cfg(test)]
     opens: usize,
     #[cfg(test)]
@@ -389,12 +481,14 @@ struct Segment {
     at_s: f64,
     solid: Option<[u8; 3]>,
     still: bool,
+    frames: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SegmentSpec {
     path: Option<PathBuf>,
     still: Option<PathBuf>,
+    frames: Option<PathBuf>,
     solid: Option<serde_json::Value>,
     from_slot: Option<u64>,
     to_slot: Option<u64>,
@@ -406,6 +500,7 @@ impl TryFrom<SegmentSpec> for Segment {
     fn try_from(s: SegmentSpec) -> std::result::Result<Self, String> {
         if usize::from(s.path.is_some())
             + usize::from(s.still.is_some())
+            + usize::from(s.frames.is_some())
             + usize::from(s.solid.is_some())
             != 1
         {
@@ -423,7 +518,9 @@ impl TryFrom<SegmentSpec> for Segment {
             out.from_slot = s.from_slot.ok_or("render: segment_from_slot")?;
             out.to_slot = s.to_slot.ok_or("render: segment_to_slot")?;
         } else {
-            if s.from_slot.is_some() || s.to_slot.is_some() {
+            // A frame sequence may start part way in; it never takes to_slot
+            // (duration_s sets the length, and slots past its last frame hold it).
+            if s.to_slot.is_some() || (s.from_slot.is_some() && s.frames.is_none()) {
                 return Err("render: segment_kind_fields".into());
             }
             let duration = s.duration_s.ok_or("render: segment_duration_s")?;
@@ -437,6 +534,15 @@ impl TryFrom<SegmentSpec> for Segment {
             if let Some(path) = s.still {
                 out.path = path;
                 out.still = true;
+            }
+            if let Some(path) = s.frames {
+                out.path = path;
+                out.frames = true;
+                out.from_slot = s.from_slot.unwrap_or(0);
+                out.to_slot = out
+                    .to_slot
+                    .checked_add(out.from_slot)
+                    .ok_or("render: segment_from_slot")?;
             }
             if let Some(colour) = s.solid {
                 out.solid = Some(if colour == "black" {
@@ -575,6 +681,20 @@ impl Timeline {
             }
             let (input, w, h) = if let Some(rgb) = s.solid {
                 (Input::Solid(rgb), v.width as u64, v.height as u64)
+            } else if s.frames {
+                let source = if let Some(source) = catalog.frames.get(&relative) {
+                    source.clone()
+                } else {
+                    let source = open_frames(base, &relative)?;
+                    catalog.frames.insert(relative, source.clone());
+                    source
+                };
+                if let Input::Frames(seq) = &source.0
+                    && s.from_slot >= seq.names.len() as u64
+                {
+                    return refuse("segment_trim_outside_frames");
+                }
+                source
             } else if s.still {
                 if let Some(source) = catalog.stills.get(&relative) {
                     source.clone()
@@ -652,7 +772,7 @@ impl Timeline {
             }
         }
         let n = frame(self.duration_s);
-        if !catalog.stills.is_empty() {
+        if !catalog.stills.is_empty() || !catalog.frames.is_empty() {
             // PNG ancillary chunks and inflate scratch have a separate bounded
             // allowance, even for a tiny image with large metadata chunks.
             scale_bytes = scale_bytes
@@ -707,6 +827,8 @@ struct ScaleStats {
 }
 struct Source {
     reader: Option<media_vfl::reader::Reader>,
+    /// A frame sequence and the index of the frame now in `current`.
+    frames: Option<(Arc<FrameSeq>, Option<usize>)>,
     next: u64,
     current: Option<Arc<Bgra>>,
 }
@@ -734,6 +856,14 @@ impl Source {
     fn new(input: Input, width: usize, height: usize, stats: &mut ScaleStats) -> Result<Self> {
         let (reader, current) = match input {
             Input::Vfl(directory) => (Some(Reader::from_directory(directory)?), None),
+            Input::Frames(seq) => {
+                return Ok(Self {
+                    reader: None,
+                    frames: Some((seq, None)),
+                    next: u64::MAX,
+                    current: None,
+                });
+            }
             Input::Solid(rgb) => (
                 None,
                 Some(Arc::new(Bgra::solid(
@@ -752,6 +882,7 @@ impl Source {
                 if let Some(image) = cache.get(&(width, height)) {
                     return Ok(Self {
                         reader: None,
+                        frames: None,
                         next: u64::MAX,
                         current: Some(image.clone()),
                     });
@@ -760,35 +891,7 @@ impl Source {
                 // Each chunk has an independent open file description: cloned FDs share offsets.
                 let independent =
                     std::fs::File::open(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-                let mut r = png_reader(&independent)?;
-                let size = r
-                    .output_buffer_size()
-                    .filter(|n| *n <= STILL_DECODE_BYTES_LIMIT)
-                    .ok_or("render: still_decode_bytes_limit")?;
-                let mut pixels = vec![0; size];
-                let info = r.next_frame(&mut pixels)?;
-                let mut bgra = Vec::with_capacity(info.width as usize * info.height as usize * 4);
-                let channels = info.color_type.samples();
-                for p in pixels[..info.buffer_size()].chunks_exact(channels) {
-                    let (red, green, blue, alpha) = match info.color_type {
-                        png::ColorType::Rgb => (p[0], p[1], p[2], 255),
-                        png::ColorType::Rgba => (p[0], p[1], p[2], p[3]),
-                        png::ColorType::Grayscale => (p[0], p[0], p[0], 255),
-                        png::ColorType::GrayscaleAlpha => (p[0], p[0], p[0], p[1]),
-                        _ => return refuse("still_colour_type"),
-                    };
-                    // Composite transparency onto the programme's black canvas.
-                    for c in [blue, green, red] {
-                        bgra.push(((u16::from(c) * u16::from(alpha) + 127) / 255) as u8);
-                    }
-                    bgra.push(255);
-                }
-                let image = Arc::new(scale_frame(
-                    Bgra::new(info.width as usize, info.height as usize, bgra)?,
-                    width,
-                    height,
-                    stats,
-                )?);
+                let image = Arc::new(scale_frame(decode_png(&independent)?, width, height, stats)?);
                 #[cfg(test)]
                 still
                     .decodes
@@ -799,6 +902,7 @@ impl Source {
         };
         Ok(Self {
             reader,
+            frames: None,
             next: u64::MAX,
             current,
         })
@@ -810,6 +914,23 @@ impl Source {
         height: usize,
         stats: &mut ScaleStats,
     ) -> Result<(Arc<Bgra>, bool)> {
+        if let Some((seq, shown)) = self.frames.as_mut() {
+            // Past the last frame the sequence holds it.
+            let k = usize::try_from(slot)
+                .unwrap_or(usize::MAX)
+                .min(seq.names.len() - 1);
+            if *shown == Some(k) {
+                return Ok((self.current.as_ref().ok_or("missing_frame")?.clone(), true));
+            }
+            let file = open_confined_png(&seq.base, &seq.dir.join(&seq.names[k]))?;
+            let b = decode_png(&file)?;
+            if b.width() != seq.width as usize || b.height() != seq.height as usize {
+                return refuse("frames_dimensions_mismatch");
+            }
+            self.current = Some(Arc::new(scale_frame(b, width, height, stats)?));
+            *shown = Some(k);
+            return Ok((self.current.as_ref().ok_or("missing_frame")?.clone(), false));
+        }
         if self.reader.is_none() {
             let repeat = self.next != u64::MAX;
             if !repeat {
@@ -1935,6 +2056,138 @@ mod tests {
                 .to_string()
                 .contains("too_many_sources")
         );
+    }
+    fn png_rgb(path: &Path, width: u32, height: u32, rgb: [u8; 3]) {
+        let mut e = png::Encoder::new(std::fs::File::create(path).unwrap(), width, height);
+        e.set_color(png::ColorType::Rgb);
+        e.write_header()
+            .unwrap()
+            .write_image_data(&rgb.repeat(width as usize * height as usize))
+            .unwrap();
+    }
+    fn frames_timeline(root: &Path, segment: serde_json::Value) -> Timeline {
+        let mut t = fixture(root);
+        t.video.crossfades.clear();
+        t.video.segments = vec![serde_json::from_value(segment).unwrap()];
+        t
+    }
+    #[test]
+    fn frames_play_in_name_order_and_hold_the_last() {
+        let root = tempfile::tempdir().unwrap();
+        let seq = root.path().join("seq");
+        std::fs::create_dir(&seq).unwrap();
+        // Written out of order, plus a file that is not a frame.
+        png_rgb(&seq.join("f_00002.png"), 32, 32, [0, 0, 200]);
+        png_rgb(&seq.join("f_00000.png"), 32, 32, [200, 0, 0]);
+        png_rgb(&seq.join("f_00001.PNG"), 32, 32, [0, 200, 0]);
+        std::fs::write(seq.join("notes.txt"), "not a frame").unwrap();
+        let mut t = frames_timeline(
+            root.path(),
+            json!({"frames":"seq","at_s":0,"duration_s":4}),
+        );
+        let (_, inputs) = t.validate(root.path()).unwrap();
+        assert_eq!((t.video.segments[0].from_slot, t.video.segments[0].to_slot), (0, 120));
+        let Input::Frames(f) = &inputs[0] else {
+            panic!("expected frames")
+        };
+        assert_eq!(f.names.len(), 3);
+        let mut stats = ScaleStats::default();
+        let mut source = Source::new(inputs[0].clone(), 32, 32, &mut stats).unwrap();
+        let mut seen = Vec::new();
+        for k in 0..6 {
+            let (b, repeat) = source.get(k, 32, 32, &mut stats).unwrap();
+            seen.push((b.pixels()[..3].to_vec(), repeat));
+        }
+        // BGRA: red, green, blue, then the last frame held as repeats.
+        assert_eq!(seen[0], (vec![0, 0, 200], false));
+        assert_eq!(seen[1], (vec![0, 200, 0], false));
+        assert_eq!(seen[2], (vec![200, 0, 0], false));
+        assert!(seen[3..].iter().all(|s| *s == (vec![200, 0, 0], true)));
+        assert_eq!(stats.frames, 0); // already programme size: no scaling
+        // A later chunk may start mid-sequence.
+        let mut late = Source::new(inputs[0].clone(), 32, 32, &mut stats).unwrap();
+        assert_eq!(late.get(1, 32, 32, &mut stats).unwrap().0.pixels()[1], 200);
+        // from_slot starts part way in and shifts the end by as much.
+        t.video.segments =
+            vec![serde_json::from_value(json!({"frames":"seq","from_slot":2,"at_s":0,"duration_s":1})).unwrap()];
+        t.validate(root.path()).unwrap();
+        assert_eq!((t.video.segments[0].from_slot, t.video.segments[0].to_slot), (2, 32));
+        t.video.segments =
+            vec![serde_json::from_value(json!({"frames":"seq","from_slot":3,"at_s":0,"duration_s":1})).unwrap()];
+        assert!(
+            t.validate(root.path())
+                .unwrap_err()
+                .to_string()
+                .contains("segment_trim_outside_frames")
+        );
+    }
+    #[test]
+    fn frames_refuse_bad_folders_fields_and_sizes() {
+        for value in [
+            json!({"frames":"seq","at_s":0}),
+            json!({"frames":"seq","to_slot":3,"at_s":0,"duration_s":1}),
+            json!({"frames":"seq","still":"a.png","at_s":0,"duration_s":1}),
+            json!({"frames":"seq","path":"a.vfl","at_s":0,"duration_s":1}),
+        ] {
+            assert!(
+                serde_json::from_value::<Segment>(value.clone()).is_err(),
+                "{value}"
+            );
+        }
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("empty")).unwrap();
+        std::fs::write(root.path().join("empty/readme.txt"), "x").unwrap();
+        let mut t = frames_timeline(
+            root.path(),
+            json!({"frames":"empty","at_s":0,"duration_s":1}),
+        );
+        let err = |t: &mut Timeline| t.validate(root.path()).unwrap_err().to_string();
+        assert!(err(&mut t).contains("frames_empty"));
+        png_rgb(&root.path().join("a.png"), 32, 32, [1, 2, 3]);
+        t.video.segments[0].path = "a.png".into();
+        assert!(err(&mut t).contains("frames_directory"));
+        t.video.segments[0].path = "../outside".into();
+        assert!(err(&mut t).contains("segment_path_relative"));
+        let outside = tempfile::tempdir().unwrap();
+        png_rgb(&outside.path().join("f_0.png"), 32, 32, [1, 2, 3]);
+        std::os::unix::fs::symlink(outside.path(), root.path().join("escape")).unwrap();
+        t.video.segments[0].path = "escape".into();
+        assert!(err(&mut t).contains("segment_path_escape"));
+        // A frame that links outside the timeline folder is refused when read.
+        let seq = root.path().join("seq");
+        std::fs::create_dir(&seq).unwrap();
+        png_rgb(&seq.join("f_0.png"), 32, 32, [1, 2, 3]);
+        std::os::unix::fs::symlink(outside.path().join("f_0.png"), seq.join("f_1.png")).unwrap();
+        png_rgb(&seq.join("f_2.png"), 16, 16, [1, 2, 3]);
+        t.video.segments[0].path = "seq".into();
+        let (_, inputs) = t.validate(root.path()).unwrap();
+        let mut stats = ScaleStats::default();
+        let mut source = Source::new(inputs[0].clone(), 32, 32, &mut stats).unwrap();
+        source.get(0, 32, 32, &mut stats).unwrap();
+        let e = source.get(1, 32, 32, &mut stats).unwrap_err().to_string();
+        assert!(e.contains("segment_path_escape"), "{e}");
+        let e = source.get(2, 32, 32, &mut stats).unwrap_err().to_string();
+        assert!(e.contains("frames_dimensions_mismatch"), "{e}");
+    }
+    #[test]
+    fn frames_count_as_one_source_however_long() {
+        let root = tempfile::tempdir().unwrap();
+        let seq = root.path().join("seq");
+        std::fs::create_dir(&seq).unwrap();
+        for k in 0..=SOURCE_LIMIT {
+            png_rgb(&seq.join(format!("f_{k:05}.png")), 32, 32, [k as u8, 0, 0]);
+        }
+        let mut t = frames_timeline(
+            root.path(),
+            json!({"frames":"seq","at_s":0,"duration_s":4}),
+        );
+        t.duration_s = (SOURCE_LIMIT + 1) as f64 / 30.0;
+        t.video.segments[0] = serde_json::from_value(
+            json!({"frames":"seq","at_s":0,"duration_s":t.duration_s}),
+        )
+        .unwrap();
+        let (_, inputs) = t.validate(root.path()).unwrap();
+        assert_eq!(inputs.len(), 1);
     }
     fn fixture(root: &Path) -> Timeline {
         let mut w = media_vfl::Writer::new(root.join("a.vfl"), 32, 32, 30).unwrap();
