@@ -30,12 +30,32 @@ fn directory(app: &str) -> Option<PathBuf> {
     )
 }
 
-fn record(app: &str, trace: String) -> Value {
+fn sanitise_hostname(hostname: &str) -> String {
+    let node: String = hostname
+        .trim()
+        .chars()
+        .take(255)
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if node.is_empty() {
+        "unknown".into()
+    } else {
+        node
+    }
+}
+
+fn record(app: &str, hostname: &str, trace: String) -> Value {
     let now = datetime::Utc::now();
     let seq = next_sequence(now.timestamp_micros());
     json!({"message":"<redacted>","backtrace":trace,
         "row":{"ts_utc":now.to_rfc3339(),
-            "node":std::fs::read_to_string("/etc/hostname").unwrap_or_default().trim(),
+            "node":sanitise_hostname(hostname),
             "source":app,"seq":seq,"kind":"crash",
             "class":"operator","ref":null,"data":{"pid":std::process::id()}}})
 }
@@ -58,9 +78,14 @@ pub fn install(app: &str) {
         // Do not chain the default hook: it prints the unredacted panic payload.
         std::panic::set_hook(Box::new(move |_| {
             if let Some(dir) = &dir {
+                let hostname = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
                 let _ = save(
                     dir,
-                    &record(&app, std::backtrace::Backtrace::force_capture().to_string()),
+                    &record(
+                        &app,
+                        &hostname,
+                        std::backtrace::Backtrace::force_capture().to_string(),
+                    ),
                 );
             }
             let _ = writeln!(
@@ -141,12 +166,10 @@ fn project(app: &str, row: &Value) -> Option<Value> {
     let node = row["node"].as_str()?;
     let seq = row["seq"].as_i64()?;
     let pid = u32::try_from(row["data"]["pid"].as_u64()?).ok()?;
+    // Older records can have an empty node if /etc/hostname could not be read.
     if ts.len() > 64
         || datetime::DateTime::parse_from_rfc3339(ts).is_err()
-        || node.len() > 255
-        || !node
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        || (!node.is_empty() && sanitise_hostname(node) != node)
         || seq <= 0
         || pid == 0
     {
@@ -166,9 +189,32 @@ pub fn acknowledged(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn record_sanitises_hostname_before_projection() {
+        let long = "é".repeat(256);
+        let capped = "-".repeat(255);
+        for (hostname, expected) in [
+            ("Desk-1_test.example", "Desk-1_test.example"),
+            ("  desk name\n", "desk-name"),
+            ("café.example\n", "caf-.example"),
+            ("desk.example\n", "desk.example"),
+            ("", "unknown"),
+            (" \t\n", "unknown"),
+            (long.as_str(), capped.as_str()),
+        ] {
+            let value = record("example", hostname, String::new());
+            assert_eq!(value["row"]["node"], expected);
+            assert_eq!(project("example", &value["row"]).unwrap(), value["row"]);
+        }
+        let mut legacy = record("example", "", String::new());
+        legacy["row"]["node"] = json!("");
+        assert_eq!(project("example", &legacy["row"]).unwrap(), legacy["row"]);
+    }
+
     #[test]
     fn panic_payload_is_never_recorded_or_disclosed() {
-        let value = record("example", "example::handler\n".into());
+        let value = record("example", "desk.example", "example::handler\n".into());
         assert_eq!(value["message"], "<redacted>");
         assert_eq!(value["row"]["kind"], "crash");
         assert!(value["row"].get("backtrace").is_none());
@@ -179,7 +225,7 @@ mod tests {
     fn restart_reports_only_metadata_and_ack_retains_local_evidence() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut value = record("example", "private backtrace".into());
+        let mut value = record("example", "desk.example", "private backtrace".into());
         value["row"]["data"]["text"] = json!("private document");
         save(dir.path(), &value).unwrap();
         assert_eq!(
@@ -214,8 +260,7 @@ mod tests {
     #[test]
     fn pending_records_with_invalid_metadata_are_skipped() {
         let dir = tempfile::tempdir().unwrap();
-        let mut value = record("example", String::new());
-        value["row"]["node"] = json!("desk.example");
+        let value = record("example", "desk.example", String::new());
         save(dir.path(), &value).unwrap();
         let invalid = [
             ("/row/ts_utc", json!({"text":"user text"})),
@@ -251,7 +296,7 @@ mod tests {
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
-                    let mut value = record("example", String::new());
+                    let mut value = record("example", "desk.example", String::new());
                     barrier.wait();
                     value["row"]["seq"] = json!(next_sequence(timestamp));
                     save(dir.path(), &value).unwrap();
