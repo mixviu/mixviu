@@ -54,6 +54,12 @@ sets exact dimensions. `--strip` keeps the colour profile and `--srgb` converts
 to sRGB and drops the original profile. GIF conversions and slideshows use
 the image track only. Set `--loop 0` to repeat a GIF indefinitely.
 
+`av frames` and `av thumbs` publish numbered PNGs in batches of 64, with a
+final batch for any remaining frames. If decoding, encoding or publication
+fails, completed batches stay in the output directory and the current batch
+is cleaned up. Existing files are never overwritten. Use a fresh output
+directory to retry after a partial export.
+
 `av decode` can also write Y4M video and [frame hashes](FRAMEMD5.md). Video
 WebM requires one of those outputs. Audio WebM, including av's `.opus`
 files, and MP4 support `--wav` alone.
