@@ -5,8 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
-use mix::Evaluator;
-use mix::evaluator::ShellVarResolver;
+use mix::evaluator::{Evaluator, ShellVarResolver};
 use mix::value::Value;
 
 use crate::job_control::{ExecutionPolicy, Outcome, Stage};
