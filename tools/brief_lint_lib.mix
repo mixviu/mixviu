@@ -61,9 +61,11 @@ fn inspect($body)
       $later = re_match($clause, '(?i)\b(?:after (?:the )?(?:desk|ship)|second job|post.ship)')
       $before = re_match($clause, '(?i)\b(?:before (?:the )?(?:desk|ship|push)|pre.ship)')
       $skip = re_match($clause, '(?i)^\s*(?:[-*]\s*)?(?:no|skip) (?:the )?(?:full |crate )?suites?\b')
-      -- An explicit negation ("Do not run the full suites before the ship")
-      -- forbids the proofs rather than demanding them.
-      $negated = re_match($clause, "(?i)\\b(?:do not|don't|never|without|no need to)\\b")
+      -- A negated run ("Do not run the full suites before the ship") forbids
+      -- the proofs rather than demanding them. Only a negation directly on
+      -- running or waiting counts: "do not skip", "do not forget to run" and
+      -- "do not push without running" still demand them.
+      $negated = re_match($clause, "(?i)\\b(?:do not|don['’]t|never|no need to) (?:run|wait for)\\b")
       if $suite and not $skip and not $negated and ($before or not $later) then
         $overrides = re_find($body, '(?m)^Override:[ \t]*([^\r\n]*)')
         if len($overrides) == 1 and trim($overrides[0].groups[0]) != "" then
