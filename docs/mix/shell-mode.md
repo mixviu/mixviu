@@ -80,7 +80,7 @@ Each line is classified **shell-first** by its first word:
 |---|---|
 | a [Mix keyword](keywords.md) head (`print`, `if`, `for`, `send`, `try`, …) | Mix (with a shell-chain fallback) |
 | a `$`-led line (`$x = 1`) | Mix (with a shell-chain fallback) |
-| a shell builtin (`cd`, `exit`, `which`, `mix`, …) | shell dispatch |
+| a shell builtin (`cd`, `exit`, `exec`, `which`, `mix`, …) | shell dispatch |
 | a **defined [function](functions.md)** invoked bareword (`sc restart nginx`) | Mix — a command-style call `sc("restart", "nginx")` |
 | a tight-hyphenated command head (`mix-comp`, `systemd-nspawn`) | shell dispatch, even when missing from `$PATH`; a missing command reports its complete name |
 | found on `$PATH`, or an absolute/relative path | shell dispatch |
@@ -493,6 +493,22 @@ REPL). The REPL-only builtins (`jobs`, `fg`, `bg`, `pushd`, `popd`, `history`,
 $ mix -c 'mix --version'
 mix 0.21.2
 ```
+
+### Replace the shell with `exec`
+
+`exec CMD ARGS` expands shell words, looks up `CMD` on `PATH` when it has
+no slash, and replaces Mix in the same process. The target inherits the PID,
+process group and standard streams. OpenSSH relies on this behaviour when
+running a ProxyJump or ProxyCommand through a Mix login shell.
+
+`mix -c 'exec /usr/bin/true'` exits with the target's status. A missing target
+returns 127 and a target that cannot be executed returns 126. Bare `exec`
+returns 0.
+
+Use `exec` as a standalone foreground command in the REPL or with `-c`.
+For a pipeline, command list or background job, run the target directly. Set
+up redirections on the invocation of Mix to pass those streams to `exec`.
+In a Mix script, use `exec_argv([...])` for process replacement.
 
 ## The two-context split
 
