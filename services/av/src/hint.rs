@@ -33,7 +33,27 @@ fn quote(arg: &OsStr) -> String {
     {
         arg.into_owned()
     } else {
-        format!("'{}'", arg.replace('\'', "'\\''"))
+        shell_quote(&arg)
+    }
+}
+
+fn shell_quote(arg: &str) -> String {
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
+pub fn ffmpeg_path(path: &Path) -> String {
+    let arg = path.to_string_lossy();
+    if arg.starts_with('-') {
+        // Shell quoting alone still passes a leading dash to ffmpeg.
+        shell_quote(&format!("./{arg}"))
+    } else if arg
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.'))
+    {
+        quote(path.as_os_str())
+    } else {
+        shell_quote(&arg)
     }
 }
 
@@ -48,17 +68,12 @@ pub fn video(input: &Path, next: impl FnOnce(&Path) -> String) -> String {
     let mut name = input.as_os_str().to_owned();
     name.push(".av1.webm");
     let output = Path::new(&name);
-    let first = command([
-        OsStr::new("ffmpeg"),
-        OsStr::new("-i"),
-        input.as_os_str(),
-        OsStr::new("-c:v"),
-        OsStr::new("libaom-av1"),
-        OsStr::new("-c:a"),
-        OsStr::new("libopus"),
-        output.as_os_str(),
-    ]);
-    format!("{first} && {}", next(output))
+    format!(
+        "ffmpeg -i {} -c:v libaom-av1 -c:a libopus {} && {}",
+        ffmpeg_path(input),
+        ffmpeg_path(output),
+        next(output)
+    )
 }
 
 #[cfg(feature = "image-png")]
@@ -66,13 +81,10 @@ pub fn image(input: &Path, next: impl FnOnce(&Path) -> String) -> String {
     let mut name = input.as_os_str().to_owned();
     name.push(".png");
     let output = Path::new(&name);
-    let first = command([
-        OsStr::new("ffmpeg"),
-        OsStr::new("-i"),
-        input.as_os_str(),
-        OsStr::new("-frames:v"),
-        OsStr::new("1"),
-        output.as_os_str(),
-    ]);
-    format!("{first} && {}", next(output))
+    format!(
+        "ffmpeg -i {} -frames:v 1 {} && {}",
+        ffmpeg_path(input),
+        ffmpeg_path(output),
+        next(output)
+    )
 }
