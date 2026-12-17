@@ -10,6 +10,7 @@ $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {}}
+$tabs = ["mixviu", "craft", "other"]
 
 fn running_ids()
   $out = $r.call($APPS, "apps.running", {})
@@ -185,7 +186,7 @@ on refresh async
   if $event.headers.type == "request" then $r.respond($out) end
 end
 fn set_tab($tab)
-  if not contains(["mixviu", "craft", "other"], $tab) then return $r.failure("invalid_args", "Unknown application tab") end
+  if not contains($tabs, $tab) then return $r.failure("invalid_args", "Unknown application tab") end
   $state.tab = $tab
   $state.selected = ""
   return publish_view()
@@ -246,10 +247,19 @@ on launcher.launch async
 end
 on launcher.search async
   $a = $r.event_args($event)
-  $tab = $a.tab ?? $state.tab
+  $tab = $a.tab ?? $a.category ?? $state.tab
   $limit = $a.limit ?? 50
-  if type($a.query) != "string" or not contains(["mixviu", "craft", "other"], $tab) or type($limit) != "number" or $limit < 1 or $limit > 50 or floor($limit) != $limit then
-    $r.respond($r.failure("invalid_args", "query, tab and limit (1 to 50) must be valid")); return
+  if not contains($tabs, $tab) or ($a.category != nil and not contains($tabs, $a.category)) then
+    $r.respond($r.failure("invalid_args", "tab and category must be one of " .. join($tabs, ", ")))
+    return
+  end
+  if $a.tab != nil and $a.category != nil and $a.tab != $a.category then
+    $r.respond($r.failure("invalid_args", "tab and category must match when both are supplied. Pass tab alone to choose the search tab."))
+    return
+  end
+  if type($a.query) != "string" or type($limit) != "number" or $limit < 1 or $limit > 50 or floor($limit) != $limit then
+    $r.respond($r.failure("invalid_args", "query must be a string and limit must be an integer from 1 to 50"))
+    return
   end
   -- The cache is current only when it was collected at the latest scheduled
   -- sequence. Before the first refresh, or between a change and its refresh,
@@ -299,7 +309,18 @@ on launcher.state
   reply(0, json_encode(model()))
 end
 on launcher.commands
-  reply(0, json_encode(["launcher.open", "launcher.close", "launcher.state", "launcher.refresh", "launcher.search", "launcher.select", "launcher.launch", "launcher.tab", "launcher.style"]))
+  reply(0, json_encode(["launcher.open", "launcher.close", "launcher.state", "launcher.refresh", "launcher.search", "launcher.select", "launcher.launch", "launcher.tab", "launcher.style", "launcher.actions"]))
+end
+on launcher.actions
+  reply(0, json_encode({actions: [
+    {id: "launcher.search", label: "Search applications", enabled: true, class: "query",
+      schema: {type: "object", required: ["query"], properties: {
+        query: {type: "string"},
+        tab: {type: "string", enum: $tabs, description: "Defaults to the active tab if category is also omitted."},
+        category: {type: "string", enum: $tabs, description: "Alias for tab. If both are supplied, they must match."},
+        limit: {type: "integer", minimum: 1, maximum: 50, default: 50}
+      }}}
+  ]}))
 end
 on launcher.refresh async
   $r.respond($r.refresh_result(fn() = refresh()))
@@ -314,7 +335,7 @@ end
 on launcher.open async
   $a = $r.event_args($event)
   $tab = $a.tab ?? $state.tab
-  if not contains(["mixviu", "craft", "other"], $tab) then $r.respond($r.failure("invalid_args", "Unknown application tab")); return end
+  if not contains($tabs, $tab) then $r.respond($r.failure("invalid_args", "Unknown application tab")); return end
   if $a.query != nil and type($a.query) != "string" then $r.respond($r.failure("invalid_args", "query must be a string")); return end
   $state.tab = $tab
   if $a.query != nil then $state.query = slice($a.query, 0, 128) end
