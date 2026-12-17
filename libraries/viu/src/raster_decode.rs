@@ -194,9 +194,16 @@ pub(crate) fn decode_upright<R: std::io::BufRead + std::io::Seek>(
 ) -> image::ImageResult<Oriented> {
     use image::ImageDecoder;
     let mut decoder = reader.into_decoder()?;
-    let orientation = decoder
+    let mut orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
+    // Some cameras store the tag as LONG, which image 0.25 ignores: read the
+    // EXIF block ourselves, normalised to SHORT (the first tag wins).
+    if let Ok(Some(mut exif)) = decoder.exif_metadata() {
+        crate::image_view::normalise_orientation_long(&mut exif);
+        orientation = image::metadata::Orientation::from_exif_chunk(&exif)
+            .unwrap_or(image::metadata::Orientation::NoTransforms);
+    }
     Ok(Oriented {
         stored: image::DynamicImage::from_decoder(decoder)?,
         orientation,
