@@ -74,6 +74,10 @@ try
   if not is_file($desktop .. "/" .. $notices) then raise("LICENCES", "TODO: apps bundle must contain generated THIRD-PARTY-NOTICES (PR #404)") end
   place($server, $desktop .. "/" .. $notices, $notices)
   run_argv_must(["cp", "-a", $desktop .. "/share/mixviu/licenses", $server .. "/share/mixviu/licenses"])
+  -- Keep the complete notice set in both release profiles.
+  print(run_argv_must([realpath("/proc/self/exe"), "libraries/toolkit/scripts/install_licenses.mix", "--verify", "--root", $desktop .. "/share"]))
+  mkdir($server .. "/share/licenses", {parents:true})
+  run_argv_must(["cp", "-a", $desktop .. "/share/licenses/toolkit", $server .. "/share/licenses/toolkit"])
   place($out, $desktop .. "/" .. $notices, "THIRD-PARTY-LICENSES")
   if is_file("share/wallpapers/ATTRIBUTION.md") then place($out, "share/wallpapers/ATTRIBUTION.md", "ATTRIBUTION.md") end
   place($out, "tools/install.mix", "install.mix")
