@@ -21,7 +21,7 @@ fn quickstart_host_text($text)
 
   -- Guest data that is resolved later or consumed inside the machine.
   -- Match complete source lines so extra operations still get scanned.
-  $guest_env = '  $envtext = join(["PATH=/opt/mix/bin:/usr/bin", "HOME=/home/mix", "MIX_PREFIX=/opt/mix", "MIX_ETC=/etc/mix", "MIX_VAR=/var/lib/mix", "MIX_RUN=" .. $session,' .. "\n" ..
+  $guest_env = '  $envtext = join(["PATH=/opt/mix/bin:/usr/bin", "HOME=" .. $GUEST_HOME, "MIX_PREFIX=/opt/mix", "MIX_ETC=/etc/mix", "MIX_VAR=/var/lib/mix", "MIX_RUN=" .. $session,' .. "\n" ..
     '    "MIX_SHARE=/opt/mix/share", "MIX_NODE_CONFIG=/etc/mix/node.conf.mix", "MIX_NODED_URL=unix://" .. $session .. "/noded/bus.sock",'
   $guest_data = [
     '    "--property=RuntimeMaxSec=45s","--property=EnvironmentFile=/etc/mix/session/" .. to_string($vt) .. ".env",',
@@ -35,7 +35,6 @@ fn quickstart_host_text($text)
       '  mask_guest_gettys($root)' .. "\n" ..
       '  $session = "/run/mix/session/" .. to_string($vt)',
     $guest_env,
-    replace($guest_env, '"HOME=/home/mix"', '"HOME=" .. $GUEST_HOME'),
     '  $runtime = ["d /run/mix 0755 root root -","d /run/mix/session 0755 root root -"]',
     '  inside($p.root,["runuser","-u","mix","--","env","MIX_ETC=/etc/mix","/opt/mix/bin/settingsd","seed","--instance","mixviu-try","--allow-create"])',
     -- Fixture paths and the expected property in the readiness self-test.
