@@ -115,7 +115,7 @@ pub struct BuiltMaild {
     // process lifetime; the retention worker (Phase 1) reads config
     // through this runtime.
     _retention_runtime: Arc<::props::runtime::Runtime>,
-    accounts_runtime_lock: Arc<std::sync::OnceLock<Arc<::props::runtime::Runtime>>>,
+    accounts_runtime: Arc<::props::runtime::Runtime>,
     _engine_lock: Arc<std::sync::OnceLock<Arc<maild_rules::DefaultRuleEngine>>>,
     /// Phase 5a TLS hot-swap state. Cloned out of the `bus::run` move
     /// path so integration tests can dispatch `maild.tls.reload` with
@@ -147,10 +147,7 @@ impl BuiltMaild {
     /// substrate write path (so `after_set` seeds the MDS set, the
     /// default mailboxes, and the per-account personal collections).
     pub fn accounts_runtime(&self) -> Arc<::props::runtime::Runtime> {
-        self.accounts_runtime_lock
-            .get()
-            .expect("accounts_runtime_lock populated by build_runtime")
-            .clone()
+        self.accounts_runtime.clone()
     }
 
     /// the props contract `maild.log` substrate runtime. The serve path passes
@@ -395,17 +392,17 @@ pub async fn build_runtime_with_sockets(
     let mut props_router = ::props::bus::mutation::PropsRouter::new("maild");
     // the props contract Phase 2 register order: account_overrides first, accounts
     // second, then populate the OnceLock so account_overrides::before_set
-    // can resolve the accounts runtime.
-    let accounts_runtime_lock = std::sync::Arc::new(std::sync::OnceLock::new());
+    // can read the accounts store.
+    let accounts_store_lock = Arc::new(std::sync::OnceLock::new());
     // `maild.aliases` registers after accounts (its `before_set` reads
     // accounts), but accounts' `before_set` reciprocally reads aliases to
     // reject an account that shadows an alias key — so the lock is created
     // here, handed to accounts now, and populated after aliases registers.
-    let aliases_runtime_lock = std::sync::Arc::new(std::sync::OnceLock::new());
+    let aliases_store_lock = Arc::new(std::sync::OnceLock::new());
     let overrides_runtime = props::account_overrides::register(
         &mut props_router,
         &props_store,
-        accounts_runtime_lock.clone(),
+        accounts_store_lock.clone(),
     )?;
     let accounts_runtime = props::accounts::register(
         &mut props_router,
@@ -413,12 +410,12 @@ pub async fn build_runtime_with_sockets(
         mailstore.clone(),
         database.conn.clone(),
         overrides_runtime.clone(),
-        aliases_runtime_lock.clone(),
+        aliases_store_lock.clone(),
     )?;
-    accounts_runtime_lock
-        .set(accounts_runtime.clone())
+    accounts_store_lock
+        .set(accounts_runtime.store().clone())
         .map_err(|_| {
-            anyhow::anyhow!("accounts_runtime_lock already populated (double-register?)")
+            anyhow::anyhow!("accounts_store_lock already populated (double-register?)")
         })?;
     // the props contract Phase 3 — `maild.engine_config` singleton.
     let engine_config_runtime =
@@ -548,14 +545,14 @@ pub async fn build_runtime_with_sockets(
     let domains_runtime = props::domains::register(&mut props_router, &props_store)?;
     // the props contract `maild.aliases` (Phase 1 local-target aliases). Reads
     // accounts for the key-not-account / target-is-account guards. The
-    // `aliases_runtime_lock` created above is populated here so accounts'
+    // `aliases_store_lock` created above is populated here so accounts'
     // reciprocal collision check (account ∉ alias keys) can read it.
     let aliases_runtime =
         props::aliases::register(&mut props_router, &props_store, accounts_runtime.clone())?;
-    aliases_runtime_lock
-        .set(aliases_runtime.clone())
+    aliases_store_lock
+        .set(aliases_runtime.store().clone())
         .map_err(|_| {
-            anyhow::anyhow!("aliases_runtime_lock already populated (double-register?)")
+            anyhow::anyhow!("aliases_store_lock already populated (double-register?)")
         })?;
     // Best-effort alias/account reconciliation diagnostic — surfaces any
     // shadow (alias key is also an account) or dangling (target not an
@@ -913,7 +910,7 @@ pub async fn build_runtime_with_sockets(
         _overrides_runtime: overrides_runtime,
         _engine_config_runtime: engine_config_runtime,
         _retention_runtime: retention_runtime,
-        accounts_runtime_lock,
+        accounts_runtime,
         _engine_lock: engine_lock,
         tls_state: tls_state_for_built,
         log_runtime,

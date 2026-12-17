@@ -1250,48 +1250,32 @@ async fn oversized_reply_headers_do_not_hide_body() {
     assert_eq!(email["attachments"].as_array().unwrap().len(), 1);
 }
 
-/// This binary builds 60+ fixtures and ran out of descriptors at the default
-/// 1024 soft limit even with one test thread (EMFILE, batch #763 gate). The
-/// suspected cause, not yet established, is that each fixture leaves
-/// descriptors open after its test; that is tracked in the hub's TODO-maild.
-/// Until it is fixed, lift the soft limit to the hard limit once per process.
-fn raise_fd_soft_limit() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: both calls take a valid pointer to this local struct;
-        // setrlimit raises only this test process's own soft limit.
-        unsafe {
-            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
-                eprintln!("jmap_import: getrlimit(RLIMIT_NOFILE) failed; fd limit unchanged");
-                return;
-            }
-            if limit.rlim_cur >= limit.rlim_max {
-                eprintln!(
-                    "jmap_import: fd soft limit already at hard limit {}",
-                    limit.rlim_max
-                );
-                return;
-            }
-            limit.rlim_cur = limit.rlim_max;
-            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
-                eprintln!("jmap_import: setrlimit(RLIMIT_NOFILE) failed; fd limit unchanged");
-            }
-        }
-    });
-}
-
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.server.abort();
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn fixture_releases_file_descriptors() {
+    // Isolate process-wide FD counts from other tests and their runtimes.
+    const CHILD: &str = "MAILD_JMAP_FD_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "fixture_releases_file_descriptors", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
     fn snapshot() -> BTreeMap<String, std::path::PathBuf> {
         std::fs::read_dir("/proc/self/fd")
             .unwrap()
@@ -1305,20 +1289,24 @@ fn fixture_releases_file_descriptors() {
             .collect()
     }
 
+    let new_runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    // The first Tokio runtime initialises a process-wide signal socket pair.
+    drop(new_runtime());
     let before = snapshot();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let fixture = Fixture::new().await;
-        eprintln!("live: {:#?}", snapshot());
-        drop(fixture);
-    });
+    let runtime = new_runtime();
+    runtime.block_on(async { drop(Fixture::new().await) });
     drop(runtime);
     let after = snapshot();
-    eprintln!("before: {before:#?}\nafter: {after:#?}");
-    assert_eq!(before.len(), after.len());
+    assert_eq!(
+        before.len(),
+        after.len(),
+        "FDs before fixture: {before:#?}\nFDs after teardown: {after:#?}"
+    );
 }
 
 impl Fixture {
@@ -1327,7 +1315,6 @@ impl Fixture {
     }
 
     async fn configured(imap: bool) -> Self {
-        raise_fd_soft_limit();
         let dir = tempfile::tempdir().unwrap();
         let path = |name| dir.path().join(name).to_str().unwrap().to_owned();
         if imap {
