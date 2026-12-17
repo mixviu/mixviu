@@ -2,8 +2,85 @@
 //! Shared native widgets. Applications supply their own definitions and model;
 //! this module draws and reports intents, never executes application policy.
 use egui::{Color32, Id, Rect, Sense, Vec2};
+use egui::text::{CCursor, CCursorRange};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) fn multiline_page_keys(
+    ui: &mut egui::Ui,
+    mut output: egui::text_edit::TextEditOutput,
+    text: &str,
+) -> egui::Response {
+    let response = output.response.response;
+    if response.enabled()
+        && response.has_focus()
+        && !egui::Popup::is_any_open(ui.ctx())
+        && let Some(range) = output.state.cursor.range(&output.galley)
+    {
+        let mut jump = None;
+        ui.input_mut(|input| {
+            input.events.retain(|event| {
+                if let egui::Event::Key { key, modifiers, pressed: true, .. } = event
+                    && !modifiers.alt && !modifiers.ctrl && !modifiers.command && !modifiers.mac_cmd
+                    && let Some(next) = page_key_range(jump.unwrap_or(range), text, *key, modifiers.shift)
+                {
+                    jump = Some(next);
+                    false
+                } else {
+                    true
+                }
+            });
+        });
+        if let Some(range) = jump {
+            output.state.cursor.set_char_range(Some(range));
+            output.state.store(ui.ctx(), response.id);
+            let caret = output.galley.pos_from_cursor(range.primary).translate(
+                output.galley_pos.to_vec2() - egui::vec2(output.galley.rect.left(), 0.0),
+            );
+            ui.scroll_to_rect(caret, None);
+            ui.ctx().request_repaint();
+        }
+    }
+    response
+}
+
+fn page_key_range(
+    range: CCursorRange,
+    text: &str,
+    key: egui::Key,
+    shift: bool,
+) -> Option<CCursorRange> {
+    let primary = CCursor::new(match key {
+        egui::Key::PageUp => 0,
+        egui::Key::PageDown => text.chars().count(),
+        _ => return None,
+    });
+    Some(if shift {
+        CCursorRange::two(range.secondary, primary)
+    } else {
+        CCursorRange::one(primary)
+    })
+}
+
+#[cfg(test)]
+mod page_key_tests {
+    use super::*;
+
+    #[test]
+    fn multiline_page_keys_move_or_extend_in_character_indices() {
+        let range = CCursorRange::two(CCursor::new(2), CCursor::new(1));
+        for (text, key, shift, expected) in [
+            ("first\nlast", egui::Key::PageUp, false, (0, 0)),
+            ("first\nlast", egui::Key::PageDown, false, (10, 10)),
+            ("first\nlast", egui::Key::PageDown, true, (10, 2)),
+            ("", egui::Key::PageDown, false, (0, 0)),
+            ("é\nλ", egui::Key::PageDown, false, (3, 3)),
+        ] {
+            let next = page_key_range(range, text, key, shift).unwrap();
+            assert_eq!((next.primary.index, next.secondary.index), expected);
+        }
+    }
+}
 
 pub(crate) fn focus_key() -> Id {
     // In the pinned toolkit Id::new is a deterministic hash (and delegates
@@ -1711,13 +1788,13 @@ impl Widgets {
                     .id_salt((id, "read-only"))
                     .max_height(height)
                     .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut text)
-                                .code_editor()
-                                .desired_rows(rows as usize)
-                                .desired_width(ui.available_width())
-                                .id_salt(id),
-                        )
+                        let output = egui::TextEdit::multiline(&mut text)
+                            .code_editor()
+                            .desired_rows(rows as usize)
+                            .desired_width(ui.available_width())
+                            .id_salt(id)
+                            .show(ui);
+                        multiline_page_keys(ui, output, text)
                     });
                 let mut response = output.inner;
                 response.rect = response.rect.intersect(output.inner_rect);
@@ -1780,8 +1857,8 @@ impl Widgets {
                     } else {
                         egui::TextEdit::multiline(&mut text).desired_rows(1)
                     };
-                    ui.add(
-                        edit.desired_width(
+                    let edit = edit
+                        .desired_width(
                             widget.properties["width"]
                                 .as_f64()
                                 .map_or(ui.available_width(), |w| w as f32),
@@ -1789,8 +1866,13 @@ impl Widgets {
                         .hint_text(widget.text("placeholder"))
                         .interactive(widget.properties["interactive"] != false)
                         .password(widget.properties["password"] == true)
-                        .id_salt(id),
-                    )
+                        .id_salt(id);
+                    if widget.kind == "field" {
+                        ui.add(edit)
+                    } else {
+                        let output = edit.show(ui);
+                        multiline_page_keys(ui, output, &text)
+                    }
                 };
                 // The key which ends editing belongs to the field this frame.
                 let r = if let Some(name) = widget.properties["accessible_name"].as_str() {

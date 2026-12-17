@@ -33,6 +33,52 @@ fn key(key: Key) -> Vec<Event> {
         })
         .collect()
 }
+
+#[test]
+fn multiline_page_keys_follow_event_modifiers_and_focus() {
+    let source = format!(
+        "---\nscene: 1\nname: input\ncitizen: input\n---\n```mix\n{}\n```\n",
+        json!({"root":{"widget":"control","on_intent":"input","definition":{
+            "id":"root","kind":"multiline","label":"Body","initial":"é\nλ"
+        }}})
+    );
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = Context::default();
+    viu::appearance::install(&ctx);
+    draw(&ctx, &mut view, vec![]);
+    view.request_focus_value(&json!({"id":"root","selection":[1,2]}))
+        .unwrap();
+    draw(&ctx, &mut view, vec![]);
+    let id = ctx.memory(|m| m.focused()).expect("multiline field focus");
+    let selection = || {
+        let range = egui::TextEdit::load_state(&ctx, id)
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap();
+        (range.primary.index, range.secondary.index)
+    };
+    assert_eq!(selection(), (2, 1));
+
+    // The event carries Shift while the frame's held modifiers are empty.
+    let events = vec![Event::Key {
+        key: Key::PageDown,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    }];
+    draw(&ctx, &mut view, events);
+    assert_eq!(selection(), (3, 1));
+
+    draw(&ctx, &mut view, key(Key::PageUp));
+    assert_eq!(selection(), (0, 0));
+
+    ctx.memory_mut(|m| m.surrender_focus(id));
+    draw(&ctx, &mut view, key(Key::PageDown));
+    assert_eq!(selection(), (0, 0));
+}
+
 #[test]
 fn gold_dialog_tab_keeps_button_focus_and_enter_cancels() {
     for field_style in ["title", "path"] {
