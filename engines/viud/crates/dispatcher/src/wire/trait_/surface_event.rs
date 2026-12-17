@@ -57,6 +57,8 @@ impl SurfaceHandle {
 
 #[derive(Clone, Debug)]
 pub enum SurfaceEvent {
+    /// Revoke-only protocol injection, ordered before its client delivery.
+    InputRouted(smithay::utils::Serial),
     /// The surface took `role` (a new surface gets an id, a known one keeps
     /// it; either way a fresh generation).
     RoleTaken {
@@ -88,6 +90,14 @@ pub enum SurfaceEvent {
     /// The PRIMARY seat's keyboard focus moved (`None`: nothing focused,
     /// which smithay now reports too), resolved with [`SurfaceHandle::resolve`].
     Focus(Option<SurfaceHandle>),
+    /// Focus moved while lock/latch/grab policy owned the departure.
+    GuardedFocus(Option<SurfaceHandle>),
+    /// A real input event forwarded by a world input system to this surface.
+    /// Emit only from a live input or repair scope, retaining that scope's serial.
+    InputDelivered {
+        surface: WlSurface,
+        serial: smithay::utils::Serial,
+    },
     /// A layer surface named its output (`explicit`) or left it to the
     /// compositor (the `layer.binding` prop: `explicit` / `default`).
     LayerBinding {
