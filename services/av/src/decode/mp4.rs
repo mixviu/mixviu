@@ -10,6 +10,7 @@ use std::{
     io::{BufWriter, Write},
 };
 mod preflight;
+pub(super) use preflight::EntryLimit;
 
 fn open(file: &File) -> Result<Mp4File> {
     let len = file.metadata()?.len();
@@ -255,11 +256,21 @@ impl<'a> Source<'a> {
         Ok(())
     }
 
-    pub(super) fn audio(&self, output: &mut File, budget: &mut OutputBudget) -> Result<()> {
-        let (index, track, config) = self.track(TrackKind::Audio, |codec| match codec {
+    fn aac(&self) -> Result<(usize, &Track, &isobmff::AacConfig)> {
+        self.track(TrackKind::Audio, |codec| match codec {
             CodecConfig::Aac(config) => Some(config),
             _ => None,
-        })?;
+        })
+    }
+
+    pub(super) fn check_audio_edits(&self) -> Result<()> {
+        let (_, track, _) = self.aac()?;
+        edits(track, "AAC")?;
+        Ok(())
+    }
+
+    pub(super) fn audio(&self, output: &mut File, budget: &mut OutputBudget) -> Result<()> {
+        let (index, track, config) = self.aac()?;
         let mut decoder = aac::Decoder::new(&config.asc)?;
         let rate = decoder.sample_rate();
         let channels = decoder.channels();
@@ -328,8 +339,8 @@ impl<'a> Source<'a> {
     }
 }
 
-pub(super) fn probe(file: &File) -> super::Result<Value> {
-    let movie = open(file)?;
+pub(super) fn probe(source: &Source<'_>) -> Result<Value> {
+    let movie = &source.movie;
     let mut tracks = Vec::new();
     let mut frames = 0;
     let mut packets = 0;
@@ -363,7 +374,7 @@ pub(super) fn probe(file: &File) -> super::Result<Value> {
     }
     let timescale = f64::from(movie.timescale);
     let chapters: Vec<_> = movie
-        .read_chapters(file)?
+        .read_chapters(source.file)?
         .iter()
         .map(|chapter| json!({"t": chapter.start as f64 / timescale, "title": chapter.title}))
         .collect();
@@ -372,8 +383,4 @@ pub(super) fn probe(file: &File) -> super::Result<Value> {
         "tracks": tracks, "chapters": chapters, "frames": frames,
         "packets": packets, "keyframes": keyframes, "cues": 0
     }))
-}
-
-pub(super) fn hevc(file: &File) -> Result<bool> {
-    Ok(Source::open(file)?.has_hevc())
 }
