@@ -36,7 +36,7 @@ struct FrameSeq {
     width: u32,
     height: u32,
 }
-/// One hour at 30 fps: the longest a timeline may be.
+/// Three hours at 30 fps: the longest a timeline may be (10800 s, see `time`).
 const FRAMES_LIMIT: usize = 10800 * 30;
 #[derive(Debug)]
 struct Still {
@@ -148,12 +148,18 @@ fn open_frames(base: &Path, relative: &Path) -> Result<(Input, u64, u64)> {
         if png {
             names.push(name);
             if names.len() > FRAMES_LIMIT {
-                return refuse("frames_limit");
+                return refuse(&format!(
+                    "frames_limit: {} holds more than {FRAMES_LIMIT} .png files (three hours at 30 fps); split it into several folders, one frames segment each",
+                    relative.display()
+                ));
             }
         }
     }
     if names.is_empty() {
-        return refuse("frames_empty");
+        return refuse(&format!(
+            "frames_empty: {} holds no .png files; export the sequence as PNG, or use a still segment for a single image",
+            relative.display()
+        ));
     }
     names.sort_unstable();
     let first = open_confined_png(&base, &dir.join(&names[0]))?;
@@ -686,13 +692,19 @@ impl Timeline {
                     source.clone()
                 } else {
                     let source = open_frames(base, &relative)?;
-                    catalog.frames.insert(relative, source.clone());
+                    catalog.frames.insert(relative.clone(), source.clone());
                     source
                 };
                 if let Input::Frames(seq) = &source.0
                     && s.from_slot >= seq.names.len() as u64
                 {
-                    return refuse("segment_trim_outside_frames");
+                    return refuse(&format!(
+                        "segment_trim_outside_frames: from_slot {} is past the last frame; {} has {} frames, so from_slot must be below {}",
+                        s.from_slot,
+                        relative.display(),
+                        seq.names.len(),
+                        seq.names.len()
+                    ));
                 }
                 source
             } else if s.still {
@@ -930,7 +942,14 @@ impl Source {
             let file = open_confined_png(&seq.base, &seq.dir.join(&seq.names[k]))?;
             let b = decode_png(&file)?;
             if b.width() != seq.width as usize || b.height() != seq.height as usize {
-                return refuse("frames_dimensions_mismatch");
+                return refuse(&format!(
+                    "frames_dimensions_mismatch: {} is {}x{}, the first frame is {}x{}; export every frame of the sequence at one size",
+                    Path::new(&seq.names[k]).display(),
+                    b.width(),
+                    b.height(),
+                    seq.width,
+                    seq.height
+                ));
             }
             self.current = Some(Arc::new(scale_frame(b, width, height, stats)?));
             *shown = Some(k);
