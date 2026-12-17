@@ -8,7 +8,7 @@ use smithay::desktop::{WindowSurfaceType, layer_map_for_output};
 use smithay::input::keyboard::KeyboardHandle;
 use smithay::input::pointer::{ButtonEvent, PointerHandle};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{SERIAL_COUNTER, Serial};
+use smithay::utils::Serial;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 use world::state::Loop;
 use world::surface::interface::hit::SurfaceHit;
@@ -22,7 +22,7 @@ use world::surface::interface::hit::SurfaceHit;
 //         });
 //
 //         // Deactivate keyboard focus
-//         keyboard.set_focus(&mut _loop.state, Option::<WlSurface>::None, serial);
+//         _loop.state.focus_keyboard(&keyboard, Option::<WlSurface>::None, serial);
 //         pointer.button(
 //             _loop,
 //             &ButtonEvent {
@@ -89,7 +89,7 @@ pub fn input_received<I: InputBackend>(
     button_state: ButtonState,
     grabbed: bool,
 ) {
-    let serial = SERIAL_COUNTER.next_serial();
+    let serial = world::comp::panels::input::serial();
     let button = event.button_code();
     if !grabbed
         && button == super::super::touch::backend::BTN_RIGHT
@@ -145,6 +145,12 @@ pub fn input_received<I: InputBackend>(
             time: event.time_msec(),
         },
     );
+    if let Some(surface) = pointer.current_focus() {
+        // The event serial predates apply_focus's focus change above. Equal
+        // serials cannot authorise a request, so a focus-moving press alone
+        // does not grant one-shot keyboard authority.
+        world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+    }
     pointer.frame(&mut _loop.state);
 
     // Server-side chrome (decor): a primary press on a chrome part starts a
@@ -340,7 +346,7 @@ pub fn apply_focus_on(
     // swallowed the click first, so those still own the keyboard while active.
     let focus_surface = exclusive_layer(_loop).or(focus_surface);
 
-    keyboard.set_focus(&mut _loop.state, focus_surface, serial);
+    _loop.state.focus_keyboard(&keyboard, focus_surface, serial);
 
     let ui_focus = match hit {
         SurfaceHit::UI { handle, .. } => Some(*handle),
