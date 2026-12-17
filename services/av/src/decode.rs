@@ -279,7 +279,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
             let mut rewritten = input.clone();
             rewritten.push(".rewritten.mp4");
             let rewritten = Path::new(&rewritten);
-            let decode = decoded_command(rewritten, false);
+            let decode = decoded_command(&rewritten, false);
             let source = crate::hint::command([input_path.as_os_str()]);
             let output = crate::hint::command([rewritten.as_os_str()]);
             let (rewrite, explanation) = if error.is::<mp4::UnsupportedEdit>() {
