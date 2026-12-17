@@ -9,7 +9,56 @@ end
 fn shipped_unit($path)
   return (starts_with($path, "engines/") or starts_with($path, "services/") or starts_with($path, "apps/")) and not contains($path, "/tests/") and (re_match($path, '\.(service|socket|target|slice|timer|path)$') or (contains($path, "/units/") and ends_with($path, ".conf")))
 end
+fn quickstart_host_text($text)
+  -- Only the literal path argument is guest-relative. Scan the rest of the
+  -- call and line. Keep other strings and comments intact, even if they
+  -- contain text that looks like a guest_path call.
+  $resolver = '(?m)(?<call>(?:^|[^\w.$"\x27#])guest_path\([ \t]*\$(?:root|p\.root)[ \t]*,[ \t]*)'
+  -- A dot must be followed by a non-dot character, so a masked literal can
+  -- never hold `..` (parent traversal out of the guest root); such a path
+  -- stays unmasked and is scanned like any host path.
+  $literal = '/[-\w/@%+]*(?:\.[-\w/@%+]+)*'
+  $path_arg = '(?:"' .. $literal .. '"|\x27' .. $literal .. '\x27)(?<suffix>[ \t]*(?:\.\.|,|\)))'
+  $other = '(?<other>"(?:[^"\x5c]|\x5c.)*"|\x27[^\x27]*\x27|(?:--|#)[^\n]*)'
+  $text = re_replace($text, $resolver .. $path_arg .. '|' .. $other, '${call}${suffix}${other}')
+
+  -- Guest data that is resolved later or consumed inside the machine.
+  -- Match complete source lines so extra operations still get scanned.
+  -- Maintenance: editing any of these lines in try-mixviu.mix turns the
+  -- gate red (fail closed). Re-check that the path is still only consumed
+  -- inside the guest, then update the fragment here in the same change.
+  -- Limit: a variable defined on a masked line (for example $session)
+  -- loses its literal, so a later host write through that variable is not
+  -- seen by this text scan; review such uses by hand.
+  $guest_env = '  $envtext = join(["PATH=/opt/mix/bin:/usr/bin", "HOME=" .. $GUEST_HOME, "MIX_PREFIX=/opt/mix", "MIX_ETC=/etc/mix", "MIX_VAR=/var/lib/mix", "MIX_RUN=" .. $session,' .. "\n" ..
+    '    "MIX_SHARE=/opt/mix/share", "MIX_NODE_CONFIG=/etc/mix/node.conf.mix", "MIX_NODED_URL=unix://" .. $session .. "/noded/bus.sock",'
+  $guest_data = [
+    '    "--property=RuntimeMaxSec=45s","--property=EnvironmentFile=/etc/mix/session/" .. to_string($vt) .. ".env",',
+    'fn guest_session_dirs($vt)' .. "\n" ..
+      '  $session = "/run/mix/session/" .. to_string($vt)' .. "\n" ..
+      '  return [' .. "\n" ..
+      '    {path:"/var/lib/mix",mode:0o700},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},' .. "\n" ..
+      '    {path:"/var/lib/mix/portald",mode:0o700},{path:"/etc/mix/settingsd",mode:0o700},',
+    '  for $pair in [["prefix","/opt/mix"],["run","/run/mix"],["var","/var/lib/mix"],["etc","/etc/mix"],["share","/opt/mix/share"],["lib","/opt/mix/lib"]]',
+    'fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale)' .. "\n" ..
+      '  mask_guest_gettys($root)' .. "\n" ..
+      '  $session = "/run/mix/session/" .. to_string($vt)',
+    $guest_env,
+    '  $runtime = ["d /run/mix 0755 root root -","d /run/mix/session 0755 root root -"]',
+    '  inside($p.root,["runuser","-u","mix","--","env","MIX_ETC=/etc/mix","/opt/mix/bin/settingsd","seed","--instance","mixviu-try","--allow-create"])',
+    -- Fixture paths and the expected property in the readiness self-test.
+    '  $env = read_file($p.root .. "/etc/mix/session/3.env")',
+    '  symlink("/state",$p.root .. "/var/lib/mix")',
+    '      if not contains($argv,"--property=User=mix") or not contains($argv,"--property=EnvironmentFile=/etc/mix/session/2.env") or not contains($argv,"/opt/mix/share/viud/scripts/desktop_ready.mix") then'
+  ]
+  $text = "\n" .. $text .. "\n"
+  for $fragment in $guest_data
+    $text = replace($text, "\n" .. $fragment .. "\n", "\n\n")
+  end
+  return $text
+end
 fn check_text($path, $text)
+  if $path == "share/quickstart/try-mixviu.mix" then $text = quickstart_host_text($text) end
   if len(violations($text)) > 0 then raise("HOST_ROOT", "root outside the prefix in " .. $path) end
 end
 fn check_sources()
@@ -31,10 +80,6 @@ end
 fn bundle_text($path)
   if contains($path, "/tests/") or ends_with($path, "-test.mix") or ends_with($path, "_test.mix") then return false end
   if not re_match($path, '\.(mix|mx|md|json|desktop)$') then return false end
-  -- The Try MixViu bootstrap ships as a top-level release asset
-  -- (release_stage.mix); its /etc/mix and /var/lib/mix are the nspawn
-  -- guest's, not this host's. Exact file only: nothing else is exempt.
-  if $path == "share/quickstart/try-mixviu.mix" then return false end
   if starts_with($path, "apps/") then
     return not starts_with($path, "apps/gallery-reference/") and not contains($path, "/src/") and not contains($path, "/rust-core/") and not contains(["gate.mix", "capture-build.mix"], basename($path))
   end
