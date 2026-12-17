@@ -16,8 +16,9 @@
 //! the decoder's allocations ([`MAX_ALLOC_BYTES`]), and the kept RGBA, at most
 //! [`MAX_PIXELS`] × 4 bytes (128 MiB) before the downscale. The downscale brings
 //! the kept image to [`TARGET_SIDE`] on the longest side (56.25 MiB at most).
-//! These are separate budgets: conversion can overlap the decoder's image,
-//! and resizing can overlap the 128 MiB RGBA buffer. Resident images are
+//! These are separate budgets: conversion can overlap the decoder's image, the
+//! EXIF turn of a tagged photo briefly holds a second RGBA buffer (another
+//! 128 MiB at [`MAX_PIXELS`]; none when untagged), and resizing can overlap the 128 MiB RGBA buffer. Resident images are
 //! accounted separately by the controller; this is not a process RSS cap.
 
 use image::{ImageFormat, ImageReader, RgbaImage, imageops::FilterType};
@@ -41,7 +42,9 @@ pub const TARGET_SIDE: u32 = 3840;
 /// A decoded wallpaper: RGBA, downscaled to the texture target.
 #[derive(Debug, Clone)]
 pub struct Decoded {
+    /// The size of `rgba`: upright (EXIF orientation applied), downscaled.
     pub size: [u32; 2],
+    /// The full-resolution upright size, not the file's stored size.
     pub original_size: [u32; 2],
     pub rgba: RgbaImage,
 }
@@ -147,7 +150,7 @@ pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
     let mut reader = ImageReader::with_format(BufReader::new(Cursor::new(bytes)), format);
     reader.limits(limits());
     let image = decode_upright(reader).map_err(|e| format!("{shown}: decode: {e}"))?;
-    let stored = (image.stored.width(), image.stored.height());
+    let stored = image.stored_size();
     if stored != (width, height) {
         return Err(format!("{shown}: the header and the pixels disagree"));
     }
@@ -163,11 +166,16 @@ pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
 /// A decoded image and the EXIF orientation it was stored with.
 pub(crate) struct Oriented {
     /// The pixels as stored in the file, before the orientation is applied.
-    pub stored: image::DynamicImage,
+    stored: image::DynamicImage,
     orientation: image::metadata::Orientation,
 }
 
 impl Oriented {
+    /// Width and height as stored in the file (what the header says).
+    pub fn stored_size(&self) -> (u32, u32) {
+        (self.stored.width(), self.stored.height())
+    }
+
     /// The image as the camera meant it to be seen.
     pub fn upright(mut self) -> image::DynamicImage {
         self.stored.apply_orientation(self.orientation);
@@ -177,7 +185,8 @@ impl Oriented {
 
 /// Decode with the reader's limits and keep the EXIF orientation (JPEG, PNG
 /// `eXIf`, WebP), so phone photos are not shown on their side. A missing or
-/// unreadable tag means upright.
+/// unreadable tag means upright, as does a PNG `eXIf` after the first `IDAT`
+/// (the decoder reads only the chunks before the pixels).
 pub(crate) fn decode_upright<R: std::io::BufRead + std::io::Seek>(
     reader: ImageReader<R>,
 ) -> image::ImageResult<Oriented> {
