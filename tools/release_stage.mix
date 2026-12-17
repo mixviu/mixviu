@@ -28,16 +28,18 @@ try
   tar_unpack($g.opts.apps, $work .. "/apps", {codec:"none", numeric_owner:false})
   $server = $work .. "/server"
   $desktop = $work .. "/desktop"
+  $indexd = $work .. "/indexd"
   mkdir($server, {parents:true})
   rename($work .. "/apps", $desktop)
   $personalities = []
   for $line in lines(trim(run_argv_must([$bin .. "/mixd", "--personalities"])))
     $name = split($line, " ")[0]
     if not re_match($name, '^[a-z][a-z0-9-]*$') then raise("PERSONALITY", "invalid mixd personality") end
+    if $name == "indexd" then raise("PERSONALITY", "release mixd must be built with default features, without indexd") end
     if $name != "mixd" then push($personalities, $name) end
   end
   for $b in load_data("tools/release-set.conf.mix").binaries
-    $root = if contains(["mix", "mixd", "mix-mcp"], $b.name) then $server else $desktop end
+    $root = $work .. "/" .. $deps.profile($b)
     place($root, $bin .. "/" .. $b.name, "bin/" .. $b.name)
     chmod($root .. "/bin/" .. $b.name, 0o755)
   end
@@ -45,6 +47,13 @@ try
   -- Headless runtime closure and raw unit templates; the desktop overlay
   -- retains the full apps bundle. Templates are not enabled by installation.
   for $f in lines(trim(run_argv_must(["git", "ls-files", "etc", "libraries", "services", "engines"])))
+    if starts_with($f, "services/indexd/") then
+      if starts_with($f, "services/indexd/units/") then
+        $name = if basename($f) == "sysusers.conf" then "indexd.sysusers.conf" else basename($f) end
+        place($indexd, $f, "share/mixviu/units/" .. $name)
+      end
+      continue
+    end
     if starts_with($f, "etc/") then place($server, $f, $f) end
     if ends_with($f, ".mix") and contains($f, "/mix/") and not contains($f, "/tests/") and not starts_with($f, "libraries/viu/") then
       place($server, $f, "share/mixviu/" .. $f)
@@ -57,6 +66,7 @@ try
       end
     end
   end
+  place($indexd, "services/indexd/examples/config.conf.mix", "share/indexd/examples/config.conf.mix")
   for $f in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"] place($server, $f, "share/mixviu/" .. $f) end
   $env_mx = require("env_mx.mix")
   $env_mx.write($server .. "/env.mx", "etc/env.conf.mix", $sha)
@@ -76,15 +86,17 @@ try
   chmod($out .. "/mix-static-" .. $v .. "-x86_64-linux", 0o755)
   place($out, "share/quickstart/try-mixviu.mix", "try-mixviu.mix")
   $rows = []
-  for $profile in ["server", "desktop"]
+  for $profile in ["server", "desktop", "indexd"]
     $root = $work .. "/" .. $profile
-    place($root, "tools/install.mix", "install.mix")
-    for $name in ["allowed_signers", "revoked_signers"]
-      $trust = if $name == "allowed_signers" then $allowed else "etc/release/" .. $name end
-      place($root, $trust, $name)
-      place($root, $trust, "etc/release/" .. $name)
+    if $profile != "indexd" then
+      place($root, "tools/install.mix", "install.mix")
+      for $name in ["allowed_signers", "revoked_signers"]
+        $trust = if $name == "allowed_signers" then $allowed else "etc/release/" .. $name end
+        place($root, $trust, $name)
+        place($root, $trust, "etc/release/" .. $name)
+      end
+      place($root, "etc/release/deps.conf.mix", "etc/release/deps.conf.mix")
     end
-    place($root, "etc/release/deps.conf.mix", "etc/release/deps.conf.mix")
     $asset = "mixviu-" .. $profile .. "-" .. $v .. "-x86_64.tar.zst"
     for $f in sort(walk($root))
       $rel = substr($f, len($root) + 1)

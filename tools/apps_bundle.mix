@@ -147,14 +147,14 @@ place($stage, "services/webd/vhosts/apps/tools_registry.mix", "lib/toolsd/lib/to
 -- sysusers/tmpfiles snippets are prefixed with their owner when not already.
 $layout = require("../share/layout/files.mix")
 $unit_bundle = require("bundle_units.mix")
-$unit_bundle.install($stage, tracked("."))
+$unit_bundle.install($stage, filter(tracked("."), fn($f) = not starts_with($f, "services/indexd/units/")))
 for $dir in ["share/layout", "share/daylight"]
   for $f in tracked($dir)
     if $dir == "share/layout" and ($f == "share/layout/templates.mx" or starts_with($f, "share/layout/manifests/")) then continue end
     place($stage, $f, $f)
   end
 end
-$layout.bundle("share/layout", $stage .. "/share/layout")
+$layout.bundle("share/layout", $stage .. "/share/layout", fn($entry) = not starts_with($entry.target, "@{prefix}/share/indexd/"))
 
 -- Icons and brand marks, through their own offline installers.
 for $installer in ["share/icons/install.mix", "share/brand/install.mix"]
