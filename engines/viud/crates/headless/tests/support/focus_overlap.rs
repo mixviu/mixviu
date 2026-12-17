@@ -35,11 +35,8 @@ pub(super) fn run() {
     run_on_output("3200x1800", 2.5);
 }
 
-fn run_on_output(size: &str, scale: f64) {
-    eprintln!("FOCUS_OVERLAP_SCALE={scale}");
-    let mut f = Fixture::with_policy("focus-overlap", None, size, scale);
-    let root = &f.process.root;
-    let prefix = root.join("prefix");
+fn app_prefix(f: &Fixture) -> std::path::PathBuf {
+    let prefix = f.process.root.join("prefix");
     std::fs::create_dir_all(prefix.join("bin")).unwrap();
     for name in ["mix", "mixd"] {
         std::os::unix::fs::symlink(
@@ -48,8 +45,12 @@ fn run_on_output(size: &str, scale: f64) {
         )
         .unwrap();
     }
-    let spawn = |app: &str| {
-        TitlebarApp(
+    prefix
+}
+
+fn spawn_app(f: &Fixture, prefix: &std::path::Path, app: &str) -> TitlebarApp {
+    let root = &f.process.root;
+    TitlebarApp(
             std::process::Command::new(bus::test_binaries::binary(
                 "viu",
                 env!("CARGO_MANIFEST_DIR"),
@@ -67,7 +68,7 @@ fn run_on_output(size: &str, scale: f64) {
             .env("XDG_DATA_HOME", root.join("data"))
             .env("XDG_CACHE_HOME", root.join("cache"))
             .env("HOME", root)
-            .env("MIX_PREFIX", &prefix)
+            .env("MIX_PREFIX", prefix)
             .env_remove("MIX_DECORATIONS")
             .env("MIX_COMP_SERVICE", COMP)
             .env("MIX_SETTINGS_INSTANCE", "headless-test")
@@ -81,10 +82,49 @@ fn run_on_output(size: &str, scale: f64) {
             .env_remove("MIX_VIU_SERVICE")
             .spawn()
             .unwrap(),
-        )
+    )
+}
+
+pub(super) fn launch_stack() {
+    let f = Fixture::with_policy("focus-launch-stack", None, "3840x2160", 2.5);
+    let prefix = app_prefix(&f);
+    let launch = |app, app_id| {
+        let child = spawn_app(&f, &prefix, app);
+        f.bus.call(
+            COMP,
+            "comp.window.wait",
+            json!({"match":{"app_id":app_id},"until":"mapped","timeout_ms":10000}),
+        );
+        (child, f.app_row(app_id).unwrap())
     };
-    let mut term = spawn("term");
-    let mut dopus = spawn("dopus");
+    let (_term, term) = launch("term", "mixviu.term");
+    let (_calc, calc) = launch("calc", "mixviu.calc");
+    let (_prefs, prefs) = launch("prefs", "dev.mix.prefs");
+    let mapped = f.stack_orders();
+    let mut args = target(&calc);
+    args["raise"] = json!(true);
+    let focused = f.bus.call(COMP, "comp.window.focus", args);
+    let focus_order = f.stack_orders();
+    let raised = f.bus.call(COMP, "comp.window.raise", target(&term));
+    let raise_order = f.stack_orders();
+    let assert_top = |orders: [Value; 2], id: &Value, command| {
+        for order in orders {
+            assert_eq!(&order[0], id, "{command}: {order}");
+        }
+    };
+    assert_top(mapped, &prefs["id"], "Preferences map");
+    assert_eq!(focused["focused"], true, "{focused}");
+    assert_top(focus_order, &calc["id"], "focus and raise Calculator");
+    assert_eq!(raised["raised"], true, "{raised}");
+    assert_top(raise_order, &term["id"], "raise Term");
+}
+
+fn run_on_output(size: &str, scale: f64) {
+    eprintln!("FOCUS_OVERLAP_SCALE={scale}");
+    let mut f = Fixture::with_policy("focus-overlap", None, size, scale);
+    let prefix = app_prefix(&f);
+    let mut term = spawn_app(&f, &prefix, "term");
+    let mut dopus = spawn_app(&f, &prefix, "dopus");
     let snapshot = |f: &Fixture| f.bus.request_raw("term", "term.snapshot", json!({}));
     let deadline = Instant::now() + Duration::from_secs(25);
     let (term_row, dopus_row) = loop {

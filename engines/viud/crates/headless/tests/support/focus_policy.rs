@@ -24,6 +24,15 @@ fn placement_focus_14_device_motion_focuses_overlapped_term_without_raising() {
     overlap::run();
 }
 
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
+fn placement_focus_16_term_calc_prefs_launch_stack() {
+    if as_session_user("placement_focus_16_term_calc_prefs_launch_stack") {
+        return;
+    }
+    overlap::launch_stack();
+}
+
 /// The capture lane may run as root, which is deliberately not Human authority.
 /// Re-enter just this proof with an isolated, real session uid, not an admission bypass.
 fn as_session_user(name: &str) -> bool {
@@ -1159,7 +1168,14 @@ fn placement_focus_15_new_map_and_bus_raise_use_both_stacks() {
 
     let expected = |order: Value| [order.clone(), order];
     assert_eq!(
-        (mapped, map_focus, focused["focused"].clone(), focus_raised, raised["raised"].clone(), explicit_raised),
+        (
+            mapped,
+            map_focus,
+            focused["focused"].clone(),
+            focus_raised,
+            raised["raised"].clone(),
+            explicit_raised
+        ),
         (
             expected(json!([c["id"], a, b])),
             target(&c),
