@@ -1290,6 +1290,37 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+fn fixture_releases_file_descriptors() {
+    fn snapshot() -> BTreeMap<String, std::path::PathBuf> {
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().into_string().unwrap(),
+                    std::fs::read_link(entry.path()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    let before = snapshot();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let fixture = Fixture::new().await;
+        eprintln!("live: {:#?}", snapshot());
+        drop(fixture);
+    });
+    drop(runtime);
+    let after = snapshot();
+    eprintln!("before: {before:#?}\nafter: {after:#?}");
+    assert_eq!(before.len(), after.len());
+}
+
 impl Fixture {
     async fn new() -> Self {
         Self::configured(false).await
