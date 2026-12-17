@@ -7,10 +7,11 @@ the WebM crate has no encoder dependency, including in tests.
 
 The writer requires an empty `Write + Seek` target. Feed AV1 temporal units
 and optional Opus packets in nondecreasing integer millisecond order, with
-packet durations. Round timestamps once at the call boundary. Packets go
-straight to the target; compact cue positions take O(keyframes) memory.
-Each video keyframe or five-second gap starts a cluster. Finish patches finite
-cluster/Segment sizes, Duration and SeekHead and emits Cues. Discard the file
+packet durations. Round timestamps once at the call boundary. One cluster is buffered; compact cue positions take O(keyframes) memory.
+Each video keyframe or five-second gap starts a cluster. Clusters are written whole with their final sizes and flushed. The unfinished
+Segment has unknown size and a real Void reserves SeekHead space, so an
+interrupted staging file ending at a cluster boundary is readable. Finish
+patches Segment size, Duration and SeekHead and emits Cues. Discard the file
 after any write error. For a pipe, spool to a seekable temporary file first.
 
 `av1_config` extracts the sequence OBU and constructs av1C for the media-av1
