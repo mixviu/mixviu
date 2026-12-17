@@ -91,9 +91,9 @@ foreign: {
     -- vendored C/C++
     "libmimalloc-sys": {kind: "vendored", via: "mimalloc (dnsd, maild, monitord, noded, webd)",
       exit: "measure against the system allocator; drop where it does not pay"},
-    "sqlite-vec": {kind: "vendored", via: "indexd",
+    "sqlite-vec": {kind: "vendored", via: "standalone indexd and opt-in mixd/indexd",
       exit: "vector search in Rust (or with the SQLite rewrite)"},
-    "onig_sys": {kind: "vendored", via: "tokenizers (indexd embeddings)",
+    "onig_sys": {kind: "vendored", via: "tokenizers (standalone indexd and opt-in mixd/indexd)",
       exit: "tokenizers with the fancy-regex/pure-Rust regex backend"},
     "simdutf": {kind: "vendored", via: "rio-vt (Viu terminal widget); Fable D6: Viu is not strict",
       exit: "pure-Rust UTF-8 validation (std or simdutf8)"},
@@ -120,13 +120,15 @@ foreign: {
   --   libmimalloc-sys: the multi-call binary global allocator (daemon speed);
   --     exit: measure the system allocator, or mimalloc only in daemon builds.
   -- Fable D2/D3 admits mixd's existing vendored static C; its admission
-  -- boundary is no new DT_NEEDED library. These three are the pinned service
-  -- personalities' existing closure, not permission for Viu/Rio in mixd.
+  -- boundary is no new DT_NEEDED library.
   -- The strict_forbid package check and --elf check still apply to mixd.
   strict_exceptions: {
     -- Existing executable allocator debt follows system's shell profile.
     "mix": ["libmimalloc-sys"],
-    "mixd": ["libmimalloc-sys", "onig_sys", "sqlite-vec"]
+    "mixd": ["libmimalloc-sys"]
+  },
+  strict_all_features_exceptions: {
+    "mixd": ["onig_sys", "sqlite-vec"]
   },
   -- Tier 2: desktop-only crates the shell must never reach, pure Rust or not.
   -- A trailing * matches a prefix.
