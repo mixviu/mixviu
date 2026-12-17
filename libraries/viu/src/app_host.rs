@@ -2883,8 +2883,7 @@ impl ProviderWindow {
         // refusing it NOT_READY; a startup error releases the queue so each
         // caller gets the host's refusal rather than a timeout, and so does
         // the hold deadline (an app that never reaches READY).
-        if self.host.ready || !self.host.error.is_empty() || Instant::now() >= self.hold_until
-        {
+        if self.host.ready || !self.host.error.is_empty() || Instant::now() >= self.hold_until {
             while let Some(request) = self.requests.pop_front() {
                 self.host.request(request, &ctx);
             }
@@ -2892,8 +2891,7 @@ impl ProviderWindow {
             self.requests.retain(|r| !r.reply.is_closed());
             if !self.requests.is_empty() {
                 ctx.request_repaint_after(
-                    self.hold_until
-                        .saturating_duration_since(Instant::now()),
+                    self.hold_until.saturating_duration_since(Instant::now()),
                 );
             }
         }
