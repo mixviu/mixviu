@@ -57,6 +57,8 @@ try
   mkdir($tmp .. "/bundle/share/mixviu/licenses",{parents:true})
   write_file($tmp .. "/bundle/share/mixviu/THIRD-PARTY-NOTICES","fixture notices")
   write_file($tmp .. "/bundle/share/mixviu/licenses/fixture","fixture licence")
+  $toolkit_licences = ["libraries/toolkit/scripts/install_licenses.mix"]
+  invoke($mix, concat($toolkit_licences, ["--root", $tmp .. "/bundle/share"]))
   write_file($tmp .. "/bundle/app-fixture","desktop")
   chmod($tmp .. "/bundle",0o700)
   chmod($tmp .. "/bundle/share/mixviu/licenses",0o700)
@@ -166,6 +168,7 @@ try
   invoke($mix,[$tmp .. "/pinned/install.mix","--from",$tmp .. "/assets","--prefix",$tmp .. "/prefix","--yes","--profile","server"])
   check_release_directory_modes($tmp .. "/prefix")
   if not is_file($tmp .. "/prefix/bin/mix") or is_file($tmp .. "/prefix/bin/viu") or read_link($tmp .. "/prefix/bin/noded") != "mixd" then raise("TEST","server layout") end
+  invoke($mix, concat($toolkit_licences, ["--verify", "--root", $tmp .. "/prefix/share"]))
   $previous = read_link($tmp .. "/prefix")
   assert_no_indexd("server install",walk($previous,{include_dirs:true}),$previous .. "/")
   $receipt = $prefix .. "/.mixviu-install"
@@ -189,6 +192,7 @@ try
   if $r.ok or not contains($r.stdout,"sudo pacman -S --needed " .. $fixture_pkg) or read_link($tmp .. "/prefix") != $previous then raise("TEST","missing desktop packages accepted or sudo instruction absent") end
   invoke($mix,concat($install,["--profile","desktop","--skip-deps"]))
   check_release_directory_modes($tmp .. "/prefix")
+  invoke($mix, concat($toolkit_licences, ["--verify", "--root", $tmp .. "/prefix/share"]))
   if stat($tmp .. "/prefix/app-fixture").perm != 0o640 or stat($tmp .. "/prefix/bin/mixd").perm != 0o755 then raise("TEST","installer changed release file modes") end
   $target = "/share/mixviu/units/session@.target"
   if is_file($previous .. $target) or read_file($tmp .. "/prefix" .. $target) != read_file("share/session/units/session@.target") then
