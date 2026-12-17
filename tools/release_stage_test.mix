@@ -197,8 +197,10 @@ try
   write_file($legacy .. "/.mixviu-install", data_encode({version:"1.0.0-preview.1",profile:"desktop"}))
   symlink("mixd",$legacy .. "/bin/indexd")
   $keep_indexd = "mix install.mix --with-indexd --prefix '" .. $prefix .. "' --profile "
+  -- The hint carries this run's --from and --trust, so it installs the same release.
+  $keep_source = " --from '" .. $tmp .. "/assets' --trust '" .. $tmp .. "/allowed_signers'\n"
   $r = run_argv(concat([$mix],$install_base,["--profile","desktop"]), {stdin:"yes\n",timeout:5})
-  if $r.exit_code != 1 or not contains($r.stderr,"WARNING: The current install has indexd") or not contains($r.stderr,$keep_indexd .. "desktop\n") or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $legacy or read_link($prefix .. "/bin/indexd") != "mixd" then
+  if $r.exit_code != 1 or not contains($r.stderr,"WARNING: The current install has indexd") or not contains($r.stderr,$keep_indexd .. "desktop" .. $keep_source) or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $legacy or read_link($prefix .. "/bin/indexd") != "mixd" then
     raise("TEST","legacy indexd upgrade without --yes changed the install or omitted the warning")
   end
   $r = run_argv(concat($overlay_install,["--insecure-no-sig"]))
@@ -223,11 +225,11 @@ try
   $opted_in = read_link($prefix)
   remove($prefix .. "/bin/indexd")
   $r = run_argv(concat([$mix],$install_base), {stdin:{null:true},timeout:5})
-  if $r.exit_code != 1 or not contains($r.stderr,$keep_indexd .. "server\n") or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $opted_in then
+  if $r.exit_code != 1 or not contains($r.stderr,$keep_indexd .. "server" .. $keep_source) or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $opted_in then
     raise("TEST","installer ignored the indexd receipt")
   end
   $out = invoke($mix,concat($install,["--profile","desktop"]))
-  if not contains($out,"WARNING: The current install has indexd") or not contains($out,$keep_indexd .. "desktop\n") or read_link($prefix) == $opted_in then raise("TEST","confirmed upgrade did not warn and switch the prefix") end
+  if not contains($out,"WARNING: The current install has indexd") or not contains($out,$keep_indexd .. "desktop" .. $keep_source) or read_link($prefix) == $opted_in then raise("TEST","confirmed upgrade did not warn and switch the prefix") end
   $installed = realpath($prefix)
   assert_no_indexd("confirmed upgrade",walk($installed,{include_dirs:true}),$installed .. "/")
   -- Correctly signed but ambiguous checksum lists are still refused.

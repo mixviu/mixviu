@@ -131,7 +131,7 @@ try
     try
       $previous = load_data($receipt)
     catch $message
-      raise("RECEIPT", "cannot read or parse " .. $receipt .. ". Restore a valid receipt and rerun with an explicit --profile, or choose a new --prefix.")
+      raise("RECEIPT", "cannot read or parse " .. $receipt .. ". Restore a valid receipt and rerun with an explicit --profile, or choose a new --prefix. (" .. $message .. ")")
     end
   end
   $profile = $g.opts.profile ?? (if $with_indexd then $previous.profile ?? "server" else "server" end)
@@ -143,7 +143,13 @@ try
   $link_mix = $p == "/opt/mix" and uid() == 0
   if $link_mix and is_file("/usr/local/bin/mix") and link_target("/usr/local/bin/mix") != "/opt/mix/bin/mix" then raise("LINK", "refusing to replace unrelated /usr/local/bin/mix") end
   if $managed and not $with_indexd and ($previous.indexd == true or exists($p .. "/bin/indexd",{follow_symlinks:false})) then
-    eprint("WARNING: The current install has indexd. This upgrade can remove it from the active prefix. To keep indexd, run\n  mix install.mix --with-indexd --prefix " .. shell_quote($p) .. " --profile " .. $profile)
+    -- Carry this run's release source and pin, so the suggested command
+    -- installs the same release (offline and pinned upgrades included).
+    $keep = "mix install.mix --with-indexd --prefix " .. shell_quote($p) .. " --profile " .. $profile
+    if $g.opts.version != nil then $keep = $keep .. " --version " .. shell_quote($g.opts.version) end
+    if $g.opts.from != nil then $keep = $keep .. " --from " .. shell_quote($g.opts.from) end
+    if $g.opts.trust != nil then $keep = $keep .. " --trust " .. shell_quote($g.opts.trust) end
+    eprint("WARNING: The current install has indexd. This upgrade can remove it from the active prefix. To keep indexd, run\n  " .. $keep)
     if not $g.opts.yes and run_stream(["test","-t","0"]) != 0 then
       raise("INDEXD", "pass --yes to confirm this upgrade without --with-indexd when running non-interactively")
     end
