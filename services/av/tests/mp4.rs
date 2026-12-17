@@ -444,7 +444,7 @@ fn mp4_video_timestamps_include_a_leading_empty_edit() {
                 isobmff::WriteSample {
                     data: &movie.read_sample(bytes.as_slice(), 0, i).unwrap(),
                     duration: sample.duration,
-                    composition_offset: (sample.pts - sample.dts as i64).try_into().unwrap(),
+                    composition_offset: (sample.pts - sample.dts).try_into().unwrap(),
                     is_sync: sample.is_sync,
                 },
             )
