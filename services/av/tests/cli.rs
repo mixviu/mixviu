@@ -110,7 +110,10 @@ fn version_reports_buildinfo() {
         .unwrap();
     assert!(output.status.success());
     let info: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(info["git_sha_full"].as_str(), Some(env!("MIX_GIT_SHA_FULL")));
+    assert_eq!(
+        info["git_sha_full"].as_str(),
+        Some(env!("MIX_GIT_SHA_FULL"))
+    );
 }
 
 #[test]
