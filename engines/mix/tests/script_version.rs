@@ -497,12 +497,12 @@ fn lint_gates_serve_citizens_and_script_directories() {
         "real/desktop-session.mix",
         "-- version: 0.1.0\non ping\n  reply(0, \"pong\")\nend\n",
     );
-    let builtins_source =
-        std::fs::read_to_string(root.join("docs/_build/gen-builtins-md.mix")).unwrap();
+    let builtins_script = root.join("docs/_build/gen-builtins-md.mix");
+    let builtins_source = std::fs::read_to_string(&builtins_script).unwrap();
     let (shebang, builtins_source) = builtins_source.split_once('\n').unwrap();
     assert!(shebang.starts_with("#!"));
     let builtins = write(d.path(), "build/gen-builtins-md.mix", builtins_source);
-    for p in [&versioned, &builtins] {
+    for p in [&versioned, &builtins, &builtins_script] {
         let (code, out) = lint(&["--require-version", "--deny-warnings", p.to_str().unwrap()]);
         assert_eq!(code, 0, "{}: {out}", p.display());
         assert!(!out.contains("MIX-D3016"), "{}: {out}", p.display());
