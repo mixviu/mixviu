@@ -7,7 +7,8 @@
 
 use serde_json::Value;
 use std::{
-    fs,
+    fs, io,
+    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Output},
 };
@@ -47,6 +48,73 @@ fn png(path: &Path, rgb: [u8; 4], metadata: bool) {
         .unwrap()
         .write_image_data(&rgb.repeat(32 * 24))
         .unwrap();
+}
+
+#[test]
+fn frame_exports_use_bounded_file_descriptors() {
+    const FD_LIMIT: libc::rlim_t = 80;
+    let root = tempfile::tempdir().unwrap();
+    png(&root.path().join("slide.png"), [100, 120, 140, 255], false);
+    ok(
+        &root,
+        &["slideshow", "slide.png", "long.mp4", "--each", "3s"],
+    );
+    for args in [
+        &["frames", "long.mp4", "frames"][..],
+        &["thumbs", "long.mp4", "thumbs", "--every", "0.033s"][..],
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_av"));
+        child.current_dir(root.path()).args(args);
+        // SAFETY: only async-signal-safe rlimit calls run before exec. The
+        // lowered soft limit applies to the av child, leaving other tests alone.
+        unsafe {
+            child.pre_exec(|| {
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                limit.rlim_cur = FD_LIMIT;
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let result = child.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let frames = receipt["frames"].as_u64().unwrap();
+        assert!(frames > FD_LIMIT);
+        let output = root.path().join(args[2]);
+        assert_eq!(fs::read_dir(&output).unwrap().count() as u64, frames);
+        assert!(output.join(format!("{frames:06}.png")).is_file());
+    }
+
+    let partial = root.path().join("partial");
+    fs::create_dir(&partial).unwrap();
+    fs::write(partial.join("000070.png"), b"existing").unwrap();
+    let result = run(&root, &["frames", "long.mp4", "partial", "--json"]);
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("Retry in a fresh output directory."),
+        "{stderr}"
+    );
+    let hint: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        hint["hint"]["command"],
+        "av frames long.mp4 partial.retry-1 --json"
+    );
+    assert_eq!(fs::read_dir(&partial).unwrap().count(), 65);
+    assert!(partial.join("000064.png").is_file());
+    assert_eq!(fs::read(partial.join("000070.png")).unwrap(), b"existing");
 }
 
 fn pixel(path: &Path) -> [u8; 4] {
@@ -550,7 +618,7 @@ fn hevc_refusal() {
     let json: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         json["hint"]["command"],
-        "ffmpeg -i 'phone clip.mp4' -c:v libaom-av1 -c:a libopus 'phone clip.mp4.av1.webm' && av probe 'phone clip.mp4.av1.webm'"
+        "ffmpeg -i 'phone clip.mp4' -c:v libaom-av1 -c:a libopus 'phone clip.mp4.av1.webm' && av probe 'phone clip.mp4.av1.webm' --json"
     );
     assert!(
         json["hint"]["reason"]

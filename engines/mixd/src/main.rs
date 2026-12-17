@@ -118,6 +118,13 @@ fn main() -> ExitCode {
             }
         },
         Route::Personality(name) => run_personality(name),
+        #[cfg(not(feature = "indexd"))]
+        Route::IndexdUnavailable => {
+            eprintln!(
+                "mixd: indexd is a separate download. Run `mix install.mix --with-indexd` using the release installer, then run `indexd` directly."
+            );
+            ExitCode::from(2)
+        }
         Route::List => {
             println!("{}", list());
             ExitCode::SUCCESS
@@ -138,6 +145,8 @@ fn main() -> ExitCode {
 enum Route {
     Vfl,
     Personality(&'static str),
+    #[cfg(not(feature = "indexd"))]
+    IndexdUnavailable,
     List,
     Usage,
     Shell(Option<Vec<OsString>>),
@@ -150,6 +159,10 @@ fn route(args: &[OsString]) -> Route {
         .unwrap_or_default();
     if name == "mixd" && args.get(1).is_some_and(|a| a == "vfl") {
         return Route::Vfl;
+    }
+    #[cfg(not(feature = "indexd"))]
+    if name == "indexd" || (name == "mixd" && args.get(1).is_some_and(|a| a == "indexd")) {
+        return Route::IndexdUnavailable;
     }
     if let Some((p, _)) = PERSONALITIES
         .iter()

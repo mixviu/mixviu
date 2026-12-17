@@ -31,6 +31,7 @@ pub fn validate(value: &Value) -> Result<(), String> {
 struct Slot {
     path: String,
     texture: Option<TextureHandle>,
+    texture_options: egui::TextureOptions,
     answered: bool,
     pixels: Option<std::sync::Arc<crate::raster::Pixels>>,
     _lease: Option<crate::raster::TextureLease>,
@@ -386,13 +387,21 @@ impl Images {
         if value["phase"] != "ready" {
             self.slots.remove(id);
             if value["canvas"] == true {
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    value["empty_text"].as_str().unwrap_or(""),
+                // Wrap to the canvas: a refusal names full paths and a
+                // command, far wider than a window (TODO-viewer, 2026-12-16).
+                let colour = ui.visuals().weak_text_color();
+                let mut job = egui::text::LayoutJob::simple(
+                    value["empty_text"].as_str().unwrap_or("").to_owned(),
                     egui::TextStyle::Body.resolve(ui.style()),
-                    ui.visuals().weak_text_color(),
+                    colour,
+                    (rect.width() - 32.0).max(64.0),
                 );
+                job.halign = egui::Align::Center;
+                let galley = ui.painter().layout_job(job);
+                let pos = rect.center() - galley.rect.center().to_vec2();
+                ui.painter()
+                    .with_clip_rect(rect)
+                    .galley(pos, galley, colour);
                 return ui.allocate_rect(rect, egui::Sense::hover());
             }
             return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
@@ -414,18 +423,12 @@ impl Images {
                     if decoded.size.iter().all(|s| *s as usize <= limit)
                         && let Ok(lease) = lease
                     {
-                        let image = egui::ColorImage::from_rgba_unmultiplied(
-                            [decoded.size[0] as usize, decoded.size[1] as usize],
-                            decoded.rgba.as_raw(),
-                        );
-                        let texture =
-                            ui.ctx()
-                                .load_texture(handle, image, egui::TextureOptions::LINEAR);
                         self.slots.insert(
                             id.into(),
                             Slot {
                                 path: path.into(),
-                                texture: Some(texture),
+                                texture: None,
+                                texture_options: egui::TextureOptions::LINEAR,
                                 answered: true,
                                 pixels: Some(pixels),
                                 _lease: Some(lease),
@@ -449,6 +452,7 @@ impl Images {
                     Slot {
                         path: path.into(),
                         texture: None,
+                        texture_options: egui::TextureOptions::LINEAR,
                         answered: !accepted && value["natural"] != true,
                         pixels: None,
                         _lease: None,
@@ -479,56 +483,86 @@ impl Images {
                 });
             }
         }
+        let ppp = ui.ctx().pixels_per_point();
+        let viewport = (fill
+            && value["canvas"] == true
+            && value["natural"] != true
+            && value["scene_size"].as_array().is_none())
+        .then(|| canvas_viewport(rect, value, ppp));
         if let Some(slot) = self.slots.get_mut(id)
             && let Some(pixels) = &slot.pixels
-            && let Some(animation) = &pixels.animation
-            && animation.delays.len() > 1
         {
-            let now = std::time::Instant::now();
-            let active = ui.input(|i| {
-                i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false)
-            });
-            if active {
-                if slot.active {
-                    slot.elapsed += now.saturating_duration_since(slot.last);
-                }
-                let total: std::time::Duration = animation.delays.iter().sum();
-                let mut time = std::time::Duration::from_secs_f64(
-                    slot.elapsed.as_secs_f64() % total.as_secs_f64(),
-                );
-                let mut frame = 0;
-                while frame + 1 < animation.delays.len() && time >= animation.delays[frame] {
-                    time -= animation.delays[frame];
-                    frame += 1;
-                }
-                if frame != slot.frame {
-                    let rgba = if frame == 0 {
-                        &pixels.decoded.rgba
+            let nearest = pixels.svg.is_none()
+                && value["navigation"] == true
+                && viewport.is_some_and(|vp| {
+                    let scale = if value["actual"] == true {
+                        value["zoom"].as_f64().unwrap() as f32
                     } else {
-                        &animation.frames[frame - 1]
+                        vp.scale * ppp
                     };
-                    if let Some(texture) = &mut slot.texture {
-                        texture.set(
-                            egui::ColorImage::from_rgba_unmultiplied(
-                                [rgba.width() as usize, rgba.height() as usize],
-                                rgba.as_raw(),
-                            ),
-                            egui::TextureOptions::LINEAR,
-                        );
-                    }
-                    slot.frame = frame;
+                    scale > 1.0
+                });
+            let options = if nearest {
+                egui::TextureOptions {
+                    magnification: egui::TextureFilter::Nearest,
+                    ..egui::TextureOptions::LINEAR
                 }
-                ui.ctx()
-                    .request_repaint_after(animation.delays[frame].saturating_sub(time));
+            } else {
+                egui::TextureOptions::LINEAR
+            };
+            let mut frame = slot.frame;
+            if let Some(animation) = &pixels.animation
+                && animation.delays.len() > 1
+            {
+                let now = std::time::Instant::now();
+                let active = ui.input(|i| {
+                    i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false)
+                });
+                if active {
+                    if slot.active {
+                        slot.elapsed += now.saturating_duration_since(slot.last);
+                    }
+                    let total: std::time::Duration = animation.delays.iter().sum();
+                    let mut time = std::time::Duration::from_secs_f64(
+                        slot.elapsed.as_secs_f64() % total.as_secs_f64(),
+                    );
+                    frame = 0;
+                    while frame + 1 < animation.delays.len() && time >= animation.delays[frame] {
+                        time -= animation.delays[frame];
+                        frame += 1;
+                    }
+                    ui.ctx()
+                        .request_repaint_after(animation.delays[frame].saturating_sub(time));
+                }
+                slot.last = now;
+                slot.active = active;
             }
-            slot.last = now;
-            slot.active = active;
+            let reload = slot.texture.is_none() || slot.texture_options != options;
+            if reload || frame != slot.frame {
+                let rgba = if frame == 0 {
+                    &pixels.decoded.rgba
+                } else {
+                    &pixels.animation.as_ref().unwrap().frames[frame - 1]
+                };
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [rgba.width() as usize, rgba.height() as usize],
+                    rgba.as_raw(),
+                );
+                if reload {
+                    let filter = if nearest { "n" } else { "l" };
+                    let key = format!("{}:{filter}", slot.path);
+                    slot.texture = Some(ui.ctx().load_texture(key, image, options));
+                    slot.texture_options = options;
+                } else if let Some(texture) = &mut slot.texture {
+                    texture.set(image, options);
+                }
+                slot.frame = frame;
+            }
         }
         if let Some(slot) = self.slots.get_mut(id)
             && let Some(svg) = slot.pixels.as_ref().and_then(|p| p.svg.as_ref())
             && let Some(texture) = slot.texture.as_mut()
         {
-            let ppp = ui.ctx().pixels_per_point();
             let zoom = value["zoom"].as_f64().unwrap_or(1.0) as f32;
             let scale = if value["actual"] == true {
                 zoom
@@ -606,36 +640,7 @@ impl Images {
             }
 
             if fill {
-                if value["canvas"] == true {
-                    use crate::annotation::{document::Point, viewport::Viewport};
-                    let mut vp = Viewport::fit(
-                        (
-                            value["width"].as_u64().unwrap() as u32,
-                            value["height"].as_u64().unwrap() as u32,
-                        ),
-                        (rect.width(), rect.height()),
-                        value["zoom"].as_f64().unwrap() as f32,
-                        Point {
-                            x: value["pan"]["x"].as_f64().unwrap() as f32,
-                            y: value["pan"]["y"].as_f64().unwrap() as f32,
-                        },
-                    );
-                    if value["navigation"] == true {
-                        if value["actual"] == true {
-                            vp.scale = value["zoom"].as_f64().unwrap() as f32
-                                / ui.ctx().pixels_per_point();
-                            vp.width = value["width"].as_u64().unwrap() as f32 * vp.scale;
-                            vp.height = value["height"].as_u64().unwrap() as f32 * vp.scale;
-                        }
-                        let pan = |key: &str, image: f32, view: f32| {
-                            let limit = ((image - view) / 2.0).max(0.0);
-                            (value["pan"][key].as_f64().unwrap() as f32).clamp(-limit, limit)
-                        };
-                        vp.origin.x =
-                            (rect.width() - vp.width) / 2.0 + pan("x", vp.width, rect.width());
-                        vp.origin.y =
-                            (rect.height() - vp.height) / 2.0 + pan("y", vp.height, rect.height());
-                    }
+                if let Some(vp) = viewport {
                     let image = egui::Rect::from_min_size(
                         rect.min + egui::vec2(vp.origin.x, vp.origin.y),
                         egui::vec2(vp.width, vp.height),
@@ -704,6 +709,33 @@ impl Images {
             ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())
         }
     }
+}
+fn canvas_viewport(
+    rect: egui::Rect,
+    value: &Value,
+    ppp: f32,
+) -> crate::annotation::viewport::Viewport {
+    use crate::annotation::{document::Point, viewport::Viewport};
+    let width = value["width"].as_u64().unwrap() as u32;
+    let height = value["height"].as_u64().unwrap() as u32;
+    let zoom = value["zoom"].as_f64().unwrap() as f32;
+    let pan = Point {
+        x: value["pan"]["x"].as_f64().unwrap() as f32,
+        y: value["pan"]["y"].as_f64().unwrap() as f32,
+    };
+    let mut vp = Viewport::fit((width, height), (rect.width(), rect.height()), zoom, pan);
+    if value["navigation"] == true {
+        if value["actual"] == true {
+            vp.scale = zoom / ppp;
+            vp.width = width as f32 * vp.scale;
+            vp.height = height as f32 * vp.scale;
+        }
+        let limit_x = ((vp.width - rect.width()) / 2.0).max(0.0);
+        let limit_y = ((vp.height - rect.height()) / 2.0).max(0.0);
+        vp.origin.x = (rect.width() - vp.width) / 2.0 + pan.x.clamp(-limit_x, limit_x);
+        vp.origin.y = (rect.height() - vp.height) / 2.0 + pan.y.clamp(-limit_y, limit_y);
+    }
+    vp
 }
 fn document_point_limit() -> usize {
     crate::annotation::document::MAX_POINTS - 1
@@ -896,7 +928,7 @@ pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage>
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
+    let image = crate::raster_decode::decode_upright(reader).ok()?.upright();
     if u64::from(image.width()) * u64::from(image.height()) > 16_777_216 {
         return None;
     }
@@ -905,6 +937,73 @@ pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage>
         [image.width() as usize, image.height() as usize],
         image.as_raw(),
     ))
+}
+
+// image 0.25 accepts SHORT only. Some cameras encode tag 274 as LONG;
+// normalise just that inline field, then let image parse/apply orientation.
+pub(crate) fn normalise_orientation_long(exif: &mut [u8]) {
+    let little = match exif.get(..4) {
+        Some(b"II\x2a\0") => true,
+        Some(b"MM\0\x2a") => false,
+        _ => return,
+    };
+    let short = |b: &[u8]| {
+        if little {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        }
+    };
+    let long = |b: &[u8]| {
+        if little {
+            u32::from_le_bytes(b.try_into().unwrap())
+        } else {
+            u32::from_be_bytes(b.try_into().unwrap())
+        }
+    };
+    let Some(offset) = exif
+        .get(4..8)
+        .map(long)
+        .and_then(|n| usize::try_from(n).ok())
+    else {
+        return;
+    };
+    let Some(ifd) = exif.get_mut(offset..) else {
+        return;
+    };
+    let Some(count) = ifd.get(..2).map(short) else {
+        return;
+    };
+    for entry in ifd[2..].chunks_exact_mut(12).take(count as usize) {
+        if short(&entry[..2]) != 274 {
+            continue;
+        }
+        if short(&entry[2..4]) != 3 || long(&entry[4..8]) != 1 {
+            let value = if short(&entry[2..4]) == 4 && long(&entry[4..8]) == 1 {
+                long(&entry[8..12])
+            } else {
+                0
+            };
+            let value = u16::try_from(value).unwrap_or(0);
+            entry[2..4].copy_from_slice(&if little {
+                3u16.to_le_bytes()
+            } else {
+                3u16.to_be_bytes()
+            });
+            entry[4..8].copy_from_slice(&if little {
+                1u32.to_le_bytes()
+            } else {
+                1u32.to_be_bytes()
+            });
+            entry[8..10].copy_from_slice(&if little {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            });
+            entry[10..12].fill(0);
+        }
+        return; // The first orientation entry wins, even when malformed.
+    }
 }
 
 pub(crate) fn decode_document(path: &std::path::Path) -> Option<egui::ColorImage> {
@@ -918,6 +1017,161 @@ pub(crate) fn decode_document(path: &std::path::Path) -> Option<egui::ColorImage
 #[cfg(test)]
 mod retained_tests {
     use super::*;
+
+    #[test]
+    fn checkerboard_texture_changes_sampling_at_one_physical_pixel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("checkerboard.png");
+        image::RgbaImage::from_fn(2, 2, |x, y| {
+            let shade = if x == y { 0 } else { 255 };
+            image::Rgba([shade, shade, shade, 255])
+        })
+        .save(&path)
+        .unwrap();
+        let store = crate::raster::Rasters::default();
+        let loaded = store.load(&path).unwrap();
+        let handle = loaded["handle"].as_str().unwrap();
+        let mut images = Images::surface();
+        images.set_rasters(Some(store.clone()));
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(2.0);
+        let mut value = serde_json::json!({
+            "phase": "ready", "handle": handle, "canvas": true, "navigation": true,
+            "actual": true, "width": 2, "height": 2, "pan": {"x": 0, "y": 0},
+            "colour": "design.base", "fit": "fit"
+        });
+        let mut previous = None;
+        for (zoom, expected_filter, reload) in [
+            (4.0, egui::TextureFilter::Nearest, true),
+            (3.0, egui::TextureFilter::Nearest, false),
+            (1.0, egui::TextureFilter::Linear, true),
+            (0.5, egui::TextureFilter::Linear, false),
+            (4.0, egui::TextureFilter::Nearest, true),
+        ] {
+            value["zoom"] = serde_json::json!(zoom);
+            let output = ctx.run_ui(Default::default(), |ui| {
+                images.begin();
+                images.draw_fill(ui, "checkerboard", &value);
+                images.finish();
+            });
+            let id = images.slots["checkerboard"].texture.as_ref().unwrap().id();
+            let manager = ctx.tex_manager();
+            let manager = manager.read();
+            let metadata = manager.meta(id).unwrap();
+            assert_eq!(metadata.options.magnification, expected_filter);
+            assert_eq!(metadata.options.minification, egui::TextureFilter::Linear);
+            if let Some((old_id, old_key)) = previous {
+                assert_eq!(id != old_id, reload);
+                assert_eq!(metadata.name != old_key, reload);
+            } else {
+                // Filter changes can still upload from the slot's retained pixels.
+                store.release(handle);
+            }
+            assert_eq!(output.textures_delta.set.contains_key(&id), reload);
+            previous = Some((id, metadata.name.clone()));
+            drop(manager);
+            output.drop_without_applying_deltas();
+            assert_eq!(store.texture_bytes(), 16);
+        }
+    }
+
+    #[test]
+    fn viewer_exif_orientations_and_edge_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orientation.jpg");
+        let pixels = image::RgbImage::from_fn(3, 2, |x, y| {
+            image::Rgb([(x * 70) as u8, (y * 120) as u8, 40])
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 100)
+            .encode_image(&pixels)
+            .unwrap();
+        std::fs::write(&path, &jpeg).unwrap();
+        let baseline = decode_surface(&path).unwrap();
+        // Source pixel indices for EXIF 1..8, including mirrored diagonals.
+        let orders = [
+            vec![0, 1, 2, 3, 4, 5],
+            vec![2, 1, 0, 5, 4, 3],
+            vec![5, 4, 3, 2, 1, 0],
+            vec![3, 4, 5, 0, 1, 2],
+            vec![0, 3, 1, 4, 2, 5],
+            vec![3, 0, 4, 1, 5, 2],
+            vec![5, 2, 4, 1, 3, 0],
+            vec![2, 5, 1, 4, 0, 3],
+        ];
+        for little in [false, true] {
+            for kind in [2u16, 3, 4] {
+                for value in [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 65536] {
+                    let s = |n: u16| {
+                        if little {
+                            n.to_le_bytes()
+                        } else {
+                            n.to_be_bytes()
+                        }
+                    };
+                    let l = |n: u32| {
+                        if little {
+                            n.to_le_bytes()
+                        } else {
+                            n.to_be_bytes()
+                        }
+                    };
+                    let mut exif = if little {
+                        b"II\x2a\0".to_vec()
+                    } else {
+                        b"MM\0\x2a".to_vec()
+                    };
+                    exif.extend(l(8));
+                    exif.extend(s(2));
+                    exif.extend(s(274));
+                    exif.extend(s(kind));
+                    exif.extend(l(1));
+                    if kind == 3 {
+                        exif.extend(s(u16::try_from(value).unwrap_or(0)));
+                        exif.extend([0, 0]);
+                    } else {
+                        exif.extend(l(value));
+                    }
+                    // A second orientation must never override the first.
+                    exif.extend(s(274));
+                    exif.extend(s(3));
+                    exif.extend(l(1));
+                    exif.extend(s(3));
+                    exif.extend([0, 0]);
+                    exif.extend(l(0));
+                    let check = |chunk: &[u8], expected: usize| {
+                        let mut bytes = jpeg[..2].to_vec();
+                        bytes.extend([0xff, 0xe1]);
+                        bytes.extend(((chunk.len() + 8) as u16).to_be_bytes());
+                        bytes.extend(b"Exif\0\0");
+                        bytes.extend(chunk);
+                        bytes.extend(&jpeg[2..]);
+                        std::fs::write(&path, bytes).unwrap();
+                        let actual = decode_surface(&path).unwrap();
+                        assert_eq!(actual.size, if expected >= 4 { [2, 3] } else { [3, 2] });
+                        assert_eq!(
+                            actual.pixels,
+                            orders[expected]
+                                .iter()
+                                .map(|i| baseline.pixels[*i])
+                                .collect::<Vec<_>>(),
+                            "kind={kind} value={value} little={little}"
+                        );
+                    };
+                    let expected = if kind != 2 && (1..=8).contains(&value) {
+                        value as usize - 1
+                    } else {
+                        0
+                    };
+                    check(&exif, expected);
+                    // Incomplete metadata is identity, not a failed image load.
+                    for end in 0..22 {
+                        check(&exif[..end], 0);
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn svg_texture_tracks_zoom_and_preview_uses_the_same_decoder() {
         let dir = tempfile::tempdir().unwrap();

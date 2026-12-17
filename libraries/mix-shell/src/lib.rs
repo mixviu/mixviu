@@ -1452,7 +1452,7 @@ fn run_command_line(
                 }
                 // A LONE command is parsed+expanded once (running any `$(...)`
                 // exactly once) so the in-process builtins below can intercept
-                // it: `exit`/`cd` and the REPL-launching bare `mix`. (REPL-only
+                // it: `exit`/`cd`/`exec` and the REPL-launching bare `mix`. (REPL-only
                 // builtins jobs/fg/bg/pushd/popd/history/unalias have no meaning
                 // under `-c` and spawn-and-fail — acceptable.)
                 if items.len() == 1 {
@@ -1467,6 +1467,14 @@ fn run_command_line(
                         && let Some(mut stats) = eval.stats_mut()
                     {
                         stats.track_command(&seg.program);
+                    }
+                    if let Some(code) = exec::builtin_exec(&pipeline, &eval, || {
+                        if result_fd.is_some() {
+                            return Err("exec would bypass --result-fd; run the target with run_argv instead");
+                        }
+                        Ok(())
+                    }) {
+                        return code;
                     }
                     if pipeline.segments.len() == 1 {
                         let seg = &pipeline.segments[0];

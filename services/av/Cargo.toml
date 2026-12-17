@@ -28,6 +28,7 @@ image-webp = ["image-png", "craft-video/vp8-encode", "dep:craft-webp", "dep:imag
 image-gif = ["image-png", "dep:craft-gif", "dep:gif"]
 
 [dependencies]
+buildinfo = { path = "../../libraries/buildinfo" }
 craft-cms = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false }
 craft-color = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false }
 craft-jpeg = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false }
@@ -58,6 +59,9 @@ libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[build-dependencies]
+buildinfo = { path = "../../libraries/buildinfo" }
 
 [lints]
 workspace = true

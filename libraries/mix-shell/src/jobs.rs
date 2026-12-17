@@ -54,6 +54,13 @@ impl JobTable {
         self.policy.clone()
     }
 
+    pub fn has_live_jobs(&mut self) -> bool {
+        self.reap();
+        !self.jobs.is_empty()
+            || matches!(&self.policy, crate::job_control::ExecutionPolicy::Interactive { controller, .. }
+                if controller.snapshot().iter().any(|job| job.state() != crate::job_control::JobState::Done))
+    }
+
     pub fn shutdown(&self) {
         if let crate::job_control::ExecutionPolicy::Interactive { controller, .. } = &self.policy {
             controller.shutdown();

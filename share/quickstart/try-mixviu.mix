@@ -17,6 +17,10 @@ end
 $entry = if $bootstrap_exe != nil then "try" else "try-mixviu.mix" end
 $trial_command = "sudo ./mix-static " .. $entry
 
+-- The guest's own `mix` user. Its home exists only inside the nspawn guest
+-- root; it is never a host or operator path.
+$GUEST_HOME = "/home/mix"
+
 fn refuse($code,$message)
   raise("QUICKSTART_REFUSAL",$code .. ": " .. $message)
 end
@@ -774,9 +778,9 @@ fn guest_session_dirs($vt)
   return [
     {path:"/var/lib/mix",mode:0o700},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},
     {path:"/var/lib/mix/portald",mode:0o700},{path:"/etc/mix/settingsd",mode:0o700},
-    {path:"/home/mix/.config",mode:0o700},{path:"/home/mix/.config/mix",mode:0o700},
-    {path:"/home/mix/.config/mix/scenes",mode:0o700},{path:"/home/mix/.local",mode:0o700},
-    {path:"/home/mix/.local/share",mode:0o700},
+    {path:$GUEST_HOME .. "/.config",mode:0o700},{path:$GUEST_HOME .. "/.config/mix",mode:0o700},
+    {path:$GUEST_HOME .. "/.config/mix/scenes",mode:0o700},{path:$GUEST_HOME .. "/.local",mode:0o700},
+    {path:$GUEST_HOME .. "/.local/share",mode:0o700},
     {path:$session,mode:0o711},{path:$session .. "/desktop",mode:0o700},
     {path:$session .. "/dbus",mode:0o700},{path:$session .. "/noded",mode:0o711},
     {path:$session .. "/audio",mode:0o700}
@@ -791,7 +795,7 @@ fn prepare_session_dirs($root,$vt,$uid,$gid)
     if $st.perm != $row.mode then chmod($path,$row.mode) end
     if $st.uid != $uid or $st.gid != $gid then chown($path,$uid,$gid) end
   end
-  $preferences = guest_path($root,"/home/mix/.config/mix/preferences.json",false)
+  $preferences = guest_path($root,$GUEST_HOME .. "/.config/mix/preferences.json",false)
   if not exists($preferences,{follow_symlinks:false}) then
     write_atomic($preferences,json_encode({scene_host:true,scene_service:"shell",workspaces_count:4,cursor_sensitivity:1}),{mode:0o600})
   end
@@ -845,12 +849,12 @@ fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale)
   mkdir(guest_path($root,"/etc/mix/session"),{parents:true})
   write_file(guest_path($root,"/etc/hostname"),"mixviu-try\n")
   write_file(guest_path($root,"/etc/mix/node.conf.mix"),data_encode({node:"try",mesh:"example.internal",noded:{account:"mix",listen:[],unix_socket:$session .. "/noded/bus.sock"}},true))
-  $envtext = join(["PATH=/opt/mix/bin:/usr/bin", "HOME=/home/mix", "MIX_PREFIX=/opt/mix", "MIX_ETC=/etc/mix", "MIX_VAR=/var/lib/mix", "MIX_RUN=" .. $session,
+  $envtext = join(["PATH=/opt/mix/bin:/usr/bin", "HOME=" .. $GUEST_HOME, "MIX_PREFIX=/opt/mix", "MIX_ETC=/etc/mix", "MIX_VAR=/var/lib/mix", "MIX_RUN=" .. $session,
     "MIX_SHARE=/opt/mix/share", "MIX_NODE_CONFIG=/etc/mix/node.conf.mix", "MIX_NODED_URL=unix://" .. $session .. "/noded/bus.sock",
     "XDG_RUNTIME_DIR=" .. $session .. "/desktop", "XDG_SESSION_TYPE=wayland", "XDG_CURRENT_DESKTOP=MixViu",
-    "XDG_CONFIG_HOME=/home/mix/.config", "XDG_DATA_HOME=/home/mix/.local/share", "XDG_DATA_DIRS=/opt/mix/share:/usr/share",
-    "SCENES_DIR=/home/mix/.config/mix/scenes", "SCENES_TEMPLATES=/opt/mix/share/scenes", "SCENE_HOST=shell",
-    "WAYLAND_DISPLAY=wayland-mix", "MIX_VIUD_XWAYLAND=0", "MIX_VIUD_OUTPUT_SCALE=" .. to_string($scale), "MIX_VIUD_CONFIG=/home/mix/.config/mix/viud.json",
+    "XDG_CONFIG_HOME=" .. $GUEST_HOME .. "/.config", "XDG_DATA_HOME=" .. $GUEST_HOME .. "/.local/share", "XDG_DATA_DIRS=/opt/mix/share:/usr/share",
+    "SCENES_DIR=" .. $GUEST_HOME .. "/.config/mix/scenes", "SCENES_TEMPLATES=/opt/mix/share/scenes", "SCENE_HOST=shell",
+    "WAYLAND_DISPLAY=wayland-mix", "MIX_VIUD_XWAYLAND=0", "MIX_VIUD_OUTPUT_SCALE=" .. to_string($scale), "MIX_VIUD_CONFIG=" .. $GUEST_HOME .. "/.config/mix/viud.json",
     "DBUS_SESSION_BUS_ADDRESS=unix:path=" .. $session .. "/dbus/bus", "SEATD_SOCK=/run/seatd.sock",
     "PIPEWIRE_RUNTIME_DIR=" .. $audio, "PULSE_SERVER=unix:" .. $audio .. "/pulse-native", ""],"\n")
   write_file(session_env_path($root,$vt),$envtext)
@@ -1174,7 +1178,7 @@ fn test_guest_resume($base,$catalogue)
     end
   end
   if stat($p.root .. "/state").uid != $owner then raise("TEST","guest-absolute state link did not resolve inside the guest") end
-  $prefs = $p.root .. "/home/mix/.config/mix/preferences.json"
+  $prefs = $p.root .. $GUEST_HOME .. "/.config/mix/preferences.json"
   if stat($prefs).uid != $owner or not json_parse(read_file($prefs)).scene_host then raise("TEST","guest preferences did not enable the desk scene host") end
   print("Desktop session parity, state ownership and XWayland policy tests PASS")
 

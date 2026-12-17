@@ -421,9 +421,13 @@ while text still needs an eligible keyboard target. Targeted calls honour
 `raise` on the admitted window and retain the invoking seat's focus.
 
 `corner.input`, `corner.entered`, `corner.left`, `corner.clicked` and
-`corner.clicked.v2` include `seat: "human"|"agent"`. A corner pin request keeps
-that seat through the shell's mode report and the compositor's delayed panel
-focus. Neither a corner click nor a binding substitutes the human seat handle.
+`corner.clicked.v2` include `seat: "human"|"agent"`. Viud records a corner
+click for the clicking seat and that panel. A pinned mode report can use the
+record once to focus that seat when the panel maps, provided the click is newer
+than that seat's last focus change. The reported seat only breaks a tie between
+live records. With no record, the ordinary human-seat input gate applies. Mode
+changes away from pinned, stale claims and keyboard guards discard the record.
+Explicit keyboard acquisition still requires input delivered to the panel.
 
 Relative pointer motion uses the device extent policy and configured monitor
 teleport layout. Each seat retains its own zone, including repeated placements

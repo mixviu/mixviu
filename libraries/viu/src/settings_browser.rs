@@ -2719,7 +2719,8 @@ fn draw_inline_row(
                                             })
                                             .inner
                                         } else {
-                                            let mut field = if text(row, "kind") == "multitext" {
+                                            let multiline = text(row, "kind") == "multitext";
+                                            let field = if multiline {
                                                 egui::TextEdit::multiline(&mut v).desired_rows(
                                                     row["lines"].as_u64().unwrap_or(3).min(32)
                                                         as usize,
@@ -2727,12 +2728,17 @@ fn draw_inline_row(
                                             } else {
                                                 egui::TextEdit::singleline(&mut v)
                                             };
-                                            field = field
+                                            let field = field
                                                 .id(field_id)
                                                 .desired_width(ui.available_width())
                                                 .hint_text(text(row, "hint"))
                                                 .password(secret);
-                                            ui.add(field)
+                                            if multiline {
+                                                let output = field.show(ui);
+                                                crate::widgets::multiline_page_keys(ui, output, &v)
+                                            } else {
+                                                ui.add(field)
+                                            }
                                         };
                                         record(geometry, id, &format!("row.{key}.control"), &r);
                                         let commit = r.lost_focus()
