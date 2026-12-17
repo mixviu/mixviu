@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Process-level oracles. Unsafe below is fixture setup in isolated processes,
-//! never pre_exec and never a change to the test runner's signal state.
+//! Process-level oracles. Unsafe below is confined to fixture setup in
+//! isolated processes and a signal-zero probe of an isolated process group.
 #![cfg(target_os = "linux")]
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -38,12 +38,30 @@ fn shell_command(source: &str) -> Command {
 #[test]
 fn shell_exec_accepts_path_lookup_absolute_path_and_no_command() {
     for source in ["exec true", "exec /usr/bin/true", "exec"] {
-        let out = shell_command(source)
+        let child = Command::new(MIX)
+            .args(["-c", source])
+            .env("MIX_STATS", "off")
             .env("PATH", "/usr/bin")
-            .output()
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        let pgid = i32::try_from(child.id()).unwrap();
+        let out = child.wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{source}: {out:?}");
         assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+        // SAFETY: signal 0 only probes the process group; it sends no signal.
+        assert_eq!(
+            unsafe { libc::kill(-pgid, 0) },
+            -1,
+            "{source}: group still exists"
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
     }
 }
 
