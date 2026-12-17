@@ -16,9 +16,11 @@
 //! the decoder's allocations ([`MAX_ALLOC_BYTES`]), and the kept RGBA, at most
 //! [`MAX_PIXELS`] × 4 bytes (128 MiB) before the downscale. The downscale brings
 //! the kept image to [`TARGET_SIDE`] on the longest side (56.25 MiB at most).
-//! These are separate budgets: conversion can overlap the decoder's image,
-//! and resizing can overlap the 128 MiB RGBA buffer. Resident images are
-//! accounted separately by the controller; this is not a process RSS cap.
+//! These are separate budgets: conversion can overlap the decoder's image, the
+//! EXIF turn of a tagged photo briefly holds a second RGBA buffer (another
+//! 128 MiB at [`MAX_PIXELS`]; none when untagged), and resizing can overlap
+//! the 128 MiB RGBA buffer. Resident images are accounted separately by the
+//! controller; this is not a process RSS cap.
 
 use image::{ImageFormat, ImageReader, RgbaImage, imageops::FilterType};
 use std::fs::OpenOptions;
@@ -41,7 +43,10 @@ pub const TARGET_SIDE: u32 = 3840;
 /// A decoded wallpaper: RGBA, downscaled to the texture target.
 #[derive(Debug, Clone)]
 pub struct Decoded {
+    /// The size of `rgba`, upright (EXIF orientation applied); downscaled by
+    /// [`decode_bytes`], full resolution from [`decode_original`].
     pub size: [u32; 2],
+    /// The full-resolution upright size, not the file's stored size.
     pub original_size: [u32; 2],
     pub rgba: RgbaImage,
 }
@@ -146,17 +151,55 @@ pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
     check_dimensions(width, height).map_err(|e| format!("{shown}: {e}"))?;
     let mut reader = ImageReader::with_format(BufReader::new(Cursor::new(bytes)), format);
     reader.limits(limits());
-    let rgba = reader
-        .decode()
-        .map_err(|e| format!("{shown}: decode: {e}"))?
-        .into_rgba8();
-    if rgba.dimensions() != (width, height) {
+    let image = decode_upright(reader).map_err(|e| format!("{shown}: decode: {e}"))?;
+    let stored = image.stored_size();
+    if stored != (width, height) {
         return Err(format!("{shown}: the header and the pixels disagree"));
     }
+    let rgba = image.upright().into_rgba8();
+    // Reported upright: a portrait phone photo is taller than it is wide.
     Ok(Decoded {
         size: [rgba.width(), rgba.height()],
-        original_size: [width, height],
+        original_size: [rgba.width(), rgba.height()],
         rgba,
+    })
+}
+
+/// A decoded image and the EXIF orientation it was stored with.
+pub(crate) struct Oriented {
+    /// The pixels as stored in the file, before the orientation is applied.
+    stored: image::DynamicImage,
+    orientation: image::metadata::Orientation,
+}
+
+impl Oriented {
+    /// Width and height as stored in the file (what the header says).
+    pub fn stored_size(&self) -> (u32, u32) {
+        (self.stored.width(), self.stored.height())
+    }
+
+    /// The image as the camera meant it to be seen.
+    pub fn upright(mut self) -> image::DynamicImage {
+        self.stored.apply_orientation(self.orientation);
+        self.stored
+    }
+}
+
+/// Decode with the reader's limits and keep the EXIF orientation (JPEG, PNG
+/// `eXIf`, WebP), so phone photos are not shown on their side. A missing or
+/// unreadable tag means upright, as does a PNG `eXIf` after the first `IDAT`
+/// (the decoder reads only the chunks before the pixels).
+pub(crate) fn decode_upright<R: std::io::BufRead + std::io::Seek>(
+    reader: ImageReader<R>,
+) -> image::ImageResult<Oriented> {
+    use image::ImageDecoder;
+    let mut decoder = reader.into_decoder()?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    Ok(Oriented {
+        stored: image::DynamicImage::from_decoder(decoder)?,
+        orientation,
     })
 }
 
@@ -334,6 +377,35 @@ mod tests {
         assert_eq!(decoded.size, [7, 5]);
         assert_eq!(decoded.rgba, pixels);
         assert!(list_folder(dir.path()).unwrap().contains(&webp));
+    }
+
+    #[test]
+    fn the_exif_orientation_is_applied_and_reported_upright() {
+        // 2 wide × 3 tall as stored, red top-left, tagged Orientation 6
+        // (rotate 90° clockwise to view), as a portrait phone photo is.
+        let mut stored = RgbaImage::from_pixel(2, 3, Rgba([0, 0, 255, 255]));
+        stored.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
+        let mut png = Vec::new();
+        stored
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let exif: &[u8] = &[
+            b'I', b'I', 42, 0, 8, 0, 0, 0, // TIFF header, IFD at 8
+            1, 0, // one entry
+            0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, // Orientation = 6
+            0, 0, 0, 0, // no next IFD
+        ];
+        let mut tagged = png[..33].to_vec(); // signature + IHDR
+        chunk(&mut tagged, b"eXIf", exif);
+        tagged.extend_from_slice(&png[33..]);
+        let decoded = decode_original(&tagged, "portrait").unwrap();
+        assert_eq!(decoded.size, [3, 2]);
+        assert_eq!(decoded.original_size, [3, 2]);
+        assert_eq!(decoded.rgba.get_pixel(2, 0), &Rgba([255, 0, 0, 255]));
+        // Untagged, the same pixels stay as stored.
+        let plain = decode_original(&png, "plain").unwrap();
+        assert_eq!(plain.size, [2, 3]);
+        assert_eq!(plain.rgba, stored);
     }
 
     #[test]

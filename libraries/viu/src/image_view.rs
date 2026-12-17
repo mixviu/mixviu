@@ -926,7 +926,7 @@ pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage>
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
+    let image = crate::raster_decode::decode_upright(reader).ok()?.upright();
     if u64::from(image.width()) * u64::from(image.height()) > 16_777_216 {
         return None;
     }
