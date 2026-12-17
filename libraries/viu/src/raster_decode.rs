@@ -146,17 +146,49 @@ pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
     check_dimensions(width, height).map_err(|e| format!("{shown}: {e}"))?;
     let mut reader = ImageReader::with_format(BufReader::new(Cursor::new(bytes)), format);
     reader.limits(limits());
-    let rgba = reader
-        .decode()
-        .map_err(|e| format!("{shown}: decode: {e}"))?
-        .into_rgba8();
-    if rgba.dimensions() != (width, height) {
+    let image = decode_upright(reader).map_err(|e| format!("{shown}: decode: {e}"))?;
+    let stored = (image.stored.width(), image.stored.height());
+    if stored != (width, height) {
         return Err(format!("{shown}: the header and the pixels disagree"));
     }
+    let rgba = image.upright().into_rgba8();
+    // Reported upright: a portrait phone photo is taller than it is wide.
     Ok(Decoded {
         size: [rgba.width(), rgba.height()],
-        original_size: [width, height],
+        original_size: [rgba.width(), rgba.height()],
         rgba,
+    })
+}
+
+/// A decoded image and the EXIF orientation it was stored with.
+pub(crate) struct Oriented {
+    /// The pixels as stored in the file, before the orientation is applied.
+    pub stored: image::DynamicImage,
+    orientation: image::metadata::Orientation,
+}
+
+impl Oriented {
+    /// The image as the camera meant it to be seen.
+    pub fn upright(mut self) -> image::DynamicImage {
+        self.stored.apply_orientation(self.orientation);
+        self.stored
+    }
+}
+
+/// Decode with the reader's limits and keep the EXIF orientation (JPEG, PNG
+/// `eXIf`, WebP), so phone photos are not shown on their side. A missing or
+/// unreadable tag means upright.
+pub(crate) fn decode_upright<R: std::io::BufRead + std::io::Seek>(
+    reader: ImageReader<R>,
+) -> image::ImageResult<Oriented> {
+    use image::ImageDecoder;
+    let mut decoder = reader.into_decoder()?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    Ok(Oriented {
+        stored: image::DynamicImage::from_decoder(decoder)?,
+        orientation,
     })
 }
 
@@ -334,6 +366,35 @@ mod tests {
         assert_eq!(decoded.size, [7, 5]);
         assert_eq!(decoded.rgba, pixels);
         assert!(list_folder(dir.path()).unwrap().contains(&webp));
+    }
+
+    #[test]
+    fn the_exif_orientation_is_applied_and_reported_upright() {
+        // 2 wide × 3 tall as stored, red top-left, tagged Orientation 6
+        // (rotate 90° clockwise to view), as a portrait phone photo is.
+        let mut stored = RgbaImage::from_pixel(2, 3, Rgba([0, 0, 255, 255]));
+        stored.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
+        let mut png = Vec::new();
+        stored
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let exif: &[u8] = &[
+            b'I', b'I', 42, 0, 8, 0, 0, 0, // TIFF header, IFD at 8
+            1, 0, // one entry
+            0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, // Orientation = 6
+            0, 0, 0, 0, // no next IFD
+        ];
+        let mut tagged = png[..33].to_vec(); // signature + IHDR
+        chunk(&mut tagged, b"eXIf", exif);
+        tagged.extend_from_slice(&png[33..]);
+        let decoded = decode_original(&tagged, "portrait").unwrap();
+        assert_eq!(decoded.size, [3, 2]);
+        assert_eq!(decoded.original_size, [3, 2]);
+        assert_eq!(decoded.rgba.get_pixel(2, 0), &Rgba([255, 0, 0, 255]));
+        // Untagged, the same pixels stay as stored.
+        let plain = decode_original(&png, "plain").unwrap();
+        assert_eq!(plain.size, [2, 3]);
+        assert_eq!(plain.rgba, stored);
     }
 
     #[test]
