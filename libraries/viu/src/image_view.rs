@@ -387,13 +387,21 @@ impl Images {
         if value["phase"] != "ready" {
             self.slots.remove(id);
             if value["canvas"] == true {
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    value["empty_text"].as_str().unwrap_or(""),
+                // Wrap to the canvas: a refusal names full paths and a
+                // command, far wider than a window (TODO-viewer, 2026-12-16).
+                let colour = ui.visuals().weak_text_color();
+                let mut job = egui::text::LayoutJob::simple(
+                    value["empty_text"].as_str().unwrap_or("").to_owned(),
                     egui::TextStyle::Body.resolve(ui.style()),
-                    ui.visuals().weak_text_color(),
+                    colour,
+                    (rect.width() - 32.0).max(64.0),
                 );
+                job.halign = egui::Align::Center;
+                let galley = ui.painter().layout_job(job);
+                let pos = rect.center() - galley.rect.center().to_vec2();
+                ui.painter()
+                    .with_clip_rect(rect)
+                    .galley(pos, galley, colour);
                 return ui.allocate_rect(rect, egui::Sense::hover());
             }
             return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
