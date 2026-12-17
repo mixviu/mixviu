@@ -27,6 +27,8 @@ example.* and RFC 5737 for public examples, and preserve all licences.
 
 ## Work and checks
 
+See [the agent workflow](docs/agent-workflow.md) for briefs, verification and hand-offs.
+
 Use Mix for scripts/automation and run_argv for external tools. Never Python,
 Bash or sh as a fallback. Probe unfamiliar Mix syntax against its live binary.
 Outside contributors and their agents build and test locally, one engine per
