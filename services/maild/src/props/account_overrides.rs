@@ -20,11 +20,10 @@
 //!
 //! ## Cross-namespace dependency
 //!
-//! The override row depends on `maild.accounts.<email>`. The runtime
-//! cycle is broken by an `Arc<OnceLock<Arc<Runtime>>>` populated after
-//! both namespaces are registered (see `crate::main` startup); the
-//! accounts side holds an `Arc<Runtime>` directly because its
-//! registration happens *after* this module's `register` returns.
+//! The override row depends on `maild.accounts.<email>`. Startup wires
+//! the accounts store after both namespaces register. The accounts hook
+//! owns the overrides runtime for cascade deletes, so the overrides hook
+//! holds only the store to avoid retaining the accounts runtime in a cycle.
 
 use std::sync::{Arc, OnceLock};
 
@@ -37,7 +36,7 @@ use ::props::namespace::{
 use ::props::record::RecordKey;
 use ::props::runtime::Runtime;
 use ::props::sqlite::{JsonValuesMapping, SqliteStore};
-use ::props::store::StoreError;
+use ::props::store::{PropertyStore, StoreError};
 use ::props::value::PropValue;
 use anyhow::{Context, Result};
 use maild_rules::AccountOverrides;
@@ -157,24 +156,15 @@ pub fn spec(hooks: Hooks) -> NamespaceSpec {
 ///
 /// `before_set` validates the body (email shape, threshold range, glob
 /// compile, non-empty rule ids) and verifies that
-/// `maild.accounts.<email>` exists. The accounts runtime is plumbed
-/// via an `Arc<OnceLock<Arc<Runtime>>>` so registration order can be
-/// `account_overrides` → `accounts` without a backwards-reaching
-/// constructor parameter; the lock is populated *after* both
-/// registrations return (see `crate::main`).
+/// `maild.accounts.<email>` exists. Startup fills the accounts store
+/// lock after both namespaces register.
 pub struct AccountOverridesHooks {
-    /// Shared handle to the accounts runtime, populated by `main`
-    /// after both namespaces are registered. `before_set` reads it on
-    /// every invocation; if the lock is somehow empty at hook time
-    /// (only possible if a request lands before `main` finishes wiring)
-    /// the hook returns `hook_error` so the operator sees the misuse
-    /// rather than a silent allow.
-    accounts_runtime: Arc<OnceLock<Arc<Runtime>>>,
+    accounts_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
 }
 
 impl AccountOverridesHooks {
-    pub fn new(accounts_runtime: Arc<OnceLock<Arc<Runtime>>>) -> Self {
-        Self { accounts_runtime }
+    pub fn new(accounts_store: Arc<OnceLock<Arc<dyn PropertyStore>>>) -> Self {
+        Self { accounts_store }
     }
 
     fn validate_email_shape(s: &str) -> Result<(), HookError> {
@@ -358,19 +348,16 @@ impl HookHandler for AccountOverridesHooks {
                 Self::validate_body_shape(new)?;
             }
 
-            // Cross-namespace existence check. The accounts runtime
-            // handle is populated post-registration; an empty lock
-            // means the daemon is in an inconsistent startup state
-            // and we MUST refuse rather than silently allow.
-            let accounts_rt = self.accounts_runtime.get().ok_or_else(|| {
+            // Reject writes if startup has yet to wire the accounts store.
+            let accounts_store = self.accounts_store.get().ok_or_else(|| {
                 HookError::hook(
-                    "account_overrides hook fired before accounts runtime was wired \
+                    "account_overrides hook fired before accounts store was wired \
                      (daemon-internal startup race)",
                 )
             })?;
             let accounts_ns = crate::props::accounts::namespace_name();
             let accounts_key = RecordKey::collection(accounts_ns, ctx.key.key.clone());
-            match accounts_rt.store().get(&accounts_key).await {
+            match accounts_store.get(&accounts_key).await {
                 Ok(_) => Ok(()),
                 Err(StoreError::NotFound) => Err(HookError::validation(format!(
                     "{ACCOUNT_NOT_FOUND_PREFIX} no maild.accounts row for {:?}",
@@ -390,9 +377,9 @@ impl HookHandler for AccountOverridesHooks {
 pub fn register(
     router: &mut PropsRouter,
     store: &Arc<SqliteStore>,
-    accounts_runtime: Arc<OnceLock<Arc<Runtime>>>,
+    accounts_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
 ) -> Result<Arc<Runtime>> {
-    let hooks = Hooks::new(AccountOverridesHooks::new(accounts_runtime));
+    let hooks = Hooks::new(AccountOverridesHooks::new(accounts_store));
     let spec = spec(hooks);
     store
         .register_namespace(&spec, Arc::new(JsonValuesMapping::new(namespace_name())))
@@ -895,7 +882,7 @@ mod tests {
         )
         .unwrap();
         accounts_lock
-            .set(accounts_rt.clone())
+            .set(accounts_rt.store().clone())
             .map_err(|_| ())
             .expect("accounts_lock empty");
 
@@ -1141,7 +1128,7 @@ mod tests {
         )
         .unwrap();
         accounts_lock
-            .set(accounts_rt.clone())
+            .set(accounts_rt.store().clone())
             .map_err(|_| ())
             .expect("accounts_lock empty");
 
