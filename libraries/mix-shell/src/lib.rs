@@ -2505,8 +2505,10 @@ pub fn main() -> process::ExitCode {
         let reserved = |s: &str| {
             // `mesh` is dispatched by the containing mix engine before this
             // parser; it must never be interpreted as a script-version query.
-            matches!(s, "stats" | "lint" | "edit" | "agent" | "peers" | "mesh" | "try")
-                || META_CLI_COMMANDS.contains(&s)
+            matches!(
+                s,
+                "stats" | "lint" | "edit" | "agent" | "peers" | "mesh" | "try"
+            ) || META_CLI_COMMANDS.contains(&s)
         };
         match script_meta::script_version_request(&args, &reserved) {
             script_meta::Answer::Print(line) => {
@@ -2901,7 +2903,9 @@ fn real_main() -> i32 {
                 return quickstart::run(&args[i + 1..]);
                 #[cfg(not(feature = "quickstart"))]
                 {
-                    eprintln!("mix try is available in mix-static; run mix share/quickstart/try-mixviu.mix from the source tree.");
+                    eprintln!(
+                        "mix try is available in mix-static; run mix share/quickstart/try-mixviu.mix from the source tree."
+                    );
                     return 1;
                 }
             }

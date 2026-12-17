@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-use mix::Value;
+use mix::value::Value;
 
 const SCRIPT: &str = include_str!("../../../share/quickstart/try-mixviu.mix");
 const ALLOWED_SIGNERS: &str = include_str!("../../../etc/release/allowed_signers");
