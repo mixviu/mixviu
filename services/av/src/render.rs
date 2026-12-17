@@ -891,7 +891,12 @@ impl Source {
                 // Each chunk has an independent open file description: cloned FDs share offsets.
                 let independent =
                     std::fs::File::open(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-                let image = Arc::new(scale_frame(decode_png(&independent)?, width, height, stats)?);
+                let image = Arc::new(scale_frame(
+                    decode_png(&independent)?,
+                    width,
+                    height,
+                    stats,
+                )?);
                 #[cfg(test)]
                 still
                     .decodes
@@ -2081,12 +2086,12 @@ mod tests {
         png_rgb(&seq.join("f_00000.png"), 32, 32, [200, 0, 0]);
         png_rgb(&seq.join("f_00001.PNG"), 32, 32, [0, 200, 0]);
         std::fs::write(seq.join("notes.txt"), "not a frame").unwrap();
-        let mut t = frames_timeline(
-            root.path(),
-            json!({"frames":"seq","at_s":0,"duration_s":4}),
-        );
+        let mut t = frames_timeline(root.path(), json!({"frames":"seq","at_s":0,"duration_s":4}));
         let (_, inputs) = t.validate(root.path()).unwrap();
-        assert_eq!((t.video.segments[0].from_slot, t.video.segments[0].to_slot), (0, 120));
+        assert_eq!(
+            (t.video.segments[0].from_slot, t.video.segments[0].to_slot),
+            (0, 120)
+        );
         let Input::Frames(f) = &inputs[0] else {
             panic!("expected frames")
         };
@@ -2108,12 +2113,19 @@ mod tests {
         let mut late = Source::new(inputs[0].clone(), 32, 32, &mut stats).unwrap();
         assert_eq!(late.get(1, 32, 32, &mut stats).unwrap().0.pixels()[1], 200);
         // from_slot starts part way in and shifts the end by as much.
-        t.video.segments =
-            vec![serde_json::from_value(json!({"frames":"seq","from_slot":2,"at_s":0,"duration_s":1})).unwrap()];
+        t.video.segments = vec![
+            serde_json::from_value(json!({"frames":"seq","from_slot":2,"at_s":0,"duration_s":1}))
+                .unwrap(),
+        ];
         t.validate(root.path()).unwrap();
-        assert_eq!((t.video.segments[0].from_slot, t.video.segments[0].to_slot), (2, 32));
-        t.video.segments =
-            vec![serde_json::from_value(json!({"frames":"seq","from_slot":3,"at_s":0,"duration_s":1})).unwrap()];
+        assert_eq!(
+            (t.video.segments[0].from_slot, t.video.segments[0].to_slot),
+            (2, 32)
+        );
+        t.video.segments = vec![
+            serde_json::from_value(json!({"frames":"seq","from_slot":3,"at_s":0,"duration_s":1}))
+                .unwrap(),
+        ];
         assert!(
             t.validate(root.path())
                 .unwrap_err()
@@ -2177,15 +2189,11 @@ mod tests {
         for k in 0..=SOURCE_LIMIT {
             png_rgb(&seq.join(format!("f_{k:05}.png")), 32, 32, [k as u8, 0, 0]);
         }
-        let mut t = frames_timeline(
-            root.path(),
-            json!({"frames":"seq","at_s":0,"duration_s":4}),
-        );
+        let mut t = frames_timeline(root.path(), json!({"frames":"seq","at_s":0,"duration_s":4}));
         t.duration_s = (SOURCE_LIMIT + 1) as f64 / 30.0;
-        t.video.segments[0] = serde_json::from_value(
-            json!({"frames":"seq","at_s":0,"duration_s":t.duration_s}),
-        )
-        .unwrap();
+        t.video.segments[0] =
+            serde_json::from_value(json!({"frames":"seq","at_s":0,"duration_s":t.duration_s}))
+                .unwrap();
         let (_, inputs) = t.validate(root.path()).unwrap();
         assert_eq!(inputs.len(), 1);
     }

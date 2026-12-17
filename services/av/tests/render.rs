@@ -451,7 +451,11 @@ fn frame_sequence_is_inter_coded_unlike_stills() {
             .arg(root.path().join(format!("{name}.webm")))
             .output()
             .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         serde_json::from_slice(&out.stdout).unwrap()
     };
     let seq = render("seq", json!([{"frames":"seq","at_s":0,"duration_s":2}]));
