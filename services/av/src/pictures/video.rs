@@ -6,6 +6,7 @@ use crate::{
 use media_audio::pending::Pending;
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     ffi::{OsStr, OsString},
     fs, io,
     path::Path,
@@ -13,6 +14,7 @@ use std::{
 
 const SECOND: u64 = 1_000_000_000;
 const MAX_OUTPUT_FRAMES: usize = 10_000;
+const FRAME_BATCH: usize = 64;
 const MAX_SLIDES: usize = 256;
 
 #[derive(Debug)]
@@ -119,19 +121,27 @@ fn picture(frame: &media_av1::DecodedFrame) -> Result<Image> {
     Ok(image)
 }
 
-fn video_hint(command: &str, args: &Args, input: &Path, output: &Path) -> String {
-    hint::video(input, |video| {
-        let mut argv = vec![
-            OsString::from("av"),
-            command.into(),
-            video.into(),
-            output.into(),
-        ];
-        for (key, value) in &args.options {
-            argv.extend([key.into(), value.clone()]);
+fn extract_command(command: &str, args: &Args, input: &Path, output: &Path) -> String {
+    fn operand(path: &Path) -> OsString {
+        if path.as_os_str().as_encoded_bytes().starts_with(b"--") {
+            Path::new(".").join(path).into_os_string()
+        } else {
+            path.as_os_str().to_owned()
         }
-        hint::command(argv)
-    })
+    }
+    let mut argv = vec![
+        OsString::from("av"),
+        command.into(),
+        operand(input),
+        operand(output),
+    ];
+    for (key, value) in &args.options {
+        argv.extend([key.into(), value.clone()]);
+    }
+    if args.has("--json") {
+        argv.push("--json".into());
+    }
+    hint::command(argv)
 }
 
 pub fn extract(command: &str, args: &Args) -> Result<u8> {
@@ -199,6 +209,32 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
     let mut origin = None;
     let mut found = false;
     let mut previous = None;
+    let partial = Cell::new(false);
+    let retry_partial = |error: Box<dyn std::error::Error>| -> Box<dyn std::error::Error> {
+        if !partial.get() {
+            return error;
+        }
+        let name = output.file_name().unwrap_or_else(|| OsStr::new("frames"));
+        let parent = output
+            .file_name()
+            .and_then(|_| output.parent())
+            .unwrap_or(output);
+        let retry = (1..)
+            .map(|n| {
+                let mut name = name.to_owned();
+                name.push(format!(".retry-{n}"));
+                parent.join(name)
+            })
+            .find(|path| path.symlink_metadata().is_err())
+            .expect("unbounded retry suffixes");
+        Box::new(hint::Refusal {
+            reason: format!(
+                "{error}. Completed batches remain in {}. Retry in a fresh output directory.",
+                output.display()
+            ),
+            command: extract_command(command, args, input, &retry),
+        })
+    };
     let mut output_frame = |frame: &media_av1::DecodedFrame| -> Result<()> {
         if count >= MAX_OUTPUT_FRAMES {
             return Err("image output exceeds the 10,000 frame limit".into());
@@ -229,9 +265,17 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
                 fs::create_dir_all(output)?;
                 output.join(format!("{:06}.png", count + 1))
             };
-            let mut pending = Pending::new(&path)?;
+            let mut pending =
+                Pending::new(&path).map_err(|error| format!("{}: {error}", path.display()))?;
             still::encode(&mut pending.file, &image, format, 80, false)?;
             files.push(pending);
+            // Keep only one batch open. Earlier committed batches survive a
+            // later failure. Pending rolls back files from an uncommitted batch.
+            if files.len() == FRAME_BATCH {
+                publish(&mut files)?;
+                files.clear();
+                partial.set(true);
+            }
         }
         count += 1;
         Ok(())
@@ -275,10 +319,18 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
             } else {
                 format!("{error}. av takes AV1 WebM or H.264 MP4 for this job. Use ffmpeg first.")
             };
-            return hint::refuse(message, video_hint(command, args, input, output));
+            return hint::refuse(
+                message,
+                hint::video(input, |path| extract_command(command, args, path, output)),
+            );
+        }
+        Err(error) if !found => {
+            return decode::mp4_rewrite(Err(error), input, |path| {
+                extract_command(command, args, path, output)
+            });
         }
         other => {
-            other?;
+            other.map_err(&retry_partial)?;
             false
         }
     };
@@ -287,7 +339,7 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
     {
         let last = last.unwrap_or(0);
         if grab && last >= start || !grab && next <= last && next < end {
-            output_frame(&frame)?;
+            output_frame(&frame).map_err(&retry_partial)?;
         }
     }
     if count == 0 {
@@ -299,7 +351,7 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
         write_clip(&mut file.file, &animation, _fps.unwrap_or(12), _repeats)?;
         files.push(file);
     }
-    publish(&mut files)?;
+    publish(&mut files).map_err(retry_partial)?;
     receipt(json!({"published":true, "frames":count, "output":output}))
 }
 
