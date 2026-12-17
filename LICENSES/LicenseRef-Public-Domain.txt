@@ -1,0 +1,6 @@
+Files marked LicenseRef-Public-Domain are in the public domain and carry no
+licence conditions.
+
+In this repository they come from the IANA Time Zone Database (tzdb), whose
+LICENSE states that the tz code and data are in the public domain. See
+share/daylight/LICENSE-tzdb.txt.
