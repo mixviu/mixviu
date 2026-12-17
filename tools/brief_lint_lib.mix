@@ -24,7 +24,7 @@ fn contract($body, $kind)
     if $output == nil or $output == "" then
       return "review brief needs an Output: line, for example Output: reports/pr-1-review.md"
     end
-    if re_match($output, '(?i)(^|/)last\.md\b') then
+    if re_match($output, '(?i)(^|/)last\.md$') then
       return "last.md is reserved for the worker's receipt. Use a dedicated review report path in Output:"
     end
   end
@@ -42,20 +42,34 @@ fn inspect($body)
   $result = {kind: $kind}
   if $kind != "desk-bug" then return $result end
 
-  $finish = false
+  -- The Finish section runs until the next heading at its own level or
+  -- higher, so subheadings inside it are still checked. A `Finish:`
+  -- paragraph ends at any heading.
+  $finish_level = nil
   for $line in lines($body)
-    if re_match($line, '(?i)^#{1,6}\s') then $finish = false end
-    if re_match($line, '(?i)^(?:#{1,6}\s+.*\bFinish\b|(?:\*\*)?Finish:)') then $finish = true end
-    if not $finish then continue end
+    $heading = re_find($line, '^(#{1,6})\s')
+    if len($heading) > 0 then
+      $level = len($heading[0].groups[0])
+      if $finish_level != nil and $level <= $finish_level then $finish_level = nil end
+      if re_match($line, '(?i)^#{1,6}\s+.*\bFinish\b') then $finish_level = $level end
+    elif re_match($line, '(?i)^(?:\*\*)?Finish:') then
+      $finish_level = 6
+    end
+    if $finish_level == nil then continue end
     for $clause in split($line, ";")
       $suite = re_match($clause, '(?i)\b(?:ci\.mix|clippy|suites?|cargo (?:test|nextest)|(?:all|every|full)[ -](?:the )?(?:proofs?|tests?|targets?)|(?:full|fast) gate|pr_gate)\b')
       $later = re_match($clause, '(?i)\b(?:after (?:the )?(?:desk|ship)|second job|post.ship)')
       $before = re_match($clause, '(?i)\b(?:before (?:the )?(?:desk|ship|push)|pre.ship)')
       $skip = re_match($clause, '(?i)^\s*(?:[-*]\s*)?(?:no|skip) (?:the )?(?:full |crate )?suites?\b')
-      if $suite and not $skip and ($before or not $later) then
+      -- An explicit negation ("Do not run the full suites before the ship")
+      -- forbids the proofs rather than demanding them.
+      $negated = re_match($clause, "(?i)\\b(?:do not|don't|never|without|no need to)\\b")
+      if $suite and not $skip and not $negated and ($before or not $later) then
         $overrides = re_find($body, '(?m)^Override:[ \t]*([^\r\n]*)')
         if len($overrides) == 1 and trim($overrides[0].groups[0]) != "" then
           $result.override = trim($overrides[0].groups[0])
+        elif len($overrides) > 1 then
+          $result.error = "use exactly one Override: line; this brief has " .. to_string(len($overrides)) .. "."
         else
           $result.error = "desk-bug Finish requires suites or full proofs before shipping. Move them to a second job or add one Override: line with a reason."
         end
