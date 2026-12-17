@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Pure script policy only; never boots a machine or changes a real host.
-$mix = env("MIX_TEST_MIX_EXE", "/usr/local/bin/mix")
+$mix = env("MIX_TEST_MIX_EXE", which("mix"))
 $root = dirname(dirname(dirname(realpath(script_path()))))
 $tmp = trim(run_argv_must(["mktemp","-d"]))
 $script = $root .. "/share/quickstart/try-mixviu.mix"
@@ -13,11 +13,16 @@ try
   mkdir($fixture)
   $self_test = ["--self-test",$fixture,$key,$catalogue]
   $r = run_argv(concat([$mix,$script],$self_test),{timeout:30})
-  if not $r.ok or not contains($r.stdout,"pure tests PASS") then raise("TEST",$r.stdout .. $r.stderr) end
+  if not $r.ok or not contains($r.stdout,"pure tests PASS") then raise("TEST",($r.error ?? "") .. $r.stdout .. $r.stderr) end
   print($r.stdout)
   if args()[0] != nil then
     $bootstrap = realpath(args()[0])
-    $dry_run = ["--dry-run","--test-root",$fixture]
+    $plan = $tmp .. "/plan"
+    mkdir($plan .. "/etc",{parents:true})
+    mkdir($plan .. "/sys/class/tty/tty0",{parents:true})
+    write_file($plan .. "/etc/os-release","ID=debian\nVERSION_ID=13\n")
+    write_file($plan .. "/sys/class/tty/tty0/active","tty1\n")
+    $dry_run = ["--dry-run","--test-root",$plan]
     for $argv in [["--help"],$dry_run,$self_test]
       if $argv == $self_test then
         $file = $r
