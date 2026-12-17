@@ -2,8 +2,10 @@
 
 Copy one of the blocks below into a new file and replace the placeholders.
 Set `Kind:` once. Keep each contract field on its own line. Run
-`mix tools/brief_lint.mix brief.md` before starting the job, then freeze
-the brief. See [the agent workflow](../agent-workflow.md).
+`mix tools/brief_lint.mix brief.md` on your copy before starting the job,
+then freeze the brief. Don't lint this template itself: it holds two
+briefs, so the lint refuses it as a whole. See
+[the agent workflow](../agent-workflow.md).
 
 ## General brief
 
