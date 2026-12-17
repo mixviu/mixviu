@@ -1072,12 +1072,16 @@ const META_CLI_COMMANDS: &[&str] = &[
     "watch",
 ];
 
+#[cfg(feature = "quickstart")]
+mod quickstart;
+
 fn run_source(
     source: &str,
     filename: Option<&str>,
     script_args: &[String],
     no_prelude: bool,
     provenance: Option<mix::ScriptProvenance>,
+    globals: &[(&str, Value)],
 ) -> i32 {
     // `args()` reads this. It must be told, not left to guess from the
     // process argv — a flag before the script name shifts that by one.
@@ -1155,6 +1159,9 @@ fn run_source(
         }
         for (i, arg) in script_args.iter().enumerate() {
             eval.set_global(&(i + 1).to_string(), Value::String(arg.clone()));
+        }
+        for (name, value) in globals {
+            eval.set_global(name, value.clone());
         }
 
         // Race script execution against Ctrl-C directly.
@@ -2498,7 +2505,7 @@ pub fn main() -> process::ExitCode {
         let reserved = |s: &str| {
             // `mesh` is dispatched by the containing mix engine before this
             // parser; it must never be interpreted as a script-version query.
-            matches!(s, "stats" | "lint" | "edit" | "agent" | "peers" | "mesh")
+            matches!(s, "stats" | "lint" | "edit" | "agent" | "peers" | "mesh" | "try")
                 || META_CLI_COMMANDS.contains(&s)
         };
         match script_meta::script_version_request(&args, &reserved) {
@@ -2873,6 +2880,7 @@ fn real_main() -> i32 {
                     &script_args,
                     no_prelude,
                     Some(provenance),
+                    &[],
                 );
             }
             arg if arg.starts_with('-') => {
@@ -2887,6 +2895,15 @@ fn real_main() -> i32 {
                 // Any remaining args are forwarded as the subcommand.
                 let sub_args: Vec<String> = args[i + 1..].to_vec();
                 return run_stats_subcommand(&sub_args);
+            }
+            "try" => {
+                #[cfg(feature = "quickstart")]
+                return quickstart::run(&args[i + 1..]);
+                #[cfg(not(feature = "quickstart"))]
+                {
+                    eprintln!("mix try is available in mix-static; run mix share/quickstart/try-mixviu.mix from the source tree.");
+                    return 1;
+                }
             }
             "lint" => {
                 // `mix lint` owns its exit code (0/1/2 — the CI
@@ -2955,6 +2972,7 @@ fn real_main() -> i32 {
                     &script_args,
                     no_prelude,
                     Some(provenance),
+                    &[],
                 );
             }
         }

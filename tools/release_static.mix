@@ -2,7 +2,7 @@
 -- Run on the build service. This is the same mix crate, for non-Arch hosts.
 -- Provision the Rust musl target and musl C compiler on the worker first.
 $target = "x86_64-unknown-linux-musl"
-print(run_argv_must(["cargo", "build", "--release", "--locked", "-p", "mix", "--bin", "mix", "--target", $target], {
+print(run_argv_must(["cargo", "build", "--release", "--locked", "-p", "mix", "--bin", "mix", "--features", "quickstart", "--target", $target], {
   timeout:7200, stdout:"inherit", stderr:"inherit",
   env:{RUSTFLAGS:"-C target-feature=+crt-static", CARGO_BUILD_JOBS:"2"}
 }))

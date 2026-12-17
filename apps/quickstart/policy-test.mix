@@ -3,13 +3,36 @@
 $mix = env("MIX_TEST_MIX_EXE", "/usr/local/bin/mix")
 $root = dirname(dirname(dirname(realpath(script_path()))))
 $tmp = trim(run_argv_must(["mktemp","-d"]))
+$script = $root .. "/share/quickstart/try-mixviu.mix"
+$key = $root .. "/etc/release/allowed_signers"
+$catalogue = $tmp .. "/release/share/mixviu/units"
+$fixture = $tmp .. "/host"
 try
-  if not contains(read_file($root .. "/docs/try/index.html"),html_escape(read_file($root .. "/share/quickstart/try-mixviu.mix"))) then raise("TEST","HTML script is stale") end
   $units = require("../../tools/bundle_units.mix")
   $units.install($tmp .. "/release",lines(run_argv_must(["git","-C",$root,"ls-files"])),$root)
-  $r = run_argv([$mix,$root .. "/share/quickstart/try-mixviu.mix","--self-test",$tmp,$root .. "/etc/release/allowed_signers",$tmp .. "/release/share/mixviu/units"],{timeout:30})
+  mkdir($fixture)
+  $self_test = ["--self-test",$fixture,$key,$catalogue]
+  $r = run_argv(concat([$mix,$script],$self_test),{timeout:30})
   if not $r.ok or not contains($r.stdout,"pure tests PASS") then raise("TEST",$r.stdout .. $r.stderr) end
   print($r.stdout)
+  if args()[0] != nil then
+    $bootstrap = realpath(args()[0])
+    $dry_run = ["--dry-run","--test-root",$fixture]
+    for $argv in [["--help"],$dry_run,$self_test]
+      if $argv == $self_test then
+        $file = $r
+        remove_dir($fixture)
+        mkdir($fixture)
+      else
+        $file = run_argv(concat([$mix,$script],$argv),{timeout:30})
+      end
+      $embedded = run_argv(concat([$bootstrap,"try"],$argv),{timeout:30})
+      if not $file.ok or not $embedded.ok or $embedded.stdout != $file.stdout or $embedded.stderr != $file.stderr then
+        raise("TEST","Output differs for " .. $argv[0] .. "\nFile output:\n" .. $file.stdout .. $file.stderr .. "\nEmbedded output:\n" .. $embedded.stdout .. $embedded.stderr)
+      end
+      print("mix-static try " .. $argv[0] .. " matches the script")
+    end
+  end
 catch $message, $error
   remove_dir($tmp); raise($error.code,$message)
 end

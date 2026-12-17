@@ -84,6 +84,8 @@ structured-zstd = "0.4.1"
 
 [features]
 default = []
+# The static bootstrap carries the Try MixViu script and release key.
+quickstart = []
 # Fault injection for process tests only; build.rs refuses non-debug profiles.
 test-hooks = []
 # The service profile: builtins only `mixd` carries (engine-split decision).
