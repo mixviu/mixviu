@@ -563,7 +563,7 @@ impl Shell {
                 } else {
                     let _ = request
                         .reply
-                        .send((10, json!({"error_code":"INVALID_VIEWPORT"})));
+                        .send((10, json!({"error_code":"INVALID_VIEWPORT","message":"No open viewer has that viewport","hint":"Pass the viewport id from the files.view reply, e.g. {\"viewport\":\"view-1\"}; it may be omitted only while exactly one viewer is open"})));
                 }
             }
             "HELP" | "app.describe" => {
