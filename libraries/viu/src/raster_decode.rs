@@ -18,8 +18,9 @@
 //! the kept image to [`TARGET_SIDE`] on the longest side (56.25 MiB at most).
 //! These are separate budgets: conversion can overlap the decoder's image, the
 //! EXIF turn of a tagged photo briefly holds a second RGBA buffer (another
-//! 128 MiB at [`MAX_PIXELS`]; none when untagged), and resizing can overlap the 128 MiB RGBA buffer. Resident images are
-//! accounted separately by the controller; this is not a process RSS cap.
+//! 128 MiB at [`MAX_PIXELS`]; none when untagged), and resizing can overlap
+//! the 128 MiB RGBA buffer. Resident images are accounted separately by the
+//! controller; this is not a process RSS cap.
 
 use image::{ImageFormat, ImageReader, RgbaImage, imageops::FilterType};
 use std::fs::OpenOptions;
@@ -42,7 +43,8 @@ pub const TARGET_SIDE: u32 = 3840;
 /// A decoded wallpaper: RGBA, downscaled to the texture target.
 #[derive(Debug, Clone)]
 pub struct Decoded {
-    /// The size of `rgba`: upright (EXIF orientation applied), downscaled.
+    /// The size of `rgba`, upright (EXIF orientation applied); downscaled by
+    /// [`decode_bytes`], full resolution from [`decode_original`].
     pub size: [u32; 2],
     /// The full-resolution upright size, not the file's stored size.
     pub original_size: [u32; 2],
