@@ -32,10 +32,32 @@ try
         $file = run_argv(concat([$mix,$script],$argv),{timeout:30})
       end
       $embedded = run_argv(concat([$bootstrap,"try"],$argv),{timeout:30})
-      if not $file.ok or not $embedded.ok or $embedded.stdout != $file.stdout or $embedded.stderr != $file.stderr then
+      $expected = $file.stdout
+      if $argv[0] == "--help" then
+        if not starts_with($expected,"sudo ./mix-static try-mixviu.mix ") then raise("TEST","Standalone usage is missing") end
+        $expected = replace($expected,"sudo ./mix-static try-mixviu.mix ","sudo ./mix-static try ")
+      end
+      if not $file.ok or not $embedded.ok or $embedded.stdout != $expected or $embedded.stderr != $file.stderr then
         raise("TEST","Output differs for " .. $argv[0] .. "\nFile output:\n" .. $file.stdout .. $file.stderr .. "\nEmbedded output:\n" .. $embedded.stdout .. $embedded.stderr)
       end
-      print("mix-static try " .. $argv[0] .. " matches the script")
+      if $argv[0] == "--help" then
+        $bad = run_argv([$bootstrap,"try","bogus"],{timeout:10})
+        if $bad.exit_code != 1 or $bad.stdout != "" or $bad.stderr != "USAGE: " .. lines($embedded.stdout)[0] .. "\n" then
+          raise("TEST","Unexpected embedded usage refusal: " .. $bad.stderr)
+        end
+        $etc = $tmp .. "/prelude"
+        mkdir($etc)
+        write_file($etc .. "/prelude.mix","print(\"prelude loaded\")\n")
+        $env = {MIX_ETC:$etc}
+        $with_prelude = run_argv([$bootstrap,"try","--help"],{timeout:10,env:$env})
+        $without_prelude = run_argv([$bootstrap,"--no-prelude","try","--help"],{timeout:10,env:$env})
+        if not $with_prelude.ok or not $without_prelude.ok or $with_prelude.stdout != "prelude loaded\n" .. $expected or $without_prelude.stdout != $expected then
+          raise("TEST","Embedded help did not honour --no-prelude")
+        end
+        print("mix-static --no-prelude try --help skips the configured prelude")
+      else
+        print("mix-static try " .. $argv[0] .. " matches the script")
+      end
     end
   end
 catch $message, $error

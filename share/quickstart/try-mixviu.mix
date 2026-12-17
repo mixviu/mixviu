@@ -409,12 +409,20 @@ end
 fn release_url($version)
   return "https://github.com/mixviu/mixviu/releases/download/v" .. $version .. "/"
 end
-fn fetch_verification($url,$path)
-  $r = run_argv(["curl","-q","--proto","=https","--tlsv1.2","-fsSL","--retry","3",$url],{timeout:60,max_output:1048576})
-  if not $r.ok or $r.stdout_truncated or $r.utf8_lossy then
-    refuse("RELEASE","Could not fetch verification metadata from " .. $url .. ". " .. trim($r.stderr))
+fn fetch_verification($url,$path,$protocol="https")
+  $limit = 1048576
+  $temp = trim(run_argv_must(["mktemp",$path .. ".XXXXXX"]))
+  try
+    chmod($temp,0o600)
+    $r = run_argv(["curl","-q","--proto","=" .. $protocol,"--proto-redir","=https","--tlsv1.2","-fsSL","--retry","3",
+      "--max-filesize",to_string($limit),"-o",$temp,$url],{timeout:60})
+    if not $r.ok or stat($temp).size > $limit then
+      refuse("RELEASE","Could not fetch verification metadata from " .. $url .. ". " .. trim($r.stderr))
+    end
+    rename($temp,$path)
+  finally
+    if is_file($temp) then remove($temp) end
   end
-  write_atomic($path,$r.stdout,{mode:0o600})
 end
 fn verify_bootstrap_release($p,$version,$key,$download)
   -- The trial lock and its private state directory are already in place.
@@ -428,6 +436,13 @@ fn verify_bootstrap_release($p,$version,$key,$download)
   end
   -- Old release assets do not gain entries when a key is revoked later.
   $download("https://raw.githubusercontent.com/mixviu/mixviu/main/etc/release/revoked_signers",$current)
+  $sig_path = $path("SHA256SUMS.sig")
+  $signature = read_file_bytes($sig_path,1048576)
+  -- OpenSSH's command-line verifier expects ASCII armour around raw SSHSIG.
+  if bytes_starts_with($signature,string_to_bytes("SSHSIG")) then
+    $armour = re_replace(base64_encode($signature),'(.{70})',"$1\n")
+    write_atomic($sig_path,"-----BEGIN SSH SIGNATURE-----\n" .. trim($armour) .. "\n-----END SSH SIGNATURE-----\n",{mode:0o600})
+  end
   check_release_signature($path,$trust,$revoked)
   try
     check_release_signature($path,$trust,$current)
@@ -1254,29 +1269,32 @@ fn test_bootstrap_revocation($base)
   $allowed = "release@mixviu namespaces=\"mixviu-release\" " .. $pub .. "\n"
   write_file($sums,"fixture\n")
   run_argv_must(["ssh-keygen","-Y","sign","-f",$key,"-n","mixviu-release",$sums])
-  for $revocations in ["# no revocations\n",$pub .. "\n"]
-    $download_fixture = fn($url,$path)
-      if starts_with($url,release_url($version)) then
-        $name = basename($url)
-        $text = if $name == "revoked_signers" then "# release predates revocation\n" else read_file($base .. "/" .. $name) end
-      else
-        $text = $revocations
-      end
-      write_file($path,$text)
-    end
+  $armoured = lines(trim(read_file($sums .. ".sig")))
+  $binary = base64_decode(join(slice($armoured,1,-1),""))
+  if not bytes_starts_with($binary,string_to_bytes("SSHSIG")) then raise("TEST","Expected a raw SSHSIG fixture") end
+  write_file($base .. "/revoked_signers","# release predates revocation\n")
+  $download_fixture = fn($url,$path)
+    $name = if starts_with($url,release_url($version)) then basename($url) else "current_revocations" end
+    fetch_verification("file://" .. $base .. "/" .. $name,$path,"file")
+  end
+  for $case in [{binary:false,revoked:false},{binary:true,revoked:false},{binary:true,revoked:true}]
+    if $case.binary then write_file($sums .. ".sig",$binary) end
+    write_file($base .. "/current_revocations",if $case.revoked then $pub .. "\n" else "# no revocations\n" end)
     $blocked = false
     try
       $verification = verify_bootstrap_release({state:$base},$version,$allowed,$download_fixture)
-      if stat($verification.trust).perm != 0o600 then raise("TEST","staged bootstrap key permissions") end
+      for $file in ["allowed_signers","revoked_signers","SHA256SUMS","SHA256SUMS.sig","current_revocations"]
+        if stat($verification.metadata($file)).perm != 0o600 then raise("TEST","staged bootstrap permissions for " .. $file) end
+      end
     catch $message,$error
       if $error.code != "QUICKSTART_REFUSAL" or not starts_with($message,"SIGNATURE:") or not contains($message,"Download the current mix-static") then
         raise($error.code,$message)
       end
       $blocked = true
     end
-    if $blocked != ($revocations == $pub .. "\n") then raise("TEST","bootstrap revocation result differs from current list") end
+    if $blocked != $case.revoked then raise("TEST","bootstrap revocation result differs from current list") end
   end
-  print("Bootstrap key and current revocation tests PASS")
+  print("Bootstrap armoured and binary signature downloads and current revocation tests PASS")
 end
 
 -- The public command prints expected refusals once on stderr. Unexpected
@@ -1398,12 +1416,11 @@ try
   -- the plan; it makes no directories and downloads nothing.
   $g = getopt(args(), {help:{}, yes:{}, "dry-run":{}, version:{arg:true}, "test-root":{arg:true},
     "release-dir":{arg:true}, "trust-file":{arg:true}, "headless-host":{}, scale:{arg:true}})
-  $usage = "sudo ./mix-static try-mixviu.mix [--yes] [--dry-run] [--version V] [--headless-host] [--scale N] [--release-dir DIR --trust-file FILE] [start|stop|status|remove]"
+  $usage = $trial_command .. " [--yes] [--dry-run] [--version V] [--headless-host] [--scale N] [--release-dir DIR --trust-file FILE] [start|stop|status|remove]"
   $action = $g.rest[0] ?? "start"
   if len($g.errors) != 0 or len($g.rest)>1 or not contains(["start","stop","status","remove"],$action) then refuse("USAGE",$usage) end
   if $g.opts.help then
     print($usage)
-    print("  With the embedded bootstrap, use sudo ./mix-static try with the same options.")
     print("  --scale N   Output scale from 0.5 to 4 (decimals allowed). The first start otherwise estimates it from the display.")
     print("              The trial saves the scale. Changing it on start restarts the session using the existing install.")
     exit(0)

@@ -49,7 +49,46 @@ fn try_runs_the_embedded_help_and_dry_run() {
         let file = run(&script);
         assert!(embedded.status.success(), "{embedded:?}");
         assert!(String::from_utf8_lossy(&embedded.stdout).contains(expected));
-        assert_eq!(embedded, file);
+        assert_eq!(embedded.status, file.status);
+        assert_eq!(embedded.stderr, file.stderr);
+        if args[0] == "--help" {
+            let embedded_help = String::from_utf8(embedded.stdout).unwrap();
+            let file_help = String::from_utf8(file.stdout).unwrap();
+            let options = embedded_help
+                .strip_prefix("sudo ./mix-static try ")
+                .unwrap();
+            assert_eq!(
+                file_help.strip_prefix("sudo ./mix-static try-mixviu.mix "),
+                Some(options)
+            );
+        } else {
+            assert_eq!(embedded.stdout, file.stdout);
+        }
         assert!(!root.join("var").exists());
     }
+}
+
+#[cfg(feature = "quickstart")]
+#[test]
+fn try_help_skips_the_configured_prelude_when_requested() {
+    let etc = tempfile::tempdir().unwrap();
+    std::fs::write(etc.path().join("prelude.mix"), "print(\"prelude loaded\")\n").unwrap();
+    let run = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_mix"))
+            .args(flags)
+            .args(["try", "--help"])
+            .env("MIX_ETC", etc.path())
+            .output()
+            .unwrap()
+    };
+
+    let with_prelude = run(&[]);
+    assert!(with_prelude.status.success(), "{with_prelude:?}");
+    let with_prelude = String::from_utf8(with_prelude.stdout).unwrap();
+    let help = with_prelude.strip_prefix("prelude loaded\n").unwrap();
+    assert!(help.starts_with("sudo ./mix-static try "));
+
+    let without_prelude = run(&["--no-prelude"]);
+    assert!(without_prelude.status.success(), "{without_prelude:?}");
+    assert_eq!(without_prelude.stdout, help.as_bytes());
 }

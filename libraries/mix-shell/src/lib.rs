@@ -2900,7 +2900,7 @@ fn real_main() -> i32 {
             }
             "try" => {
                 #[cfg(feature = "quickstart")]
-                return quickstart::run(&args[i + 1..]);
+                return quickstart::run(&args[i + 1..], no_prelude);
                 #[cfg(not(feature = "quickstart"))]
                 {
                     eprintln!(

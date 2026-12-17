@@ -6,7 +6,7 @@ use mix::value::Value;
 const SCRIPT: &str = include_str!("../../../share/quickstart/try-mixviu.mix");
 const ALLOWED_SIGNERS: &str = include_str!("../../../etc/release/allowed_signers");
 
-pub(super) fn run(args: &[String]) -> i32 {
+pub(super) fn run(args: &[String], no_prelude: bool) -> i32 {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(error) => {
@@ -21,7 +21,7 @@ pub(super) fn run(args: &[String]) -> i32 {
         SCRIPT,
         Some("<mix-static try>"),
         args,
-        false,
+        no_prelude,
         Some(provenance),
         &[
             (

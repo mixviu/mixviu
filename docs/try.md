@@ -12,7 +12,9 @@ support claim. The commands below are the release procedure users will follow.
 - **What you need:** a recent x86_64 Linux desktop with systemd, Wayland, a
   GPU and 12 GiB free under `/var/lib`.
 - **Three steps:** download `mix-static`, match its SHA-256 checksum against
-  `SHA256SUMS` on the same GitHub release, then run `sudo ./mix-static try`.
+  the value on the independently hosted [MixViu release-key page](https://mixviu.ai/release-key/),
+  then run `sudo ./mix-static try`. If the checksum for your release has yet
+  to be published there, follow the [signature procedure](#verify-the-bootstrap-and-standalone-script-with-the-release-signature) under Advanced.
   The bootstrap prints every host path it will change and asks for one `yes`.
 - **Only looking?** Add `--dry-run`: it checks and prints, and changes nothing.
 - **Switch:** **Ctrl+Alt+F2** (or the key the script prints) for MixViu, and
@@ -30,8 +32,11 @@ The host keeps its desktop; Arch and MixViu live in one removable machine.
 
 1. Download the `mix-static-…-x86_64-linux` file from a [GitHub release](https://github.com/mixviu/mixviu/releases) and save it as `mix-static`.
 2. Run `sha256sum mix-static` and compare the full value with the entry for
-   the original filename in `SHA256SUMS` on that same GitHub release. Stop if
-   the values differ.
+   the exact release tag and original asset filename on the independently
+   hosted [MixViu release-key page](https://mixviu.ai/release-key/). Stop if the
+   values differ. If that page has yet to list the checksum for your asset,
+   follow the [signature procedure](#verify-the-bootstrap-and-standalone-script-with-the-release-signature)
+   under Advanced before running the binary.
 3. Make the file executable and start the trial.
 
 ```text
@@ -69,6 +74,7 @@ independently at <https://mixviu.ai/release-key/>, and keep both trust files
 beside the script. Download the four files from the same release and verify
 the manifest signature and the exact checksum entries for both downloads.
 Run these commands in your existing shell, stopping if any verification fails.
+For another version, use its release tag and exact asset filename throughout.
 
 ```text
 curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/mix-static-1.0.0-preview.1-x86_64-linux https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/try-mixviu.mix https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS.sig
@@ -76,8 +82,10 @@ ssh-keygen -Y verify -f allowed_signers -r revoked_signers -I release@mixviu -n 
 test "$(grep -cE '^[0-9a-f]{64}  mix-static-1\.0\.0-preview\.1-x86_64-linux$' SHA256SUMS)" = 1 && test "$(grep -cE '^[0-9a-f]{64}  try-mixviu\.mix$' SHA256SUMS)" = 1 && grep -E '^[0-9a-f]{64}  (mix-static-1\.0\.0-preview\.1-x86_64-linux|try-mixviu\.mix)$' SHA256SUMS > try.SHA256SUMS && sha256sum -c try.SHA256SUMS
 chmod +x mix-static-1.0.0-preview.1-x86_64-linux
 mv mix-static-1.0.0-preview.1-x86_64-linux mix-static
-sudo ./mix-static try-mixviu.mix
+sudo ./mix-static try
 ```
+
+To use the verified standalone script, run `sudo ./mix-static try-mixviu.mix`.
 
 ### What the script verifies and installs
 
