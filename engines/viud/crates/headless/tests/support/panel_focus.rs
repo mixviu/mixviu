@@ -539,7 +539,7 @@ fn native_contact_input_preserves_pending_pin_focus_on_the_panel() {
         )
     };
     let before = focus();
-    let reporter = Reporter::named(&bus, "panel-contact-preservation-reporter");
+    let reporter = Reporter::named(&bus, "panel-preservation-reporter");
     let args = |extra: Value| {
         let mut args = json!({"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom"});
         args.as_object_mut()
