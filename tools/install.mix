@@ -125,7 +125,15 @@ try
   if link_target($versions) != nil then raise("PREFIX", "version directory is a symlink; choose a new prefix") end
   $managed = managed($p)
   if (is_dir($p) or is_file($p) or link_target($p) != nil) and not $managed then raise("PREFIX", "existing prefix is unmanaged; choose a new prefix") end
-  $previous = if $managed then load_data($p .. "/.mixviu-install") else {} end
+  $previous = {}
+  if $managed then
+    $receipt = $p .. "/.mixviu-install"
+    try
+      $previous = load_data($receipt)
+    catch $message
+      raise("RECEIPT", "cannot read or parse " .. $receipt .. ". Restore a valid receipt and rerun with an explicit --profile, or choose a new --prefix.")
+    end
+  end
   $profile = $g.opts.profile ?? (if $with_indexd then $previous.profile ?? "server" else "server" end)
   if not contains(["server","desktop"],$profile) then raise("PROFILE", "use server or desktop") end
   $v = $g.opts.version ?? "latest"
@@ -135,7 +143,7 @@ try
   $link_mix = $p == "/opt/mix" and uid() == 0
   if $link_mix and is_file("/usr/local/bin/mix") and link_target("/usr/local/bin/mix") != "/opt/mix/bin/mix" then raise("LINK", "refusing to replace unrelated /usr/local/bin/mix") end
   if $managed and not $with_indexd and ($previous.indexd == true or exists($p .. "/bin/indexd",{follow_symlinks:false})) then
-    eprint("WARNING: The current install has indexd. This upgrade can remove it from the active prefix. To keep indexd, run mix install.mix --with-indexd with your install options.")
+    eprint("WARNING: The current install has indexd. This upgrade can remove it from the active prefix. To keep indexd, run\n  mix install.mix --with-indexd --prefix " .. shell_quote($p) .. " --profile " .. $profile)
     if not $g.opts.yes and run_stream(["test","-t","0"]) != 0 then
       raise("INDEXD", "pass --yes to confirm this upgrade without --with-indexd when running non-interactively")
     end
