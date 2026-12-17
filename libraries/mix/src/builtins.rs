@@ -7053,6 +7053,7 @@ pub(crate) fn exec_argv(
     }
     flush()?;
     crate::exec_replace::replace(&mut command, opts.cwd.as_deref()).map_err(|failure| {
+        let errno = failure.error.raw_os_error();
         let mut message = format!("exec_argv: {}", exec_io_message(&failure.error));
         for (phase, error) in failure.rollback {
             message.push_str(&format!(
@@ -7060,7 +7061,13 @@ pub(crate) fn exec_argv(
                 exec_io_message(&error)
             ));
         }
-        MixError::structured("EXEC_FAILED", message)
+        let mut details = indexmap::IndexMap::new();
+        if let Some(errno) = errno {
+            details.insert("errno".to_string(), Value::Number(f64::from(errno)));
+        }
+        MixError::Structured(Box::new(
+            crate::error::ErrorInfo::new("EXEC_FAILED", message).with_details(Value::map(details)),
+        ))
     })?;
     unreachable!("successful exec never returns")
 }
