@@ -1263,7 +1263,11 @@ fn fixture_releases_file_descriptors() {
     const CHILD: &str = "MAILD_JMAP_FD_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "fixture_releases_file_descriptors", "--nocapture"])
+            .args([
+                "--exact",
+                "fixture_releases_file_descriptors",
+                "--nocapture",
+            ])
             .env(CHILD, "1")
             .output()
             .unwrap();

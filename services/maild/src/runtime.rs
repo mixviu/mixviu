@@ -414,9 +414,7 @@ pub async fn build_runtime_with_sockets(
     )?;
     accounts_store_lock
         .set(accounts_runtime.store().clone())
-        .map_err(|_| {
-            anyhow::anyhow!("accounts_store_lock already populated (double-register?)")
-        })?;
+        .map_err(|_| anyhow::anyhow!("accounts_store_lock already populated (double-register?)"))?;
     // the props contract Phase 3 — `maild.engine_config` singleton.
     let engine_config_runtime =
         props::engine_config::register(&mut props_router, &props_store, engine_lock.clone())?;
@@ -551,9 +549,7 @@ pub async fn build_runtime_with_sockets(
         props::aliases::register(&mut props_router, &props_store, accounts_runtime.clone())?;
     aliases_store_lock
         .set(aliases_runtime.store().clone())
-        .map_err(|_| {
-            anyhow::anyhow!("aliases_store_lock already populated (double-register?)")
-        })?;
+        .map_err(|_| anyhow::anyhow!("aliases_store_lock already populated (double-register?)"))?;
     // Best-effort alias/account reconciliation diagnostic — surfaces any
     // shadow (alias key is also an account) or dangling (target not an
     // account) row a concurrent-write race could have left, so it can't
