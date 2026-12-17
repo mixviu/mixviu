@@ -4,10 +4,29 @@ This path is awaiting a signed release containing `mix-static` and physical
 display tests on Arch and a non-Arch host. It is not yet a verified hardware
 support claim. The commands below are the release procedure users will follow.
 
+## In short
+
+- **What it does:** puts Arch and MixViu into one removable machine on your
+  disk and starts a MixViu desk on a spare virtual terminal. Your own desktop
+  keeps running; you switch between the two with a key.
+- **What you need:** a recent x86_64 Linux desktop with systemd, Wayland, a
+  GPU and 12 GiB free under `/var/lib`.
+- **Three steps:** download four files from one release, verify them against
+  the release key, then run `sudo ./mix-static try-mixviu.mix`. The script
+  prints every host path it will change and asks for one `yes`.
+- **Only looking?** Add `--dry-run`: it checks and prints, and changes nothing.
+- **Switch:** **Ctrl+Alt+F2** (or the key the script prints) for MixViu, and
+  the printed return key for your own desktop.
+- **Remove it:** `sudo ./mix-static try-mixviu.mix remove`.
+
+## What you need
+
 Use a recent x86_64 Linux desktop booted with systemd, a Wayland login, GPU
 with a DRM card and render node, keyboard, and a free VT between 2 and 6.
 Allow 12 GiB under `/var/lib`. No Proxmox or preinstalled MixViu image is needed.
 The host keeps its desktop; Arch and MixViu live in one removable machine.
+
+## Download, verify and run
 
 1. Download the static Mix bootstrap and trust files from the same release.
    Follow [the release-key verification](install.md) first: pin
@@ -33,6 +52,27 @@ will change and asks for one `yes`. `--dry-run` only checks and prints;
 install command, then stops. It never installs host packages. os-release does
 not consistently contain release dates; an unknown age produces a warning.
 
+## Using it
+
+The script prints the selected VT and your return VT. Use **Ctrl+Alt+F2**
+(or the printed function key) for MixViu and the printed return key for your
+host desktop. It switches once on start; the host Wayland session keeps its VT.
+From the host terminal:
+
+```text
+sudo ./mix-static try-mixviu.mix status
+sudo ./mix-static try-mixviu.mix stop
+sudo ./mix-static try-mixviu.mix start
+sudo ./mix-static try-mixviu.mix remove
+```
+
+## Advanced
+
+Everything below is detail: what the script checks, what runs inside the
+machine, and how to adjust or diagnose it. You do not need it for a first try.
+
+### What the script verifies and installs
+
 It verifies the official Arch bootstrap with GnuPG/WKD and the pinned primary
 fingerprint `3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C`, then initialises Arch's
 keyring and updates only the new machine. See [Arch's verification
@@ -40,6 +80,8 @@ instructions](https://archlinux.org/download/). It verifies the MixViu release
 with the pinned OpenSSH trust files and reuses the desktop installer in Arch.
 Allow time for downloads and package installation. Failed runs keep their
 progress for a retry or removal.
+
+### What runs in the trial
 
 The trial starts the desktop release's session target, including the shell,
 settings, wallpaper, notifications, private D-Bus session and PipeWire audio.
@@ -57,6 +99,8 @@ full-frame capture shows more than one colour with the pointer excluded.
 If either check fails, the script prints the failing check and the guest
 journal command.
 
+### Display scale
+
 On the first start, the trial estimates output scale from connected displays'
 DRM modes and EDID sizes. A single scale applies to all outputs, so it uses
 the highest estimate. It aims for roughly 96 logical DPI in quarter steps
@@ -73,22 +117,14 @@ changes the guest session environment and restarts a running desktop session
 using the existing installation. Include your original release and host
 options when rerunning `start`.
 
+### Browser
+
 No browser is preinstalled. Setup installs `gtk3` and `alsa-lib` inside the
 machine so Firefox's one-click Install can work. The dry run prints a dated
 estimate of their extra download against the desktop baseline with an empty
 package cache. Firefox is one click away under Applications, Other.
 
-The script prints the selected VT and your return VT. Use **Ctrl+Alt+F2**
-(or the printed function key) for MixViu and the printed return key for your
-host desktop. It switches once on start; the host Wayland session keeps its VT.
-From the host terminal:
-
-```text
-sudo ./mix-static try-mixviu.mix status
-sudo ./mix-static try-mixviu.mix stop
-sudo ./mix-static try-mixviu.mix start
-sudo ./mix-static try-mixviu.mix remove
-```
+### The VT, removal and diagnostics
 
 The trial masks the host getty and autovt units on its VT at runtime. Stop
 releases those masks. The trial refuses a persistent override for that VT
@@ -104,6 +140,8 @@ sudo journalctl -D /var/lib/machines/mixviu-try/var/log/journal -b 0 --no-pager 
   -u 'session@*.target' -u 'viud@*.service' -u 'noded@*.service' -u 'seatd@*.service'
 ```
 
+### Isolation and devices
+
 The machine shares the host network namespace for outbound connections and
 runs no network services. The quickstart masks network and clock services
 before boot, drops network administration and other host-sensitive
@@ -113,12 +151,14 @@ It binds DRM, input, the selected VT, udev metadata and optional sound devices.
 Seatd handles the seat; PipeWire and WirePlumber run in the machine. Device
 sharing requires privileges: this is for trusted software, not hostile apps.
 
+### Not covered
+
 ARM, X11-only hosts, missing VTs, nested desktops and proprietary GPU
 driver compatibility are not covered. Audio, hotplug, suspend and switching
 back still require the physical test matrix. Recent distro versions are the
 target, not a guarantee from the host distro's name alone.
 
-## Testing an unpublished build
+### Testing an unpublished build
 
 Use a lab release set and its independently trusted `allowed_signers`. From
 the directory containing both, check the signature and the stamped files
