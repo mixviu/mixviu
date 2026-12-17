@@ -56,7 +56,7 @@ fn multiline_page_keys_follow_event_modifiers_and_focus() {
             .cursor
             .char_range()
             .unwrap();
-        (range.primary.index, range.secondary.index)
+        (range.primary.index.0, range.secondary.index.0)
     };
     assert_eq!(selection(), (2, 1));
 

@@ -71,26 +71,6 @@ fn page_key_range(
     })
 }
 
-#[cfg(test)]
-mod page_key_tests {
-    use super::*;
-
-    #[test]
-    fn multiline_page_keys_move_or_extend_in_character_indices() {
-        let range = CCursorRange::two(CCursor::new(2), CCursor::new(1));
-        for (text, key, shift, expected) in [
-            ("first\nlast", egui::Key::PageUp, false, (0, 0)),
-            ("first\nlast", egui::Key::PageDown, false, (10, 10)),
-            ("first\nlast", egui::Key::PageDown, true, (10, 2)),
-            ("", egui::Key::PageDown, false, (0, 0)),
-            ("é\nλ", egui::Key::PageDown, false, (3, 3)),
-        ] {
-            let next = page_key_range(range, text, key, shift).unwrap();
-            assert_eq!((next.primary.index, next.secondary.index), expected);
-        }
-    }
-}
-
 pub(crate) fn focus_key() -> Id {
     // In the pinned toolkit Id::new is a deterministic hash (and delegates
     // to Id::unique). Keep one explicit key for the writer and readback.
@@ -2618,6 +2598,26 @@ fn label_text(ui: &egui::Ui, widget: &Widget, value: &Value) -> egui::RichText {
 #[cfg(test)]
 #[path = "row_motion_tests.rs"]
 mod row_motion_tests;
+
+#[cfg(test)]
+mod page_key_tests {
+    use super::*;
+
+    #[test]
+    fn multiline_page_keys_move_or_extend_in_character_indices() {
+        let range = CCursorRange::two(CCursor::new(2), CCursor::new(1));
+        for (text, key, shift, expected) in [
+            ("first\nlast", egui::Key::PageUp, false, (0, 0)),
+            ("first\nlast", egui::Key::PageDown, false, (10, 10)),
+            ("first\nlast", egui::Key::PageDown, true, (10, 2)),
+            ("", egui::Key::PageDown, false, (0, 0)),
+            ("é\nλ", egui::Key::PageDown, false, (3, 3)),
+        ] {
+            let next = page_key_range(range, text, key, shift).unwrap();
+            assert_eq!((next.primary.index.0, next.secondary.index.0), expected);
+        }
+    }
+}
 
 #[cfg(test)]
 mod unit_slider_tests {
