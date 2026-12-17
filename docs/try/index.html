@@ -29,6 +29,10 @@ mv mix-static-1.0.0-preview.1-x86_64-linux mix-static
 -- directory. No host packages, user files, boot services or firewall changes.
 -- Downloaded files must pass the signed release checks before running this.
 
+-- The guest&#x27;s own `mix` user. Its home exists only inside the nspawn guest
+-- root; it is never a host or operator path.
+$GUEST_HOME = &quot;/home/mix&quot;
+
 fn refuse($code,$message)
   raise(&quot;QUICKSTART_REFUSAL&quot;,$code .. &quot;: &quot; .. $message)
 end
@@ -733,9 +737,9 @@ fn guest_session_dirs($vt)
   return [
     {path:&quot;/var/lib/mix&quot;,mode:0o700},{path:&quot;/var/lib/mix/session/&quot; .. to_string($vt),mode:0o700},
     {path:&quot;/var/lib/mix/portald&quot;,mode:0o700},{path:&quot;/etc/mix/settingsd&quot;,mode:0o700},
-    {path:&quot;/home/mix/.config&quot;,mode:0o700},{path:&quot;/home/mix/.config/mix&quot;,mode:0o700},
-    {path:&quot;/home/mix/.config/mix/scenes&quot;,mode:0o700},{path:&quot;/home/mix/.local&quot;,mode:0o700},
-    {path:&quot;/home/mix/.local/share&quot;,mode:0o700},
+    {path:$GUEST_HOME .. &quot;/.config&quot;,mode:0o700},{path:$GUEST_HOME .. &quot;/.config/mix&quot;,mode:0o700},
+    {path:$GUEST_HOME .. &quot;/.config/mix/scenes&quot;,mode:0o700},{path:$GUEST_HOME .. &quot;/.local&quot;,mode:0o700},
+    {path:$GUEST_HOME .. &quot;/.local/share&quot;,mode:0o700},
     {path:$session,mode:0o711},{path:$session .. &quot;/desktop&quot;,mode:0o700},
     {path:$session .. &quot;/dbus&quot;,mode:0o700},{path:$session .. &quot;/noded&quot;,mode:0o711},
     {path:$session .. &quot;/audio&quot;,mode:0o700}
@@ -750,7 +754,7 @@ fn prepare_session_dirs($root,$vt,$uid,$gid)
     if $st.perm != $row.mode then chmod($path,$row.mode) end
     if $st.uid != $uid or $st.gid != $gid then chown($path,$uid,$gid) end
   end
-  $preferences = guest_path($root,&quot;/home/mix/.config/mix/preferences.json&quot;,false)
+  $preferences = guest_path($root,$GUEST_HOME .. &quot;/.config/mix/preferences.json&quot;,false)
   if not exists($preferences,{follow_symlinks:false}) then
     write_atomic($preferences,json_encode({scene_host:true,scene_service:&quot;shell&quot;,workspaces_count:4,cursor_sensitivity:1}),{mode:0o600})
   end
@@ -804,12 +808,12 @@ fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale)
   mkdir(guest_path($root,&quot;/etc/mix/session&quot;),{parents:true})
   write_file(guest_path($root,&quot;/etc/hostname&quot;),&quot;mixviu-try\n&quot;)
   write_file(guest_path($root,&quot;/etc/mix/node.conf.mix&quot;),data_encode({node:&quot;try&quot;,mesh:&quot;example.internal&quot;,noded:{account:&quot;mix&quot;,listen:[],unix_socket:$session .. &quot;/noded/bus.sock&quot;}},true))
-  $envtext = join([&quot;PATH=/opt/mix/bin:/usr/bin&quot;, &quot;HOME=/home/mix&quot;, &quot;MIX_PREFIX=/opt/mix&quot;, &quot;MIX_ETC=/etc/mix&quot;, &quot;MIX_VAR=/var/lib/mix&quot;, &quot;MIX_RUN=&quot; .. $session,
+  $envtext = join([&quot;PATH=/opt/mix/bin:/usr/bin&quot;, &quot;HOME=&quot; .. $GUEST_HOME, &quot;MIX_PREFIX=/opt/mix&quot;, &quot;MIX_ETC=/etc/mix&quot;, &quot;MIX_VAR=/var/lib/mix&quot;, &quot;MIX_RUN=&quot; .. $session,
     &quot;MIX_SHARE=/opt/mix/share&quot;, &quot;MIX_NODE_CONFIG=/etc/mix/node.conf.mix&quot;, &quot;MIX_NODED_URL=unix://&quot; .. $session .. &quot;/noded/bus.sock&quot;,
     &quot;XDG_RUNTIME_DIR=&quot; .. $session .. &quot;/desktop&quot;, &quot;XDG_SESSION_TYPE=wayland&quot;, &quot;XDG_CURRENT_DESKTOP=MixViu&quot;,
-    &quot;XDG_CONFIG_HOME=/home/mix/.config&quot;, &quot;XDG_DATA_HOME=/home/mix/.local/share&quot;, &quot;XDG_DATA_DIRS=/opt/mix/share:/usr/share&quot;,
-    &quot;SCENES_DIR=/home/mix/.config/mix/scenes&quot;, &quot;SCENES_TEMPLATES=/opt/mix/share/scenes&quot;, &quot;SCENE_HOST=shell&quot;,
-    &quot;WAYLAND_DISPLAY=wayland-mix&quot;, &quot;MIX_VIUD_XWAYLAND=0&quot;, &quot;MIX_VIUD_OUTPUT_SCALE=&quot; .. to_string($scale), &quot;MIX_VIUD_CONFIG=/home/mix/.config/mix/viud.json&quot;,
+    &quot;XDG_CONFIG_HOME=&quot; .. $GUEST_HOME .. &quot;/.config&quot;, &quot;XDG_DATA_HOME=&quot; .. $GUEST_HOME .. &quot;/.local/share&quot;, &quot;XDG_DATA_DIRS=/opt/mix/share:/usr/share&quot;,
+    &quot;SCENES_DIR=&quot; .. $GUEST_HOME .. &quot;/.config/mix/scenes&quot;, &quot;SCENES_TEMPLATES=/opt/mix/share/scenes&quot;, &quot;SCENE_HOST=shell&quot;,
+    &quot;WAYLAND_DISPLAY=wayland-mix&quot;, &quot;MIX_VIUD_XWAYLAND=0&quot;, &quot;MIX_VIUD_OUTPUT_SCALE=&quot; .. to_string($scale), &quot;MIX_VIUD_CONFIG=&quot; .. $GUEST_HOME .. &quot;/.config/mix/viud.json&quot;,
     &quot;DBUS_SESSION_BUS_ADDRESS=unix:path=&quot; .. $session .. &quot;/dbus/bus&quot;, &quot;SEATD_SOCK=/run/seatd.sock&quot;,
     &quot;PIPEWIRE_RUNTIME_DIR=&quot; .. $audio, &quot;PULSE_SERVER=unix:&quot; .. $audio .. &quot;/pulse-native&quot;, &quot;&quot;],&quot;\n&quot;)
   write_file(session_env_path($root,$vt),$envtext)
@@ -1133,7 +1137,7 @@ fn test_guest_resume($base,$catalogue)
     end
   end
   if stat($p.root .. &quot;/state&quot;).uid != $owner then raise(&quot;TEST&quot;,&quot;guest-absolute state link did not resolve inside the guest&quot;) end
-  $prefs = $p.root .. &quot;/home/mix/.config/mix/preferences.json&quot;
+  $prefs = $p.root .. $GUEST_HOME .. &quot;/.config/mix/preferences.json&quot;
   if stat($prefs).uid != $owner or not json_parse(read_file($prefs)).scene_host then raise(&quot;TEST&quot;,&quot;guest preferences did not enable the desk scene host&quot;) end
   print(&quot;Desktop session parity, state ownership and XWayland policy tests PASS&quot;)
 
