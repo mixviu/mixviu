@@ -2873,8 +2873,16 @@ impl ProviderWindow {
             self.host.session_appearance = Some(snapshot["appearance"].clone());
             self.session = snapshot.clone();
         }
-        while let Some(request) = self.requests.pop_front() {
-            self.host.request(request, &ctx);
+        // A command sent in the same step as `files.view` arrives before the
+        // provider's first frame. Hold it until the app is ready instead of
+        // refusing it NOT_READY; a startup error releases the queue so each
+        // caller gets the host's refusal rather than a timeout.
+        if !self.host.ready && self.host.error.is_empty() {
+            self.requests.retain(|r| !r.reply.is_closed());
+        } else {
+            while let Some(request) = self.requests.pop_front() {
+                self.host.request(request, &ctx);
+            }
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closed {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
