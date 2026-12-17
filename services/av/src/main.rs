@@ -99,6 +99,7 @@ fn encode_alternative(
 }
 
 fn main() -> ExitCode {
+    buildinfo::exit_on_version!();
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     let Some(command) = command.as_deref().and_then(|s| s.to_str()) else {
@@ -128,15 +129,6 @@ fn main() -> ExitCode {
     let flags: &[&str] = match command {
         "--help" | "help" if args.is_empty() => {
             let _ = writeln!(io::stdout().lock(), "{USAGE}");
-            return ExitCode::SUCCESS;
-        }
-        "--version" if args.is_empty() => {
-            let _ = writeln!(
-                io::stdout().lock(),
-                "av {} ({})",
-                env!("CARGO_PKG_VERSION"),
-                env!("CARGO_PKG_LICENSE")
-            );
             return ExitCode::SUCCESS;
         }
         "render" => &["--out", "--cpu", "--mem"],
