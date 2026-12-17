@@ -202,14 +202,18 @@ fn field(
         if let Some(rows) = crate::widgets::whole(&options["rows"]) {
             edit = edit.desired_rows(rows as usize);
         }
-        let response = ui
-            .add_enabled(
-                options["enabled"] != false,
-                edit.id(id)
-                    .desired_width(ui.available_width())
-                    .hint_text(text(options, "placeholder")),
-            )
-            .accessible_name(name);
+        let enabled = options["enabled"] != false;
+        let edit = edit
+            .id(id)
+            .desired_width(ui.available_width())
+            .hint_text(text(options, "placeholder"));
+        let response = if multiline && enabled {
+            let output = edit.show(ui);
+            crate::widgets::multiline_page_keys(ui, output, buffer)
+        } else {
+            ui.add_enabled(enabled, edit)
+        }
+        .accessible_name(name);
         focus.owned.insert(response.id);
         // A new ScrollArea measures its body with disabled responses. The
         // authored enabled flag still identifies the opening focus target;
