@@ -736,28 +736,50 @@ async fn static_site_serves_mix_sources_as_utf8_text() {
     std::fs::write(root.join("blob.bin"), b"\x00\x01").unwrap();
     let app = build_router(node);
     for path in ["/shot.mix", "/site.conf.mix", "/apps.mx"] {
-        let response = app.clone().oneshot(req("site-a.example", path)).await.unwrap();
+        let response = app
+            .clone()
+            .oneshot(req("site-a.example", path))
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{path}");
-        assert_eq!(response.headers()["content-type"], "text/plain; charset=utf-8", "{path}");
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/plain; charset=utf-8",
+            "{path}"
+        );
         assert_eq!(response.headers()["x-content-type-options"], "nosniff");
     }
     // A precompressed sibling keeps its encoding and still gets the text type.
     let mut request = req("site-a.example", "/site.conf.mix");
-    request.headers_mut().insert("accept-encoding", "br".parse().unwrap());
+    request
+        .headers_mut()
+        .insert("accept-encoding", "br".parse().unwrap());
     let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.headers()["content-encoding"], "br");
-    assert_eq!(response.headers()["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/plain; charset=utf-8"
+    );
     assert_eq!(body_bytes(response).await, b"brotli-mix");
     // Other unknown types are untouched.
-    let response = app.oneshot(req("site-a.example", "/blob.bin")).await.unwrap();
-    assert_eq!(response.headers()["content-type"], "application/octet-stream");
+    let response = app
+        .oneshot(req("site-a.example", "/blob.bin"))
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/octet-stream"
+    );
 }
 
 #[test]
 fn static_site_text_types_only_rewrites_generic_mix_answers() {
     let octet = || {
         let mut h = HeaderMap::new();
-        h.insert("content-type", "application/octet-stream".parse().unwrap());
+        h.insert(
+            "content-type",
+            "application/octet-stream".parse().unwrap(),
+        );
         h
     };
     for (path, want) in [

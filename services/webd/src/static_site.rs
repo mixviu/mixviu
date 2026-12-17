@@ -98,7 +98,10 @@ pub(crate) fn text_types(path: &str, response: &mut HeaderMap) {
     }
     let generic = response
         .get(axum::http::header::CONTENT_TYPE)
-        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"application/octet-stream"));
+        .is_some_and(|v| {
+            v.as_bytes()
+                .eq_ignore_ascii_case(b"application/octet-stream")
+        });
     if generic {
         response.insert(
             axum::http::header::CONTENT_TYPE,
