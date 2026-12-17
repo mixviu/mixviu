@@ -16,7 +16,7 @@ stamp is checked by `cargo test -p mix --test man_pages`; ask
 ## The five things to get right first
 
 1. **Every variable has a `$` sigil** — `$x = 1`, never `x = 1`. A bare `x = 1` is read as a shell command (run the program `x` with args `=` and `1`).
-2. **Concatenation is `..`** — `"a" .. $x`, never `.` (that's field access). `+` happens to also join strings today, but `..` is the canonical form.
+2. **Concatenation is `..`** — `"a" .. $x`, never `.` (that's field access). Never build text with `+`: it is **addition**, and only joins when one side is not numeric, so `"4" + "5"` is the number `9`, not `"45"` (digit strings read from input, `chars()` or `split()` hit this silently). `..` always joins. See [operators](operators.md#-has-a-scalar-string-fallback--prefer--for-text).
 3. **Statements end at a newline or `;`.** Newlines are the readable script style; `;` is the compact `mix -c` / generated-source form.
 4. **`--` and `#` start a line comment.** No block comments (`/* */`).
 5. **Blocks close with `end`.** No `do` keyword.

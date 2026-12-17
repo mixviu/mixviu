@@ -141,6 +141,25 @@ print("answer is " .. $x .. "!")
 answer is 42!
 ```
 
+`+` is **not** a string join. It adds whenever both sides parse as decimal
+numbers (leading zeros, a sign, a decimal point, an exponent and surrounding
+spaces all count), so digit strings turn into arithmetic without any error:
+
+```mix
+$num = ""
+for $ch in chars("45")
+  $num = $num + $ch               -- "" + "4" joins, then "4" + "5" ADDS
+end
+print($num)
+print("4" .. "5")
+```
+```text
+9
+45
+```
+
+The full coercion rule is under [operators](operators.md#-has-a-scalar-string-fallback--prefer--for-text).
+
 `..` is the most robust way to build strings — it sidesteps the bare-`$name`
 interpolation trap entirely:
 
