@@ -51,18 +51,24 @@ fn try_runs_the_embedded_help_and_dry_run() {
         assert!(String::from_utf8_lossy(&embedded.stdout).contains(expected));
         assert_eq!(embedded.status, file.status);
         assert_eq!(embedded.stderr, file.stderr);
+        let embedded_stdout = String::from_utf8(embedded.stdout).unwrap();
+        let file_stdout = String::from_utf8(file.stdout).unwrap();
         if args[0] == "--help" {
-            let embedded_help = String::from_utf8(embedded.stdout).unwrap();
-            let file_help = String::from_utf8(file.stdout).unwrap();
-            let options = embedded_help
+            let options = embedded_stdout
                 .strip_prefix("sudo ./mix-static try ")
                 .unwrap();
             assert_eq!(
-                file_help.strip_prefix("sudo ./mix-static try-mixviu.mix "),
+                file_stdout.strip_prefix("sudo ./mix-static try-mixviu.mix "),
                 Some(options)
             );
         } else {
-            assert_eq!(embedded.stdout, file.stdout);
+            let file_hint = "To set a scale, run sudo ./mix-static try-mixviu.mix --version ";
+            let embedded_hint = "To set a scale, run sudo ./mix-static try --version ";
+            assert!(file_stdout.contains(file_hint));
+            assert_eq!(
+                embedded_stdout,
+                file_stdout.replacen(file_hint, embedded_hint, 1)
+            );
         }
         assert!(!root.join("var").exists());
     }

@@ -126,7 +126,7 @@ end
 fn scale_needs_restart($running,$saved,$env_scale,$scale)
   return $running and (($saved.scale_pending ?? false) or $env_scale != $scale)
 end
-fn show_scale($scale,$version,$source,$headless,$restart,$entrypoint="try-mixviu.mix")
+fn show_scale($scale,$version,$source,$headless,$restart,$entrypoint)
   print("  Output scale " .. to_string($scale.value) .. " (" .. $scale.note .. ")")
   if $scale.fallback ?? false then
     $command = "sudo ./mix-static " .. $entrypoint .. " --version " .. shell_quote($version)
@@ -379,7 +379,7 @@ fn show_source($source)
     print("WARNING: LOCAL RELEASE TEST. Using " .. $source.dir .. " with explicitly supplied trust file " .. $source.trust .. " instead of the published MixViu key.")
   end
 end
-fn offline_plan($base,$source,$version,$headless,$requested_scale)
+fn offline_plan($base,$source,$version,$headless,$requested_scale,$entry)
   $p = paths_for($base)
   check_paths($p)
   $os = os_release(read_file($base .. "/etc/os-release"))
@@ -389,7 +389,7 @@ fn offline_plan($base,$source,$version,$headless,$requested_scale)
   $vt = $progress.vt ?? select_vt($active,[])
   show_plan($p,$vt)
   $scale = choose_scale($requested_scale,$progress.scale,read_session_scale($p.root,$vt),$base .. "/sys/class/drm")
-  show_scale($scale,$version,$source,$headless,false)
+  show_scale($scale,$version,$source,$headless,false,$entry)
   show_source($source)
   if $headless then print("Headless host: the desk uses the physical GPU and VT directly") end
   if $source != nil then
@@ -417,7 +417,7 @@ fn fetch_verification($url,$path,$protocol="https")
     $r = run_argv(["curl","-q","--proto","=" .. $protocol,"--proto-redir","=https","--tlsv1.2","-fsSL","--retry","3",
       "--max-filesize",to_string($limit),"-o",$temp,$url],{timeout:60})
     if not $r.ok or stat($temp).size > $limit then
-      refuse("RELEASE","Could not fetch verification metadata from " .. $url .. ". " .. trim($r.stderr))
+      refuse("RELEASE","Could not fetch verification metadata from " .. $url .. ". " .. trim($r.stderr ?? ""))
     end
     rename($temp,$path)
   finally
@@ -1440,7 +1440,7 @@ try
   -- Offline fixture planning is read-only and cannot select a mutation path.
   if $g.opts["test-root"] != nil then
     if not ($g.opts["dry-run"] ?? false) then refuse("USAGE","Use ./mix-static " .. $entry .. " --dry-run --test-root /tmp/FIXTURE") end
-    offline_plan(fixture_root($g.opts["test-root"]),$source,$version,$headless,$requested_scale)
+    offline_plan(fixture_root($g.opts["test-root"]),$source,$version,$headless,$requested_scale,$entry)
     exit(0)
   end
   $p = paths_for("")
