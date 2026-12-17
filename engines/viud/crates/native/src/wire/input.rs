@@ -10,6 +10,9 @@ pub mod map;
 mod inventory;
 pub use inventory::snapshot as device_snapshot;
 
+#[cfg(feature = "test-support")]
+pub mod fixture;
+
 use crate::context::render::NativeRenderContext;
 use dispatcher::state::Dispatch;
 use dispatcher::wire::tablet as tbl;
@@ -74,6 +77,7 @@ fn handle_pad(state: &mut Loop, event: &TabletPadEvent) {
         TabletPadEvent::Ring(_) | TabletPadEvent::Strip(_) | TabletPadEvent::Dial(_) => Edge::Other,
         _ => return,
     };
+    let _input = pad_input_scope(&mut state.inner.comp, edge);
     world::comp::injection::note_human_activity(state);
     if blank::consume(state, edge) {
         return;
@@ -139,6 +143,22 @@ fn handle_pad(state: &mut Loop, event: &TabletPadEvent) {
         }
         _ => {}
     }
+}
+
+fn pad_input_scope(
+    comp: &mut world::comp::CompState,
+    edge: world::comp::blank::Edge,
+) -> world::comp::panels::input::Scope {
+    use world::comp::blank::{Edge, Hold};
+    use world::comp::panels::input::{Kind, Scope};
+    Scope::with_deliberation(
+        comp,
+        Kind::Revoke,
+        matches!(
+            edge,
+            Edge::Press(Hold::PadButton(_)) | Edge::Release(Hold::PadButton(_))
+        ),
+    )
 }
 
 fn pad_button_edge(button: u32, pressed: bool) -> world::comp::blank::Edge {
@@ -218,6 +238,7 @@ pub fn register(
     );
     event_loop
         .insert_source(libinput_source, move |event, _, state| {
+            let _input = world::comp::panels::input::Scope::device(&mut state.inner.comp, &event);
             inventory::observe(&event);
             let lifecycle = matches!(
                 &event,
@@ -392,6 +413,47 @@ pub(super) fn release_held(state: &mut world::state::Loop) {
 mod pad_blank_tests {
     use super::pad_button_edge;
     use world::comp::blank::{BlankPolicy, Edge};
+
+    #[test]
+    fn pad_buttons_invalidate_corner_clicks_through_the_special_event_route() {
+        use smithay::utils::SERIAL_COUNTER;
+        use world::comp::panels::{
+            CornerFocusClick,
+            input::{Kind, Scope},
+        };
+        let mut comp = world::comp::CompState::default();
+        let current = |comp: &world::comp::CompState, click: &CornerFocusClick| {
+            comp.panels.corner_is_current(
+                click,
+                world::comp::injection::SeatKind::Human,
+                None,
+                None,
+            )
+        };
+        for pressed in [true, false] {
+            let click = CornerFocusClick {
+                serial: SERIAL_COUNTER.next_serial(),
+                reporter: "shell".into(),
+                reporter_connection: None,
+                generation: None,
+                surface: "panel".into(),
+                owner: None,
+                layer: None,
+                claimed: false,
+            };
+            let _device = Scope::device(
+                &mut comp,
+                &super::InputEvent::<seat::inject::Injected>::Special(()),
+            );
+            {
+                let _ring = super::pad_input_scope(&mut comp, Edge::Other);
+                assert!(current(&comp, &click));
+            }
+            let _button = super::pad_input_scope(&mut comp, pad_button_edge(3, pressed));
+            assert_eq!(world::comp::panels::input::kind(), Some(Kind::Revoke));
+            assert!(!current(&comp, &click));
+        }
+    }
 
     #[test]
     fn paused_removals_then_resumed_additions_keep_each_device_once() {

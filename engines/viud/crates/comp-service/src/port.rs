@@ -1783,8 +1783,9 @@ fn dispatch_incoming(
                     ingress.request_input(op)
                 }
                 Request::Panel(mut op) => {
-                    // Only the broker's stamp names the holder service.
+                    // Only broker stamps identify the holder's registration.
                     op.sender.clone_from(&command.from);
+                    op.sender_connection = command.header("broker_connection").map(str::to_owned);
                     ingress.request_panel(op)
                 }
                 Request::Debug | Request::Ping | Request::Long(_) | Request::Read { .. } => {

@@ -72,7 +72,7 @@ pub fn blocks_window_focus(lp: &Loop) -> bool {
 
 /// The highest visible managed window on the current workspace (draw
 /// order), for the keyboard when the latch lets go.
-fn fallback(lp: &Loop) -> Option<WlSurface> {
+pub fn fallback(lp: &Loop) -> Option<WlSurface> {
     let comp = &lp.inner.comp;
     let current = comp.current_workspace();
     let order = lp.inner.drawable_order();
@@ -112,12 +112,17 @@ pub fn service(lp: &mut Loop) {
     match target {
         Some(surface) => {
             if keyboard.current_focus().as_ref() != Some(&surface) {
-                keyboard.set_focus(&mut lp.state, Some(surface), SERIAL_COUNTER.next_serial());
+                lp.state.focus_keyboard_guarded(
+                    &keyboard,
+                    Some(surface),
+                    SERIAL_COUNTER.next_serial(),
+                );
             }
         }
         None if was.is_some() && !super::session_lock::active(lp) => {
             let back = fallback(lp);
-            keyboard.set_focus(&mut lp.state, back, SERIAL_COUNTER.next_serial());
+            lp.state
+                .focus_keyboard_guarded(&keyboard, back, SERIAL_COUNTER.next_serial());
         }
         None => {}
     }

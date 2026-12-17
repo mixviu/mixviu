@@ -139,6 +139,15 @@ fn agent_seat_case()
   end
   check(($agent_corner.value ?? {}).seat == "agent", "corner event omitted agent identity")
   check($agent_corner.value.button == "left", "wrong corner click event")
+  $until = monotonic() + 5
+  while true
+    $truth = rpc("comp-headless", "viud.truth")
+    $panels = filter($truth.panels, fn($p) = $p.edge == "bottom" and $p.mode == "pinned")
+    $seats = rpc("comp-headless", "comp.props.get", {path:"input.seats"})
+    if len($panels) > 0 and $panels[0].id != nil and ($seats.agent.keyboard_focus ?? {}).id == $panels[0].id then break end
+    check(monotonic() < $until, "agent keyboard did not focus the pinned panel")
+    sleep(0.025)
+  end
   rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"right",action:"click"})
   $until = monotonic() + 5
   while rpc("shell", "shell.props.get").panels.bottom.mode != "docked"
