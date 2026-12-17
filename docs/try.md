@@ -66,6 +66,9 @@ sudo ./mix-static try remove
 
 ## Advanced
 
+Everything below is detail: what the script checks, what runs inside the
+machine, and how to adjust or diagnose it. You do not need it for a first try.
+
 ### Verify the bootstrap and standalone script with the release signature
 
 Follow [the release-key verification](install.md) first. Pin

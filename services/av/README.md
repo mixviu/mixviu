@@ -54,6 +54,12 @@ sets exact dimensions. `--strip` keeps the colour profile and `--srgb` converts
 to sRGB and drops the original profile. GIF conversions and slideshows use
 the image track only. Set `--loop 0` to repeat a GIF indefinitely.
 
+`av frames` and `av thumbs` publish numbered PNGs in batches of 64, with a
+final batch for any remaining frames. If decoding, encoding or publication
+fails, completed batches stay in the output directory and the current batch
+is cleaned up. Existing files are never overwritten. Use a fresh output
+directory to retry after a partial export.
+
 `av decode` can also write Y4M video and [frame hashes](FRAMEMD5.md). Video
 WebM requires one of those outputs. Audio WebM, including av's `.opus`
 files, and MP4 support `--wav` alone.
@@ -158,3 +164,14 @@ The timeline carries trims, fades, chapters and 48 kHz stereo audio with
 loudness and true-peak targets. `av` renders to WebM or fast-start MP4 and
 returns a JSON receipt. See the [render fixture](tests/mp4.rs) for a complete
 timeline and the [progress protocol](PROGRESS.md) for live status records.
+
+A `frames` segment plays a folder of PNGs, such as a renderer's PNG sequence
+export, one file per frame in name order:
+`{"frames":"card-frames","at_s":0,"duration_s":6}`. It counts as one source
+and is coded with prediction between frames, so it is much smaller than the
+same pictures as separate `still` segments, each of which starts a keyframe.
+`from_slot` starts part way in, and the last frame holds if `duration_s` runs
+past the end. Every frame must match the first frame's size. Name order is
+byte order, so zero-pad frame numbers (`frame0009.png` before `frame0010.png`;
+unpadded, `frame10.png` sorts before `frame9.png`). A folder may hold up to
+three hours of frames at 30 fps, the longest a timeline may be.

@@ -5,6 +5,38 @@ $renderer = require("../share/layout/render.mix")
 $release = require("release_set.mix")
 $roots = {prefix: "/srv/mixtest", etc: "/srv/mixtest/etc", var: "/srv/mixtest/var", run: "/srv/mixtest/run", cache: "/srv/mixtest/cache", share: "/srv/mixtest/share", lib: "/srv/mixtest/lib"}
 $guard.check_sources()
+$quickstart = "share/quickstart/try-mixviu.mix"
+if not $guard.bundle_text($quickstart) then raise("HOST_ROOT_TEST", "quickstart missing from source scan") end
+$source = read_file($quickstart)
+$guest_write = 'write_file(guest_path($root, "/etc/mix/x"), "guest")'
+$guard.check_text($quickstart, $source .. "\n" .. $guest_write)
+$guard.check_text($quickstart, $source .. "\n" .. "write_file(guest_path($root, '/etc/mix/x.conf'), 'guest')")
+-- A stale fragment fails closed: change one exempted line and the scan sees it.
+$stale = replace($source, '"MIX_ETC=/etc/mix", "MIX_VAR=', '"MIX_ETC=/etc/mix",  "MIX_VAR=')
+if $stale == $source then raise("HOST_ROOT_TEST", "stale-fragment fixture did not change the source") end
+$stale_refused = false
+try $guard.check_text($quickstart, $stale) catch $msg, $err
+  if $err.code != "HOST_ROOT" then raise("HOST_ROOT_TEST", $msg) end
+  $stale_refused = true
+end
+if not $stale_refused then raise("HOST_ROOT_TEST", "accepted a changed exempt line") end
+for $bad in [
+  'write_file(guest_path($root, "/../../../../etc/mix/x"), "host")',
+  "write_file(guest_path(\$root, '/var/lib/../../etc/mix/x'), 'host')",
+  'write_file("/etc/mix/x", "host")',
+  $guest_write .. '; write_file("/run/mix/x", "host")',
+  'write_file(guest_path($root, "/etc/mix/" .. read_file("/etc/mix/x")), "guest")',
+  'write_file(guest_path("/etc/mix/x", "/guest/path"), "host")',
+  "print('guest_path(\$root, \"/etc/mix/x\")')",
+  'run_argv(["env", "MIX_ETC=/etc/mix", "settingsd", "seed"])'
+]
+  $refused = false
+  try $guard.check_text($quickstart, $source .. "\n" .. $bad) catch $msg, $err
+    if $err.code != "HOST_ROOT" then raise("HOST_ROOT_TEST", $msg) end
+    $refused = true
+  end
+  if not $refused then raise("HOST_ROOT_TEST", "accepted planted quickstart root: " .. $bad) end
+end
 $noded = $renderer.external(read_file("services/noded/units/noded.service"), $roots, "unit")
 for $directive in ["ReadWritePaths=", "RequiresMountsFor="]
   $optional = if $directive == "ReadWritePaths=" then "-" else "" end
@@ -99,4 +131,4 @@ try
 finally
   remove_dir($dir)
 end
-print("HOST_ROOTS_TEST passed: relocated templates, planted units/bundle, release checksums")
+print("HOST_ROOTS_TEST passed: quickstart guest paths, relocated templates, planted units/bundle, release checksums")

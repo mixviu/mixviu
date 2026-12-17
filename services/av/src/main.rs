@@ -99,6 +99,7 @@ fn encode_alternative(
 }
 
 fn main() -> ExitCode {
+    buildinfo::exit_on_version!();
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     let Some(command) = command.as_deref().and_then(|s| s.to_str()) else {
@@ -128,15 +129,6 @@ fn main() -> ExitCode {
     let flags: &[&str] = match command {
         "--help" | "help" if args.is_empty() => {
             let _ = writeln!(io::stdout().lock(), "{USAGE}");
-            return ExitCode::SUCCESS;
-        }
-        "--version" if args.is_empty() => {
-            let _ = writeln!(
-                io::stdout().lock(),
-                "av {} ({})",
-                env!("CARGO_PKG_VERSION"),
-                env!("CARGO_PKG_LICENSE")
-            );
             return ExitCode::SUCCESS;
         }
         "render" => &["--out", "--cpu", "--mem"],
@@ -255,12 +247,20 @@ fn main() -> ExitCode {
                     } else {
                         "does not write audio tags"
                     };
-                    (
-                        option_ext.unwrap_or("mp3"),
-                        format!(
-                            "{flag} is an audio option. av render {action}. The alternative requires an audio timeline."
-                        ),
-                    )
+                    let reason = format!("{flag} is an audio option. av render {action}.");
+                    let audio_timeline = plain
+                        .first()
+                        .is_some_and(|path| render::check_audio_timeline(Path::new(path)).is_ok());
+                    if !audio_timeline {
+                        let video_ext = ext
+                            .filter(|ext| matches!(*ext, "mp4" | "webm"))
+                            .unwrap_or("mp4");
+                        return hint::refuse(
+                            reason,
+                            encode_alternative("render", &plain, video_ext, options, json),
+                        );
+                    }
+                    (option_ext.unwrap_or("mp3"), reason)
                 }
                 Some(needed) if ext != Some(needed) => {
                     (needed, format!("{flag} requires .{needed} output"))

@@ -94,7 +94,7 @@ With that key, each name below is exposed as `mcp__mix__<name>` in Claude Code.
 `clipd`. Selection is `clipboard` or `primary`; `primary` remains an alias.
 Reads return encoding and continuation fields, or a blobd reference for
 binary/large content.
-See [clipd](../clipd/README.md) for limits and cross-session push semantics.
+See [clipd](../../services/clipd/README.md) for limits and cross-session push semantics.
 
 ### Application commands
 
@@ -251,7 +251,7 @@ The optional `docs_feedback`, `journal_feedback` and `memory_feedback` tools
 remain because indexd consumes their scores when ranking search results and
 selecting low-value staleness candidates. `journal_supersede` hides an obsolete
 chunk while retaining it for audit. To purge old CMM observations, use the
-existing [indexd filtered delete](../indexd/README.md#purging-retired-cmm-observations).
+existing [indexd filtered delete](../../services/indexd/README.md).
 
 ### Host indexd from a desk
 

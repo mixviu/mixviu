@@ -16628,6 +16628,11 @@ impl Evaluator {
         builtins::call_builtin(name, args)
     }
 
+    /// Replace this process through the same guarded builtin used by Mix code.
+    pub fn exec_argv(&self, args: Vec<Value>) -> MixResult<Option<Value>> {
+        self.call_policy_builtin("exec_argv", args)
+    }
+
     pub(crate) fn check_capability(&self, name: &str) -> MixResult<()> {
         let policy = { self.globals.borrow().capability_policy.clone() };
         match policy {

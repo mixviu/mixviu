@@ -42,7 +42,7 @@ use ::props::namespace::{
 use ::props::record::{Actor as RecordActor, RecordKey};
 use ::props::runtime::{DeleteOpts, Runtime, RuntimeError};
 use ::props::sqlite::{SqliteStore, SqliteTableMapping};
-use ::props::store::StoreError;
+use ::props::store::{PropertyStore, StoreError};
 use ::props::value::PropValue;
 use anyhow::Result;
 use mds::Mds;
@@ -525,13 +525,10 @@ pub struct AccountsHooks {
     /// - `after_delete`: cascade-delete the override row keyed by the
     ///   same email.
     overrides_runtime: Arc<Runtime>,
-    /// Runtime handle for `maild.aliases`, behind a `OnceLock` because
-    /// aliases is registered AFTER accounts (so the runtime can't be
-    /// passed at construction). Read in `before_set`'s create branch to
-    /// reject an account email that already exists as an alias key — the
-    /// reciprocal of the aliases-side "an alias key must not be a real
-    /// account" guard, keeping the account/alias-key sets disjoint.
-    aliases_runtime: Arc<OnceLock<Arc<Runtime>>>,
+    /// Store for the alias collision check. Startup fills this after
+    /// registering aliases. Holding the aliases runtime here would create
+    /// an ownership cycle because its hook holds the accounts runtime.
+    aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
 }
 
 impl AccountsHooks {
@@ -539,13 +536,13 @@ impl AccountsHooks {
         db_conn: Arc<Mutex<Connection>>,
         mailstore: Arc<SqliteMailStore>,
         overrides_runtime: Arc<Runtime>,
-        aliases_runtime: Arc<OnceLock<Arc<Runtime>>>,
+        aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
     ) -> Self {
         Self {
             db_conn,
             mailstore,
             overrides_runtime,
-            aliases_runtime,
+            aliases_store,
         }
     }
 
@@ -646,17 +643,17 @@ impl HookHandler for AccountsHooks {
                 // create an account whose email is already an alias key,
                 // or `maild.aliases` would shadow the new account (mail
                 // to it would resolve to the alias target). The aliases
-                // runtime is populated at startup before serving, so the
+                // store is wired at startup before serving, so the
                 // lock is always set when an operator creates an account;
                 // if it is somehow empty we skip rather than block create
                 // (the impossible startup-window case).
-                if let Some(aliases_rt) = self.aliases_runtime.get() {
+                if let Some(aliases_store) = self.aliases_store.get() {
                     for spelling in crate::smtp::envelope::mailbox_addresses(&ctx.key.key) {
                         let aliases_key = RecordKey::collection(
                             crate::props::aliases::namespace_name(),
                             spelling,
                         );
-                        match aliases_rt.store().get(&aliases_key).await {
+                        match aliases_store.get(&aliases_key).await {
                             Ok(_) => {
                                 return Err(HookError::validation(format!(
                                     "address {:?} is already a maild.aliases alias — remove the \
@@ -958,8 +955,8 @@ pub fn spec(hooks: Hooks) -> NamespaceSpec {
 }
 
 /// Wire the `maild.accounts` namespace into the substrate. Returns
-/// the namespace's `Arc<Runtime>` so the caller can populate the
-/// `account_overrides → accounts` cycle-breaking `OnceLock`. Idempotent
+/// the namespace's `Arc<Runtime>` so the caller can pass its store to the
+/// account overrides hook. Idempotent
 /// across multiple calls only at the [`PropsRouter`] level — the
 /// underlying [`SqliteStore::register_namespace`] is one-shot per
 /// (store, namespace) pair.
@@ -969,13 +966,13 @@ pub fn register(
     mailstore: Arc<SqliteMailStore>,
     db_conn: Arc<Mutex<Connection>>,
     overrides_runtime: Arc<Runtime>,
-    aliases_runtime: Arc<OnceLock<Arc<Runtime>>>,
+    aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
 ) -> Result<Arc<Runtime>> {
     let hooks = Hooks::new(AccountsHooks::new(
         db_conn,
         mailstore,
         overrides_runtime,
-        aliases_runtime,
+        aliases_store,
     ));
     let spec = spec(hooks);
     store
@@ -1207,7 +1204,7 @@ mod tests {
         )
         .unwrap();
         accounts_lock
-            .set(runtime.clone())
+            .set(runtime.store().clone())
             .map_err(|_| ())
             .expect("accounts_lock empty");
 
