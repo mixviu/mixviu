@@ -37,9 +37,9 @@ fn run_cases($cases)
       if contains(["tokens", "limit", "toolcount", "cancel_loop", "mcp_cancel", "mcp_wall"], $case) then $answers = slice($answers, 0, 1) end
       $prefix = $tmp .. "/" .. $shape .. "-" .. $case
       write_file($prefix .. ".responses", json_encode($answers))
-      $port = random(48000, 56000)
-      $env = {PROVIDER_MODEL: "fake-model", PROVIDER_BASE_URL: "http://127.0.0.1:" .. to_string($port), PROVIDER_API_KEY: "test-api-secret",
-        PROVIDER_TEST_SHAPE: $shape, PROVIDER_TEST_CASE: $case, PROVIDER_TEST_RESPONSES: $prefix .. ".responses", PROVIDER_TEST_PORT: to_string($port),
+      $ready = $prefix .. ".ready"
+      $env = {PROVIDER_MODEL: "fake-model", PROVIDER_BASE_URL: "http://127.0.0.1:0", PROVIDER_API_KEY: "test-api-secret",
+        PROVIDER_TEST_SHAPE: $shape, PROVIDER_TEST_CASE: $case, PROVIDER_TEST_RESPONSES: $prefix .. ".responses", PROVIDER_TEST_READY: $ready,
         PROVIDER_TEST_REQUESTS: $prefix .. ".requests", PROVIDER_TEST_FRAMES: $prefix .. ".frames", PROVIDER_TEST_HOOK_LOG: $prefix .. ".hooks",
         PROVIDER_USAGE_HOOK: json_encode([$mix, realpath("services/agentd/tests/fixtures/provider_hook.mix"), "usage"]),
         PROVIDER_MAX_CALLS: if $case == "limit" then "1" else "8" end,
@@ -62,11 +62,16 @@ fn run_cases($cases)
         end
       end
       $server = nil
-      if not contains(["budget", "cancel", "wall"], $case) then
-        $server = spawn([$mix, "services/agentd/tests/fixtures/provider_server.mix"], {env: $env, die_with_parent: true})
-        sleep(0.04)
-      end
       try
+        if not contains(["budget", "cancel", "wall"], $case) then
+          $server = spawn([$mix, "services/agentd/tests/fixtures/provider_server.mix"], {env: $env, die_with_parent: true, stderr: "inherit"})
+          $deadline = monotonic() + 5
+          while not is_file($ready) and monotonic() < $deadline
+            sleep(0.01)
+          end
+          if not is_file($ready) then raise("PROVIDER_TEST", $shape .. " " .. $case .. " fake provider not ready within 5 s") end
+          $env.PROVIDER_BASE_URL = "http://127.0.0.1:" .. read_file($ready)
+        end
         $r = run_argv([$mix, "services/agentd/tests/fixtures/provider_client.mix"], {env: $env, timeout: 4, max_output: 1048576})
         print($r.stdout)
         if not $r.ok then raise("PROVIDER_TEST", $r.stderr .. " " .. $shape .. " " .. $case) end
@@ -76,7 +81,9 @@ fn run_cases($cases)
           if is_file($prefix .. ".requests") then raise("BUDGET", "refused budget sent HTTP") end
         elif not contains($hooks, "input_tokens") then raise("USAGE", "missing usage hook") end
         if is_file($prefix .. ".requests") then
-          $requests = lines(trim(read_file($prefix .. ".requests")))
+          $request_log = read_file($prefix .. ".requests")
+          if contains($request_log, "test-api-secret") then raise("SECRET", "key in request log") end
+          $requests = lines(trim($request_log))
           if $case == "tool" then
             $second = json_parse($requests[1])
             $body = json_parse($second.body)
