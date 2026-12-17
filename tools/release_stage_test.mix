@@ -177,6 +177,12 @@ try
   if $r.exit_code != 1 or not contains($r.stderr,"RECEIPT: cannot read or parse " .. $receipt) or not contains($r.stderr,"Restore a valid receipt and rerun with an explicit --profile") or read_link($prefix) != $previous or read_file($receipt) != $corrupt_receipt or not deep_eq(sort(glob($prefix .. ".versions/*")),$versions_before) then
     raise("TEST","corrupt receipt did not refuse without touching the install")
   end
+  -- A receipt that parses but is not a map is refused the same way.
+  write_file($receipt,"[1, 2]")
+  $r = run_argv(concat([$mix],$install,["--profile","server"]))
+  if $r.exit_code != 1 or not contains($r.stderr,"RECEIPT: cannot read or parse " .. $receipt) or not contains($r.stderr,"(not a map)") or read_link($prefix) != $previous or not deep_eq(sort(glob($prefix .. ".versions/*")),$versions_before) then
+    raise("TEST","non-map receipt did not refuse without touching the install")
+  end
   write_file($receipt,$valid_receipt)
   write_file($tmp .. "/missing", "missing")
   $r = run_argv(concat([$mix],concat($install,["--profile","desktop"])))

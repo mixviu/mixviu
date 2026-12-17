@@ -128,11 +128,14 @@ try
   $previous = {}
   if $managed then
     $receipt = $p .. "/.mixviu-install"
+    $fix = ". Restore a valid receipt and rerun with an explicit --profile, or choose a new --prefix."
     try
       $previous = load_data($receipt)
     catch $message
-      raise("RECEIPT", "cannot read or parse " .. $receipt .. ". Restore a valid receipt and rerun with an explicit --profile, or choose a new --prefix. (" .. $message .. ")")
+      -- One short line: control characters from the receipt never reach the terminal.
+      raise("RECEIPT", "cannot read or parse " .. $receipt .. $fix .. " (" .. substr(re_replace($message, "[\\x00-\\x1f\\x7f]", " "), 0, 200) .. ")")
     end
+    if type($previous) != "map" then raise("RECEIPT", "cannot read or parse " .. $receipt .. $fix .. " (not a map)") end
   end
   $profile = $g.opts.profile ?? (if $with_indexd then $previous.profile ?? "server" else "server" end)
   if not contains(["server","desktop"],$profile) then raise("PROFILE", "use server or desktop") end
@@ -147,8 +150,10 @@ try
     -- installs the same release (offline and pinned upgrades included).
     $keep = "mix install.mix --with-indexd --prefix " .. shell_quote($p) .. " --profile " .. $profile
     if $g.opts.version != nil then $keep = $keep .. " --version " .. shell_quote($g.opts.version) end
-    if $g.opts.from != nil then $keep = $keep .. " --from " .. shell_quote($g.opts.from) end
-    if $g.opts.trust != nil then $keep = $keep .. " --trust " .. shell_quote($g.opts.trust) end
+    -- Absolute paths, so the command means the same thing from any directory.
+    $absolute = fn($x) = if starts_with($x, "/") then $x else cwd() .. "/" .. $x end
+    if $g.opts.from != nil then $keep = $keep .. " --from " .. shell_quote($absolute($g.opts.from)) end
+    if $g.opts.trust != nil then $keep = $keep .. " --trust " .. shell_quote($absolute($g.opts.trust)) end
     eprint("WARNING: The current install has indexd. This upgrade can remove it from the active prefix. To keep indexd, run\n  " .. $keep)
     if not $g.opts.yes and run_stream(["test","-t","0"]) != 0 then
       raise("INDEXD", "pass --yes to confirm this upgrade without --with-indexd when running non-interactively")
