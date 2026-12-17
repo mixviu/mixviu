@@ -222,21 +222,38 @@ fn extension(path: &Path) -> &str {
 const STILL_HINTS: &[&str] = &["png", "jpg", "webp", "avif"];
 
 /// The output a refusal hint suggests: `output` with the first extension in
-/// `prefer` that this build writes and that does not name the input, so
-/// following the hint never overwrites the source (`av convert a.png a.heic`
-/// suggests `a.jpg`, not `a.png`).
+/// `prefer` that this build writes and that does not name the input, so the
+/// hint does not point back at the source (`av convert a.png a.heic` suggests
+/// `a.jpg`, not `a.png`). When none fits, PNG under a `-converted` stem.
+/// The comparison is lexical (`./` ignored): good enough for advisory text.
 fn hint_output(input: &Path, output: &Path, prefer: &[&str]) -> PathBuf {
-    let plain = |path: &Path| -> PathBuf {
+    hint_output_with(input, output, prefer, Format::enabled)
+}
+
+fn hint_output_with(
+    input: &Path,
+    output: &Path,
+    prefer: &[&str],
+    writes: impl Fn(Format) -> bool,
+) -> PathBuf {
+    let strip_curdir = |path: &Path| -> PathBuf {
         path.components()
             .filter(|part| *part != std::path::Component::CurDir)
             .collect()
     };
-    let source = plain(input);
+    let source = strip_curdir(input);
+    let distinct = |path: &PathBuf| strip_curdir(path) != source;
     prefer
         .iter()
         .map(|ext| output.with_extension(ext))
-        .find(|path| plain(path) != source && Format::from_path(path).is_some_and(Format::enabled))
-        .unwrap_or_else(|| output.with_extension("png"))
+        .find(|path| distinct(path) && Format::from_path(path).is_some_and(&writes))
+        .or_else(|| Some(output.with_extension("png")).filter(distinct))
+        .unwrap_or_else(|| {
+            let stem = output.file_stem().unwrap_or(OsStr::new("output"));
+            let mut name = stem.to_os_string();
+            name.push("-converted.png");
+            output.with_file_name(name)
+        })
 }
 
 fn convert(args: &Args) -> Result<u8> {
@@ -466,7 +483,7 @@ fn publish(files: &mut [Pending]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{STILL_HINTS, hint_output};
+    use super::{STILL_HINTS, hint_output, hint_output_with};
     use crate::still::Format;
     use std::path::{Path, PathBuf};
 
@@ -490,6 +507,38 @@ mod tests {
         );
         assert_eq!(
             hint_output(Path::new("a.webp"), Path::new("a.avif"), &["webp", "png"]),
+            PathBuf::from("a.png")
+        );
+    }
+
+    #[test]
+    fn png_only_build_still_avoids_the_input() {
+        let png_only = |format: Format| format == Format::Png;
+        assert_eq!(
+            hint_output_with(
+                Path::new("gallery.png"),
+                Path::new("gallery.heic"),
+                STILL_HINTS,
+                png_only
+            ),
+            PathBuf::from("gallery-converted.png")
+        );
+        assert_eq!(
+            hint_output_with(
+                Path::new("a.png"),
+                Path::new("a.avif"),
+                &["webp", "png"],
+                png_only
+            ),
+            PathBuf::from("a-converted.png")
+        );
+        assert_eq!(
+            hint_output_with(
+                Path::new("a.jpg"),
+                Path::new("a.heic"),
+                STILL_HINTS,
+                png_only
+            ),
             PathBuf::from("a.png")
         );
     }
