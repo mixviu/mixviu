@@ -61,7 +61,7 @@ source. It may execute:
 - A simple bareword call to a user-defined Mix function.
 - An external command, pipeline, redirection, background launch, or command
   list.
-- The in-process `cd` and `exit` builtins.
+- The in-process `cd` and `exit` builtins and process-replacing `exec`.
 
 The exit status of an external command becomes the `mix` exit status. Spawn
 failure returns 127. A signal result is converted to `128 + signal` on Unix.
@@ -90,7 +90,7 @@ prefixes, variable and tilde expansion, brace and glob expansion, command
 substitution, background `&`, and `&&`, `||`, and `;` lists. Expansions cannot
 inject new structural command-list operators.
 
-REPL shell builtins are `cd`, `pushd`, `popd`, `history`, `exit`, `which`,
+REPL shell builtins are `cd`, `pushd`, `popd`, `history`, `exit`, `exec`, `which`,
 `type`, `unalias`, `jobs`, `fg`, `bg`, and `mix`. Files executed by `source`
 support `cd` and `exit`; stateful REPL-only builtins are rejected there.
 
