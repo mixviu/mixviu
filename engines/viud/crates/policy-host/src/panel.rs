@@ -761,7 +761,11 @@ fn drain_released_returns(lp: &mut Loop, current: Option<SurfaceId>) {
     if panels.released_returns.is_empty() {
         return;
     }
-    let held: BTreeSet<_> = panels.holders.values().filter_map(|panel| panel.id).collect();
+    let held: BTreeSet<_> = panels
+        .holders
+        .values()
+        .filter_map(|panel| panel.id)
+        .collect();
     // Surface teardown prunes its own returns. Reconciliation can also retire
     // a holder while the layer is still alive (for example on output removal).
     panels.released_returns.retain(|id| {
