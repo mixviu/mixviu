@@ -533,12 +533,10 @@ fn native_contact_input_preserves_pending_pin_focus_on_the_panel() {
         place_args(&prior_row, json!({"raise":true})),
     );
     let focus = || {
-        bus.call(
-            "comp.props.get",
-            json!({"path":"input.seats.human.keyboard_focus"}),
-        )
+        bus.call("comp.props.get", json!({"path":"input.seats"}))["human"]["keyboard_focus"].clone()
     };
     let before = focus();
+    assert!(before.is_object(), "{before}");
     let reporter = Reporter::named(&bus, "panel-preservation-reporter");
     let args = |extra: Value| {
         let mut args = json!({"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom"});
