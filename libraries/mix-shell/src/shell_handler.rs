@@ -44,6 +44,8 @@ const UNSUPPORTED_BUILTINS: &[&str] = &[
 /// both `classify` (so they route to `Shell`) and `execute_shell`
 /// (which implements them directly rather than spawning).
 const SUPPORTED_BUILTINS: &[&str] = &["cd", "exit"];
+const SOURCE_EXEC_ERROR: &str =
+    "shell exec is not supported in sourced files; use exec_argv([...]) in Mix code";
 
 /// Outcome of probing a sourced line against the Mix parser.
 enum MixProbe {
@@ -149,6 +151,9 @@ impl ReplShellHandler {
 
         if items.len() == 1 {
             let pipeline = exec::parse_pipeline(items[0].1, vars).map_err(|e| e.to_string())?;
+            if pipeline.has_exec() {
+                return Err(SOURCE_EXEC_ERROR.to_string());
+            }
             let commands = pipeline
                 .segments
                 .first()
@@ -240,6 +245,10 @@ impl ShellHandler for ReplShellHandler {
                 }
             })
             .unwrap_or("");
+
+        if shell::is_exec_head(first_word) {
+            return Ok(ShellLineKind::Shell);
+        }
 
         // Mix keyword → Mix (with shell-chain fallback for `false || cmd`).
         if shell::MIX_KEYWORDS.contains(&first_word) {
@@ -341,6 +350,9 @@ impl ShellHandler for ReplShellHandler {
         // `exec::parse_pipeline` rejects.
         let aliased = shell::expand_alias(line, aliases);
         let items = exec::parse_command_list(&aliased, &exec::NoVars).map_err(|e| e.to_string())?;
+        if items.iter().any(|(_, pipeline)| pipeline.has_exec()) {
+            return Err(SOURCE_EXEC_ERROR.to_string());
+        }
         if let Some(first) = items.first().and_then(|(_, p)| p.segments.first()) {
             let cmd = first.program.as_str();
             if UNSUPPORTED_BUILTINS.contains(&cmd) {
