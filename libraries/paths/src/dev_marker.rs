@@ -276,7 +276,12 @@ mod tests {
             .filter(|line| line.trim_start().starts_with("{package:"))
         {
             let fields: Vec<_> = line.split('"').collect();
-            assert_eq!(fields.len(), 5, "release table row shape changed: {line}");
+            // {package, name} or {package, name, profile}: an opt-in overlay
+            // (indexd) names its profile; the profile is not a member name.
+            assert!(
+                fields.len() == 5 || (fields.len() == 7 && fields[4].contains("profile:")),
+                "release table row shape changed: {line}"
+            );
             for name in [fields[1], fields[3]] {
                 assert!(
                     super::member_name(name),
