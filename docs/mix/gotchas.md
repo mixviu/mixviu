@@ -25,6 +25,8 @@ must appear in the error.
 | `let i = 0` declares a variable | Mix has no `let`, `var` or `const`: write `$i = 0` (and `$i = $i + 1`, never a bare `i = …`) | `let i = 0` | `!$i =` |
 | `"hi $name"` interpolates | only `${...}` interpolates; a bare `$name` in a string is **literal text** | `$n = "world"; print("hi $n")` | `hi $n` |
 | — so use braces | `${name}` — and it is the **same rule everywhere** a string is built, heredocs included | `$n = "world"; print("hi ${n}")` | `hi world` |
+| `+` joins two strings | `+` **adds** whenever both sides parse as numbers, so two digit strings become a number, silently; it only joins non-numeric text | `print("4" + "5")` | `9` |
+| — so how do I join them | `..`, which always joins | `print("4" .. "5")` | `45` |
 | `elseif` | `elif` | `if 1 == 2 then print("a") elif 1 == 1 then print("b") end` | `b` |
 | `str(x)` | `to_string(x)` | `print(to_string(5))` | `5` |
 | `print(a, b)` | `print` is a **statement**, not a function, so `(a, b)` is read as an expression and fails | `print("a", "b")` | `!expected RParen` |
