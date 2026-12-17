@@ -48,6 +48,7 @@ pub struct Process {
     stop: mpsc::Sender<()>,
     watchdog: Option<thread::JoinHandle<()>>,
     watchdog_fired: Arc<AtomicBool>,
+    watchdog_deadline: Instant,
     started: Instant,
     oom_before: String,
 }
@@ -155,6 +156,7 @@ impl Process {
         let fired = self.watchdog_fired.clone();
         let (stop, stopped) = mpsc::channel();
         self.stop = stop;
+        self.watchdog_deadline = Instant::now() + duration;
         self.watchdog = Some(thread::spawn(move || {
             if stopped.recv_timeout(duration).is_err() {
                 fired.store(true, Ordering::SeqCst);
@@ -164,6 +166,11 @@ impl Process {
                 }
             }
         }));
+    }
+
+    #[allow(dead_code)] // Used by the panel capture fixtures.
+    pub fn before_watchdog(&self, timeout: Duration) -> Instant {
+        (Instant::now() + timeout).min(self.watchdog_deadline - Duration::from_secs(1))
     }
 }
 
@@ -508,8 +515,12 @@ fn spawn_options(options: Options<'_>) -> Process {
     let (stop, stopped) = mpsc::channel();
     let watchdog_fired = Arc::new(AtomicBool::new(false));
     let fired = watchdog_fired.clone();
+    let watchdog_deadline = Instant::now() + Duration::from_secs(45);
     let watchdog = thread::spawn(move || {
-        if stopped.recv_timeout(Duration::from_secs(45)).is_err() {
+        if stopped
+            .recv_timeout(watchdog_deadline.saturating_duration_since(Instant::now()))
+            .is_err()
+        {
             fired.store(true, Ordering::SeqCst);
             dump_stacks(pid);
             // Break a stuck Wayland roundtrip too; never leave the child behind.
@@ -525,6 +536,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         stop,
         watchdog: Some(watchdog),
         watchdog_fired,
+        watchdog_deadline,
         started,
         oom_before,
     }
