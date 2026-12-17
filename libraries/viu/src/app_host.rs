@@ -2799,7 +2799,11 @@ pub(crate) struct ProviderWindow {
     pub closed: bool,
     fullscreen: Option<bool>,
     session: Value,
+    /// Requests are held until the app is ready, but never past this point.
+    hold_until: Instant,
 }
+/// How long a provider window holds early requests for a slow first frame.
+const PROVIDER_READY_HOLD: Duration = Duration::from_secs(10);
 impl ProviderWindow {
     pub fn new(mut bundle: Bundle, ctx: &egui::Context, id: egui::ViewportId) -> Self {
         bundle.manifest.bus = false;
@@ -2819,6 +2823,7 @@ impl ProviderWindow {
             closed: false,
             fullscreen: None,
             session: Value::Null,
+            hold_until: Instant::now() + PROVIDER_READY_HOLD,
         }
     }
     pub fn state(&self) -> Value {
@@ -2873,8 +2878,24 @@ impl ProviderWindow {
             self.host.session_appearance = Some(snapshot["appearance"].clone());
             self.session = snapshot.clone();
         }
-        while let Some(request) = self.requests.pop_front() {
-            self.host.request(request, &ctx);
+        // A command sent in the same step as `files.view` arrives before the
+        // provider's first frame. Hold it until the app is ready instead of
+        // refusing it NOT_READY; a startup error releases the queue so each
+        // caller gets the host's refusal rather than a timeout, and so does
+        // the hold deadline (an app that never reaches READY).
+        if self.host.ready || !self.host.error.is_empty() || Instant::now() >= self.hold_until
+        {
+            while let Some(request) = self.requests.pop_front() {
+                self.host.request(request, &ctx);
+            }
+        } else {
+            self.requests.retain(|r| !r.reply.is_closed());
+            if !self.requests.is_empty() {
+                ctx.request_repaint_after(
+                    self.hold_until
+                        .saturating_duration_since(Instant::now()),
+                );
+            }
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closed {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
