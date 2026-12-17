@@ -51,37 +51,37 @@ fn app_prefix(f: &Fixture) -> std::path::PathBuf {
 fn spawn_app(f: &Fixture, prefix: &std::path::Path, app: &str) -> TitlebarApp {
     let root = &f.process.root;
     TitlebarApp(
-            std::process::Command::new(bus::test_binaries::binary(
-                "viu",
-                env!("CARGO_MANIFEST_DIR"),
-            ))
-            .arg("run")
-            .arg(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../../../apps")
-                    .join(app),
-            )
-            .env("WAYLAND_DISPLAY", "wayland-headless-test")
-            .env("XDG_RUNTIME_DIR", root)
-            .env("XDG_CONFIG_HOME", root.join("config"))
-            .env("XDG_STATE_HOME", root.join("state"))
-            .env("XDG_DATA_HOME", root.join("data"))
-            .env("XDG_CACHE_HOME", root.join("cache"))
-            .env("HOME", root)
-            .env("MIX_PREFIX", prefix)
-            .env_remove("MIX_DECORATIONS")
-            .env("MIX_COMP_SERVICE", COMP)
-            .env("MIX_SETTINGS_INSTANCE", "headless-test")
-            .env("MIX_NODED_URL", &f.bus.url)
-            .env("MIX_BUS_SOCKET", f.bus.root().join("run/noded/bus.sock"))
-            .env("MIX_RUN", f.bus.root().join("run"))
-            .env("MIX_ETC", f.bus.root().join("etc"))
-            .env("MIX_VAR", f.bus.root().join("var"))
-            .env("MIX_NODE_CONFIG", f.bus.root().join("etc/node.conf.mix"))
-            .env_remove("MIX_SESSION_FD")
-            .env_remove("MIX_VIU_SERVICE")
-            .spawn()
-            .unwrap(),
+        std::process::Command::new(bus::test_binaries::binary(
+            "viu",
+            env!("CARGO_MANIFEST_DIR"),
+        ))
+        .arg("run")
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../../apps")
+                .join(app),
+        )
+        .env("WAYLAND_DISPLAY", "wayland-headless-test")
+        .env("XDG_RUNTIME_DIR", root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("HOME", root)
+        .env("MIX_PREFIX", prefix)
+        .env_remove("MIX_DECORATIONS")
+        .env("MIX_COMP_SERVICE", COMP)
+        .env("MIX_SETTINGS_INSTANCE", "headless-test")
+        .env("MIX_NODED_URL", &f.bus.url)
+        .env("MIX_BUS_SOCKET", f.bus.root().join("run/noded/bus.sock"))
+        .env("MIX_RUN", f.bus.root().join("run"))
+        .env("MIX_ETC", f.bus.root().join("etc"))
+        .env("MIX_VAR", f.bus.root().join("var"))
+        .env("MIX_NODE_CONFIG", f.bus.root().join("etc/node.conf.mix"))
+        .env_remove("MIX_SESSION_FD")
+        .env_remove("MIX_VIU_SERVICE")
+        .spawn()
+        .unwrap(),
     )
 }
 
