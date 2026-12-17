@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Shared native widgets. Applications supply their own definitions and model;
 //! this module draws and reports intents, never executes application policy.
-use egui::{Color32, Id, Rect, Sense, Vec2};
 use egui::text::{CCursor, CCursorRange};
+use egui::{Color32, Id, Rect, Sense, Vec2};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,9 +20,18 @@ pub(crate) fn multiline_page_keys(
         let mut jump = None;
         ui.input_mut(|input| {
             input.events.retain(|event| {
-                if let egui::Event::Key { key, modifiers, pressed: true, .. } = event
-                    && !modifiers.alt && !modifiers.ctrl && !modifiers.command && !modifiers.mac_cmd
-                    && let Some(next) = page_key_range(jump.unwrap_or(range), text, *key, modifiers.shift)
+                if let egui::Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    ..
+                } = event
+                    && !modifiers.alt
+                    && !modifiers.ctrl
+                    && !modifiers.command
+                    && !modifiers.mac_cmd
+                    && let Some(next) =
+                        page_key_range(jump.unwrap_or(range), text, *key, modifiers.shift)
                 {
                     jump = Some(next);
                     false
