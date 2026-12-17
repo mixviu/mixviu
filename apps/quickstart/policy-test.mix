@@ -24,7 +24,7 @@ try
     write_file($plan .. "/sys/class/tty/tty0/active","tty1\n")
     $dry_run = ["--dry-run","--test-root",$plan]
     for $argv in [["--help"],$dry_run,$self_test]
-      if $argv == $self_test then
+      if deep_eq($argv,$self_test) then
         $file = $r
         remove_dir($fixture)
         mkdir($fixture)
