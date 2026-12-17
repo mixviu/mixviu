@@ -235,9 +235,7 @@ fn hint_output(input: &Path, output: &Path, prefer: &[&str]) -> PathBuf {
     prefer
         .iter()
         .map(|ext| output.with_extension(ext))
-        .find(|path| {
-            plain(path) != source && Format::from_path(path).is_some_and(Format::enabled)
-        })
+        .find(|path| plain(path) != source && Format::from_path(path).is_some_and(Format::enabled))
         .unwrap_or_else(|| output.with_extension("png"))
 }
 
@@ -477,7 +475,10 @@ mod tests {
         for input in ["gallery.png", "./gallery.png"] {
             let got = hint_output(Path::new(input), Path::new("gallery.heic"), STILL_HINTS);
             assert_ne!(got, PathBuf::from("gallery.png"), "{input}");
-            assert!(Format::from_path(&got).is_some_and(Format::enabled), "{got:?}");
+            assert!(
+                Format::from_path(&got).is_some_and(Format::enabled),
+                "{got:?}"
+            );
         }
         assert_eq!(
             hint_output(Path::new("photo.jpg"), Path::new("photo.heic"), STILL_HINTS),
