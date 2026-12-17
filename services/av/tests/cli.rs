@@ -82,15 +82,6 @@ fn help_and_unknown_flags() {
             assert!(usage.contains(name), "{usage}");
         }
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_av"))
-        .arg("--version")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        format!("av {} (MIT OR Apache-2.0)\n", env!("CARGO_PKG_VERSION"))
-    );
     for command in ["render", "audio", "decode", "probe"] {
         let output = Command::new(env!("CARGO_BIN_EXE_av"))
             .args([command, "input", "--unknown"])
@@ -99,6 +90,30 @@ fn help_and_unknown_flags() {
         assert_eq!(output.status.code(), Some(64));
         assert!(String::from_utf8_lossy(&output.stderr).contains("usage: av"));
     }
+}
+
+#[test]
+fn version_reports_buildinfo() {
+    let output = Command::new(env!("CARGO_BIN_EXE_av"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("{}\n", buildinfo::build_info!().line())
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_av"))
+        .args(["--version", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let info: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        info["git_sha_full"].as_str(),
+        Some(env!("MIX_GIT_SHA_FULL"))
+    );
 }
 
 #[test]
