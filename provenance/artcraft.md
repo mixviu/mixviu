@@ -23,6 +23,8 @@ The image integration uses the same revision and licence for `craft-cms`,
 
 ## Code imports
 
+- `crates/testkit/src/hostile.rs@2d21b372f` → `libraries/media/test_support/hammer.rs`: mutation iterator; local channel-based deadline runner, no environment knobs or runtime dependencies.
+
 - `crates/cms/src/builtin.rs@1076f1a27` → `services/av/src/still/rgb_profiles.rs`: construct av's CICP and sRGB display profiles through the matrix/TRC API without linking the press-profile catalogue.
 - `crates/image-codecs/src/codecs/avif_decode.rs@1076f1a27` → `services/av/src/still/avif_decode.rs`: AVIF item parsing, grid and alpha composition, and colour reconstruction, using rav1d.
 - `crates/image-codecs/src/image.rs@1076f1a27` → `services/av/src/still/image.rs`: interleaved image layout, sample representations and metadata scaffolding.
