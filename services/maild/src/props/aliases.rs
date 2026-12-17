@@ -281,8 +281,8 @@ impl HookHandler for AliasesHooks {
 }
 
 /// Wire the `maild.aliases` namespace into the substrate. Returns the
-/// runtime; the caller populates the passed `OnceLock` with it after
-/// registration so `before_set`'s self-list can resolve.
+/// runtime so the caller can wire its store into the accounts hook's
+/// reciprocal alias collision check.
 pub fn register(
     router: &mut PropsRouter,
     store: &Arc<SqliteStore>,

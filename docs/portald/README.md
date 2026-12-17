@@ -15,7 +15,7 @@ bus, answers the `org.freedesktop.appearance` namespace and, when started with
 Values come from the settings authority, `settingsd`. Before authority or
 cache data is available, the portal serves the documented defaults. portald
 writes no files for other toolkits: the GTK and Qt files are
-[exportd-gtkqt](../exportd/gtkqt.md)'s.
+[exportd](../../services/exportd/README.md)'s.
 
 ## Where the values come from
 
@@ -83,7 +83,7 @@ the native Bus. rfd and other portal clients find the interface through the
 Desktop object's D-Bus introspection and `version` property.
 
 Filters, a standalone current filter, choices and byte-array paths follow the
-[files contract](../docs/spec/files/README.md). Unknown options are ignored;
+files contract. Unknown options are ignored;
 validly typed options are adjusted to the native limits, with each adjustment
 logged. A known option with the wrong type, an invalid NUL terminator or
 SaveFiles without usable names returns `InvalidArgument` before exporting a
@@ -341,7 +341,7 @@ Without `--frames`, it holds the session for 20 seconds (or the positional
 duration). The example's unit test checks synthetic buffers, offsets, stride,
 padding and truncation; CBC's contract fixture has no compositor to cast.
 
-Native tests embed the real noded via [test-broker](../test-broker/README.md)
+Native tests embed the real noded via [test-broker](../../libraries/test-broker/README.md)
 and run the production settingsd loop. They cover initial fetch, live
 update without reconnect, settingsd restart at unchanged revision, and
 broker recovery after the initial attempt budget is exhausted. These tests
@@ -358,7 +358,7 @@ dependencies.
   session, restore tokens, DMA-BUF frames and a permission-limited PipeWire
   remote.
 
-The contract, with its status, is in [docs/docs/spec/portal](../docs/spec/portal/README.md).
+The portal contract spec has not been carried into this repository yet.
 
 When the export gate removes accent-color, SettingChanged sends (-1, -1, -1), the portal specification\u0027s out-of-range unset sentinel. A returning accent sends its actual RGB tuple.
 

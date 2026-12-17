@@ -86,7 +86,17 @@ try
     mkdir($bundle, {parents:true})
     run_argv_must(["tar", "-xf", $o.opts.bundle, "-C", $bundle], {timeout:300})
     assertion(generate(["--check", "--dest", $bundle]).ok, "BUNDLE_LICENSE_CLOSURE")
+    $toolkit_verify = [$mix, "libraries/toolkit/scripts/install_licenses.mix", "--verify", "--root", $bundle .. "/share"]
+    print(run_argv_must($toolkit_verify))
     $manifest = load_data($bundle .. "/share/mixviu/BUNDLE.conf.mix")
+    for $file in load_data("libraries/toolkit/assets/licenses.conf.mix").files
+      $path = "share/licenses/toolkit/" .. $file.name
+      assertion(any($manifest.files, fn($f) = $f.path == $path and $f.sha256 == $file.sha256), "BUNDLE_TOOLKIT_MANIFEST_" .. $file.name)
+      rename($bundle .. "/" .. $path, $tmp .. "/missing-notice")
+      $missing = run_argv($toolkit_verify)
+      rename($tmp .. "/missing-notice", $bundle .. "/" .. $path)
+      assertion(not $missing.ok and contains($missing.stderr, "installed licence missing or changed: " .. $file.name), "BUNDLE_TOOLKIT_MISSING_" .. $file.name)
+    end
     $hashes_ok = true
     $hashed = []
     for $f in $manifest.files

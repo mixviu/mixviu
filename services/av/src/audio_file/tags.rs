@@ -115,12 +115,12 @@ pub(super) fn strip_trailing_metadata<'a>(
     tags: &mut Tags,
 ) -> Result<&'a [u8]> {
     loop {
-        // Test the actual end first so zero-filled ID3v1 fields or APEv2
-        // reserved bytes are never mistaken for trailing padding.
-        if let Some((data, tag)) = bytes.split_at_checked(bytes.len().saturating_sub(128))
-            && tag.len() == 128
-            && tag.starts_with(b"TAG")
-        {
+        let nonzero = bytes
+            .iter()
+            .rposition(|&byte| byte != 0)
+            .map_or(0, |i| i + 1);
+        if let Some(at) = id3v1_offset(bytes, nonzero) {
+            let tag = &bytes[at..at + 128];
             for (name, range) in [
                 ("title", 3..33),
                 ("artist", 33..63),
@@ -138,15 +138,11 @@ pub(super) fn strip_trailing_metadata<'a>(
                     tags.entry(name.into()).or_insert_with(|| text.into());
                 }
             }
-            bytes = data;
+            bytes = &bytes[..at];
             continue;
         }
         // An APEv2 footer ends in eight reserved zeros. Find it even if
         // further zero padding follows, without shortening an audio frame.
-        let nonzero = bytes
-            .iter()
-            .rposition(|&byte| byte != 0)
-            .map_or(0, |i| i + 1);
         // Version, size, count and flags may themselves end in zero bytes.
         let start = nonzero.saturating_sub(24);
         let Some(footer_at) = bytes[start..nonzero]
@@ -185,6 +181,27 @@ pub(super) fn strip_trailing_metadata<'a>(
         bytes = &bytes[..at];
     }
     Ok(bytes)
+}
+
+fn id3v1_offset(bytes: &[u8], nonzero: usize) -> Option<usize> {
+    let exact = bytes.len().checked_sub(128)?;
+    let is_tag = |at: usize| {
+        // A preceding APEv2 footer also contains the bytes "TAG".
+        bytes[at..].starts_with(b"TAG") && (at < 3 || !bytes[at - 3..].starts_with(b"APETAGEX"))
+    };
+    if is_tag(exact) {
+        return Some(exact);
+    }
+    // A padded tag must still cover the last nonzero byte. Its own trailing
+    // fields may contain zeros, so look for its start within that window.
+    let start = nonzero.saturating_sub(128);
+    let end = nonzero.saturating_sub(3).min(exact);
+    (start..=end).find(|&at| {
+        is_tag(at)
+            && bytes[at + 93..at + 97]
+                .iter()
+                .all(|&byte| byte.is_ascii_digit() || matches!(byte, 0 | b' '))
+    })
 }
 
 fn read_text(bytes: &[u8], comment: bool) -> Option<String> {
