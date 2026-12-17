@@ -809,10 +809,14 @@ pub fn run_repl() -> i32 {
                         }
                         if let Some(code) = exec::builtin_exec(&pipeline, &eval, || {
                             if admitted.is_some() {
-                                return Err("exec would end the session before reporting the result; run the target directly");
+                                return Err(
+                                    "exec would end the session before reporting the result; run the target directly",
+                                );
                             }
                             if job_table.has_live_jobs() {
-                                return Err("exec refused while shell jobs are active; wait for them to finish first");
+                                return Err(
+                                    "exec refused while shell jobs are active; wait for them to finish first",
+                                );
                             }
                             let _ = rl.save_history(&history_path);
                             Ok(())

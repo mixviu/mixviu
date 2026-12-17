@@ -56,8 +56,8 @@ pub const MIX_KEYWORDS: &[&str] = &[
 
 /// Shell builtins handled by the REPL.
 pub const SHELL_BUILTINS: &[&str] = &[
-    "cd", "pushd", "popd", "history", "exit", "exec", "which", "type", "unalias", "jobs", "fg", "bg",
-    "mix",
+    "cd", "pushd", "popd", "history", "exit", "exec", "which", "type", "unalias", "jobs", "fg",
+    "bg", "mix",
 ];
 
 pub(crate) fn is_exec_head(word: &str) -> bool {

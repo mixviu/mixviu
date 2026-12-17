@@ -96,7 +96,9 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub(crate) fn has_exec(&self) -> bool {
-        self.segments.iter().any(|segment| segment.program == "exec")
+        self.segments
+            .iter()
+            .any(|segment| segment.program == "exec")
     }
 }
 
@@ -112,13 +114,17 @@ pub(crate) fn builtin_exec(
     }
     let status = (|| {
         let [segment] = pipeline.segments.as_slice() else {
-            return Err("exec is not supported in pipelines; run the target directly in the pipeline");
+            return Err(
+                "exec is not supported in pipelines; run the target directly in the pipeline",
+            );
         };
         if pipeline.background {
             return Err("exec is not supported in background jobs; run the target directly with &");
         }
         if !segment.redirects.is_empty() {
-            return Err("exec does not support redirects; redirect the target directly or redirect Mix before invoking exec");
+            return Err(
+                "exec does not support redirects; redirect the target directly or redirect Mix before invoking exec",
+            );
         }
         let Some((program, args)) = segment.args.split_first() else {
             return Ok(0);
@@ -141,8 +147,7 @@ pub(crate) fn builtin_exec(
         });
         eprintln!("mix: exec: {program}: {error}");
         Ok(match errno {
-            Some(n) if n == f64::from(libc::ENOENT)
-                || n == f64::from(libc::ENOTDIR) => 127,
+            Some(n) if n == f64::from(libc::ENOENT) || n == f64::from(libc::ENOTDIR) => 127,
             _ => 126,
         })
     })();

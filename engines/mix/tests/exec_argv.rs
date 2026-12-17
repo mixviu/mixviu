@@ -29,7 +29,9 @@ fn text(out: &Output) -> String {
 
 fn shell_command(source: &str) -> Command {
     let mut command = Command::new(MIX);
-    command.args(["--no-prelude", "-c", source]).env("MIX_STATS", "off");
+    command
+        .args(["--no-prelude", "-c", source])
+        .env("MIX_STATS", "off");
     command
 }
 
@@ -78,7 +80,16 @@ fn shell_exec_preserves_pid_argv_and_proxy_stdio() {
         identity,
         serde_json::json!([
             pid,
-            ["", "two words", "$HOME", "*.proxy-arg", "a.proxy-arg", "b.proxy-arg", ";", "expanded word"]
+            [
+                "",
+                "two words",
+                "$HOME",
+                "*.proxy-arg",
+                "a.proxy-arg",
+                "b.proxy-arg",
+                ";",
+                "expanded word"
+            ]
         ])
     );
 }
@@ -87,8 +98,11 @@ fn shell_exec_preserves_pid_argv_and_proxy_stdio() {
 fn shell_exec_reports_missing_and_non_executable_targets() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("denied"), "target").unwrap();
-    std::fs::set_permissions(dir.path().join("denied"), std::fs::Permissions::from_mode(0o644))
-        .unwrap();
+    std::fs::set_permissions(
+        dir.path().join("denied"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
     for (target, status, reason) in [
         ("missing-proxy", 127, "No such file or directory"),
         ("denied", 126, "Permission denied"),
@@ -99,7 +113,10 @@ fn shell_exec_reports_missing_and_non_executable_targets() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(status), "{stderr}");
-        assert!(stderr.contains(target) && stderr.contains(reason), "{stderr}");
+        assert!(
+            stderr.contains(target) && stderr.contains(reason),
+            "{stderr}"
+        );
     }
 }
 
@@ -115,10 +132,16 @@ fn shell_exec_refuses_unsupported_plumbing() {
         ("exec true; printf ignored", "command lists"),
         ("printf ignored; exec true", "command lists"),
     ] {
-        let out = shell_command(source).current_dir(dir.path()).output().unwrap();
+        let out = shell_command(source)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
         assert_eq!(out.status.code(), Some(2), "{source}: {out:?}");
         assert!(out.stdout.is_empty(), "{source}: {out:?}");
-        assert!(String::from_utf8_lossy(&out.stderr).contains(reason), "{source}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{source}: {out:?}"
+        );
     }
     assert!(!dir.path().join("out").exists());
 }
