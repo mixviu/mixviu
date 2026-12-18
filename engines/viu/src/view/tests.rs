@@ -2055,6 +2055,7 @@ fn calendar_columns_fill_the_inner_width_at_each_panel_size() {
                 let marker = rect_of(&rt, &format!("{id}_mark"));
                 assert!((cell.left() - header.left()).abs() < 0.1, "{id}");
                 assert!((cell.right() - header.right()).abs() < 0.1, "{id}");
+                assert_eq!(cell.height(), 48.0, "{id}");
                 assert!((marker.center() - cell.center()).length() < 1.0, "{id}");
                 assert_eq!(
                     marker.size(),
