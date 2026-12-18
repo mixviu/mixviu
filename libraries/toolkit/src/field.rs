@@ -580,7 +580,7 @@ impl TextField<'_> {
         if !self.hint.is_empty() {
             *response = response.clone().accessible_name(&self.hint);
         }
-        let focused = self.interactive && response.has_focus();
+        let focused = self.interactive && response.enabled() && response.has_focus();
         let palette = &chrome.palette;
         let focus = field.stroke(palette, true).color;
         let border = if focused {
@@ -596,7 +596,7 @@ impl TextField<'_> {
             tokens::CONTROL_RADIUS,
             Stroke::new(
                 if focused {
-                    tokens::FOCUS_WIDTH
+                    field.focus_width
                 } else {
                     tokens::BORDER_WIDTH
                 },
@@ -606,8 +606,8 @@ impl TextField<'_> {
         );
         if focused && self.invalid {
             ui.painter().rect_stroke(
-                rect.shrink(tokens::FOCUS_WIDTH),
-                tokens::CONTROL_RADIUS.saturating_sub(tokens::FOCUS_WIDTH as u8),
+                rect.shrink(field.focus_width),
+                tokens::CONTROL_RADIUS.saturating_sub(field.focus_width as u8),
                 Stroke::new(tokens::BORDER_WIDTH, ui.visuals().error_fg_color),
                 StrokeKind::Inside,
             );

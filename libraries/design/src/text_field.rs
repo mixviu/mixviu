@@ -10,7 +10,6 @@ pub const BODY_SIZE: f32 = 12.0;
 pub const BODY_LINE_HEIGHT: f32 = 16.0;
 pub const PADDING_Y: i8 = ((CONTROL_HEIGHT - BODY_LINE_HEIGHT) / 2.0) as i8;
 pub const BORDER_WIDTH: f32 = 1.0;
-pub const FOCUS_WIDTH: f32 = BORDER_WIDTH;
 pub const CARET_WIDTH: f32 = 2.0;
 pub const ICON_GAP: i8 = 4;
 pub const SEARCH_ICON: i8 = 16;
