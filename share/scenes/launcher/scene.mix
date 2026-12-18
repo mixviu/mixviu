@@ -21,10 +21,10 @@ app_icon: {"h":32,"src":"= $item.cells[2]","w":32,"widget":"image"}
 app_col: {"children":["app_name","app_sub"],"fill":true,"gap":1,"widget":"column"}
 app_name: {"color":"= $item.cells[5]","elide":true,"size":14,"text":"= $item.cells[0]","widget":"text"}
 app_sub: {"color":"panel.muted","elide":true,"size":11,"text":"= $item.cells[1]","widget":"text"}
-app_open: {"align":"center","children":["app_open_i"],"height":28,"hidden":"= not $item.open","hover":"panel.hover","justify":"center","on_click":"primary","radius":6,"tooltip":{"title":"Open app"},"width":28,"widget":"row"}
+app_open: {"align":"center","children":["app_open_i"],"height":28,"hidden":"= not $item.open","hover":"panel.hover","justify":"center","max_width":28,"min_width":28,"on_click":"primary","radius":6,"tooltip":{"title":"Open app"},"widget":"row"}
 app_open_i: {"color":"panel.foreground","h":16,"src":"icon:play","w":16,"widget":"image"}
-app_badge: {"align":"center","children":["app_badge_i"],"height":28,"hidden":"= $item.cells[8] != \"\" or $item.cells[3] == \"\" or $item.cells[3] == \"running\" or ($item.open and $item.cells[3] == \"installed\")","hover":"panel.hover","justify":"center","on_click":"row_action","radius":6,"tooltip":"= {title: $item.update != \"\" ? $item.update : $item.cells[6]}","width":28,"widget":"row"}
-app_remove: {"align":"center","children":["app_remove_i"],"height":28,"hidden":"= not $item.remove","hover":"panel.hover","justify":"center","on_click":"remove","radius":6,"tooltip":{"title":"Remove app"},"width":28,"widget":"row"}
+app_badge: {"align":"center","children":["app_badge_i"],"height":28,"hidden":"= $item.cells[8] != \"\" or $item.cells[3] == \"\" or $item.cells[3] == \"running\" or ($item.open and $item.cells[3] == \"installed\")","hover":"panel.hover","justify":"center","max_width":28,"min_width":28,"on_click":"row_action","radius":6,"tooltip":"= {title: $item.update != \"\" ? $item.update : $item.cells[6]}","widget":"row"}
+app_remove: {"align":"center","children":["app_remove_i"],"height":28,"hidden":"= not $item.remove","hover":"panel.hover","justify":"center","max_width":28,"min_width":28,"on_click":"remove","radius":6,"tooltip":{"title":"Remove app"},"widget":"row"}
 app_remove_i: {"color":"panel.foreground","h":16,"src":"icon:trash","w":16,"widget":"image"}
 empty: {"color":"panel.muted","hidden":"= not $model.empty","text":"= $model.empty_text","widget":"text"}
 tabs: {"align":"center","children":["tab_mixviu","tab_craft","tab_other"],"gap":6,"widget":"row","wrap":false}
