@@ -76,6 +76,7 @@ pub mod menu;
 pub mod panel;
 pub mod saved;
 pub mod scene_motion;
+pub mod scrollbar;
 pub mod search;
 pub mod session_look;
 pub mod slider;
