@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use arc_swap::ArcSwap;
@@ -751,13 +751,18 @@ pub async fn run_on(
 
 async fn mesh_incoming_loop(
     mut mesh_incoming_rx: mpsc::UnboundedReceiver<MeshInbound>,
-    mesh_for_incoming: Arc<MeshPeers>,
-    authority_for_mesh: Arc<ArcSwap<crate::routing::RoutingAuthority>>,
-    registry_for_mesh: Registry,
-    observe_for_mesh: Arc<ObserveManager>,
-    node_for_mesh: String,
-    frame_policy: AdmissionMode,
+    state: AppState,
 ) {
+    let AppState {
+        mesh: mesh_for_incoming,
+        authority: authority_for_mesh,
+        registry: registry_for_mesh,
+        observe: observe_for_mesh,
+        node_name: node_for_mesh,
+        frame_policy,
+        change_bus,
+        ..
+    } = state;
     while let Some(inbound) = mesh_incoming_rx.recv().await {
         if !mesh_for_incoming
             .inbound_generation_is_current(&inbound.peer, inbound.connection_generation)
@@ -814,6 +819,7 @@ async fn mesh_incoming_loop(
         if broker_only_session_event(&msg) {
             continue;
         }
+        change_bus.count_routed_message();
         // Load once before any observation-only allocation. When false,
         // mesh ingress still canonicalises and serialises exactly what
         // delivery requires, but retains no correlation string or second
@@ -1347,16 +1353,6 @@ async fn serve(
     let observe = ObserveManager::new();
     observe.spawn_drainer();
 
-    tokio::spawn(mesh_incoming_loop(
-        mesh_incoming_rx,
-        mesh.clone(),
-        authority.clone(),
-        registry.clone(),
-        observe.clone(),
-        node.clone(),
-        frame_policy,
-    ));
-
     let pending_responses: PendingResponses = Arc::new(PendingResponseTable::new());
     let tap_subscribers: TapSubscribers = Arc::new(RwLock::new(Vec::new()));
     let broker = Arc::new(SubscriptionBroker::with_observe(observe.clone()));
@@ -1455,29 +1451,26 @@ async fn serve(
     // produces a diff against real state, not against `None`. Also seed
     // the retained `world.noded` topic so the first subscriber to attach
     // (even before any mutation) receives a snapshot.
-    let initial = crate::props::collect(
-        started,
-        &state.started_at,
-        &state.bind,
-        &state.node_name,
-        &state.log_level,
-        &state.registry,
-        &state.broker,
-    )
-    .await;
+    let initial = collect_props(&state).await;
     change_bus.seed(&initial).await;
     change_bus.publish_world_unchecked(&initial).await;
 
-    // Drainer: every 1s, flush any cap-blocked world.noded publish so
-    // rapid back-to-back mutations don't leave the retained snapshot
-    // permanently stale.
-    let bus_for_drain = change_bus.clone();
+    tokio::spawn(mesh_incoming_loop(mesh_incoming_rx, state.clone()));
+
+    // Share the one-second window with the retained world snapshot drainer.
+    let props_state = state.clone();
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(std::time::Duration::from_millis(1000));
-        ticker.tick().await;
+        let mut last = tokio::time::Instant::now();
         loop {
-            ticker.tick().await;
-            bus_for_drain.drain_pending().await;
+            tokio::time::sleep_until(last + Duration::from_secs(1)).await;
+            let now = tokio::time::Instant::now();
+            let changed = props_state.change_bus.sample_activity(now - last).await;
+            last = now;
+            props_state.change_bus.drain_pending().await;
+            if changed {
+                let snapshot = collect_props(&props_state).await;
+                props_state.change_bus.publish_world(&snapshot).await;
+            }
         }
     });
 
@@ -3369,6 +3362,8 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             continue;
         }
 
+        state.change_bus.count_routed_message();
+
         // Check if this is a response to a pending request. Responses MUST be
         // correlated by id AND recipient connection — never fall through to the command dispatcher,
         // because a `type=response` whose `command` matches a broker command (e.g.
@@ -4215,7 +4210,12 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
 /// emit `props.changed` events for any leaves that moved since the last
 /// observation. Called at every known mutation site (register, disconnect).
 async fn emit_props_change(state: &AppState, cause: &str) {
-    let snap = crate::props::collect(
+    let snap = collect_props(state).await;
+    state.change_bus.observe(&snap, cause).await;
+}
+
+async fn collect_props(state: &AppState) -> crate::props::NodedPropsSnapshot {
+    crate::props::collect(
         state.started,
         &state.started_at,
         &state.bind,
@@ -4224,8 +4224,7 @@ async fn emit_props_change(state: &AppState, cause: &str) {
         &state.registry,
         &state.broker,
     )
-    .await;
-    state.change_bus.observe(&snap, cause).await;
+    .await
 }
 
 /// Route broker-emitted notifications (topic.active / topic.idle) to their
@@ -6287,16 +6286,8 @@ async fn handle_noded_command(
         // node daemon's observable state.
         c if c.starts_with("noded.props.") && c != "noded.props.watch" => {
             let suffix = &c["noded.props.".len()..];
-            let snapshot = crate::props::collect(
-                state.started,
-                &state.started_at,
-                &state.bind,
-                &state.node_name,
-                &state.log_level,
-                &state.registry,
-                &state.broker,
-            )
-            .await;
+            let mut snapshot = collect_props(state).await;
+            snapshot.activity = state.change_bus.activity_reading();
             // Accept args as either an `args` header (string-encoded JSON,
             // per SPEC 07 §2 examples) or as the message body (RPC-style
             // call from Mix/bus::native_client, which puts named args in the

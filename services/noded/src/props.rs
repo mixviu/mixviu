@@ -18,6 +18,9 @@ use tokio::time::Instant;
 
 use crate::subscription::SubscriptionBroker;
 
+#[path = "props/activity.rs"]
+mod activity;
+
 /// SPEC 07 §7.1 — at most 10 events per second per path.
 const CHANGE_CAP_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -45,10 +48,17 @@ pub struct NodedPropsSnapshot {
     pub services_registered: Vec<String>,
     pub topics_active: u64,
     pub topics_snapshot_bytes: u64,
+    pub(crate) activity: activity::Reading,
 }
 
 impl NodedPropsSnapshot {
     pub fn snapshot_value(&self) -> PropValue {
+        let mut snapshot = self.base_snapshot_value();
+        insert_activity(&mut snapshot, self.activity);
+        snapshot
+    }
+
+    fn base_snapshot_value(&self) -> PropValue {
         build_snapshot([
             (
                 PropPath::new("config.bind").unwrap(),
@@ -103,6 +113,15 @@ impl NodedPropsSnapshot {
     }
 }
 
+fn insert_activity(snapshot: &mut PropValue, reading: activity::Reading) {
+    if let PropValue::Object(root) = snapshot {
+        root.insert(
+            "bus".into(),
+            PropValue::Object([("activity".into(), reading.value())].into()),
+        );
+    }
+}
+
 impl PropTree for NodedPropsSnapshot {
     fn snapshot(&self) -> PropValue {
         self.snapshot_value()
@@ -120,6 +139,7 @@ impl PropTree for NodedPropsSnapshot {
 /// All defined leaf paths for noded's L1 surface.
 fn all_paths() -> Vec<PropPath> {
     [
+        activity::PATH,
         "config.bind",
         "config.node_name",
         "config.log_level",
@@ -140,6 +160,11 @@ fn all_paths() -> Vec<PropPath> {
 fn describe_path(path: &PropPath) -> Option<PropDescribe> {
     use PropType::*;
     match path.as_str() {
+        activity::PATH => Some(PropDescribe::leaf(
+            path.clone(),
+            Object,
+            "Bus activity level and rounded messages per second at the last level change.",
+        )),
         "config.bind" => Some(
             PropDescribe::leaf(
                 path.clone(),
@@ -228,6 +253,7 @@ pub async fn collect(
         services_registered,
         topics_active,
         topics_snapshot_bytes,
+        activity: Default::default(),
     }
 }
 
@@ -252,6 +278,7 @@ pub struct ChangeBus {
     me: Weak<ChangeBus>,
     broker: Arc<SubscriptionBroker>,
     sink_tx: mpsc::Sender<String>,
+    activity: activity::Activity,
     /// Lock order: `last` → `last_emit` → `trailing`, everywhere (a
     /// caller may skip a lock but never take them out of order).
     /// `observe` holds `last` across swap, diff and emit so concurrent
@@ -288,6 +315,7 @@ impl ChangeBus {
             me: me.clone(),
             broker,
             sink_tx,
+            activity: Default::default(),
             last: Mutex::new(None),
             last_emit: Mutex::new(HashMap::new()),
             trailing: Mutex::new(HashMap::new()),
@@ -300,7 +328,33 @@ impl ChangeBus {
     /// Seed the cache without emitting events. Call once after the props
     /// surface is fully constructed but before any mutations.
     pub async fn seed(&self, snapshot: &NodedPropsSnapshot) {
-        *self.last.lock().await = Some(snapshot.snapshot_value());
+        *self.last.lock().await = Some(snapshot.base_snapshot_value());
+    }
+
+    /// Count incoming routed messages once. Broker-originated notifications,
+    /// including this property's own event, go directly to subscribers.
+    pub(crate) fn count_routed_message(&self) {
+        self.activity.count();
+    }
+
+    pub(crate) fn activity_reading(&self) -> activity::Reading {
+        self.activity.reading()
+    }
+
+    pub(crate) async fn sample_activity(&self, elapsed: Duration) -> bool {
+        let Some((old, new)) = self.activity.sample(elapsed) else {
+            return false;
+        };
+        // Publish the object atomically. The generic snapshot diff would split
+        // it into two leaf events.
+        self.publish_changed(
+            &PropPath::new(activity::PATH).unwrap(),
+            &old.value(),
+            &new.value(),
+            "activity",
+        )
+        .await;
+        true
     }
 
     /// SPEC 07 §3 (L3) — publish the full redacted snapshot as a retained
@@ -319,7 +373,7 @@ impl ChangeBus {
         }
         *g = Some(now);
         drop(g);
-        self.publish_world_value(&val).await;
+        self.publish_world_value(val).await;
     }
 
     /// Cap-bypassing publish for the startup seed. The first call must
@@ -328,7 +382,7 @@ impl ChangeBus {
     /// cap clock, so the next mutation can still publish freely.
     pub async fn publish_world_unchecked(&self, snapshot: &NodedPropsSnapshot) {
         let val = snapshot.redacted_snapshot();
-        self.publish_world_value(&val).await;
+        self.publish_world_value(val).await;
     }
 
     /// Drainer tick: if a publish was deferred because of the cap,
@@ -338,12 +392,13 @@ impl ChangeBus {
         let val = self.pending_world.lock().await.take();
         if let Some(val) = val {
             *self.last_world_publish.lock().await = Some(Instant::now());
-            self.publish_world_value(&val).await;
+            self.publish_world_value(val).await;
         }
     }
 
-    async fn publish_world_value(&self, val: &PropValue) {
-        let event = props::publish::build_world_message("noded", val);
+    async fn publish_world_value(&self, mut val: PropValue) {
+        insert_activity(&mut val, self.activity_reading());
+        let event = props::publish::build_world_message("noded", &val);
 
         match self
             .broker
@@ -375,7 +430,7 @@ impl ChangeBus {
     /// republish `world.noded` (capped at 1 Hz) so the retained snapshot
     /// stays fresh.
     pub async fn observe(&self, snapshot: &NodedPropsSnapshot, cause: &str) {
-        let new_val = snapshot.snapshot_value();
+        let new_val = snapshot.base_snapshot_value();
         // Held to the end of the emit loop: see the lock order on the struct.
         let mut last = self.last.lock().await;
         let old_val = last.replace(new_val.clone());
@@ -531,6 +586,7 @@ mod tests {
             services_registered: Vec::new(),
             topics_active: 0,
             topics_snapshot_bytes: 0,
+            activity: Default::default(),
         }
     }
 
@@ -567,6 +623,45 @@ mod tests {
             Json::from(old),
             Json::from(new),
         ))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn activity_prop_changes_once_per_level_and_holds_its_rate() {
+        let (bus, mut rx) = setup().await;
+        let sample = |count, elapsed| {
+            let bus = &bus;
+            async move {
+                for _ in 0..count {
+                    bus.count_routed_message();
+                }
+                bus.sample_activity(elapsed).await
+            }
+        };
+        let sec = Duration::from_secs(1);
+        assert!(!sample(50, sec).await);
+        assert!(sample(100, Duration::from_millis(1900)).await);
+        let busy = serde_json::json!({"level": "busy", "rate": 53});
+        let idle = serde_json::json!({"level": "idle", "rate": 0});
+        assert_eq!(
+            next_event(&mut rx).await,
+            Some((activity::PATH.into(), idle.clone(), busy.clone())),
+        );
+        for rate in [51, 60, 120] {
+            assert!(!sample(rate, sec).await);
+        }
+        let mut snapshot = snap("info");
+        snapshot.activity = bus.activity_reading();
+        let value = snapshot
+            .get(&PropPath::new(activity::PATH).unwrap())
+            .unwrap();
+        assert_eq!(serde_json::to_value(value).unwrap(), busy);
+        assert!(!sample(0, sec).await);
+        assert!(sample(0, sec).await);
+        assert_eq!(
+            next_event(&mut rx).await,
+            Some((activity::PATH.into(), busy, idle)),
+        );
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test(start_paused = true)]
@@ -648,7 +743,10 @@ mod tests {
             bus.broker
                 .subscribe_topic(PROPS_CHANGED_TOPIC, "restarted-shell", tx)
                 .await;
-            assert_eq!(*bus.last.lock().await, Some(intermediate.snapshot_value()));
+            assert_eq!(
+                *bus.last.lock().await,
+                Some(intermediate.base_snapshot_value())
+            );
             assert!(late.try_recv().is_err());
 
             // Cover both the timer and an observe that beats its timer after
