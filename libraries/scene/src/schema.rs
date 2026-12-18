@@ -542,7 +542,7 @@ pub fn describe(f: &str) -> Option<Vec<PortDescribe>> {
                 path: p.name.into(),
                 ty: p.ty.into(),
                 mutable: true,
-                sensitive: p.name == "value" && f == "field",
+                sensitive: p.name == "value" && matches!(f, "field" | "input" | "text_input"),
                 description: format!("{} port of {}", p.name, f),
                 enum_values: (!p.enum_values.is_empty())
                     .then(|| p.enum_values.iter().map(|x| (*x).into()).collect()),

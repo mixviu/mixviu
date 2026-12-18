@@ -14,10 +14,9 @@
 //! typed; arithmetic (`+ - * /`, `− × ÷`, parentheses) applies on Enter, Tab
 //! or click-away, and Escape abandons the edit.
 //!
-//! **Text fields** are egui's single-line text edit, which the chrome style
-//! already draws to §3.15: `field`, `radius_sm`, a 1 pt `field_border` at
-//! rest and on hover, and a 1 pt `accent_text` (the selection stroke) while
-//! focused. The search field adds a leading Lucide search icon.
+//! **Text fields** use the same geometry for native single-line, multiline
+//! and search inputs. Search adds a leading icon and a clear button when
+//! there is text. Egui owns editing, selection and the input method.
 
 use crate::button::paint_icon;
 use crate::chrome::{self, Chrome};
@@ -530,10 +529,13 @@ impl TextField<'_> {
         let chrome = Chrome::of(ui.ctx());
         let field = Style::of(ui.ctx());
         let search = self.search && self.rows.is_none() && !self.password;
+        let show_clear = search && self.interactive && !self.text.is_empty();
         let clear_space = (tokens::CLEAR_INSET + tokens::SMALL_CONTROL_HEIGHT) as i8;
         let mut padding = Margin::symmetric(tokens::PADDING_X, tokens::PADDING_Y);
         if search {
             padding.left += tokens::SEARCH_ICON + tokens::ICON_GAP;
+        }
+        if show_clear {
             padding.right = clear_space + tokens::ICON_GAP;
         }
         let mut edit = if let Some(rows) = self.rows {
@@ -617,7 +619,7 @@ impl TextField<'_> {
                 rect.center().y,
             );
             paint_icon(ui, Icon::Search, centre, side, palette.text_faint);
-            if self.interactive && !self.text.is_empty() {
+            if show_clear && !self.text.is_empty() {
                 let centre = pos2(
                     rect.right() - f32::from(clear_space) + tokens::SMALL_CONTROL_HEIGHT / 2.0,
                     rect.center().y,

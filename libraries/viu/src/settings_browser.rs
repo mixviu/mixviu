@@ -1943,11 +1943,7 @@ fn draw_control(
         }
         "text" => {
             let mut value = text(row, "value").to_owned();
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut value)
-                    .id_salt((id, key))
-                    .desired_width(160.0),
-            );
+            let r = ui.add(toolkit::field::text_edit(&mut value, "", 160.0).id_salt((id, key)));
             record(geometry, id, &format!("row.{key}.control"), &r);
             if r.changed() && ui.is_enabled() {
                 edit = Some(json!(value));
@@ -2316,13 +2312,13 @@ fn draw_inline_row(
                     let mut query = ui
                         .data(|d| d.get_temp::<String>(filter_id))
                         .unwrap_or_default();
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut query)
-                                .hint_text(text(row, "search_hint"))
-                                .desired_width(ui.available_width()),
-                        )
-                        .changed()
+                    if toolkit::field::search(
+                        ui,
+                        &mut query,
+                        text(row, "search_hint"),
+                        ui.available_width(),
+                    )
+                    .changed()
                     {
                         ui.data_mut(|d| d.insert_temp(filter_id, query.clone()));
                     }
@@ -2797,10 +2793,11 @@ fn append_list(
     let mut query = ui
         .data(|d| d.get_temp::<String>(filter_id))
         .unwrap_or_default();
-    let search = ui.add(
-        egui::TextEdit::singleline(&mut query)
-            .hint_text(text(row, "search_hint"))
-            .desired_width(ui.available_width()),
+    let search = toolkit::field::search(
+        ui,
+        &mut query,
+        text(row, "search_hint"),
+        ui.available_width(),
     );
     record(geometry, id, &format!("row.{key}.search"), &search);
     if search.changed() {
@@ -3005,7 +3002,7 @@ fn picker(ui: &mut Ui, id: &str, row: &Value) -> (Response, Option<Value>) {
                 .data_mut(|d| d.get_temp::<String>(query_id))
                 .unwrap_or_default();
             if array(&row["choices"]).count() > 20 {
-                let r = ui.text_edit_singleline(&mut query);
+                let r = toolkit::field::search(ui, &mut query, "", ui.spacing().text_edit_width);
                 r.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Search")
                 });
@@ -3413,9 +3410,7 @@ fn colour_editor(ui: &mut Ui, id: &str, row: &Value, look: &Look, events: &mut V
                 .color(look.text),
         );
         let edit = ui.add(
-            egui::TextEdit::singleline(&mut value)
-                .desired_width(120.0)
-                .id_salt(hex_id),
+            toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id),
         );
         if edit.changed() {
             ui.data_mut(|d| d.insert_temp(hex_id, value.clone()));
@@ -3485,9 +3480,7 @@ fn colour_adder(ui: &mut Ui, id: &str, row: &Value, look: &Look, events: &mut Ve
                 .color(look.text),
         );
         let r = ui.add(
-            egui::TextEdit::singleline(&mut value)
-                .desired_width(120.0)
-                .id_salt(hex_id),
+            toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id),
         );
         if r.changed() {
             ui.data_mut(|d| {

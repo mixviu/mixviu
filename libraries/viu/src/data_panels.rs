@@ -311,9 +311,12 @@ pub fn draw(
                     } else if row["editable"] == true {
                         ui.add_enabled(
                             row["enabled"] != false,
-                            egui::TextEdit::singleline(&mut val)
-                                .desired_width(f32::INFINITY)
-                                .hint_text(text(row, "placeholder")),
+                            toolkit::field::text_edit(
+                                &mut val,
+                                text(row, "placeholder"),
+                                f32::INFINITY,
+                            )
+                            .invalid(row["invalid"] == true),
                         )
                     } else {
                         ui.label(styled(row, &val))
