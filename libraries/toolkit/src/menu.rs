@@ -586,6 +586,8 @@ struct State {
     alt_used: bool,
     alt_blocked: bool,
     search_active: bool,
+    context: Option<(Id, Pos2, u64)>,
+    context_rows: Vec<(Cow<'static, str>, Rect)>,
 }
 
 fn state_id(ctx: &Context) -> Id {
@@ -596,11 +598,15 @@ fn state_id(ctx: &Context) -> Id {
 pub fn is_open(ctx: &Context) -> bool {
     let state_key = state_id(ctx);
     let viewport = ctx.viewport_id();
+    let frame = ctx.cumulative_frame_nr();
     ctx.data(|d| d.get_temp::<bool>(crate::window_id(viewport, "toolkit.anchored-open")))
         .unwrap_or(false)
         || ctx
             .data(|d| d.get_temp::<State>(state_key))
-            .is_some_and(|s| s.nav.open.is_some())
+            .is_some_and(|s| {
+                s.nav.open.is_some()
+                    && s.context.is_none_or(|(_, _, seen)| frame.saturating_sub(seen) <= 1)
+            })
 }
 
 /// A release or keyboard activation from an icon-anchored menu.
@@ -1233,6 +1239,7 @@ pub fn close(ctx: &Context) -> bool {
     let was = st.nav.open.is_some();
     st.nav.close();
     st.current = None;
+    st.context = None;
     st.popup_anchor = None;
     st.vertical = st.compact;
     ctx.data_mut(|d| d.insert_temp(state_key, st));
@@ -1382,10 +1389,56 @@ pub fn compact_picked(
     render_picked(ui, menus, search, Some(anchor), None).and_then(static_pick)
 }
 
-/// Draw an externally triggered menu using the same rows and cascade as a bar menu.
-pub fn anchored_picked(ui: &mut Ui, menu: &Menu, anchor: Pos2, opening: bool) -> Option<String> {
+/// Draw a context menu for a widget. The opening click never activates a row.
+pub fn context(ui: &mut Ui, response: &egui::Response, entries: &[Entry]) -> Option<Cow<'static, str>> {
+    let opening = response.secondary_clicked().then(|| response.interact_pointer_pos()).flatten();
+    context_over(ui, response.id, opening, entries)
+}
+
+/// Draw a context menu for a named surface or region. Pass the local pointer
+/// position on the opening frame and call again while the owner is present.
+pub fn context_over(
+    ui: &mut Ui,
+    id: Id,
+    opening: Option<Pos2>,
+    entries: &[Entry],
+) -> Option<Cow<'static, str>> {
+    let ctx = ui.ctx().clone();
+    let state_key = state_id(&ctx);
+    let frame = ctx.cumulative_frame_nr();
+    let anchor = if let Some(point) = opening.filter(|_| !entries.is_empty()) {
+        point
+    } else {
+        let (owner, point, seen) = ctx.data(|d| d.get_temp::<State>(state_key)?.context)?;
+        if owner != id || frame.saturating_sub(seen) > 1 {
+            return None;
+        }
+        point
+    };
+    let menu = Menu { title: String::new(), entries: entries.to_vec() };
+    let picked = context_at(ui, &menu, anchor, opening.is_some());
+    ctx.data_mut(|d| {
+        if let Some(mut state) = d.get_temp::<State>(state_key) {
+            state.context = state.nav.open.is_some().then_some((id, anchor, frame));
+            d.insert_temp(state_key, state);
+        }
+    });
+    picked
+}
+
+/// Visible command geometry for drive and hit inspection.
+pub fn context_rows(ctx: &Context, owner: Id) -> Vec<(Cow<'static, str>, Rect)> {
+    let key = state_id(ctx);
+    ctx.data(|d| d.get_temp::<State>(key))
+        .filter(|state| state.context.is_some_and(|(id, _, _)| id == owner))
+        .map_or_else(Vec::new, |state| state.context_rows)
+}
+
+/// Draw an externally triggered context menu in viewport coordinates.
+pub fn context_at(ui: &mut Ui, menu: &Menu, anchor: Pos2, opening: bool) -> Option<Cow<'static, str>> {
     if opening {
         let state_key = state_id(ui.ctx());
+        take_keyboard(ui.ctx());
         let mut state = State {
             layer: Some(ui.layer_id()),
             ..Default::default()
@@ -1394,7 +1447,19 @@ pub fn anchored_picked(ui: &mut Ui, menu: &Menu, anchor: Pos2, opening: bool) ->
         ui.ctx().data_mut(|data| data.insert_temp(state_key, state));
     }
     render_picked(ui, std::slice::from_ref(menu), None, None, Some(anchor))
-        .map(|(id, _)| id.into_owned())
+        .map(|(id, _)| id)
+}
+
+fn context_origin(point: Pos2, size: Vec2, bounds: Rect) -> Pos2 {
+    fn axis(point: f32, size: f32, min: f32, max: f32) -> f32 {
+        let opposite = point - size;
+        let start = if point + size <= max || opposite < min { point } else { opposite };
+        start.clamp(min, (max - size).max(min))
+    }
+    pos2(
+        axis(point.x, size.x, bounds.left(), bounds.right()),
+        axis(point.y, size.y, bounds.top(), bounds.bottom()),
+    )
 }
 
 /// Number of menu levels painted in the last pass.
@@ -1428,9 +1493,13 @@ fn render_picked(
     // belonging to the dialog above it.
     // It looks exactly like an idle bar (same colour, rounding and
     // accessibility labels), so covering it changes no pixel.
-    if !ui.is_enabled() || !ctx.memory(|m| m.allows_interaction(ui.layer_id())) {
+    let context_active = standalone.is_none()
+        && ctx.data(|d| d.get_temp::<State>(state_key).and_then(|s| s.context))
+            .is_some_and(|(_, _, seen)| ctx.cumulative_frame_nr().saturating_sub(seen) <= 1);
+    if context_active || !ui.is_enabled() || !ctx.memory(|m| m.allows_interaction(ui.layer_id())) {
         ctx.data_mut(|d| {
             if let Some(st) = d.get_temp::<State>(state_key)
+                && !context_active
                 && st.layer == Some(ui.layer_id())
                 && st.nav.open.is_some()
             {
@@ -1468,7 +1537,9 @@ fn render_picked(
         return None;
     }
     let mut st: State = ctx.data(|d| d.get_temp(state_key)).unwrap_or_default();
-    if st.layer.is_some_and(|layer| layer != ui.layer_id()) {
+    if st.layer.is_some_and(|layer| layer != ui.layer_id())
+        || (standalone.is_none() && st.context.is_some())
+    {
         st = State {
             alt_blocked: st.alt_blocked,
             ..State::default()
@@ -1556,7 +1627,7 @@ fn render_picked(
                     )
                 })
         });
-    let open_key = st.alt_down && !alt && !st.alt_used;
+    let open_key = standalone.is_none() && st.alt_down && !alt && !st.alt_used;
     st.alt_down = alt;
     if open_key && !menus.is_empty() {
         if st.nav.open_menu().is_some() {
@@ -1785,17 +1856,7 @@ fn render_picked(
         titles.push((rect, galley, response.hovered()));
     }
     if let Some(point) = standalone {
-        let bounds = ctx.content_rect();
-        let frame = Frame::menu(ui.style());
-        let height = Layout::new(ui, &chrome, &menus[0].entries, metrics.menu_min_width)
-            .size
-            .y
-            + frame.total_margin().sum().y;
-        let y = point
-            .y
-            .min(bounds.bottom() - metrics.edge_gap - height)
-            .max(bounds.top());
-        let rect = Rect::from_min_size(pos2(point.x, y), Vec2::ZERO);
+        let rect = Rect::from_min_size(point, Vec2::ZERO);
         let galley = ui
             .painter()
             .layout_no_wrap(String::new(), font, Color32::PLACEHOLDER);
@@ -1852,6 +1913,7 @@ fn render_picked(
     // applied before the next level is placed, so a hover that closes a
     // submenu takes effect this frame.
     let mut frames: Vec<Rect> = Vec::new();
+    let mut context_rows = Vec::new();
     let mut bars: Vec<Rect> = Vec::new();
     let mut under: Option<(usize, usize)> = None;
     let narrow = vertical
@@ -1870,19 +1932,21 @@ fn render_picked(
         let frame = Frame::menu(ui.style()).fill(chrome.palette.card);
         let margin = frame.total_margin();
         let anchor = titles[open].0;
-        let bar_bottom = anchor.bottom();
         let screen = ctx.content_rect();
+        let bar_bottom = if standalone.is_some() { screen.top() } else { anchor.bottom() };
         // The frame hangs from the title's bottom edge (measured: its border
         // starts where the title's hover fill ends).
         let mut origin = pos2(anchor.left(), anchor.bottom());
-        let bottom = screen.bottom() - metrics.edge_gap;
+        let bottom = if standalone.is_some() { screen.bottom() } else { screen.bottom() - metrics.edge_gap };
         // A level taller than the window below the bar scrolls.
         let tallest = (bottom - bar_bottom).max(metrics.menu_row_height + margin.sum().y);
         // Reserve adjacent columns for the opt-in narrow cascade so a child
         // cannot cover its parent row between pointer press and release.
         let compact_cascade =
             vertical && chrome.narrow_form == NarrowForm::Cascade && screen.width() < 640.0;
-        let compact_width = Some(if compact_cascade {
+        let compact_width = Some(if standalone.is_some() {
+            screen.width()
+        } else if compact_cascade {
             ((screen.width() - 2.0 * metrics.edge_gap - metrics.submenu_gap) * 0.5).max(0.0)
         } else {
             (screen.width() - 2.0 * metrics.edge_gap).max(0.0)
@@ -1904,10 +1968,9 @@ fn render_picked(
             };
             let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
             let layout = Layout::new(ui, &chrome, entries, min_width);
-            let scroll_strips = !vertical
-                && standalone.is_none()
-                && max_width.is_some_and(|width| layout.size.x <= width);
-            let gutter = if layout.size.y + margin.sum().y > level_bottom - origin.y {
+            let scroll_strips = !vertical && max_width.is_some_and(|width| layout.size.x <= width);
+            let room = if level == 0 && standalone.is_some() { screen.height() } else { level_bottom - origin.y };
+            let gutter = if layout.size.y + margin.sum().y > room {
                 ui.spacing().scroll.allocated_width()
             } else {
                 0.0
@@ -1917,7 +1980,9 @@ fn render_picked(
             if let Some(width) = compact_width {
                 outer.x = outer.x.min(width);
             }
-            if level == 0 {
+            if let Some(point) = standalone.filter(|_| level == 0) {
+                origin = context_origin(point, outer.min(screen.size()), screen);
+            } else if level == 0 {
                 let right = match st.popup_anchor {
                     Some(_) => st.popup_right,
                     None => chrome.menu_side == design::MenuSide::Right,
@@ -1982,6 +2047,13 @@ fn render_picked(
                 header,
             );
             frames.push(shown.frame);
+            if standalone.is_some() {
+                context_rows.extend(entries.iter().zip(&shown.rows).filter_map(|(entry, rect)| {
+                    let id = entry.row()?.id.clone()?;
+                    let visible = rect.intersect(shown.view);
+                    visible.is_positive().then_some((id, visible))
+                }));
+            }
             bars.extend(shown.bar);
             if let Some(index) = shown.under {
                 under = Some((level, index));
@@ -2076,7 +2148,9 @@ fn render_picked(
 
     let inside = |pos: Pos2| frames.iter().any(|f| f.contains(pos));
     if standalone.is_some()
-        && ui.input(|i| i.pointer.any_pressed() && !i.pointer.interact_pos().is_some_and(inside))
+        && (lost_focus || ui.input(|i| i.pointer.any_pressed()
+            && !i.pointer.secondary_clicked()
+            && !i.pointer.interact_pos().is_some_and(inside)))
     {
         st.nav.close();
     }
@@ -2141,7 +2215,9 @@ fn render_picked(
     st.current = current_in_form(&st.nav, menus, vertical);
     st.menus = model;
     st.frames = frames;
+    st.context_rows = context_rows;
     if st.nav.open.is_none() {
+        st.context = None;
         st.query.clear();
         st.popup_anchor = None;
     }

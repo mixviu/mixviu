@@ -248,7 +248,7 @@ impl LayerProgram for Program {
         let before = menu::painted_levels(ui.ctx());
         let local_anchor = popup.anchor - egui::vec2(0.0, paint.top_inset as f32);
         let anchor = (local_anchor.to_vec2() / ui.ctx().zoom_factor()).to_pos2();
-        let picked = menu::anchored_picked(ui, &popup.menu, anchor, opening);
+        let picked = menu::context_at(ui, &popup.menu, anchor, opening);
         if menu::painted_levels(ui.ctx()) > 1 && before < 2 {
             paint.submenu_started = Some(started);
         }
