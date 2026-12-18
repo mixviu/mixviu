@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$root = dirname(dirname(dirname(dirname(script_path()))))
+$probe = require("tests/probe.mix")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-launcher-icons.XXXXXXXX"]))
+try
+  $mix = realpath("/proc/self/exe")
+  $share = $tmp .. "/share"
+  print(run_argv_must([$mix, $root .. "/share/icons/install.mix", "--root", $share]))
+  $test = $probe.probe_source($root) .. '
+$share = ' .. json_encode($share) .. '
+$registry = []
+$catalogue = []
+for $file in ["craft.mx", "other.mx"]
+  $catalogue = concat($catalogue, map(load_data(' .. json_encode($root .. "/services/releasesd/scripts/catalogues/") .. ' .. $file).apps, fn($app) = merge($app, {app:$app.name})))
+end
+$out = collect()
+check($out.ok and len($out.value.entries) == len($catalogue), "all catalogue entries appear before install")
+$digests = {}
+for $row in $out.value.entries
+  $path = $row.icon
+  check(not $row.installed and starts_with($path, $share .. "/icons/mix/launcher/") and is_file($path), "missing launcher colour icon: " .. $row.app)
+  $digest = hash_file($path, "sha256")
+  check(not has_key($digests, $digest), "duplicate icon: " .. $row.app)
+  $digests[$digest] = true
+end
+check(len(filter($calls.rows, fn($c) = $c.command == "apps.icon")) == 0, "pre-install icons need no theme lookup")
+$registry = [{id:"firefox", icon:"firefox"}, {id:"ai.storyteller.photocraft", icon:"photo"}]
+$entries = collect().value.entries
+$firefox = filter($entries, fn($row) = $row.app == "firefox")[0]
+$photo = filter($entries, fn($row) = $row.app == "photocraft")[0]
+check($firefox.icon == "/icons/firefox.svg", "installed artwork supersedes the local fallback")
+check(filter($calls.rows, fn($c) = $c.command == "apps.icon")[0].args.theme == "hicolor", "installed Firefox uses its colour theme")
+check(ends_with($photo.icon, "/launcher/photocraft.png"), "bundled artwork survives app installation")
+print("PASS pre-install colour files for " .. to_string(len($catalogue)) .. " catalogue apps")
+'
+  write_file($tmp .. "/probe.mix", $test)
+  print(run_argv_must([$mix, $tmp .. "/probe.mix"]))
+finally
+  remove_dir($tmp)
+end

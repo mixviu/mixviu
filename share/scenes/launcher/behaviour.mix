@@ -8,6 +8,7 @@ $ctx = $r.scene_context("launcher")
 $APPS = env("APPS_SERVICE", "apps")
 $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
+$share = env("MIX_SHARE", $prefix .. "/share")
 $state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {}}
 $tabs = ["mixviu", "craft", "other"]
@@ -23,13 +24,27 @@ fn running_ids()
   return $ids
 end
 
-fn icon_path($name)
+fn icon_path($name, $theme = "")
   if $name == nil or $name == "" then return "" end
-  if not has_key($state.icons, $name) then
-    $hit = $r.call($APPS, "apps.icon", {name: $name, size: 48})
-    $state.icons[$name] = if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
+  $key = $theme .. ":" .. $name
+  if not has_key($state.icons, $key) then
+    $hit = $r.call($APPS, "apps.icon", {name: $name, size: 48, theme: $theme})
+    $state.icons[$key] = if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
   end
-  return $state.icons[$name]
+  return $state.icons[$key]
+end
+
+fn entry_icon($entry)
+  $cached = $p.launcher_cached_icon($share, $entry.app ?? $entry.launch_id)
+  -- Bundled PNGs are app artwork. SVGs are our stand-ins until installation
+  -- supplies the real icon through the desktop entry and hicolor theme.
+  if ends_with($cached, ".png") then return $cached end
+  if $entry.installed and not starts_with($entry.icon, "icon:") then
+    $path = icon_path($entry.icon, $cached != "" ? "hicolor" : "")
+    if $path != "" then return $path end
+  end
+  if $cached != "" then return $cached end
+  return starts_with($entry.icon, "icon:") ? $entry.icon : ""
 end
 
 fn collect()
@@ -42,7 +57,7 @@ fn collect()
   $entries = $p.application_entries($listed.value, $catalogue, $prefix, running_ids())
   $resolved = []
   for $e in $entries
-    $e.icon = starts_with($e.icon, "icon:") ? $e.icon : icon_path($e.icon)
+    $e.icon = entry_icon($e)
     push($resolved, $e)
   end
   return {ok: true, rc: 0, value: {entries: $resolved, note: $note}}
