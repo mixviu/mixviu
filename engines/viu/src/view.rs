@@ -659,6 +659,7 @@ impl SceneUi {
             self.focused = Some(focused);
         }
         let styles = self.text_styles();
+        let scroll = toolkit::style::scroll_style(&self.theme().style());
         let measure_ctx = ctx.clone();
         let measure = move |text: &str, size: f32, mono: bool, bold: bool| -> egui::Vec2 {
             let font = paint::font(size, mono, bold);
@@ -673,6 +674,7 @@ impl SceneUi {
             ui.max_rect().size(),
             styles,
             &self.images,
+            scroll.bar_width + scroll.bar_outer_margin,
             &measure,
         );
         paint::paint(self, ui, emit);

@@ -140,7 +140,7 @@ impl Placed {
         let mut shift = Vec2::ZERO;
         for id in &self.scroll_ancestors {
             if let Some(area) = layout.lists.get(id) {
-                clip = clip.intersect(area.rect.translate(shift));
+                clip = clip.intersect(area.viewport.translate(shift));
                 shift.y -= offsets.get(id).copied().unwrap_or(0.0);
             }
         }
@@ -152,6 +152,7 @@ impl Placed {
 #[derive(Clone, Debug)]
 pub(crate) struct ListBox {
     pub rect: Rect,
+    pub(super) viewport: Rect,
     pub content_height: f32,
 }
 
@@ -230,6 +231,7 @@ struct Builder<'a> {
     content: &'a Content,
     styles: TextStyles,
     images: &'a crate::images::Prepared,
+    scroll_gutter: f32,
     tree: TaffyTree<Meta>,
 }
 
@@ -488,8 +490,8 @@ impl<'a> Builder<'a> {
         }
         if main == Axis::Vertical && flag(node, "scroll") {
             style.overflow.y = Overflow::Scroll;
-            // The bar overlays the content, without changing its layout.
-            style.scrollbar_width = 0.0;
+            // Keep the content width stable even when the bar is hidden.
+            style.scrollbar_width = self.scroll_gutter;
         }
         let gap = number(node, "gap").unwrap_or(0.0);
         style.gap = match main {
@@ -828,7 +830,7 @@ impl<'a> Builder<'a> {
             style.align_items = AlignItems::STRETCH;
             if super::list_scrolls(node) {
                 style.overflow.y = Overflow::Scroll;
-                style.scrollbar_width = 0.0;
+                style.scrollbar_width = self.scroll_gutter;
             } else {
                 // An expanded list belongs to its ancestor's scroll area.
                 // Neither max_rows nor flex shrinking may cut off its rows.
@@ -1029,6 +1031,7 @@ pub(crate) fn layout(
     size: Vec2,
     styles: TextStyles,
     images: &crate::images::Prepared,
+    scroll_gutter: f32,
     measure: Measurer<'_>,
 ) -> SceneLayout {
     let top = if content.frame.is_some() {
@@ -1045,6 +1048,7 @@ pub(crate) fn layout(
         content,
         styles,
         images,
+        scroll_gutter,
         tree: TaffyTree::new(),
     };
     let tree = &content.tree;
@@ -1159,10 +1163,16 @@ fn collect(
         // Scroll areas contain their own overflow, including nested lists.
         if meta.leaf.is_none()
             && !meta.cell
-            && tree
-                .style(node)
-                .is_ok_and(|style| style.overflow.y == Overflow::Scroll)
+            && let Ok(style) = tree.style(node)
+            && style.overflow.y == Overflow::Scroll
         {
+            let viewport = Rect::from_min_max(
+                rect.min,
+                pos2(
+                    (rect.right() - style.scrollbar_width).max(rect.left()),
+                    rect.bottom(),
+                ),
+            );
             let content_height = layout
                 .scrollable_overflow_rect
                 .bottom
@@ -1178,6 +1188,7 @@ fn collect(
                 id,
                 ListBox {
                     rect,
+                    viewport,
                     content_height,
                 },
             );

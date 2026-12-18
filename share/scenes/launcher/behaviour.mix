@@ -48,11 +48,19 @@ fn collect()
   return {ok: true, rc: 0, value: {entries: $resolved, note: $note}}
 end
 
-fn selected_entry()
+fn matching_entry($id)
   for each $e in $state.entries
-    if $e.key == $state.selected and $p.application_matches($e, $state.tab, $state.query) then return $e end
+    if $e.key == $id and $p.application_matches($e, $state.tab, $state.query) then return $e end
   end
   return nil
+end
+
+fn selected_entry()
+  return matching_entry($state.selected)
+end
+
+fn can_remove($e)
+  return $e != nil and $e.app != nil and $e.installed and not ($e.system ?? false) and $state.busy == ""
 end
 
 fn chip($on)
@@ -65,37 +73,29 @@ fn model()
     if $p.application_matches($e, $state.tab, $state.query) then
       if len($rows) >= 500 then break end
       $busy = $e.app != nil and $state.busy == $e.app
+      $selected = $e.key == $state.selected
       $badge = $e.update != nil ? "update" : $e.badge
       if $state.variant != "A" and $e.installed and $badge == "" and not ($e.system ?? false) then $badge = "installed" end
-      push($rows, {id: $e.key, cells: [$e.title, $state.errors[$e.app] ?? $e.sub, $e.icon, $badge, $e.kind,
+      $sub = $state.errors[$e.app] ?? $e.sub
+      if $selected and ($e.notes ?? "") != "" then $sub = $sub .. " · " .. $e.notes end
+      $libs = $e.libs ?? []
+      $tip = if $selected and len($libs) > 0 then
+        "This computer lacks " .. join($libs, ", ") .. "; parts of the app (such as sound) may not work."
+      else "Right-click to select " .. $e.title end
+      push($rows, {id: $e.key, open: $selected and $e.installed, remove: $selected and can_remove($e), tip: $tip,
+        update: $e.update != nil ? "Update to " .. $e.update : "",
+        cells: [$e.title, $sub, $e.icon, $badge, $e.kind,
         $state.variant == "A" and not $e.installed ? "panel.muted" : "panel.foreground",
         $badge == "running" ? "Running" : ($badge == "download" ? "Not installed: click to install" : ($badge == "update" ? "Update available" : "Installed")),
-        $state.variant == "C" and not $e.installed ? "panel.accent-soft" : "panel.background",
+        $selected ? "panel.raised" : ($state.variant == "C" and not $e.installed ? "panel.accent-soft" : "panel.background"),
         $busy ? ($state.phase == "" ? "Starting…" : $state.phase .. "…") : "", $e.badge == "running" ? "yes" : ""]})
-    end
-  end
-  $sel = {hidden: true, icon: "", libs: "", libs_hidden: true, name: "", sub: "", primary: "Open", primary_hidden: true, update: "Update", update_hidden: true, remove_hidden: true}
-  $e = selected_entry()
-  if $e != nil and $e.app != nil then
-    $sel.hidden = false
-    $sel.icon = $e.icon
-    $sel.name = $e.title
-    $sel.sub = ($state.errors[$e.app] ?? $e.sub) .. (if ($e.notes ?? "") != "" then " · " .. $e.notes else "" end)
-    $sel.primary = if $e.installed then "Open" elif $state.busy == $e.app then "Installing…" else "Install" end
-    $sel.primary_hidden = not $e.installed
-    $sel.update = if $e.update != nil then "Update to " .. $e.update else "Update" end
-    $sel.update_hidden = true
-    $sel.remove_hidden = ($e.system ?? false) or not $e.installed or $state.busy != ""
-    if len($e.libs) > 0 then
-      $sel.libs = "This computer lacks " .. join($e.libs, ", ") .. "; parts of the app (such as sound) may not work."
-      $sel.libs_hidden = false
     end
   end
   -- The last operation's result outlives refreshes; collect() owns only note.
   $status = if $state.result != "" then $state.result else $state.note end
   if $state.busy != "" then $status = "Installing " .. $state.busy .. ($state.phase != "" ? ": " .. $state.phase : "") .. "…" end
   $empty_text = if $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
-  return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, sel: $sel,
+  return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status,
     tabs: {mixviu: chip($state.tab == "mixviu"), craft: chip($state.tab == "craft"), other: chip($state.tab == "other")}}
 end
 
@@ -163,8 +163,7 @@ fn releases_op($op, $app, $launch = nil)
   return {ok: $code == 0, rc: $code == 0 ? 0 : 21, value: {op: $op, app: $app, rc: $code}}
 end
 
-fn primary()
-  $e = selected_entry()
+fn primary($e)
   if $e == nil then return $r.failure("no_selection", "Select an app first") end
   if $e.installed then
     $out = $r.call($APPS, "apps.launch", {id: $e.launch_id})
@@ -206,14 +205,11 @@ on launcher.style
 end
 on row_action async
   $id = $r.item_id($event)
-  $e = nil
-  for $candidate in $state.entries
-    if $candidate.key == $id and $p.application_matches($candidate, $state.tab, $state.query) then $e = $candidate; break end
-  end
+  $e = matching_entry($id)
   if $e == nil then $r.respond($r.failure("no_selection", "No current application result")); return end
   if $e.installed and $e.update == nil then
     $state.selected = $id
-    $r.respond(primary())
+    $r.respond(primary($e))
     return
   end
   if not $e.installed then $r.respond(releases_op("install", $e.app, $e.kind == "other" ? $e.launch_id : nil))
@@ -222,15 +218,15 @@ on row_action async
 end
 on details
   $state.selected = $r.item_id($event)
-  $e = selected_entry()
-  if $e == nil or $e.app == nil then $r.respond($r.failure("no_selection", "Select a catalogue app first")); return end
+  if selected_entry() == nil then $r.respond($r.failure("no_selection", "Select an app first")); return end
   $r.respond(publish_view())
 end
 on launch_first async
   $rows = model().rows
   if len($rows) == 0 then $r.respond($r.failure("no_match", "No current application result")); return end
   $state.selected = $rows[0].id
-  if selected_entry().installed then $r.respond(primary()) else $r.respond(publish_view()) end
+  $e = selected_entry()
+  if $e.installed then $r.respond(primary($e)) else $r.respond(publish_view()) end
 end
 on launcher.launch async
   $id = $r.event_args($event).id
@@ -291,12 +287,12 @@ on pick async
   $state.selected = $id
   $e = selected_entry()
   if $e == nil then $r.respond($r.failure("no_match", "No current application result")); return end
-  if $e.installed then $r.respond(primary()); return end
+  if $e.installed then $r.respond(primary($e)); return end
   publish_view()
   reply(0, "{}")
 end
 on primary async
-  $r.respond(primary())
+  $r.respond(primary(matching_entry($r.item_id($event) ?? $state.selected)))
 end
 on update async
   $e = selected_entry()
@@ -304,8 +300,8 @@ on update async
   $r.respond(releases_op("update", $e.app))
 end
 on remove async
-  $e = selected_entry()
-  if $e == nil or $e.app == nil then $r.respond($r.failure("no_selection", "Select a Craft app first")); return end
+  $e = matching_entry($r.item_id($event) ?? $state.selected)
+  if not can_remove($e) then $r.respond($r.failure("remove_unavailable", "This app cannot be removed now")); return end
   $r.respond(releases_op("remove", $e.app))
 end
 -- Bus surface for agents and tests: the same actions without clicks.
@@ -351,7 +347,7 @@ on launcher.select
   if type($a.id) != "string" then $r.respond($r.failure("invalid_args", "id is required")); return end
   $state.selected = $a.id
   publish_view()
-  reply(0, json_encode(model().sel))
+  reply(0, json_encode(filter(model().rows, fn($row) = $row.id == $a.id)[0]))
 end
 on launcher.open async
   $a = $r.event_args($event)

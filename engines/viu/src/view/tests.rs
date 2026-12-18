@@ -2734,6 +2734,7 @@ fn scroll_overflow_below_one_logical_pixel_fits() {
     ] {
         let area = flex::ListBox {
             rect,
+            viewport: rect,
             content_height: 100.0 + overflow,
         };
         assert_eq!(area.max_scroll(), expected);
@@ -3079,6 +3080,12 @@ fn a_short_column_shows_no_bar_and_an_overflowing_column_does() {
             scene.scroll.insert("pane".into(), offset);
             let mut output = ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()));
             output.textures_delta.clear();
+            let area = &scene.layout.lists["pane"];
+            let scroll = toolkit::style::scroll_style(&tokens);
+            assert_eq!(
+                area.viewport.right(),
+                area.rect.right() - scroll.bar_width - scroll.bar_outer_margin
+            );
             let bars: Vec<_> = output
                 .shapes
                 .iter()
