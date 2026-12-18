@@ -745,6 +745,14 @@ impl LayerProgram for Program {
                     (content_rect.top() + 24.0).min(content_rect.bottom()),
                 ),
             );
+            ui.painter().rect_filled(
+                egui::Rect::from_x_y_ranges(
+                    content_rect.x_range(),
+                    content_rect.top()..=button.bottom(),
+                ),
+                0.0,
+                entry.1.page(),
+            );
             close = ui
                 .put(button, egui::Button::new("×").frame(false))
                 .on_hover_text("Close popup")
