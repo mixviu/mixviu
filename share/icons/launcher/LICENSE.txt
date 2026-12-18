@@ -18,6 +18,10 @@ texturecraft.png — Copyright (c) 2026 ArtCraft Team and the TextureCraft contr
 materialcraft.png — Copyright (c) 2026 ArtCraft Team and the MaterialCraft contributors
 solidcraft.png — Copyright (c) 2026 SolidCraft contributors
 mailcraft.png — Copyright (c) 2026 the MailCraft contributors
+craft-anything.svg — Copyright (c) 2026 Mark Constable <mc@mixviu.ai>
+firefox.svg — Copyright (c) 2026 Mark Constable <mc@mixviu.ai>
+notecraft.svg — Copyright (c) 2026 Mark Constable <mc@mixviu.ai>
+thunderbird.svg — Copyright (c) 2026 Mark Constable <mc@mixviu.ai>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

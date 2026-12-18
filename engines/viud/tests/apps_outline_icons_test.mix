@@ -42,14 +42,17 @@ try
   $r = $a.resolve_icon($ctx, $tmp .. "/absolute.png", 48, 1, "selected")
   check($r.hit != nil and $r.hit.path == $tmp .. "/absolute.png", "absolute artwork stays explicit")
   $repo = dirname(dirname(dirname(dirname(script_path()))))
+  $catalogue = read_file($repo .. "/libraries/icons/src/lib.rs")
+  for $glyph in unique(values($scene_data.APP_GLYPHS))
+    check(contains($catalogue, '=> "' .. $glyph .. '",') and is_file($repo .. "/libraries/icons/assets/" .. $glyph .. ".svg"), "missing shared Lucide glyph: " .. $glyph)
+  end
   for $row in load_data($repo .. "/services/releasesd/scripts/catalogues/craft.mx").apps
-    $path = $scene_data.app_outline_icon($row.name)
-    check($path != "icon:app-window" and is_file($repo .. "/libraries/icons/assets/" .. substr($path, 5) .. ".svg"), "Craft app needs a shared Lucide glyph: " .. $row.name)
+    check($scene_data.app_outline_icon($row.name) != "icon:app-window", "Craft app needs an outline glyph: " .. $row.name)
   end
   check($scene_data.app_outline_icon("firefox.desktop") == "icon:globe", "Firefox outline")
   check($scene_data.app_outline_icon("org.mozilla.Thunderbird") == "icon:mail", "Thunderbird outline")
   check($scene_data.app_outline_icon("unknown") == "icon:app-window", "unknown app outline")
-  print("PASS selected-theme outline aliases and unchanged foreign artwork")
+  print("PASS selected-theme outline aliases, unchanged foreign artwork, and all shared app outline glyphs")
 catch $err
   run_argv_must(["rm", "-rf", $tmp])
   raise("OUTLINE_ICONS", to_string($err))

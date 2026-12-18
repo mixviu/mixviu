@@ -217,8 +217,9 @@ fn app_icon_key($identity)
   return re_replace($id, "^(ai\\.storyteller|org\\.mozilla|io\\.github\\.billsecond|io\\.tangencylabs|com\\.alientechsoftware)\\.", "")
 end
 
-fn app_outline_icon($identity, $desktop_id = nil)
-  return "icon:" .. ($APP_GLYPHS[app_icon_key($identity)] ?? $APP_GLYPHS[app_icon_key($desktop_id)] ?? "app-window")
+fn app_outline_icon($identity, $desktop_id = nil, $fallback = "icon:app-window")
+  $glyph = $APP_GLYPHS[app_icon_key($identity)] ?? $APP_GLYPHS[app_icon_key($desktop_id)]
+  return $glyph == nil ? $fallback : "icon:" .. $glyph
 end
 
 fn launcher_cached_icon($share, $identity)

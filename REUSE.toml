@@ -90,9 +90,111 @@ SPDX-FileCopyrightText = ["2026 Stephen Berry", "2026 restsend.com", "2001-2023 
 SPDX-License-Identifier = "BSD-3-Clause"
 
 [[annotations]]
-path = ["share/icons/launcher/*.png", "share/icons/launcher/LICENSE.txt"]
+path = ["share/icons/launcher/anicraft.png"]
 precedence = "override"
-SPDX-FileCopyrightText = ["2026 ArtCraft Team and the respective app contributors", "2026 SolidCraft contributors", "2026 the MailCraft contributors"]
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the AniCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/cadcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the CADCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/deckcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the DeckCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/designcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the DesignCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/effectcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the EffectCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/figcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the FigCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/filmcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the FilmCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/gridcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the GridCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/lightcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the LightCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/mailcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 the MailCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/materialcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the MaterialCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/pdfcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the PdfCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/photocraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the PhotoCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/solidcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 SolidCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/soundcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the SoundCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/texturecraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the TextureCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/vectorcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the VectorCraft contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["share/icons/launcher/wordcraft.png"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ArtCraft Team and the WordCraft contributors"
 SPDX-License-Identifier = "MIT"
 
 # Vendored third-party crates: licence from each crate's Cargo.toml/LICENSE (vendor/README.md lists upstream revisions).
