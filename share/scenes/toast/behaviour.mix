@@ -40,6 +40,10 @@ end
 fn pick($open, $flash, $now)
   $questions = filter($open, fn($n) = len($n.actions ?? []) > 0 or $n.urgency == "critical")
   $critical = filter($questions, fn($n) = $n.urgency == "critical")
+  -- An answerable critical card (a notify --ask question) outranks a
+  -- buttonless critical one, which cannot be answered from the toast.
+  $answerable = filter($critical, fn($n) = len($n.actions ?? []) > 0)
+  if len($answerable) > 0 then return {note: $answerable[0], more: len($questions) - 1} end
   if len($critical) > 0 then return {note: $critical[0], more: len($questions) - 1} end
   if len($questions) > 0 then return {note: $questions[0], more: len($questions) - 1} end
   if $flash != nil and $flash.until > $now then

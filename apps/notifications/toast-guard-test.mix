@@ -151,6 +151,9 @@ $top = pick(concat($mail, [$ask]), nil, $now)
 check($top.note.id == 22 and $top.more == 2, "a critical question outranks older cards with buttons")
 $top = pick($mail, nil, $now)
 check($top.note.id == 20 and $top.more == 1, "without a critical card the oldest card with buttons shows")
+$alarm = {id: 19, app: "MixViu", urgency: "critical", actions: []}
+$top = pick(concat([$alarm], concat($mail, [$ask])), nil, $now)
+check($top.note.id == 22 and $top.more == 3, "an answerable critical question outranks an older buttonless critical card")
 print("toast guard: OK")
 '
 -- require() runs in this test host, so the app pool needs no child process
