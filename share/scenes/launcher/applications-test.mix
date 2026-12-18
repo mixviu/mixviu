@@ -57,6 +57,7 @@ $state.entries = $got.value.entries
 check(len($state.entries)==6,"two native, two foreign, two Craft; no duplicated installed Craft")
 check(deep_eq(map(model().rows,fn($r)=$r.cells[0]),["Alpha","Zebra"]),"native prefix sorted by name")
 check(model().rows[1].cells[1]=="Native tool","subtitle has no MixViu prefix")
+check(model().rows[1].tip==nil,"registry-only rows keep their original lack of a details tooltip")
 check(deep_eq(sort(keys(model().tabs)),["craft","mixviu","other"]),"all three tabs always present")
 ui_filter({args:{value:"Firefox"}})
 check(model().empty,"MixViu search cannot leak a foreign result")

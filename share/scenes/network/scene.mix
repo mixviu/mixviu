@@ -7,8 +7,8 @@ model: {"count":"No interfaces","dns":"","dns_label":"DNS","edit":{"addresses":"
 ---
 ```mix
 root: {"background":"panel.background","enter":"menu","exit":"menu","children":["n_top","n_cards"],"fill":true,"widget":"column"}
-n_top: {"children":["nh","n_summary","n_route","n_dns","n_note","n_hostd","n_newwg","n_edit","n_empty"],"gap":10,"padding":"design.panel_card_inset","padding_bottom":10,"shrink":0,"widget":"column"}
-n_cards: {"children":["n_list"],"fill":true,"padding":"design.panel_card_inset","padding_top":0,"scroll":true,"widget":"column"}
+n_top: {"children":["nh","n_summary","n_route","n_dns","n_note","n_hostd","n_newwg"],"gap":10,"padding":"design.panel_card_inset","padding_bottom":10,"shrink":0,"widget":"column"}
+n_cards: {"children":["n_edit","n_empty","n_list"],"fill":true,"gap":10,"padding":"design.panel_card_inset","padding_top":0,"scroll":true,"widget":"column"}
 nh: {"align":"center","children":["nh_t","nh_fill","nh_count"],"gap":8,"widget":"row"}
 nh_t: {"bold":true,"color":"panel.foreground","size":18,"text":"= $model.title","widget":"text"}
 nh_fill: {"widget":"spacer"}
@@ -50,7 +50,7 @@ w_pub: {"color":"panel.foreground","hidden":"= not $model.edit.has_pubkey","size
 e_wifi: {"children":["f_scan","f_none","f_list","f_pass_l","f_pass"],"gap":6,"hidden":"= not $model.edit.is_wifi","widget":"column"}
 f_scan: {"label":"= $model.edit.scan_label","on_click":"net_wifi_scan","widget":"button"}
 f_none: {"color":"panel.muted","hidden":"= not $model.edit.has_no_networks","size":12,"text":"= $model.edit.no_networks","widget":"text"}
-f_list: {"gap":"design.panel_card_gap","hidden":"= not $model.edit.has_networks","on_click":"net_wifi_pick","row":"f_row","row_height":44,"rows":"= $model.edit.networks","widget":"list"}
+f_list: {"gap":"design.panel_card_gap","hidden":"= not $model.edit.has_networks","on_click":"net_wifi_pick","row":"f_row","row_height":44,"rows":"= $model.edit.networks","scroll":false,"widget":"list"}
 f_row: {"align":"center","background":"= $item.background","children":["f_col"],"height":44,"hover":"panel.hover","padding":8,"radius":6,"widget":"row"}
 f_col: {"children":["f_ssid","f_info"],"fill":true,"gap":2,"widget":"column"}
 f_ssid: {"bold":true,"color":"panel.foreground","elide":true,"size":13,"text":"= $item.ssid","widget":"text"}

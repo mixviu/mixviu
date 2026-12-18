@@ -2692,6 +2692,87 @@ fn edge_pass(
 }
 
 #[test]
+fn network_panel_scrolls_tall_editors_and_all_wifi_results_below_the_header() {
+    let source = include_str!("../../../../share/scenes/network/scene.mix");
+    for wifi in [false, true] {
+        let mut doc = scene::parse(source).unwrap();
+        let edit = &mut doc.model.as_mut().unwrap()["edit"];
+        edit["shown"] = json!(true);
+        edit["is_wg"] = json!(!wifi);
+        edit["is_wifi"] = json!(wifi);
+        if wifi {
+            edit["has_networks"] = json!(true);
+            edit["apply_label"] = json!("Connect");
+            edit["networks"] = json!(
+                (1..=30)
+                    .map(|i| json!({
+                        "id": format!("ssid_{i}"), "cells": [],
+                        "ssid": format!("Network {i}"), "info": "open",
+                        "background": "panel.raised",
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        let tree = scene::resolve(&doc).unwrap();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let mut scene = SceneUi::new(Arc::new(Content {
+            tree,
+            lists,
+            revision: 1,
+            frame: None,
+            dialog: false,
+        }));
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        let height = 300.0;
+        edge_pass(&mut scene, &ctx, height, vec![]).drop_without_applying_deltas();
+        let header = scene.layout.nodes["nh"];
+        let viewport = scene.layout.lists["n_cards"].viewport;
+        assert!(scene.layout.lists["n_cards"].max_scroll() > 0.0);
+        assert!(header.bottom() <= viewport.top());
+        assert!(scene.layout.nodes["e_apply"].bottom() > viewport.bottom());
+        if wifi {
+            assert_eq!(scene.layout.instances["f_list"].len(), 30);
+            assert!(!scene.layout.lists.contains_key("f_list"));
+        } else {
+            assert!(scene.layout.nodes["w_peer_t"].is_positive());
+        }
+
+        for _ in 0..6 {
+            edge_pass(&mut scene, &ctx, height, wheel_at(viewport.center(), 900.0))
+                .drop_without_applying_deltas();
+        }
+        let area = &scene.layout.lists["n_cards"];
+        assert_eq!(scene.scrolled("n_cards"), area.max_scroll());
+        let header_node = scene.layout.placed.iter().find(|p| p.id == "nh").unwrap();
+        assert!(header_node.scroll_ancestors.is_empty());
+        assert_eq!(header_node.rect, header);
+        let apply = scene
+            .layout
+            .placed
+            .iter()
+            .find(|p| p.id == "e_apply")
+            .unwrap();
+        let (rect, clip) = apply.scrolled(&scene.layout, &scene.scroll, area.rect);
+        assert!(clip.contains_rect(rect), "editor action must be reachable");
+        if wifi {
+            let last = scene
+                .layout
+                .placed
+                .iter()
+                .find(|p| {
+                    p.cell
+                        && matches!(&p.source, flex::Source::Row { list, item }
+                            if list == "f_list" && item == "ssid_30")
+                })
+                .unwrap();
+            let (rect, clip) = last.scrolled(&scene.layout, &scene.scroll, area.rect);
+            assert!(clip.contains_rect(rect), "the 30th network must be reachable");
+        }
+    }
+}
+
+#[test]
 fn volume_edge_scrolls_the_whole_panel_over_cards_and_lists_without_focus() {
     for height in [640.0, 800.0] {
         for target in ["v_out", "v_outs", "v_in", "v_ins"] {

@@ -81,7 +81,8 @@ fn model()
       $libs = $e.libs ?? []
       $tip = if $selected and len($libs) > 0 then
         "This computer lacks " .. join($libs, ", ") .. "; parts of the app (such as sound) may not work."
-      else "Right-click to select " .. $e.title end
+      elif $e.app != nil then "Right-click to select " .. $e.title
+      else nil end
       push($rows, {id: $e.key, open: $selected and $e.installed, remove: $selected and can_remove($e), tip: $tip,
         update: $e.update != nil ? "Update to " .. $e.update : "",
         cells: [$e.title, $sub, $e.icon, $badge, $e.kind,

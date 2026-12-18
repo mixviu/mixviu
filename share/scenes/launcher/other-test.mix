@@ -43,6 +43,7 @@ $calls.rows=[]
 ui_details({args:{item:{id:"other:thunderbird"}}})
 $tb = filter(model().rows,fn($r)=$r.id=="other:thunderbird")[0]
 check($tb.open and not $tb.remove,"selected system app offers Open only")
+check($tb.tip != nil,"catalogue Other rows retain their selection tooltip")
 ui_remove({args:{item:{id:"other:thunderbird"}}})
 check(not $calls.last.ok and len($calls.rows)==0,"system app cannot be removed")
 ui_primary({args:{item:{id:"other:thunderbird"}}})

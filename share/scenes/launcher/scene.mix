@@ -16,7 +16,7 @@ head_n: {"color":"panel.muted","size":11,"text":"= $model.count","widget":"text"
 search: {"on_change":"filter","on_submit":"launch_first","placeholder":"Search…","value":"= $model.query","widget":"field","width":380}
 status: {"color":"panel.muted","wrap":true,"hidden":"= $model.status == \"\"","size":11,"text":"= $model.status","widget":"text"}
 list: {"fill":true,"gap":"design.panel_card_gap","on_click":"pick","on_context":"details","row":"app_row","row_height":52,"rows":"= $model.rows","scroll":false,"widget":"list"}
-app_row: {"align":"center","background":"= $item.cells[7]","children":["app_icon","app_col","app_running","app_progress","app_open","app_badge","app_remove"],"gap":8,"height":52,"hover":"panel.hover","padding":8,"radius":8,"tooltip":"= {title: $item.tip}","widget":"row"}
+app_row: {"align":"center","background":"= $item.cells[7]","children":["app_icon","app_col","app_running","app_progress","app_open","app_badge","app_remove"],"gap":8,"height":52,"hover":"panel.hover","padding":8,"radius":8,"tooltip":"= if $item.tip != nil then {title: $item.tip} else nil end","widget":"row"}
 app_icon: {"h":32,"src":"= $item.cells[2]","w":32,"widget":"image"}
 app_col: {"children":["app_name","app_sub"],"fill":true,"gap":1,"widget":"column"}
 app_name: {"color":"= $item.cells[5]","elide":true,"size":14,"text":"= $item.cells[0]","widget":"text"}
