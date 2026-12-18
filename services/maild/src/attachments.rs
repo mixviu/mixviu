@@ -23,6 +23,8 @@ pub(crate) const MAX_HEADER_PROPERTIES: usize = 64;
 pub(crate) const MAX_HEADER_PROJECTION_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_PART: usize = 64 * 1024 * 1024;
 pub const MAX_DEPTH: usize = 32;
+pub(crate) const MIME_STRUCTURE_LIMIT: &str = "MIME structure limit (depth 32, parts 1000, path 64)";
+pub(crate) const MIME_PREFLIGHT_STRUCTURE_LIMIT: &str = "MIME pre-parse structure limit";
 pub const MAX_PARTS: usize = 1000;
 pub const MAX_PATH: usize = 64;
 
@@ -333,7 +335,7 @@ impl Preflight {
         // The iterator below processes non-overlapping candidate suffixes.
         self.blocks += data.windows(2).filter(|w| *w == b"--").count();
         if self.blocks > 2 * MAX_PARTS {
-            return Err(Error::TooLarge("MIME pre-parse structure limit"));
+            return Err(Error::TooLarge(MIME_PREFLIGHT_STRUCTURE_LIMIT));
         }
         let mut lines = PreflightLines(data).peekable();
         let mut starts_block = true;
@@ -383,7 +385,7 @@ impl Preflight {
                 self.blocks += 1;
                 starts_block = false;
                 if self.blocks > 2 * MAX_PARTS {
-                    return Err(Error::TooLarge("MIME pre-parse structure limit"));
+                    return Err(Error::TooLarge(MIME_PREFLIGHT_STRUCTURE_LIMIT));
                 }
             }
             if let Some((is_type, value)) = preflight_header_value(line, &mut lines, after_boundary)
@@ -433,7 +435,7 @@ impl Preflight {
                     message = true;
                     self.messages += 1;
                     if self.messages > MAX_PARTS {
-                        return Err(Error::TooLarge("MIME pre-parse structure limit"));
+                        return Err(Error::TooLarge(MIME_PREFLIGHT_STRUCTURE_LIMIT));
                     }
                 }
             }
@@ -687,9 +689,7 @@ impl Walker<'_> {
     ) -> Result<(), Error> {
         self.count += 1;
         if self.count > MAX_PARTS || path.split('.').count() > MAX_DEPTH || path.len() > MAX_PATH {
-            return Err(Error::TooLarge(
-                "MIME structure limit (depth 32, parts 1000, path 64)",
-            ));
+            return Err(Error::TooLarge(MIME_STRUCTURE_LIMIT));
         }
         let part = message
             .parts

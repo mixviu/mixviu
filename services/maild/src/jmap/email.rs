@@ -448,12 +448,19 @@ fn header_projection(
 fn body_structure(
     message: &mail_parser::Message<'_>,
     index: u32,
+    depth: usize,
     path: String,
     item: ItemId,
     hash: &BlobHash,
     parts: &std::collections::HashMap<&str, &crate::attachments::Part>,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, crate::attachments::Error> {
     use mail_parser::{MimeHeaders, PartType};
+    // The inspection walker can skip descendants of an undecodable attachment.
+    if depth > crate::attachments::MAX_DEPTH {
+        return Err(crate::attachments::Error::TooLarge(
+            crate::attachments::MIME_STRUCTURE_LIMIT,
+        ));
+    }
     let part = &message.parts[index as usize];
     let ct = part.content_type();
     let multipart = matches!(part.body, PartType::Multipart(_));
@@ -502,13 +509,14 @@ fn body_structure(
                     body_structure(
                         message,
                         *child,
+                        depth + 1,
                         format!("{path}.{}", n + 1),
                         item,
                         hash,
                         parts,
                     )
                 })
-                .collect::<Vec<_>>(),
+                .collect::<Result<Vec<_>, _>>()?,
         ),
         _ => None,
     };
@@ -541,7 +549,7 @@ fn body_structure(
     if inspected.is_some_and(|p| p.undecodable) {
         value["undecodable"] = serde_json::json!(true);
     }
-    value
+    Ok(value)
 }
 
 /// Email/get — returns email metadata and optionally body values.
@@ -777,6 +785,9 @@ pub async fn get(
     let include_structure = properties
         .as_ref()
         .is_some_and(|p| p.iter().any(|p| p == "bodyStructure"));
+    let include_body_values = properties
+        .as_ref()
+        .is_some_and(|p| p.iter().any(|p| p == "bodyValues"));
     let include_preview = properties
         .as_ref()
         .is_none_or(|p| p.iter().any(|p| p == "preview"));
@@ -834,12 +845,14 @@ pub async fn get(
                     None,
                     fetch_text || fetch_html,
                     |message, inspection| {
-                        let (mut projection, bytes) = project_headers(
+                        let Some((mut projection, bytes)) = project_headers(
                             message,
                             &requested_headers,
                             remaining_header_bytes,
                             || header_projection(&data, message, include_headers, include_preview),
-                        )?;
+                        ) else {
+                            return Ok(None);
+                        };
                         if include_structure {
                             let parts = inspection
                                 .parts
@@ -847,11 +860,12 @@ pub async fn get(
                                 .map(|p| (p.path.as_str(), p))
                                 .collect();
                             projection["bodyStructure"] =
-                                body_structure(message, 0, "1".into(), item, &hash, &parts);
+                                body_structure(message, 0, 1, "1".into(), item, &hash, &parts)?;
                         }
-                        Some((projection, bytes))
+                        Ok(Some((projection, bytes)))
                     },
                 )
+                .and_then(|(mime, projection)| projection.map(|headers| (mime, headers)))
             })
             .await
             .unwrap_or_else(|e| {
@@ -870,6 +884,18 @@ pub async fn get(
                         description: Some(format!(
                             "header properties would project more than {} MiB of headers; request fewer header properties or ids per call, or download the raw message through the blob download URL",
                             MAX_HEADER_PROJECTION_BYTES / (1024 * 1024)
+                        )),
+                    }
+                    .into());
+                }
+                Err(crate::attachments::Error::TooLarge(
+                    reason @ (crate::attachments::MIME_STRUCTURE_LIMIT
+                    | crate::attachments::MIME_PREFLIGHT_STRUCTURE_LIMIT),
+                )) if include_structure || include_body_values => {
+                    return Err(JmapMethodError {
+                        error_type: "requestTooLarge".into(),
+                        description: Some(format!(
+                            "Email/get cannot project the requested body properties: {reason}. Download the raw message through the blob download URL"
                         )),
                     }
                     .into());
