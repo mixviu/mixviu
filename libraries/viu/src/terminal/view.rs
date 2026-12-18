@@ -169,14 +169,17 @@ fn paint_launch_notice(
         if !terminal.launching()
             && let Some(reason) = &terminal.launch_notice
         {
+            let action = if reason == super::session_actor::NO_LAUNCH_PRESENCE {
+                "Click or type in this pane to attach if the shell is still unused. Otherwise, open a new tab."
+            } else {
+                "Open a new tab once the Bus session is available."
+            };
             ui.interact(
                 notice.intersect(inner),
-                ui.id().with(("terminal-launch-notice", terminal.pid)),
+                ui.scope_id().with(("terminal-launch-notice", terminal.pid)),
                 Sense::hover(),
             )
-            .on_hover_text(format!(
-                "{reason}. Open a new tab once the Bus session is available."
-            ));
+            .on_hover_text(format!("{reason}. {action}"));
         }
     }
 }
