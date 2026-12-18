@@ -14,7 +14,8 @@ end
 
 fn sync_marker($hint = nil)
   -- Use the notice only to skip work when the diameter would stay the same.
-  $width = $hint.panels.right.width_px
+  $panels = ($hint ?? {}).panels ?? {}
+  $width = ($panels.right ?? {}).width_px
   if type($width) == "number" and marker_size($width) == $state.marker_size then return false end
   $panel = $r.call($ctx.host, "shell.panel.state", {edge: "right"})
   $width = $panel.value.width_px
