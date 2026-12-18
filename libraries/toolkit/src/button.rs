@@ -148,7 +148,7 @@ impl SceneStyle {
     fn for_theme(theme: &crate::Theme) -> Self {
         let record =
             design::active_typography(Some(theme.typography()), design::TypographyRole::Ui);
-        let scale = theme.interface_size_scale();
+        let scale = theme.interface_size_scale() * theme.ui().text_scale as f32;
         Self {
             table: theme.design().tables().button.clone(),
             font_size: record.font_size as f32 * scale,
@@ -590,7 +590,8 @@ pub(crate) fn density(ctx: &egui::Context) -> f32 {
 }
 
 pub fn label_font(ctx: &egui::Context) -> FontId {
-    crate::fonts::bound(ctx, FontId::proportional(tokens::LABEL_SIZE))
+    let scale = crate::ui_scale::of(ctx).text_scale as f32 * Chrome::of(ctx).interface_size_scale;
+    crate::fonts::bound(ctx, FontId::proportional(tokens::LABEL_SIZE * scale))
 }
 
 impl Widget for PushButton {
@@ -927,20 +928,20 @@ mod tests {
             out.shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
-                    egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                    egui::Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
                     _ => None,
                 })
-                .expect("icon mesh")
+                .expect("textured icon")
         };
-        let empty_galley = painter(true);
-        let no_label = painter(false);
+        let mut empty_galley = painter(true);
+        let mut no_label = painter(false);
+        empty_galley.textures_delta.clear();
+        no_label.textures_delta.clear();
         let expected = Rect::from_center_size(rect.center(), Vec2::splat(geometry.glyph))
             .round_to_pixels(ctx.pixels_per_point());
         assert_eq!(icon_bounds(&output), expected);
         assert_eq!(icon_bounds(&empty_galley), expected);
         assert_eq!(icon_bounds(&no_label), expected);
-        empty_galley.drop_without_applying_deltas();
-        no_label.drop_without_applying_deltas();
     }
 
     #[test]

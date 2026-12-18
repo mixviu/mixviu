@@ -3206,17 +3206,18 @@ mod scene_button_tests {
             c.alpha as f32,
         )
         .into();
-        let output = ctx.run_ui(RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
             assert!(view.show(ui).is_empty());
         });
+        output.textures_delta.clear();
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
             Shape::Rect(rect) if rect.fill == expected_fill
+                && rect.rect.width() == design::family::button::PANEL_PADDING_X
                 && rect.corner_radius == egui::CornerRadius::same(cell.radius.round() as u8)
         )));
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
-            Shape::Mesh(mesh) if mesh.calc_bounds().size() == egui::Vec2::splat(22.0)
+            Shape::Rect(rect) if rect.brush.is_some() && rect.rect.size() == egui::Vec2::splat(22.0)
         )));
-        output.drop_without_applying_deltas();
     }
 
     #[test]

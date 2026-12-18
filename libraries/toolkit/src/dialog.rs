@@ -536,7 +536,7 @@ mod tests {
                 |ui| {
                     let mut choices = choices();
                     choices.push(Choice::new("Discard", Role::Other));
-                    let dialog = Dialog::new(Id::new("wrapped-footer"), "Confirm")
+                    let dialog = Dialog::new(Id::unique("wrapped-footer"), "Confirm")
                         .buttons(choices)
                         .show(ui.ctx(), |ui| {
                             for _ in 0..40 {

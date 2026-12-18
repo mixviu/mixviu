@@ -1083,7 +1083,7 @@ mod caption_stroke_tests {
                 super::menu_button_at(ui, room);
             })
             .drop_without_applying_deltas();
-            let actual = ctx.run_ui(input(vec![]), |ui| {
+            let mut actual = ctx.run_ui(input(vec![]), |ui| {
                 let response = super::menu_button_at(ui, room);
                 if !pressed {
                     assert_eq!(response.hovered(), hover);
@@ -1091,8 +1091,9 @@ mod caption_stroke_tests {
                 assert_eq!(response.is_pointer_button_down_on(), pressed);
                 assert_eq!(response.has_focus(), focused);
             });
+            actual.textures_delta.clear();
             // Main paints the same hover fill while held and has no focus ring.
-            let expected = ctx.run_ui(input(vec![]), |ui| {
+            let mut expected = ctx.run_ui(input(vec![]), |ui| {
                 let p = chrome.palette;
                 if hover {
                     ui.painter()
@@ -1109,12 +1110,15 @@ mod caption_stroke_tests {
                     if hover { p.text } else { p.icon },
                 );
             });
+            expected.textures_delta.clear();
             let painted = |output: &egui::FullOutput| -> Vec<Shape> {
                 output
                     .shapes
                     .iter()
                     .filter_map(|shape| match &shape.shape {
                         Shape::Noop => None,
+                        Shape::Rect(rect) if rect.fill == egui::Color32::TRANSPARENT
+                            && rect.stroke.is_empty() => None,
                         shape => Some(shape.clone()),
                     })
                     .collect()
@@ -1122,11 +1126,9 @@ mod caption_stroke_tests {
             assert!(
                 painted(&expected)
                     .iter()
-                    .any(|shape| matches!(shape, Shape::Mesh(_)))
+                    .any(|shape| matches!(shape, Shape::Rect(rect) if rect.brush.is_some()))
             );
             assert_eq!(painted(&actual), painted(&expected));
-            actual.drop_without_applying_deltas();
-            expected.drop_without_applying_deltas();
         }
     }
 
