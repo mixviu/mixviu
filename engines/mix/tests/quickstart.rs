@@ -54,9 +54,7 @@ fn try_runs_the_embedded_help_and_dry_run() {
         let embedded_stdout = String::from_utf8(embedded.stdout).unwrap();
         let file_stdout = String::from_utf8(file.stdout).unwrap();
         if args[0] == "--help" {
-            let options = embedded_stdout
-                .strip_prefix("sudo ./mixit try ")
-                .unwrap();
+            let options = embedded_stdout.strip_prefix("sudo ./mixit try ").unwrap();
             assert_eq!(
                 file_stdout.strip_prefix("sudo ./mixit try-mixviu.mix "),
                 Some(options)
@@ -78,7 +76,11 @@ fn try_runs_the_embedded_help_and_dry_run() {
 #[test]
 fn try_help_skips_the_configured_prelude_when_requested() {
     let etc = tempfile::tempdir().unwrap();
-    std::fs::write(etc.path().join("prelude.mix"), "print(\"prelude loaded\")\n").unwrap();
+    std::fs::write(
+        etc.path().join("prelude.mix"),
+        "print(\"prelude loaded\")\n",
+    )
+    .unwrap();
     let run = |flags: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_mix"))
             .args(flags)
