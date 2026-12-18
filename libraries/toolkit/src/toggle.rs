@@ -58,9 +58,9 @@ fn row(
     });
     let chrome = Chrome::of(ui.ctx());
     let width = control.x
-        + galley.as_ref().map_or(0.0, |g| {
-            chrome.style.toggle_label_gap as f32 + g.size().x
-        });
+        + galley
+            .as_ref()
+            .map_or(0.0, |g| chrome.style.toggle_label_gap as f32 + g.size().x);
     let height = (chrome.style.interact as f32).max(control.y);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), checked, label));
@@ -88,8 +88,7 @@ fn paint_label(ui: &Ui, control: Rect, galley: Option<std::sync::Arc<egui::Galle
 
 /// The tick inside a checkbox, expressed as fractions of the mark bounds.
 pub fn tick(b: Rect) -> [egui::Pos2; 3] {
-    [(0.22, 0.52), (0.42, 0.72), (0.78, 0.30)]
-        .map(|(x, y)| b.min + vec2(x, y) * b.size())
+    [(0.22, 0.52), (0.42, 0.72), (0.78, 0.30)].map(|(x, y)| b.min + vec2(x, y) * b.size())
 }
 
 impl Widget for Checkbox<'_> {
@@ -116,7 +115,8 @@ impl Widget for Checkbox<'_> {
             if response.hovered() && *self.checked {
                 let chrome = Chrome::of(ui.ctx());
                 ui.painter().rect_stroke(
-                    b, chrome.style.toggle_box_radius as f32,
+                    b,
+                    chrome.style.toggle_box_radius as f32,
                     Stroke::new(chrome.style.toggle_outline as f32, outline),
                     StrokeKind::Inside,
                 );
@@ -186,7 +186,11 @@ pub fn paint_radio(ui: &Ui, mark: Rect, response: &Response, selected: bool) {
     let p = &chrome.palette;
     let radius = mark.height() / 2.0;
     let fill = if selected { p.accent } else { p.field };
-    let outline = if response.hovered() { p.text_dim } else { p.text_faint };
+    let outline = if response.hovered() {
+        p.text_dim
+    } else {
+        p.text_faint
+    };
     ui.painter().rect_filled(mark, radius, fill);
     if !selected || response.hovered() {
         ui.painter().rect_stroke(
@@ -277,7 +281,9 @@ impl Widget for Switch<'_> {
             response.mark_changed();
         }
         if let Some(label) = self.accessible_label.as_deref() {
-            response.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), *self.on, label));
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::Switch, ui.is_enabled(), *self.on, label)
+            });
         }
         if ui.is_rect_visible(response.rect) {
             let chrome = Chrome::of(ui.ctx());
@@ -322,7 +328,15 @@ impl Widget for Switch<'_> {
                     thumb: crate::style::token_colour(chrome.style.toggle_mark),
                 });
                 let radius = track.height() / 2.0;
-                painter.rect_filled(track, radius, if *self.on { appearance.on } else { appearance.off });
+                painter.rect_filled(
+                    track,
+                    radius,
+                    if *self.on {
+                        appearance.on
+                    } else {
+                        appearance.off
+                    },
+                );
                 if response.hovered() {
                     painter.rect_stroke(
                         track,
@@ -395,7 +409,10 @@ mod tests {
             pos2(0.0, 0.0),
             Vec2::splat(crate::style::default_tokens().checkbox_box as f32),
         );
-        assert_eq!(tick(b), [pos2(3.52, 8.32), pos2(6.72, 11.52), pos2(12.48, 4.8)]);
+        assert_eq!(
+            tick(b),
+            [pos2(3.52, 8.32), pos2(6.72, 11.52), pos2(12.48, 4.8)]
+        );
     }
 
     #[test]

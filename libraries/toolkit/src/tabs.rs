@@ -701,12 +701,14 @@ pub fn segment(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
     let chrome = crate::chrome::Chrome::of(ui.ctx());
     let style = &chrome.style;
     let pad = (style.space_md + style.space_xs) as f32;
-    let button = egui::Button::selectable(selected, name)
-        .min_size(egui::vec2(0.0, style.interact as f32));
-    let response = ui.scope(|ui| {
-        ui.spacing_mut().button_padding.x = pad;
-        ui.add(button)
-    }).inner;
+    let button =
+        egui::Button::selectable(selected, name).min_size(egui::vec2(0.0, style.interact as f32));
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding.x = pad;
+            ui.add(button)
+        })
+        .inner;
     if response.has_focus() && response.enabled() {
         crate::chrome::control_focus_ring(ui, response.rect, style.field_radius as f32, &chrome);
     }
@@ -719,20 +721,34 @@ pub fn page_tab(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
     let style = &chrome.style;
     let p = &chrome.palette;
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(name.to_owned(), font, egui::Color32::PLACEHOLDER);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), font, egui::Color32::PLACEHOLDER);
     let pad = style.field_padding_x as f32;
     let size = egui::vec2(galley.size().x + 2.0 * pad, style.tabs_strip as f32);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let ink = if selected || response.hovered() { p.text } else { p.text_dim };
+    let ink = if selected || response.hovered() {
+        p.text
+    } else {
+        p.text_dim
+    };
     if response.hovered() {
-        ui.painter().rect_filled(rect, style.field_radius as f32, p.hover);
+        ui.painter()
+            .rect_filled(rect, style.field_radius as f32, p.hover);
     }
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, ink);
     if selected {
         let y = rect.bottom() - style.tabs_progress as f32 / 2.0;
-        ui.painter().hline(rect.x_range().shrink(pad), y, egui::Stroke::new(style.tabs_progress as f32, p.accent));
+        ui.painter().hline(
+            rect.x_range().shrink(pad),
+            y,
+            egui::Stroke::new(style.tabs_progress as f32, p.accent),
+        );
     }
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), selected, name));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), selected, name)
+    });
     if response.has_focus() && response.enabled() {
         crate::chrome::control_focus_ring(ui, rect, style.field_radius as f32, &chrome);
     }

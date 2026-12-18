@@ -14,13 +14,15 @@ pub fn show(ui: &mut Ui, fraction: f32, fill: Option<Color32>, readout: bool) ->
     let thickness = 2.0 * chrome.style.slider_plain_track as f32;
     let galley = readout.then(|| {
         let font = egui::TextStyle::Small.resolve(ui.style());
-        ui.painter().layout_no_wrap(format!("{:.0}%", fraction * 100.0), font, p.text)
+        ui.painter()
+            .layout_no_wrap(format!("{:.0}%", fraction * 100.0), font, p.text)
     });
     let gap = chrome.style.space_sm as f32;
     let width = galley.as_ref().map_or(0.0, |g| g.size().x + gap);
-    let height = (chrome.style.interact as f32)
-        .max(galley.as_ref().map_or(thickness, |g| g.size().y));
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let height =
+        (chrome.style.interact as f32).max(galley.as_ref().map_or(thickness, |g| g.size().y));
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let y = rect.center().y;
     let track = Rect::from_min_max(
         pos2(rect.left(), y - thickness / 2.0),
@@ -31,7 +33,8 @@ pub fn show(ui: &mut Ui, fraction: f32, fill: Option<Color32>, readout: bool) ->
     if fraction > 0.0 {
         let end = egui::lerp(track.x_range(), fraction);
         let filled = Rect::from_min_max(track.min, pos2(end, track.bottom()));
-        ui.painter().rect_filled(filled, radius, fill.unwrap_or(p.accent));
+        ui.painter()
+            .rect_filled(filled, radius, fill.unwrap_or(p.accent));
     }
     if let Some(galley) = galley {
         ui.painter().galley(

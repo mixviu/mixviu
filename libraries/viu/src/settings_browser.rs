@@ -1309,18 +1309,30 @@ fn radio_rows(
                         });
                     }
                     mark
-                }).inner
+                })
+                .inner
             });
         let mark = response.inner;
         let response = response.response;
-        let click = ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
-            let click = ui.interact(response.rect, response.id.with((key, index)), Sense::click());
-            click.widget_info(|| egui::WidgetInfo::selected(
-                egui::Role::RadioButton, ui.is_enabled(), selected, text(choice, "label"),
-            ));
-            toolkit::toggle::paint_radio(ui, mark, &click, selected);
-            click
-        }).inner;
+        let click = ui
+            .add_enabled_ui(row["blocked"].is_null(), |ui| {
+                let click = ui.interact(
+                    response.rect,
+                    response.id.with((key, index)),
+                    Sense::click(),
+                );
+                click.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::RadioButton,
+                        ui.is_enabled(),
+                        selected,
+                        text(choice, "label"),
+                    )
+                });
+                toolkit::toggle::paint_radio(ui, mark, &click, selected);
+                click
+            })
+            .inner;
         record(geometry, id, &format!("row.{key}.choice.{index}"), &click);
         if selected {
             record(geometry, id, &format!("row.{key}"), &response);
@@ -1966,13 +1978,15 @@ fn draw_control(
             let width = array(&row["choices"])
                 .map(|c| text_width(ui, text(c, "label"), 14.0))
                 .fold(text_width(ui, current, 14.0), f32::max)
-                + trailing + pad;
+                + trailing
+                + pad;
             let (rect, r) = ui.allocate_exact_size(
                 vec2(width, chrome.style.field_height as f32),
                 Sense::click(),
             );
             if r.hovered() {
-                ui.painter().rect_filled(rect, chrome.style.field_radius as f32, look.card_hover);
+                ui.painter()
+                    .rect_filled(rect, chrome.style.field_radius as f32, look.card_hover);
             }
             let ink = if ui.is_enabled() {
                 look.value
@@ -1994,7 +2008,12 @@ fn draw_control(
                 ink,
             );
             if r.has_focus() && r.enabled() {
-                toolkit::chrome::control_focus_ring(ui, rect, chrome.style.field_radius as f32, &chrome);
+                toolkit::chrome::control_focus_ring(
+                    ui,
+                    rect,
+                    chrome.style.field_radius as f32,
+                    &chrome,
+                );
             }
             r.widget_info(|| {
                 egui::WidgetInfo::selected(
@@ -2267,12 +2286,16 @@ mod colour_grid_tests {
 
 fn cosmic_switch(ui: &mut Ui, mut on: bool, look: &Look, name: &str) -> Response {
     use toolkit::toggle::{Switch, SwitchAppearance};
-    ui.add(Switch::new(&mut on, "").accessible_label(name).appearance(SwitchAppearance {
-        on: look.accent,
-        off: look.track_off,
-        hover: look.swatch_border,
-        thumb: look.knob,
-    }))
+    ui.add(
+        Switch::new(&mut on, "")
+            .accessible_label(name)
+            .appearance(SwitchAppearance {
+                on: look.accent,
+                off: look.track_off,
+                hover: look.swatch_border,
+                thumb: look.knob,
+            }),
+    )
 }
 
 /// A compact two-column form, authored by the application. It shares native
@@ -3213,7 +3236,11 @@ fn cosmic_slider(
         .width(width)
         .label(name)
         .vertical_arrows();
-    slider = if step > 0.0 { slider.snap(step) } else { slider.step(span / 20.0) };
+    slider = if step > 0.0 {
+        slider.snap(step)
+    } else {
+        slider.step(span / 20.0)
+    };
     let response = ui.add(slider);
     if response.dragged() {
         ui.data_mut(|d| d.insert_temp(id, next));

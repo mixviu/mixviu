@@ -313,7 +313,8 @@ impl Widget for Slider<'_> {
             unmodified_arrows,
             label,
         } = self;
-        let width = width.unwrap_or_else(|| ui.available_width())
+        let width = width
+            .unwrap_or_else(|| ui.available_width())
             .max(crate::chrome::Chrome::of(ui.ctx()).style.slider_min_width as f32);
         let (rect, mut response) = ui.allocate_exact_size(
             vec2(
@@ -466,13 +467,18 @@ impl Widget for Slider<'_> {
                     ..
                 } if focused
                     && (vertical_arrows || matches!(key, Key::ArrowLeft | Key::ArrowRight))
-                    && (!unmodified_arrows || modifiers.is_none()) => {
+                    && (!unmodified_arrows || modifiers.is_none()) =>
+                {
                     let size = if modifiers.shift {
                         crate::chrome::Chrome::of(ui.ctx()).style.slider_big_step
                     } else {
                         1.0
                     };
-                    let sign = if matches!(key, Key::ArrowRight | Key::ArrowUp) { 1.0 } else { -1.0 };
+                    let sign = if matches!(key, Key::ArrowRight | Key::ArrowUp) {
+                        1.0
+                    } else {
+                        -1.0
+                    };
                     adjust(sign * size * step, &mut effects, &mut gesture, value);
                 }
                 Event::AccessKitActionRequest(request)
@@ -614,7 +620,12 @@ impl Widget for Slider<'_> {
             }
             let centre = pos2(knob_x, cy);
             if focused {
-                crate::chrome::control_focus_ring(ui, rect, chrome.style.field_radius as f32, &chrome);
+                crate::chrome::control_focus_ring(
+                    ui,
+                    rect,
+                    chrome.style.field_radius as f32,
+                    &chrome,
+                );
             }
             if chrome.style.knob == Knob::Block {
                 let knob = Rect::from_center_size(

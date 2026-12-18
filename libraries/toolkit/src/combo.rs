@@ -195,7 +195,12 @@ pub fn show<T: AsRef<str>>(
         lock_arrows(ui, response.id);
         if response.enabled() {
             let chrome = crate::chrome::Chrome::of(ui.ctx());
-            crate::chrome::control_focus_ring(ui, response.rect, chrome.style.field_radius as f32, &chrome);
+            crate::chrome::control_focus_ring(
+                ui,
+                response.rect,
+                chrome.style.field_radius as f32,
+                &chrome,
+            );
         }
     }
     if changed {

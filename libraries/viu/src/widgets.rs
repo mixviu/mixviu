@@ -1919,7 +1919,10 @@ impl Widgets {
             "checkbox" | "toggle" => {
                 let mut checked = value.as_bool().unwrap_or(false);
                 let r = if widget.kind == "checkbox" {
-                    ui.add(toolkit::toggle::Checkbox::new(&mut checked, widget.text("text")))
+                    ui.add(toolkit::toggle::Checkbox::new(
+                        &mut checked,
+                        widget.text("text"),
+                    ))
                 } else {
                     if widget.properties["style"] == "gold" {
                         ui.add_enabled(
@@ -2022,21 +2025,27 @@ impl Widgets {
                         let field = ui.add(if percentage { field.unit("%") } else { field });
                         if field.changed() {
                             if step > 0.0 && number > *range.start() && number < *range.end() {
-                                number = (*range.start() + ((number - range.start()) / step).round() * step)
+                                number = (*range.start()
+                                    + ((number - range.start()) / step).round() * step)
                                     .clamp(*range.start(), *range.end());
                             }
                             response.mark_changed();
                         }
                         response
-                    }).inner
-
+                    })
+                    .inner
                 };
                 if r.changed() || r.dragged() {
                     changed = Some(json!(number));
                 }
                 r
             }
-            "progress" => toolkit::progress::show(ui, value.as_f64().unwrap_or(50.0) as f32 / 100.0, None, true),
+            "progress" => toolkit::progress::show(
+                ui,
+                value.as_f64().unwrap_or(50.0) as f32 / 100.0,
+                None,
+                true,
+            ),
             "combo" if widget.properties["native"] == true => {
                 let ids = widget.choices();
                 let labels = ids
