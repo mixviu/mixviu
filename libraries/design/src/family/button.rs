@@ -136,3 +136,9 @@ pub const BORDER_WIDTH: f32 = 1.0;
 pub const FOCUS_WIDTH: f32 = 2.0;
 pub const DIALOG_HEIGHT: f32 = 30.0;
 pub const DIALOG_MIN_WIDTH: f32 = 84.0;
+
+// Legacy authored panel buttons.
+pub const PANEL_PADDING_X: f32 = 20.0;
+pub const PANEL_PADDING_Y: f32 = 8.0;
+pub const PANEL_ICON_SIZE: f32 = 16.0;
+pub const PANEL_PRESS_TRAVEL: f64 = 1.0;

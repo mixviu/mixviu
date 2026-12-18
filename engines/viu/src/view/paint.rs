@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
+use design::InteractionState;
 use design::family::button as button_tokens;
-use design::{ButtonVariant, InteractionState};
 use egui::{
     Align2, Color32, FontFamily, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -662,7 +662,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             ui.ctx(),
                             id.with("press"),
                             if interaction == InteractionState::Pressed {
-                                1.0
+                                button_tokens::PANEL_PRESS_TRAVEL
                             } else {
                                 0.0
                             },
@@ -681,22 +681,6 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     let icon = toolkit::Icon::from_name(port_text(&node, "icon"));
                     let label = super::button_label(&node, icon);
                     let icon_only = icon.is_some() && label.is_empty();
-                    let radius = if panel {
-                        cell.radius as f32
-                    } else if icon_only {
-                        button_tokens::ICON_RADIUS
-                    } else {
-                        rect.height() / 2.0
-                    };
-                    let border = if panel {
-                        cell.border
-                            .map(|ink| Stroke::new(cell.border_width as f32, linear(ink)))
-                    } else if key.variant == ButtonVariant::Default && !icon_only {
-                        cell.border
-                            .map(|ink| Stroke::new(button_tokens::BORDER_WIDTH, linear(ink)))
-                    } else {
-                        None
-                    };
                     let size = if panel {
                         styles.ui.size
                     } else {
@@ -711,7 +695,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     });
                     let icon = icon.map(|icon| {
                         let side = if panel {
-                            16.0
+                            button_tokens::PANEL_ICON_SIZE
                         } else if icon_only {
                             geometry.glyph
                         } else {
@@ -720,15 +704,14 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         (icon, number(&node, "icon_size").unwrap_or(side))
                     });
                     ui.set_clip_rect(clip.intersect(ui.clip_rect()));
-                    toolkit::button::Face {
-                        radius,
-                        fill: Some(linear(cell.pair.surface)),
-                        border: border.unwrap_or(Stroke::NONE),
-                        focus: cell.ring.map_or(Stroke::NONE, |ink| {
-                            Stroke::new(button_tokens::FOCUS_WIDTH, linear(ink))
-                        }),
-                        ink: linear(cell.pair.foreground),
-                    }
+                    toolkit::button::Face::for_scene(
+                        cell,
+                        key.variant,
+                        panel,
+                        icon_only,
+                        rect.height(),
+                        button_tokens::ICON_GAP,
+                    )
                     .paint(ui, rect, label, icon);
                     if response.clicked() {
                         emit.push(SceneMessage::Click(route_of(scene, item, &node)));
