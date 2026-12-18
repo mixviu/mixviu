@@ -65,7 +65,11 @@ impl Face {
         let icon_width = icon.map_or(0.0, |(_, side)| side);
         let start = rect.center().x - (text_width + gap + icon_width) / 2.0;
         if let Some((icon, side)) = icon {
-            let centre = pos2(start + side / 2.0, rect.center().y);
+            let centre = if label.is_some() {
+                pos2(start + side / 2.0, rect.center().y)
+            } else {
+                rect.center()
+            };
             paint_icon(ui, icon, centre, side, self.ink);
         }
         if let Some(label) = label {
@@ -309,8 +313,13 @@ impl PushButton {
         );
         let geometry = tokens::ButtonGeometry::for_size(self.size);
         let icon_width = self.icon.map_or(0.0, |_| geometry.icon + tokens::ICON_GAP);
+        // Keep existing live padding edits relative to the shipped face.
+        let density = crate::ui_scale::of(ui.ctx()).density;
+        let padding_adjustment = (Chrome::of(ui.ctx()).style.button_push_padding / density
+            - crate::style::default_tokens().button_push_padding) as f32;
+        let padding = (2.0 * geometry.padding() + padding_adjustment).max(0.0);
         let size = vec2(
-            (galley.size().x + icon_width + 2.0 * geometry.padding()).max(self.min_width),
+            (galley.size().x + icon_width + padding).max(self.min_width),
             geometry.height.max(galley.size().y),
         );
         (galley, size)
