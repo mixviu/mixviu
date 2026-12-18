@@ -23,7 +23,8 @@ pub(crate) const MAX_HEADER_PROPERTIES: usize = 64;
 pub(crate) const MAX_HEADER_PROJECTION_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_PART: usize = 64 * 1024 * 1024;
 pub const MAX_DEPTH: usize = 32;
-pub(crate) const MIME_STRUCTURE_LIMIT: &str = "MIME structure limit (depth 32, parts 1000, path 64)";
+pub(crate) const MIME_STRUCTURE_LIMIT: &str =
+    "MIME structure limit (depth 32, parts 1000, path 64)";
 pub(crate) const MIME_PREFLIGHT_STRUCTURE_LIMIT: &str = "MIME pre-parse structure limit";
 pub const MAX_PARTS: usize = 1000;
 pub const MAX_PATH: usize = 64;

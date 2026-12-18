@@ -403,7 +403,10 @@ mod tests {
             "<old\r@example.com>",
             "<old@[example\r\nliteral]>",
         ] {
-            assert_eq!(parse_value(HeaderForm::MessageIds, raw.as_bytes()), Value::Null);
+            assert_eq!(
+                parse_value(HeaderForm::MessageIds, raw.as_bytes()),
+                Value::Null
+            );
         }
         assert_eq!(
             parse_value(

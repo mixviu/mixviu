@@ -36,8 +36,14 @@ async fn dav_route_challenges_bad_credentials() {
         .await
         .unwrap();
     assert_eq!(response.status(), 401);
-    assert_eq!(response.headers()["www-authenticate"], "Basic realm=\"maild\"");
-    assert_eq!(response.headers()["dav"], "1, 3, calendar-access, addressbook");
+    assert_eq!(
+        response.headers()["www-authenticate"],
+        "Basic realm=\"maild\""
+    );
+    assert_eq!(
+        response.headers()["dav"],
+        "1, 3, calendar-access, addressbook"
+    );
 }
 
 #[tokio::test]
@@ -49,7 +55,9 @@ async fn dav_report_rejects_future_sync_tokens_and_accepts_issued_states() {
         ("Calendar/set", "calendars", "CalendarEvent"),
         ("AddressBook/set", "addressbooks", "ContactCard"),
     ] {
-        let created = f.call(method, json!({"create":{"a":{"name":"Sync"}}})).await;
+        let created = f
+            .call(method, json!({"create":{"a":{"name":"Sync"}}}))
+            .await;
         let id = created["created"]["a"]["id"].as_str().unwrap();
         let url = format!("{}/dav/{collection}/1/{id}/", f.url);
         let report = |token: String| {
@@ -63,14 +71,18 @@ async fn dav_report_rejects_future_sync_tokens_and_accepts_issued_states() {
         };
         let conn = &f.built.app_state.db.conn;
         let object = uuid::Uuid::new_v4();
-        let older = record(conn, 1, object_type, object, "created").await.unwrap();
+        let older = record(conn, 1, object_type, object, "created")
+            .await
+            .unwrap();
         let response = report(String::new()).await.unwrap();
         assert_eq!(response.status(), 207);
         assert!(response.text().await.unwrap().contains(&format!(
             "<D:sync-token>https://mix.invalid/ns/sync/{older}</D:sync-token>"
         )));
 
-        let current = record(conn, 1, object_type, object, "updated").await.unwrap();
+        let current = record(conn, 1, object_type, object, "updated")
+            .await
+            .unwrap();
         let future = current + 1;
         for token in [
             future.to_string(),
@@ -79,9 +91,13 @@ async fn dav_report_rejects_future_sync_tokens_and_accepts_issued_states() {
         ] {
             let response = report(token).await.unwrap();
             assert_eq!(response.status(), 403);
-            assert!(response.text().await.unwrap().contains(
-                r#"<D:error xmlns:D="DAV:"><D:valid-sync-token/></D:error>"#
-            ));
+            assert!(
+                response
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains(r#"<D:error xmlns:D="DAV:"><D:valid-sync-token/></D:error>"#)
+            );
         }
         for token in [
             format!("https://mixos.invalid/ns/sync/{older}"),
@@ -936,7 +952,9 @@ async fn email_get_caps_multipart_body_structure_and_values_depth() {
                 json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
             )
             .await;
-        let id = imported["created"]["a"]["id"].as_str().expect("message imported");
+        let id = imported["created"]["a"]["id"]
+            .as_str()
+            .expect("message imported");
         for property in ["bodyStructure", "bodyValues"] {
             // Body values are flat and skip descendants of undecodable parts.
             if undecodable_outer && property == "bodyValues" {
@@ -964,10 +982,17 @@ async fn email_get_caps_multipart_body_structure_and_values_depth() {
             } else {
                 assert_eq!(result[0], "error", "{response}");
                 assert_eq!(result[1]["type"], "requestTooLarge");
-                assert!(result[1]["description"].as_str().unwrap().contains("depth 32"));
+                assert!(
+                    result[1]["description"]
+                        .as_str()
+                        .unwrap()
+                        .contains("depth 32")
+                );
             }
         }
-        let envelope = f.call("Email/get", json!({"ids":[id],"properties":["subject"]})).await;
+        let envelope = f
+            .call("Email/get", json!({"ids":[id],"properties":["subject"]}))
+            .await;
         assert_eq!(envelope["list"][0]["subject"], "Nested message");
     }
 }
