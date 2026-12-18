@@ -376,6 +376,7 @@ struct Asked {
     chosen: Vec<usize>,
     dismissed: bool,
     rect: Rect,
+    activation_key_left: bool,
 }
 
 fn dialog() -> Harness<'static, Asked> {
@@ -384,6 +385,7 @@ fn dialog() -> Harness<'static, Asked> {
             chosen: Vec::new(),
             dismissed: false,
             rect: Rect::NOTHING,
+            activation_key_left: false,
         },
         |ui, s| {
             let r = Dialog::new(egui::Id::unique("size"), "Image Size")
@@ -392,6 +394,10 @@ fn dialog() -> Harness<'static, Asked> {
                     Choice::new("Cancel", DialogRole::Cancel),
                 ])
                 .show(ui.ctx(), |ui| ui.label("Width and height"));
+            if r.chosen.is_some() {
+                s.activation_key_left =
+                    ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
+            }
             s.chosen.extend(r.chosen);
             s.dismissed |= r.dismissed;
             s.rect = r.rect;
@@ -420,6 +426,47 @@ fn enter_confirms_and_escape_cancels_a_dialog() {
     h.run();
     assert_eq!(h.state().chosen, [0, 1, 1, 1], "the corner action cancels");
     assert!(!h.state().dismissed);
+}
+
+#[test]
+fn the_focused_dialog_corner_close_consumes_enter_and_space() {
+    let close_id = egui::Id::unique("size").with("close");
+    for key in [Key::Enter, Key::Space] {
+        let mut h = dialog();
+        for _ in 0..3 {
+            h.key_press(Key::Tab);
+            h.run();
+            if h.ctx.memory(|m| m.has_focus(close_id)) {
+                break;
+            }
+        }
+        assert!(h.ctx.memory(|m| m.has_focus(close_id)));
+        h.key_press(key);
+        h.run();
+        assert_eq!(h.state().chosen, [1], "{key:?} only runs Cancel");
+        assert!(!h.state().activation_key_left, "{key:?} was consumed");
+    }
+}
+
+#[test]
+fn a_dialog_title_strip_grows_with_the_scaled_heading_line() {
+    let mut h = dialog();
+    let close = |h: &Harness<'_, Asked>| h.get_by_role_and_label(Role::Button, "Close").rect();
+    let normal = close(&h).height();
+    let theme = fixture::theme(Scheme::Ocean, Mode::Light).with_ui(settings::model::CommonUi {
+        text_scale: 2.25,
+        ..Default::default()
+    });
+    toolkit::install(&h.ctx, &theme);
+    h.run_steps(5);
+    let strip = close(&h);
+    let title = h.get_by_role_and_label(Role::Label, "Image Size").rect();
+    let padding = toolkit::chrome::Chrome::of(&h.ctx).style.space_md as f32;
+    assert!(strip.height() > normal, "{strip:?} vs {normal}");
+    assert!(
+        strip.height() >= title.height() + padding,
+        "{strip:?} must fit {title:?} with padding {padding}"
+    );
 }
 
 #[test]
@@ -500,6 +547,41 @@ fn panel_groups_select_and_collapse_from_their_tabs_in_both_styles() {
             "{scheme:?}: a double-click collapses"
         );
         assert!(h.query_by_label("Channel body").is_none());
+    }
+}
+
+#[test]
+fn a_dock_panel_keeps_the_overflow_chevron_inside_its_header() {
+    for (width, chevron_width) in [(60.0, 18.0), (130.0, 36.0)] {
+        let mut h = pro(Rect::NOTHING, move |ui, header| {
+            ui.allocate_ui(vec2(width, 0.0), |ui| {
+                ui.set_width(width);
+                *header = panel::group(
+                    ui,
+                    "dock",
+                    &["Color", "Swatches", "Gradients", "Patterns"],
+                    |_, _| {},
+                )
+                .menu
+                .rect;
+            });
+        });
+        let mut overlay = toolkit::theme::Overlay::default();
+        overlay.style.insert(
+            "tabs_chevron".into(),
+            design::StyleValueSource::Number(chevron_width),
+        );
+        let theme = fixture::theme(Scheme::Ocean, Mode::Light)
+            .with_overlay(overlay)
+            .unwrap();
+        toolkit::install(&h.ctx, &theme);
+        h.run();
+        let header = *h.state();
+        let chevron = h.get_by_role_and_label(Role::Button, "More tabs").rect();
+        assert!(header.contains_rect(chevron), "{chevron:?} in {header:?}");
+        assert_eq!(chevron.width(), chevron_width as f32);
+        let shown_tab = h.get_by_role_and_label(Role::Tab, "Color").rect();
+        assert!(shown_tab.right() <= chevron.left());
     }
 }
 

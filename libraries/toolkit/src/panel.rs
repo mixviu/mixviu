@@ -118,7 +118,15 @@ fn widths(
                 + pad
         })
         .collect();
-    tabs::fit(&naturals, minimum, room, Some(selected))
+    let fit = tabs::fit(&naturals, minimum, room, Some(selected));
+    // The shared fitter reserves the default chevron on overflow. Account
+    // for any extra width in the installed theme without taxing a row that fits.
+    let extra = tabs::chevron_of(ui.ctx()) - crate::style::default_tokens().tabs_chevron as f32;
+    if fit.overflows() && extra > 0.0 {
+        tabs::fit(&naturals, minimum, room - extra, Some(selected))
+    } else {
+        fit
+    }
 }
 
 /// A group as a plain section on the pane's own background: no card, no
@@ -231,6 +239,12 @@ fn section<R>(
             room,
             state.selected,
         );
+        let overflow_width = if fit.overflows() {
+            tabs::chevron_of(ui.ctx()).clamp(0.0, room.max(0.0))
+        } else {
+            0.0
+        };
+        let tab_end = header.left() + room.max(0.0) - overflow_width;
         let mut x = header.left();
         let mut hidden = Vec::new();
         for (index, (name, width)) in tabs.iter().zip(&fit.widths).enumerate() {
@@ -238,8 +252,14 @@ fn section<R>(
                 hidden.push((index, (*name).to_owned()));
                 continue;
             };
-            let rect = Rect::from_min_size(pos2(x, header.top()), vec2(width, height));
-            x += width;
+            // A very narrow header may have less room than even the selected tab's floor.
+            let end = (x + width).min(tab_end);
+            if end <= x {
+                hidden.push((index, (*name).to_owned()));
+                continue;
+            }
+            let rect = Rect::from_min_max(pos2(x, header.top()), pos2(end, header.bottom()));
+            x = end;
             let response = ui.interact(rect, id.with(("pill", index)), Sense::click());
             let selected = index == state.selected;
             response.widget_info(|| {
@@ -276,10 +296,10 @@ fn section<R>(
             };
             tab_input(&response, index, state);
         }
-        if fit.overflows() {
-            let rect = Rect::from_min_size(
+        if overflow_width > 0.0 {
+            let rect = Rect::from_min_max(
                 pos2(x, header.top()),
-                vec2(tabs::chevron_of(ui.ctx()), height),
+                pos2((x + overflow_width).min(header.right()), header.bottom()),
             );
             if let Some(index) = tabs::chevron(ui, id.with("overflow"), rect, &hidden) {
                 state.selected = index;
