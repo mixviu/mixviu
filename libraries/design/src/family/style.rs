@@ -761,6 +761,9 @@ style! {
     header_padding_left: f64 = LENGTH,
 }
 
+/// Flat dialog title strip and corner action extent in logical points.
+pub const DIALOG_TITLE_HEIGHT: f32 = 30.0;
+
 impl ResolvedStyle {
     /// Maximum interval between clicks for client and server title bars.
     pub fn double_click_seconds(&self) -> f64 {
