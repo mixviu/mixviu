@@ -266,10 +266,26 @@ impl Widget {
             PushButton::primary(self.text("text"))
         } else {
             PushButton::secondary(self.text("text"))
-        };
+        }
+        .control_size(self.button_size());
         match crate::icons::Icon::from_name(self.text("icon")) {
             Some(icon) => button.icon(icon),
             None => button,
+        }
+    }
+
+    fn button_size(&self) -> design::ButtonSize {
+        design::ButtonSize::ALL
+            .into_iter()
+            .find(|size| size.name() == self.text("button_size"))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn button_width(&self, ui: &egui::Ui) -> f32 {
+        if self.text("style") == "icon" {
+            design::family::button::ButtonGeometry::for_size(self.button_size()).height
+        } else {
+            self.push_button().width(ui)
         }
     }
 
@@ -435,11 +451,7 @@ impl Widget {
                 + n.saturating_sub(1) as f32 * chrome.style.title_control_spacing as f32);
         }
         if self.kind == "button" {
-            return Ok(if self.text("style") == "icon" {
-                design::family::button::ButtonGeometry::for_size(design::ButtonSize::Md).height
-            } else {
-                self.push_button().width(ui)
-            });
+            return Ok(self.button_width(ui));
         }
         if self.kind != "label" {
             return Err("intrinsic text width requires a label".into());
@@ -1702,6 +1714,7 @@ impl Widgets {
                             crate::icons::Icon::from_name(widget.text("icon"))
                                 .expect("validated icon"),
                         )
+                        .control_size(widget.button_size())
                         .tooltip(&widget.label),
                     )
                 } else {

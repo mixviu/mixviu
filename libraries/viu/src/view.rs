@@ -1384,8 +1384,8 @@ impl SceneView {
                         if node.ports.get("fill")==Some(&Value::Bool(true)){ui.add_sized(egui::vec2(width,0.),label);}else{ui.add(label);}
                     }
                     "button" => {
-                        let widget=Widget::new(&key,"button","",json!("Ready")).with_properties(json!({"text":text(node,"label")}));
-                        for intent in self.widgets.widget(ui,&widget,&json!({})) {
+                        let widget = scene_button(node, &key);
+                        for intent in self.widgets.widget_inline(ui, &widget, &Value::Null) {
                             if intent.action=="activate" { route_event(&self.tree.name,id,node,route,events); }
                         }
                     }
@@ -1718,6 +1718,8 @@ impl SceneView {
                                         ui.horizontal(|ui|{let active:Vec<_>=children(node).filter(|c|nodes.get(*c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)))).collect();if let Some(first)=active.first(){self.node(ui,first,nodes,route,depth+1,events);ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|for child in active.iter().skip(1).rev(){self.node(ui,child,nodes,route,depth+1,events);});}});
                                     } else if node.ports.get("equal_height")==Some(&Value::Bool(true))
                                         || node.ports.contains_key("cross_align")
+                                        // Taller button faces need the same measured cross axis as flex children.
+                                        || children(node).any(|c|nodes.get(c).is_some_and(|n|n.family=="button" && n.ports.get("hidden")!=Some(&Value::Bool(true))))
                                         || children(node).any(|c|nodes.get(c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)) && ["grow","shrink","basis"].iter().any(|p|num(n,p).unwrap_or(0.)>0.)))
                                         // Sibling fills must share the row before any child is drawn.
                                         || children(node)
@@ -1754,7 +1756,7 @@ impl SceneView {
                                         let origin=ui.available_rect_before_wrap().min;let row_id=ui.scope_id();
                                         let equal=node.ports.get("equal_height")==Some(&Value::Bool(true));
                                         let equal_keys:Vec<_>=if equal{active.iter().zip(&widths).map(|(c,w)|layout_height_key(ui,&nodes[*c],&format!("{key}/{c}"),*w,self.frame_palette)).collect()}else{Vec::new()};
-                                        let cross=active.iter().enumerate().map(|(i,c)|if equal{measure_get::<f32>(ui,equal_keys[i]).unwrap_or(0.)}else{ui.ctx().data(|d|d.get_temp::<f32>(row_id.with(("flex-height",c)))).unwrap_or(0.)}).fold(if node.ports.contains_key("cross_align"){num(node,"height").unwrap_or(0.)}else{0.},f32::max);
+                                        let cross=active.iter().enumerate().map(|(i,c)|if equal{measure_get::<f32>(ui,equal_keys[i]).unwrap_or(0.)}else{ui.ctx().data(|d|d.get_temp::<f32>(row_id.with(("flex-height",c)))).unwrap_or(0.)}).fold(num(node,"height").unwrap_or(0.),f32::max);
                                         let cross=if equal{bounded_layout(cross,1e6)}else{cross};
                                         let occupied=widths.iter().sum::<f32>()+ui.spacing().item_spacing.x*active.len().saturating_sub(1) as f32;
                                         let mut x=origin.x+if text(node,"align")=="end"{(bounded_layout(ui.available_width(),1e6)-occupied).max(0.)}else{0.};let mut height=0.0_f32;
@@ -3137,6 +3139,27 @@ fn band_groups(
     }).collect()
 }
 
+fn scene_button(node: &Node, key: &str) -> Widget {
+    let label = text(node, "label");
+    let icon = text(node, "icon");
+    let style = if crate::icons::Icon::from_name(icon).is_some()
+        && node.ports.get("icon_with_label") != Some(&Value::Bool(true))
+    {
+        "icon"
+    } else if text(node, "tone") == "primary" {
+        "primary"
+    } else {
+        "secondary"
+    };
+    Widget::new(key, "button", label, json!("")).with_properties(json!({
+        "text": label,
+        "icon": icon,
+        "style": style,
+        "button_size": text(node, "button_size"),
+        "enabled": node.ports.get("enabled") != Some(&Value::Bool(false)),
+    }))
+}
+
 fn route_event(
     scene: &str,
     id: &str,
@@ -3779,7 +3802,9 @@ fn intrinsic_text_width(
                 if let Some(v) = measure_get::<f32>(ui, key) {
                     return constrain(v);
                 }
-                let width =
+                let width = if node.family == "button" {
+                    scene_button(node, "").button_width(ui)
+                } else {
                     ui.fonts_mut(|f| {
                         f.layout_no_wrap(
                             text(node, "label").chars().take(4096).collect(),
@@ -3788,7 +3813,8 @@ fn intrinsic_text_width(
                         )
                     })
                     .size()
-                    .x + 2. * ui.spacing().button_padding.x;
+                    .x + 2. * ui.spacing().button_padding.x
+                };
                 measure_put(ui, key, width);
                 width
             }
