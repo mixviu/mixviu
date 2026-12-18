@@ -366,7 +366,7 @@ pub(crate) fn draw(
                         )
                     });
                     geometry.insert(format!("{id}.row.{key}.category"), rect);
-                    egui::Popup::menu(&r).show(|ui| {
+                    toolkit::menu::button_popup(ui, &r).show(|ui| {
                         ui.set_min_width(width.max(200.0));
                         for (index, choice) in row["categories"]
                             .as_array()

@@ -123,8 +123,8 @@ pub fn apply(style: ResolvedStyle, geometry: &Geometry) -> ResolvedStyle {
 /// The roundness overlay alone. The legacy radii take the COSMIC token of
 /// the widgets they draw (spec 2 §5.2): `radius_sm` ← `radius_xs`,
 /// `radius` ← `radius_s`, `radius_lg` ← `radius_m` (cards), `field_radius`
-/// and `menu_highlight_radius` ← `radius_s` (text input, menu items), and
-/// `radius_pill` ← `radius_xl` (pill buttons).
+/// ← `radius_s` (text input), and `radius_pill` ← `radius_xl` (pill buttons).
+/// The form owns the menu frame and highlight radii.
 pub fn round(mut style: ResolvedStyle, roundness: Roundness) -> ResolvedStyle {
     let [r0, xs, s, m, l, xl] = roundness.radii();
     style.radius_0 = r0;
@@ -137,7 +137,6 @@ pub fn round(mut style: ResolvedStyle, roundness: Roundness) -> ResolvedStyle {
     style.radius = s;
     style.radius_lg = m;
     style.field_radius = s;
-    style.menu_highlight_radius = s;
     style.radius_pill = xl;
     style
 }
@@ -390,11 +389,12 @@ mod tests {
                         rounded.radius,
                         rounded.radius_lg,
                         rounded.field_radius,
-                        rounded.menu_highlight_radius,
                         rounded.radius_pill
                     ),
-                    (xs, s, m, s, s, xl)
+                    (xs, s, m, s, xl)
                 );
+                assert_eq!(rounded.menu_radius, style.menu_radius);
+                assert_eq!(rounded.menu_highlight_radius, style.menu_highlight_radius);
                 assert_eq!(rounded.square_radius, style.square_radius);
                 assert_eq!(rounded.toggle_box_radius, style.toggle_box_radius);
                 assert_eq!(rounded.widgets, style.widgets);
@@ -479,7 +479,6 @@ mod tests {
         expected.radius = 8;
         expected.radius_lg = 16;
         expected.field_radius = 8;
-        expected.menu_highlight_radius = 8;
         assert_eq!(applied, expected);
     }
 

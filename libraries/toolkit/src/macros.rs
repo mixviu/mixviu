@@ -595,7 +595,7 @@ impl State {
                                 .constrain(false)
                                 .fade_in(false)
                                 .show(ctx, |ui| {
-                                    egui::Frame::menu(ui.style()).show(ui, |ui| {
+                                    menu::frame(ui).show(ui, |ui| {
                                         ui.set_width(width);
                                         // Areas cache their last size. Grow the content
                                         // before allocating a newly wrapped error strip.

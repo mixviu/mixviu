@@ -127,6 +127,7 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.calendar_column_min") => json!(38.0),
             Some("design.calendar_week_height") => json!(48.0),
             Some("design.menu_row_height") => json!(style.menu_row_height),
+            Some("design.menu_radius") => json!(f64::from(style.menu_radius)),
             Some("design.menu_row_padding_x") => json!(style.menu_row_padding_x),
             Some("design.collection_row") => json!(24.0),
             Some("design.collection_padding") => json!(6.0),

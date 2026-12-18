@@ -88,6 +88,8 @@ fn s8_deletion_preserves_every_house_token_in_twelve_contexts() {
             expected.tabs_studio_meta_size = 10.5;
             expected.tabs_studio_name_left = 12.0;
             expected.tabs_studio_name_size = 11.5;
+            expected.menu_radius = 4;
+            expected.menu_highlight_radius = 0;
             assert_eq!(
                 compile(&after, context.clone()).dictionary().style.unwrap(),
                 expected,

@@ -2424,7 +2424,8 @@ impl Widgets {
                 r
             }
             "menu" => {
-                ui.menu_button(
+                toolkit::menu::button(
+                    ui,
                     format!("{} · {}", widget.text("text"), value.as_str().unwrap_or("")),
                     |ui| {
                         for option in widget.choices() {

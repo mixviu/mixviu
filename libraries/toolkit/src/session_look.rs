@@ -606,7 +606,6 @@ mod tests {
         "radius",
         "radius_lg",
         "field_radius",
-        "menu_highlight_radius",
         "radius_pill",
         "spacing_none",
         "spacing_xxxs",
@@ -675,10 +674,9 @@ mod tests {
                         new.radius,
                         new.radius_lg,
                         new.field_radius,
-                        new.menu_highlight_radius,
                         new.radius_pill
                     ),
-                    (xs, s, m, s, s, xl),
+                    (xs, s, m, s, xl),
                     "{case}"
                 );
             }

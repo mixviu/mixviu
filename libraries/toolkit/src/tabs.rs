@@ -189,7 +189,7 @@ pub fn chevron(ui: &mut Ui, id: Id, rect: Rect, hidden: &[(usize, String)]) -> O
         if hot { p.text } else { p.text_dim },
     );
     let mut chosen = None;
-    Popup::menu(&response).show(|ui| {
+    crate::menu::button_popup(ui, &response).show(|ui| {
         ui.set_min_width(
             crate::chrome::Chrome::of(ui.ctx())
                 .style

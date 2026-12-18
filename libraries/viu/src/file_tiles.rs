@@ -142,7 +142,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                     {
                         emit(events, id, "save-all", Value::Null);
                     }
-                    egui::Popup::menu(&more).show(|ui| {
+                    toolkit::menu::button_popup(ui, &more).show(|ui| {
                         if ui
                             .add_enabled(any, egui::Button::new(text(v, "save_all")))
                             .clicked()

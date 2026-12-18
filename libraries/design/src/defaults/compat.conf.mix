@@ -17,6 +17,9 @@
     ],
     "v4": {
       "tokens": {
+        "menu_radius": {
+          "all": 4
+        },
         "radius_0": {
           "all": 0
         },

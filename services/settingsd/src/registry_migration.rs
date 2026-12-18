@@ -450,6 +450,8 @@ mod tests {
             tokens.tabs_studio_meta_size = 10.5;
             tokens.tabs_studio_name_left = 12.0;
             tokens.tabs_studio_name_size = 11.5;
+            tokens.menu_radius = 4;
+            tokens.menu_highlight_radius = 0;
             let new = render(
                 settings::EMBEDDED_DEFAULT_SOURCE,
                 design::Scheme::Mono,
