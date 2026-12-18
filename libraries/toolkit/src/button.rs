@@ -27,8 +27,8 @@ use design::ButtonSize;
 use design::family::{button as tokens, style::SecondaryButton};
 use egui::emath::GuiRounding;
 use egui::{
-    Color32, CornerRadius, FontId, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
-    Vec2, Widget, WidgetInfo, pos2, vec2,
+    Color32, CornerRadius, FontId, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Widget, WidgetInfo, pos2, vec2,
 };
 use std::sync::Arc;
 
@@ -69,8 +69,15 @@ impl Face {
             paint_icon(ui, icon, centre, side, self.ink);
         }
         if let Some(label) = label {
-            let at = pos2(start + icon_width + gap, rect.center().y - label.size().y / 2.0);
-            painter.galley(at.round_to_pixels(painter.pixels_per_point()), label, self.ink);
+            let at = pos2(
+                start + icon_width + gap,
+                rect.center().y - label.size().y / 2.0,
+            );
+            painter.galley(
+                at.round_to_pixels(painter.pixels_per_point()),
+                label,
+                self.ink,
+            );
         }
     }
 }
@@ -199,7 +206,10 @@ impl Widget for IconButton {
                 geometry.glyph
             };
             let (radius, line) = if chrome_button {
-                (f32::from(chrome.metrics.radius_sm), chrome.style.hairline_width as f32)
+                (
+                    f32::from(chrome.metrics.radius_sm),
+                    chrome.style.hairline_width as f32,
+                )
             } else {
                 (tokens::ICON_RADIUS, tokens::BORDER_WIDTH)
             };
@@ -335,7 +345,11 @@ impl Widget for PushButton {
                 } else {
                     1.0
                 };
-                (Some(p.primary_bg.gamma_multiply(alpha)), Stroke::NONE, p.primary_text)
+                (
+                    Some(p.primary_bg.gamma_multiply(alpha)),
+                    Stroke::NONE,
+                    p.primary_text,
+                )
             }
             Kind::Secondary if style.secondary_button == SecondaryButton::Outline => {
                 let outline = if hovered || pressed {
@@ -343,7 +357,11 @@ impl Widget for PushButton {
                 } else {
                     p.text_dim
                 };
-                let fill = if pressed { Some(p.pressed) } else { hovered.then_some(p.hover) };
+                let fill = if pressed {
+                    Some(p.pressed)
+                } else {
+                    hovered.then_some(p.hover)
+                };
                 (fill, Stroke::new(tokens::BORDER_WIDTH, outline), p.text)
             }
             Kind::Secondary => {
@@ -356,7 +374,11 @@ impl Widget for PushButton {
                 } else {
                     p.field
                 };
-                (Some(fill), Stroke::new(tokens::BORDER_WIDTH, p.field_border), p.text)
+                (
+                    Some(fill),
+                    Stroke::new(tokens::BORDER_WIDTH, p.field_border),
+                    p.text,
+                )
             }
         };
         Face {
@@ -374,9 +396,8 @@ impl Widget for PushButton {
             ui,
             rect,
             Some(galley),
-            self.icon.map(|icon| {
-                (icon, tokens::ButtonGeometry::for_size(self.size).icon)
-            }),
+            self.icon
+                .map(|icon| (icon, tokens::ButtonGeometry::for_size(self.size).icon)),
         );
         response
     }

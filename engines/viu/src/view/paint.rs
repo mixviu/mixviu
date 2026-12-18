@@ -593,9 +593,19 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 }
                 "button" => {
                     let enabled = node.ports.get("enabled") != Some(&Value::Bool(false));
-                    let response = ui.interact(visible, id, if enabled { Sense::click() } else { Sense::hover() });
+                    let response = ui.interact(
+                        visible,
+                        id,
+                        if enabled {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
                     let name = port_text(&node, "label");
-                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, enabled, name)
+                    });
                     let interaction = if !enabled {
                         InteractionState::Disabled
                     } else if response.is_pointer_button_down_on() {
@@ -622,7 +632,11 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         let travel = toolkit::scene_motion::scalar(
                             ui.ctx(),
                             id.with("press"),
-                            if interaction == InteractionState::Pressed { 1.0 } else { 0.0 },
+                            if interaction == InteractionState::Pressed {
+                                1.0
+                            } else {
+                                0.0
+                            },
                             90.0,
                             motion_enabled,
                         );
@@ -652,12 +666,26 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     } else {
                         None
                     };
-                    let size = if panel { styles.ui.size } else { button_tokens::LABEL_SIZE };
+                    let size = if panel {
+                        styles.ui.size
+                    } else {
+                        button_tokens::LABEL_SIZE
+                    };
                     let label = (!label.is_empty()).then(|| {
-                        painter.layout_no_wrap(label.to_owned(), font(size, false, false), Color32::PLACEHOLDER)
+                        painter.layout_no_wrap(
+                            label.to_owned(),
+                            font(size, false, false),
+                            Color32::PLACEHOLDER,
+                        )
                     });
                     let icon = icon.map(|icon| {
-                        let side = if panel { 16.0 } else if icon_only { geometry.glyph } else { geometry.icon };
+                        let side = if panel {
+                            16.0
+                        } else if icon_only {
+                            geometry.glyph
+                        } else {
+                            geometry.icon
+                        };
                         (icon, number(&node, "icon_size").unwrap_or(side))
                     });
                     ui.set_clip_rect(clip.intersect(ui.clip_rect()));
@@ -665,7 +693,9 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         radius,
                         fill: Some(linear(cell.pair.surface)),
                         border: border.unwrap_or(Stroke::NONE),
-                        focus: cell.ring.map_or(Stroke::NONE, |ink| Stroke::new(button_tokens::FOCUS_WIDTH, linear(ink))),
+                        focus: cell.ring.map_or(Stroke::NONE, |ink| {
+                            Stroke::new(button_tokens::FOCUS_WIDTH, linear(ink))
+                        }),
                         ink: linear(cell.pair.foreground),
                     }
                     .paint(ui, rect, label, icon);

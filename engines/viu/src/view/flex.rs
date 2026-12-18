@@ -933,17 +933,27 @@ fn leaf_size(
                 height: line_height.unwrap_or_else(|| line(*mono, *size)),
             }
         }
-        Leaf::Button { label, panel: true, .. } => {
+        Leaf::Button {
+            label, panel: true, ..
+        } => {
             let w = measure(label, styles.ui.size, false, false).x;
             Size {
                 width: (w + 20.0).ceil(),
                 height: line(false, styles.ui.size) + 8.0,
             }
         }
-        Leaf::Button { label, geometry, icon, .. } => {
+        Leaf::Button {
+            label,
+            geometry,
+            icon,
+            ..
+        } => {
             if let Some(icon) = icon.filter(|_| label.is_empty()) {
                 let side = geometry.height.max(icon);
-                Size { width: side, height: side }
+                Size {
+                    width: side,
+                    height: side,
+                }
             } else {
                 let text = measure(label, button_tokens::LABEL_SIZE, false, false);
                 let icon_room = icon.map_or(0.0, |side| side + button_tokens::ICON_GAP);
