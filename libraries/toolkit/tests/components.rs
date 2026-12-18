@@ -434,7 +434,10 @@ fn a_dialog_opens_centred_ignores_clicks_outside_and_moves_by_its_title() {
     );
     let style = toolkit::chrome::Chrome::of(&h.ctx).style;
     let frame = 2.0 * (style.space_md + style.hairline_width) as f32;
-    assert!(first.width() >= 380.0 && first.width() <= 440.0 + frame, "{first:?}");
+    assert!(
+        first.width() >= 380.0 && first.width() <= 440.0 + frame,
+        "{first:?}"
+    );
     h.get_by_label("Width and height");
     let outside = pos2(4.0, 4.0);
     h.hover_at(outside);

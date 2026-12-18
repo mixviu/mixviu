@@ -187,8 +187,7 @@ fn section<R>(
         } else {
             tokens.panel_header as f32
         };
-        let (header, header_response) =
-            ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let (header, header_response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let card_top = header.top() - f32::from(margin.top);
         let band = Rect::from_x_y_ranges(
             header.x_range(),
@@ -201,7 +200,10 @@ fn section<R>(
         let font = if tabbed {
             FontId::proportional(tokens.tabs_pro_size as f32)
         } else {
-            crate::fonts::bound(ui.ctx(), crate::fonts::medium(tokens.panel_pill_size as f32))
+            crate::fonts::bound(
+                ui.ctx(),
+                crate::fonts::medium(tokens.panel_pill_size as f32),
+            )
         };
         let room = if dots {
             width - tokens.panel_ellipsis as f32 - tokens.panel_ellipsis_gap as f32
@@ -210,8 +212,16 @@ fn section<R>(
         };
         // Adapted from craft-libs crates/ui-widgets/src/tabs/tab.rs @60f7753d93f0093503759d4dd3900073106fa601
         // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
-        let inset = if tabbed { 2.0 * tokens.field_padding_x as f32 } else { 0.0 };
-        let pad = if tabbed { 2.0 * inset } else { tokens.panel_pill_pad as f32 };
+        let inset = if tabbed {
+            2.0 * tokens.field_padding_x as f32
+        } else {
+            0.0
+        };
+        let pad = if tabbed {
+            2.0 * inset
+        } else {
+            tokens.panel_pill_pad as f32
+        };
         let fit = widths(
             ui,
             tabs,
@@ -228,24 +238,20 @@ fn section<R>(
                 hidden.push((index, (*name).to_owned()));
                 continue;
             };
-            let rect = Rect::from_min_size(
-                pos2(x, header.top()),
-                vec2(width, height),
-            );
+            let rect = Rect::from_min_size(pos2(x, header.top()), vec2(width, height));
             x += width;
             let response = ui.interact(rect, id.with(("pill", index)), Sense::click());
             let selected = index == state.selected;
             response.widget_info(|| {
-                WidgetInfo::selected(if tabbed { Role::Tab } else { Role::Button }, ui.is_enabled(), selected, name)
+                WidgetInfo::selected(
+                    if tabbed { Role::Tab } else { Role::Button },
+                    ui.is_enabled(),
+                    selected,
+                    name,
+                )
             });
             let label_rect = rect.shrink2(vec2(inset.min(rect.width() / 2.0), 0.0));
-            let (galley, cut) = tabs::label(
-                ui,
-                name,
-                font.clone(),
-                label_rect.width(),
-                0.0,
-            );
+            let (galley, cut) = tabs::label(ui, name, font.clone(), label_rect.width(), 0.0);
             let ink = if selected || response.hovered() {
                 p.text
             } else {
@@ -260,7 +266,8 @@ fn section<R>(
                     pos2(label_rect.left(), rect.bottom() - thickness),
                     label_rect.right_bottom(),
                 );
-                ui.painter().rect_filled(underline, tokens.square_radius, p.accent);
+                ui.painter()
+                    .rect_filled(underline, tokens.square_radius, p.accent);
             }
             let response = if cut {
                 response.on_hover_text(*name)
