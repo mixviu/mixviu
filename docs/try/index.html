@@ -13,21 +13,33 @@
 <pre>ssh-keygen -lf release-key.pub</pre>
 <p>Compare the fingerprint with <code>SHA256:tUxpB9HCtW8K7kQTEfhS1iutkxk5u8X3drw8igQd5gs</code> at the independent <a href="https://mixviu.ai/release-key/">release key page</a>. Stop if it differs. Keep these pinned trust files beside the script; do not replace them on each run.</p>
 <h2>2. Download and verify Mix and the script</h2>
-<p>The host uses <code>mix-static</code>, the musl build of the Mix shell with no shared libraries. Inside Arch the script installs the normal desktop release. Run these commands in your current shell; stop on any failed signature or checksum:</p>
-<pre>curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/mix-static-1.0.0-preview.1-x86_64-linux https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/try-mixviu.mix https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS.sig
+<p>The host uses <code>mixit</code>, the static (musl) build of the Mix shell with Try MixViu built in. Inside Arch the script installs the normal desktop release. Run these commands in your current shell; stop on any failed signature or checksum:</p>
+<pre>curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/mixit-1.0.0-preview.1-x86_64-linux https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/try-mixviu.mix https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS.sig
 ssh-keygen -Y verify -f allowed_signers -r revoked_signers -I release@mixviu -n mixviu-release -s SHA256SUMS.sig &lt; SHA256SUMS
-test &quot;$(grep -cE &#x27;^[0-9a-f]{64}  mix-static-1\.0\.0-preview\.1-x86_64-linux$&#x27; SHA256SUMS)&quot; = 1 &amp;&amp; test &quot;$(grep -cE &#x27;^[0-9a-f]{64}  try-mixviu\.mix$&#x27; SHA256SUMS)&quot; = 1 &amp;&amp; grep -E &#x27;^[0-9a-f]{64}  (mix-static-1\.0\.0-preview\.1-x86_64-linux|try-mixviu\.mix)$&#x27; SHA256SUMS &gt; try.SHA256SUMS &amp;&amp; sha256sum -c try.SHA256SUMS
-chmod +x mix-static-1.0.0-preview.1-x86_64-linux
-mv mix-static-1.0.0-preview.1-x86_64-linux mix-static
+test &quot;$(grep -cE &#x27;^[0-9a-f]{64}  mixit-1\.0\.0-preview\.1-x86_64-linux$&#x27; SHA256SUMS)&quot; = 1 &amp;&amp; test &quot;$(grep -cE &#x27;^[0-9a-f]{64}  try-mixviu\.mix$&#x27; SHA256SUMS)&quot; = 1 &amp;&amp; grep -E &#x27;^[0-9a-f]{64}  (mixit-1\.0\.0-preview\.1-x86_64-linux|try-mixviu\.mix)$&#x27; SHA256SUMS &gt; try.SHA256SUMS &amp;&amp; sha256sum -c try.SHA256SUMS
+chmod +x mixit-1.0.0-preview.1-x86_64-linux
+mv mixit-1.0.0-preview.1-x86_64-linux mixit
 </pre>
 <p>The whole script is below. Read it before running it.</p>
 <label for="script">try-mixviu.mix — complete script, read only</label>
 <textarea id="script" readonly spellcheck="false" aria-label="Complete Try MixViu script">-- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version-flag: script
+-- lint: globals quickstart_exe quickstart_allowed_signers
 -- Try MixViu on a spare VT of an x86_64 systemd Wayland desktop.
 -- Host: one Arch machine, one nspawn file, one unit drop-in and a state
 -- directory. No host packages, user files, boot services or firewall changes.
 -- Downloaded files must pass the signed release checks before running this.
+
+$bootstrap_exe = nil
+$bootstrap_key = nil
+try
+  $bootstrap_exe = $quickstart_exe
+  $bootstrap_key = $quickstart_allowed_signers
+catch $message,$error
+  if $error.code != &quot;NAME_UNDEFINED&quot; then raise($error.code,$message) end
+end
+$entry = if $bootstrap_exe != nil then &quot;try&quot; else &quot;try-mixviu.mix&quot; end
+$trial_command = &quot;sudo ./mixit &quot; .. $entry
 
 -- The guest&#x27;s own `mix` user. Its home exists only inside the nspawn guest
 -- root; it is never a host or operator path.
@@ -142,10 +154,10 @@ end
 fn scale_needs_restart($running,$saved,$env_scale,$scale)
   return $running and (($saved.scale_pending ?? false) or $env_scale != $scale)
 end
-fn show_scale($scale,$version,$source,$headless,$restart)
+fn show_scale($scale,$version,$source,$headless,$restart,$entrypoint)
   print(&quot;  Output scale &quot; .. to_string($scale.value) .. &quot; (&quot; .. $scale.note .. &quot;)&quot;)
   if $scale.fallback ?? false then
-    $command = &quot;sudo ./mix-static try-mixviu.mix --version &quot; .. shell_quote($version)
+    $command = &quot;sudo ./mixit &quot; .. $entrypoint .. &quot; --version &quot; .. shell_quote($version)
     if $source != nil then $command = $command .. &quot; --release-dir &quot; .. shell_quote($source.dir) .. &quot; --trust-file &quot; .. shell_quote($source.trust) end
     if $headless then $command = $command .. &quot; --headless-host&quot; end
     print(&quot;  To set a scale, run &quot; .. $command .. &quot; --scale 2.5 start&quot;)
@@ -226,7 +238,7 @@ fn progress($p,$action)
       print(&quot;WARNING: unreadable progress.json; recovering the VT masks from the ownership markers&quot;)
       return {}
     end
-    refuse(&quot;STATE&quot;,&quot;Bad progress.json. Clean up with sudo ./mix-static try-mixviu.mix remove, then start again&quot;)
+    refuse(&quot;STATE&quot;,&quot;Bad progress.json. Clean up with &quot; .. $trial_command .. &quot; remove, then start again&quot;)
   end
 end
 fn vt_units($vt)
@@ -236,7 +248,7 @@ fn host_getty_active($vt,$ctl)
   return any(vt_units($vt),fn($name)=$ctl([&quot;systemctl&quot;,&quot;is-active&quot;,&quot;--quiet&quot;,$name]).ok)
 end
 fn getty_hint($vt)
-  return &quot;If nobody is logged into this VT, run sudo systemctl stop &quot; .. join(vt_units($vt),&quot; &quot;) .. &quot;, then retry sudo ./mix-static try-mixviu.mix start&quot;
+  return &quot;If nobody is logged into this VT, run sudo systemctl stop &quot; .. join(vt_units($vt),&quot; &quot;) .. &quot;, then retry &quot; .. $trial_command .. &quot; start&quot;
 end
 fn check_getty_overrides($base,$vt)
   for $name in vt_units($vt)
@@ -288,7 +300,7 @@ fn mask_gettys($p,$vt,$base,$ctl)
       end
       push($created,$name)
     end
-    if not $ctl([&quot;systemctl&quot;,&quot;daemon-reload&quot;]).ok then refuse(&quot;VT&quot;,&quot;Cannot reload the host unit definitions. Run sudo systemctl daemon-reload, then retry sudo ./mix-static try-mixviu.mix start&quot;) end
+    if not $ctl([&quot;systemctl&quot;,&quot;daemon-reload&quot;]).ok then refuse(&quot;VT&quot;,&quot;Cannot reload the host unit definitions. Run sudo systemctl daemon-reload, then retry &quot; .. $trial_command .. &quot; start&quot;) end
     for $name in vt_units($vt)
       $query = [&quot;systemctl&quot;,&quot;show&quot;,$name,&quot;-p&quot;,&quot;LoadState&quot;,&quot;--value&quot;]
       $state = $ctl($query)
@@ -309,7 +321,7 @@ fn mask_gettys($p,$vt,$base,$ctl)
 end
 fn mask_cleanup_hint($p)
   if $p == nil or len(owned_mask_units($p)) == 0 then return &quot;&quot; end
-  return &quot; Release the trial VT with sudo ./mix-static try-mixviu.mix stop or sudo ./mix-static try-mixviu.mix remove.&quot;
+  return &quot; Release the trial VT with &quot; .. $trial_command .. &quot; stop or &quot; .. $trial_command .. &quot; remove.&quot;
 end
 fn failure_line($message,$hint)
   return re_replace(trim($message .. $hint),&#x27;[\r\n]+&#x27;,&quot; &quot;)
@@ -338,7 +350,7 @@ fn release_source($opts)
   $dir = $opts[&quot;release-dir&quot;]
   $trust = $opts[&quot;trust-file&quot;]
   if ($dir == nil) != ($trust == nil) then
-    refuse(&quot;USAGE&quot;,&quot;Supply both: sudo ./mix-static try-mixviu.mix --release-dir DIR --trust-file FILE --dry-run&quot;)
+    refuse(&quot;USAGE&quot;,&quot;Supply both: &quot; .. $trial_command .. &quot; --release-dir DIR --trust-file FILE --dry-run&quot;)
   end
   if $dir == nil then return nil end
   if not is_dir($dir) or not is_file($trust) then
@@ -350,10 +362,12 @@ fn release_files($version)
   return [&quot;install.mix&quot;,&quot;mix-&quot; .. $version .. &quot;-x86_64-linux&quot;,&quot;MANIFEST.conf.mix&quot;,
     &quot;mixviu-server-&quot; .. $version .. &quot;-x86_64.tar.zst&quot;,&quot;mixviu-desktop-&quot; .. $version .. &quot;-x86_64.tar.zst&quot;]
 end
-fn check_signer($path,$published)
+fn check_signer($path,$published,$embedded=nil)
   $hint = &quot;Inspect &quot; .. shell_quote($path) .. &quot; with cat -- &quot; .. shell_quote($path) .. &quot;; follow docs/install.md to obtain the correct trust file&quot;
-  if not is_file($path) then refuse(&quot;TRUST&quot;,$hint) end
-  $rows = filter(map(lines(read_file($path)),fn($l)=trim($l)),fn($l)=$l != &quot;&quot; and not starts_with($l,&quot;#&quot;))
+  if $embedded != nil then
+    $hint = &quot;Download the current mixit from the MixViu release&quot;
+  elif not is_file($path) then refuse(&quot;TRUST&quot;,$hint) end
+  $rows = filter(map(lines($embedded ?? read_file($path)),fn($l)=trim($l)),fn($l)=$l != &quot;&quot; and not starts_with($l,&quot;#&quot;))
   if len($rows) != 1 or not re_match($rows[0], &#x27;^release@mixviu namespaces=&quot;mixviu-release&quot; ssh-ed25519 [A-Za-z0-9+/]+={0,2}$&#x27;) then
     refuse(&quot;TRUST&quot;,&quot;Expected one Ed25519 key for release@mixviu in mixviu-release. &quot; .. $hint)
   end
@@ -366,8 +380,7 @@ fn check_signer($path,$published)
   end
   return $fingerprint
 end
-fn check_release($assets,$trust,$revoked,$version,$path=nil)
-  if $path == nil then $path = fn($name)=$assets .. &quot;/&quot; .. $name end
+fn check_release_signature($path,$trust,$revoked)
   for $name in [&quot;SHA256SUMS&quot;,&quot;SHA256SUMS.sig&quot;]
     if not is_file($path($name)) then refuse(&quot;RELEASE&quot;,&quot;Missing release metadata. Check with ls -l -- &quot; .. shell_quote($path($name))) end
   end
@@ -376,6 +389,11 @@ fn check_release($assets,$trust,$revoked,$version,$path=nil)
   $verify = [&quot;ssh-keygen&quot;,&quot;-Y&quot;,&quot;verify&quot;,&quot;-f&quot;,$trust,&quot;-r&quot;,$revoked,&quot;-I&quot;,&quot;release@mixviu&quot;,&quot;-n&quot;,&quot;mixviu-release&quot;,&quot;-s&quot;,$path(&quot;SHA256SUMS.sig&quot;)]
   $r = run_argv($verify,{stdin:$sums,timeout:10})
   if not $r.ok then refuse(&quot;SIGNATURE&quot;,trim($r.stdout .. $r.stderr) .. &quot;. Check with &quot; .. join(map($verify,fn($v)=shell_quote($v)),&quot; &quot;) .. &quot; &lt; &quot; .. shell_quote($sum_file)) end
+  return $sums
+end
+fn check_release($assets,$trust,$revoked,$version,$path=nil)
+  if $path == nil then $path = fn($name)=$assets .. &quot;/&quot; .. $name end
+  $sums = check_release_signature($path,$trust,$revoked)
   for $f in release_files($version)
     $rows = filter(lines($sums),fn($l)=ends_with($l,&quot;  &quot; .. $f))
     $file = $path($f)
@@ -389,7 +407,7 @@ fn show_source($source)
     print(&quot;WARNING: LOCAL RELEASE TEST. Using &quot; .. $source.dir .. &quot; with explicitly supplied trust file &quot; .. $source.trust .. &quot; instead of the published MixViu key.&quot;)
   end
 end
-fn offline_plan($base,$source,$version,$headless,$requested_scale)
+fn offline_plan($base,$source,$version,$headless,$requested_scale,$entry)
   $p = paths_for($base)
   check_paths($p)
   $os = os_release(read_file($base .. &quot;/etc/os-release&quot;))
@@ -399,7 +417,7 @@ fn offline_plan($base,$source,$version,$headless,$requested_scale)
   $vt = $progress.vt ?? select_vt($active,[])
   show_plan($p,$vt)
   $scale = choose_scale($requested_scale,$progress.scale,read_session_scale($p.root,$vt),$base .. &quot;/sys/class/drm&quot;)
-  show_scale($scale,$version,$source,$headless,false)
+  show_scale($scale,$version,$source,$headless,false,$entry)
   show_source($source)
   if $headless then print(&quot;Headless host: the desk uses the physical GPU and VT directly&quot;) end
   if $source != nil then
@@ -415,6 +433,51 @@ end
 
 fn fetch($url,$path)
   print(run_argv_must([&quot;curl&quot;,&quot;--proto&quot;,&quot;=https&quot;,&quot;--tlsv1.2&quot;,&quot;-fL&quot;,&quot;--retry&quot;,&quot;3&quot;,&quot;-o&quot;,$path,$url],{timeout:1800}))
+end
+fn release_url($version)
+  return &quot;https://github.com/mixviu/mixviu/releases/download/v&quot; .. $version .. &quot;/&quot;
+end
+fn fetch_verification($url,$path,$protocol=&quot;https&quot;)
+  $limit = 1048576
+  $temp = trim(run_argv_must([&quot;mktemp&quot;,$path .. &quot;.XXXXXX&quot;]))
+  try
+    chmod($temp,0o600)
+    $r = run_argv([&quot;curl&quot;,&quot;-q&quot;,&quot;--proto&quot;,&quot;=&quot; .. $protocol,&quot;--proto-redir&quot;,&quot;=https&quot;,&quot;--tlsv1.2&quot;,&quot;-fsSL&quot;,&quot;--retry&quot;,&quot;3&quot;,
+      &quot;--max-filesize&quot;,to_string($limit),&quot;-o&quot;,$temp,$url],{timeout:60})
+    if not $r.ok or stat($temp).size &gt; $limit then
+      refuse(&quot;RELEASE&quot;,&quot;Could not fetch verification metadata from &quot; .. $url .. &quot;. &quot; .. trim($r.stderr ?? &quot;&quot;))
+    end
+    rename($temp,$path)
+  finally
+    if is_file($temp) then remove($temp) end
+  end
+end
+fn verify_bootstrap_release($p,$version,$key,$download)
+  -- The trial lock and its private state directory are already in place.
+  $path = fn($name)=$p.state .. &quot;/bootstrap-&quot; .. $name
+  $trust = $path(&quot;allowed_signers&quot;)
+  $revoked = $path(&quot;revoked_signers&quot;)
+  $current = $path(&quot;current_revocations&quot;)
+  write_atomic($trust,$key,{mode:0o600})
+  for $name in [&quot;revoked_signers&quot;,&quot;SHA256SUMS&quot;,&quot;SHA256SUMS.sig&quot;]
+    $download(release_url($version) .. $name,$path($name))
+  end
+  -- Old release assets do not gain entries when a key is revoked later.
+  $download(&quot;https://raw.githubusercontent.com/mixviu/mixviu/main/etc/release/revoked_signers&quot;,$current)
+  $sig_path = $path(&quot;SHA256SUMS.sig&quot;)
+  $signature = read_file_bytes($sig_path,1048576)
+  -- OpenSSH&#x27;s command-line verifier expects ASCII armour around raw SSHSIG.
+  if bytes_starts_with($signature,string_to_bytes(&quot;SSHSIG&quot;)) then
+    $armour = re_replace(base64_encode($signature),&#x27;(.{70})&#x27;,&quot;$1\n&quot;)
+    write_atomic($sig_path,&quot;-----BEGIN SSH SIGNATURE-----\n&quot; .. trim($armour) .. &quot;\n-----END SSH SIGNATURE-----\n&quot;,{mode:0o600})
+  end
+  check_release_signature($path,$trust,$revoked)
+  try
+    check_release_signature($path,$trust,$current)
+  catch $message,$error
+    refuse(&quot;SIGNATURE&quot;,$message .. &quot;. Download the current mixit and use a release signed by a trusted key&quot;)
+  end
+  return {trust:$trust,revoked:$revoked,metadata:$path}
 end
 -- Linux capability numbers are used to check the guest leader&#x27;s CapBnd.
 fn denied_capabilities()
@@ -457,20 +520,22 @@ fn install_arch_packages($p)
 end
 
 -- Verify the release before the inner installer verifies it again.
-fn install_release($p,$version,$source,$trust,$revoked,$release_key)
-  $base = &quot;https://github.com/mixviu/mixviu/releases/download/v&quot; .. $version .. &quot;/&quot;
+fn install_release($p,$version,$source,$trust,$revoked,$release_key,$metadata=nil)
+  $base = release_url($version)
   $assets = guest_path($p.root,&quot;/root/release&quot;)
   $asset = fn($name)=guest_path($p.root,&quot;/root/release/&quot; .. $name)
   mkdir($assets,{parents:true})
   copy($trust,$asset(&quot;allowed_signers&quot;))
   copy($revoked,$asset(&quot;revoked_signers&quot;))
-  if check_signer($asset(&quot;allowed_signers&quot;),$source == nil) != $release_key then
+  if check_signer($asset(&quot;allowed_signers&quot;),$source == nil and $metadata == nil) != $release_key then
     refuse(&quot;TRUST&quot;,&quot;The trust file changed while staging. Inspect with cat -- &quot; .. shell_quote($trust) .. &quot;; restore the selected key and retry&quot;)
   end
   for $f in concat([&quot;SHA256SUMS&quot;,&quot;SHA256SUMS.sig&quot;],release_files($version))
     if $source != nil then
       if not is_file($source.dir .. &quot;/&quot; .. $f) then refuse(&quot;RELEASE&quot;,&quot;Missing asset. Check with ls -l -- &quot; .. shell_quote($source.dir .. &quot;/&quot; .. $f)) end
       copy($source.dir .. &quot;/&quot; .. $f,$asset($f))
+    elif $metadata != nil and contains([&quot;SHA256SUMS&quot;,&quot;SHA256SUMS.sig&quot;],$f) then
+      copy($metadata($f),$asset($f))
     else
       fetch($base .. $f,$asset($f))
     end
@@ -572,7 +637,7 @@ fn assert_guest_network($root)
     end
   end
   if len($inventory.enabled) != 0 or len($unmasked) != 0 then
-    refuse(&quot;GUEST_NETWORK&quot;,&quot;Unsafe guest services. Enabled: &quot; .. join($inventory.enabled,&quot;, &quot;) .. &quot;. Unmasked: &quot; .. join($unmasked,&quot;, &quot;) .. &quot;. Run sudo ./mix-static try-mixviu.mix stop, then retry start&quot;)
+    refuse(&quot;GUEST_NETWORK&quot;,&quot;Unsafe guest services. Enabled: &quot; .. join($inventory.enabled,&quot;, &quot;) .. &quot;. Unmasked: &quot; .. join($unmasked,&quot;, &quot;) .. &quot;. Run &quot; .. $trial_command .. &quot; stop, then retry start&quot;)
   end
   $query = [&quot;systemctl&quot;,&quot;--root&quot;,$root,&quot;is-enabled&quot;]
   $states = run_argv(concat($query,$inventory.units),{timeout:15})
@@ -591,7 +656,7 @@ end
 fn assert_guest_capabilities($machine)
   $leader = run_argv([&quot;machinectl&quot;,&quot;show&quot;,$machine,&quot;-p&quot;,&quot;Leader&quot;,&quot;--value&quot;],{timeout:5})
   $pid = trim($leader.stdout)
-  $hint = &quot;Run sudo ./mix-static try-mixviu.mix stop, then retry start&quot;
+  $hint = &quot;Run &quot; .. $trial_command .. &quot; stop, then retry start&quot;
   if not $leader.ok or not re_match($pid,&#x27;^[1-9][0-9]*$&#x27;) or not is_file(&quot;/proc/&quot; .. $pid .. &quot;/status&quot;) then
     refuse(&quot;GUEST_CAPS&quot;,&quot;Could not check the guest leader. &quot; .. $hint)
   end
@@ -610,11 +675,11 @@ fn repair_guest_release($root,$version)
   $dest = guest_path($root,&quot;/opt/mix&quot;)
   $marker = guest_path($root,&quot;/opt/mix/.mixviu-install&quot;)
   if dirname($dest) != $versions or not is_file($marker) then
-    refuse(&quot;RELEASE&quot;,&quot;Cannot identify the installed guest release. Run sudo ./mix-static try-mixviu.mix remove, then start again&quot;)
+    refuse(&quot;RELEASE&quot;,&quot;Cannot identify the installed guest release. Run &quot; .. $trial_command .. &quot; remove, then start again&quot;)
   end
   $install = load_data($marker)
   if $install.profile != &quot;desktop&quot; or $install.version != $version then
-    refuse(&quot;RELEASE&quot;,&quot;The installed guest release differs from the checkpoint. Run sudo ./mix-static try-mixviu.mix remove, then start again&quot;)
+    refuse(&quot;RELEASE&quot;,&quot;The installed guest release differs from the checkpoint. Run &quot; .. $trial_command .. &quot; remove, then start again&quot;)
   end
   -- Older installers copied private staging modes. Repair a completed guest
   -- install in place so a retry does not download or extract the release again.
@@ -727,7 +792,7 @@ end
 fn guest_unit_source($root,$name)
   $path = guest_path($root,&quot;/opt/mix/share/mixviu/units/&quot; .. $name)
   if not is_file($path) then
-    refuse(&quot;SESSION_RELEASE&quot;,&quot;The desktop release is missing &quot; .. $name .. &quot;. Run sudo ./mix-static try-mixviu.mix remove, then start with a release that includes the desktop session target and units&quot;)
+    refuse(&quot;SESSION_RELEASE&quot;,&quot;The desktop release is missing &quot; .. $name .. &quot;. Run &quot; .. $trial_command .. &quot; remove, then start with a release that includes the desktop session target and units&quot;)
   end
   return read_file($path)
 end
@@ -787,7 +852,7 @@ end
 fn rewrite_session_scale($root,$vt,$scale)
   $path = session_env_path($root,$vt)
   if not is_file($path) then
-    refuse(&quot;STATE&quot;,&quot;Guest session environment is missing. Run sudo ./mix-static try-mixviu.mix stop, then retry start with the same options&quot;)
+    refuse(&quot;STATE&quot;,&quot;Guest session environment is missing. Run &quot; .. $trial_command .. &quot; stop, then retry start with the same options&quot;)
   end
   $env = read_file($path)
   $key = &#x27;(?m)^[ \t]*MIX_VIUD_OUTPUT_SCALE[ \t]*=[^\r\n]*&#x27;
@@ -889,7 +954,7 @@ fn failed_guest_units($machine,$query)
 end
 fn degraded_boot_message($machine,$query)
   return &quot;The machine booted degraded. &quot; .. failed_guest_units($machine,$query) ..
-    &quot; Inspect with sudo journalctl -M &quot; .. $machine .. &quot; -b -p err, then run sudo ./mix-static try-mixviu.mix stop and retry start.&quot;
+    &quot; Inspect with sudo journalctl -M &quot; .. $machine .. &quot; -b -p err, then run &quot; .. $trial_command .. &quot; stop and retry start.&quot;
 end
 
 fn test_guest_network($base)
@@ -1166,7 +1231,7 @@ fn test_guest_resume($base,$catalogue)
   print(&quot;Guest path, checkpoint resume, directory permissions and device group tests PASS&quot;)
 end
 
-fn test_host_masks($base,$mix,$script)
+fn test_host_masks($base,$cli)
   $p = paths_for($base)
   $runtime = $base .. &quot;/run/systemd/system/&quot;
   $persistent = $base .. &quot;/etc/systemd/system/&quot;
@@ -1210,9 +1275,9 @@ fn test_host_masks($base,$mix,$script)
   symlink(&quot;/dev/null&quot;,$runtime .. $autovt)
   mask_gettys($p,3,$base,$ctl)
   if not deep_eq(owned_mask_units($p),[$getty]) then raise(&quot;TEST&quot;,&quot;Trial adopted an existing host runtime mask&quot;) end
-  $failed = run_argv([$mix,$script,&quot;--self-test&quot;,$base,&quot;&quot;,&quot;&quot;,&quot;mask-failure&quot;],{timeout:5})
+  $failed = run_argv(concat($cli,[&quot;--self-test&quot;,$base,&quot;&quot;,&quot;&quot;,&quot;mask-failure&quot;]),{timeout:5})
   $expected = &quot;BOOT: Machine did not boot. Inspect with sudo journalctl -u systemd-nspawn@mixviu-try.service&quot; .. mask_cleanup_hint($p)
-  if $failed.exit_code != 1 or $failed.stdout != &quot;&quot; or trim($failed.stderr) != $expected or not contains($expected,&quot;sudo ./mix-static try-mixviu.mix stop or sudo ./mix-static try-mixviu.mix remove&quot;) then
+  if $failed.exit_code != 1 or $failed.stdout != &quot;&quot; or trim($failed.stderr) != $expected or not contains($expected,$trial_command .. &quot; stop or &quot; .. $trial_command .. &quot; remove&quot;) then
     raise(&quot;TEST&quot;,&quot;Failure after masking did not give one clean cleanup command: &quot; .. $failed.stderr)
   end
   release_masks($p,$base)
@@ -1220,6 +1285,44 @@ fn test_host_masks($base,$mix,$script)
     raise(&quot;TEST&quot;,&quot;Cleanup removed a pre-existing mask or left an owned mask&quot;)
   end
   print(&quot;Host VT mask precedence, rollback and startup refusal tests PASS&quot;)
+end
+
+fn test_bootstrap_revocation($base)
+  mkdir($base)
+  $key = $base .. &quot;/fixture-key&quot;
+  $sums = $base .. &quot;/SHA256SUMS&quot;
+  $version = &quot;1.0.0-preview.1&quot;
+  run_argv_must([&quot;ssh-keygen&quot;,&quot;-q&quot;,&quot;-t&quot;,&quot;ed25519&quot;,&quot;-N&quot;,&quot;&quot;,&quot;-f&quot;,$key])
+  $pub = join(slice(split(trim(read_file($key .. &quot;.pub&quot;)),&quot; &quot;),0,2),&quot; &quot;)
+  $allowed = &quot;release@mixviu namespaces=\&quot;mixviu-release\&quot; &quot; .. $pub .. &quot;\n&quot;
+  write_file($sums,&quot;fixture\n&quot;)
+  run_argv_must([&quot;ssh-keygen&quot;,&quot;-Y&quot;,&quot;sign&quot;,&quot;-f&quot;,$key,&quot;-n&quot;,&quot;mixviu-release&quot;,$sums])
+  $armoured = lines(trim(read_file($sums .. &quot;.sig&quot;)))
+  $binary = base64_decode(join(slice($armoured,1,-1),&quot;&quot;))
+  if not bytes_starts_with($binary,string_to_bytes(&quot;SSHSIG&quot;)) then raise(&quot;TEST&quot;,&quot;Expected a raw SSHSIG fixture&quot;) end
+  write_file($base .. &quot;/revoked_signers&quot;,&quot;# release predates revocation\n&quot;)
+  $download_fixture = fn($url,$path)
+    $name = if starts_with($url,release_url($version)) then basename($url) else &quot;current_revocations&quot; end
+    fetch_verification(&quot;file://&quot; .. $base .. &quot;/&quot; .. $name,$path,&quot;file&quot;)
+  end
+  for $case in [{binary:false,revoked:false},{binary:true,revoked:false},{binary:true,revoked:true}]
+    if $case.binary then write_file($sums .. &quot;.sig&quot;,$binary) end
+    write_file($base .. &quot;/current_revocations&quot;,if $case.revoked then $pub .. &quot;\n&quot; else &quot;# no revocations\n&quot; end)
+    $blocked = false
+    try
+      $verification = verify_bootstrap_release({state:$base},$version,$allowed,$download_fixture)
+      for $file in [&quot;allowed_signers&quot;,&quot;revoked_signers&quot;,&quot;SHA256SUMS&quot;,&quot;SHA256SUMS.sig&quot;,&quot;current_revocations&quot;]
+        if stat($verification.metadata($file)).perm != 0o600 then raise(&quot;TEST&quot;,&quot;staged bootstrap permissions for &quot; .. $file) end
+      end
+    catch $message,$error
+      if $error.code != &quot;QUICKSTART_REFUSAL&quot; or not starts_with($message,&quot;SIGNATURE:&quot;) or not contains($message,&quot;Download the current mixit&quot;) then
+        raise($error.code,$message)
+      end
+      $blocked = true
+    end
+    if $blocked != $case.revoked then raise(&quot;TEST&quot;,&quot;bootstrap revocation result differs from current list&quot;) end
+  end
+  print(&quot;Bootstrap armoured and binary signature downloads and current revocation tests PASS&quot;)
 end
 
 -- The public command prints expected refusals once on stderr. Unexpected
@@ -1234,7 +1337,8 @@ try
       $start_paths = paths_for($fake)
       refuse(&quot;BOOT&quot;,&quot;Machine did not boot.\nInspect with sudo journalctl -u systemd-nspawn@mixviu-try.service&quot;)
     end
-    test_host_masks($fake .. &quot;/host-masks&quot;,env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path()))
+    $cli = if $bootstrap_exe != nil then [$bootstrap_exe,&quot;try&quot;] else [env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path())] end
+    test_host_masks($fake .. &quot;/host-masks&quot;,$cli)
     $o = os_release(&quot;ID=debian\nVERSION_ID=\&quot;13\&quot;\n# comment\nBAD LINE\n&quot;)
     test_output_scale($fake)
     test_guest_resume($fake,args()[3])
@@ -1274,7 +1378,8 @@ try
     try check_paths($p) catch $message $rejected = true end
     remove($p.config)
     if not $rejected then raise(&quot;TEST&quot;,&quot;managed config accepted a symlink&quot;) end
-    check_signer(args()[2],true)
+    check_signer(args()[2],$bootstrap_key == nil,$bootstrap_key)
+    test_bootstrap_revocation($fake .. &quot;/revocation&quot;)
     $session = [{id:&quot;1&quot;,seat:&quot;seat0&quot;,active:true,kind:&quot;wayland&quot;,vt:2}]
     if not seat_policy($session,&quot;1&quot;,2,false) or seat_policy($session,&quot;1&quot;,3,false) or seat_policy($session,&quot;2&quot;,2,false) or seat_policy($session,&quot;1&quot;,2,true) or not seat_policy([],&quot;&quot;,1,true) then
       raise(&quot;TEST&quot;,&quot;active graphical seat or console-only policy&quot;)
@@ -1285,12 +1390,11 @@ try
     write_file($fake .. &quot;/sys/class/tty/tty0/active&quot;,&quot;tty1\n&quot;)
     show_plan($p, 6)
     if exists($p.state) or exists($p.root) then raise(&quot;TEST&quot;, &quot;dry plan mutated root&quot;) end
-    $first = run_argv([env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path()),&quot;--version&quot;,&quot;1.0.0-preview.1&quot;,&quot;--dry-run&quot;,&quot;--test-root&quot;,$fake],{timeout:5})
+    $first = run_argv(concat($cli,[&quot;--version&quot;,&quot;1.0.0-preview.1&quot;,&quot;--dry-run&quot;,&quot;--test-root&quot;,$fake]),{timeout:5})
     if not $first.ok or not contains($first.stdout,&quot;VT2&quot;) or exists($p.state) then raise(&quot;TEST&quot;,&quot;fresh CLI dry run: &quot; .. $first.stderr) end
     if not contains($first.stdout,&quot;Output scale 1 (no usable display size)&quot;) or not contains($first.stdout,&quot;--scale 2.5 start&quot;) then
       raise(&quot;TEST&quot;,&quot;fallback scale or next command missing&quot;)
     end
-    $cli = [env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path())]
     $help = run_argv(concat($cli,[&quot;--help&quot;]),{timeout:5})
     if not $help.ok or not contains($help.stdout,&quot;--scale N&quot;) or not contains($help.stdout,&quot;0.5 to 4&quot;) then raise(&quot;TEST&quot;,&quot;scale help missing&quot;) end
     $bad_scale = run_argv(concat($cli,[&quot;--scale&quot;,&quot;4.1&quot;,&quot;start&quot;]),{timeout:5})
@@ -1310,27 +1414,25 @@ try
     save_progress($p,{vt:6,scale:2.5,unpacked:true})
     for $i in [1,2]
       if not owned($p) then raise(&quot;TEST&quot;, &quot;rerun ownership&quot;) end
-      $result = run_argv([env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path()),&quot;--dry-run&quot;,&quot;--test-root&quot;,$fake],{timeout:5})
+      $result = run_argv(concat($cli,[&quot;--dry-run&quot;,&quot;--test-root&quot;,$fake]),{timeout:5})
       if not $result.ok or not contains($result.stdout,&quot;VT6&quot;) or not contains($result.stdout,&quot;Output scale 2.5 (saved)&quot;) or not contains($result.stdout,&quot;Dry run: no changes made&quot;) then raise(&quot;TEST&quot;,$result.stdout .. $result.stderr) end
       print($result.stdout)
     end
     if read_file($p.state .. &quot;/keep&quot;) != &quot;keep&quot; or len(change_list($p,6)) != 5 then raise(&quot;TEST&quot;, &quot;idempotent plan&quot;) end
     write_file($p.state .. &quot;/progress.json&quot;,&quot;broken&quot;)
     if not deep_eq(progress($p,&quot;remove&quot;),{}) then raise(&quot;TEST&quot;,&quot;cleanup cannot recover from corrupt progress&quot;) end
-    $mix = env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;))
-    $script = realpath(script_path())
-    $bad = run_argv([$mix,$script,&quot;--dry-run&quot;,&quot;--release-dir&quot;,$fake],{timeout:5})
-    if $bad.exit_code != 1 or $bad.stdout != &quot;&quot; or trim($bad.stderr) != &quot;USAGE: Supply both: sudo ./mix-static try-mixviu.mix --release-dir DIR --trust-file FILE --dry-run&quot; then
+    $bad = run_argv(concat($cli,[&quot;--dry-run&quot;,&quot;--release-dir&quot;,$fake]),{timeout:5})
+    if $bad.exit_code != 1 or $bad.stdout != &quot;&quot; or trim($bad.stderr) != &quot;USAGE: Supply both: &quot; .. $trial_command .. &quot; --release-dir DIR --trust-file FILE --dry-run&quot; then
       raise(&quot;TEST&quot;,&quot;usage refusal was not one clean line: &quot; .. $bad.stderr)
     end
     if uid() == 0 then
-      $bad = run_argv([$mix,$script,&quot;--dry-run&quot;],{timeout:5,env:{PATH:$fake}})
+      $bad = run_argv(concat($cli,[&quot;--dry-run&quot;]),{timeout:5,env:{PATH:$fake}})
       if $bad.exit_code != 1 or $bad.stdout != &quot;&quot; or trim($bad.stderr) != &quot;PREREQUISITE: Missing systemd-nspawn. Run: &quot; .. packages(os_release(read_file(&quot;/etc/os-release&quot;)).ID ?? &quot;&quot;) then
         raise(&quot;TEST&quot;,&quot;prerequisite refusal was not one clean line: &quot; .. $bad.stderr)
       end
     else
-      $bad = run_argv([$mix,$script,&quot;stop&quot;],{timeout:5})
-      if $bad.exit_code != 1 or $bad.stdout != &quot;&quot; or trim($bad.stderr) != &quot;ROOT: Run sudo ./mix-static try-mixviu.mix &#x27;stop&#x27;&quot; then
+      $bad = run_argv(concat($cli,[&quot;--dry-run&quot;,&quot;stop&quot;]),{timeout:5})
+      if $bad.exit_code != 1 or $bad.stdout != &quot;&quot; or trim($bad.stderr) != &quot;ROOT: Run sudo ./mixit &quot; .. $entry .. &quot; &#x27;--dry-run&#x27; &#x27;stop&#x27;&quot; then
         raise(&quot;TEST&quot;,&quot;root refusal was not one clean line: &quot; .. $bad.stderr)
       end
     end
@@ -1342,7 +1444,7 @@ try
   -- the plan; it makes no directories and downloads nothing.
   $g = getopt(args(), {help:{}, yes:{}, &quot;dry-run&quot;:{}, version:{arg:true}, &quot;test-root&quot;:{arg:true},
     &quot;release-dir&quot;:{arg:true}, &quot;trust-file&quot;:{arg:true}, &quot;headless-host&quot;:{}, scale:{arg:true}})
-  $usage = &quot;sudo ./mix-static try-mixviu.mix [--yes] [--dry-run] [--version V] [--headless-host] [--scale N] [--release-dir DIR --trust-file FILE] [start|stop|status|remove]&quot;
+  $usage = $trial_command .. &quot; [--yes] [--dry-run] [--version V] [--headless-host] [--scale N] [--release-dir DIR --trust-file FILE] [start|stop|status|remove]&quot;
   $action = $g.rest[0] ?? &quot;start&quot;
   if len($g.errors) != 0 or len($g.rest)&gt;1 or not contains([&quot;start&quot;,&quot;stop&quot;,&quot;status&quot;,&quot;remove&quot;],$action) then refuse(&quot;USAGE&quot;,$usage) end
   if $g.opts.help then
@@ -1355,24 +1457,24 @@ try
   if $g.opts.scale != nil then
     $requested_scale = normalise_scale($g.opts.scale)
     if $requested_scale == nil or $action != &quot;start&quot; then
-      refuse(&quot;SCALE&quot;,&quot;Use a decimal from 0.5 to 4 with start, for example sudo ./mix-static try-mixviu.mix --scale 2.5 start&quot;)
+      refuse(&quot;SCALE&quot;,&quot;Use a decimal from 0.5 to 4 with start, for example &quot; .. $trial_command .. &quot; --scale 2.5 start&quot;)
     end
   end
-  $command = &quot;sudo ./mix-static try-mixviu.mix &quot; .. $action
+  $command = $trial_command .. &quot; &quot; .. $action
   $headless = $g.opts[&quot;headless-host&quot;] ?? false
   $source = release_source($g.opts)
   $version = $g.opts.version ?? &quot;1.0.0-preview.1&quot;
   if not re_match($version, &#x27;^[0-9][A-Za-z0-9.+-]*$&#x27;) then refuse(&quot;VERSION&quot;, &quot;Use &quot; .. $command .. &quot; --version 1.0.0-preview.1&quot;) end
   -- Offline fixture planning is read-only and cannot select a mutation path.
   if $g.opts[&quot;test-root&quot;] != nil then
-    if not ($g.opts[&quot;dry-run&quot;] ?? false) then refuse(&quot;USAGE&quot;,&quot;Use ./mix-static try-mixviu.mix --dry-run --test-root /tmp/FIXTURE&quot;) end
-    offline_plan(fixture_root($g.opts[&quot;test-root&quot;]),$source,$version,$headless,$requested_scale)
+    if not ($g.opts[&quot;dry-run&quot;] ?? false) then refuse(&quot;USAGE&quot;,&quot;Use ./mixit &quot; .. $entry .. &quot; --dry-run --test-root /tmp/FIXTURE&quot;) end
+    offline_plan(fixture_root($g.opts[&quot;test-root&quot;]),$source,$version,$headless,$requested_scale,$entry)
     exit(0)
   end
   $p = paths_for(&quot;&quot;)
   $machine = &quot;mixviu-try&quot;
   $unit = &quot;systemd-nspawn@&quot; .. $machine .. &quot;.service&quot;
-  if uid() != 0 then refuse(&quot;ROOT&quot;, &quot;Run &quot; .. join(concat([&quot;sudo&quot;,&quot;./mix-static&quot;,&quot;try-mixviu.mix&quot;],if len(args()) == 0 then [&quot;start&quot;] else map(args(),fn($v)=shell_quote($v)) end),&quot; &quot;)) end
+  if uid() != 0 then refuse(&quot;ROOT&quot;, &quot;Run &quot; .. join(concat([&quot;sudo&quot;,&quot;./mixit&quot;,$entry],if len(args()) == 0 then [&quot;start&quot;] else map(args(),fn($v)=shell_quote($v)) end),&quot; &quot;)) end
   $os = os_release(read_file(&quot;/etc/os-release&quot;))
   $tools = if $action == &quot;start&quot; then [&quot;systemd-nspawn&quot;,&quot;systemctl&quot;,&quot;systemd-run&quot;,&quot;machinectl&quot;,&quot;journalctl&quot;,&quot;loginctl&quot;,&quot;uname&quot;,&quot;curl&quot;,&quot;gpg&quot;,&quot;ssh-keygen&quot;,&quot;tar&quot;,&quot;zstd&quot;,&quot;fgconsole&quot;,&quot;chvt&quot;,&quot;fuser&quot;,&quot;df&quot;] else [&quot;systemctl&quot;] end
   if contains([&quot;stop&quot;,&quot;remove&quot;],$action) then $tools = concat($tools,[&quot;chvt&quot;,&quot;machinectl&quot;,&quot;rmdir&quot;]) end
@@ -1409,7 +1511,7 @@ try
     if $g.opts[&quot;dry-run&quot;] ?? false then exit(0) end
     if not ($g.opts.yes ?? false) and readline(&quot;Continue? Type yes: &quot;) != &quot;yes&quot; then exit(0) end
     check_paths($p)
-    if not flock($p.state .. &quot;/lock&quot;) then refuse(&quot;STATE&quot;,&quot;A trial operation is in progress. Check with sudo ./mix-static try-mixviu.mix status, then retry &quot; .. $command) end
+    if not flock($p.state .. &quot;/lock&quot;) then refuse(&quot;STATE&quot;,&quot;A trial operation is in progress. Check with &quot; .. $trial_command .. &quot; status, then retry &quot; .. $command) end
     $saved = progress($p,$action)
     $stopped = report([&quot;systemctl&quot;,&quot;stop&quot;,$unit],90)
     if not $stopped and run_argv([&quot;machinectl&quot;,&quot;show&quot;,$machine]).ok then report([&quot;machinectl&quot;,&quot;terminate&quot;,$machine],30) end
@@ -1493,20 +1595,25 @@ try
     print(&quot;MixViu desk is ready. The top bar is visible and the full frame is rendered.&quot;)
   end
   $running = run_argv([&quot;systemctl&quot;,&quot;is-active&quot;,&quot;--quiet&quot;,$unit]).ok
-  $trust = if $source != nil then $source.trust else dirname(realpath(script_path())) .. &quot;/allowed_signers&quot; end
-  $revoked = (if $source != nil then $source.dir else dirname($trust) end) .. &quot;/revoked_signers&quot;
-  $fingerprint = check_signer($trust,$source == nil)
-  if not is_file($revoked) then refuse(&quot;TRUST&quot;,&quot;Find the matching revoked_signers file with ls -ld -- &quot; .. shell_quote(dirname($revoked))) end
-  if $saved.release_version != nil and ($saved.release_version != $version or $saved.release_key != $fingerprint or $saved.local_release != ($source != nil)) then
-    refuse(&quot;RELEASE&quot;,&quot;This trial uses different release options. Reuse the original start arguments or run sudo ./mix-static try-mixviu.mix remove, then start this release&quot;)
+  $embedded_key = if $source == nil then $bootstrap_key else nil end
+  $trust = $p.state .. &quot;/bootstrap-allowed_signers&quot;
+  $revoked = nil
+  if $embedded_key == nil then
+    $trust = if $source != nil then $source.trust else dirname(realpath(script_path())) .. &quot;/allowed_signers&quot; end
+    $revoked = (if $source != nil then $source.dir else dirname($trust) end) .. &quot;/revoked_signers&quot;
   end
-  if $running and $saved.vt == nil then refuse(&quot;STATE&quot;,&quot;The running unit has no saved VT. Inspect with sudo systemctl status &quot; .. $unit .. &quot; or use sudo ./mix-static try-mixviu.mix remove&quot;) end
+  $fingerprint = check_signer($trust,$source == nil and $embedded_key == nil,$embedded_key)
+  if $embedded_key == nil and not is_file($revoked) then refuse(&quot;TRUST&quot;,&quot;Find the matching revoked_signers file with ls -ld -- &quot; .. shell_quote(dirname($revoked))) end
+  if $saved.release_version != nil and ($saved.release_version != $version or $saved.release_key != $fingerprint or $saved.local_release != ($source != nil)) then
+    refuse(&quot;RELEASE&quot;,&quot;This trial uses different release options. Reuse the original start arguments or run &quot; .. $trial_command .. &quot; remove, then start this release&quot;)
+  end
+  if $running and $saved.vt == nil then refuse(&quot;STATE&quot;,&quot;The running unit has no saved VT. Inspect with sudo systemctl status &quot; .. $unit .. &quot; or use &quot; .. $trial_command .. &quot; remove&quot;) end
   if $running then
     assert_guest_network($p.root)
     assert_guest_capabilities($machine)
     if not ($saved.device_membership ?? false) then
-      $retry = &quot;sudo ./mix-static try-mixviu.mix &quot; .. join(map(args(),fn($v)=shell_quote($v)),&quot; &quot;)
-      refuse(&quot;STATE&quot;,&quot;The guest needs its desktop device groups updated offline. Run sudo ./mix-static try-mixviu.mix stop, then &quot; .. trim($retry))
+      $retry = $trial_command .. &quot; &quot; .. join(map(args(),fn($v)=shell_quote($v)),&quot; &quot;)
+      refuse(&quot;STATE&quot;,&quot;The guest needs its desktop device groups updated offline. Run &quot; .. $trial_command .. &quot; stop, then &quot; .. trim($retry))
     end
   end
   $seat = seat_sessions()
@@ -1553,7 +1660,7 @@ try
   show_source($source)
   if $headless then print(&quot;Headless host: the desk uses the physical GPU and VT directly. Attach a display to see it; the return VT is the host text console.&quot;) end
   show_plan($p,$vt)
-  show_scale($scale,$version,$source,$headless,$scale_restart)
+  show_scale($scale,$version,$source,$headless,$scale_restart,$entry)
   for $line in $binds print(&quot;  &quot; .. $line) end
   for $parent in [dirname($p.root),dirname($p.config),dirname($p.drop)]
     if not is_dir($parent) then print(&quot;  Create &quot; .. $parent .. &quot;; remove later if empty&quot;) end
@@ -1562,7 +1669,7 @@ try
   $return_vt = if $back == $vt then $saved.back else $back end
   print(if $return_vt == nil then &quot;No return VT is recorded. Use the host console&#x27;s function key&quot; else &quot;Return: Ctrl+Alt+F&quot; .. to_string($return_vt) end)
   print(&quot;MixViu: Ctrl+Alt+F&quot; .. to_string($vt))
-  print(&quot;From the host: sudo ./mix-static try-mixviu.mix stop; sudo ./mix-static try-mixviu.mix remove&quot;)
+  print(&quot;From the host: &quot; .. $trial_command .. &quot; stop; &quot; .. $trial_command .. &quot; remove&quot;)
   if $source != nil and ($g.opts[&quot;dry-run&quot;] ?? false) then check_release($source.dir,$trust,$revoked,$version) end
   if $g.opts[&quot;dry-run&quot;] ?? false then print(&quot;Dry run: no changes made&quot;); exit(0) end
   $target = &quot;session@&quot; .. to_string($vt) .. &quot;.target&quot;
@@ -1579,9 +1686,18 @@ try
   -- partial machine setup stay here for a retry or explicit remove.
   check_paths($p)
   mkdir($p.state,{parents:true}); chmod($p.state,0o700)
-  if not flock($p.state .. &quot;/lock&quot;) then refuse(&quot;STATE&quot;,&quot;A trial operation is in progress. Check with sudo ./mix-static try-mixviu.mix status, then retry &quot; .. $command) end
+  if not flock($p.state .. &quot;/lock&quot;) then refuse(&quot;STATE&quot;,&quot;A trial operation is in progress. Check with &quot; .. $trial_command .. &quot; status, then retry &quot; .. $command) end
   if not deep_eq(progress($p,&quot;start&quot;),$saved) then refuse(&quot;STATE&quot;,&quot;The trial changed while the plan was open. Recheck with &quot; .. $command .. &quot; --dry-run, then retry&quot;) end
   write_atomic($p.state .. &quot;/owner&quot;,&quot;mixviu-try-v1\n&quot;)
+  $metadata = nil
+  if $embedded_key != nil then
+    $verification = verify_bootstrap_release($p,$version,$embedded_key,fn($url,$path)
+      fetch_verification($url,$path)
+    end)
+    $trust = $verification.trust
+    $revoked = $verification.revoked
+    $metadata = $verification.metadata
+  end
   for $parent in [dirname($p.root),dirname($p.config),dirname($p.drop)]
     if not is_dir($parent) then
       write_atomic($p.state .. &quot;/parent-&quot; .. hash_sha256($parent),&quot;&quot;)
@@ -1619,7 +1735,7 @@ try
   install_phases($p,$saved,{
     unpacked:fn()=unpack_arch($p),
     arch:fn()=install_arch_packages($p),
-    release:fn()=install_release($p,$version,$source,$trust,$revoked,$saved.release_key),
+    release:fn()=install_release($p,$version,$source,$trust,$revoked,$saved.release_key,$metadata),
     browser_libraries:fn()=inside($p.root,[&quot;pacman&quot;,&quot;-S&quot;,&quot;--needed&quot;,&quot;--noconfirm&quot;,&quot;gtk3&quot;,&quot;alsa-lib&quot;]),
     session_packages:fn()=inside($p.root,[&quot;pacman&quot;,&quot;-S&quot;,&quot;--needed&quot;,&quot;--noconfirm&quot;,&quot;dbus&quot;,&quot;pipewire-pulse&quot;])
   })
@@ -1685,7 +1801,7 @@ end
 </textarea>
 <p><a download="try-mixviu.mix" href="https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/try-mixviu.mix">Download try-mixviu.mix</a></p>
 <p>After both checks pass:</p>
-<pre>sudo ./mix-static try-mixviu.mix</pre>
+<pre>sudo ./mixit try-mixviu.mix</pre>
 <p>The script checks prerequisites, prints every host path it will change, then asks for one <code>yes</code>. <code>--dry-run</code> only checks and prints; <code>--yes</code> skips confirmation. Missing tools produce your distro's install command and stop; the script never installs host packages. Unknown distro age produces a warning.</p>
 <h2>What to expect</h2>
 <p>The trial starts the desktop release's session target, including the shell, settings, wallpaper, notifications, private D-Bus session and PipeWire audio. XWayland is disabled, as on MixViu desks.</p>
@@ -1695,14 +1811,14 @@ end
 <li><code>hostd.socket</code> would activate <code>hostd</code>.</li>
 <li><code>inputd.service</code> needs <code>/dev/uinput</code> for host input injection. Seatd and libinput handle the trial's keyboard and pointer.</li>
 </ul>
-<p>The first start estimates output scale from connected displays' DRM modes and EDID sizes, or uses 1 when the size is unavailable. Use <code>sudo ./mix-static try-mixviu.mix --scale 2.5 start</code> to choose a scale from 0.5 to 4. The trial saves it. Changing it on a later start restarts the session using the existing installation. Keep your original release and host options.</p>
+<p>The first start estimates output scale from connected displays' DRM modes and EDID sizes, or uses 1 when the size is unavailable. Use <code>sudo ./mixit try-mixviu.mix --scale 2.5 start</code> to choose a scale from 0.5 to 4. The trial saves it. Changing it on a later start restarts the session using the existing installation. Keep your original release and host options.</p>
 <p>No browser is preinstalled. Setup installs <code>gtk3</code> and <code>alsa-lib</code> inside the machine so Firefox's one-click Install can work. The dry run prints a dated estimate of their extra download against the desktop baseline with an empty cache. Firefox is one click away under Applications, Other.</p>
 <p>Allow time for downloads and package installation. The official Arch bootstrap is verified with GnuPG in a private key directory. Its pinned primary key is <code>3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C</code>, obtained via WKD for <code>pierre@archlinux.org</code>; compare it with <a href="https://archlinux.org/download/">Arch's verification instructions</a>. Only the new machine's packages are updated. The MixViu installer checks the signed release again. Interrupted setup keeps checkpoints for a rerun or removal.</p>
 <p>The script prints the chosen VT and the host's return VT. Use <strong>Ctrl+Alt+F2</strong> (or its printed function key) to reach MixViu, and the printed return key to reach your host desktop. It switches once on start. From a terminal on the host:</p>
-<pre>sudo ./mix-static try-mixviu.mix status
-sudo ./mix-static try-mixviu.mix stop
-sudo ./mix-static try-mixviu.mix start
-sudo ./mix-static try-mixviu.mix remove</pre>
+<pre>sudo ./mixit try-mixviu.mix status
+sudo ./mixit try-mixviu.mix stop
+sudo ./mixit try-mixviu.mix start
+sudo ./mixit try-mixviu.mix remove</pre>
 <p>Remove stops the machine and removes its root, state, nspawn file and unit drop-in. Downloads and trust files stay in your download directory. Nothing starts automatically at host boot. Diagnose with <code>journalctl -u systemd-nspawn@mixviu-try.service</code> and <code>journalctl -M mixviu-try</code>.</p>
 <p>With the machine stopped, read its last guest boot from the journal directory.</p>
 <pre>sudo journalctl -D /var/lib/machines/mixviu-try/var/log/journal -b 0 --no-pager \

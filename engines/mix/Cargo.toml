@@ -44,6 +44,7 @@ blake3.workspace = true
 
 [features]
 test-hooks = ["mix-shell/test-hooks"]
+quickstart = ["mix-shell/quickstart"]
 
 [[test]]
 name = "native_session_pty"
