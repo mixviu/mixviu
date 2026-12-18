@@ -2209,15 +2209,19 @@ impl Widgets {
                     left.max.x = split;
                     let mut right = rect;
                     right.min.x = split;
-                    for (column, (cell, key)) in
-                        [(left, "sort"), (right, "sort.size")].into_iter().enumerate()
-                    {
+                    let headers = [
+                        ui.interact(left, header_id.with(0), Sense::click()),
+                        ui.interact(right, header_id.with(1), Sense::click()),
+                    ];
+                    // Resolve focus transfers before either cell paints.
+                    for (header, key) in headers.iter().zip(["sort", "sort.size"]) {
+                        self.remember(ui, &format!("{id}.{key}"), header);
+                    }
+                    for (column, header) in headers.into_iter().enumerate() {
                         let label = widget.properties["columns"][column].as_str().unwrap_or("");
-                        let header = ui.interact(cell, header_id.with(column), Sense::click());
                         header.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
                         });
-                        self.remember(ui, &format!("{id}.{key}"), &header);
                         collection::header(
                             ui,
                             &header,

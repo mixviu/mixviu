@@ -277,17 +277,25 @@ mod numeric_state_tests {
             ("Bold mono", toolkit::fonts::mono_medium(12.0).family),
             ("Strong mono", toolkit::fonts::mono_medium(12.0).family),
         ] {
-            assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
-                egui::Shape::Text(text) if text.galley.job.text == label
-                    && text.galley.job.sections[0].format.font_id.family == face
-            )), "{label}");
+            assert!(
+                out.shapes.iter().any(|shape| matches!(&shape.shape,
+                    egui::Shape::Text(text) if text.galley.job.text == label
+                        && text.galley.job.sections[0].format.font_id.family == face
+                )),
+                "{label}"
+            );
         }
+        out.drop_without_applying_deltas();
         ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.fonts(|fonts| {
                 let family = toolkit::fonts::mono_medium(12.0).family;
-                assert_eq!(fonts.definitions().families[&family][0], ::fonts::mono_face(500).0);
+                assert_eq!(
+                    fonts.definitions().families[&family][0],
+                    ::fonts::mono_face(500).0
+                );
             });
-        }).drop_without_applying_deltas();
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
@@ -300,10 +308,51 @@ mod numeric_state_tests {
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
             });
-            let painted = out.shapes.iter().any(|shape| matches!(&shape.shape,
-                egui::Shape::Text(text) if text.galley.job.text == "Test empty message"));
+            let painted = out.shapes.iter().any(|shape| {
+                matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.job.text == "Test empty message")
+            });
             assert_eq!(painted, !busy);
+            out.drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn collection_review_drop_outline_uses_menu_highlight_ink() {
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let chrome = toolkit::chrome::Chrome::of(&ctx);
+        let expected = chrome.palette.menu_highlight_text;
+        let widget = Widget::new("files", "tree-table", "", json!({}));
+        let value = json!({
+            "columns":[{"id":"name","label":"Name"}],
+            "rows":[{"key":"folder","cells":["Folder"],"branch":true}]
+        });
+        let mut geometry = BTreeMap::new();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw(ui, &widget, &value, &mut geometry, &mut Vec::new());
+        })
+        .drop_without_applying_deltas();
+        let row = geometry["files.key.folder"];
+        let input = egui::RawInput {
+            events: vec![egui::Event::PointerMoved(row.center())],
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| {
+            egui::DragAndDrop::set_payload(
+                ui.ctx(),
+                DragRows {
+                    source: "other-pane".into(),
+                    keys: vec!["file".into()],
+                    label: "File".into(),
+                },
+            );
+            draw(ui, &widget, &value, &mut geometry, &mut Vec::new());
+        });
+        assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Rect(shape) if shape.rect == row.shrink(1.0)
+                && shape.stroke.color == expected)));
+        out.drop_without_applying_deltas();
     }
 
     #[test]
@@ -314,20 +363,25 @@ mod numeric_state_tests {
         let mut compact = 0.0;
         for (density, expect_layout) in [(1.0, true), (1.0, false), (1.2, true), (1.2, false)] {
             if toolkit::ui_scale::of(&ctx).density != density || compact == 0.0 {
-                toolkit::install(&ctx, &toolkit::Theme::embedded().with_ui(
-                    toolkit::ui_scale::CommonUi { density, ..Default::default() },
-                ));
+                toolkit::install(
+                    &ctx,
+                    &toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
+                        density,
+                        ..Default::default()
+                    }),
+                );
             }
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 WIDTH_LAYOUTS.set(0);
                 let width = widths(ui, "files", &value, 1.0)[1];
-                assert_eq!(WIDTH_LAYOUTS.get(), if expect_layout {3} else {0});
+                assert_eq!(WIDTH_LAYOUTS.get(), if expect_layout { 3 } else { 0 });
                 if density == 1.0 {
                     compact = width;
                 } else {
                     assert!(width > compact);
                 }
-            }).drop_without_applying_deltas();
+            })
+            .drop_without_applying_deltas();
         }
     }
 
