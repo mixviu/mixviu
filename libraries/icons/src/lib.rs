@@ -208,6 +208,7 @@ macro_rules! icons {
 
 icons! {
     Accessibility => "accessibility",
+    Activity => "activity",
     AppWindow => "app-window",
     ArrowDown => "arrow-down",
     ArrowLeft => "arrow-left",
@@ -220,6 +221,7 @@ icons! {
     Blocks => "blocks",
     Bluetooth => "bluetooth",
     BookUser => "book-user",
+    Calculator => "calculator",
     Calendar => "calendar",
     CalendarClock => "calendar-clock",
     Camera => "camera",
@@ -292,6 +294,7 @@ icons! {
     MousePointer2 => "mouse-pointer-2",
     MoveUpRight => "move-up-right",
     Music => "music",
+    NotebookPen => "notebook-pen",
     Package => "package",
     Palette => "palette",
     PanelLeft => "panel-left",
