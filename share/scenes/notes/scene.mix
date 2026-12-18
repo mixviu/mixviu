@@ -18,12 +18,12 @@ n_newer: {"align":"center","background":"panel.raised","children":["n_newer_t"],
 n_newer_t: {"color":"panel.foreground","size":12,"text":"Newer","widget":"text"}
 n_older: {"align":"center","background":"panel.raised","children":["n_older_t"],"height":30,"hidden":"= not $model.older","hover":"panel.hover","on_click":"notes_older","padding":10,"radius":6,"widget":"row"}
 n_older_t: {"color":"panel.foreground","size":12,"text":"Older","widget":"text"}
-n_row: {"align":"center","background":"panel.raised","children":["n_col","n_dismiss"],"context_menu":[{"id":"note_close","label":"Dismiss notification"}],"gap":10,"hover":"panel.hover","on_click":"note_body","padding":12,"radius":10,"widget":"row"}
+n_row: {"align":"center","background":"panel.raised","children":["n_col","n_dismiss"],"context_menu":[{"id":"note_close","label":"Dismiss notification"}],"gap":"design.collection_gap","hover":"panel.hover","on_click":"note_body","padding":"design.collection_padding","radius":"design.collection_radius","widget":"row"}
 n_col: {"children":["n_app","n_sum","n_body","n_button0","n_button1","n_button2","n_button3"],"fill":true,"gap":2,"widget":"column"}
-n_app: {"color":"panel.muted","elide":true,"size":11,"text":"= $item.cells[0]","widget":"text"}
-n_sum: {"bold":true,"color":"panel.foreground","elide":true,"size":14,"text":"= $item.cells[1]","widget":"text"}
-n_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"size":12,"text":"= $item.cells[2]","widget":"text"}
-n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":13,"text":"No notifications","widget":"text"}
+n_app: {"color":"panel.muted","elide":true,"size":"design.collection_caption","text":"= $item.cells[0]","widget":"text"}
+n_sum: {"bold":true,"color":"panel.foreground","elide":true,"size":"design.collection_text","text":"= $item.cells[1]","widget":"text"}
+n_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"size":"design.collection_text","text":"= $item.cells[2]","widget":"text"}
+n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":"design.collection_caption","text":"No notifications","widget":"text"}
 n_dismiss: {widget:"row",on_click:"note_close",min_width:24,max_width:24,height:24,hover:"panel.hover",children:["n_dismiss_t"]}
 n_dismiss_t: {widget:"text",text:"×",color:"panel.foreground",size:14}
 n_button0: {widget:"row",on_click:"notes.press0",hidden:"= not $item.shown[0]",height:30,padding:6,radius:6,background:"panel.selected",hover:"panel.hover",children:["n_button0_t"]}

@@ -38,6 +38,9 @@ The image integration uses the same revision and licence for `craft-cms`,
 - `crates/ui-widgets/src/display/progress.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/progress.rs`: determinate groove sized from the slider groove, with the MixViu progress readout and accessibility value.
 - `crates/ui-widgets/src/choice/segmented.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/tabs.rs`: segment sizing composed from the active MixViu control and spacing tokens.
 - `crates/ui-contract/src/style/cx.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/chrome.rs`: focus ring at the control outline, using the active MixViu focus width and palette.
+- `crates/theme/sizes/compact.json@60f7753d93f0093503759d4dd3900073106fa601` and `crates/theme/sizes/comfortable.json@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/collection.rs`: collection sizing and type metrics.
+- `crates/ui-widgets/src/controls/disclosure.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/collection.rs`, `libraries/toolkit/src/collection.rs`: triangle proportions, drawn in the existing tree hit box.
+- `crates/ui-contract/src/contract/items/header.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/collection.rs`: header label and adjacent sort mark using MixViu fonts, icons and scheme roles.
 
 - `crates/testkit/src/hostile.rs@2d21b372f` → `libraries/media/test_support/hammer.rs`: mutation iterator; local channel-based deadline runner, no environment knobs or runtime dependencies.
 

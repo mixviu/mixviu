@@ -99,8 +99,8 @@ fn bindings_and_cached_list_instances_resolve_after_evaluation() {
 
 #[test]
 fn shipped_scene_length_ports_keep_their_previous_values() {
-    // Independent oracle for old host aliases and the toast's previous literals.
-    // All other shipped scalar lengths are numeric and must remain untouched.
+    // Pin existing aliases and the new collection lengths. Numeric lengths
+    // pass through unchanged.
     fn before(value: &Value, style: &ResolvedStyle) -> Value {
         match value.as_str() {
             Some("design.tool_margin") => json!(style.tool_margin),
@@ -128,6 +128,12 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.calendar_week_height") => json!(48.0),
             Some("design.menu_row_height") => json!(style.menu_row_height),
             Some("design.menu_row_padding_x") => json!(style.menu_row_padding_x),
+            Some("design.collection_row") => json!(24.0),
+            Some("design.collection_padding") => json!(6.0),
+            Some("design.collection_gap") => json!(4.0),
+            Some("design.collection_radius") => json!(0.0),
+            Some("design.collection_text") => json!(12.0),
+            Some("design.collection_caption") => json!(10.5),
             _ => {
                 assert!(
                     !value.as_str().is_some_and(|s| s.starts_with("design.")),

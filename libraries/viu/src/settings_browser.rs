@@ -34,7 +34,6 @@ pub struct Look {
     pub window: Color32,
     pub sidebar: Color32,
     pub sidebar_selected: Color32,
-    pub sidebar_hover: Color32,
     pub card: Color32,
     pub card_hover: Color32,
     pub divider: Color32,
@@ -108,7 +107,6 @@ impl Look {
             window: rgba(derived.background.base),
             sidebar,
             sidebar_selected: over(neutral5, 0.2, sidebar),
-            sidebar_hover: over(neutral5, 0.1, sidebar),
             card: rgba(derived.background.component.base),
             card_hover: rgba(derived.background.component.hover),
             control: derived.control(5).map_or(rgba(p.neutral[5]), rgba),
@@ -350,11 +348,6 @@ fn emit(events: &mut Vec<Intent>, id: &str, action: &str, value: Value) {
         value,
     });
 }
-fn icon(ui: &Ui, name: &str, at: egui::Pos2, colour: Color32) {
-    if let Some(icon) = toolkit::Icon::from_name(name) {
-        toolkit::button::paint_icon(ui, icon, at, 16.0, colour);
-    }
-}
 // Keep native edits visible until their owner acknowledges them. Replaying an
 // older model into TextEdit would otherwise clamp its caret back to zero.
 fn search_query(ctx: &egui::Context, key: egui::Id, accepted: &str) -> String {
@@ -496,31 +489,42 @@ pub(crate) fn draw(
             .id_salt((id, "pages-scroll"))
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut side, |ui| {
+                use toolkit::collection;
+                let metrics = collection::metrics(ui);
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for p in array(&value["pages"]).filter(|p| p["parent"].is_null()) {
-                    let (rect, r) =
-                        ui.allocate_exact_size(vec2(inner.width(), 32.0), Sense::click());
-                    let fill = if p["id"] == value["root"] {
-                        look.sidebar_selected
-                    } else if r.hovered() {
-                        look.sidebar_hover
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    ui.painter().rect_filled(rect, Look::radius(look.r_s), fill);
-                    let x = rect.left() + look.s;
-                    icon(
+                    let (rect, r) = ui.allocate_exact_size(
+                        vec2(inner.width(), collection::height(ui, metrics)),
+                        Sense::click(),
+                    );
+                    let selected = p["id"] == value["root"];
+                    collection::row_surface(ui, rect, selected, r.hovered());
+                    let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
+                    if let Some(glyph) = crate::icons::Icon::from_name(text(p, "icon")) {
+                        let slot = Rect::from_center_size(
+                            content.left_center() + vec2(metrics.icon / 2.0, 0.0),
+                            egui::Vec2::splat(metrics.icon),
+                        );
+                        crate::icons::image_of(
+                            ui.ctx(),
+                            glyph,
+                            metrics.icon,
+                            collection::row_ink(ui, selected, true),
+                        )
+                        .paint_at(ui, slot);
+                        content.min.x = (slot.right() + metrics.gap).min(content.right());
+                    }
+                    collection::label(
                         ui,
-                        text(p, "icon"),
-                        pos2(x + 8.0, rect.center().y),
-                        look.icon,
-                    );
-                    ui.painter().text(
-                        pos2(x + 28.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
+                        content,
                         text(p, "title"),
-                        egui::FontId::proportional(14.0),
-                        look.text,
+                        collection::font(ui, metrics.body),
+                        collection::row_ink(ui, selected, false),
+                        false,
                     );
+                    if r.has_focus() {
+                        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                    }
                     record(geometry, id, &format!("page.{}", text(p, "id")), &r);
                     r.widget_info(|| {
                         egui::WidgetInfo::selected(

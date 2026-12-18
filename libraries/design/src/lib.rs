@@ -47,6 +47,7 @@ pub mod compat;
 /// Maximum pointer travel for a title-bar double-click, in logical pixels.
 /// Shared by client and server decorations.
 pub const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
+pub mod collection;
 mod compiler;
 mod context;
 pub mod cosmic_tables;
