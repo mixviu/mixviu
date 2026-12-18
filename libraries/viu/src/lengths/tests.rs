@@ -116,6 +116,16 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.spacing_none") => json!(0.0),
             Some("design.edge_gap") => json!(6.0),
             Some("design.interact") => json!(24.0),
+            Some("design.panel_card_inset") => json!(16.0),
+            Some("design.panel_card_gap") => json!(6.0),
+            Some("design.panel_section_gap") => json!(10.0),
+            Some("design.panel_inline_gap") => json!(8.0),
+            Some("design.panel_action_size") => json!(28.0),
+            Some("design.panel_action_radius") => json!(6.0),
+            Some("design.notes_pager_height") => json!(30.0),
+            Some("design.notes_pager_label") => json!(12.0),
+            Some("design.calendar_column_min") => json!(38.0),
+            Some("design.calendar_week_height") => json!(48.0),
             _ => {
                 assert!(
                     !value.as_str().is_some_and(|s| s.starts_with("design.")),

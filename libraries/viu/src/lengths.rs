@@ -41,6 +41,17 @@ impl Lengths {
             ("options_height", style.options_bar),
             ("tools_width", style.tool_bar),
             ("bar_inset", style.bars_bar_inset),
+            // Fixed scene lengths keep the reviewed panel layout at every density.
+            ("panel_card_inset", 16.0),
+            ("panel_card_gap", 6.0),
+            ("panel_section_gap", 10.0),
+            ("panel_inline_gap", 8.0),
+            ("panel_action_size", 28.0),
+            ("panel_action_radius", 6.0),
+            ("notes_pager_height", 30.0),
+            ("notes_pager_label", 12.0),
+            ("calendar_column_min", 38.0),
+            ("calendar_week_height", 48.0),
         ] {
             values.insert(name.into(), value);
         }
@@ -81,7 +92,9 @@ impl Lengths {
             && node
                 .ports
                 .get("size")
-                .is_some_and(|v| v.as_str().is_some_and(|s| s.starts_with("design.")))
+                .and_then(Value::as_str)
+                // The pager label keeps the UI text scaling of its authored size.
+                .is_some_and(|s| s.starts_with("design.") && s != "design.notes_pager_label")
         {
             node.ports.insert("__design_size".into(), json!(true));
         }
