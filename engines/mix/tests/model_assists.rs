@@ -28,7 +28,11 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
             "expected end of statement",
             "run_argv([\"ls\", \"-l\"])",
         ),
-        ("cat \"data\"", "expected end of statement", "len(\"hello\")"),
+        (
+            "cat \"data\"",
+            "expected end of statement",
+            "len(\"hello\")",
+        ),
         ("f 1", "got Number", "len(\"hello\")"),
         ("f, 1", "got Comma", "len(\"hello\")"),
         ("print \"x\" 1", "got Number", "print(1)"),
@@ -75,11 +79,7 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
             "expected Colon, got Dot",
             "close with `end`",
         ),
-        (
-            "print(true ? 1 else 2)",
-            "expected Colon",
-            "true ? 1 : 2",
-        ),
+        ("print(true ? 1 else 2)", "expected Colon", "true ? 1 : 2"),
         ("fn f()\n| cat\nend", "unexpected token Pipe", "same line"),
         ("print(1 | cat)", "expected RParen, got Pipe", "same line"),
         (
@@ -132,7 +132,8 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
         );
         if source.starts_with('$') {
             assert!(
-                err.contains("Mix has no type-specific methods") && err.contains("mix man from-bash"),
+                err.contains("Mix has no type-specific methods")
+                    && err.contains("mix man from-bash"),
                 "{source}: {err}"
             );
         }

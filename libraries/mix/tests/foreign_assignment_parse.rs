@@ -29,7 +29,10 @@ fn a_declaration_keyword_names_the_mix_form() {
         assert!(msg.contains("line 1"), "{msg}");
     }
     let msg = parse_error("let $i = 0\n");
-    assert!(msg.contains("drop it and assign directly, as in `$i = 1`"), "{msg}");
+    assert!(
+        msg.contains("drop it and assign directly, as in `$i = 1`"),
+        "{msg}"
+    );
 }
 
 #[test]

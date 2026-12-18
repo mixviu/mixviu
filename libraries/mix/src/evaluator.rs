@@ -8555,7 +8555,7 @@ impl Evaluator {
                 Some(f) => f,
                 None => {
                     let hint =
-                            crate::analyzer::undefined_function_hint(name, &self.function_names())
+                        crate::analyzer::undefined_function_hint(name, &self.function_names())
                             .unwrap_or_default();
                     return Err(MixError::structured(
                         "FUNCTION_UNDEFINED",
@@ -15867,7 +15867,8 @@ impl Evaluator {
                             {
                                 msg.push_str(" — Python's `sys.argv`: ");
                                 msg.push_str(crate::analyzer::ARGUMENTS_HINT);
-                            } else if let Some(example) = crate::analyzer::value_method_example(field)
+                            } else if let Some(example) =
+                                crate::analyzer::value_method_example(field)
                             {
                                 msg.push_str(&value_method_hint(Some(example)));
                             }
@@ -16000,10 +16001,7 @@ impl Evaluator {
                                     crate::analyzer::value_method_example(field),
                                 ));
                             }
-                            return Err(MixError::RuntimeError {
-                                span: None,
-                                msg,
-                            });
+                            return Err(MixError::RuntimeError { span: None, msg });
                         }
                     };
                     let mut eval_args = Vec::new();
