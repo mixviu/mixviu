@@ -18,6 +18,7 @@ use tokio::time::Instant;
 
 use crate::subscription::SubscriptionBroker;
 
+#[path = "props/activity.rs"]
 mod activity;
 
 /// SPEC 07 §7.1 — at most 10 events per second per path.
@@ -650,7 +651,9 @@ mod tests {
         }
         let mut snapshot = snap("info");
         snapshot.activity = bus.activity_reading();
-        let value = snapshot.get(&PropPath::new(activity::PATH).unwrap()).unwrap();
+        let value = snapshot
+            .get(&PropPath::new(activity::PATH).unwrap())
+            .unwrap();
         assert_eq!(serde_json::to_value(value).unwrap(), busy);
         assert!(!sample(0, sec).await);
         assert!(sample(0, sec).await);

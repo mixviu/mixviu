@@ -110,10 +110,22 @@ mod tests {
         assert_eq!(sampler.sample(50), None);
         assert_eq!(sampler.sample(49), None);
         let (_, low) = sampler.sample(5).unwrap();
-        assert_eq!(low, Reading { level: Level::Low, rate: 5 });
+        assert_eq!(
+            low,
+            Reading {
+                level: Level::Low,
+                rate: 5
+            }
+        );
         assert_eq!(sampler.sample(50), None);
         let (_, busy) = sampler.sample(71).unwrap();
-        assert_eq!(busy, Reading { level: Level::Busy, rate: 71 });
+        assert_eq!(
+            busy,
+            Reading {
+                level: Level::Busy,
+                rate: 71
+            }
+        );
         assert_eq!(sampler.sample(0), None);
         assert_eq!(sampler.sample(0), Some((busy, Reading::default())));
     }
