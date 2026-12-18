@@ -473,10 +473,11 @@ mod tests {
         let ctx = Context::default();
         let mut rects = Vec::new();
         let mut ids = Vec::new();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_max_width(180.0);
             button_row(ui, &choices(), OperatingSystem::Nix, &mut rects, &mut ids);
         });
+        output.textures_delta.clear();
         assert_eq!(
             rects.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
             [2, 1, 0]
