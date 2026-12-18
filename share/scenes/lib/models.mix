@@ -135,6 +135,10 @@ fn topbar_apps($themed)
   return {label: "Launch", icon: $apps.icon, has_icon: $apps.has_icon, background: nil, tip: {title: "Launch an application"}}
 end
 
+fn panel_status_icons($model)
+  return {notes: $model.notes.icon, network: $model.network.icon}
+end
+
 -- A top bar power button. $p: {label, icon (a path or ""), desk, vt, left
 -- (whole seconds left to confirm; 0 when not armed), sent (hostd took it),
 -- notice (hostd's refusal, or "")}. At rest the button is its icon. Armed,
