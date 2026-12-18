@@ -16,7 +16,8 @@ fn launcher_anchors_include_the_top_bar_reservation() {
         .unwrap();
     let bar = state.panel("o", "top");
     bar.restore_thickness(40.0).unwrap();
-    bar.apply(Duration::ZERO, PanelInput::SetMode(PanelMode::Docked)).unwrap();
+    bar.apply(Duration::ZERO, PanelInput::SetMode(PanelMode::Docked))
+        .unwrap();
     bar.tick(Duration::from_secs(1)).unwrap();
     state.panel("o", "left").restore_thickness(52.0).unwrap();
     assert_eq!(state.panel_tip_origin("o", "left", (1536.0, 864.0)).y, 40.0);

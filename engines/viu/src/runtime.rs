@@ -514,14 +514,16 @@ impl State {
                 .get(&(output.into(), edge.as_str().into()))
                 .is_some_and(|hold| hold.page.is_some())
         {
-            layout.margin.0 = layout
-                .margin
-                .0
-                .saturating_add(self.bar_inset(output, edges::Edge::Top, true));
-            layout.margin.2 = layout
-                .margin
-                .2
-                .saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
+            layout.margin.0 =
+                layout
+                    .margin
+                    .0
+                    .saturating_add(self.bar_inset(output, edges::Edge::Top, true));
+            layout.margin.2 =
+                layout
+                    .margin
+                    .2
+                    .saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
         }
         layout
     }
@@ -542,7 +544,8 @@ impl State {
             .map_or(0.0, |panel| {
                 let bar = panel.snapshot();
                 let active = self.effective_page(output, "top").is_some();
-                self.panel_layout(output, edges::Edge::Top, &bar, active).reserved_px
+                self.panel_layout(output, edges::Edge::Top, &bar, active)
+                    .reserved_px
             });
         match edge {
             edges::Edge::Top => egui::vec2(left as f32, top as f32),
@@ -550,9 +553,10 @@ impl State {
                 egui::vec2(left as f32, size.1 - snap.thickness_px - bottom as f32)
             }
             edges::Edge::Left => egui::vec2(left as f32, top_reserved + top as f32),
-            edges::Edge::Right => {
-                egui::vec2(size.0 - snap.thickness_px - right as f32, top_reserved + top as f32)
-            }
+            edges::Edge::Right => egui::vec2(
+                size.0 - snap.thickness_px - right as f32,
+                top_reserved + top as f32,
+            ),
         }
     }
 }
