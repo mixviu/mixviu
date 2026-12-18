@@ -140,9 +140,9 @@ check("bounded history includes all open and newest 50 settled", len($n.list($bi
 $recent = $n.settle($big, 1, "action", "yes", "2026-12-04T03:30:00Z").state
 check("history bound uses settlement time rather than creation time", $n.list($recent, {all: true, settled_limit: 1})[0].id == 1)
 check("pages follow creation order across open and settled records",
-  deep_eq(map($n.list($recent, {all: true, limit: 2, offset: 0}), fn($r) = $r.id), [2, 1]) and
-  deep_eq(map($n.list($recent, {all: true, limit: 2, offset: 1}), fn($r) = $r.id), [1]) and
-  len($n.list($recent, {all: true, limit: 2, offset: 2})) == 0)
+  deep_eq(map($n.list($recent, {all: true, limit: 2, offset: 0}), fn($r) = $r.id), [206, 205]) and
+  deep_eq(map($n.list($recent, {all: true, limit: 2, offset: 199}), fn($r) = $r.id), [1]) and
+  len($n.list($recent, {all: true, limit: 2, offset: 200})) == 0)
 refuses("list validates page offset", "USAGE", fn() = $n.list($s, {offset: -1}))
 refuses("list validates page limit", "USAGE", fn() = $n.list($s, {limit: 201}))
 

@@ -12,7 +12,7 @@ nh_t: {"bold":true,"color":"panel.foreground","size":18,"text":"Notifications","
 nh_fill: {"widget":"spacer"}
 nh_clear: {"align":"center","background":"panel.raised","children":["nh_clear_t"],"height":30,"hover":"panel.hover","justify":"center","on_click":"notes_clear","padding":10,"radius":6,"widget":"row"}
 nh_clear_t: {"color":"panel.foreground","size":12,"text":"Clear all","widget":"text"}
-n_list: {"fill":true,"gap":6,"hidden":"= $model.empty","on_click":"note_body","scroll":false,"row":"n_row","row_height":288,"rows":"= $model.rows","widget":"list"}
+n_list: {"fill":true,"gap":6,"hidden":"= $model.empty","on_click":"note_body","scroll":false,"row":"n_row","row_fit":true,"row_height":24,"rows":"= $model.rows","widget":"list"}
 n_pager: {"align":"center","justify":"center","children":["n_newer","n_older"],"gap":8,"hidden":"= not ($model.newer or $model.older)","widget":"row"}
 n_newer: {"align":"center","background":"panel.raised","children":["n_newer_t"],"height":30,"hidden":"= not $model.newer","hover":"panel.hover","on_click":"notes_newer","padding":10,"radius":6,"widget":"row"}
 n_newer_t: {"color":"panel.foreground","size":12,"text":"Newer","widget":"text"}

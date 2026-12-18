@@ -11,6 +11,7 @@
 -- Commands (bodies are JSON objects):
 --   notify.send     {summary, body?, app?, source?, actions?: [{id, label, confirm?}],
 --                    urgency?, timeout_ms?, request_id?, thread?} -> {id, status}
+--                    An action with id "default" is available on the Notes card body.
 --   notify.get      {id}               the record, with its outcome once set
 --   notify.list     {all?, settled_limit?: 0..200} oldest first; limit caps
 --                                      newest settled records only, never open ones
