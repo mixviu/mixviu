@@ -833,7 +833,7 @@ mod tests {
         let options = options(&widget, &json!({"multiline":false}));
         let ctx = Context::default();
         let mut buffer = "Code name".to_owned();
-        let output = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             field(
                 ui,
                 Id::unique("code-name"),
@@ -844,6 +844,7 @@ mod tests {
                 &mut Focus::default(),
             );
         });
+        output.textures_delta.clear();
         let galley = output
             .shapes
             .iter()
