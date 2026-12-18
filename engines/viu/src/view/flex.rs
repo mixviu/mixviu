@@ -44,6 +44,7 @@
 
 use std::collections::BTreeMap;
 
+use design::family::button as button_tokens;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 // taffy's prelude also names a Rect; ours is egui's.
 use scene::Node;
@@ -54,7 +55,7 @@ use taffy::prelude::{
 };
 use taffy::{AvailableSpace, LayoutInput, LayoutOutput, Overflow};
 
-use super::{Content, Nodes, TITLEBAR, flag, number};
+use super::{Content, Nodes, TITLEBAR, field_rows, flag, number};
 use crate::templates::{children, rows, text as port_text};
 
 /// Text metrics a layout is measured with: the scene's ui and mono styles.
@@ -140,7 +141,7 @@ impl Placed {
         let mut shift = Vec2::ZERO;
         for id in &self.scroll_ancestors {
             if let Some(area) = layout.lists.get(id) {
-                clip = clip.intersect(area.rect.translate(shift));
+                clip = clip.intersect(area.viewport.translate(shift));
                 shift.y -= offsets.get(id).copied().unwrap_or(0.0);
             }
         }
@@ -152,6 +153,7 @@ impl Placed {
 #[derive(Clone, Debug)]
 pub(crate) struct ListBox {
     pub rect: Rect,
+    pub(super) viewport: Rect,
     pub content_height: f32,
 }
 
@@ -204,8 +206,13 @@ enum Leaf {
     },
     Button {
         label: String,
+        geometry: button_tokens::ButtonGeometry,
+        panel: bool,
+        icon: Option<f32>,
     },
-    Field,
+    Field {
+        rows: Option<usize>,
+    },
     Toggle {
         label: String,
     },
@@ -230,6 +237,7 @@ struct Builder<'a> {
     content: &'a Content,
     styles: TextStyles,
     images: &'a crate::images::Prepared,
+    scroll_gutter: f32,
     tree: TaffyTree<Meta>,
 }
 
@@ -488,8 +496,8 @@ impl<'a> Builder<'a> {
         }
         if main == Axis::Vertical && flag(node, "scroll") {
             style.overflow.y = Overflow::Scroll;
-            // The bar overlays the content, without changing its layout.
-            style.scrollbar_width = 0.0;
+            // Keep the content width stable even when the bar is hidden.
+            style.scrollbar_width = self.scroll_gutter;
         }
         let gap = number(node, "gap").unwrap_or(0.0);
         style.gap = match main {
@@ -661,8 +669,22 @@ impl<'a> Builder<'a> {
                     .ok()?
             }
             "button" => {
+                let geometry = button_tokens::ButtonGeometry::for_size(
+                    super::button_key(node, design::InteractionState::Resting).size,
+                );
+                let icon = toolkit::Icon::from_name(port_text(node, "icon"));
+                let label = super::button_label(node, icon).to_owned();
                 let leaf = Leaf::Button {
-                    label: port_text(node, "label").to_owned(),
+                    icon: icon.map(|_| {
+                        number(node, "icon_size").unwrap_or(if label.is_empty() {
+                            geometry.glyph
+                        } else {
+                            geometry.icon
+                        })
+                    }),
+                    label,
+                    geometry,
+                    panel: port_text(node, "button_style") == "panel",
                 };
                 self.tree
                     .new_leaf_with_context(style, meta(Some(leaf)))
@@ -670,7 +692,12 @@ impl<'a> Builder<'a> {
             }
             "field" => self
                 .tree
-                .new_leaf_with_context(style, meta(Some(Leaf::Field)))
+                .new_leaf_with_context(
+                    style,
+                    meta(Some(Leaf::Field {
+                        rows: field_rows(node),
+                    })),
+                )
                 .ok()?,
             "toggle" => {
                 let leaf = Leaf::Toggle {
@@ -828,7 +855,7 @@ impl<'a> Builder<'a> {
             style.align_items = AlignItems::STRETCH;
             if super::list_scrolls(node) {
                 style.overflow.y = Overflow::Scroll;
-                style.scrollbar_width = 0.0;
+                style.scrollbar_width = self.scroll_gutter;
             } else {
                 // An expanded list belongs to its ancestor's scroll area.
                 // Neither max_rows nor flex shrinking may cut off its rows.
@@ -915,16 +942,42 @@ fn leaf_size(
                 height: line_height.unwrap_or_else(|| line(*mono, *size)),
             }
         }
-        Leaf::Button { label } => {
+        Leaf::Button {
+            label, panel: true, ..
+        } => {
             let w = measure(label, styles.ui.size, false, false).x;
             Size {
-                width: (w + 20.0).ceil(),
-                height: line(false, styles.ui.size) + 8.0,
+                width: (w + button_tokens::PANEL_PADDING_X).ceil(),
+                height: line(false, styles.ui.size) + button_tokens::PANEL_PADDING_Y,
             }
         }
-        Leaf::Field => Size {
+        Leaf::Button {
+            label,
+            geometry,
+            icon,
+            ..
+        } => {
+            if let Some(icon) = icon.filter(|_| label.is_empty()) {
+                let side = geometry.height.max(icon);
+                Size {
+                    width: side,
+                    height: side,
+                }
+            } else {
+                let text = measure(label, button_tokens::LABEL_SIZE, false, false);
+                let icon_room = icon.map_or(0.0, |side| side + button_tokens::ICON_GAP);
+                Size {
+                    width: (text.x + icon_room + 2.0 * geometry.padding()).ceil(),
+                    height: geometry.height.max(text.y),
+                }
+            }
+        }
+        Leaf::Field { rows } => Size {
             width: 160.0,
-            height: line(false, styles.ui.size) + 8.0,
+            height: rows.map_or_else(
+                || line(false, styles.ui.size) + 8.0,
+                |rows| toolkit::field::text_height(styles.ui.size, rows),
+            ),
         },
         Leaf::Toggle { label } => {
             let h = line(false, styles.ui.size);
@@ -1023,12 +1076,13 @@ pub(super) fn wrap_text(
     lines
 }
 
-/// Lay `content` out on a surface of `size` points.
+/// Lay the scene out in the UI's content rectangle, including its origin.
 pub(crate) fn layout(
     content: &Content,
-    size: Vec2,
+    bounds: Rect,
     styles: TextStyles,
     images: &crate::images::Prepared,
+    scroll_gutter: f32,
     measure: Measurer<'_>,
 ) -> SceneLayout {
     let top = if content.frame.is_some() {
@@ -1036,15 +1090,22 @@ pub(crate) fn layout(
     } else {
         0.0
     };
-    let body = Rect::from_min_size(pos2(0.0, top), vec2(size.x, (size.y - top).max(0.0)));
+    let body = Rect::from_min_max(
+        pos2(bounds.left(), (bounds.top() + top).min(bounds.bottom())),
+        bounds.max,
+    );
     // The close button: 28 x 24, 11 in from the right of the title bar.
     let close = content.frame.is_some().then(|| {
-        Rect::from_center_size(pos2(size.x - 11.0 - 14.0, TITLEBAR / 2.0), vec2(28.0, 24.0))
+        Rect::from_center_size(
+            pos2(bounds.right() - 11.0 - 14.0, bounds.top() + TITLEBAR / 2.0),
+            vec2(28.0, 24.0),
+        )
     });
     let mut builder = Builder {
         content,
         styles,
         images,
+        scroll_gutter,
         tree: TaffyTree::new(),
     };
     let tree = &content.tree;
@@ -1159,10 +1220,16 @@ fn collect(
         // Scroll areas contain their own overflow, including nested lists.
         if meta.leaf.is_none()
             && !meta.cell
-            && tree
-                .style(node)
-                .is_ok_and(|style| style.overflow.y == Overflow::Scroll)
+            && let Ok(style) = tree.style(node)
+            && style.overflow.y == Overflow::Scroll
         {
+            let viewport = Rect::from_min_max(
+                rect.min,
+                pos2(
+                    (rect.right() - style.scrollbar_width).max(rect.left()),
+                    rect.bottom(),
+                ),
+            );
             let content_height = layout
                 .scrollable_overflow_rect
                 .bottom
@@ -1178,6 +1245,7 @@ fn collect(
                 id,
                 ListBox {
                     rect,
+                    viewport,
                     content_height,
                 },
             );

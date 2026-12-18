@@ -31,11 +31,6 @@ pub(crate) mod tip;
 pub(crate) use flex::SceneLayout;
 pub use tip::{Tip, TipAt};
 
-/// The font a tip card line draws in: the scene's own text font.
-pub(crate) fn tip_font(size: f32, bold: bool) -> egui::FontId {
-    paint::font(size, false, bold)
-}
-
 /// Text size where a node names none (Quoin's 13 px).
 pub const TEXT_SIZE: f32 = 13.0;
 /// The dialog frame's title bar (the frozen layout puts `root` at y 32).
@@ -224,6 +219,7 @@ pub enum SceneMessage {
     Event(String, String, Value),
     /// A secondary (right) click on a node with `on_context`.
     Context(Arc<Route>),
+    Menu(Arc<Route>, egui::Pos2, Vec<toolkit::menu::Entry>),
     Toggle(Arc<Route>, String, bool),
     Input(Arc<Route>, String, String),
     Submit(Arc<Route>, String),
@@ -295,6 +291,11 @@ pub(crate) fn flag(node: &Node, port: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn field_rows(node: &Node) -> Option<usize> {
+    (node.ports.get("field_style").and_then(Value::as_str) != Some("legacy"))
+        .then(|| (number(node, "rows").unwrap_or(1.0) as usize).clamp(1, 32))
+}
+
 /// The vertical list's intrinsic viewport: gaps occur only between rows.
 pub fn list_height(node: &Node) -> f32 {
     let count = rows(node).len();
@@ -343,9 +344,20 @@ pub(crate) fn button_key(node: &Node, interaction: InteractionState) -> ButtonCe
     };
     ButtonCellKey {
         variant,
-        size: ButtonSize::default(),
+        size: ButtonSize::ALL
+            .into_iter()
+            .find(|size| size.name() == port_text(node, "button_size"))
+            .unwrap_or_default(),
         interaction,
         focus_visible: false,
+    }
+}
+
+fn button_label(node: &Node, icon: Option<toolkit::Icon>) -> &str {
+    if icon.is_some() && !flag(node, "icon_with_label") {
+        ""
+    } else {
+        port_text(node, "label")
     }
 }
 
@@ -592,12 +604,9 @@ impl SceneUi {
     /// pass applies it. Whether the field was there.
     pub fn focus_field(&self, ctx: &egui::Context, id: &str) -> bool {
         let drawn = self.layout.nodes.contains_key(id)
-            && self
-                .content
-                .tree
-                .nodes
-                .get(id)
-                .is_some_and(|node| node.family == "field");
+            && self.content.tree.nodes.get(id).is_some_and(|node| {
+                node.family == "field" && node.ports.get("enabled") != Some(&Value::Bool(false))
+            });
         if drawn {
             ctx.memory_mut(|memory| memory.request_focus(field_id(id)));
         }
@@ -659,6 +668,7 @@ impl SceneUi {
             self.focused = Some(focused);
         }
         let styles = self.text_styles();
+        let scroll = toolkit::style::scroll_style(&self.theme().style());
         let measure_ctx = ctx.clone();
         let measure = move |text: &str, size: f32, mono: bool, bold: bool| -> egui::Vec2 {
             let font = paint::font(size, mono, bold);
@@ -670,9 +680,10 @@ impl SceneUi {
         };
         self.layout = flex::layout(
             &self.content,
-            ui.max_rect().size(),
+            ui.max_rect(),
             styles,
             &self.images,
+            scroll.allocated_width(),
             &measure,
         );
         paint::paint(self, ui, emit);
@@ -703,6 +714,7 @@ impl SceneUi {
             SceneMessage::Event(..)
             | SceneMessage::Click(_)
             | SceneMessage::Context(_)
+            | SceneMessage::Menu(..)
             | SceneMessage::Submit(..)
             | SceneMessage::Close
             | SceneMessage::EscapeEdge
@@ -727,6 +739,7 @@ pub fn event_of(message: &SceneMessage) -> Option<(&str, &str, Value)> {
         | SceneMessage::Appearance(_)
         | SceneMessage::Close
         | SceneMessage::EscapeEdge
+        | SceneMessage::Menu(..)
         | SceneMessage::EdgeFocus(_)
         | SceneMessage::Tooltip(_)
         | SceneMessage::ForgetTip => None,

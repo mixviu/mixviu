@@ -525,7 +525,7 @@ on scenes.reset desc "Restore recorded template defaults {name}; retain recovery
   $state = panel_progress($state)
 end
 
-on scenes.upgrade desc "Refresh unedited template copies; flag edited copies for review"
+on scenes.upgrade desc "Refresh shipped templates {name?}; a named upgrade reloads only that scene"
   -- upgrade() retires the waiter only when it resets the budget. A refused
   -- request retains both, so scheduling cannot spend an unattempted rung.
   $state = $loader.request($state, "upgrade", $event.args ?? {})

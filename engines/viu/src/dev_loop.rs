@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use serde_json::Value;
 use std::collections::BTreeMap;
+use toolkit::tooltip::TooltipResponse;
 
 pub fn errors(body: &Value) -> BTreeMap<String, String> {
     body["scenes"]
@@ -74,7 +75,7 @@ pub fn error_strip(ui: &mut egui::Ui, message: &str) -> bool {
                 )
                 .fill(egui::Color32::from_rgb(100, 30, 20)),
             )
-            .on_hover_text(&message)
+            .with_tooltip(&message)
             .clicked()
         })
         .inner

@@ -9,6 +9,12 @@ use serde_json::Value;
 pub const MENU_PRESET: &str = "menu";
 pub const MENU_DURATION_S: f64 = 0.080;
 
+/// Upper frequency for a continuously pulsing scene node.
+pub const MAX_PULSE_HZ: f64 = 3.0;
+/// Frame interval for a pulsing node: 10 fps is smooth enough for a 0.75-3 Hz
+/// blink and keeps a whole-surface egui repaint to a third of 30 fps.
+pub const PULSE_FRAME_MS: u64 = 100;
+
 /// Paint effects supported by the externally clocked scene painter. Unlike
 /// lifecycle entrances these may require clipping or a text/vector filter.
 /// `legacy-*` is an internal deck-host namespace for frozen sting playback,

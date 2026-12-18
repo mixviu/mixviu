@@ -7,6 +7,7 @@
 //! character decides whether it is over one, so a link wraps with its
 //! paragraph and the paragraph stays one selection.
 
+use crate::tooltip::TooltipResponse;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -309,7 +310,7 @@ impl View {
         if super::openable(&link.url) {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let response = response.on_hover_text_at_pointer(hover);
+        let response = response.with_pointer_tooltip(hover);
         if response.clicked() {
             if super::openable(&link.url) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(&link.url));

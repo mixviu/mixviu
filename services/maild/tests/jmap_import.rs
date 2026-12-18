@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+const MIME_LIMITS_CAPABILITY: &str = "https://mixviu.ai/jmap/mime-limits";
+
 #[path = "support/contact_card_contract.rs"]
 mod contact_card_contract;
 
@@ -20,6 +22,96 @@ struct Fixture {
     url: String,
     inbox: String,
     archive: String,
+}
+
+#[tokio::test]
+async fn dav_route_challenges_bad_credentials() {
+    let f = Fixture::new().await;
+    let response = f
+        .client
+        .request(
+            reqwest::Method::from_bytes(b"PROPFIND").unwrap(),
+            format!("{}/dav/", f.url),
+        )
+        .basic_auth("alice@example.com", Some("wrong-password"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+    assert_eq!(
+        response.headers()["www-authenticate"],
+        "Basic realm=\"maild\""
+    );
+    assert_eq!(
+        response.headers()["dav"],
+        "1, 3, calendar-access, addressbook"
+    );
+}
+
+#[tokio::test]
+async fn dav_report_rejects_future_sync_tokens_and_accepts_issued_states() {
+    use maild::db::changelog::record;
+
+    let f = Fixture::new().await;
+    for (method, collection, object_type) in [
+        ("Calendar/set", "calendars", "CalendarEvent"),
+        ("AddressBook/set", "addressbooks", "ContactCard"),
+    ] {
+        let created = f
+            .call(method, json!({"create":{"a":{"name":"Sync"}}}))
+            .await;
+        let id = created["created"]["a"]["id"].as_str().unwrap();
+        let url = format!("{}/dav/{collection}/1/{id}/", f.url);
+        let report = |token: String| {
+            f.client
+                .request(reqwest::Method::from_bytes(b"REPORT").unwrap(), &url)
+                .basic_auth("alice@example.com", Some("password"))
+                .body(format!(
+                    r#"<D:sync-collection xmlns:D="DAV:"><D:sync-token>{token}</D:sync-token><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>"#
+                ))
+                .send()
+        };
+        let conn = &f.built.app_state.db.conn;
+        let object = uuid::Uuid::new_v4();
+        let older = record(conn, 1, object_type, object, "created")
+            .await
+            .unwrap();
+        let response = report(String::new()).await.unwrap();
+        assert_eq!(response.status(), 207);
+        assert!(response.text().await.unwrap().contains(&format!(
+            "<D:sync-token>https://mix.invalid/ns/sync/{older}</D:sync-token>"
+        )));
+
+        let current = record(conn, 1, object_type, object, "updated")
+            .await
+            .unwrap();
+        let future = current + 1;
+        for token in [
+            future.to_string(),
+            format!("https://mixos.invalid/ns/sync/{future}"),
+            format!("https://mix.invalid/ns/sync/{future}"),
+        ] {
+            let response = report(token).await.unwrap();
+            assert_eq!(response.status(), 403);
+            assert!(
+                response
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains(r#"<D:error xmlns:D="DAV:"><D:valid-sync-token/></D:error>"#)
+            );
+        }
+        for token in [
+            format!("https://mixos.invalid/ns/sync/{older}"),
+            format!("https://mix.invalid/ns/sync/{current}"),
+        ] {
+            let response = report(token).await.unwrap();
+            assert_eq!(response.status(), 207);
+            assert!(response.text().await.unwrap().contains(&format!(
+                "<D:sync-token>https://mix.invalid/ns/sync/{current}</D:sync-token>"
+            )));
+        }
+    }
 }
 
 struct Events {
@@ -531,6 +623,8 @@ async fn session_and_download_contract() {
     assert_eq!(s["capabilities"][pim], json!({}));
     assert_eq!(caps[pim]["maxSizeContactCard"], 2 * 1024 * 1024);
     assert_eq!(caps[pim]["maxSizeContactMedia"], 1024 * 1024);
+    assert_eq!(s["capabilities"][MIME_LIMITS_CAPABILITY], json!({}));
+    assert_eq!(caps[MIME_LIMITS_CAPABILITY], json!({}));
     let contacts = "urn:ietf:params:jmap:contacts";
     assert_eq!(s["capabilities"][contacts], json!({}));
     assert_eq!(
@@ -834,6 +928,281 @@ async fn email_get_accepts_every_rfc_email_property_and_serves_body_structure() 
 }
 
 #[tokio::test]
+async fn email_get_caps_multipart_body_structure_and_values_depth() {
+    use maild::attachments::MAX_DEPTH;
+
+    let f = Fixture::new().await;
+    for (depth, undecodable_outer) in [
+        (MAX_DEPTH, false),
+        (MAX_DEPTH + 1, false),
+        (MAX_DEPTH + 1, true),
+    ] {
+        let mut raw = "Content-Type: text/plain\r\n\r\nhello\r\n".to_owned();
+        for n in 1..depth {
+            let extra_headers = if undecodable_outer && n == depth - 1 {
+                "Content-Disposition: attachment\r\nContent-Transfer-Encoding: invalid\r\n"
+            } else {
+                ""
+            };
+            raw = format!(
+                "Content-Type: multipart/mixed; boundary=b{n}\r\n{extra_headers}\r\n--b{n}\r\n{raw}--b{n}--\r\n"
+            );
+        }
+        raw.insert_str(0, "Subject: Nested message\r\nMIME-Version: 1.0\r\n");
+        let blob = f.upload_message(&raw).await;
+        let imported = f
+            .call(
+                "Email/import",
+                json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+            )
+            .await;
+        let id = if depth == MAX_DEPTH {
+            imported["created"]["a"]["id"]
+                .as_str()
+                .expect("message imported")
+                .to_owned()
+        } else {
+            let refusal = &imported["notCreated"]["a"];
+            assert_eq!(refusal["type"], "invalidEmail", "{imported}");
+            assert!(
+                refusal["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("MIME parser limit")
+            );
+            assert_eq!(imported["oldState"], imported["newState"]);
+
+            // Seed a message stored before this parser limit was introduced.
+            let store = &f.built.app_state.mailstore;
+            let hash = store.put_blob(raw.as_bytes()).unwrap();
+            let (id, _) = store
+                .create_email(
+                    1,
+                    mds::ContainerId(f.inbox.parse().unwrap()),
+                    hash,
+                    maild::mailstore::EmailEnvelope {
+                        from: String::new(),
+                        to: vec![],
+                        cc: vec![],
+                        bcc: vec![],
+                        reply_to: vec![],
+                        subject: "Nested message".into(),
+                        date: 0,
+                        message_id: None,
+                    },
+                    &[],
+                    mds::Flags(0),
+                    Default::default(),
+                    0,
+                )
+                .unwrap();
+            id.0.to_string()
+        };
+        for property in ["bodyStructure", "bodyValues"] {
+            let response = f
+                .request_with_capability(
+                    json!([["Email/get", {
+                        "accountId":"1", "ids":[id], "properties":[property], "fetchTextBodyValues":true
+                    }, "a"]]),
+                    Some(MIME_LIMITS_CAPABILITY),
+                )
+                .await;
+            let result = &response["methodResponses"][0];
+            if depth == MAX_DEPTH {
+                assert_eq!(result[0], "Email/get", "{response}");
+                let body = &result[1]["list"][0][property];
+                if property == "bodyStructure" {
+                    let mut leaf = body;
+                    for _ in 1..depth {
+                        leaf = &leaf["subParts"][0];
+                    }
+                    assert_eq!(leaf["type"], "text/plain");
+                } else {
+                    let path = format!("1{}", ".1".repeat(depth - 1));
+                    assert_eq!(body[path]["value"].as_str().unwrap().trim(), "hello");
+                }
+            } else {
+                assert_eq!(result[0], "Email/get", "{response}");
+                let row = &result[1]["list"][0];
+                assert_eq!(row["id"], id);
+                if property == "bodyStructure" {
+                    assert_eq!(row[property]["type"], "message/rfc822");
+                    assert_eq!(row[property]["size"], raw.len());
+                } else {
+                    assert_eq!(row[property], json!({}));
+                }
+                let notice = &result[1]["maildMimeLimits"][&id];
+                let description = notice["description"].as_str().unwrap();
+                assert!(description.contains("MIME parser limit (depth 32, parts 1000)"));
+                assert!(description.contains("download the raw message"));
+            }
+        }
+        let envelope = f
+            .call("Email/get", json!({"ids":[id],"properties":["subject"]}))
+            .await;
+        assert_eq!(envelope["list"][0]["subject"], "Nested message");
+    }
+}
+
+#[tokio::test]
+async fn email_get_projects_legacy_over_limit_mail_per_row() {
+    let f = Fixture::new().await;
+    let before = f.import("Before").await;
+    let after = f.import("After").await;
+    let nested = "Content-Type: message/rfc822\r\n\r\n"
+        .repeat(mail_parser::parsers::message::MAX_MIME_DEPTH);
+    let raw = format!(
+        "From: Alice <alice@example.com>\r\nTo: Bob <bob@example.net>\r\n\
+         Subject: Legacy\r\nDate: Mon, 1 Jan 2024 10:00:00 +1000\r\n\
+         Message-ID: <legacy@example.com>\r\n{nested}Subject: Leaf\r\n\r\nhello\r\n"
+    );
+    // Seed mail through storage to simulate a message accepted before the limit.
+    let store = &f.built.app_state.mailstore;
+    let hash = store.put_blob(raw.as_bytes()).unwrap();
+    let (legacy, _) = store
+        .create_email(
+            1,
+            mds::ContainerId(f.inbox.parse().unwrap()),
+            hash,
+            maild::mailstore::EmailEnvelope {
+                from: String::new(),
+                to: vec![],
+                cc: vec![],
+                bcc: vec![],
+                reply_to: vec![],
+                subject: String::new(),
+                date: 0,
+                message_id: None,
+            },
+            &[],
+            mds::Flags(0),
+            Default::default(),
+            0,
+        )
+        .unwrap();
+    let legacy = legacy.0.to_string();
+    let before = &before["created"]["a"]["id"];
+    let after = &after["created"]["a"]["id"];
+    let mime_properties = [
+        "bodyStructure",
+        "bodyValues",
+        "textBody",
+        "htmlBody",
+        "attachments",
+        "preview",
+        "hasAttachment",
+    ];
+    let properties = [
+        "blobId",
+        "size",
+        "from",
+        "to",
+        "subject",
+        "sentAt",
+        "messageId",
+        "header:Subject:asText",
+    ]
+    .into_iter()
+    .chain(mime_properties)
+    .collect::<Vec<_>>();
+    let response = f
+        .request_with_capability(
+            json!([["Email/get", {
+                "accountId":"1", "ids":[before, legacy, after],
+                "properties":properties, "fetchTextBodyValues":true
+            }, "a"]]),
+            Some(MIME_LIMITS_CAPABILITY),
+        )
+        .await;
+    assert_eq!(response["methodResponses"][0][0], "Email/get");
+    let got = &response["methodResponses"][0][1];
+    assert_eq!(got["notFound"], json!([]));
+    let rows = got["list"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (row, id, subject) in [(&rows[0], before, "Before"), (&rows[2], after, "After")] {
+        assert_eq!(&row["id"], id);
+        assert_eq!(row["subject"], subject);
+        for property in mime_properties {
+            assert!(!row[property].is_null(), "{property}: {row}");
+        }
+        let part = row["textBody"][0]["partId"].as_str().unwrap();
+        assert!(
+            !row["bodyValues"][part]["value"]
+                .as_str()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let row = &rows[1];
+    assert_eq!(row["id"], legacy);
+    assert_eq!(
+        row["from"],
+        json!([{"name":"Alice","email":"alice@example.com"}])
+    );
+    assert_eq!(row["to"], json!([{"name":"Bob","email":"bob@example.net"}]));
+    assert_eq!(row["subject"], "Legacy");
+    assert_eq!(row["header:Subject:asText"], "Legacy");
+    assert_eq!(row["sentAt"], "2024-01-01T00:00:00Z");
+    assert_eq!(row["messageId"], json!(["legacy@example.com"]));
+    assert_eq!(row["preview"], "");
+    assert_eq!(row["hasAttachment"], false);
+    assert_eq!(row["bodyValues"], json!({}));
+    for property in ["textBody", "htmlBody", "attachments"] {
+        assert_eq!(row[property], json!([]), "{property}: {row}");
+    }
+    assert_eq!(row["size"], raw.len());
+    let notices = got["maildMimeLimits"].as_object().unwrap();
+    assert_eq!(notices.len(), 1);
+    let notice = &notices[&legacy];
+    assert_eq!(notice["type"], "mimeLimit");
+    let blob = row["blobId"].as_str().unwrap();
+    assert_eq!(notice["blobId"], blob);
+    assert_eq!(
+        row["bodyStructure"],
+        json!({
+            "partId": "1", "blobId": blob, "size": raw.len(), "type": "message/rfc822",
+            "headers": [], "name": null, "charset": null, "disposition": null, "cid": null,
+            "language": null, "location": null, "subParts": null,
+        })
+    );
+    let description = notice["description"].as_str().unwrap();
+    assert!(
+        description.contains("MIME parser limit")
+            && description.contains("download the raw message")
+    );
+    let downloaded = f
+        .client
+        .get(format!("{}/jmap/download/1/{blob}", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(downloaded.as_ref(), raw.as_bytes());
+
+    let default = f.call("Email/get", json!({"ids":[legacy]})).await;
+    assert!(default.get("maildMimeLimits").is_none());
+    let default_row = &default["list"][0];
+    assert!(default_row.get("bodyStructure").is_none());
+    for property in [
+        "preview",
+        "hasAttachment",
+        "bodyValues",
+        "textBody",
+        "htmlBody",
+        "attachments",
+        "blobId",
+        "size",
+    ] {
+        assert_eq!(default_row.get(property), row.get(property), "{property}");
+    }
+}
+
+#[tokio::test]
 async fn email_get_header_contract() {
     let f = Fixture::new().await;
     let raw = "Date: Mon, 1 Jan 2024 10:00:00 +1000\r\nFrom: Alice Example <alice@example.com>\r\nTo: Bob <bob@example.net>\r\nCc: Carol <carol@example.net>\r\nBcc: Dan <dan@example.net>\r\nReply-To: Reply <reply@example.net>\r\nSender: Agent <agent@example.net>\r\nX-Repeat: first\r\nX-Repeat: second\r\nSubject: Header contract\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello café\r\n";
@@ -928,6 +1297,7 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
         "X-Bad-Atom: <bad..id@example.com>\r\n",
         "X-Bad-Separator: <bad@id@example.com>\r\n",
         "X-Obsolete-Id: <\"old.id\" (comment) @ example.com>\r\n",
+        "X-Folded-Obsolete-Id: <\"old\r\n local\"@[example\r\n\tliteral]>\r\n",
         "X-Unclosed-Comment: (unterminated <one@example.com>\r\n",
         "X-Empty-Addresses: \r\n",
         "X-Unknown-Charset: =?unknown-charset?Q?value?=\r\n",
@@ -1000,6 +1370,10 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
         (
             "header:X-Obsolete-Id:asMessageIds",
             json!(["\"old.id\"@example.com"]),
+        ),
+        (
+            "header:X-Folded-Obsolete-Id:asMessageIds",
+            json!(["\"old local\"@[example\tliteral]"]),
         ),
         ("header:X-Unclosed-Comment:asMessageIds", Value::Null),
         ("header:X-Many-Ids:asMessageIds", Value::Null),
@@ -1418,11 +1792,27 @@ impl Fixture {
     }
 
     async fn request(&self, calls: Value) -> Value {
-        let response = self.client.post(format!("{}/jmap", self.url))
+        self.request_with_capability(calls, None).await
+    }
+
+    async fn request_with_capability(&self, calls: Value, capability: Option<&str>) -> Value {
+        let mut using = vec![
+            "urn:ietf:params:jmap:core",
+            "urn:ietf:params:jmap:mail",
+            "urn:ietf:params:jmap:submission",
+        ];
+        using.extend(capability);
+        let response = self
+            .client
+            .post(format!("{}/jmap", self.url))
             .basic_auth("alice@example.com", Some("password"))
             .header("Content-Type", "application/json")
-            .body(json!({"using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:submission"], "createdIds": {}, "methodCalls": calls}).to_string())
-            .send().await.unwrap().error_for_status().unwrap();
+            .body(json!({"using": using, "createdIds": {}, "methodCalls": calls}).to_string())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
         serde_json::from_str(&response.text().await.unwrap()).unwrap()
     }
 

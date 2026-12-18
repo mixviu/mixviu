@@ -127,8 +127,46 @@ pub fn service(lp: &mut Loop) {
         None => {}
     }
     if id != was {
-        lp.inner.comp.latch.layer = id;
-        // `focus.exclusive_latch` moved.
-        lp.inner.comp.settings_changed("focus", "wayland.focus");
+        set_layer(&mut lp.inner.comp, id);
     }
+}
+
+fn set_layer(comp: &mut super::CompState, id: Option<SurfaceId>) {
+    if id.is_some() {
+        comp.panels.focus_owed.clear();
+        comp.panels.corner_focus.clear();
+    }
+    comp.latch.layer = id;
+    // `focus.exclusive_latch` moved.
+    comp.settings_changed("focus", "wayland.focus");
+}
+
+#[test]
+fn latch_activation_discards_pending_panel_grants() {
+    use super::panels::CornerFocusClick;
+    use surfaces::SeatKind;
+
+    let mut comp = super::CompState::default();
+    let output = "example-output".to_owned();
+    let edge = "bottom".to_owned();
+    comp.panels.focus_owed.insert(
+        (output.clone(), edge.clone()),
+        ("shell".into(), None, SeatKind::Agent),
+    );
+    comp.panels.corner_focus.insert(
+        (output, edge, SeatKind::Agent),
+        CornerFocusClick {
+            reporter_connection: None,
+            serial: smithay::utils::Serial::from(1),
+            reporter: "shell".into(),
+            generation: None,
+            surface: "panel".into(),
+            owner: None,
+            layer: None,
+            claimed: true,
+        },
+    );
+    set_layer(&mut comp, Some(SurfaceId(1)));
+    assert!(comp.panels.focus_owed.is_empty());
+    assert!(comp.panels.corner_focus.is_empty());
 }

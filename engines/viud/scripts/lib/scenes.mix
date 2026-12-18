@@ -1882,11 +1882,18 @@ fn drive_popups($s)
 end
 
 fn drive_popups_inner($s)
+  for each $edge in keys($s.holds)
+    $h = $s.holds[$edge]
+    if $h.name != $s.open then
+      $s = hold_command($s, $edge, false, nil)
+      $s.holds = delete($s.holds, $edge)
+    end
+  end
   -- Recovery records survive loader/host restarts. Restore saved state only
   -- while the edge still selects our page; never hide another owner's page.
   for each $edge in keys($s.desired.recovery)
     $r = $s.desired.recovery[$edge]
-    if $r.phase == "failed" then continue end
+    if $r.phase == "failed" or $s.holds[$edge] != nil then continue end
     $p = $s.panels[$edge]
     if $p == nil then continue end
     $previous = $r.previous ?? $r.page
@@ -1916,13 +1923,6 @@ fn drive_popups_inner($s)
     if $p.page == $previous and $p.mode == $r.mode then
       $s.desired.recovery = delete($s.desired.recovery, $edge)
       $s = persist($s)
-    end
-  end
-  for each $edge in keys($s.holds)
-    $h = $s.holds[$edge]
-    if $h.name != $s.open then
-      $s = hold_command($s, $edge, false, nil)
-      $s.holds = delete($s.holds, $edge)
     end
   end
   if $s.open == nil then return $s end
@@ -2994,16 +2994,16 @@ fn prune_upgrades($s)
   return $s
 end
 
-fn upgrade($s, $retry = false)
+fn upgrade($s, $retry = false, $only = nil)
   $began = monotonic()
   try
-    return upgrade_inner($s, $retry)
+    return upgrade_inner($s, $retry, $only)
   finally
-    eprint("<6>SCENES_SPAN " .. json_encode({phase:"upgrade", retry:$retry, start:$began, end:monotonic(), elapsed_ms:round((monotonic() - $began) * 1000)}))
+    eprint("<6>SCENES_SPAN " .. json_encode({phase:"upgrade", retry:$retry, name:$only, start:$began, end:monotonic(), elapsed_ms:round((monotonic() - $began) * 1000)}))
   end
 end
 
-fn upgrade_inner($s, $retry)
+fn upgrade_inner($s, $retry, $only)
   $s = prune_upgrades($s)
   -- A queued task may outlive removal of its last scene. Do not read state
   -- or perform a recovery/inventory pass when it has nothing left to upgrade.
@@ -3012,15 +3012,25 @@ fn upgrade_inner($s, $retry)
   require_state($s)
   $s = prune_upgrades($s)
   $pending = upgrade_pending($s)
-  if not $retry then
+  if $only != nil then
+    known($s, $only)
+    if not is_dir($s.root .. "/" .. $only) then fail("SCENES_NOT_FOUND", "scene is not installed", {name:$only}) end
+    if $s.desired.origins[$only] == nil or ($s.desired.forks ?? {})[$only] != nil then
+      fail("SCENES_NO_ORIGIN", "upgrade requires a recorded shipped template origin", {name:$only})
+    end
+    if contains($s.reload_blocked ?? [], $only) then
+      fail("SCENES_LIBRARY", "repair and reload the shared library before upgrading this scene", {name:$only})
+    end
+  elif not $retry then
     $s.upgrades = {}
     $s.upgrade_delay = 1
     $s.upgrade_seq = ($s.upgrade_seq ?? 0) + 1
     $s.upgrade_armed = false
   end
-  for $name in keys($s.desired.origins)
+  $names = $only == nil ? keys($s.desired.origins) : [$only]
+  for $name in $names
     if $retry and not contains($pending, $name) then continue end
-    $s.upgrades = delete($s.upgrades, $name)
+    $s.upgrades = delete($s.upgrades ?? {}, $name)
     if ($s.desired.forks ?? {})[$name] != nil then continue end
     $dir = $s.root .. "/" .. $name
     if not is_dir($dir) then continue end
@@ -3063,6 +3073,7 @@ fn upgrade_inner($s, $retry)
       end
     catch $message, $error
       if $tmp != nil and is_dir($tmp) then remove_dir($tmp) end
+      $resetting = $s.upgrade_expected != nil
       $s.upgrade_expected = nil
       $flags = $s.upgrades
       $s = load_state($s)
@@ -3070,10 +3081,28 @@ fn upgrade_inner($s, $retry)
       $s = upgrade_failure($s, $name, $message, $error.code, $error.details)
       -- A placed reset must finish (or roll back) before the next scene.
       $s = recover_records($s, $name)
-      if $s.scenes[$name] != nil then $s = reconcile_safe($s, $name, true) end
+      if ($only == nil or $resetting) and $s.scenes[$name] != nil then $s = reconcile_safe($s, $name, true) end
     end
   end
   $s = cap_recovery($s, nil)
+  if $only != nil then
+    $notice = ($s.upgrades ?? {})[$only]
+    if $notice != nil then
+      $s.rc = 10
+      $recovery = $s.response.recovery
+      $s.response = {error_code:$notice.error_code, message:$notice.reason, context:$notice.context}
+      if $recovery != nil then $s.response.recovery = $recovery end
+      return $s
+    end
+    -- Reset already reconciled the replacement. Only force a reload when
+    -- the comparison left the installation in place.
+    $recovery = $s.response.recovery
+    if $recovery == nil then $s = request($s, "reload", {name:$only}) end
+    if $s.rc != 0 then return $s end
+    $s.response = {name:$only, accepted:true, revision:$s.scenes[$only].revision}
+    if $recovery != nil then $s.response.recovery = $recovery end
+    return $s
+  end
   $s.response = inventory($s)
   return $s
 end
@@ -3166,7 +3195,11 @@ fn request($s, $command, $args)
   $s.response = {}
   try
     if type($args) != "map" then fail("SCENES_ARGUMENT", "arguments must be a map", {}) end
-    if $command == "upgrade" then return upgrade($s) end
+    if $command == "upgrade" then
+      if not has_key($args, "name") then return upgrade($s) end
+      if type($args.name) != "string" then fail("SCENES_ARGUMENT", "upgrade requires a string name", {}) end
+      return upgrade($s, false, $args.name)
+    end
     if $command == "quoin.reload" then
       if not contains(["scene", "lib", "all"], $args.scope) then fail("SCENES_ARGUMENT", "scope must be scene, lib or all", {}) end
       if $args.scope == "scene" then

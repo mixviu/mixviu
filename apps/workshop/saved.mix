@@ -25,6 +25,7 @@ fn load($s,$notice)
   $panels=$notice.state.widgets.panels
   if type($panels)=="map" then
     if type($panels.services)=="number" then $s.split=clamp($panels.services,0.1,0.8) end
+    if type($panels["services-top"])=="number" then $s.split_v=clamp($panels["services-top"],0.25,0.8) end
     if type($panels["traffic-right"])=="number" then $s.dock_width=clamp($panels["traffic-right"],0.2,0.5) end
     if type($panels["traffic-bottom"])=="number" then $s.dock_height=clamp($panels["traffic-bottom"],0.12,0.5) end
   end
@@ -72,13 +73,13 @@ fn project($s)
   $out={}
   if $s.saved_ready then
     if not $s.saved_preserve_app then $out.saved_app=capture($s) end
-    $out.saved_panels={services:$s.split,"traffic-right":$s.dock_width,"traffic-bottom":$s.dock_height}
+    $out.saved_panels={services:$s.split,"services-top":$s.split_v,"traffic-right":$s.dock_width,"traffic-bottom":$s.dock_height}
   end
   return $out
 end
 fn describe($s)
   $out=$s.saved
   if not $s.saved_preserve_app then $out.app={version:1,value:capture($s)} end
-  $out.widgets.panels={services:$s.split,"traffic-right":$s.dock_width,"traffic-bottom":$s.dock_height}
+  $out.widgets.panels={services:$s.split,"services-top":$s.split_v,"traffic-right":$s.dock_width,"traffic-bottom":$s.dock_height}
   return $out
 end

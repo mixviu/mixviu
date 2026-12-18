@@ -71,7 +71,7 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
             let text_repainted =
                 (476..604).any(|x| (272..325).any(|y| close_pixel(rgb(&pixels, w, x, y), ink)));
             if close_pixel(rgb(&pixels, w, 102, 130), ink)
-                && close_pixel(rgb(&pixels, w, 460, 300), fill)
+                && close_pixel(rgb(&pixels, w, 464, 316), fill)
                 && text_repainted
             {
                 break;
@@ -80,7 +80,7 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
                 Instant::now() < deadline,
                 "live {mode}: ring={:?} card={:?} expected={ink:?}/{fill:?}",
                 rgb(&pixels, w, 102, 130),
-                rgb(&pixels, w, 460, 300)
+                rgb(&pixels, w, 464, 316)
             );
         }
         let listed = call(&bus, "osd.list", json!({}));
@@ -689,7 +689,7 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
 
     let mut reader = media_vfl::reader::Reader::open(&path).unwrap();
     let steady_x = shown_bounds[0] + 4;
-    let steady_y = shown_bounds[1] + 36;
+    let steady_y = (shown_bounds[1] + shown_bounds[3]) / 2;
     assert!(steady_x < width && steady_y < height);
     // This point is below the rounded corner and left of the text inset.
     // Calibrate against the drawn card so its authored background alpha and
@@ -708,7 +708,7 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
             && last != Some(bbox[1])
         {
             let x = bbox[0] + 4;
-            let y = bbox[1] + 36;
+            let y = (bbox[1] + bbox[3]) / 2;
             assert!(
                 x < width && y < height,
                 "motion sample outside output: {bbox:?}"

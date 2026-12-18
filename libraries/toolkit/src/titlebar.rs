@@ -9,6 +9,7 @@ use crate::button::{IconButton, Link};
 use crate::chrome::Chrome;
 use crate::icons::{self, Icon};
 use crate::strings::Strings;
+use crate::tooltip::TooltipResponse;
 pub mod hosting;
 mod window_menu;
 /// Whether the CSD window menu currently owns keyboard input.
@@ -465,7 +466,7 @@ pub fn show_with<S>(
         let anchor = if form == design::MenuStyle::Button {
             let rect = Rect::from_min_size(menu.min, vec2(menu_width, menu.height()));
             menu.min.x += menu_width;
-            menu_button_at(ui, rect)
+            Some(menu_button_at(ui, rect).rect)
         } else {
             None
         };
@@ -512,7 +513,9 @@ pub fn show_with<S>(
             );
         }
         for drag in drag {
-            if drag.double_clicked_by(egui::PointerButton::Primary) {
+            if drag.secondary_clicked() {
+                request_window_menu(ui.ctx(), drag.interact_pointer_pos());
+            } else if drag.double_clicked_by(egui::PointerButton::Primary) {
                 ui.ctx()
                     .send_viewport_cmd(ViewportCommand::Maximized(!maximized(ui)));
             } else if drag.drag_started_by(egui::PointerButton::Primary) {
@@ -738,19 +741,25 @@ fn menus<S>(
     row.min_rect().right().max(room.left())
 }
 
-fn menu_button_at(ui: &mut Ui, rect: Rect) -> Option<Rect> {
+fn menu_button_at(ui: &mut Ui, rect: Rect) -> egui::Response {
+    let size = Chrome::of(ui.ctx()).style.icon_button as f32;
     let mut cell = ui.new_child(
         UiBuilder::new()
             .max_rect(rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let response = cell.add(IconButton::new(Icon::Menu).tooltip(label("window-menu")));
+    let response = cell.add(
+        IconButton::new(Icon::Menu)
+            .size(size)
+            .chrome_states()
+            .tooltip(label("window-menu")),
+    );
     if (response.hovered() && ui.input(|i| i.pointer.primary_pressed()))
         || (response.clicked() && !response.clicked_by(egui::PointerButton::Primary))
     {
         crate::menu::toggle(ui.ctx());
     }
-    Some(response.rect)
+    response
 }
 
 /// Ask the platform for its own decorations, or for none, when that is not
@@ -950,7 +959,7 @@ pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome
         ui.scope_id().with(("toolkit-caption", key)),
         Sense::CLICK,
     );
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, response.enabled(), &name));
     let p = &chrome.palette;
     let pressed = response.is_pointer_button_down_on();
     let hovered = response.hovered() || pressed;
@@ -1019,7 +1028,7 @@ pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome
             painter.line_segment([b.right_top(), b.left_bottom()], line);
         }
     }
-    if response.on_hover_text(&name).clicked() {
+    if response.with_tooltip(&name).clicked() {
         let command = match caption {
             Caption::Minimize => ViewportCommand::Minimized(true),
             Caption::Maximize => ViewportCommand::Maximized(!max),
@@ -1032,6 +1041,104 @@ pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome
 
 #[cfg(test)]
 mod caption_stroke_tests {
+    #[test]
+    fn window_menu_matches_main_at_rest_on_hover_on_press_and_with_focus() {
+        use egui::{Event, PointerButton, RawInput, Rect, Shape, pos2, vec2};
+
+        for (hover, pressed, focused) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (false, false, true),
+        ] {
+            let ctx = egui::Context::default();
+            crate::install(&ctx, &crate::Theme::embedded());
+            let chrome = crate::chrome::Chrome::of(&ctx);
+            let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(60.0, 40.0));
+            let mut button = Rect::NOTHING;
+            let input = |events| RawInput {
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input(vec![]), |ui| {
+                let response = super::menu_button_at(ui, room);
+                button = response.rect;
+                if focused {
+                    response.request_focus();
+                }
+            })
+            .drop_without_applying_deltas();
+            let at = if hover {
+                button.center()
+            } else {
+                pos2(150.0, 80.0)
+            };
+            let mut events = vec![Event::PointerMoved(at)];
+            if pressed {
+                events.push(Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                });
+            }
+            ctx.run_ui(input(events), |ui| {
+                super::menu_button_at(ui, room);
+            })
+            .drop_without_applying_deltas();
+            let mut actual = ctx.run_ui(input(vec![]), |ui| {
+                let response = super::menu_button_at(ui, room);
+                if !pressed {
+                    assert_eq!(response.hovered(), hover);
+                }
+                assert_eq!(response.is_pointer_button_down_on(), pressed);
+                assert_eq!(response.has_focus(), focused);
+            });
+            actual.textures_delta.clear();
+            // Main paints the same hover fill while held and has no focus ring.
+            let mut expected = ctx.run_ui(input(vec![]), |ui| {
+                let p = chrome.palette;
+                if hover {
+                    ui.painter()
+                        .rect_filled(button, chrome.metrics.radius_sm, p.hover);
+                }
+                let glyph = (button.width() / crate::ui_scale::of(&ctx).density as f32
+                    * chrome.style.button_icon_share as f32)
+                    .round();
+                crate::button::paint_icon(
+                    ui,
+                    crate::Icon::Menu,
+                    button.center(),
+                    glyph,
+                    if hover { p.text } else { p.icon },
+                );
+            });
+            expected.textures_delta.clear();
+            let painted = |output: &egui::FullOutput| -> Vec<Shape> {
+                output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        Shape::Noop => None,
+                        Shape::Rect(rect)
+                            if rect.fill == egui::Color32::TRANSPARENT
+                                && rect.stroke.is_empty() =>
+                        {
+                            None
+                        }
+                        shape => Some(shape.clone()),
+                    })
+                    .collect()
+            };
+            assert!(
+                painted(&expected)
+                    .iter()
+                    .any(|shape| matches!(shape, Shape::Rect(rect) if rect.brush.is_some()))
+            );
+            assert_eq!(painted(&actual), painted(&expected));
+        }
+    }
+
     #[test]
     fn caption_glyphs_follow_menu_title_ink_in_each_pointer_state() {
         use egui::{Color32, Event, PointerButton, RawInput, Shape};

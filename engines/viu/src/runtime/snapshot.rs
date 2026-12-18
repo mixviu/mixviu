@@ -313,7 +313,7 @@ mod tests {
             ("shell.panels.left.autohide", json!(true)),
         ]))
         .unwrap();
-        let source = "---\nscene: 1\nname: popup\ncitizen: loader\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"panel\":\"popup\"}\n---\n```mix\nroot: {widget: text, text: hello}\n```\n";
+        let source = "---\nscene: 1\nname: actual-popup\ncitizen: loader\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"panel\":\"popup\"}\n---\n```mix\nroot: {widget: text, text: hello}\n```\n";
         shared
             .store
             .request_mounted(
@@ -327,7 +327,7 @@ mod tests {
                 }),
             )
             .unwrap();
-        let command = bus::IncomingCommand {
+        let mut command = bus::IncomingCommand {
             generation: 0,
             from: "loader".into(),
             command: "shell.panel.hold".into(),
@@ -352,6 +352,17 @@ mod tests {
         );
         assert_eq!(refused["error_code"], "PANEL_HELD");
         assert_eq!(refused["hold_owner"], "loader");
+        command.command = "shell.panel.mode".into();
+        let (rc, refused) = dispatch_inner(
+            &mut shared,
+            "shell",
+            &command,
+            &json!({"edge":"left","mode":"docked"}),
+        );
+        assert_eq!(rc, 10);
+        assert_eq!(refused["error_code"], "PANEL_HELD");
+        assert_eq!(refused["hint"], r#"scenes.close {name: "actual-popup"}"#);
+        command.command = "shell.panel.hold".into();
         dispatch_inner(
             &mut shared,
             "shell",
@@ -384,6 +395,118 @@ mod tests {
         task.abort();
         forward.abort();
         settings_forward.abort();
+    }
+
+    #[test]
+    fn held_page_escape_dismisses_without_saving() {
+        let source = include_str!("../../../../share/scenes/settings/scene.mix");
+        for initial in [PanelMode::Hidden, PanelMode::Pinned, PanelMode::Docked] {
+            let mut shared = state();
+            shared
+                .store
+                .request_mounted(
+                    SceneCommand::Load,
+                    "",
+                    &json!({"source":source}),
+                    Some(&SceneMount {
+                        output: "z",
+                        owner: "scenes",
+                        accepted_at: 1,
+                    }),
+                )
+                .unwrap();
+            shared
+                .panel("z", "right")
+                .apply(Duration::ZERO, PanelInput::SetMode(initial))
+                .unwrap();
+            let command = bus::IncomingCommand {
+                generation: 0,
+                from: "scenes".into(),
+                command: "shell.panel.hold".into(),
+                id: None,
+                args: json!({}),
+                body: "{}".into(),
+                headers: BTreeMap::new(),
+            };
+            let (rc, row) = dispatch_inner(
+                &mut shared,
+                "shell",
+                &command,
+                &json!({"edge":"right","owner":"scenes","held":true,"page":"settings.appearance"}),
+            );
+            assert_eq!(rc, 0);
+            assert_eq!(row["mode"], initial.as_str());
+            assert_eq!(row["visible"], true);
+            let state = Arc::new(Mutex::new(shared));
+            let (send, mut messages) = tokio::sync::mpsc::unbounded_channel();
+            let mut program = Program {
+                edge: "right".into(),
+                state: state.clone(),
+                send,
+                views: BTreeMap::new(),
+                last: BTreeMap::new(),
+                cold: false,
+                cold_frame: false,
+            };
+            let ctx = egui::Context::default();
+            program.setup(&ctx);
+            let info = SurfaceInfo {
+                output: Some("z".into()),
+                width: 400,
+                height: 800,
+                scale: 1.0,
+            };
+            let mut draw = |events| {
+                let mut frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400.0, 800.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| program.show(ui, &info),
+                );
+                frame.textures_delta.clear();
+            };
+            draw(vec![]);
+            draw(vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            let (service, command_name, body) = std::iter::from_fn(|| messages.try_recv().ok())
+                .find_map(|message| match message {
+                    Outgoing::Fire(service, command, body) => Some((service, command, body)),
+                    _ => None,
+                })
+                .expect("Escape must dismiss the held popup through scenes");
+            assert_eq!(service, crate::dev_loop::scenes_service());
+            assert_eq!(command_name, "scenes.close");
+            assert_eq!(body, json!({"name":"quoin-settings"}));
+
+            // The loader translates scenes.close into release of its edge hold.
+            let mut shared = state.lock().unwrap();
+            let (rc, row) = dispatch_inner(
+                &mut shared,
+                "shell",
+                &command,
+                &json!({"edge":"right","owner":"scenes","held":false}),
+            );
+            assert_eq!(rc, 0);
+            assert_eq!(row["held"], false);
+            let now = shared.started.elapsed();
+            shared
+                .panel("z", "right")
+                .tick(now + Duration::from_secs(1))
+                .unwrap();
+            let row = shared.panel_row("o_z", "right");
+            assert_eq!(row["visible"], initial == PanelMode::Docked);
+            assert!(shared.mode_writes.is_empty());
+        }
     }
 
     #[test]

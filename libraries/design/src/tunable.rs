@@ -129,6 +129,7 @@ pub(crate) fn style_entry(
         | "push_shape"
         | "secondary_button"
         | "menu_highlight_radius"
+        | "menu_radius"
         | "radius_sm"
         | "radius"
         | "radius_lg"

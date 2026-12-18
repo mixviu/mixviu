@@ -20,6 +20,8 @@ mod fs_watch;
 pub mod interrupt;
 pub mod lexer;
 pub mod lint_docs;
+#[cfg(feature = "manual")]
+pub mod manual;
 mod native_events;
 mod numeric;
 pub mod parser;

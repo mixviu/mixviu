@@ -24,6 +24,7 @@ async fn bare_startup_junk_deadline_sibling_and_worker_surface() -> anyhow::Resu
     let mut names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
     names.sort_unstable();
     assert_eq!(names.join("\n"), include_str!("tools.txt").trim());
+    let tool_count = names.len();
     for (script, expected) in [
         ("print(17)", "17"),
         (
@@ -61,7 +62,7 @@ async fn bare_startup_junk_deadline_sibling_and_worker_surface() -> anyhow::Resu
         text.contains("MIX_MCP_KNOWLEDGE") && text.contains("env.mx"),
         "{text}"
     );
-    assert_eq!(service.list_all_tools().await?.len(), 29);
+    assert_eq!(service.list_all_tools().await?.len(), tool_count);
     service.cancel().await?;
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_mix-mcp"));
@@ -74,7 +75,7 @@ async fn bare_startup_junk_deadline_sibling_and_worker_surface() -> anyhow::Resu
         .env(paths::env::MCP_KNOWLEDGE, "not JSON")
         .env(paths::env::MCP_LOG_FILTER, "[");
     let service = ().serve(TokioChildProcess::new(command)?).await?;
-    assert_eq!(service.list_all_tools().await?.len(), 29);
+    assert_eq!(service.list_all_tools().await?.len(), tool_count);
     let reply = service
         .call_tool(
             CallToolRequestParams::new("context_search").with_arguments(
@@ -90,7 +91,7 @@ async fn bare_startup_junk_deadline_sibling_and_worker_surface() -> anyhow::Resu
         text.contains("MIX_MCP_KNOWLEDGE") && text.contains("env.mx"),
         "{text}"
     );
-    assert_eq!(service.list_all_tools().await?.len(), 29);
+    assert_eq!(service.list_all_tools().await?.len(), tool_count);
     service.cancel().await?;
     Ok(())
 }

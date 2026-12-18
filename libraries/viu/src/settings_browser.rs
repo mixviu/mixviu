@@ -10,6 +10,7 @@ use egui::{
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use toolkit::tooltip::TooltipResponse;
 
 fn rgba(c: design::SrgbColour) -> Color32 {
     let [r, g, b, a] = c.to_srgba8();
@@ -33,7 +34,6 @@ pub struct Look {
     pub window: Color32,
     pub sidebar: Color32,
     pub sidebar_selected: Color32,
-    pub sidebar_hover: Color32,
     pub card: Color32,
     pub card_hover: Color32,
     pub divider: Color32,
@@ -107,7 +107,6 @@ impl Look {
             window: rgba(derived.background.base),
             sidebar,
             sidebar_selected: over(neutral5, 0.2, sidebar),
-            sidebar_hover: over(neutral5, 0.1, sidebar),
             card: rgba(derived.background.component.base),
             card_hover: rgba(derived.background.component.hover),
             control: derived.control(5).map_or(rgba(p.neutral[5]), rgba),
@@ -349,11 +348,6 @@ fn emit(events: &mut Vec<Intent>, id: &str, action: &str, value: Value) {
         value,
     });
 }
-fn icon(ui: &Ui, name: &str, at: egui::Pos2, colour: Color32) {
-    if let Some(icon) = toolkit::Icon::from_name(name) {
-        toolkit::button::paint_icon(ui, icon, at, 16.0, colour);
-    }
-}
 // Keep native edits visible until their owner acknowledges them. Replaying an
 // older model into TextEdit would otherwise clamp its caret back to zero.
 fn search_query(ctx: &egui::Context, key: egui::Id, accepted: &str) -> String {
@@ -463,89 +457,74 @@ pub(crate) fn draw(
             value["query_epoch"].as_f64().unwrap_or(0.0).to_bits(),
         ));
         let mut query = search_query(ui.ctx(), query_key, accepted_query);
-        egui::Frame::NONE
-            .fill(look.window)
-            .corner_radius(Look::radius(look.r_xl))
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(&mut side, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(crate::icons::image_of(
-                        ui.ctx(),
-                        crate::icons::Icon::from_name("search").unwrap(),
-                        16.0,
-                        look.icon,
-                    ));
-                    let r = ui
-                        .scope(|ui| {
-                            // TextEdit replaces hint colours with weak_text_color;
-                            // keep it opaque and local to this field's surface.
-                            ui.visuals_mut().weak_text_color = Some(look.text);
-                            ui.add(
-                                egui::TextEdit::singleline(&mut query)
-                                    .id_salt((id, "query"))
-                                    .frame(egui::Frame::NONE)
-                                    .hint_text(text(value, "search_hint"))
-                                    .text_color(look.text)
-                                    .desired_width(ui.available_width() - 24.0),
-                            )
-                        })
-                        .inner;
-                    record(geometry, id, "search", &r);
-                    if value["search_focus"] == true {
-                        r.request_focus();
-                    }
-                    if r.changed() && ui.is_enabled() {
-                        search_edited(ui.ctx(), query_key, accepted_query, &query);
-                        emit(events, id, "query", json!(query));
-                    }
-                    if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        search_edited(ui.ctx(), query_key, accepted_query, "");
-                        emit(events, id, "query", json!(""));
-                        ui.memory_mut(|m| m.surrender_focus(r.id));
-                    }
-                    if !query.is_empty()
-                        && ui
-                            .add(
-                                toolkit::button::IconButton::new(toolkit::Icon::X)
-                                    .size(16.0)
-                                    .tooltip(text(value, "search_clear")),
-                            )
-                            .clicked()
-                    {
-                        search_edited(ui.ctx(), query_key, accepted_query, "");
-                        emit(events, id, "query", json!(""));
-                    }
-                });
-            });
+        let r = side
+            .scope(|ui| {
+                ui.visuals_mut().weak_text_color = Some(look.text);
+                ui.visuals_mut().text_edit_bg_color = Some(look.window);
+                let field = toolkit::field::text_edit(
+                    &mut query,
+                    text(value, "search_hint"),
+                    ui.available_width(),
+                )
+                .id_salt((id, "query"))
+                .search(true)
+                .clear_label(text(value, "search_clear"));
+                ui.add(field)
+            })
+            .inner;
+        record(geometry, id, "search", &r);
+        if value["search_focus"] == true {
+            r.request_focus();
+        }
+        if r.changed() && side.is_enabled() {
+            search_edited(side.ctx(), query_key, accepted_query, &query);
+            emit(events, id, "query", json!(query));
+        }
+        if r.has_focus() && side.input(|i| i.key_pressed(egui::Key::Escape)) {
+            search_edited(side.ctx(), query_key, accepted_query, "");
+            emit(events, id, "query", json!(""));
+            r.surrender_focus();
+        }
         egui::ScrollArea::vertical()
             .id_salt((id, "pages-scroll"))
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut side, |ui| {
+                use toolkit::collection;
+                let metrics = collection::metrics(ui);
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for p in array(&value["pages"]).filter(|p| p["parent"].is_null()) {
-                    let (rect, r) =
-                        ui.allocate_exact_size(vec2(inner.width(), 32.0), Sense::click());
-                    let fill = if p["id"] == value["root"] {
-                        look.sidebar_selected
-                    } else if r.hovered() {
-                        look.sidebar_hover
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    ui.painter().rect_filled(rect, Look::radius(look.r_s), fill);
-                    let x = rect.left() + look.s;
-                    icon(
+                    let (rect, r) = ui.allocate_exact_size(
+                        vec2(inner.width(), collection::height(ui, metrics)),
+                        Sense::click(),
+                    );
+                    let selected = p["id"] == value["root"];
+                    collection::row_surface(ui, rect, selected, r.hovered());
+                    let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
+                    if let Some(glyph) = crate::icons::Icon::from_name(text(p, "icon")) {
+                        let slot = Rect::from_center_size(
+                            content.left_center() + vec2(metrics.icon / 2.0, 0.0),
+                            egui::Vec2::splat(metrics.icon),
+                        );
+                        crate::icons::image_of(
+                            ui.ctx(),
+                            glyph,
+                            metrics.icon,
+                            collection::row_ink(ui, selected, true),
+                        )
+                        .paint_at(ui, slot);
+                        content.min.x = (slot.right() + metrics.gap).min(content.right());
+                    }
+                    collection::label(
                         ui,
-                        text(p, "icon"),
-                        pos2(x + 8.0, rect.center().y),
-                        look.icon,
-                    );
-                    ui.painter().text(
-                        pos2(x + 28.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
+                        content,
                         text(p, "title"),
-                        egui::FontId::proportional(14.0),
-                        look.text,
+                        collection::font(ui, metrics.body),
+                        collection::row_ink(ui, selected, false),
+                        false,
                     );
+                    if r.has_focus() {
+                        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                    }
                     record(geometry, id, &format!("page.{}", text(p, "id")), &r);
                     r.widget_info(|| {
                         egui::WidgetInfo::selected(
@@ -1284,38 +1263,8 @@ fn radio_rows(
                 ui.set_min_height(32.0);
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
-                        let (rect, response) =
-                            ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-                        if selected {
-                            ui.painter().circle_filled(rect.center(), 8.0, look.accent);
-                            ui.painter()
-                                .circle_filled(rect.center(), 3.0, look.on_accent);
-                        } else {
-                            ui.painter().circle_filled(rect.center(), 8.0, look.field);
-                            ui.painter().circle_stroke(
-                                rect.center(),
-                                7.5,
-                                Stroke::new(1.0, look.swatch_border),
-                            );
-                        }
-                        response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::Role::RadioButton,
-                                ui.is_enabled(),
-                                selected,
-                                text(choice, "label"),
-                            )
-                        });
-                        if response.clicked() && !selected {
-                            emit(
-                                events,
-                                id,
-                                "edit",
-                                json!({"row":key,"value":choice["value"]}),
-                            );
-                        }
-                    });
+                    let side = toolkit::toggle::box_of(ui.ctx());
+                    let (mark, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
                     ui.add_space(look.xs);
                     if text(choice, "description").is_empty() {
                         ui.label(
@@ -1338,14 +1287,43 @@ fn radio_rows(
                             }
                         });
                     }
+                    mark
+                })
+                .inner
+            });
+        let mark = response.inner;
+        let response = response.response;
+        let click = ui
+            .add_enabled_ui(row["blocked"].is_null(), |ui| {
+                let click = ui.interact(
+                    response.rect,
+                    response.id.with((key, index)),
+                    Sense::click(),
+                );
+                click.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::RadioButton,
+                        ui.is_enabled(),
+                        selected,
+                        text(choice, "label"),
+                    )
                 });
+                toolkit::toggle::paint_radio(
+                    ui,
+                    mark,
+                    &click,
+                    selected,
+                    Some(toolkit::toggle::RadioAppearance {
+                        selected: look.accent,
+                        well: look.field,
+                        outline: look.swatch_border,
+                        hover: look.text,
+                        dot: look.on_accent,
+                    }),
+                );
+                click
             })
-            .response;
-        let click = ui.interact(
-            response.rect,
-            response.id.with((key, index)),
-            Sense::click(),
-        );
+            .inner;
         record(geometry, id, &format!("row.{key}.choice.{index}"), &click);
         if selected {
             record(geometry, id, &format!("row.{key}"), &response);
@@ -1969,11 +1947,7 @@ fn draw_control(
         }
         "text" => {
             let mut value = text(row, "value").to_owned();
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut value)
-                    .id_salt((id, key))
-                    .desired_width(160.0),
-            );
+            let r = ui.add(toolkit::field::text_edit(&mut value, "", 160.0).id_salt((id, key)));
             record(geometry, id, &format!("row.{key}.control"), &r);
             if r.changed() && ui.is_enabled() {
                 edit = Some(json!(value));
@@ -1984,11 +1958,23 @@ fn draw_control(
                 .find(|c| c["value"] == row["value"])
                 .map(|c| text(c, "label"))
                 .unwrap_or(text(row, "value"));
+            let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+            let pad = chrome.style.field_padding_x as f32;
+            let icon = chrome.style.icon_width as f32;
+            let trailing = pad + icon + pad;
             let width = array(&row["choices"])
                 .map(|c| text_width(ui, text(c, "label"), 14.0))
                 .fold(text_width(ui, current, 14.0), f32::max)
-                + 33.0;
-            let (rect, r) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+                + trailing
+                + pad;
+            let (rect, r) = ui.allocate_exact_size(
+                vec2(width, chrome.style.field_height as f32),
+                Sense::click(),
+            );
+            if r.hovered() {
+                ui.painter()
+                    .rect_filled(rect, chrome.style.field_radius as f32, look.card_hover);
+            }
             let ink = if ui.is_enabled() {
                 look.value
             } else {
@@ -1997,18 +1983,25 @@ fn draw_control(
             toolkit::button::paint_icon(
                 ui,
                 toolkit::Icon::ChevronDown,
-                pos2(rect.right() - 17.0, rect.center().y),
-                16.0,
+                pos2(rect.right() - pad - icon / 2.0, rect.center().y),
+                icon,
                 ink,
             );
             ui.painter().text(
-                pos2(rect.right() - 33.0, rect.center().y),
+                pos2(rect.right() - trailing, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
                 current,
                 egui::FontId::proportional(14.0),
                 ink,
             );
-            focus_ring(ui, &r, rect, look.r_s, look);
+            if r.has_focus() && r.enabled() {
+                toolkit::chrome::control_focus_ring(
+                    ui,
+                    rect,
+                    chrome.style.field_radius as f32,
+                    &chrome,
+                );
+            }
             r.widget_info(|| {
                 egui::WidgetInfo::selected(
                     egui::Role::ComboBox,
@@ -2017,7 +2010,7 @@ fn draw_control(
                     text(row, "title"),
                 )
             });
-            egui::Popup::menu(&r).show(|ui| {
+            toolkit::menu::button_popup(ui, &r).show(|ui| {
                 ui.set_min_width(width);
                 for choice in array(&row["choices"]) {
                     let selected = choice["value"] == row["value"];
@@ -2278,42 +2271,18 @@ mod colour_grid_tests {
     }
 }
 
-fn cosmic_switch(ui: &mut Ui, on: bool, look: &Look, name: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(48.0, 24.0), Sense::click());
-    let alpha = if ui.is_enabled() { 1.0 } else { 0.5 };
-    ui.painter().rect_filled(
-        rect,
-        Look::radius(look.r_xl),
-        if on { look.accent } else { look.track_off }.gamma_multiply(alpha),
-    );
-    let x = if on {
-        rect.max.x - 12.0
-    } else {
-        rect.min.x + 12.0
-    };
-    ui.painter().circle_filled(
-        pos2(x, rect.center().y),
-        10.0,
-        look.knob.gamma_multiply(alpha),
-    );
-    if response.hovered() && ui.is_enabled() {
-        ui.painter().rect_filled(
-            rect,
-            Look::radius(look.r_xl),
-            Color32::from_white_alpha(if look.dark { 26 } else { 0 }),
-        );
-    }
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.expand(1.0),
-            Look::radius(look.r_xl),
-            Stroke::new(1.0, look.accent),
-            StrokeKind::Outside,
-        );
-    }
-    response
-        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), on, name));
-    response
+fn cosmic_switch(ui: &mut Ui, mut on: bool, look: &Look, name: &str) -> Response {
+    use toolkit::toggle::{Switch, SwitchAppearance};
+    ui.add(
+        Switch::new(&mut on, "")
+            .accessible_label(name)
+            .appearance(SwitchAppearance {
+                on: look.accent,
+                off: look.track_off,
+                hover: look.swatch_border,
+                thumb: look.knob,
+            }),
+    )
 }
 
 /// A compact two-column form, authored by the application. It shares native
@@ -2342,13 +2311,13 @@ fn draw_inline_row(
                     let mut query = ui
                         .data(|d| d.get_temp::<String>(filter_id))
                         .unwrap_or_default();
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut query)
-                                .hint_text(text(row, "search_hint"))
-                                .desired_width(ui.available_width()),
-                        )
-                        .changed()
+                    if toolkit::field::search(
+                        ui,
+                        &mut query,
+                        text(row, "search_hint"),
+                        ui.available_width(),
+                    )
+                    .changed()
                     {
                         ui.data_mut(|d| d.insert_temp(filter_id, query.clone()));
                     }
@@ -2480,7 +2449,7 @@ fn draw_inline_row(
                                         if cell["tone"] == "error" {
                                             label = label.color(ui.visuals().error_fg_color);
                                         }
-                                        ui.label(label).on_hover_text(text(cell, "hint"));
+                                        ui.label(label).with_tooltip(text(cell, "hint"));
                                     }
                                     ui.end_row();
                                 }
@@ -2621,7 +2590,7 @@ fn draw_inline_row(
                 } else {
                     egui::Grid::new("form-row")
                         .num_columns(2)
-                        .spacing([24.0, 10.0])
+                        .spacing([design::text_field::FORM_LABEL_GAP, 10.0])
                         .show(ui, |ui| {
                             let title = ui
                                 .allocate_ui_with_layout(
@@ -2708,37 +2677,24 @@ fn draw_inline_row(
                                         } else {
                                             text(row, "value").into()
                                         };
-                                        let r = if text(row, "kind") == "text" && !secret {
-                                            ui.push_id(field_id, |ui| {
-                                                toolkit::field::text(
-                                                    ui,
-                                                    &mut v,
-                                                    text(row, "hint"),
-                                                    ui.available_width(),
-                                                )
-                                            })
-                                            .inner
+                                        let field = toolkit::field::text_edit(
+                                            &mut v,
+                                            text(row, "hint"),
+                                            ui.available_width(),
+                                        )
+                                        .id(field_id)
+                                        .password(secret)
+                                        .invalid(
+                                            row["invalid"] == true
+                                                || !text(row, "error").is_empty(),
+                                        );
+                                        let r = if text(row, "kind") == "multitext" {
+                                            let rows =
+                                                row["lines"].as_u64().unwrap_or(3).clamp(1, 32);
+                                            let output = field.multiline(rows as usize).show(ui);
+                                            crate::widgets::multiline_page_keys(ui, output, &v)
                                         } else {
-                                            let multiline = text(row, "kind") == "multitext";
-                                            let field = if multiline {
-                                                egui::TextEdit::multiline(&mut v).desired_rows(
-                                                    row["lines"].as_u64().unwrap_or(3).min(32)
-                                                        as usize,
-                                                )
-                                            } else {
-                                                egui::TextEdit::singleline(&mut v)
-                                            };
-                                            let field = field
-                                                .id(field_id)
-                                                .desired_width(ui.available_width())
-                                                .hint_text(text(row, "hint"))
-                                                .password(secret);
-                                            if multiline {
-                                                let output = field.show(ui);
-                                                crate::widgets::multiline_page_keys(ui, output, &v)
-                                            } else {
-                                                ui.add(field)
-                                            }
+                                            ui.add(field)
                                         };
                                         record(geometry, id, &format!("row.{key}.control"), &r);
                                         let commit = r.lost_focus()
@@ -2806,9 +2762,9 @@ fn inline_choices(
             let response = ui
                 .add_enabled_ui(item["enabled"] != false, |ui| {
                     if row["presentation"] == "radio" {
-                        ui.radio(selected, text(item, "label"))
+                        toolkit::toggle::radio(ui, selected, text(item, "label"))
                     } else {
-                        ui.add(egui::Button::selectable(selected, text(item, "label")))
+                        toolkit::tabs::segment(ui, selected, text(item, "label"))
                     }
                 })
                 .inner;
@@ -2839,10 +2795,11 @@ fn append_list(
     let mut query = ui
         .data(|d| d.get_temp::<String>(filter_id))
         .unwrap_or_default();
-    let search = ui.add(
-        egui::TextEdit::singleline(&mut query)
-            .hint_text(text(row, "search_hint"))
-            .desired_width(ui.available_width()),
+    let search = toolkit::field::search(
+        ui,
+        &mut query,
+        text(row, "search_hint"),
+        ui.available_width(),
     );
     record(geometry, id, &format!("row.{key}.search"), &search);
     if search.changed() {
@@ -3047,7 +3004,7 @@ fn picker(ui: &mut Ui, id: &str, row: &Value) -> (Response, Option<Value>) {
                 .data_mut(|d| d.get_temp::<String>(query_id))
                 .unwrap_or_default();
             if array(&row["choices"]).count() > 20 {
-                let r = ui.text_edit_singleline(&mut query);
+                let r = toolkit::field::search(ui, &mut query, "", ui.spacing().text_edit_width);
                 r.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Search")
                 });
@@ -3145,7 +3102,7 @@ fn draw_ordered(
                                 look,
                             );
                             record(geometry, id, &format!("row.{key}.{index}.more"), &more);
-                            egui::Popup::menu(&more).show(|ui| {
+                            toolkit::menu::button_popup(ui, &more).show(|ui| {
                                 ui.set_min_width(160.0);
                                 for (action, title, enabled) in [
                                     ("up", text(row, "move_up"), index > 0),
@@ -3248,66 +3205,28 @@ fn cosmic_slider(
         (ui.available_width() - end_width).max(60.0)
     };
 
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
-    let span = (range.1 - range.0).max(f64::EPSILON);
-    let rail = Rect::from_center_size(rect.center(), vec2(rect.width() - 20.0, 4.0));
-    let t = ((shown - range.0) / span).clamp(0.0, 1.0) as f32;
-    let x = rail.min.x + t * rail.width();
-    let alpha = if ui.is_enabled() { 1.0 } else { 0.5 };
-    ui.painter().rect_filled(
-        rail,
-        Look::radius(look.r_xs),
-        look.track_off.gamma_multiply(alpha),
-    );
-    ui.painter().rect_filled(
-        Rect::from_min_max(rail.min, pos2(x, rail.max.y)),
-        Look::radius(look.r_xs),
-        look.accent.gamma_multiply(alpha),
-    );
-    ui.painter().circle_filled(
-        pos2(x, rect.center().y),
-        10.0,
-        look.accent.gamma_multiply(alpha),
-    );
-    focus_ring(ui, &response, rect, look.r_m, look);
-    let at = |pos: egui::Pos2| {
-        let t = ((pos.x - rail.min.x) / rail.width()).clamp(0.0, 1.0) as f64;
-        let v = range.0 + t * span;
-        if step > 0.0 {
-            range.0 + ((v - range.0) / step).round() * step
-        } else {
-            v
-        }
+    let span = range.1 - range.0;
+    let mut next = shown;
+    let mut slider = toolkit::slider::Slider::new(&mut next, range.0..=range.1)
+        .width(width)
+        .label(name)
+        .vertical_arrows();
+    slider = if step > 0.0 {
+        slider.snap(step)
+    } else {
+        slider.step(span / 20.0)
     };
-    if (response.dragged() || response.drag_started())
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        ui.data_mut(|d| d.insert_temp(id, at(pos)));
-    }
-    // Arrow keys step a focused slider (the Role::Slider promise).
-    if response.has_focus() {
-        let unit = if step > 0.0 { step } else { span / 20.0 };
-        let delta = ui.input(|i| {
-            if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp) {
-                unit
-            } else if i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown) {
-                -unit
-            } else {
-                0.0
-            }
-        });
-        if delta != 0.0 {
-            out = Some((value + delta).clamp(range.0, range.1));
+    let response = ui.add(slider);
+    // The slider follows the pointer on press, before egui classifies the
+    // gesture as a click or drag. Keep that preview local until release.
+    if response.dragged() || response.is_pointer_button_down_on() {
+        ui.data_mut(|d| d.insert_temp(id, next));
+    } else {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        if response.drag_stopped() || response.clicked() || response.changed() {
+            out = Some(next);
         }
     }
-    if response.drag_stopped() {
-        out = ui.data_mut(|d| d.remove_temp::<f64>(id));
-    } else if response.clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        out = Some(at(pos));
-    }
-    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), shown, name));
     if rtl {
         if let Some(start) = start {
             text(ui, start.to_owned());
@@ -3454,11 +3373,7 @@ fn colour_editor(ui: &mut Ui, id: &str, row: &Value, look: &Look, events: &mut V
                 .size(12.0)
                 .color(look.text),
         );
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut value)
-                .desired_width(120.0)
-                .id_salt(hex_id),
-        );
+        let edit = ui.add(toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id));
         if edit.changed() {
             ui.data_mut(|d| d.insert_temp(hex_id, value.clone()));
         }
@@ -3526,11 +3441,7 @@ fn colour_adder(ui: &mut Ui, id: &str, row: &Value, look: &Look, events: &mut Ve
                 .size(12.0)
                 .color(look.text),
         );
-        let r = ui.add(
-            egui::TextEdit::singleline(&mut value)
-                .desired_width(120.0)
-                .id_salt(hex_id),
-        );
+        let r = ui.add(toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id));
         if r.changed() {
             ui.data_mut(|d| {
                 d.insert_temp(hex_id, value.clone());
@@ -3589,6 +3500,178 @@ fn cosmic_icon_button(
     focus_ring(ui, &response, rect, look.r_xl, look);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     response
+}
+
+#[cfg(test)]
+mod choice_control_tests {
+    use super::*;
+
+    #[test]
+    fn cosmic_switch_paints_disabled_track_and_thumb_at_the_token_alpha() {
+        let ctx = egui::Context::default();
+        let theme = toolkit::Theme::embedded();
+        crate::appearance::install_theme(&ctx, &theme).unwrap();
+        let look = Look::of(&theme, &Value::Null);
+        let chrome = toolkit::chrome::Chrome::of(&ctx);
+        let alpha = chrome.style.disabled_alpha as f32;
+        let track_size = toolkit::toggle::track_of(&ctx);
+
+        for (on, track) in [(true, look.accent), (false, look.track_off)] {
+            for (enabled, expected_alpha) in [(true, 1.0), (false, alpha)] {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.visuals_mut().disabled_alpha = 1.0;
+                    ui.add_enabled_ui(enabled, |ui| {
+                        assert_eq!(
+                            cosmic_switch(ui, on, &look, "Automatic time").enabled(),
+                            enabled
+                        );
+                    });
+                });
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Rect(rect) if rect.rect.size() == track_size
+                        && rect.fill == track.gamma_multiply(expected_alpha)
+                )));
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Circle(circle)
+                        if circle.fill == look.knob.gamma_multiply(expected_alpha)
+                )));
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    fn radio_row_emits_one_edit_from_mark_label_and_keyboard() {
+        let ctx = egui::Context::default();
+        let theme = toolkit::Theme::embedded();
+        crate::appearance::install_theme(&ctx, &theme).unwrap();
+        let look = Look::of(&theme, &Value::Null);
+        let row = json!({
+            "id": "numlock", "kind": "choice", "presentation": "radio", "value": "on",
+            "choices": [{"value":"on","label":"On"}, {"value":"off","label":"Off"}]
+        });
+        let side = toolkit::toggle::box_of(&ctx);
+        let frame = |input| {
+            let mut events = Vec::new();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+                    events: input,
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_row(
+                        ui,
+                        "browser",
+                        &row,
+                        &look,
+                        &mut BTreeMap::new(),
+                        &mut events,
+                    );
+                },
+            );
+            let mark = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.rect.width() == side && rect.fill == look.field => {
+                    Some(rect.rect.center())
+                }
+                _ => None,
+            });
+            let label = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "Off" => {
+                    Some(text.pos + text.galley.size() / 2.0)
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            (events, mark, label)
+        };
+        let assert_edit = |events: Vec<Intent>| {
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].id, "browser");
+            assert_eq!(events[0].action, "edit");
+            assert_eq!(events[0].value, json!({"row":"numlock","value":"off"}));
+        };
+        let (_, mark, label) = frame(Vec::new());
+        let key = |key| {
+            [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec()
+        };
+        for _ in 0..2 {
+            assert!(frame(key(egui::Key::Tab)).0.is_empty());
+        }
+        assert_edit(frame(key(egui::Key::Space)).0);
+
+        for pos in [
+            mark.expect("unselected mark painted"),
+            label.expect("choice label painted"),
+        ] {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            assert!(frame(vec![button(true)]).0.is_empty());
+            assert_edit(frame(vec![button(false)]).0);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn settings_slider_commits_on_release() {
+    let ctx = egui::Context::default();
+    let theme = toolkit::Theme::embedded();
+    crate::appearance::install_theme(&ctx, &theme).unwrap();
+    let look = Look::of(&theme, &Value::Null);
+    let mut target = egui::Pos2::ZERO;
+    let mut frame = |events| {
+        let mut change = None;
+        let raw = egui::RawInput {
+            events,
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            target = ui.cursor().min + vec2(ui.available_width() * 0.75, 12.0);
+            change = cosmic_slider(
+                ui,
+                ("browser", "repeat-delay"),
+                25.0,
+                (0.0, 100.0),
+                1.0,
+                false,
+                None,
+                None,
+                "Repeat delay",
+                &look,
+            );
+        });
+        output.drop_without_applying_deltas();
+        (target, change)
+    };
+    let (target, _) = frame(Vec::new());
+    frame(vec![egui::Event::PointerMoved(target)]);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: target,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert_eq!(frame(vec![button(true)]).1, None);
+    let (_, committed) = frame(vec![button(false)]);
+    assert!(committed.is_some_and(|value| value > 25.0));
+    assert_eq!(frame(Vec::new()).1, None);
 }
 
 #[cfg(test)]

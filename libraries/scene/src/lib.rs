@@ -515,6 +515,7 @@ pub fn parse(source: &str) -> Result<SceneDocument, Vec<Diagnostic>> {
             continue;
         };
         let widget = match fields.get("widget").and_then(strict::Value::as_str) {
+            Some("input" | "text_input") => "field".to_owned(),
             Some(x) => x.to_string(),
             None => {
                 ds.push(Diagnostic::error(

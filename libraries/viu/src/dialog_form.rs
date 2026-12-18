@@ -141,7 +141,9 @@ fn options(widget: &Widget, value: &Value) -> Value {
     }
     // The single document field historically uses the code editor font;
     // multiline rows such as an Email signature retain the normal font.
-    options["code_editor"] = json!(value["multiline"] == true);
+    if options["code_editor"].is_null() {
+        options["code_editor"] = json!(value["multiline"] == true);
+    }
     options
 }
 
@@ -191,27 +193,41 @@ fn field(
 ) -> (Response, FieldResponse) {
     ui.vertical(|ui| {
         let multiline = options["multiline"] == true;
-        let mut edit = if multiline {
-            egui::TextEdit::multiline(buffer)
-        } else {
-            egui::TextEdit::singleline(buffer)
-        };
-        if options["code_editor"] == true {
-            edit = edit.code_editor();
-        }
-        if let Some(rows) = crate::widgets::whole(&options["rows"]) {
-            edit = edit.desired_rows(rows as usize);
-        }
         let enabled = options["enabled"] != false;
-        let edit = edit
-            .id(id)
-            .desired_width(ui.available_width())
-            .hint_text(text(options, "placeholder"));
-        let response = if multiline && enabled {
-            let output = edit.show(ui);
-            crate::widgets::multiline_page_keys(ui, output, buffer)
+        let rows = crate::widgets::whole(&options["rows"])
+            .unwrap_or(4)
+            .clamp(1, 32) as usize;
+        let hint = text(options, "placeholder");
+        let width = ui.available_width();
+        let response = if options["code_editor"] == true {
+            let edit = if multiline {
+                egui::TextEdit::multiline(buffer).desired_rows(rows)
+            } else {
+                egui::TextEdit::singleline(buffer)
+            };
+            let edit = edit
+                .code_editor()
+                .id(id)
+                .desired_width(width)
+                .hint_text(hint);
+            if multiline && enabled {
+                let output = edit.show(ui);
+                crate::widgets::multiline_page_keys(ui, output, buffer)
+            } else {
+                ui.add_enabled(enabled, edit)
+            }
         } else {
-            ui.add_enabled(enabled, edit)
+            let edit = toolkit::field::text_edit(buffer, hint, width)
+                .id(id)
+                .invalid(!text(options, "field_error").is_empty());
+            if multiline && enabled {
+                let output = edit.multiline(rows).show(ui);
+                crate::widgets::multiline_page_keys(ui, output, buffer)
+            } else if multiline {
+                ui.add_enabled(false, edit.multiline(rows))
+            } else {
+                ui.add_enabled(enabled, edit)
+            }
         }
         .accessible_name(name);
         focus.owned.insert(response.id);
@@ -809,6 +825,41 @@ fn body_height(ui: &Ui) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_line_code_field_keeps_monospace() {
+        let widget = Widget::new("dialog", "dialog-form", "", json!({}))
+            .with_properties(json!({"code_editor": true}));
+        let options = options(&widget, &json!({"multiline":false}));
+        let ctx = Context::default();
+        let mut buffer = "Code name".to_owned();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            field(
+                ui,
+                Id::unique("code-name"),
+                &mut buffer,
+                "Name",
+                &options,
+                false,
+                &mut Focus::default(),
+            );
+        });
+        output.textures_delta.clear();
+        let galley = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == buffer => Some(&text.galley),
+                _ => None,
+            })
+            .expect("the field text was painted");
+        assert_eq!(galley.rows.len(), 1);
+        assert_eq!(
+            galley.job.sections[0].format.font_id.family,
+            egui::FontFamily::Monospace
+        );
+    }
+
     #[test]
     fn local_reasons_count_unicode_and_accept_app_refusals() {
         assert!(field_reason(" \t", &json!({"required":true})).is_some());

@@ -33,6 +33,9 @@
 
 /// The revision-1 strict-data default design embedded into every build.
 pub const EMBEDDED_DEFAULT_SOURCE: &str = include_str!("defaults/revision-1.theme.conf.mix");
+
+/// Text field geometry from the Craft Pro Compact control and body tokens.
+pub mod text_field;
 pub const EMBEDDED_DEFAULT_REVISION: DesignRevision = DesignRevision::FIRST;
 
 mod accent;
@@ -44,6 +47,7 @@ pub mod compat;
 /// Maximum pointer travel for a title-bar double-click, in logical pixels.
 /// Shared by client and server decorations.
 pub const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
+pub mod collection;
 mod compiler;
 mod context;
 pub mod cosmic_tables;
@@ -74,6 +78,7 @@ pub mod surface;
 #[cfg(feature = "test-design")]
 pub mod test_design;
 pub mod title_band;
+pub mod tooltip;
 #[cfg(test)]
 mod trial;
 mod tunable;

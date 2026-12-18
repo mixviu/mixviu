@@ -672,6 +672,22 @@ pub fn paint_effect(
 #[path = "scene_blur.rs"]
 mod scene_blur;
 
+/// Modulate the node's opacity using the renderer's clock. Steady and
+/// reduced-motion nodes request no animation frames.
+pub fn pulse_opacity(ctx: &Context, hz: Option<&Value>, enabled: bool) -> f64 {
+    let Some(hz) = hz.and_then(Value::as_f64).filter(|hz| *hz > 0.0) else {
+        return 1.0;
+    };
+    if !enabled || ctx.global_style().animation_time == 0.0 {
+        return 1.0;
+    }
+    let phase = ctx.input(|i| i.time) * hz.min(motion::scene::MAX_PULSE_HZ);
+    ctx.request_repaint_after(std::time::Duration::from_millis(
+        motion::scene::PULSE_FRAME_MS,
+    ));
+    0.7 + 0.3 * (std::f64::consts::TAU * phase).cos()
+}
+
 /// Shared deterministic state transition for built-in widgets. Retargets from
 /// the value sampled at this frame; settled widgets request no repaint.
 pub fn scalar(ctx: &Context, id: egui::Id, target: f64, ms: f64, enabled: bool) -> f32 {
@@ -904,6 +920,40 @@ mod tests {
         let ctx = Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.2);
         ctx
+    }
+
+    #[test]
+    fn pulse_uses_render_time_and_leaves_steady_nodes_asleep() {
+        let ctx = motion_context();
+        let hz = json!(2);
+        let off = json!(0);
+        for (time, expected) in [(0.0, 1.0), (0.25, 0.4), (0.5, 1.0)] {
+            ctx.run_ui(raw(time), |ui| {
+                let opacity = pulse_opacity(ui.ctx(), Some(&hz), true);
+                assert!((opacity - expected).abs() < 1e-9);
+                assert!(ui.ctx().has_requested_repaint());
+            })
+            .drop_without_applying_deltas();
+        }
+        for (frequency, enabled, reduced) in [
+            (None, true, false),
+            (Some(&off), true, false),
+            (Some(&hz), false, false),
+            (Some(&hz), true, true),
+        ] {
+            let ctx = motion_context();
+            if reduced {
+                ctx.global_style_mut(|s| s.animation_time = 0.0);
+            }
+            for time in [0.0, 0.05, 0.1, 0.15, 0.2] {
+                ctx.run_ui(raw(time), |_| {}).drop_without_applying_deltas();
+            }
+            ctx.run_ui(raw(0.25), |ui| {
+                assert_eq!(pulse_opacity(ui.ctx(), frequency, enabled), 1.0);
+            })
+            .drop_without_applying_deltas();
+            assert!(!ctx.has_requested_repaint());
+        }
     }
 
     #[test]

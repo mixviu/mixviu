@@ -46,6 +46,27 @@ fn field_fill_is_optional_boolean_and_conflicts_with_explicit_width() {
 }
 
 #[test]
+fn input_aliases_resolve_with_the_sensitive_field_contract() {
+    for family in ["input", "text_input"] {
+        assert!(
+            describe(family)
+                .unwrap()
+                .iter()
+                .any(|port| port.path == "value" && port.sensitive)
+        );
+        let doc = document(&format!(
+            r#"root: {{widget: "{family}", value: "", rows: 3, enabled: false, invalid: true}}"#
+        ));
+        let tree = resolve(&doc).unwrap();
+        let node = &tree.nodes["root"];
+        assert_eq!(node.family, "field");
+        assert_eq!(node.ports["rows"].as_f64(), Some(3.0));
+        assert_eq!(node.ports["enabled"], json!(false));
+        assert_eq!(node.ports["invalid"], json!(true));
+    }
+}
+
+#[test]
 fn axis_padding_accepts_lengths_and_design_tokens_without_inserting_side_defaults() {
     for family in ["row", "column"] {
         for value in [
