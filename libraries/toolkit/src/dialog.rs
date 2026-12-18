@@ -5,12 +5,9 @@
 //! To AccessKit a dialog is one node of role Dialog, modal, labelled with
 //! its title, with the title, body and buttons inside it.
 //!
-//! A dialog is the popup frame (`card`, a 1 pt `card_border`, `radius`, a
-//! 6 pt margin and the popup shadow), 380 to 440 pt wide by default, over
-//! an undimmed window: images behind it keep their true contrast, and a
-//! click outside does nothing. Top to bottom: the title in Inter SemiBold
-//! 15 (not selectable); 4 pt, a full-width `separator` hairline and 8 pt;
-//! the body; the button row at the right edge.
+//! A modal uses scheme chrome for its flat title strip, card for its
+//! body and the scheme scrim behind it. Its close button acts like Escape.
+//! The body and right-aligned actions share the same horizontal inset.
 //!
 //! It opens centred, then keeps its top-left where it is, so a body that
 //! grows extends down and right; dragging the title row moves it, kept on
@@ -22,9 +19,9 @@
 //! last, with Cancel beside it and the alternates further left. Buttons are
 //! laid out left to right, so Tab follows reading order.
 
-use crate::bars;
-use crate::button::PushButton;
+use crate::button::{PushButton, paint_icon};
 use crate::chrome::Chrome;
+use crate::icons::Icon;
 use crate::tooltip::TooltipResponse;
 use egui::{
     Align2, Area, Color32, Context, Id, Key, Label, Modal, Modifiers, Order, Pos2, Rangef,
@@ -235,7 +232,23 @@ impl Dialog {
             mut choices,
             enabled,
         } = self;
-        let tokens = Chrome::of(ctx).style;
+        let chrome = Chrome::of(ctx);
+        let tokens = &chrome.style;
+        let pad = tokens.space_md as i8;
+        let scale = crate::ui_scale::of(ctx);
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .inner_margin(egui::Margin {
+                left: pad,
+                right: pad,
+                top: 0,
+                bottom: pad,
+            })
+            .fill(chrome.palette.card)
+            .stroke(egui::Stroke::new(
+                tokens.hairline_width as f32,
+                chrome.palette.card_border,
+            ))
+            .corner_radius(tokens.radius_xs);
         let mut width = width.unwrap_or(Rangef {
             min: tokens.dialog_min_width as f32,
             max: tokens.dialog_max_width as f32,
@@ -257,28 +270,27 @@ impl Dialog {
             Some(at) => area.fixed_pos(at),
             None => area.anchor(
                 Align2::CENTER_CENTER,
-                Vec2::new(
-                    0.0,
-                    crate::chrome::Chrome::of(ctx).style.dialog_centre_drop as f32,
-                ),
+                Vec2::new(0.0, tokens.dialog_centre_drop as f32),
             ),
         };
         let os = ctx.os();
         // Read before the body draws: a text or value field gives up focus
         // on Enter without consuming it, so after the body nothing looks
         // focused and the key would run the default button too.
-        let focused_before = ctx.memory(|m| m.focused()).is_some();
+        let focused_before = ctx.memory(|m| m.focused());
         let mut chosen = None;
         let mut buttons = Vec::new();
         let mut button_ids = Vec::new();
         let mut title_drag = Vec2::ZERO;
-        // Craft's ruled dialog uses the regular compact inset.
-        let mut frame = egui::Frame::popup(&ctx.global_style());
-        frame.inner_margin = egui::Margin::same(Chrome::of(ctx).style.space_md as i8);
+        let mut close_clicked = false;
         let modal = Modal::new(id)
-            .frame(frame)
             .area(area)
-            .backdrop_color(Color32::TRANSPARENT)
+            .frame(frame)
+            .backdrop_color(if enabled {
+                chrome.palette.scrim
+            } else {
+                Color32::TRANSPARENT
+            })
             .show(ctx, |ui| {
                 if !enabled {
                     ui.disable();
@@ -288,45 +300,40 @@ impl Dialog {
                     ui.set_min_width(width.min);
                     ui.set_max_width(width.max);
                 }
-                let font = crate::fonts::bound(
-                    ui.ctx(),
-                    crate::fonts::heading(
-                        crate::chrome::Chrome::of(ctx).style.dialog_title_size as f32,
-                    ),
+                // The title spans the measured body, including a resized chooser.
+                let title_font = crate::fonts::bound(
+                    ctx,
+                    crate::fonts::heading(tokens.dialog_title_size as f32),
                 );
-                let ink = Chrome::of(ui.ctx()).palette.text;
-                let title = ui
-                    .add(Label::new(RichText::new(&title).font(font).color(ink)).selectable(false));
-                let row =
-                    egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), title.rect.y_range());
-                title_drag = ui
-                    .interact(row, id.with("title"), Sense::drag())
-                    .drag_delta();
-                // Set the ruled header's spacing independently of the body layout.
-                ui.add_space(crate::chrome::Chrome::of(ctx).style.dialog_above_rule as f32);
-                bars::hairline(ui);
-                ui.add_space(
-                    crate::chrome::Chrome::of(ctx).style.dialog_below_rule as f32
-                        - ui.spacing().item_spacing.y,
-                );
-                // Reserve the title, rules, buttons and modal margins before
+                // The installed token already includes accessibility and interface scaling.
+                let line_height = ui.fonts_mut(|fonts| fonts.row_height(&title_font));
+                let title_height = (design::family::style::DIALOG_TITLE_HEIGHT
+                    * scale.density as f32)
+                    .max(line_height + f32::from(pad));
+                let (_, title_slot) = ui.allocate_space(egui::vec2(0.0, title_height));
+                let region_gap = (tokens.space_md + tokens.space_sm) as f32;
+                ui.add_space(region_gap - ui.spacing().item_spacing.y);
+                // Reserve the title, wrapped footer and modal margins before
                 // sizing the body. A small viewport must clamp both bounds:
                 // egui::Resize cannot accept a minimum above its maximum.
                 let body_max = if compact {
                     let footer = if choices.is_empty() {
                         0.0
                     } else {
-                        tokens.dialog_above_buttons as f32 + Footer::measure(ui, &choices).height()
+                        region_gap + Footer::measure(ui, &choices).height()
                     };
-                    let header = title.rect.height()
-                        + tokens.dialog_above_rule as f32
-                        + tokens.dialog_below_rule as f32;
-                    (ctx.content_rect().size() - egui::vec2(32.0, header + footer + 48.0))
-                        .max(Vec2::ZERO)
+                    let vertical = title_height + region_gap + footer + f32::from(pad);
+                    (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0)).max(Vec2::ZERO)
                 } else {
                     Vec2::INFINITY
                 };
                 let body = |ui: &mut Ui| {
+                    let mut font = egui::TextStyle::Body.resolve(ui.style());
+                    font.size = design::family::style::DIALOG_BODY_SIZE * scale.text_scale as f32;
+                    ui.style_mut()
+                        .text_styles
+                        .insert(egui::TextStyle::Body, font);
+                    ui.spacing_mut().item_spacing.y = tokens.space_sm as f32;
                     if compact {
                         egui::ScrollArea::both()
                             .id_salt(id.with("compact-body"))
@@ -360,9 +367,14 @@ impl Dialog {
                     None => body(ui),
                 };
                 if !choices.is_empty() {
-                    ui.add_space(crate::chrome::Chrome::of(ctx).style.dialog_above_buttons as f32);
+                    ui.add_space(region_gap - ui.spacing().item_spacing.y);
                     chosen = button_row(ui, &choices, os, &mut buttons, &mut button_ids);
                 }
+                let row = egui::Rect::from_min_max(
+                    egui::pos2(ui.min_rect().left() - f32::from(pad), title_slot.top()),
+                    egui::pos2(ui.min_rect().right() + f32::from(pad), title_slot.bottom()),
+                );
+                (title_drag, close_clicked) = title_strip(ui, id, row, &title, title_font, &chrome);
                 inner
             });
         let rect = modal.response.rect;
@@ -376,16 +388,29 @@ impl Dialog {
         ctx.data_mut(|d| d.insert_temp(id, place));
 
         let mut dismissed = false;
-        if enabled && chosen.is_none() && modal.is_top_modal && !modal.any_popup_open {
+        if enabled && modal.is_top_modal && !modal.any_popup_open {
             let find = |role: Role| {
                 choices.iter().position(|c| {
                     c.role == role && c.enabled && (role != Role::Default || !c.destructive)
                 })
             };
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            // egui can report a focused click without consuming the key.
+            // Consume the title action before considering the footer default.
+            let close_key = focused_before == Some(id.with("close"))
+                && ctx.input_mut(|i| {
+                    let enter = i.consume_key(Modifiers::NONE, Key::Enter);
+                    let space = i.consume_key(Modifiers::NONE, Key::Space);
+                    enter || space
+                });
+            if close_clicked
+                || close_key
+                || (chosen.is_none()
+                    && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)))
+            {
                 chosen = find(Role::Cancel);
                 dismissed = chosen.is_none();
-            } else if !focused_before
+            } else if chosen.is_none()
+                && focused_before.is_none()
                 && ctx.memory(|m| m.focused().is_none())
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
             {
@@ -401,6 +426,74 @@ impl Dialog {
             button_ids,
         }
     }
+}
+
+// Adapted from craft-libs crates/ui-panels/src/dialog/frame.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+fn title_strip(
+    ui: &mut Ui,
+    id: Id,
+    row: egui::Rect,
+    title: &str,
+    font: egui::FontId,
+    chrome: &Chrome,
+) -> (Vec2, bool) {
+    let p = &chrome.palette;
+    let edge = chrome.style.hairline_width as u8;
+    let radius = chrome.style.radius_xs.saturating_sub(edge);
+    let corners = egui::CornerRadius {
+        nw: radius,
+        ne: radius,
+        sw: 0,
+        se: 0,
+    };
+    ui.painter().rect_filled(row, corners, p.chrome);
+    let close_rect = egui::Rect::from_min_max(
+        egui::pos2((row.right() - row.height()).max(row.left()), row.top()),
+        row.right_bottom(),
+    );
+    let drag_rect = egui::Rect::from_min_max(row.min, close_rect.left_bottom());
+    let drag = ui.interact(drag_rect, id.with("title"), Sense::DRAG);
+    let close = ui.interact(close_rect, id.with("close"), Sense::click());
+    let label = crate::strings::own("window-close");
+    close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
+
+    let inset = (chrome.style.space_md as f32).min(drag_rect.width() / 2.0);
+    let mut heading = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(drag_rect.shrink2(egui::vec2(inset, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    heading.add(
+        Label::new(RichText::new(title).font(font).color(p.text))
+            .truncate()
+            .selectable(false),
+    );
+
+    let ink = if close.hovered() || close.is_pointer_button_down_on() {
+        ui.painter().rect_filled(
+            close_rect,
+            egui::CornerRadius {
+                ne: radius,
+                ..egui::CornerRadius::ZERO
+            },
+            p.caption_close,
+        );
+        p.caption_close_text
+    } else {
+        p.icon
+    };
+    paint_icon(
+        ui,
+        Icon::X,
+        close_rect.center(),
+        chrome.metrics.caption_glyph,
+        ink,
+    );
+    if close.has_focus() && close.enabled() {
+        crate::button::focus_ring(ui, close_rect, f32::from(radius), chrome);
+    }
+    (drag.drag_delta(), close.clicked())
 }
 
 struct Footer {

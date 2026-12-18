@@ -5,9 +5,9 @@
 //!
 //! [`group`] draws a section straight on the pane's background, the same
 //! in every style: no card, no border, no rounded corners, no pill fills
-//! (Mark, 2026-10-23: a flat pane without border clutter). A 24 pt header
-//! holds the tab titles as text, left-aligned (the selected or hovered one
-//! in `text`, the rest `text_dim`), then the body 6 pt below. The section
+//! (Mark, 2026-10-23: a flat pane without border clutter). A multi-tab
+//! header marks the selected tab with the scheme accent and keeps the
+//! overflow chooser at the reading end. The section
 //! keeps its view state (the selected tab, whether it is collapsed) in the
 //! context under its id. [`group_with_actions`] puts the caller's actions
 //! in the header instead, with the panel menu (three dots) at its right.
@@ -119,7 +119,15 @@ fn widths(
                 + pad
         })
         .collect();
-    tabs::fit(&naturals, minimum, room, Some(selected))
+    let fit = tabs::fit(&naturals, minimum, room, Some(selected));
+    // The shared fitter reserves the default chevron on overflow. Account
+    // for any extra width in the installed theme without taxing a row that fits.
+    let extra = tabs::chevron_of(ui.ctx()) - crate::style::default_tokens().tabs_chevron as f32;
+    if fit.overflows() && extra > 0.0 {
+        tabs::fit(&naturals, minimum, room - extra, Some(selected))
+    } else {
+        fit
+    }
 }
 
 /// A group as a plain section on the pane's own background: no card, no
@@ -181,13 +189,14 @@ fn section<R>(
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         let width = ui.available_width();
-        let (header, header_response) = ui.allocate_exact_size(
-            vec2(
-                width,
-                crate::chrome::Chrome::of(ui.ctx()).style.panel_header as f32,
-            ),
-            Sense::hover(),
-        );
+        let tokens = &chrome.style;
+        let tabbed = tabs.len() > 1;
+        let height = if tabbed {
+            design::family::style::PANEL_TAB_HEIGHT * crate::ui_scale::of(ui.ctx()).density as f32
+        } else {
+            tokens.panel_header as f32
+        };
+        let (header, header_response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let card_top = header.top() - f32::from(margin.top);
         let band = Rect::from_x_y_ranges(
             header.x_range(),
@@ -197,31 +206,46 @@ fn section<R>(
         if handle.double_clicked() {
             state.collapsed = !state.collapsed;
         }
-        let font = crate::fonts::bound(
-            ui.ctx(),
-            crate::fonts::medium(crate::chrome::Chrome::of(ui.ctx()).style.panel_pill_size as f32),
-        );
+        let font = if tabbed {
+            crate::fonts::bound(ui.ctx(), FontId::proportional(tokens.tabs_pro_size as f32))
+        } else {
+            crate::fonts::bound(
+                ui.ctx(),
+                crate::fonts::medium(tokens.panel_pill_size as f32),
+            )
+        };
         let room = if dots {
-            width
-                - crate::chrome::Chrome::of(ui.ctx()).style.panel_ellipsis as f32
-                - crate::chrome::Chrome::of(ui.ctx()).style.panel_ellipsis_gap as f32
-        } else if tabs.len() > 1 {
-            // Room for the overflow chevron after the last tab that fits.
-            width - tabs::chevron_of(ui.ctx())
+            width - tokens.panel_ellipsis as f32 - tokens.panel_ellipsis_gap as f32
         } else {
             width
+        };
+        // Adapted from craft-libs crates/ui-widgets/src/tabs/tab.rs @60f7753d93f0093503759d4dd3900073106fa601
+        // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+        let inset = if tabbed {
+            2.0 * tokens.field_padding_x as f32
+        } else {
+            0.0
+        };
+        let pad = if tabbed {
+            2.0 * inset
+        } else {
+            tokens.panel_pill_pad as f32
         };
         let fit = widths(
             ui,
             tabs,
             &font,
-            crate::chrome::Chrome::of(ui.ctx()).style.panel_pill_pad as f32
-                + crate::chrome::Chrome::of(ui.ctx()).style.panel_pill_gap as f32,
-            crate::chrome::Chrome::of(ui.ctx()).style.panel_pill_min as f32
-                + crate::chrome::Chrome::of(ui.ctx()).style.panel_pill_gap as f32,
+            pad,
+            tokens.panel_pill_min as f32,
             room,
             state.selected,
         );
+        let overflow_width = if fit.overflows() {
+            tabs::chevron_of(ui.ctx()).clamp(0.0, room.max(0.0))
+        } else {
+            0.0
+        };
+        let tab_end = header.left() + room.max(0.0) - overflow_width;
         let mut x = header.left();
         let mut hidden = Vec::new();
         for (index, (name, width)) in tabs.iter().zip(&fit.widths).enumerate() {
@@ -229,35 +253,43 @@ fn section<R>(
                 hidden.push((index, (*name).to_owned()));
                 continue;
             };
-            let rect = Rect::from_min_size(
-                pos2(x, header.top()),
-                vec2(
-                    width - crate::chrome::Chrome::of(ui.ctx()).style.panel_pill_gap as f32,
-                    crate::chrome::Chrome::of(ui.ctx()).style.panel_header as f32,
-                ),
-            );
-            x += width;
+            // A very narrow header may have less room than even the selected tab's floor.
+            let end = (x + width).min(tab_end);
+            if end <= x {
+                hidden.push((index, (*name).to_owned()));
+                continue;
+            }
+            let rect = Rect::from_min_max(pos2(x, header.top()), pos2(end, header.bottom()));
+            x = end;
             let response = ui.interact(rect, id.with(("pill", index)), Sense::click());
             let selected = index == state.selected;
             response.widget_info(|| {
-                WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, name)
+                WidgetInfo::selected(
+                    if tabbed { Role::Tab } else { Role::Button },
+                    ui.is_enabled(),
+                    selected,
+                    name,
+                )
             });
-            let (galley, cut) = tabs::label(
-                ui,
-                name,
-                font.clone(),
-                rect.width(),
-                crate::chrome::Chrome::of(ui.ctx()).style.panel_pill_pad as f32,
-            );
+            let label_rect = rect.shrink2(vec2(inset.min(rect.width() / 2.0), 0.0));
+            let (galley, cut) = tabs::label(ui, name, font.clone(), label_rect.width(), 0.0);
             let ink = if selected || response.hovered() {
                 p.text
             } else {
                 p.text_dim
             };
-            // Left-aligned in its slot, so a lone title reads as a heading.
-            let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0)
+            let at = pos2(label_rect.left(), rect.center().y - galley.size().y / 2.0)
                 .round_to_pixels(ui.pixels_per_point());
             ui.painter().galley(at, galley, ink);
+            if tabbed && selected {
+                let thickness = tokens.tabs_progress as f32;
+                let underline = Rect::from_min_max(
+                    pos2(label_rect.left(), rect.bottom() - thickness),
+                    label_rect.right_bottom(),
+                );
+                ui.painter()
+                    .rect_filled(underline, tokens.square_radius, p.accent);
+            }
             let response = if cut {
                 response.with_tooltip(*name)
             } else {
@@ -265,13 +297,10 @@ fn section<R>(
             };
             tab_input(&response, index, state);
         }
-        if fit.overflows() {
-            let rect = Rect::from_min_size(
+        if overflow_width > 0.0 {
+            let rect = Rect::from_min_max(
                 pos2(x, header.top()),
-                vec2(
-                    tabs::chevron_of(ui.ctx()),
-                    crate::chrome::Chrome::of(ui.ctx()).style.panel_header as f32,
-                ),
+                pos2((x + overflow_width).min(header.right()), header.bottom()),
             );
             if let Some(index) = tabs::chevron(ui, id.with("overflow"), rect, &hidden) {
                 state.selected = index;
