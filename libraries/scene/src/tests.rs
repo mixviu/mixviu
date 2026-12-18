@@ -145,7 +145,7 @@ fn list_row_fit_is_an_optional_boolean() {
     ))
     .unwrap();
     assert!(!tree.nodes["root"].ports.contains_key("row_fit"));
-    assert_eq!(tree.nodes["root"].ports["row_height"], json!(24));
+    assert_eq!(tree.nodes["root"].ports["row_height"].as_f64(), Some(24.0));
 }
 
 fn codes(document: &SceneDocument) -> Vec<String> {
