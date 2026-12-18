@@ -307,7 +307,10 @@ pub fn attach_lines(
             let visibility = state.dwell.pass(now, Some(response.id), pressed || down);
             let anchor = if at_pointer && visibility == Visibility::Visible {
                 *state.pointer_anchor.get_or_insert_with(|| {
-                    Rect::from_min_size(pointer.unwrap_or(response.rect.left_bottom()), Vec2::ZERO)
+                    pointer.map_or(response.rect, |pos| {
+                        let clearance = vec2(0.0, tokens::POINTER_CLEARANCE);
+                        Rect::from_min_max(pos - clearance, pos + clearance)
+                    })
                 })
             } else {
                 response.rect
@@ -316,6 +319,9 @@ pub fn attach_lines(
         } else {
             if state.dwell.subject == Some(response.id) {
                 state.dwell.pass(now, None, false);
+                // The subject left cleanly. Keep its timed grace through blank
+                // frames; the frame fence is only for a subject that disappeared.
+                state.frame = None;
             }
             None
         }
@@ -354,6 +360,92 @@ pub fn attach_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tooltip_frame(
+        ctx: &Context,
+        time: f64,
+        pointer: egui::Pos2,
+        at_pointer: bool,
+    ) -> Option<(String, Rect)> {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events: vec![egui::Event::PointerMoved(pointer)],
+                ..Default::default()
+            },
+            |ui| {
+                for (label, x) in [("First tip", 20.0), ("Second tip", 100.0)] {
+                    let rect = Rect::from_min_size(pos2(x, 0.0), vec2(40.0, 200.0));
+                    let response = ui.interact(rect, Id::unique(label), egui::Sense::hover());
+                    if at_pointer {
+                        response.with_pointer_tooltip(label);
+                    } else {
+                        response.with_tooltip(label);
+                    }
+                }
+            },
+        );
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        let mut card = None;
+        for clipped in &shapes {
+            match &clipped.shape {
+                egui::Shape::Rect(shape) => card = Some(shape.rect),
+                egui::Shape::Text(text)
+                    if ["First tip", "Second tip"].contains(&text.galley.text()) =>
+                {
+                    return Some((text.galley.text().to_owned(), card.unwrap()));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn with_tooltip_keeps_neighbour_grace_across_blank_frames() {
+        for blank_frames in [1, 3] {
+            let ctx = Context::default();
+            let first = pos2(40.0, 20.0);
+            let blank = pos2(80.0, 20.0);
+            let second = pos2(120.0, 20.0);
+            assert!(tooltip_frame(&ctx, 0.0, first, false).is_none());
+            assert!(tooltip_frame(&ctx, 0.1, first, false).is_none());
+            assert_eq!(
+                tooltip_frame(&ctx, 0.75, first, false).unwrap().0,
+                "First tip"
+            );
+            for offset in 0..blank_frames {
+                assert!(
+                    tooltip_frame(&ctx, 0.8 + f64::from(offset) * 0.05, blank, false).is_none()
+                );
+            }
+            assert_eq!(
+                tooltip_frame(&ctx, 1.0, second, false).unwrap().0,
+                "Second tip"
+            );
+            assert!(tooltip_frame(&ctx, 1.1, blank, false).is_none());
+            assert!(tooltip_frame(&ctx, 1.5, first, false).is_none());
+        }
+    }
+
+    #[test]
+    fn with_pointer_tooltip_clears_the_cursor_on_either_side() {
+        for (pointer, flips) in [(pos2(40.0, 30.0), false), (pos2(40.0, 190.0), true)] {
+            let ctx = Context::default();
+            assert!(tooltip_frame(&ctx, 0.0, pointer, true).is_none());
+            assert!(tooltip_frame(&ctx, 0.1, pointer, true).is_none());
+            let (_, card) = tooltip_frame(&ctx, 0.75, pointer, true).unwrap();
+            let clearance = if flips {
+                pointer.y - card.bottom()
+            } else {
+                card.top() - pointer.y
+            };
+            assert_eq!(clearance, tokens::POINTER_CLEARANCE);
+        }
+    }
 
     #[test]
     fn dwell_waits_then_hands_off_during_grace_and_dismisses_on_press() {
