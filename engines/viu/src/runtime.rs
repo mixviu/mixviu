@@ -536,11 +536,27 @@ impl State {
         snap: &edges::PanelSnapshot,
         active: bool,
     ) -> edges::PanelLayout {
+        self.panel_layout_for(
+            output,
+            edge,
+            snap,
+            active,
+            edge == edges::Edge::Right && self.notes_selected(output),
+        )
+    }
+
+    fn panel_layout_for(
+        &self,
+        output: &str,
+        edge: edges::Edge,
+        snap: &edges::PanelSnapshot,
+        active: bool,
+        notes: bool,
+    ) -> edges::PanelLayout {
         let gap = self
             .preferences
             .record(edge)
             .map_or(0, |r| r.preference.gap());
-        let notes = edge == edges::Edge::Right && self.notes_selected(output);
         let mut geometry = *snap;
         if notes {
             // Keep the notification card at its destination during the fade.
@@ -548,10 +564,11 @@ impl State {
         }
         let mut layout = edges::panel_layout(edge, &geometry, gap, active);
         if matches!(edge, edges::Edge::Left | edges::Edge::Right)
-            && (notes || self
-                .holds
-                .get(&(output.into(), edge.as_str().into()))
-                .is_some_and(|hold| hold.page.is_some()))
+            && (notes
+                || self
+                    .holds
+                    .get(&(output.into(), edge.as_str().into()))
+                    .is_some_and(|hold| hold.page.is_some()))
         {
             // Clear bars that sit over the usable area. A reserving bar's
             // inset already comes from the compositor, outside these margins.
@@ -561,8 +578,12 @@ impl State {
     }
 
     fn clear_overlay_bars(&self, output: &str, margin: &mut (i32, i32, i32, i32)) {
-        margin.0 = margin.0.saturating_add(self.bar_inset(output, edges::Edge::Top, true));
-        margin.2 = margin.2.saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
+        margin.0 = margin
+            .0
+            .saturating_add(self.bar_inset(output, edges::Edge::Top, true));
+        margin.2 = margin
+            .2
+            .saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
     }
 
     fn notes_selected(&self, output: &str) -> bool {
@@ -573,7 +594,10 @@ impl State {
         if !self.notes_selected(output) {
             return None;
         }
-        let snap = self.panels.get(&(output.into(), "right".into()))?.snapshot();
+        let snap = self
+            .panels
+            .get(&(output.into(), "right".into()))?
+            .snapshot();
         snap.mapped.then_some(snap)
     }
 
@@ -802,7 +826,9 @@ impl LayerProgram for Program {
                     .get(&(output.clone(), self.edge.clone()))
                     .and_then(|hold| hold.page.clone()),
                 if self.edge == "right" {
-                    state.notes_motion(&output).map_or(1.0, |snap| snap.visible_fraction)
+                    state
+                        .notes_motion(&output)
+                        .map_or(1.0, |snap| (snap.visible_fraction * 2.0).min(1.0))
                 } else {
                     1.0
                 },

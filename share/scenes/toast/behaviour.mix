@@ -154,7 +154,10 @@ fn model_of($note, $more)
     $line_shown[$j] = true
     $j = $j + 1
   end
-  return {id: $note.id, app: $note.app ?? "", summary: $summary, body: $body,
+  $app = $note.app ?? ""
+  if $app == "" then $app = "Notification" end
+  if $note.read != true then $app = $app .. " · New" end
+  return {id: $note.id, app: $app, summary: $summary, body: $body,
     summary_lines: $summary_lines, summary_shown: $summary_shown, summary_count: len($summary_wrapped),
     has_body: len($wrapped) > 0, lines: $lines, line_shown: $line_shown, line_count: len($wrapped),
     labels: $labels, shown: $shown,
@@ -185,6 +188,7 @@ fn refresh()
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
   $absorbed = $panel.ok and $panel.value.visible == true and $panel.value.target_fraction != 0 and $panel.value.page == "scene-notes"
   if $absorbed then $state.flash = nil end
+  $featured = if $absorbed and not $state.panel_visible then $state.shown_id else 0 end
   if $absorbed != $state.panel_visible then disarm() end
   $state.panel_visible = $absorbed
   $choice = $absorbed ? nil : pick($out.value, $state.flash, time())
@@ -194,6 +198,10 @@ fn refresh()
     $state.rendered = ""
     $state.shown_id = 0
     $state.actions = []
+    if $featured > 0 then
+      $r.call("scene-notes", "notes.feature", {id: $featured})
+      if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during hand-over") end
+    end
     if $state.visible then
       $state.visible = false
       return $r.call($ctx.host, "shell.toast.hide", {scene: $ctx.name})

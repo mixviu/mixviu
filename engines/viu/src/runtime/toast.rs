@@ -29,7 +29,12 @@ fn notes_geometry(
     let notes = state.store.scene("notes")?.tree();
     let mut window = mount::mount_config(notes)?;
     lengths.window(&mut window).ok()?;
-    let fit = state.panel_fit(output, "right", Some("notes".into()), window["w"].as_f64()? as f32);
+    let fit = state.panel_fit(
+        output,
+        "right",
+        Some("notes".into()),
+        window["w"].as_f64()? as f32,
+    );
     let width = state.fitted_thickness(output, "right", &fit) as u32;
     let length = |id: &str, port: &str| {
         let value = notes.nodes.get(id)?.ports.get(port)?;
@@ -46,13 +51,11 @@ fn notes_geometry(
         length("nh", "max_height")?,
         length("root", "gap")?,
     );
-    let edge = edges::Edge::Right;
-    let gap = state.preferences.record(edge).map_or(0, |r| r.preference.gap());
-    let mut snap = State::fresh_panel(&state.preferences, "right", state.output_geometry(output))
-        .snapshot();
-    snap.visible_fraction = 1.0;
-    let mut margin = edges::panel_layout(edge, &snap, gap, true).margin;
-    state.clear_overlay_bars(output, &mut margin);
+    let snap =
+        State::fresh_panel(&state.preferences, "right", state.output_geometry(output)).snapshot();
+    let mut margin = state
+        .panel_layout_for(output, edges::Edge::Right, &snap, true, true)
+        .margin;
     margin.0 += state.bar_reservation(output, edges::Edge::Top) as i32;
     margin.0 += bounds.top().round() as i32;
     margin.1 += width as i32 - bounds.right().round() as i32;
@@ -132,7 +135,10 @@ impl LayerProgram for ToastProgram {
         let candidate = content(&state, output);
         let handover = self.handovers.entry(output.into()).or_default();
         let notes = state.notes_motion(output).filter(|_| {
-            candidate.as_ref().or(handover.card.as_ref()).is_none_or(|card| card.name == "toast")
+            candidate
+                .as_ref()
+                .or(handover.card.as_ref())
+                .is_none_or(|card| card.name == "toast")
         });
         let absorbing = notes.is_some_and(|snap| snap.target_fraction > 0.0);
         let fraction = notes.map_or(0.0, |snap| snap.visible_fraction);
@@ -156,7 +162,9 @@ impl LayerProgram for ToastProgram {
         } else if handover.card.is_some() {
             handover.absorbing = false;
         }
-        handover.opacity = 1.0 - fraction;
+        // Let the notes surface reach full opacity beneath the toast before
+        // fading the toast itself. Closing uses the same curve in reverse.
+        handover.opacity = ((1.0 - fraction) * 2.0).min(1.0);
         if let Some(start) = handover.returning {
             let progress = (start.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0);
             handover.opacity = handover.opacity.min(progress);
@@ -164,9 +172,9 @@ impl LayerProgram for ToastProgram {
                 handover.returning = None;
             }
         }
-        if handover.returning.is_some() || notes.is_some_and(|snap| {
-            snap.visible_fraction != snap.target_fraction
-        }) {
+        if handover.returning.is_some()
+            || notes.is_some_and(|snap| snap.visible_fraction != snap.target_fraction)
+        {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         LayerPresentation {
@@ -174,7 +182,7 @@ impl LayerProgram for ToastProgram {
             exclusive_zone: Some(-1),
             size: handover.card.as_ref().map(|card| card.size),
             margin: handover.card.as_ref().map(|card| card.margin),
-            input_passthrough: absorbing,
+            input_passthrough: handover.absorbing,
             ..Default::default()
         }
     }
@@ -182,10 +190,7 @@ impl LayerProgram for ToastProgram {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
         let (look, look_revision) = {
             let state = self.state.lock().unwrap();
-            (
-                state.look.clone(),
-                state.look_revision,
-            )
+            (state.look.clone(), state.look_revision)
         };
         let Some(handover) = self.handovers.get(&output) else {
             return;
@@ -215,14 +220,15 @@ impl LayerProgram for ToastProgram {
         }
         let mut messages = Vec::new();
         entry.1.show(ui, &mut messages);
-        if let Some(error) = self.state.lock().unwrap().errors.get(&name) {
-            if crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor")) {
-                let _ = self.send.send(Outgoing::Fire(
-                    crate::dev_loop::scenes_service(),
-                    "scenes.editor.open".into(),
-                    json!({"scene":name}),
-                ));
-            }
+        if !handover.absorbing
+            && let Some(error) = self.state.lock().unwrap().errors.get(&name)
+            && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
+        {
+            let _ = self.send.send(Outgoing::Fire(
+                crate::dev_loop::scenes_service(),
+                "scenes.editor.open".into(),
+                json!({"scene":name}),
+            ));
         }
         for message in messages.into_iter().filter(|_| !handover.absorbing) {
             if let Some((to, command, mut body)) = view::event_of(&message) {
@@ -354,22 +360,32 @@ mod tests {
         let lengths = viu::lengths::Lengths::new(&view.theme().style());
         for requested in [380., 440., 512.] {
             state.fit_panel("test", "right", Some("notes".into()), 380.);
-            state.panel("test", "right").restore_thickness(requested).unwrap();
+            state
+                .panel("test", "right")
+                .restore_thickness(requested)
+                .unwrap();
             let snap = state.panel("test", "right").snapshot();
             let right = state.panel_layout("test", edges::Edge::Right, &snap, true);
             let (width, margin) = notes_geometry(&state, "test", &lengths).unwrap();
-            let rect = egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(requested, 700.),
-            );
-            ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
-                let (area, _) = crate::panels::inner_edge("right", ui.max_rect());
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-                view.show(&mut child, &mut Vec::new());
-            }).drop_without_applying_deltas();
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(requested, 700.));
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    let (area, _) = crate::panels::inner_edge("right", ui.max_rect());
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                    view.show(&mut child, &mut Vec::new());
+                },
+            )
+            .drop_without_applying_deltas();
             let row = view.layout().instances["n_list"]["1"];
             let toast_right = requested - (margin.1 - right.margin.1) as f32;
-            assert!((toast_right - row.right()).abs() <= 1.0, "{row:?}, right={toast_right}");
+            assert!(
+                (toast_right - row.right()).abs() <= 1.0,
+                "{row:?}, right={toast_right}"
+            );
             assert!((toast_right - width as f32 - row.left()).abs() <= 1.0);
             assert!(((margin.0 - right.margin.0) as f32 - row.top()).abs() <= 1.0);
         }
