@@ -27,7 +27,7 @@ try
   -- Now event-driven: read on bus.connected and on each wallpaper hint, in a
   -- worker job; one read in flight, a hint during it reads once more after.
   $core=require("core.mix")
-  $settings={binding:{instance:env("MIX_INSTANCE","desktop"),profile:"default"},busy:false,again:false,serial:0,applied:nil,error:nil}
+  $settings={binding:{instance:env("MIX_INSTANCE","desktop"),profile:"default"},busy:false,again:false,retargeted:false,serial:0,applied:nil,error:nil}
   fn settings_read($st)
     if $st.busy then $st.again=true;return $st end
     $st.serial=$st.serial+1
@@ -253,7 +253,12 @@ try
     if type($d.tag.owner)=="map" and $d.tag.owner.kind=="settings" then
       $settings.busy=false
       $got=if $d.rc==0 then ($d.body.results ?? [])[0] else nil end
-      if $got==nil or $got.rc!=0 then $settings.error="settingsd: "..($got.message ?? "settings.get failed")
+      $wrong=$got!=nil and $got.rc!=0 and type($got.body)=="map" and $got.body.status=="wrong_target"
+      if $wrong and not $settings.retargeted and type($got.body.binding)=="map" and ($got.body.binding.profile ?? "")=="default" and type($got.body.binding.instance)=="string" then
+        -- settingsd names the binding it serves (as prefs and session.mix do,
+        -- retarget once): backdrop@N has no MIX_INSTANCE, so it asks "desktop".
+        $settings.binding=$got.body.binding;$settings.retargeted=true;$settings.again=true;$settings.error=nil
+      elif $got==nil or $got.rc!=0 then $settings.error="settingsd: "..($got.message ?? json_encode($got.body ?? "settings.get failed"))
       else
         try
           $doc=$core.settings_document($got.body.values ?? {})
