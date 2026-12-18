@@ -28,7 +28,7 @@ bus = { workspace = true, features = ["native"] }
 buildinfo.workspace = true
 config.workspace = true
 logging.workspace = true
-mix = { workspace = true, features = ["json", "regex", "toml", "datetime", "url", "crypto"] }
+mix = { workspace = true, features = ["json", "regex", "toml", "datetime", "url", "crypto", "manual"] }
 serde_json.workspace = true
 serde.workspace = true
 schemars.workspace = true
