@@ -9,6 +9,9 @@ use serde_json::Value;
 pub const MENU_PRESET: &str = "menu";
 pub const MENU_DURATION_S: f64 = 0.080;
 
+/// Upper frequency for a continuously pulsing scene node.
+pub const MAX_PULSE_HZ: f64 = 3.0;
+
 /// Paint effects supported by the externally clocked scene painter. Unlike
 /// lifecycle entrances these may require clipping or a text/vector filter.
 /// `legacy-*` is an internal deck-host namespace for frozen sting playback,

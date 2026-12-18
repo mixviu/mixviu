@@ -569,13 +569,13 @@ check($off.show_label and $off.label == "Shutdown", "power button without an ico
 $topbar_model = json_parse(header(read_file($root .. "/share/scenes/topbar/scene.mix"), "model"))
 check(deep_eq($models.topbar_bus_activity({}), $topbar_model.bus_activity), "Bus light starts with the idle model")
 check(deep_eq($models.topbar_bus_activity({level: "future", rate: 12}),
-  {color: "panel.muted", tip: {title: "Bus: idle (12 msg/s)"}}), "Bus light falls back to idle for an unknown level")
+  {color: "panel.muted", opacity: 0.55, pulse_hz: 0, tip: {title: "Bus: idle (12 msg/s)"}}), "Bus light falls back to idle for an unknown level")
 check(deep_eq($models.topbar_bus_activity({level: "idle", rate: 2}),
-  {color: "panel.muted", tip: {title: "Bus: idle (2 msg/s)"}}), "Bus light shows the measured idle rate")
+  {color: "panel.muted", opacity: 0.55, pulse_hz: 0, tip: {title: "Bus: idle (2 msg/s)"}}), "Bus light stays steady and dim at idle")
 check(deep_eq($models.topbar_bus_activity({level: "low", rate: 13}),
-  {color: "panel.accent-fill", tip: {title: "Bus: active (13 msg/s)"}}), "Bus light shows low as active")
+  {color: "panel.accent", opacity: 1, pulse_hz: 0.75, tip: {title: "Bus: active (13 msg/s)"}}), "Bus light pulses slowly when active")
 check(deep_eq($models.topbar_bus_activity({level: "busy", rate: 87}),
-  {color: "panel.accent", tip: {title: "Bus: busy (87 msg/s)"}}), "Bus light shows busy with the stronger accent role")
+  {color: "panel.danger", opacity: 1, pulse_hz: 3, tip: {title: "Bus: busy (87 msg/s)"}}), "Bus light pulses quickly with the danger role when busy")
 for each $k in ["apps", "term", "files", "shot", "settings", "restart", "poweroff"]
   check($topbar_model[$k].has_icon and $topbar_model[$k].icon != "", "top bar " .. $k .. " has an icon before behaviour starts")
 end

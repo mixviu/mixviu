@@ -2,10 +2,10 @@ use super::*;
 #[test]
 fn bound_motion_values_are_typed_and_revalidated() {
     let mut document = doc(
-        "root: {widget: \"text\", text: \"Bound\", offset: \"= $model.offset\", enter: \"= $model.enter\", transition: \"= $model.transition\"}",
+        "root: {widget: \"text\", text: \"Bound\", offset: \"= $model.offset\", enter: \"= $model.enter\", transition: \"= $model.transition\", pulse_hz: \"= $model.pulse_hz\"}",
     );
     document.model = Some(
-        serde_json::json!({"offset":[4,8],"enter":{"preset":"up","stagger_ms":40},"transition":{"prop":"offset","ms":160}}),
+        serde_json::json!({"offset":[4,8],"enter":{"preset":"up","stagger_ms":40},"transition":{"prop":"offset","ms":160},"pulse_hz":0.75}),
     );
     let resolved = resolve(&document).unwrap();
     assert_eq!(
@@ -13,6 +13,7 @@ fn bound_motion_values_are_typed_and_revalidated() {
         serde_json::json!([4., 8.])
     );
     assert!(resolved.nodes["root"].ports.contains_key("enter"));
+    assert_eq!(resolved.nodes["root"].ports["pulse_hz"], 0.75);
     let port = crate::schema::port_for("text", "offset");
     assert!(crate::bindings::coerce_port(&serde_json::json!([1]), port).is_err());
     assert!(crate::bindings::coerce_port(&serde_json::json!(["x", 2]), port).is_err());
@@ -28,7 +29,7 @@ fn bound_motion_values_are_typed_and_revalidated() {
 fn motion_ports_validate_without_changing_defaults() {
     let base = doc("root: {widget: \"text\", text: \"still\"}");
     let resolved = resolve(&base).unwrap();
-    for port in ["enter", "exit", "motion", "transition", "opacity", "offset"] {
+    for port in ["enter", "exit", "motion", "transition", "opacity", "offset", "pulse_hz"] {
         assert!(!resolved.nodes["root"].ports.contains_key(port));
         assert!(describe("text").unwrap().iter().any(|p| p.path == port));
     }
@@ -38,6 +39,7 @@ fn motion_ports_validate_without_changing_defaults() {
         "transition: {prop: \"opacity\", ms: 120, ease: {kind: \"ease_out\"}}, opacity: 0.5",
         "transition: [{prop: \"offset\", ms: 0}, {prop: \"background\", ms: 60}], offset: [-4, 2]",
         "motion: false",
+        "pulse_hz: 3",
     ] {
         assert!(
             resolve(&doc(&format!(
@@ -62,6 +64,8 @@ fn motion_ports_validate_without_changing_defaults() {
         "offset: [1, \"x\"]",
         "opacity: 2",
         "opacity: -0.5",
+        "pulse_hz: -1",
+        "pulse_hz: 4",
     ] {
         assert!(
             resolve(&doc(&format!(
