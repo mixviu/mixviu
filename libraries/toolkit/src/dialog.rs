@@ -441,7 +441,7 @@ fn title_strip(
         row.right_bottom(),
     );
     let drag_rect = egui::Rect::from_min_max(row.min, close_rect.left_bottom());
-    let drag = ui.interact(drag_rect, id.with("title"), Sense::drag());
+    let drag = ui.interact(drag_rect, id.with("title"), Sense::DRAG);
     let close = ui.interact(close_rect, id.with("close"), Sense::click());
     let label = crate::strings::own("window-close");
     close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));

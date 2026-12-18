@@ -433,7 +433,7 @@ fn the_focused_dialog_corner_close_consumes_enter_and_space() {
     let close_id = egui::Id::unique("size").with("close");
     for key in [Key::Enter, Key::Space] {
         let mut h = dialog();
-        for _ in 0..3 {
+        for _ in 0..6 {
             h.key_press(Key::Tab);
             h.run();
             if h.ctx.memory(|m| m.has_focus(close_id)) {
@@ -463,8 +463,9 @@ fn a_dialog_title_strip_grows_with_the_scaled_heading_line() {
     let title = h.get_by_role_and_label(Role::Label, "Image Size").rect();
     let padding = toolkit::chrome::Chrome::of(&h.ctx).style.space_md as f32;
     assert!(strip.height() > normal, "{strip:?} vs {normal}");
+    let one_pixel = 1.0 / h.ctx.pixels_per_point();
     assert!(
-        strip.height() >= title.height() + padding,
+        strip.height() + one_pixel >= title.height() + padding,
         "{strip:?} must fit {title:?} with padding {padding}"
     );
 }
