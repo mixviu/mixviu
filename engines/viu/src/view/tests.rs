@@ -1042,12 +1042,13 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
         let original = include_str!("../../../../share/scenes/toast/scene.mix");
         let old_model = original.lines().find(|s| s.starts_with("model: ")).unwrap();
         let source = original.replace(old_model, &format!("model: {model}"));
-        // The behaviour's exact line boxes, gaps and two 14px insets.
-        let height = 28 + 24 + 6 + 20 + 6 + 18 * lines + 2 * (lines - 1) + 6 + 24;
+        let padding = design::collection::COMPACT.pad;
+        // The behaviour's exact line boxes, gaps and collection insets.
+        let height = 2 * padding as usize + 24 + 6 + 20 + 6 + 18 * lines + 2 * (lines - 1) + 6 + 24;
         let rt = runtime(&source, (360, height as u32));
         let action = rect_of(&rt, "t_actions");
         assert!(
-            (height as f32 - action.bottom() - 14.0).abs() <= 1.0,
+            (height as f32 - action.bottom() - padding).abs() <= 1.0,
             "lines={lines} height={height} action={action:?}"
         );
         let close = rect_of(&rt, "t_close");

@@ -6,8 +6,8 @@ window: {"chrome":false,"edge":"right","kind":"edge","title":"Notifications","w"
 model: {"count":0,"empty":true,"rows":[],"older":false,"newer":false}
 ---
 ```mix
-root: {"background":"panel.background","enter":"menu","exit":"menu","children":["nh","n_empty","n_list","n_pager"],"scroll":true,"fill":true,"gap":10,"padding":"design.panel_card_inset","widget":"column"}
-nh: {"align":"center","children":["nh_t","nh_fill","nh_clear"],"gap":8,"widget":"row"}
+root: {"background":"panel.background","motion":false,"children":["nh","n_empty","n_list","n_pager"],"scroll":true,"fill":true,"gap":"design.panel_section_gap","padding":"design.panel_card_inset","widget":"column"}
+nh: {"align":"center","children":["nh_t","nh_fill","nh_clear"],"gap":8,"min_height":"design.menu_row_height","max_height":"design.menu_row_height","shrink":0,"widget":"row"}
 nh_t: {"bold":true,"color":"panel.foreground","size":18,"text":"Notifications","widget":"text"}
 nh_fill: {"widget":"spacer"}
 nh_clear: {"align":"center","background":"panel.raised","children":["nh_clear_t"],"height":"design.menu_row_height","hover":"panel.hover","justify":"center","on_click":"notes_clear","context_menu":[{"label":"Clear all","id":"notes_clear"}],"padding":"design.menu_row_padding_x","widget":"row"}
@@ -19,12 +19,11 @@ n_newer_t: {"color":"panel.foreground","size":"design.notes_pager_label","text":
 n_older: {"align":"center","background":"panel.raised","children":["n_older_t"],"height":"design.notes_pager_height","hidden":"= not $model.older","hover":"panel.hover","on_click":"notes_older","padding":"design.panel_section_gap","radius":"design.panel_action_radius","widget":"row"}
 n_older_t: {"color":"panel.foreground","size":"design.notes_pager_label","text":"Older","widget":"text"}
 n_row: {"on_click":"note_body","context_menu":[{"label":"Dismiss notification","id":"note_close"}],"align":"center","background":"panel.raised","children":["n_col"],"gap":"design.collection_gap","hover":"panel.hover","padding":"design.collection_padding","radius":"design.collection_radius","widget":"row"}
-n_col: {"children":["n_head","n_sum","n_body","n_buttons"],"fill":true,"gap":2,"widget":"column"}
-n_buttons: {widget:"row",align:"center",gap:8,hidden:"= not $item.shown[0]",children:["n_buttons_fill","n_button0","n_button1","n_button2","n_button3"]}
-n_buttons_fill: {widget:"spacer"}
+n_col: {"children":["n_head","n_sum","n_body","n_buttons"],"fill":true,"gap":"design.panel_card_gap","widget":"column"}
+n_buttons: {widget:"row",align:"center",justify:"end",wrap:true,gap:8,hidden:"= not $item.shown[0]",children:["n_button0","n_button1","n_button2","n_button3"]}
 n_app: {"color":"panel.muted","elide":true,"size":"design.collection_caption","text":"= $item.cells[0]","widget":"text"}
-n_sum: {"bold":true,"color":"panel.foreground","elide":true,"size":"design.collection_text","text":"= $item.cells[1]","widget":"text"}
-n_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"size":"design.collection_text","text":"= $item.cells[2]","widget":"text"}
+n_sum: {"bold":true,"color":"panel.foreground","elide":true,"height":20,"hidden":"= $item.cells[1] == ''","size":"design.collection_text","text":"= $item.cells[1]","widget":"text"}
+n_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"hidden":"= $item.cells[2] == ''","line_height":18,"size":"design.collection_text","text":"= $item.cells[2]","widget":"text"}
 n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":"design.collection_caption","text":"No notifications","widget":"text"}
 n_head: {widget:"row",align:"center",gap:8,min_height:"design.interact",max_height:"design.interact",shrink:0,children:["n_app","n_head_fill","n_dismiss"]}
 n_head_fill: {widget:"spacer"}

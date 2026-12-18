@@ -480,7 +480,12 @@ fn furniture_colour_ports_and_expression_literals_are_semantic() {
     for source in FURNITURE {
         let doc = scene::parse(source).unwrap();
         assert_eq!(
-            doc.nodes["root"].ports["background"], "panel.background",
+            doc.nodes["root"].ports["background"],
+            if doc.name == "toast" {
+                "panel.raised"
+            } else {
+                "panel.background"
+            },
             "{}",
             doc.name
         );
