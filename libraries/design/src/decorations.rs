@@ -7,6 +7,11 @@ use std::sync::{Arc, OnceLock};
 
 use crate::{ActionsPlace, Decorations, RequestedDecorations};
 
+// Adapted from craft-libs crates/ui-shell/src/shell/caption_button.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+/// Offset of the two squares of the Windows-style restore glyph.
+pub const CAPTION_RESTORE_OFFSET: f32 = 3.0;
+
 /// Desktops which keep the house title bar even with the decoration global.
 pub const CLIENT_SIDE_DESKTOPS: &[&str] = &["Mix", "MixOS"];
 

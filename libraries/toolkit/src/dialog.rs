@@ -260,7 +260,8 @@ impl Dialog {
         let mut buttons = Vec::new();
         let mut button_ids = Vec::new();
         let mut title_drag = Vec2::ZERO;
-        let mut frame = egui::Frame::popup(&ctx.style());
+        // Craft's ruled dialog uses the regular compact inset.
+        let mut frame = egui::Frame::popup(&ctx.global_style());
         frame.inner_margin = egui::Margin::same(Chrome::of(ctx).style.space_md as i8);
         let modal = Modal::new(id)
             .frame(frame)

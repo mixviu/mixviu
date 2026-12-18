@@ -2767,7 +2767,7 @@ fn inline_choices(
                     if row["presentation"] == "radio" {
                         toolkit::toggle::radio(ui, selected, text(item, "label"))
                     } else {
-                        ui.add(egui::Button::selectable(selected, text(item, "label")))
+                        toolkit::tabs::segment(ui, selected, text(item, "label"))
                     }
                 })
                 .inner;

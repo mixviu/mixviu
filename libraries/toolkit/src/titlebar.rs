@@ -950,7 +950,7 @@ pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome
         ui.scope_id().with(("toolkit-caption", key)),
         Sense::CLICK,
     );
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, response.enabled(), &name));
     let p = &chrome.palette;
     let pressed = response.is_pointer_button_down_on();
     let hovered = response.hovered() || pressed;
@@ -984,9 +984,9 @@ pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome
             painter.line_segment([b.left_center(), b.right_center()], line);
         }
         Caption::Maximize if max => {
-            // The front square (the box less 2 pt at the top and right) and
+            // The front square and
             // the visible corner of the square behind it.
-            let inset = 2.0;
+            let inset = design::decorations::CAPTION_RESTORE_OFFSET;
             let front = Rect::from_min_max(
                 pos2(b.left(), b.top() + inset),
                 pos2(b.right() - inset, b.bottom()),

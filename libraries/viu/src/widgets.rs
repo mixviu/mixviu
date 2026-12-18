@@ -1951,7 +1951,8 @@ impl Widgets {
                             let r = if widget.kind == "radio" {
                                 toolkit::toggle::radio(ui, value == option, option)
                             } else {
-                                ui.selectable_label(
+                                toolkit::tabs::page_tab(
+                                    ui,
                                     value == option,
                                     widget.properties["labels"][option]
                                         .as_str()
