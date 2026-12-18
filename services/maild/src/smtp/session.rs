@@ -537,39 +537,44 @@ where
                         );
                         write_line(writer, "250 2.0.0 Message accepted").await?;
                     }
-                    Err(e)
-                        if e.downcast_ref::<crate::sieve::delivery::Rejected>()
-                            .is_some() =>
-                    {
-                        let reason = e
-                            .downcast_ref::<crate::sieve::delivery::Rejected>()
-                            .unwrap();
-                        let reply = format!("550 5.7.1 {}", reason.0);
+                    Err(e) => {
+                        let (reply, recipient) = if matches!(
+                            e.downcast_ref::<crate::attachments::Error>(),
+                            Some(crate::attachments::Error::TooLarge(
+                                crate::attachments::MIME_PARSER_LIMIT
+                            ))
+                        ) {
+                            (
+                                format!(
+                                    "554 5.6.0 Message nests too deeply or has too many MIME parts. {}. Resend with a flatter structure or package the parts as a single archive attachment.",
+                                    crate::attachments::MIME_PARSER_LIMIT
+                                ),
+                                session.rcpt_to.first().map(String::as_str),
+                            )
+                        } else if let Some(reason) =
+                            e.downcast_ref::<crate::sieve::delivery::Rejected>()
+                        {
+                            (
+                                format!("550 5.7.1 {}", reason.0),
+                                session.rcpt_to.first().map(String::as_str),
+                            )
+                        } else {
+                            tracing::error!(
+                                error = %e,
+                                "Delivery failed: {}",
+                                crate::maillog::sanitize(&e.to_string()),
+                            );
+                            ("451 4.3.0 Temporary delivery failure".into(), None)
+                        };
                         crate::maillog::smtp_reject(
                             session.peer,
                             "end-of-data",
                             &reply,
                             session.mail_from.as_deref(),
-                            session.rcpt_to.first().map(String::as_str),
+                            recipient,
                             session.ehlo_host.as_deref(),
                         );
                         write_line(writer, &reply).await?;
-                    }
-                    Err(e) => {
-                        tracing::error!(
-                            error = %e,
-                            "Delivery failed: {}",
-                            crate::maillog::sanitize(&e.to_string()),
-                        );
-                        crate::maillog::smtp_reject(
-                            session.peer,
-                            "end-of-data",
-                            "451 4.3.0 Temporary delivery failure",
-                            session.mail_from.as_deref(),
-                            None,
-                            session.ehlo_host.as_deref(),
-                        );
-                        write_line(writer, "451 4.3.0 Temporary delivery failure").await?;
                     }
                 }
                 session.reset_transaction();
