@@ -28,7 +28,7 @@ paths = { path = "../../libraries/paths" }
 # Shell profile (the `mix` engine). The service profile adds the rest through
 # this package's `service-builtins` feature, which only `mixd` turns on. Build
 # each engine with `-p`: Cargo unifies features within one build.
-mix = { workspace = true, features = ["json", "regex", "toml", "datetime", "url", "crypto", "http", "sqlite", "tokio-sleep", "ws", "archive"] }
+mix = { workspace = true, features = ["json", "regex", "toml", "datetime", "url", "crypto", "http", "sqlite", "tokio-sleep", "ws", "archive", "manual"] }
 # Explicit Rust dependency names, shared by the legacy Bus runtime and native
 # bootstrap. Both packages are siblings in this workspace (bus <- mix).
 bus = { workspace = true, features = ["native"] }
@@ -77,10 +77,6 @@ blake3 = "1"
 ed25519-dalek = { version = "3", features = ["zeroize"] }
 zeroize = "1"
 sha2 = "0.10"
-# `mix man` reads the manual built into the binary (src/manual.rs): docs/mix
-# packed into one zstd frame by build.rs. The same pure-Rust codec and pin as
-# mix's archive feature, so no second zstd enters the binary.
-structured-zstd = "0.4.1"
 
 [features]
 default = []
@@ -109,8 +105,6 @@ tungstenite = "0.29"
 [build-dependencies]
 # Captures mix HEAD sha + build time for serve-citizen provenance.
 buildinfo.workspace = true
-# Compresses docs/mix into the embedded manual (src/manual.rs).
-structured-zstd = "0.4.1"
 
 [package.metadata.mixviu]
 component = "mix-shell"

@@ -3,6 +3,11 @@
 MCP stdio bridge to the MixViu Bus. See the [manual](../../docs/mix-mcp/README.md)
 for connection settings and the complete tool list.
 
+Server instructions direct models to read `gotchas`, `syntax` and `overview`
+with `mix_manual {page?}` before writing Mix. The tool reads the embedded
+manual and lists topics when the page is missing or unknown. It works
+without the Bus.
+
 Connections require verified Unix ingress whenever a socket candidate exists.
 Only `paths::env::MCP_ALLOW_TCP set to 1` permits plain TCP when all Unix candidates are
 missing; existing socket verification failures remain fatal.
@@ -49,6 +54,13 @@ shell startup hooks, captures stdout/stderr (at most 1 MiB each), and returns
 the script status. It adds no authority beyond a user running `mix`; this
 is not a sandbox. Bus provenance reports `binary: "mix"`, with the MCP
 session's named attribution retained.
+
+`mix_execute` returns lint diagnostics in a separate `lint` field using
+the `mix lint --json -` diagnostic format. Successful scripts report only
+warnings. Failed scripts report all findings, including hints where
+available. The adapter uses the sibling `mix --internal-mix-lint-worker`
+with the same request and working directory. A diagnostic worker failure
+appears in `lint_error`.
 
 The evaluator uses the committed frozen builtin inventory in
 `libraries/mix-shell/src/mcp_builtins.txt`, derived from the two builtin
