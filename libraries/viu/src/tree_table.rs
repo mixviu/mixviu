@@ -415,20 +415,22 @@ mod numeric_state_tests {
                         &strong
                     )
                 );
-                let small = TextStyle::Small.resolve(ui.style());
-                let mut metadata = body;
-                metadata.size *= 0.85;
+                let metrics = toolkit::collection::metrics(ui);
+                let header = toolkit::collection::font(ui, metrics.header);
+                let metadata = toolkit::collection::font(ui, metrics.caption * 0.85);
                 for (index, column) in value["columns"].as_array().unwrap().iter().enumerate() {
                     let mut full = ui
                         .painter()
                         .layout_no_wrap(
-                            format!("{} ▼", text(column, "label")),
-                            small.clone(),
+                            text(column, "label").into(),
+                            header.clone(),
                             ui.visuals().text_color(),
                         )
                         .size()
                         .x
-                        + 12.0;
+                        + 2.0 * metrics.gap
+                        + metrics.sort_icon
+                        + metrics.sort_gap;
                     if index > 0 {
                         for row in rows {
                             full = full.max(
@@ -440,13 +442,13 @@ mod numeric_state_tests {
                                     )
                                     .size()
                                     .x
-                                    + 12.0,
+                                    + 2.0 * metrics.pad,
                             );
                         }
                     }
                     assert_eq!(
                         measured[index],
-                        ((full - 12.0).ceil() + 12.0).max(number(column, "min_width", 40.0)),
+                        full.ceil().max(number(column, "min_width", 40.0)),
                         "frame {frame}"
                     );
                 }
