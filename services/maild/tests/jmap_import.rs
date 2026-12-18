@@ -1015,11 +1015,12 @@ async fn email_get_caps_multipart_body_structure_and_values_depth() {
                     assert_eq!(body[path]["value"].as_str().unwrap().trim(), "hello");
                 }
             } else {
-                assert_eq!(result[0], "error", "{response}");
-                assert_eq!(result[1]["type"], "requestTooLarge");
-                let description = result[1]["description"].as_str().unwrap();
+                assert_eq!(result[0], "Email/get", "{response}");
+                assert_eq!(result[1]["list"][0], json!({"id":id, (property):null}));
+                let notice = &result[1]["maildMimeLimits"][&id];
+                let description = notice["description"].as_str().unwrap();
                 assert!(description.contains("MIME parser limit (depth 32, parts 1000)"));
-                assert!(description.contains("Download the raw message"));
+                assert!(description.contains("download the raw message"));
             }
         }
         let envelope = f
@@ -1027,6 +1028,93 @@ async fn email_get_caps_multipart_body_structure_and_values_depth() {
             .await;
         assert_eq!(envelope["list"][0]["subject"], "Nested message");
     }
+}
+
+#[tokio::test]
+async fn email_get_projects_legacy_over_limit_mail_per_row() {
+    let f = Fixture::new().await;
+    let before = f.import("Before").await;
+    let after = f.import("After").await;
+    let nested = "Content-Type: message/rfc822\r\n\r\n"
+        .repeat(mail_parser::parsers::message::MAX_MIME_DEPTH);
+    let raw = format!(
+        "From: Alice <alice@example.com>\r\nTo: Bob <bob@example.net>\r\n\
+         Subject: Legacy\r\nDate: Mon, 1 Jan 2024 10:00:00 +1000\r\n\
+         Message-ID: <legacy@example.com>\r\n{nested}Subject: Leaf\r\n\r\nhello\r\n"
+    );
+    // Seed mail through storage to simulate a message accepted before the limit.
+    let store = &f.built.app_state.mailstore;
+    let hash = store.put_blob(raw.as_bytes()).unwrap();
+    let (legacy, _) = store
+        .create_email(
+            1,
+            mds::ContainerId(f.inbox.parse().unwrap()),
+            hash,
+            maild::mailstore::EmailEnvelope {
+                from: String::new(),
+                to: vec![],
+                cc: vec![],
+                bcc: vec![],
+                reply_to: vec![],
+                subject: String::new(),
+                date: 0,
+                message_id: None,
+            },
+            &[],
+            mds::Flags(0),
+            Default::default(),
+            0,
+        )
+        .unwrap();
+    let legacy = legacy.0.to_string();
+    let before = &before["created"]["a"]["id"];
+    let after = &after["created"]["a"]["id"];
+    let mime_properties = [
+        "bodyStructure", "bodyValues", "textBody", "htmlBody", "attachments", "preview",
+        "hasAttachment",
+    ];
+    let properties = ["blobId", "from", "to", "subject", "sentAt", "messageId", "header:Subject:asText"]
+        .into_iter()
+        .chain(mime_properties)
+        .collect::<Vec<_>>();
+    let got = f.call("Email/get", json!({
+        "ids":[before, legacy, after], "properties":properties, "fetchTextBodyValues":true
+    })).await;
+    assert_eq!(got["notFound"], json!([]));
+    let rows = got["list"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (row, id, subject) in [(&rows[0], before, "Before"), (&rows[2], after, "After")] {
+        assert_eq!(&row["id"], id);
+        assert_eq!(row["subject"], subject);
+        for property in mime_properties {
+            assert!(!row[property].is_null(), "{property}: {row}");
+        }
+        let part = row["textBody"][0]["partId"].as_str().unwrap();
+        assert!(!row["bodyValues"][part]["value"].as_str().unwrap().is_empty());
+    }
+    let row = &rows[1];
+    assert_eq!(row["id"], legacy);
+    assert_eq!(row["from"], json!([{"name":"Alice","email":"alice@example.com"}]));
+    assert_eq!(row["to"], json!([{"name":"Bob","email":"bob@example.net"}]));
+    assert_eq!(row["subject"], "Legacy");
+    assert_eq!(row["header:Subject:asText"], "Legacy");
+    assert_eq!(row["sentAt"], "2024-01-01T00:00:00Z");
+    assert_eq!(row["messageId"], json!(["legacy@example.com"]));
+    for property in mime_properties {
+        assert_eq!(row.get(property), Some(&Value::Null), "{property}: {row}");
+    }
+    let notices = got["maildMimeLimits"].as_object().unwrap();
+    assert_eq!(notices.len(), 1);
+    let notice = &notices[&legacy];
+    assert_eq!(notice["type"], "mimeLimit");
+    let blob = row["blobId"].as_str().unwrap();
+    assert_eq!(notice["blobId"], blob);
+    let description = notice["description"].as_str().unwrap();
+    assert!(description.contains("MIME parser limit") && description.contains("download the raw message"));
+    let downloaded = f.client.get(format!("{}/jmap/download/1/{blob}", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .send().await.unwrap().error_for_status().unwrap().bytes().await.unwrap();
+    assert_eq!(downloaded.as_ref(), raw.as_bytes());
 }
 
 #[tokio::test]

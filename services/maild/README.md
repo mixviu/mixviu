@@ -35,6 +35,14 @@ physical header lines below 998 octets. Blob creation/import accepts only
 refused by name. Oversized reply-id headers project as null with a warning;
 bodies and attachments remain available.
 
+When stored mail exceeds a MIME structure limit, `Email/get` returns the
+email and its headers. Requested `bodyStructure`, `bodyValues`, `textBody`,
+`htmlBody`, `attachments`, `hasAttachment` and `preview` are null for
+that email. The maild response extension `maildMimeLimits` maps each
+affected Email id to an object with `type` (`mimeLimit`), `description`
+and the raw message `blobId`. Use that blob id with the session's
+`downloadUrl` to retrieve the original message.
+
 In the node's Mix config, `maild.jmap_origins` optionally lists HTTPS origins
 that may appear in session URLs:
 

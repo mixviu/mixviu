@@ -785,9 +785,6 @@ pub async fn get(
     let include_structure = properties
         .as_ref()
         .is_some_and(|p| p.iter().any(|p| p == "bodyStructure"));
-    let include_body_values = properties
-        .as_ref()
-        .is_some_and(|p| p.iter().any(|p| p == "bodyValues"));
     let include_preview = properties
         .as_ref()
         .is_none_or(|p| p.iter().any(|p| p == "preview"));
@@ -819,6 +816,7 @@ pub async fn get(
             })
         });
     let mut list = Vec::with_capacity(records.len());
+    let mut mime_limits = serde_json::Map::new();
     let threads = if properties
         .as_ref()
         .is_none_or(|p| p.iter().any(|p| p == "threadId"))
@@ -840,7 +838,7 @@ pub async fn get(
             let requested_headers = header_properties.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let data = crate::attachments::read_message(&ms, &hash)?;
-                crate::attachments::inspect_projected(
+                let result = crate::attachments::inspect_projected(
                     &data,
                     None,
                     fetch_text || fetch_html,
@@ -865,7 +863,41 @@ pub async fn get(
                         Ok(Some((projection, bytes)))
                     },
                 )
-                .and_then(|(mime, projection)| projection.map(|headers| (mime, headers)))
+                .and_then(|(mime, projection)| projection.map(|headers| (Some(mime), headers, None)));
+                match result {
+                    Err(crate::attachments::Error::TooLarge(
+                        reason @ (crate::attachments::MIME_STRUCTURE_LIMIT
+                        | crate::attachments::MIME_PREFLIGHT_STRUCTURE_LIMIT
+                        | crate::attachments::MIME_PARSER_LIMIT),
+                    )) => {
+                        let message = mail_parser::MessageParser::default()
+                            .parse_headers(&data)
+                            .ok_or_else(|| {
+                                crate::attachments::Error::Unreadable("cannot parse headers".into())
+                            })?;
+                        let projection = project_headers(
+                            &message,
+                            &requested_headers,
+                            remaining_header_bytes,
+                            || {
+                                let mut projection =
+                                    header_projection(&data, &message, include_headers, false);
+                                projection["subject"] = serde_json::json!(message.subject());
+                                projection["messageId"] =
+                                    serde_json::json!(message.message_id().map(|id| [id]));
+                                projection["inReplyTo"] = serde_json::json!(
+                                    crate::attachments::projected_message_ids(message.in_reply_to(), "In-Reply-To")
+                                );
+                                projection["references"] = serde_json::json!(
+                                    crate::attachments::projected_message_ids(message.references(), "References")
+                                );
+                                projection
+                            },
+                        );
+                        Ok((None, projection, Some(reason)))
+                    }
+                    other => other,
+                }
             })
             .await
             .unwrap_or_else(|e| {
@@ -874,32 +906,16 @@ pub async fn get(
                 )))
             });
             match result {
-                Ok((mime, Some((headers, bytes)))) => {
+                Ok((mime, Some((headers, bytes)), limit)) => {
                     remaining_header_bytes -= bytes;
-                    Some(Ok((mime, headers)))
+                    Some(Ok((mime, headers, limit)))
                 }
-                Ok((_, None)) => {
+                Ok((_, None, _)) => {
                     return Err(JmapMethodError {
                         error_type: "requestTooLarge".into(),
                         description: Some(format!(
                             "header properties would project more than {} MiB of headers; request fewer header properties or ids per call, or download the raw message through the blob download URL",
                             MAX_HEADER_PROJECTION_BYTES / (1024 * 1024)
-                        )),
-                    }
-                    .into());
-                }
-                Err(crate::attachments::Error::TooLarge(
-                    reason @ (crate::attachments::MIME_STRUCTURE_LIMIT
-                    | crate::attachments::MIME_PREFLIGHT_STRUCTURE_LIMIT
-                    | crate::attachments::MIME_PARSER_LIMIT),
-                )) if reason == crate::attachments::MIME_PARSER_LIMIT
-                    || include_structure
-                    || include_body_values =>
-                {
-                    return Err(JmapMethodError {
-                        error_type: "requestTooLarge".into(),
-                        description: Some(format!(
-                            "Email/get cannot project the requested MIME properties: {reason}. Download the raw message through the blob download URL"
                         )),
                     }
                     .into());
@@ -921,13 +937,27 @@ pub async fn get(
         }
         if let Some(result) = inspection {
             match result {
-                Ok((mime, headers)) => {
+                Ok((mime, headers, limit)) => {
                     val.as_object_mut()
                         .expect("Email object")
                         .extend(headers.as_object().expect("header object").clone());
-                    val["inReplyTo"] = serde_json::json!(mime.in_reply_to);
-                    val["references"] = serde_json::json!(mime.references);
-                    add_body_parts(&mut val, &record, mime, fetch_text, fetch_html);
+                    if let Some(mime) = mime {
+                        val["inReplyTo"] = serde_json::json!(mime.in_reply_to);
+                        val["references"] = serde_json::json!(mime.references);
+                        add_body_parts(&mut val, &record, mime, fetch_text, fetch_html);
+                    }
+                    if let Some(reason) = limit {
+                        val["hasAttachment"] = serde_json::Value::Null;
+                        val["preview"] = serde_json::Value::Null;
+                        mime_limits.insert(
+                            record.id.0.to_string(),
+                            serde_json::json!({
+                                "type": "mimeLimit",
+                                "description": format!("{reason}. Use blobId with the JMAP session downloadUrl to download the raw message."),
+                                "blobId": val["blobId"],
+                            }),
+                        );
+                    }
                 }
                 Err(e) => {
                     // Preserve the row and envelope when bounded inspection fails.
@@ -942,12 +972,15 @@ pub async fn get(
         list.push(apply_email_properties(val, properties.as_deref()));
     }
 
-    let resp = serde_json::json!({
+    let mut resp = serde_json::json!({
         "accountId": acct,
         "state": state,
         "list": list,
         "notFound": not_found,
     });
+    if !mime_limits.is_empty() {
+        resp["maildMimeLimits"] = serde_json::Value::Object(mime_limits);
+    }
 
     Ok(resp)
 }
