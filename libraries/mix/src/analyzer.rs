@@ -2060,9 +2060,7 @@ fn check_expr(
                     } else {
                         format!("undefined variable '${name}' (assigned nowhere in this file)")
                     },
-                    Some(if let Some(hint) = foreign_variable_suggestion(name) {
-                        hint.to_string()
-                    } else if ctx.remote_body {
+                    Some(if ctx.remote_body {
                         // env() in a body reads the REMOTE environment, and
                         // --allow-global only silences lint; neither ships
                         // a local value.
@@ -2160,12 +2158,9 @@ fn check_expr(
                 // a known reflex shape gets the Mix form named — the
                 // reflex-call table, so a Python/JS/bash hand learns the
                 // Mix spelling at the exact site it guessed wrong.
-                let reflex = builtins::range_arity_hint(name, args.len()).or_else(|| {
-                    REFLEX_SURPLUS_HINTS
-                        .iter()
-                        .find(|(n, count, _)| *n == name.as_str() && args.len() == *count)
-                        .map(|(_, _, hint)| *hint)
-                });
+                let reflex = REFLEX_SURPLUS_HINTS
+                    .iter()
+                    .find(|(n, count, _)| *n == name.as_str() && args.len() == *count);
                 a.diagnostics.push(diag(
                     ctx,
                     "MIX-E1201",
@@ -2176,7 +2171,7 @@ fn check_expr(
                         args.len(),
                         info.signature()
                     ),
-                    reflex.map(str::to_string),
+                    reflex.map(|(_, _, hint)| (*hint).to_string()),
                 ));
             }
             // E1202: user-function arity when uniquely defined and not
@@ -2602,7 +2597,7 @@ fn check_literal_type_contradictions(stmts: &[Stmt], ctx: &FileContext, a: &mut 
                         shape.human(),
                         got
                     ),
-                    builtins::process_list_hint(name, arg_info.name, got).map(str::to_string),
+                    None,
                 ));
             }
         });
@@ -5920,19 +5915,6 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
 }
 
 const INT_CAVEAT: &str = " (then trunc() or floor() for a whole number: to_number(\"3.7\") is 3.7)";
-pub(crate) const ARGUMENTS_HINT: &str = "did you mean `args()` or `$1`? (see: mix man from-bash)";
-
-pub(crate) fn value_method_example(name: &str) -> Option<&'static str> {
-    match name {
-        "print" => Some("print(\"hello\")"),
-        "split" => Some("split(\"a,b\", \",\")"),
-        "length" | "len" => Some("len(\"hello\")"),
-        "strip" | "trim" => Some("trim(\" hello \")"),
-        "toLowerCase" | "lower" => Some("lower(\"HELLO\")"),
-        "toUpperCase" | "upper" => Some("upper(\"hello\")"),
-        _ => None,
-    }
-}
 
 /// Foreign-language function names → the Mix builtin that does that job.
 ///
@@ -5958,13 +5940,9 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     ("json_dumps", "json_encode", ""),
     ("json_dump", "json_encode", ""),
     ("json_stringify", "json_encode", ""),
-    ("str", "to_string", " (see: mix man from-bash)"),
+    ("str", "to_string", ""),
     ("tostring", "to_string", ""),
-    (
-        "int",
-        "to_number",
-        " (use `trunc(to_number(\"3.7\"))` to drop the fraction; see: mix man from-bash)",
-    ),
+    ("int", "to_number", INT_CAVEAT),
     ("parse_int", "to_number", INT_CAVEAT),
     ("float", "to_number", ""),
     ("parse_float", "to_number", ""),
@@ -6055,24 +6033,6 @@ pub(crate) fn function_suggestion<'a>(
     if let Some((_, suggestion)) = COLLECTION_FORM_SUGGESTIONS.iter().find(|(n, _)| *n == name) {
         return Some((*suggestion).to_string());
     }
-    let foreign_form = match name {
-        "argv" | "sys.argv" => return Some(ARGUMENTS_HINT.to_string()),
-        "awk" => {
-            "use `split(\"a,b\", \",\")` for fields, or `run_argv([\"awk\", \"BEGIN { print 1 }\"]).stdout`"
-        }
-        "sed" => {
-            "use `re_replace(\"a cat\", \"cat\", \"dog\")` for substitutions, or \
-                  `run_argv([\"sed\", \"s/cat/dog/g\"], {stdin: \"a cat\\n\"}).stdout`"
-        }
-        "readFile" | "open" => {
-            "did you mean `read_file(\"data.txt\")` or `write_file(\"data.txt\", \"hello\")`?"
-        }
-        "os.listdir" => "did you mean `ls(\".\")`?",
-        _ => "",
-    };
-    if !foreign_form.is_empty() {
-        return Some(format!("{foreign_form} (see: mix man from-bash)"));
-    }
     if let Some((_, target, caveat)) = FOREIGN_FUNCTION_SYNONYMS
         .iter()
         .find(|(n, _, _)| *n == name)
@@ -6122,9 +6082,6 @@ pub(crate) fn undefined_function_hint(name: &str, user_fns: &HashSet<String>) ->
 /// the same tightening edit distance as [`undefined_function_hint`]. `$` is
 /// re-added in the suggestion since the name arrives sigil-stripped.
 pub(crate) fn undefined_variable_hint(name: &str, in_scope: &[String]) -> Option<String> {
-    if let Some(hint) = foreign_variable_suggestion(name) {
-        return Some(format!(" — {hint}"));
-    }
     let threshold = if name.chars().count() <= 4 { 1 } else { 2 };
     let mut best: Option<(usize, &str)> = None;
     for cand in in_scope {
@@ -6137,10 +6094,6 @@ pub(crate) fn undefined_variable_hint(name: &str, in_scope: &[String]) -> Option
         }
     }
     best.map(|(_, cand)| format!(" — did you mean '${cand}'?"))
-}
-
-fn foreign_variable_suggestion(name: &str) -> Option<&'static str> {
-    (name == "argv").then_some(ARGUMENTS_HINT)
 }
 
 /// Defence-in-depth for embedders using the public AST + `analyze()` API.
@@ -7696,6 +7649,7 @@ mod instructional_error_tests {
         }
         // The names the 2026-09-18 probe found with NO suggestion at all.
         for (foreign, target) in [
+            ("str", "to_string"),
             ("trim_end", "rtrim"),
             ("json_loads", "json_parse"),
             ("len_bytes", "byte_length"),
@@ -7708,8 +7662,7 @@ mod instructional_error_tests {
         // Not drop-ins: the suggestion says what differs.
         let int = function_suggestion("int", std::iter::empty()).unwrap();
         assert!(
-            int.starts_with("did you mean 'to_number'?")
-                && int.contains("trunc(to_number(\"3.7\"))"),
+            int.starts_with("did you mean 'to_number'?") && int.contains("trunc()"),
             "{int}"
         );
         let strlen = function_suggestion("strlen", std::iter::empty()).unwrap();

@@ -3,7 +3,7 @@
 $root = realpath(dirname(script_path()) .. "/../..")
 $src = read_file($root .. "/share/scenes/notes/behaviour.mix")
 $code = "fn disarm()" .. before(after($src, "fn disarm()"), "\non notes.arm_end async")
-$code = $code .. "\nfn snapshot()" .. before(after($src, "fn snapshot()"), "\non refresh async")
+$code = $code .. "\nfn snapshot(" .. before(after($src, "fn snapshot("), "\non refresh async")
 $code = replace(replace($code, "time()", "clock()"), "task_start(", "start_timer(")
 $setup = '
 $now = 100
@@ -14,7 +14,7 @@ $ctx = {host: "shell"}
 $panel = {visible: true, page: "scene-notes"}
 $listing = []
 $spy = {model: nil}
-$state = {notes: [{id: 1, summary: "Question", actions: [{id: "yes", label: "Yes", confirm: true}, {id: "no", label: "No"}]}], live: true, armed: nil, arm_token: 0, settle_until: 101}
+$state = {notes: [{id: 1, summary: "Question", actions: [{id: "yes", label: "Yes", confirm: true}, {id: "no", label: "No"}]}], live: true, armed: nil, arm_token: 0, settle_until: 101, offset: 0}
 fn clock() = $now
 fn schedule() end
 fn start_timer($name, $body)
@@ -72,7 +72,7 @@ $model = $m.notes([$question])
 check($model.history[0].cells[2] == "one\ntwo & three" and not $model.history[0].shown[0], "history keeps body without buttons")
 $question.outcome = nil
 $listing = [$question]
-$state = {ready: true, sequence: 0, notes: [], snapshot: "", rendered: "", armed: nil, arm_token: 0, live: false, panel_visible: false, settle_until: 0}
+$state = {ready: true, sequence: 0, notes: [], snapshot: "", rendered: "", armed: nil, arm_token: 0, live: false, panel_visible: false, settle_until: 0, offset: 0}
 refresh()
 check($state.live and $state.settle_until == 103, "new open list starts settle after publication")
 $now = 103

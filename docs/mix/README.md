@@ -16,17 +16,18 @@ home of these pages is
 - **Local clone** — plain markdown with relative links; any editor or viewer
   works.
 
-**Coming from Bash, Python or JavaScript? Start with [from-bash](from-bash.md).**
-Use [gotchas](gotchas.md) for examples checked against the binary.
+**New to Mix, or coming from bash/Python/JS? Read [gotchas](gotchas.md) first** —
+it is the errata against every other language's reflexes, and every row of its
+table is executed by `cargo test -p mix --test man_gotchas`, so it cannot
+rot. `mix man syntax` is the mental model; gotchas is the corrections.
 
 ## Start here
 
 - **[overview](overview.md)** — what Mix is, why it exists, where it came from.
 - **[invocation & CLI](invocation.md)** — `mix file`, `-c`, `-`, `-i`, login shell, `--serve`, flags.
 - **[the mix command](cli.md)** — `mix help`/`man`/`builtins`/`what`/`status`/`trace`/… meta-commands.
-- **[from-bash](from-bash.md)** — short Bash, Python and JavaScript equivalents in Mix.
 - **[syntax & the classifier](syntax.md)** — tokens, the newline rule, shell-vs-Mix dispatch.
-- **[gotchas](gotchas.md)** — executable examples of common mistakes.
+- **[gotchas](gotchas.md)** — the guesses from bash/Python/JS that are silently wrong here. Read it first.
 
 ## The language
 

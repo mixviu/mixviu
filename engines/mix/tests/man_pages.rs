@@ -353,7 +353,6 @@ fn a_binary_alone_reads_its_built_in_manual() {
     for local in [true, false] {
         for (args, page) in [
             (&["man", "overview"][..], "overview.md"),
-            (&["man", "from-bash"][..], "from-bash.md"),
             (&["man"][..], "README.md"),
             (&["syntax"][..], "variables.md"),
         ] {

@@ -114,7 +114,6 @@ prose with `mix man TOPIC`.
 mix help              full categorized builtin reference + keyword list + subcommand map
 mix keywords          every reserved word, one per line
 mix builtins [CAT]    list builtins (derived signature + description); with a category, only that one
-mix builtins CAT --brief  one signature and short description per line
 mix builtins --json   machine-readable contract table (metadata_schema 1 — see builtins.md)
 mix builtins --data   same table as strict-data Mix source
 mix builtins --names  bare name-per-line list
