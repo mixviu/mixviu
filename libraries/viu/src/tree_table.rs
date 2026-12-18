@@ -254,6 +254,45 @@ mod numeric_state_tests {
     use super::*;
 
     #[test]
+    fn tree_table_context_requires_explicit_enablement() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let value = json!({
+            "columns": [{"label": "Name"}],
+            "rows": [{"key": "file", "cells": ["File row"]}],
+            "context": [
+                {"id": "omitted", "label": "Missing enabled"},
+                {"id": "disabled", "label": "Explicitly disabled", "enabled": false},
+                {"id": "invalid", "label": "String enabled", "enabled": "true"},
+                {"id": "enabled", "label": "Explicitly enabled", "enabled": true}
+            ]
+        });
+        let widget = Widget::new("file-table", "tree-table", "", json!({}));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(500.0, 300.0))
+            .build_ui(move |ui| {
+                draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+            });
+        toolkit::install(&harness.ctx, &toolkit::Theme::embedded());
+        harness.run_steps(3);
+        let pos = harness.get_by_label("File row").rect().center();
+        harness.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run();
+        }
+        for label in ["Missing enabled", "Explicitly disabled", "String enabled"] {
+            assert!(harness.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+        }
+        assert!(!harness.get_by_label("Explicitly enabled").accesskit_node().is_disabled());
+    }
+
+    #[test]
     fn scroll_body_is_a_labelled_table_in_the_drive_tree() {
         for title in [None, Some("Files")] {
             let value = json!({"columns":[{"label":"Name"}],"rows":[{"key":"a","cells":["A"]}]});
@@ -945,7 +984,9 @@ fn context(
     if !response.secondary_clicked() && !toolkit::menu::context_is_open(ui.ctx(), response.id) {
         return;
     }
-    let entries = crate::native_menu::context_entries(items, None);
+    let entries = crate::native_menu::context_entries_with_enabled(items, None, |item| {
+        item["enabled"] == true
+    });
     let picked = toolkit::menu::context(ui, response, &entries);
     for (command, rect) in toolkit::menu::context_rows(ui.ctx(), response.id) {
         geometry.insert(format!("{id}.context.{command}"), rect);
