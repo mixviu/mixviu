@@ -1489,7 +1489,7 @@ fn draw_grid(
                             ui.allocate_space(ui.max_rect().size());
                         });
                         if let Some(tip) = data["tooltips"][i].as_str() {
-                            response.on_hover_text(tip);
+                            response.with_tooltip(tip);
                         }
                     }
                     let response = row.response();
@@ -1699,7 +1699,7 @@ fn draw_outline(
             ui.push_id(key, |ui| {
                 let (response, toggle) =
                     paint_outline_row(ui, row, row["selected"] == true, OutlineRow::Tree);
-                let response = response.on_hover_text(text(row, "tooltip"));
+                let response = response.with_tooltip(text(row, "tooltip"));
                 geometry.insert(format!("{id}.row.{key}"), response.rect);
                 geometry.insert(format!("{id}.key.{key}"), response.rect);
                 if let Some(toggle) = toggle {

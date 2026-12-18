@@ -603,7 +603,7 @@ impl FileChooser {
                                 &entry.name,
                             )
                         });
-                        let response = response.on_hover_text(entry.path.display().to_string());
+                        let response = response.with_tooltip(entry.path.display().to_string());
                         collection::row_surface(ui, rect, selected, response.hovered());
                         let secondary = collection::row_ink(ui, selected, true);
                         let icon = if entry.directory {
@@ -658,7 +658,7 @@ impl FileChooser {
                                 response.id.with("modified"),
                                 egui::Sense::hover(),
                             )
-                            .on_hover_text(own("file-chooser-modified"));
+                            .with_tooltip(own("file-chooser-modified"));
                         }
                         if response.has_focus() {
                             collection::focus(ui, rect, design::collection::ROW_RADIUS);

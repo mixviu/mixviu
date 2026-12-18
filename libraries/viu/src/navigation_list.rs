@@ -64,7 +64,7 @@ pub fn draw(
                                 )
                             });
                             let response =
-                                response.on_hover_text(row["path"].as_str().unwrap_or(""));
+                                response.with_tooltip(row["path"].as_str().unwrap_or(""));
                             collection::row_surface(ui, rect, selected, response.hovered());
                             let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
                             let icon_rect = egui::Rect::from_center_size(
