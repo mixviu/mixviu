@@ -18,20 +18,19 @@ n_newer: {"align":"center","background":"panel.raised","children":["n_newer_t"],
 n_newer_t: {"color":"panel.foreground","size":"design.notes_pager_label","text":"Newer","widget":"text"}
 n_older: {"align":"center","background":"panel.raised","children":["n_older_t"],"height":"design.notes_pager_height","hidden":"= not $model.older","hover":"panel.hover","on_click":"notes_older","padding":"design.panel_section_gap","radius":"design.panel_action_radius","widget":"row"}
 n_older_t: {"color":"panel.foreground","size":"design.notes_pager_label","text":"Older","widget":"text"}
-n_row: {"on_click":"note_body","context_menu":[{"label":"Dismiss notification","id":"note_close"}],"align":"center","background":"panel.raised","children":["n_col","n_dismiss"],"gap":"design.collection_gap","hover":"panel.hover","padding":"design.collection_padding","radius":"design.collection_radius","widget":"row"}
-n_col: {"children":["n_app","n_sum","n_body","n_button0","n_button1","n_button2","n_button3"],"fill":true,"gap":2,"widget":"column"}
+n_row: {"on_click":"note_body","context_menu":[{"label":"Dismiss notification","id":"note_close"}],"align":"center","background":"panel.raised","children":["n_col"],"gap":"design.collection_gap","hover":"panel.hover","padding":"design.collection_padding","radius":"design.collection_radius","widget":"row"}
+n_col: {"children":["n_head","n_sum","n_body","n_buttons"],"fill":true,"gap":2,"widget":"column"}
+n_buttons: {widget:"row",align:"center",gap:8,hidden:"= not $item.shown[0]",children:["n_buttons_fill","n_button0","n_button1","n_button2","n_button3"]}
+n_buttons_fill: {widget:"spacer"}
 n_app: {"color":"panel.muted","elide":true,"size":"design.collection_caption","text":"= $item.cells[0]","widget":"text"}
 n_sum: {"bold":true,"color":"panel.foreground","elide":true,"size":"design.collection_text","text":"= $item.cells[1]","widget":"text"}
 n_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"size":"design.collection_text","text":"= $item.cells[2]","widget":"text"}
 n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":"design.collection_caption","text":"No notifications","widget":"text"}
-n_dismiss: {widget:"row",on_click:"note_close",min_width:24,max_width:24,height:24,hover:"panel.hover",children:["n_dismiss_t"]}
-n_dismiss_t: {widget:"text",text:"×",color:"panel.foreground",size:14}
-n_button0: {widget:"row",on_click:"notes.press0",hidden:"= not $item.shown[0]",height:30,padding:6,radius:6,background:"panel.selected",hover:"panel.hover",children:["n_button0_t"]}
-n_button0_t: {widget:"text",text:"= $item.labels[0]",color:"panel.selected-foreground",size:12,elide:true}
-n_button1: {widget:"row",on_click:"notes.press1",hidden:"= not $item.shown[1]",height:30,padding:6,radius:6,background:"panel.selected",hover:"panel.hover",children:["n_button1_t"]}
-n_button1_t: {widget:"text",text:"= $item.labels[1]",color:"panel.selected-foreground",size:12,elide:true}
-n_button2: {widget:"row",on_click:"notes.press2",hidden:"= not $item.shown[2]",height:30,padding:6,radius:6,background:"panel.selected",hover:"panel.hover",children:["n_button2_t"]}
-n_button2_t: {widget:"text",text:"= $item.labels[2]",color:"panel.selected-foreground",size:12,elide:true}
-n_button3: {widget:"row",on_click:"notes.press3",hidden:"= not $item.shown[3]",height:30,padding:6,radius:6,background:"panel.selected",hover:"panel.hover",children:["n_button3_t"]}
-n_button3_t: {widget:"text",text:"= $item.labels[3]",color:"panel.selected-foreground",size:12,elide:true}
+n_head: {widget:"row",align:"center",gap:8,min_height:"design.interact",max_height:"design.interact",shrink:0,children:["n_app","n_head_fill","n_dismiss"]}
+n_head_fill: {widget:"spacer"}
+n_dismiss: {widget:"button",label:"Dismiss",icon:"x",icon_size:16,width:24,height:24,on_click:"note_close"}
+n_button0: {widget:"button",label:"= $item.labels[0]",height:24,on_click:"notes.press0",hidden:"= not $item.shown[0]",tone:"primary"}
+n_button1: {widget:"button",label:"= $item.labels[1]",height:24,on_click:"notes.press1",hidden:"= not $item.shown[1]"}
+n_button2: {widget:"button",label:"= $item.labels[2]",height:24,on_click:"notes.press2",hidden:"= not $item.shown[2]"}
+n_button3: {widget:"button",label:"= $item.labels[3]",height:24,on_click:"notes.press3",hidden:"= not $item.shown[3]"}
 ```
