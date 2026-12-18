@@ -984,9 +984,9 @@ pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome
             painter.line_segment([b.left_center(), b.right_center()], line);
         }
         Caption::Maximize if max => {
-            // The front square and
+            // The front square (the box less 2 pt at the top and right) and
             // the visible corner of the square behind it.
-            let inset = design::decorations::CAPTION_RESTORE_OFFSET;
+            let inset = 2.0;
             let front = Rect::from_min_max(
                 pos2(b.left(), b.top() + inset),
                 pos2(b.right() - inset, b.bottom()),

@@ -29,7 +29,6 @@ The image integration uses the same revision and licence for `craft-cms`,
 - `crates/ui-widgets/src/display/progress.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/progress.rs`: determinate groove sized from the slider groove, with the MixViu progress readout and accessibility value.
 
 - `crates/ui-widgets/src/choice/segmented.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/tabs.rs`: segment sizing composed from the active MixViu control and spacing tokens.
-- `crates/ui-shell/src/shell/caption_button.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/decorations.rs`: Windows-style restore glyph offset.
 
 - `crates/ui-contract/src/style/cx.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/chrome.rs`: focus ring at the control outline, using the active MixViu focus width and palette.
 
