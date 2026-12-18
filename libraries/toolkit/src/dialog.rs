@@ -26,6 +26,7 @@
 use crate::bars;
 use crate::button::PushButton;
 use crate::chrome::Chrome;
+use crate::tooltip::TooltipResponse;
 use egui::{
     Align2, Area, Color32, Context, Id, Key, Label, Modal, Modifiers, Order, Pos2, Rangef,
     RichText, Sense, Ui, UiKind, Vec2, os::OperatingSystem,
@@ -99,7 +100,7 @@ impl Choice {
         if let Some(reason) = &self.disabled_reason {
             ui.ctx()
                 .accesskit_node_builder(response.id, |node| node.set_description(reason.clone()));
-            response.on_disabled_hover_text(reason)
+            response.with_disabled_tooltip(reason)
         } else {
             response
         }

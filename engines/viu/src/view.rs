@@ -31,11 +31,6 @@ pub(crate) mod tip;
 pub(crate) use flex::SceneLayout;
 pub use tip::{Tip, TipAt};
 
-/// The font a tip card line draws in: the scene's own text font.
-pub(crate) fn tip_font(size: f32, bold: bool) -> egui::FontId {
-    paint::font(size, false, bold)
-}
-
 /// Text size where a node names none (Quoin's 13 px).
 pub const TEXT_SIZE: f32 = 13.0;
 /// The dialog frame's title bar (the frozen layout puts `root` at y 32).

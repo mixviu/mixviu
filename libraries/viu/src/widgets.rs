@@ -5,6 +5,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, Id, Rect, Sense, Vec2};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use toolkit::tooltip::TooltipResponse;
 
 pub(crate) fn multiline_page_keys(
     ui: &mut egui::Ui,
@@ -1726,7 +1727,7 @@ impl Widgets {
                         .and_then(toolkit::keymap::parse_chord)
                         .map(|key| ui.ctx().format_shortcut(&key));
                     let tip = toolkit::tooltip::text(tip, shortcut.as_deref());
-                    r.on_hover_text(tip.clone()).on_disabled_hover_text(tip)
+                    r.with_tooltip(tip)
                 } else {
                     r
                 };
@@ -2098,7 +2099,7 @@ impl Widgets {
                             .rect_stroke(rect, 3.0, outline, egui::StrokeKind::Inside);
                         self.geometry
                             .insert(format!("{id}.{}", item["id"].as_str().unwrap()), rect);
-                        if response.on_hover_text(name).clicked()
+                        if response.with_tooltip(name).clicked()
                             && widget.properties["read_only"] != true
                         {
                             events.push(Intent {
@@ -2431,7 +2432,7 @@ impl Widgets {
             }
             "tooltip" => ui
                 .label(value.as_str().unwrap_or("Hover for help"))
-                .on_hover_text(widget.text("body")),
+                .with_tooltip(widget.text("body")),
             "separator" => {
                 let r = if widget.properties["style"] == "hairline" {
                     let rect = toolkit::bars::hairline(ui);
@@ -2469,7 +2470,7 @@ impl Widgets {
                             value: value["name"].clone(),
                         });
                     }
-                    r.on_hover_text(value["name"].as_str().unwrap_or(""))
+                    r.with_tooltip(value["name"].as_str().unwrap_or(""))
                 } else {
                     ui.colored_label(Color32::RED, "Unknown icon")
                 }

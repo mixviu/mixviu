@@ -23,8 +23,9 @@
 
 use crate::chrome::Chrome;
 use crate::icons::{self, Icon};
+use crate::tooltip::TooltipResponse;
 use design::ButtonSize;
-use design::family::{button as tokens, style::SecondaryButton};
+use design::family::{button as tokens, style::{PushShape, SecondaryButton}};
 use egui::emath::GuiRounding;
 use egui::{
     Color32, CornerRadius, FontId, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -231,7 +232,7 @@ impl Widget for IconButton {
             .paint(ui, rect, None, Some((icon, glyph)));
         }
         match tooltip {
-            Some(text) => response.on_hover_text(text),
+            Some(text) => response.with_tooltip(text),
             None => response,
         }
     }
@@ -635,7 +636,7 @@ mod tests {
             }),
             ("label with a tooltip", |ui| {
                 ui.label("Update")
-                    .on_hover_text("A newer release is published")
+                    .with_tooltip("A newer release is published")
             }),
             ("section label", |ui| {
                 crate::panel::section_label(ui, "Scheme")

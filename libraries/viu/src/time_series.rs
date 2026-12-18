@@ -9,6 +9,7 @@ use egui_plot::{
 use serde_json::Value;
 use std::{cell::Cell, collections::HashMap};
 use toolkit::graph::{self, Hue};
+use toolkit::tooltip::TooltipResponse;
 pub(crate) fn whole(value: &Value) -> Option<u64> {
     value
         .as_f64()
@@ -616,7 +617,7 @@ fn title_line(
                 egui::WidgetInfo::selected(egui::Role::Button, true, visible, series[i].name)
             });
             let clicked = response.clicked();
-            response.on_hover_text(series[i].name);
+            response.with_tooltip(series[i].name);
             if clicked {
                 let id = ItemId::new(series[i].name);
                 if visible {

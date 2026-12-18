@@ -3,6 +3,27 @@
 use super::*;
 
 #[test]
+fn launcher_anchors_include_the_top_bar_reservation() {
+    let mut state = State::new();
+    state
+        .store
+        .request_mounted(
+            SceneCommand::Load,
+            "",
+            &json!({"source": "---\nscene: 1\nname: proof-bar\ncitizen: loader\nwindow: {\"kind\":\"edge\",\"edge\":\"top\"}\n---\n```mix\nroot: {widget: text, text: Bar}\n```\n"}),
+            Some(&SceneMount { output: "o", owner: "loader", accepted_at: 1 }),
+        )
+        .unwrap();
+    let bar = state.panel("o", "top");
+    bar.restore_thickness(40.0).unwrap();
+    bar.apply(Duration::ZERO, PanelInput::SetMode(PanelMode::Docked))
+        .unwrap();
+    bar.tick(Duration::from_secs(1)).unwrap();
+    state.panel("o", "left").restore_thickness(52.0).unwrap();
+    assert_eq!(state.panel_tip_origin("o", "left", (1536.0, 864.0)).y, 40.0);
+}
+
+#[test]
 fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
     for scale in [1.0, 1.25, 2.5] {
         for edge in ["bottom", "top"] {
@@ -10,7 +31,11 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
             state.outputs = json!({"o": {
                 "name": "o", "width": 1536, "height": 864, "scale": scale
             }});
-            state.panel("o", edge).restore_thickness(52.0).unwrap();
+            let bar = state.panel("o", edge);
+            bar.restore_thickness(52.0).unwrap();
+            bar.apply(Duration::ZERO, PanelInput::SetMode(PanelMode::Docked))
+                .unwrap();
+            bar.tick(Duration::from_secs(1)).unwrap();
             let shared = Arc::new(Mutex::new(state));
             let (send, _receive) = tokio::sync::mpsc::unbounded_channel();
             let mut panel = Program {
@@ -52,9 +77,10 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
                             title: "Launcher".into(),
                             ..Default::default()
                         },
-                        anchor: (100.0, 6.0, 40.0, 40.0),
-                        size: (120.0, 40.0),
-                        thumb: None,
+                        anchor: egui::Rect::from_min_size(
+                            egui::pos2(100.0, 6.0),
+                            egui::vec2(40.0, 40.0),
+                        ),
                     },
                 ),
             );
@@ -75,18 +101,18 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
             let (top, _, _, left) = presentation.margin.unwrap();
             let (width, height) = presentation.size.unwrap();
             let margin = crate::tooltip::MARGIN;
-            assert_eq!(left as f32 + margin, 60.0);
-            assert_eq!(width as f32 - 2.0 * margin, 120.0);
+            assert_eq!(left as f32 + margin, 100.0);
+            assert!(width as f32 - 2.0 * margin < 1536.0 * design::tooltip::WIDTH_SHARE);
             let card_top = top as f32 + margin;
             let card_bottom = top as f32 + height as f32 - margin;
             // Layer-shell coordinates remain logical. On the real output,
             // viud multiplies the arranged origin and card extent once.
             let physical_gap = if edge == "bottom" {
-                (864.0 - 52.0) * scale - card_bottom * scale
+                (864.0 - 52.0 + 6.0) * scale - card_bottom * scale
             } else {
-                card_top * scale - 52.0 * scale
+                card_top * scale - 46.0 * scale
             };
-            assert_eq!(physical_gap, crate::tooltip::GAP * scale);
+            assert_eq!(physical_gap, 0.0);
         }
     }
 }

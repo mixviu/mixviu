@@ -5,6 +5,7 @@ use crate::widgets::{Intent, Widget};
 use egui::{Align2, FontId, Id, Rect, Sense, TextStyle, Ui, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use toolkit::tooltip::TooltipResponse;
 
 fn table_rows(value: &Value) -> &[Value] {
     value["rows"].as_array().map(Vec::as_slice).unwrap_or(&[])
@@ -1249,7 +1250,7 @@ fn draw_grid(
                             ui.add(egui::Button::new(label).frame(false))
                         };
                         let response = if let Some(tip) = column["tooltip"].as_str() {
-                            response.on_hover_text(tip)
+                            response.with_tooltip(tip)
                         } else {
                             response
                         };
@@ -1291,7 +1292,7 @@ fn draw_grid(
                                 }
                                 let response = ui.label(label);
                                 if let Some(tip) = data["tooltips"][i].as_str() {
-                                    response.on_hover_text(tip);
+                                    response.with_tooltip(tip);
                                 }
                             }
                         });
@@ -1600,7 +1601,7 @@ fn outline_rows(
                 label = label.color(ui.visuals().error_fg_color);
             }
             let r = toolkit::selectable(ui, row["selected"] == true, label)
-                .on_hover_text(text(row, "tooltip"));
+                .with_tooltip(text(row, "tooltip"));
             if widget.properties["reveal_row"] == key {
                 let marker = ui.scope_id().with((id, "revealed"));
                 let serial = widget.properties["reveal_serial"].clone();

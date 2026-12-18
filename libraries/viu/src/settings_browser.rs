@@ -10,6 +10,7 @@ use egui::{
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use toolkit::tooltip::TooltipResponse;
 
 fn rgba(c: design::SrgbColour) -> Color32 {
     let [r, g, b, a] = c.to_srgba8();
@@ -2450,7 +2451,7 @@ fn draw_inline_row(
                                         if cell["tone"] == "error" {
                                             label = label.color(ui.visuals().error_fg_color);
                                         }
-                                        ui.label(label).on_hover_text(text(cell, "hint"));
+                                        ui.label(label).with_tooltip(text(cell, "hint"));
                                     }
                                     ui.end_row();
                                 }
