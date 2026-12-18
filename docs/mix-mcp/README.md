@@ -82,7 +82,7 @@ With that key, each name below is exposed as `mcp__mix__<name>` in Claude Code.
 - `clipboard_get`, `clipboard_set`
 - `context_search`, `index_workspace`, `knowledge_digest`
 - `docs_feedback`, `journal_feedback`, `memory_feedback`, `journal_supersede`
-- `mix_execute`, `mcp_status`
+- `mix_manual`, `mix_execute`, `mcp_status`
 - `await_op {service, op, deadline_s?, note?}` registers a suspending await
   for `MIX_AGENT_SESSION`. It returns the await id and tells the agent to
   end its turn now: agentd resumes the session with the outcome; do not poll
@@ -95,6 +95,22 @@ With that key, each name below is exposed as `mcp__mix__<name>` in Claude Code.
 Reads return encoding and continuation fields, or a blobd reference for
 binary/large content.
 See [clipd](../../services/clipd/README.md) for limits and cross-session push semantics.
+
+### Writing and running Mix
+
+The server instructions direct models to read the Mix manual before writing
+scripts. Call `mix_manual {page: "gotchas"}`, then read `syntax` and
+`overview`. Use `builtins` to find the relevant page for a builtin.
+Each page contains the same embedded text as `mix man PAGE`.
+`mix_manual {}` and unknown page names return one topic per line.
+The tool works without a broker.
+
+`mix_execute {script, cwd?}` returns `stdout`, `stderr` and `exit_code`.
+The optional `lint` array contains findings in the `mix lint --json -`
+format, including codes, messages and hints where available. Failed
+scripts include all findings. Successful scripts include warnings only.
+If the diagnostic pass fails, `lint_error` describes that failure
+alongside the execution result.
 
 ### Application commands
 

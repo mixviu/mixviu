@@ -15,6 +15,7 @@ const SCRIPT_LIMIT: usize = 256 * 1024;
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 pub(crate) const WORKER_ARG: &str = "--internal-mix-worker";
+const LINT_WORKER_ARG: &str = "--internal-mix-lint-worker";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,7 +64,11 @@ async fn bounded_read(mut stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, Str
 }
 
 pub(crate) async fn execute(script: String, cwd: Option<String>) -> CallToolResult {
-    match execute_inner(script, cwd).await {
+    let input = match worker_input(script, cwd) {
+        Ok(input) => input,
+        Err(message) => return super::tool_output::failure(message),
+    };
+    match run_worker(&input, WORKER_ARG).await {
         Ok((stdout, stderr, exit_code)) => {
             let text = if stdout.is_empty() && stderr.is_empty() {
                 "(no output)".into()
@@ -72,39 +77,60 @@ pub(crate) async fn execute(script: String, cwd: Option<String>) -> CallToolResu
             } else {
                 format!("{stdout}\n--- stderr ---\n{stderr}")
             };
+            let (lint, lint_error) = match lint_diagnostics(&input, exit_code).await {
+                Ok(lint) => (lint, None),
+                Err(error) => (Vec::new(), Some(error)),
+            };
             let mut result = CallToolResult::structured(serde_json::json!(
                 super::tool_output::MixExecutionObservation {
                     result: text,
                     stdout,
                     stderr,
                     exit_code,
+                    lint,
+                    lint_error,
                 }
             ));
             result.is_error = Some(exit_code != 0);
             result
         }
-        Err(message) => CallToolResult::error(vec![rmcp::model::ContentBlock::text(message)]),
+        Err(message) => super::tool_output::failure(message),
     }
 }
 
-async fn execute_inner(
-    script: String,
-    cwd: Option<String>,
-) -> Result<(String, String, i32), String> {
+// Use a separate invocation of the same worker so scripts keep their
+// stdout/stderr and diagnostics resolve relative paths in the requested cwd.
+async fn lint_diagnostics(input: &[u8], exit_code: i32) -> Result<Vec<serde_json::Value>, String> {
+    let (stdout, stderr, status) = run_worker(input, LINT_WORKER_ARG).await?;
+    if status != 0 {
+        return Err(format!("Mix lint worker exited with {status}: {stderr}"));
+    }
+    let mut diags: Vec<serde_json::Value> =
+        serde_json::from_str(&stdout).map_err(|e| format!("invalid Mix lint diagnostics: {e}"))?;
+    if exit_code == 0 {
+        diags.retain(|diag| diag["severity"] == "warning");
+    }
+    Ok(diags)
+}
+
+fn worker_input(script: String, cwd: Option<String>) -> Result<Vec<u8>, String> {
     if script.len() > SCRIPT_LIMIT {
         return Err(format!(
             "script exceeds {SCRIPT_LIMIT} bytes; nothing was started"
         ));
     }
-    let input = serde_json::to_vec(&Request { script, cwd })
-        .map_err(|e| format!("worker request serialization failed: {e}"))?;
+    serde_json::to_vec(&Request { script, cwd })
+        .map_err(|e| format!("worker request serialization failed: {e}"))
+}
+
+async fn run_worker(input: &[u8], arg: &str) -> Result<(String, String, i32), String> {
     let mut command = tokio::process::Command::new(
         std::env::current_exe()
             .map_err(|e| format!("resolve adapter executable: {e}"))?
             .with_file_name("mix"),
     );
     command
-        .arg(WORKER_ARG)
+        .arg(arg)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -114,6 +140,11 @@ async fn execute_inner(
         use std::os::unix::process::CommandExt;
         command.as_std_mut().process_group(0);
     }
+    #[cfg(test)]
+    assert!(
+        tests::FORBID_WORKER_SPAWN.try_with(|()| ()).is_err(),
+        "oversized script reached the worker spawn"
+    );
     let mut child = command
         .spawn()
         .map_err(|e| format!("start Mix worker: {e}"))?;
@@ -124,7 +155,7 @@ async fn execute_inner(
     let stdout = child.stdout.take().ok_or("Mix worker has no stdout")?;
     let stderr = child.stderr.take().ok_or("Mix worker has no stderr")?;
     stdin
-        .write_all(&input)
+        .write_all(input)
         .await
         .map_err(|e| format!("write Mix request: {e}"))?;
     stdin
@@ -157,12 +188,20 @@ async fn execute_inner(
 mod tests {
     use super::*;
 
+    tokio::task_local! {
+        pub(super) static FORBID_WORKER_SPAWN: ();
+    }
+
     #[tokio::test]
     async fn oversized_script_is_rejected_before_starting_the_interpreter() {
-        let error = execute_inner("x".repeat(SCRIPT_LIMIT + 1), None)
-            .await
-            .unwrap_err();
-        assert!(error.contains("nothing was started"));
+        let result = FORBID_WORKER_SPAWN
+            .scope((), execute("x".repeat(SCRIPT_LIMIT + 1), None))
+            .await;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            result.content[0].as_text().unwrap().text,
+            format!("script exceeds {SCRIPT_LIMIT} bytes; nothing was started")
+        );
     }
 
     #[tokio::test]
