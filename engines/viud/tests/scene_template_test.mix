@@ -545,7 +545,9 @@ $pw.sent = true
 check($models.topbar_power($pw).label == "Restarting…", "sent restart says so")
 $off = $models.topbar_power({label: "Shutdown", icon: "", desk: "desk32", vt: "3", left: 0, sent: false, notice: ""})
 check($off.show_label and $off.label == "Shutdown", "power button without an icon shows its label")
-$topbar_model = json_parse(header(read_file($root .. "/share/scenes/topbar/scene.mix"), "model"))
+$topbar_scene = read_file($root .. "/share/scenes/topbar/scene.mix")
+check(deep_eq(fence($topbar_scene).right.children, ["pw_restart", "pw_off"]), "top bar right row holds restart and shutdown")
+$topbar_model = json_parse(header($topbar_scene, "model"))
 for each $k in ["apps", "term", "files", "shot", "settings", "restart", "poweroff"]
   check($topbar_model[$k].has_icon and $topbar_model[$k].icon != "", "top bar " .. $k .. " has an icon before behaviour starts")
 end
