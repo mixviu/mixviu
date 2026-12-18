@@ -715,7 +715,7 @@ impl LayerProgram for Program {
             entry.2 = look_revision;
         }
         let mut messages = Vec::new();
-        let (mut content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
+        let (content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
         let theme = entry.1.theme();
         // The strip belongs to the layer surface, so it shares the panel's
         // offset and lifetime. During motion it remains plain panel surface.
@@ -734,31 +734,6 @@ impl LayerProgram for Program {
         );
         let held = held_page.is_some_and(|page| page == mount::page_id(&content.tree));
         let mut close = false;
-        if held {
-            let button = egui::Rect::from_min_max(
-                egui::pos2(
-                    (content_rect.right() - 36.0).max(content_rect.left()),
-                    content_rect.top(),
-                ),
-                egui::pos2(
-                    content_rect.right() - 8.0,
-                    (content_rect.top() + 24.0).min(content_rect.bottom()),
-                ),
-            );
-            ui.painter().rect_filled(
-                egui::Rect::from_x_y_ranges(
-                    content_rect.x_range(),
-                    content_rect.top()..=button.bottom(),
-                ),
-                0.0,
-                entry.1.page(),
-            );
-            close = ui
-                .put(button, egui::Button::new("×").frame(false))
-                .on_hover_text("Close popup")
-                .clicked();
-            content_rect.min.y = button.bottom();
-        }
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
         entry.1.show(&mut content_ui, &mut messages);

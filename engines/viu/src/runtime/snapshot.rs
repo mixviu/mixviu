@@ -398,13 +398,9 @@ mod tests {
     }
 
     #[test]
-    fn held_page_close_button_and_escape_dismiss_without_saving() {
+    fn held_page_escape_dismisses_without_saving() {
         let source = include_str!("../../../../share/scenes/settings/scene.mix");
-        for (initial, click) in [
-            (PanelMode::Hidden, true),
-            (PanelMode::Pinned, false),
-            (PanelMode::Docked, true),
-        ] {
+        for initial in [PanelMode::Hidden, PanelMode::Pinned, PanelMode::Docked] {
             let mut shared = state();
             shared
                 .store
@@ -475,32 +471,19 @@ mod tests {
                 frame.textures_delta.clear();
             };
             draw(vec![]);
-            if click {
-                let pos = egui::pos2(378.0, 12.0);
-                draw(vec![egui::Event::PointerMoved(pos)]);
-                for pressed in [true, false] {
-                    draw(vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    }]);
-                }
-            } else {
-                draw(vec![egui::Event::Key {
-                    key: egui::Key::Escape,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }]);
-            }
+            draw(vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
             let (service, command_name, body) = std::iter::from_fn(|| messages.try_recv().ok())
                 .find_map(|message| match message {
                     Outgoing::Fire(service, command, body) => Some((service, command, body)),
                     _ => None,
                 })
-                .expect("the popup's close control must reach scenes");
+                .expect("Escape must dismiss the held popup through scenes");
             assert_eq!(service, crate::dev_loop::scenes_service());
             assert_eq!(command_name, "scenes.close");
             assert_eq!(body, json!({"name":"quoin-settings"}));
