@@ -442,11 +442,14 @@ fn scroll_column_axis_padding_includes_the_trailing_inset_in_content_height() {
         json!({"widget":"column","height":140,"shrink":0,"children":[]}),
     );
     let rt = runtime(&source, (100, 60));
+    let scroll = &rt.program.layout.lists["root"];
     assert_eq!(
         rect_of(&rt, "child"),
-        egui::Rect::from_min_size(egui::pos2(10., 4.), egui::vec2(80., 140.))
+        egui::Rect::from_min_size(
+            egui::pos2(10., 4.),
+            egui::vec2(scroll.viewport.width() - 20., 140.),
+        )
     );
-    let scroll = &rt.program.layout.lists["root"];
     assert_eq!(scroll.content_height, 148.);
     assert_eq!(scroll.max_scroll(), 88.);
 }
@@ -2727,7 +2730,7 @@ fn volume_edge_scrolls_the_whole_panel_over_cards_and_lists_without_focus() {
             let (rect, clip) =
                 last.scrolled(&scene.layout, &scene.scroll, scene.layout.nodes["root"]);
             assert_eq!(rect.top(), before - offset);
-            assert_eq!(clip, scene.layout.lists["root"].rect);
+            assert_eq!(clip, scene.layout.lists["root"].viewport);
             // A large wheel reaches the bottom, including its padding.
             let at = scene.layout.nodes["root"].center();
             for _ in 0..4 {
