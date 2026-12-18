@@ -24,7 +24,14 @@ Read its full contract with `mix builtins NAME`.
 | `os.listdir(path)` | `ls($path)` returns names. Use `glob(pattern)` for matching paths. |
 | `awk '…' file`, `sed 's/a/b/g' file` | `split($text, ",")` for delimited fields, `re_replace($text, "a", "b")` for substitutions. To invoke the tools, use `run_argv(["awk", …])` or `run_argv(["sed", …])`. |
 | `subprocess.run(["tool", "arg"])`, `tool arg` | `$r = run_argv(["tool", "arg"])`. Read `$r.stdout` or `$r.exit_code`. `run()` takes a shell string and returns text. |
-| Shell `a \| b` as a value or a line starting with `\|` | For Mix data, pass values to functions such as `filter($items, $predicate)`. For a shell pipeline, use `run_rc("a \| b")`. |
+| Shell pipeline as a value or a line starting with a pipe | For Mix data, pass values to functions such as `filter($items, $predicate)`. To capture shell output, use `run_rc` as shown below. |
 | `print(a, b)`, `console.log(a, b)` | `print $a, $b` joins with a space. For one expression, use `print($x)`. |
+
+For a shell pipeline, put the entire pipeline in a string.
+
+```mix
+$r = run_rc("a | b")
+print($r.stdout)
+```
 
 See `mix man gotchas` for executable examples and `mix man syntax` for grammar.

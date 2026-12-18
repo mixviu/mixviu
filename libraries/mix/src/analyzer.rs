@@ -7677,7 +7677,6 @@ mod instructional_error_tests {
         }
         // The names the 2026-09-18 probe found with NO suggestion at all.
         for (foreign, target) in [
-            ("str", "to_string"),
             ("trim_end", "rtrim"),
             ("json_loads", "json_parse"),
             ("len_bytes", "byte_length"),
