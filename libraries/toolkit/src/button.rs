@@ -209,7 +209,7 @@ impl Widget for IconButton {
             } else {
                 geometry.glyph
             };
-            let (radius, line) = if chrome_button {
+            let (radius, line) = if custom_glyph {
                 (
                     f32::from(chrome.metrics.radius_sm),
                     chrome.style.hairline_width as f32,
