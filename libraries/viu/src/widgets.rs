@@ -2540,17 +2540,20 @@ fn label_text(ui: &egui::Ui, widget: &Widget, value: &Value) -> egui::RichText {
             egui::FontId::proportional(crate::window_frame::Metrics::of(ui.ctx()).title_size),
         ));
     }
-    if let Some(size) = widget.properties["size"].as_f64() {
-        text = text.size(size as f32);
+    // An authored size is in points at text scale 1. The installed text
+    // scale (the app's override, else the desktop's) applies to it exactly as
+    // it does to the role sizes, or fixed-size text ignores accessibility.
+    let authored_size = widget.properties["size"]
+        .as_f64()
+        .map(|s| s as f32 * toolkit::ui_scale::of(ui.ctx()).text_scale as f32);
+    if let Some(size) = authored_size {
+        text = text.size(size);
     }
     if widget.properties["bold"] == true && widget.properties["mono"] == true {
         // Monospace keeps its family; the heading face is proportional.
         text = text.strong();
     } else if widget.properties["bold"] == true {
-        let size = widget.properties["size"]
-            .as_f64()
-            .map(|s| s as f32)
-            .unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()).size);
+        let size = authored_size.unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()).size);
         text = text
             .font(toolkit::fonts::bound(
                 ui.ctx(),

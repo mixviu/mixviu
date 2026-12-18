@@ -616,6 +616,9 @@ impl SceneView {
         {
             ui.memory_mut(|m| m.stop_text_input());
         }
+        // Read before the fonts lock: ui_scale::of takes the context data
+        // lock, and taking it inside ui.fonts deadlocks.
+        let text_scale = toolkit::ui_scale::of(ui.ctx()).text_scale;
         let font_state = ui.fonts(|f| {
             use std::hash::{Hash, Hasher};
             let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -627,6 +630,9 @@ impl SceneView {
                 family.hash(&mut hash);
                 names.hash(&mut hash);
             }
+            // Scene text sizes take the text scale (spans::job), so a scale
+            // change must miss every cached galley and measurement.
+            text_scale.to_bits().hash(&mut hash);
             hash.finish()
         });
         ui.ctx()
