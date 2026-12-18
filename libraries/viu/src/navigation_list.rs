@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! A bounded navigation rail. The Mix owner supplies selection and destinations.
 use serde_json::{Value, json};
+use toolkit::tooltip::TooltipResponse;
 
 pub fn validate(value: &Value) -> Result<(), String> {
     if value["rows"].as_array().is_some_and(|rows| {
@@ -63,7 +64,7 @@ pub fn draw(
                                 );
                                 let response =
                                     toolkit::selectable(ui, row["selected"] == true, text)
-                                        .on_hover_text(row["path"].as_str().unwrap_or(""));
+                                        .with_tooltip(row["path"].as_str().unwrap_or(""));
                                 if response.clicked() {
                                     events.push(crate::widgets::Intent {
                                         id: id.into(),

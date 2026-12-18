@@ -489,8 +489,8 @@ impl State {
         };
         let snap = panel.snapshot();
         if !snap.mapped
-            || (respect_reservation && snap.exclusive_zone_px > 0.0)
             || self.effective_page(output, name).is_none()
+            || (respect_reservation && self.bar_reservation(output, edge) > 0.0)
         {
             return 0;
         }
@@ -500,6 +500,75 @@ impl State {
             .map_or(0, |r| r.preference.gap().min(i32::MAX as u32) as i32);
         // Keep popups clear of the full bar while it opens or closes.
         (snap.thickness_px as i32).saturating_add(gap)
+    }
+
+    /// The compositor adds this inset before applying a side panel's margin.
+    fn bar_reservation(&self, output: &str, edge: edges::Edge) -> f32 {
+        let name = edge.as_str();
+        let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
+            return 0.0;
+        };
+        let gap = self
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap());
+        let active = self.effective_page(output, name).is_some();
+        edges::panel_layout(edge, &panel.snapshot(), gap, active).reserved_px
+    }
+
+    fn panel_layout(
+        &self,
+        output: &str,
+        edge: edges::Edge,
+        snap: &edges::PanelSnapshot,
+        active: bool,
+    ) -> edges::PanelLayout {
+        let gap = self
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap());
+        let mut layout = edges::panel_layout(edge, snap, gap, active);
+        if matches!(edge, edges::Edge::Left | edges::Edge::Right)
+            && self
+                .holds
+                .get(&(output.into(), edge.as_str().into()))
+                .is_some_and(|hold| hold.page.is_some())
+        {
+            // Clear bars that sit over the usable area. A reserving bar's
+            // inset already comes from the compositor, outside these margins.
+            layout.margin.0 =
+                layout
+                    .margin
+                    .0
+                    .saturating_add(self.bar_inset(output, edges::Edge::Top, true));
+            layout.margin.2 =
+                layout
+                    .margin
+                    .2
+                    .saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
+        }
+        layout
+    }
+
+    fn panel_tip_origin(&self, output: &str, name: &str, size: (f32, f32)) -> egui::Vec2 {
+        if let Some((x, y)) = self.panel_anchor(output, name) {
+            return egui::vec2(x.round() as f32, y.round() as f32);
+        }
+        let edge = shell_edge(name).expect("panel edge");
+        let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
+            return egui::Vec2::ZERO;
+        };
+        let snap = panel.snapshot();
+        let (top, right, bottom, left) = self.panel_layout(output, edge, &snap, true).margin;
+        let side_top = || top as f32 + self.bar_reservation(output, edges::Edge::Top);
+        match edge {
+            edges::Edge::Top => egui::vec2(left as f32, top as f32),
+            edges::Edge::Bottom => {
+                egui::vec2(left as f32, size.1 - snap.thickness_px - bottom as f32)
+            }
+            edges::Edge::Left => egui::vec2(left as f32, side_top()),
+            edges::Edge::Right => egui::vec2(size.0 - snap.thickness_px - right as f32, side_top()),
+        }
     }
 }
 enum Outgoing {
@@ -610,28 +679,8 @@ impl LayerProgram for Program {
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        let gap = state
-            .preferences
-            .record(edge)
-            .map_or(0, |r| r.preference.gap());
-        let mut layout = edges::panel_layout(edge, &snap, gap, has_content);
-        if side
-            && state
-                .holds
-                .get(&(output.into(), self.edge.clone()))
-                .is_some_and(|hold| hold.page.is_some())
-        {
-            layout.margin.0 =
-                layout
-                    .margin
-                    .0
-                    .saturating_add(state.bar_inset(output, edges::Edge::Top, true));
-            layout.margin.2 =
-                layout
-                    .margin
-                    .2
-                    .saturating_add(state.bar_inset(output, edges::Edge::Bottom, true));
-        } else if !side && before_inset != state.bar_inset(output, edge, false) {
+        let layout = state.panel_layout(output, edge, &snap, has_content);
+        if !side && before_inset != state.bar_inset(output, edge, false) {
             state.wake();
         }
         state.observe_panels();
@@ -817,7 +866,11 @@ impl LayerProgram for Program {
                     state
                         .tips
                         .insert(output.clone(), (self.edge.clone(), tip.clone()));
-                } else {
+                } else if state
+                    .tips
+                    .get(&output)
+                    .is_some_and(|(edge, _)| edge == &self.edge)
+                {
                     state.tips.remove(&output);
                 }
                 state.wake();
@@ -908,6 +961,7 @@ impl LayerProgram for TooltipProgram {
             toolkit::install(&metrics, &toolkit::Theme::embedded());
             let mut view = crate::tooltip::TooltipUi {
                 tip: Tip::default(),
+                viewport_width: 0.0,
                 look: shared.look.clone(),
                 installed: None,
                 previews: shared.thumbnails.clone(),
@@ -955,25 +1009,10 @@ impl LayerProgram for TooltipProgram {
                 ..Tip::default()
             },
         });
-        let metrics = &card.metrics;
-        let ui_size = shared
-            .look
-            .as_ref()
-            .map_or(13.0, |l| appearance::ui_size(&l.theme, l.text_scale));
-        let measure = |tip: &Tip| {
-            tip::card(tip, ui_size, &|text, font| {
-                let size = metrics.fonts_mut(|f| {
-                    f.layout_no_wrap(text.into(), font.clone(), egui::Color32::WHITE)
-                        .size()
-                });
-                (size.x, size.y)
-            })
-        };
         match card.hover.pass(
-            Instant::now(),
+            shared.started.elapsed().as_secs_f64(),
             candidate,
             active && hover["pressed"] == true,
-            &measure,
         ) {
             Outcome::Show(at) => card.shown = Some(at),
             Outcome::Hide => card.shown = None,
@@ -994,44 +1033,33 @@ impl LayerProgram for TooltipProgram {
                     values[1].as_f64().unwrap_or(0.0) as f32,
                 );
             }
-            let (x, y, w, h) = at.anchor;
-            let mut at = at.clone();
-            at.anchor = (0.0, 0.0, w, h);
-            Some(((x, y, w, h), at))
+            Some((at.anchor, at.tip.clone()))
         } else {
             shared.tips.get(output).map(|(edge, at)| {
-                let mut at = at.clone();
-                if !shared.window_previews && at.tip.thumbnail.take().is_some() {
-                    at.tip.lines.push("Window previews unavailable".into());
-                    let laid = measure(&at.tip);
-                    at.size = laid.size;
-                    at.thumb = None;
+                let mut tip = at.tip.clone();
+                if !shared.window_previews && tip.thumbnail.take().is_some() {
+                    tip.lines.push("Window previews unavailable".into());
                 }
-                let thickness = shared
-                    .panels
-                    .get(&(output.into(), edge.clone()))
-                    .map_or(40.0, |p| p.snapshot().thickness_px);
-                let scene = match edge.as_str() {
-                    "left" => (0.0, 0.0, thickness, size.1),
-                    "right" => (size.0 - thickness, 0.0, thickness, size.1),
-                    "top" => (0.0, 0.0, size.0, thickness),
-                    _ => (0.0, size.1 - thickness, size.0, thickness),
-                };
-                (scene, at)
+                let origin = shared.panel_tip_origin(output, edge, size);
+                (at.anchor.translate(origin), tip)
             })
         };
-        let Some((scene, at)) = want.filter(|_| size.0 > 0.0 && size.1 > 0.0) else {
+        let Some((anchor, tip)) = want.filter(|_| size.0 > 0.0 && size.1 > 0.0) else {
             return LayerPresentation {
                 visible: false,
                 input_passthrough: true,
                 ..Default::default()
             };
         };
-        let (x, y, w, h) = crate::tooltip::place(scene, &at, size);
-        if card.view.tip != at.tip {
-            card.view.update(crate::tooltip::Message::Replace(at.tip));
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1));
+        let layout = tip.layout(&card.metrics, size.0, card.view.scale());
+        let rect = toolkit::tooltip::place(bounds, anchor, layout.size, None);
+        if card.view.viewport_width != size.0 || card.view.tip != tip {
+            card.view.viewport_width = size.0;
+            card.view.update(crate::tooltip::Message::Replace(tip));
             ctx.request_repaint();
         }
+        let (x, y, w, h) = (rect.left(), rect.top(), rect.width(), rect.height());
         let margin = crate::tooltip::MARGIN;
         LayerPresentation {
             visible: true,

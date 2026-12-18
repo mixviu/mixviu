@@ -22,6 +22,7 @@ use crate::button::IconButton;
 use crate::chrome::Chrome;
 use crate::icons::Icon;
 use crate::tabs;
+use crate::tooltip::TooltipResponse;
 use egui::emath::GuiRounding;
 use egui::{
     Color32, FontId, Frame, Id, Margin, Pos2, Rect, Response, Role, Sense, Stroke, Ui, WidgetInfo,
@@ -258,7 +259,7 @@ fn section<R>(
                 .round_to_pixels(ui.pixels_per_point());
             ui.painter().galley(at, galley, ink);
             let response = if cut {
-                response.on_hover_text(*name)
+                response.with_tooltip(*name)
             } else {
                 response
             };

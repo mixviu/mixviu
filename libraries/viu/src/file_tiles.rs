@@ -4,6 +4,7 @@
 use crate::widgets::Intent;
 use egui::{RichText, Sense, Ui};
 use serde_json::Value;
+use toolkit::tooltip::TooltipResponse;
 use toolkit::{Icon, button::IconButton};
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -243,7 +244,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                     .inner;
                                 let response = ui
                                     .interact(shown.rect, shown.id.with("open"), Sense::click())
-                                    .on_hover_text(text(p, "name"));
+                                    .with_tooltip(text(p, "name"));
                                 response.widget_info(|| {
                                     egui::WidgetInfo::labeled(
                                         egui::Role::Button,

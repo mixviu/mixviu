@@ -30,6 +30,7 @@ The image integration uses the same revision and licence for `craft-cms`,
 - `crates/ui-widgets/src/controls/disclosure.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/geometry.rs`: submenu triangle proportions, stored in width and height order.
 - `crates/ui-contract/src/primitives/scroll_bar.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/geometry.rs`: scroll strip triangle proportions.
 - `crates/ui-contract/src/primitives/scroll_bar.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/scrollbar.rs`: outer-edge thumb and rounded track/thumb geometry adapted to MixViu's vertical viewports and existing style roles.
+- `crates/ui-contract/src/contract/tooltip.rs@60f7753d93f0093503759d4dd3900073106fa601` and `crates/ui-contract/src/contract/overlay/props.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/tooltip.rs` and `libraries/design/src/tooltip.rs`: shared dwell, neighbour grace, placement and viewport width cap. Compact label and popup metrics from `crates/theme/tests/dumps/tokens/artcraft-dark-standard-compact.txt@60f7753d93f0093503759d4dd3900073106fa601`. MixViu retains its own colours, rich copy and window previews.
 
 - `crates/testkit/src/hostile.rs@2d21b372f` → `libraries/media/test_support/hammer.rs`: mutation iterator; local channel-based deadline runner, no environment knobs or runtime dependencies.
 

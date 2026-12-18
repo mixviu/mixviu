@@ -9,6 +9,7 @@ use crate::button::{IconButton, Link};
 use crate::chrome::Chrome;
 use crate::icons::{self, Icon};
 use crate::strings::Strings;
+use crate::tooltip::TooltipResponse;
 pub mod hosting;
 mod window_menu;
 /// Whether the CSD window menu currently owns keyboard input.
@@ -1027,7 +1028,7 @@ pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome
             painter.line_segment([b.right_top(), b.left_bottom()], line);
         }
     }
-    if response.on_hover_text(&name).clicked() {
+    if response.with_tooltip(&name).clicked() {
         let command = match caption {
             Caption::Minimize => ViewportCommand::Minimized(true),
             Caption::Maximize => ViewportCommand::Maximized(!max),

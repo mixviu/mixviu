@@ -4,6 +4,7 @@
 //! All filesystem work runs on detached workers; abandoning a slow directory
 //! never waits for its worker or lets its eventual answer replace a newer one.
 
+use crate::tooltip::TooltipResponse;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -629,7 +630,7 @@ impl FileChooser {
                                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                                     button::selectable(ui, selected, &entry.name)
                                         .accessible_name(&entry.name)
-                                        .on_hover_text(entry.path.display().to_string())
+                                        .with_tooltip(entry.path.display().to_string())
                                 })
                                 .inner;
                             self.row_ids.insert(response.id);
@@ -658,7 +659,7 @@ impl FileChooser {
                                 |ui| {
                                     ui.set_min_width(date_width);
                                     if let Some(date) = date {
-                                        ui.weak(date).on_hover_text(own("file-chooser-modified"));
+                                        ui.weak(date).with_tooltip(own("file-chooser-modified"));
                                     }
                                 },
                             );
