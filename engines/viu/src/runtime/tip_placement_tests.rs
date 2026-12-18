@@ -31,7 +31,11 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
             state.outputs = json!({"o": {
                 "name": "o", "width": 1536, "height": 864, "scale": scale
             }});
-            state.panel("o", edge).restore_thickness(52.0).unwrap();
+            let bar = state.panel("o", edge);
+            bar.restore_thickness(52.0).unwrap();
+            bar.apply(Duration::ZERO, PanelInput::SetMode(PanelMode::Docked))
+                .unwrap();
+            bar.tick(Duration::from_secs(1)).unwrap();
             let shared = Arc::new(Mutex::new(state));
             let (send, _receive) = tokio::sync::mpsc::unbounded_channel();
             let mut panel = Program {

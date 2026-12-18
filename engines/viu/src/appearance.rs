@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use decor::{ChromeStyle, ChromeTheme, Palette};
-use design::TypographyRole;
 use settings::view::View;
 use settings::{Diagnostic, Snapshot};
 use std::sync::Arc;
@@ -36,15 +35,6 @@ impl Look {
     pub fn palette(&self, dialog: bool) -> Palette {
         page(&self.theme, dialog)
     }
-}
-pub(crate) fn ui_size(theme: &Theme, text_scale: f32) -> f32 {
-    let record = design::active_typography(Some(theme.typography()), TypographyRole::Ui);
-    (if record.font_size > 0.0 {
-        record.font_size as f32
-    } else {
-        crate::view::TEXT_SIZE
-    }) * theme.interface_size_scale()
-        * text_scale
 }
 pub(crate) fn page(theme: &Theme, _dialog: bool) -> Palette {
     Palette::from_roles(&toolkit::style::roles(theme))
