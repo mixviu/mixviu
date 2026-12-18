@@ -207,7 +207,7 @@ pkg-config = "=0.3.34"
 pollster = "=1.0.3"
 xcursor = "=0.3.11"
 # Flexbox layout of Mix Scenes in viu.
-taffy = { version = "=0.15.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
+taffy = { version = "=0.16.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 # Scene icons: SVG rasterised at draw size (the version egui_extras already uses).
 resvg = { version = "=0.45.1", default-features = false, features = ["raster-images"] }
 # Window-title shaping in decor (embedded faces only, so no fontconfig).
