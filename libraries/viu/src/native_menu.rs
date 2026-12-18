@@ -25,7 +25,8 @@ pub(crate) fn context_entries_with_enabled(
             if item["separator"] == true {
                 return Some(Entry::Separator);
             }
-            let children = context_entries_with_enabled(&item["children"], default_command, enabled);
+            let children =
+                context_entries_with_enabled(&item["children"], default_command, enabled);
             let command = item["id"].as_str().or(default_command);
             if children.is_empty() && command.is_none() {
                 return None;

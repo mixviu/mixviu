@@ -287,9 +287,17 @@ mod numeric_state_tests {
             harness.run();
         }
         for label in ["Missing enabled", "Explicitly disabled", "String enabled"] {
-            assert!(harness.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+            assert!(
+                harness.get_by_label(label).accesskit_node().is_disabled(),
+                "{label}"
+            );
         }
-        assert!(!harness.get_by_label("Explicitly enabled").accesskit_node().is_disabled());
+        assert!(
+            !harness
+                .get_by_label("Explicitly enabled")
+                .accesskit_node()
+                .is_disabled()
+        );
     }
 
     #[test]

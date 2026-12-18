@@ -471,12 +471,19 @@ fn furniture_colour_ports_and_expression_literals_are_semantic() {
                 }
             }
         } else {
-            assert!(value.starts_with("panel.") || value == "#00000000", "{value}");
+            assert!(
+                value.starts_with("panel.") || value == "#00000000",
+                "{value}"
+            );
         }
     }
     for source in FURNITURE {
         let doc = scene::parse(source).unwrap();
-        assert_eq!(doc.nodes["root"].ports["background"], "panel.background", "{}", doc.name);
+        assert_eq!(
+            doc.nodes["root"].ports["background"], "panel.background",
+            "{}",
+            doc.name
+        );
         for node in doc.nodes.values() {
             for (port, value) in &node.ports {
                 if [
