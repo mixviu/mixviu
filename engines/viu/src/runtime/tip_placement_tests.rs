@@ -3,6 +3,26 @@
 use super::*;
 
 #[test]
+fn launcher_anchors_include_the_top_bar_reservation() {
+    let mut state = State::new();
+    state
+        .store
+        .request_mounted(
+            SceneCommand::Load,
+            "",
+            &json!({"source": "---\nscene: 1\nname: proof-bar\ncitizen: loader\nwindow: {\"kind\":\"edge\",\"edge\":\"top\"}\n---\n```mix\nroot: {widget: text, text: Bar}\n```\n"}),
+            Some(&SceneMount { output: "o", owner: "loader", accepted_at: 1 }),
+        )
+        .unwrap();
+    let bar = state.panel("o", "top");
+    bar.restore_thickness(40.0).unwrap();
+    bar.apply(Duration::ZERO, PanelInput::SetMode(PanelMode::Docked)).unwrap();
+    bar.tick(Duration::from_secs(1)).unwrap();
+    state.panel("o", "left").restore_thickness(52.0).unwrap();
+    assert_eq!(state.panel_tip_origin("o", "left", (1536.0, 864.0)).y, 40.0);
+}
+
+#[test]
 fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
     for scale in [1.0, 1.25, 2.5] {
         for edge in ["bottom", "top"] {

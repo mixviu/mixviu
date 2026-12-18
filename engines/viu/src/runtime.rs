@@ -495,6 +495,66 @@ impl State {
         // Keep popups clear of the full bar while it opens or closes.
         (snap.thickness_px as i32).saturating_add(gap)
     }
+
+    fn panel_layout(
+        &self,
+        output: &str,
+        edge: edges::Edge,
+        snap: &edges::PanelSnapshot,
+        active: bool,
+    ) -> edges::PanelLayout {
+        let gap = self
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap());
+        let mut layout = edges::panel_layout(edge, snap, gap, active);
+        if matches!(edge, edges::Edge::Left | edges::Edge::Right)
+            && self
+                .holds
+                .get(&(output.into(), edge.as_str().into()))
+                .is_some_and(|hold| hold.page.is_some())
+        {
+            layout.margin.0 = layout
+                .margin
+                .0
+                .saturating_add(self.bar_inset(output, edges::Edge::Top, true));
+            layout.margin.2 = layout
+                .margin
+                .2
+                .saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
+        }
+        layout
+    }
+
+    fn panel_tip_origin(&self, output: &str, name: &str, size: (f32, f32)) -> egui::Vec2 {
+        if let Some((x, y)) = self.panel_anchor(output, name) {
+            return egui::vec2(x.round() as f32, y.round() as f32);
+        }
+        let edge = shell_edge(name).expect("panel edge");
+        let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
+            return egui::Vec2::ZERO;
+        };
+        let snap = panel.snapshot();
+        let (top, right, bottom, left) = self.panel_layout(output, edge, &snap, true).margin;
+        let top_reserved = self
+            .panels
+            .get(&(output.into(), "top".into()))
+            .map_or(0.0, |panel| {
+                let bar = panel.snapshot();
+                let active = self.effective_page(output, "top").is_some();
+                self.panel_layout(output, edges::Edge::Top, &bar, active).reserved_px
+            });
+        match edge {
+            edges::Edge::Top => egui::vec2(left as f32, top as f32),
+            edges::Edge::Bottom => {
+                egui::vec2(left as f32, size.1 - snap.thickness_px - bottom as f32)
+            }
+            edges::Edge::Left => egui::vec2(left as f32, top_reserved + top as f32),
+            edges::Edge::Right => {
+                egui::vec2(size.0 - snap.thickness_px - right as f32, top_reserved + top as f32)
+            }
+        }
+    }
 }
 enum Outgoing {
     #[cfg(test)]
@@ -600,28 +660,8 @@ impl LayerProgram for Program {
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        let gap = state
-            .preferences
-            .record(edge)
-            .map_or(0, |r| r.preference.gap());
-        let mut layout = edges::panel_layout(edge, &snap, gap, has_content);
-        if side
-            && state
-                .holds
-                .get(&(output.into(), self.edge.clone()))
-                .is_some_and(|hold| hold.page.is_some())
-        {
-            layout.margin.0 =
-                layout
-                    .margin
-                    .0
-                    .saturating_add(state.bar_inset(output, edges::Edge::Top, true));
-            layout.margin.2 =
-                layout
-                    .margin
-                    .2
-                    .saturating_add(state.bar_inset(output, edges::Edge::Bottom, true));
-        } else if !side && before_inset != state.bar_inset(output, edge, false) {
+        let layout = state.panel_layout(output, edge, &snap, has_content);
+        if !side && before_inset != state.bar_inset(output, edge, false) {
             state.wake();
         }
         state.observe_panels();
@@ -926,19 +966,7 @@ impl LayerProgram for TooltipProgram {
                 if !shared.window_previews && tip.thumbnail.take().is_some() {
                     tip.lines.push("Window previews unavailable".into());
                 }
-                let thickness = shared
-                    .panels
-                    .get(&(output.into(), edge.clone()))
-                    .map_or(0.0, |p| p.snapshot().thickness_px);
-                let origin = if let Some((x, y)) = shared.panel_anchor(output, edge) {
-                    egui::vec2(x as f32, y as f32)
-                } else {
-                    match edge.as_str() {
-                        "left" | "top" => egui::Vec2::ZERO,
-                        "right" => egui::vec2(size.0 - thickness, 0.0),
-                        _ => egui::vec2(0.0, size.1 - thickness),
-                    }
-                };
+                let origin = shared.panel_tip_origin(output, edge, size);
                 (at.anchor.translate(origin), tip)
             })
         };
