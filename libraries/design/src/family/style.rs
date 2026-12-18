@@ -580,6 +580,7 @@ style! {
     md_quote_indent: f64 = LENGTH,
     md_quote_rule: f64 = LENGTH,
     menu_margin: f64 = Range(0.0, 127.0),
+    menu_radius: u8 = RADIUS,
     menu_scroll_speed: f64 = Range(100.0, 3000.0),
     menu_search_width: f64 = LENGTH,
     menu_separator_height: f64 = LENGTH,

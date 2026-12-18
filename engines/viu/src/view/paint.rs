@@ -94,11 +94,8 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
                 roles(theme, design::scale::DEFAULT_STRENGTH).ok()?,
             ));
         }
-        cache
-            .as_ref()?
-            .1
-            .panel(role.strip_prefix("panel.")?)
-            .map(linear)
+        let (_, roles) = cache.as_ref()?;
+        roles.panel(role.strip_prefix("panel.")?).map(linear)
     })
 }
 
@@ -153,11 +150,12 @@ fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
             let list_node = tree.nodes.get(list).unwrap_or(node);
             // A control inside a row owns its explicit actions. Only the
             // row's passive content inherits the list's activation route.
-            let mut route = if node.ports.contains_key("on_click") {
-                Route::new(tree, &placed.id, node)
-            } else {
-                Route::new(tree, list, list_node)
-            };
+            let mut route =
+                if node.ports.contains_key("on_click") || node.ports.contains_key("context_menu") {
+                    Route::new(tree, &placed.id, node)
+                } else {
+                    Route::new(tree, list, list_node)
+                };
             route.item = crate::templates::rows(list_node)
                 .iter()
                 .find(|row| row["id"].as_str() == Some(item.as_str()))
@@ -165,6 +163,34 @@ fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
             Arc::new(route)
         }
     }
+}
+
+fn secondary(
+    scene: &SceneUi,
+    item: &Placed,
+    node: &Node,
+    response: &egui::Response,
+) -> Option<SceneMessage> {
+    if !response.secondary_clicked() {
+        return None;
+    }
+    let route = route_of(scene, item, node);
+    let ports = &scene
+        .content
+        .tree
+        .nodes
+        .get(&route.node)
+        .unwrap_or(node)
+        .ports;
+    if let Some(rows) = ports.get("context_menu") {
+        let point = response.interact_pointer_pos()?;
+        let entries = viu::native_menu::context_entries(rows, route.context.as_deref());
+        return (!entries.is_empty()).then_some(SceneMessage::Menu(route, point, entries));
+    }
+    route
+        .context
+        .is_some()
+        .then_some(SceneMessage::Context(route))
 }
 
 /// Keep the start of a line and end it with an ellipsis within its layout box.
@@ -424,6 +450,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         || node.ports.contains_key("on_hover")
                         || node.ports.contains_key("on_leave")
                         || node.ports.contains_key("on_context")
+                        || node.ports.contains_key("context_menu")
                         || item.source != Source::Tree;
                     let tip = node
                         .ports
@@ -472,12 +499,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             emit.extend(routed(scene, item, &node, "on_leave", "leave", false));
                         }
                         // In a list row the route (and its on_context) is the list's.
-                        if clickable && response.secondary_clicked() {
-                            let route = route_of(scene, item, &node);
-                            if route.context.is_some() {
-                                emit.push(SceneMessage::Context(route));
-                            }
-                        }
+                        emit.extend(secondary(scene, item, &node, &response));
                         // Descendant list targets may own the click while the
                         // enclosing row must keep its hover fill and ink.
                         response.contains_pointer()
@@ -687,12 +709,9 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     if response.clicked() {
                         emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                     }
-                    if response.secondary_clicked() {
-                        let route = route_of(scene, item, &node);
-                        if route.context.is_some() {
-                            emit.push(SceneMessage::Context(route));
-                        }
-                    }
+                    // A right click: the button's own on_context (or, inside a
+                    // list row, the list's).
+                    emit.extend(secondary(scene, item, &node, &response));
                 }
                 "field" => {
                     let key = item.key.clone();

@@ -254,6 +254,59 @@ mod numeric_state_tests {
     use super::*;
 
     #[test]
+    fn tree_table_context_requires_explicit_enablement() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let value = json!({
+            "columns": [{"id": "name", "label": "Name"}],
+            "rows": [{"key": "file", "cells": ["File row"]}],
+            "context": [
+                {"id": "omitted", "label": "Missing enabled"},
+                {"id": "disabled", "label": "Explicitly disabled", "enabled": false},
+                {"id": "invalid", "label": "String enabled", "enabled": "true"},
+                {"id": "enabled", "label": "Explicitly enabled", "enabled": true}
+            ]
+        });
+        let widget = Widget::new("file-table", "tree-table", "", json!({}));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(500.0, 300.0))
+            .build_ui_state(
+                move |ui, ready: &mut bool| {
+                    if *ready {
+                        draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+                    }
+                },
+                false,
+            );
+        toolkit::install(&harness.ctx, &toolkit::Theme::embedded());
+        *harness.state_mut() = true;
+        harness.run_steps(3);
+        let pos = harness.get_by_label("File row").rect().center();
+        harness.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run();
+        }
+        for label in ["Missing enabled", "Explicitly disabled", "String enabled"] {
+            assert!(
+                harness.get_by_label(label).accesskit_node().is_disabled(),
+                "{label}"
+            );
+        }
+        assert!(
+            !harness
+                .get_by_label("Explicitly enabled")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
     fn scroll_body_is_a_labelled_table_in_the_drive_tree() {
         for title in [None, Some("Files")] {
             let value = json!({"columns":[{"label":"Name"}],"rows":[{"key":"a","cells":["A"]}]});
@@ -935,31 +988,25 @@ fn icon(ui: &Ui, name: &str, rect: Rect, colour: egui::Color32) {
 }
 fn context(
     ui: &mut Ui,
+    response: &egui::Response,
     items: &Value,
     key: &Value,
     id: &str,
     geometry: &mut BTreeMap<String, Rect>,
     events: &mut Vec<Intent>,
 ) {
-    for item in items.as_array().into_iter().flatten() {
-        if item["separator"] == true {
-            ui.separator();
-            continue;
-        }
-        let response = ui.add_enabled(
-            item["enabled"] == true,
-            egui::Button::new(text(item, "label")),
-        );
-        geometry.insert(format!("{id}.context.{}", text(item, "id")), response.rect);
-        if response.clicked() {
-            emit(
-                events,
-                id,
-                "command",
-                json!({"command":item["id"],"key":key}),
-            );
-            ui.close();
-        }
+    if !response.secondary_clicked() && !toolkit::menu::context_is_open(ui.ctx(), response.id) {
+        return;
+    }
+    let entries = crate::native_menu::context_entries_with_enabled(items, None, |item| {
+        item["enabled"] == true
+    });
+    let picked = toolkit::menu::context(ui, response, &entries);
+    for (command, rect) in toolkit::menu::context_rows(ui.ctx(), response.id) {
+        geometry.insert(format!("{id}.context.{command}"), rect);
+    }
+    if let Some(command) = picked {
+        emit(events, id, "command", json!({"command":command,"key":key}));
     }
 }
 
@@ -1097,7 +1144,7 @@ pub(crate) fn draw(
         let background=ui.interact(body,Id::unique((ui.ctx().viewport_id(),id,"background")),Sense::click());
         geometry.insert(format!("{id}.background"),body);
         if background.clicked(){background.request_focus();emit(events,id,"activate-pane",Value::Null);}
-        background.context_menu(|ui|context(ui,&value["background_context"],&Value::Null,id,geometry,events));
+        context(ui,&background,&value["background_context"],&Value::Null,id,geometry,events);
         egui::ScrollArea::vertical().id_salt((id,"rows")).auto_shrink([false,false]).max_height(list_h).show_rows(ui,row_h,rows.len(),|ui,range|{
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::accesskit::Role::Table);
@@ -1163,7 +1210,7 @@ pub(crate) fn draw(
                     response.dnd_set_drag_payload(DragRows{source:id.clone(),keys,label:row["cells"][0].as_str().unwrap_or("").into()});
                 }
                 if row["branch"]==true {drop_target(ui,&response,key,id,events);}
-                response.context_menu(|ui|context(ui,&value["context"],&row["key"],id,geometry,events));
+                context(ui,&response,&value["context"],&row["key"],id,geometry,events);
             }
         });
         drop_target(ui,&background,text(value,"key"),id,events);

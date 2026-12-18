@@ -374,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn theming_preserves_layout_and_surface_with_current_scroll_geometry() {
+    fn theming_preserves_layout_and_surface_with_current_geometry() {
         use settings::view::{Look, View};
         let before = registry::Values::from([("appearance.scheme".into(), json!("adwaita"))]);
         let mut after = before.clone();
@@ -414,6 +414,11 @@ mod tests {
             tokens.scroll_track_alpha_rest = 0.03;
             tokens.scroll_track_alpha_hot = 0.06;
             tokens.scroll_track_alpha_active = 0.08;
+            tokens.menu_row_padding_x = 8.0;
+            tokens.menu_separator_height = 9.2;
+            tokens.menu_title_padding_x = 8.0;
+            tokens.menu_radius = 4;
+            tokens.menu_highlight_radius = 0;
             let new = render(
                 settings::EMBEDDED_DEFAULT_SOURCE,
                 design::Scheme::Mono,
@@ -439,7 +444,7 @@ mod tests {
             }
             assert_eq!(
                 new_tokens, old_tokens,
-                "the migration must preserve layout outside the approved scrollbar changes"
+                "the migration must preserve layout outside the approved geometry changes"
             );
             // The renderers use the shared surface, rather than the raw
             // authored chrome colour (which they replace during painting).

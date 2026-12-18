@@ -2017,7 +2017,7 @@ fn draw_control(
                     text(row, "title"),
                 )
             });
-            egui::Popup::menu(&r).show(|ui| {
+            toolkit::menu::button_popup(ui, &r).show(|ui| {
                 ui.set_min_width(width);
                 for choice in array(&row["choices"]) {
                     let selected = choice["value"] == row["value"];
@@ -3145,7 +3145,7 @@ fn draw_ordered(
                                 look,
                             );
                             record(geometry, id, &format!("row.{key}.{index}.more"), &more);
-                            egui::Popup::menu(&more).show(|ui| {
+                            toolkit::menu::button_popup(ui, &more).show(|ui| {
                                 ui.set_min_width(160.0);
                                 for (action, title, enabled) in [
                                     ("up", text(row, "move_up"), index > 0),

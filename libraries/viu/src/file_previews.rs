@@ -46,7 +46,7 @@ pub(crate) fn draw(
                     &format!("{id}:{}", p["key"].as_str().unwrap()),
                     &preview,
                 );
-                crate::file_tiles::menu(&response, p, v, id, events);
+                crate::file_tiles::menu(ui, &response, p, v, id, events);
             } else {
                 ui.weak(p["status"].as_str().unwrap());
             }

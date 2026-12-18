@@ -1227,7 +1227,7 @@ impl SceneView {
                                         if let Some(icon)=item["icon"].as_str().and_then(crate::icons::Icon::from_name) {
                                             if let Some(children)=item["children"].as_array() {
                                                 let button=ui.add_enabled(item["enabled"]!=false,toolkit::button::IconButton::new(icon).size(ui.spacing().interact_size.y*0.8));
-                                                egui::Popup::menu(&button).show(|ui|for child in children {
+                                                toolkit::menu::button_popup(ui, &button).show(|ui|for child in children {
                                                     if ui.add_enabled(child["enabled"]!=false,egui::Button::new(child["label"].as_str().unwrap_or(""))).clicked(){actions.push(child["id"].clone());}
                                                 });
                                                 continue;
@@ -1941,6 +1941,28 @@ impl SceneView {
             })
         {
             response.rect.max.x = response.rect.min.x + constrained_width(node, width);
+        }
+        if let Some(items) = node.ports.get("context_menu") {
+            let entries = crate::native_menu::context_entries(items, None);
+            let at = ui
+                .input(|i| {
+                    i.pointer
+                        .secondary_clicked()
+                        .then(|| i.pointer.interact_pos())
+                        .flatten()
+                })
+                .filter(|pos| {
+                    response.rect.intersect(ui.clip_rect()).contains(*pos)
+                        && ui.ctx().layer_id_at(*pos) == Some(ui.layer_id())
+                });
+            if let Some(command) =
+                toolkit::menu::context_over(ui, response.id.with("context-menu"), at, &entries)
+            {
+                events.push(Event {
+                    command: command.into_owned(),
+                    body: json!({}),
+                });
+            }
         }
         if node.family != "dock" {
             paint_outline(ui, node, response.rect);

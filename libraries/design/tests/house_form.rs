@@ -2,8 +2,8 @@
 use design::{Contrast, DesignCompileResult, DesignContext, Mode, Scheme, SourceIdentity, Style};
 
 /// Dump every resolved colour and metric, including style tokens, pairs,
-/// scales and terminal colours. Apply the intentional scrollbar width change
-/// to the retained reference before comparing.
+/// scales and terminal colours. Apply intentional scrollbar and menu geometry
+/// changes to the retained reference before comparing.
 #[test]
 fn house_form_dump_is_byte_equal_to_main_tokens() {
     let after = design::parse_design_source(
@@ -53,6 +53,11 @@ fn house_form_dump_is_byte_equal_to_main_tokens() {
                 old_style.scroll_width *= 2.0;
                 old_style.scroll_width_hot *= 2.0;
                 old_style.scroll_allocated *= 2.0;
+                old_style.menu_row_padding_x = 8.0;
+                old_style.menu_separator_height = 9.2;
+                old_style.menu_title_padding_x = 8.0;
+                assert_eq!(old_style.menu_radius, 4);
+                old_style.menu_highlight_radius = 0;
                 let changes: Vec<_> = old_style
                     .values()
                     .into_iter()
@@ -82,6 +87,9 @@ fn house_form_dump_is_byte_equal_to_main_tokens() {
                 old_style.scroll_track_alpha_rest = new_style.scroll_track_alpha_rest;
                 old_style.scroll_track_alpha_hot = new_style.scroll_track_alpha_hot;
                 old_style.scroll_track_alpha_active = new_style.scroll_track_alpha_active;
+                // Retired styles get this token from compatibility; the house form authors it.
+                old.defaulted
+                    .retain(|path, _| !path.ends_with(".menu_radius"));
                 let old_dump = format!("{old:#?}\n{old_tables}").into_bytes();
                 let new_dump = format!("{new:#?}\n{new_tables}").into_bytes();
                 assert_eq!(old_dump, new_dump, "{scheme:?}/{mode:?}/{contrast:?}");

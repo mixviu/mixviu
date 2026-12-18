@@ -60,6 +60,56 @@ fn pointer(h: &Harness<'_, Fixture>, pos: Pos2, pressed: Option<bool>) {
 }
 
 #[test]
+fn right_click_uses_the_shared_rows_and_escape_dismisses_them() {
+    let mut h = test_harness::configure(Harness::builder())
+        .with_size(egui::vec2(440.0, 300.0))
+        .build_ui_state(
+            |ui, picked: &mut Option<String>| {
+                let (_, target) =
+                    ui.allocate_exact_size(egui::vec2(380.0, 260.0), egui::Sense::click());
+                let entries = [Entry::Row(Row::command(
+                    "copy",
+                    "Copy result",
+                    Some("Ctrl+C".into()),
+                    true,
+                ))];
+                if let Some(command) = menu::context(ui, &target, &entries) {
+                    *picked = Some(command.into_owned());
+                }
+            },
+            None,
+        );
+    toolkit::install(&h.ctx, &toolkit::Theme::embedded());
+    h.run_steps(3);
+    for at in [Pos2::new(50.0, 50.0), Pos2::new(380.0, 251.0)] {
+        h.event(Event::PointerMoved(at));
+        for pressed in [true, false] {
+            h.event(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.run();
+        }
+        assert!(menu::is_open(&h.ctx));
+        assert!(
+            h.state().is_none(),
+            "the opening release must never run a row"
+        );
+        let row = h.get_by_label("Copy result").rect();
+        if at.x < 100.0 {
+            assert!(row.left() >= at.x && row.top() >= at.y);
+        } else {
+            assert!(row.right() <= at.x);
+        }
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(!menu::is_open(&h.ctx));
+    }
+}
+
+#[test]
 fn a_menu_covered_by_an_external_modal_stays_closed_after_dismissal() {
     let mut h = test_harness::configure(Harness::builder())
         .with_size(egui::vec2(800.0, 600.0))
@@ -445,6 +495,25 @@ fn a_highlight_on_a_row_that_disappears_is_dropped() {
 fn short_window(scheme: Scheme) -> Harness<'static, Fixture> {
     let builder = test_harness::configure(Harness::builder()).with_size(egui::vec2(900.0, 170.0));
     fixture::harness(builder, &fixture::theme(scheme, Mode::Light))
+}
+
+#[test]
+fn hovering_the_end_strip_scrolls_an_open_bar_menu() {
+    let mut h = short_window(Scheme::Ocean);
+    open_file(&mut h);
+    let title = h.get_by_label("File").rect();
+    let first = h.get_by_label("New…").rect();
+    let chrome = toolkit::chrome::Chrome::of(&h.ctx);
+    let margin = egui::Frame::menu(&h.ctx.global_style()).total_margin();
+    let height = design::geometry::MENU_SCROLL_STRIP;
+    let bottom = h.ctx.content_rect().bottom() - chrome.metrics.edge_gap - margin.bottom;
+    assert!((first.left() - (title.left() + margin.left)).abs() < 1.0);
+    assert!((first.top() - (title.bottom() + margin.top + height)).abs() < 1.0);
+    h.hover_at(egui::pos2(first.center().x, bottom - height / 2.0));
+    h.run_steps(12);
+    assert!(h.get_by_label("New…").rect().top() < first.top());
+    assert!(current(&h).is_some());
+    assert!(h.state().ran.is_empty());
 }
 
 #[test]

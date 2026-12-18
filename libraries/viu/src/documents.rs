@@ -645,6 +645,16 @@ impl Documents {
             ui.ctx()
                 .data_mut(|d| d.insert_temp(egui::Id::unique("viu-editor-focused"), true));
         }
+        if let Some(items) = widget.properties.get("context_menu") {
+            let entries = crate::native_menu::context_entries(items, None);
+            if let Some(command) = toolkit::menu::context(ui, &out.response, &entries) {
+                events.push(crate::widgets::Intent {
+                    id: widget.id.clone(),
+                    action: "context".into(),
+                    value: json!({"command":command,"document":key}),
+                });
+            }
+        }
         for event in out.events {
             match event {
                 Event::Command(c) => {

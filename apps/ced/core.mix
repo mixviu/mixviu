@@ -197,7 +197,10 @@ fn publish_ced($s)
   $status=if $has then $t.phase.." · rev "..to_string($t.rev).." · "..$t.language.." · pending "..to_string($t.pending) else $s.status end
   $model=$ced_ui.ced_ui_model($s,$model)
   $local=$s.local_theme ?? {};if $local.decorations!=nil then $window["window.decorations"]=$local.decorations end;if $local.captions!=nil then $window["window.caption_side"]=$local.captions end
-  $model=$frame.apply($model,{padding_top:$pane.frame_top,padding_bottom:$pane.frame_bottom,identity:($local.decorations ?? "ssd")!="ssd",icon:"file-text",title:"MixViu Editor",menus:$ced_ui.ced_menus($s),toolbar:$ced_ui.ced_toolbar($s),status:$ced_ui.ced_status($s,$t),appearance:$look,window:$window})
+  $menus=$ced_ui.ced_menus($s)
+  $edit=$menus[1].children
+  $model.editor.properties.context_menu=filter($edit,fn($row)=contains(["edit.cut","edit.copy","edit.paste","edit.select_all"],$row.id))
+  $model=$frame.apply($model,{padding_top:$pane.frame_top,padding_bottom:$pane.frame_bottom,identity:($local.decorations ?? "ssd")!="ssd",icon:"file-text",title:"MixViu Editor",menus:$menus,toolbar:$ced_ui.ced_toolbar($s),status:$ced_ui.ced_status($s,$t),appearance:$look,window:$window})
   $model=$mode.project($model,"ced",{scheme:$local.theme,mode:$local.mode,style:$local.style,decorations:$local.decorations,captions:$local.captions})
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
 end

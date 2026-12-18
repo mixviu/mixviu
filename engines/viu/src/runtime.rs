@@ -520,6 +520,10 @@ struct Program {
     cold: bool,
     cold_frame: bool,
 }
+
+fn menu_origin_id() -> egui::Id {
+    egui::Id::unique("viu.panel-menu-origin")
+}
 impl LayerProgram for Program {
     fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.state.lock().unwrap().wakes.push(wake);
@@ -644,6 +648,12 @@ impl LayerProgram for Program {
             state.wake();
         }
         if let Some((size, margin)) = popup {
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    menu_origin_id(),
+                    egui::vec2(margin.3 as f32, margin.0 as f32),
+                )
+            });
             return LayerPresentation {
                 visible: has_content && snap.mapped,
                 exclusive_zone: Some(-1),
@@ -653,6 +663,31 @@ impl LayerProgram for Program {
                 margin: Some(margin),
                 ..Default::default()
             };
+        }
+        if let Some(size) = state.output_geometry(output) {
+            let reserved =
+                |edge| state.bar_inset(output, edge, false) - state.bar_inset(output, edge, true);
+            let (top, right, bottom, left) = layout.margin;
+            let origin = egui::vec2(
+                if self.edge == "right" {
+                    size.width() - right as f32 - info.width as f32
+                } else {
+                    left as f32
+                },
+                if self.edge == "bottom" {
+                    size.height() - bottom as f32 - info.height as f32
+                } else {
+                    top as f32
+                        + if side {
+                            reserved(edges::Edge::Top) as f32
+                        } else {
+                            0.0
+                        }
+                },
+            );
+            ctx.data_mut(|data| data.insert_temp(menu_origin_id(), origin));
+        } else {
+            ctx.data_mut(|data| data.remove::<egui::Vec2>(menu_origin_id()));
         }
         LayerPresentation {
             keyboard_request: None,
@@ -747,6 +782,18 @@ impl LayerProgram for Program {
             ));
         }
         for message in messages {
+            if let SceneMessage::Menu(route, point, entries) = message {
+                let mut state = self.state.lock().unwrap();
+                if let Some(key) = state.resolve_output(Some(&output))
+                    && let Some(origin) = ui
+                        .ctx()
+                        .data(|data| data.get_temp::<egui::Vec2>(menu_origin_id()))
+                {
+                    let anchor = (point.to_vec2() * ui.ctx().zoom_factor() + origin).to_pos2();
+                    window_menu::open_scene(&mut state, key, anchor, &route, entries);
+                }
+                continue;
+            }
             if let Some((service, command, mut body)) = view::event_of(&message) {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
                 let _ = self

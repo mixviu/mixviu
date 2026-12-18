@@ -2312,19 +2312,18 @@ impl Widgets {
                                         value: json!(row),
                                     });
                                 }
-                                r.context_menu(|ui| {
-                                    let choice = icon_button(
-                                        ui,
-                                        widget.text("context_icon"),
-                                        widget.text("context_action"),
-                                        false,
-                                    );
-                                    self.remember(ui, &format!("{id}.{row}.choose"), &choice);
-                                    if choice.clicked() {
+                                let label = widget.text("context_action");
+                                if !label.is_empty() {
+                                    use toolkit::menu::{self, Entry, Row};
+                                    let entries =
+                                        [Entry::Row(Row::command("choose", label, None, true))];
+                                    if menu::context(ui, &r, &entries).is_some() {
                                         changed = Some(json!(row));
-                                        ui.close();
                                     }
-                                });
+                                    for (_, rect) in menu::context_rows(ui.ctx(), r.id) {
+                                        self.geometry.insert(format!("{id}.{row}.choose"), rect);
+                                    }
+                                }
                             }
                         },
                     );
@@ -2348,7 +2347,8 @@ impl Widgets {
                 r
             }
             "menu" => {
-                ui.menu_button(
+                toolkit::menu::button(
+                    ui,
                     format!("{} · {}", widget.text("text"), value.as_str().unwrap_or("")),
                     |ui| {
                         for option in widget.choices() {

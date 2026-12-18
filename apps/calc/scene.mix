@@ -453,6 +453,7 @@ citizen: calc
   },
   "readout": {
     "background": "design.card",
+    "context_menu": [{"id":"calc.copy","label":"Copy result","shortcut":"Ctrl+C"},{"id":"calc.paste","label":"Paste expression","shortcut":"Ctrl+V"}],
     "children": [
       "pending",
       "display"

@@ -75,7 +75,7 @@ e_btn_fill: {"widget":"spacer"}
 e_close: {"button_style":"panel","label":"= $model.edit.close_label","on_click":"net_close","widget":"button"}
 e_note: {"color":"panel.foreground","hidden":"= not $model.edit.has_note","size":12,"text":"= $model.edit.note","widget":"text"}
 n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":13,"text":"= $model.empty_text","widget":"text"}
-n_list: {"fill":true,"gap":"design.panel_card_gap","hidden":"= $model.empty","on_click":"net_row","row":"n_row","row_height":"= $model.row_height ?? 84","rows":"= $model.rows","scroll":false,"widget":"list"}
+n_list: {"fill":true,"gap":"design.panel_card_gap","hidden":"= $model.empty","on_click":"net_row","context_menu":[{"label":"Connection details…","id":"net_row"}],"row":"n_row","row_height":"= $model.row_height ?? 84","rows":"= $model.rows","scroll":false,"widget":"list"}
 n_row: {"align":"center","background":"= $item.background","children":["n_dot","n_col","n_cta"],"gap":10,"height":"= $model.row_height ?? 84","hover":"panel.hover","padding":12,"radius":10,"widget":"row"}
 n_dot: {"color":"= $item.dot","size":12,"text":"●","widget":"text"}
 n_col: {"children":["n_name","n_sub","n_addr","n_detail"],"fill":true,"gap":2,"widget":"column"}
