@@ -55,7 +55,7 @@ pub fn roles(theme: &Theme) -> design::roles::Roles {
 pub fn style(theme: &Theme) -> Style {
     let mut style = crate::chrome::style(theme);
     let tokens = theme.style();
-    style.spacing.scroll = scroll_style(&tokens);
+    style.spacing.scroll = egui_scroll_style(&tokens);
     if theme.overlay().reduced_motion || theme.ui().reduced_motion {
         style.animation_time = 0.0;
         style.scroll_animation = egui::style::ScrollAnimation::none();
@@ -224,6 +224,16 @@ pub fn scroll_style(tokens: &design::ResolvedStyle) -> egui::style::ScrollStyle 
         interact_handle_opacity: tokens.scroll_handle_alpha_hot as f32,
         ..egui::style::ScrollStyle::solid()
     }
+}
+
+pub(crate) fn egui_scroll_style(tokens: &design::ResolvedStyle) -> egui::style::ScrollStyle {
+    let mut style = scroll_style(tokens);
+    if tokens.scroll_bars == design::family::style::ScrollBars::Thin {
+        // egui uses "active" here for hover anywhere in the view. Presses
+        // and drags on the bar itself use interact_background_opacity.
+        style.active_background_opacity = style.dormant_background_opacity;
+    }
+    style
 }
 
 /// Apply only explicitly overridden roles to their forward-owned egui slots.

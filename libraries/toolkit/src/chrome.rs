@@ -586,7 +586,7 @@ pub fn style(theme: &Theme) -> Style {
     spacing.menu_width = m.menu_min_width;
     // Thin floating bars, or solid ones (Classic, §3.19). egui's presets
     // carry exactly the specified widths, margins and opacities.
-    spacing.scroll = crate::style::scroll_style(&tokens);
+    spacing.scroll = crate::style::egui_scroll_style(&tokens);
 
     let interaction = &mut style.interaction;
     interaction.tooltip_delay = tokens.tooltip_delay as f32;
