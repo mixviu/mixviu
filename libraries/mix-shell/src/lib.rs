@@ -2912,7 +2912,7 @@ fn real_main() -> i32 {
                 #[cfg(not(feature = "quickstart"))]
                 {
                     eprintln!(
-                        "mix try is available in mix-static; run mix share/quickstart/try-mixviu.mix from the source tree."
+                        "mix try is available in mixit; run mix share/quickstart/try-mixviu.mix from the source tree."
                     );
                     return 1;
                 }

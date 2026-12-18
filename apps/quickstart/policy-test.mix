@@ -38,12 +38,12 @@ try
       $embedded = run_argv(concat([$bootstrap,"try"],$argv),{timeout:30})
       $expected = $file.stdout
       if $argv[0] == "--help" then
-        if not starts_with($expected,"sudo ./mix-static try-mixviu.mix ") then raise("TEST","Standalone usage is missing") end
-        $expected = replace($expected,"sudo ./mix-static try-mixviu.mix ","sudo ./mix-static try ")
+        if not starts_with($expected,"sudo ./mixit try-mixviu.mix ") then raise("TEST","Standalone usage is missing") end
+        $expected = replace($expected,"sudo ./mixit try-mixviu.mix ","sudo ./mixit try ")
       elif $argv[0] == "--dry-run" then
-        $hint = "To set a scale, run sudo ./mix-static try-mixviu.mix --version "
+        $hint = "To set a scale, run sudo ./mixit try-mixviu.mix --version "
         if not contains($expected,$hint) then raise("TEST","Standalone scale hint is missing") end
-        $expected = replace($expected,$hint,"To set a scale, run sudo ./mix-static try --version ")
+        $expected = replace($expected,$hint,"To set a scale, run sudo ./mixit try --version ")
       end
       if not $file.ok or not $embedded.ok or $embedded.stdout != $expected or $embedded.stderr != $file.stderr then
         raise("TEST","Output differs for " .. $argv[0] .. "\nFile output:\n" .. $file.stdout .. $file.stderr .. "\nEmbedded output:\n" .. $embedded.stdout .. $embedded.stderr)
@@ -62,9 +62,9 @@ try
         if not $with_prelude.ok or not $without_prelude.ok or $with_prelude.stdout != "prelude loaded\n" .. $expected or $without_prelude.stdout != $expected then
           raise("TEST","Embedded help did not honour --no-prelude")
         end
-        print("mix-static --no-prelude try --help skips the configured prelude")
+        print("mixit --no-prelude try --help skips the configured prelude")
       else
-        print("mix-static try " .. $argv[0] .. " matches the script")
+        print("mixit try " .. $argv[0] .. " matches the script")
       end
     end
   end

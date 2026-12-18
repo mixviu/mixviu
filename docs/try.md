@@ -1,6 +1,6 @@
 # Try MixViu on the Linux box you have
 
-This path is awaiting a signed release containing `mix-static` and physical
+This path is awaiting a signed release containing `mixit` and physical
 display tests on Arch and a non-Arch host. It is not yet a verified hardware
 support claim. The commands below are the release procedure users will follow.
 
@@ -11,15 +11,15 @@ support claim. The commands below are the release procedure users will follow.
   keeps running; you switch between the two with a key.
 - **What you need:** a recent x86_64 Linux desktop with systemd, Wayland, a
   GPU and 12 GiB free under `/var/lib`.
-- **Three steps:** download `mix-static`, match its SHA-256 checksum against
+- **Three steps:** download `mixit`, match its SHA-256 checksum against
   the value on the independently hosted [MixViu release-key page](https://mixviu.ai/release-key/),
-  then run `sudo ./mix-static try`. If the checksum for your release has yet
+  then run `sudo ./mixit try`. If the checksum for your release has yet
   to be published there, follow the [signature procedure](#verify-the-bootstrap-and-standalone-script-with-the-release-signature) under Advanced.
   The bootstrap prints every host path it will change and asks for one `yes`.
 - **Only looking?** Add `--dry-run`: it checks and prints, and changes nothing.
 - **Switch:** **Ctrl+Alt+F2** (or the key the script prints) for MixViu, and
   the printed return key for your own desktop.
-- **Remove it:** `sudo ./mix-static try remove`.
+- **Remove it:** `sudo ./mixit try remove`.
 
 ## What you need
 
@@ -30,8 +30,8 @@ The host keeps its desktop; Arch and MixViu live in one removable machine.
 
 ## Download, verify and run
 
-1. Download the `mix-static-…-x86_64-linux` file from a [GitHub release](https://github.com/mixviu/mixviu/releases) and save it as `mix-static`.
-2. Run `sha256sum mix-static` and compare the full value with the entry for
+1. Download the `mixit-…-x86_64-linux` file from a [GitHub release](https://github.com/mixviu/mixviu/releases) and save it as `mixit`.
+2. Run `sha256sum mixit` and compare the full value with the entry for
    the exact release tag and original asset filename on the independently
    hosted [MixViu release-key page](https://mixviu.ai/release-key/). Stop if the
    values differ. If that page has yet to list the checksum for your asset,
@@ -40,8 +40,8 @@ The host keeps its desktop; Arch and MixViu live in one removable machine.
 3. Make the file executable and start the trial.
 
 ```text
-chmod +x mix-static
-sudo ./mix-static try
+chmod +x mixit
+sudo ./mixit try
 ```
 
 The bootstrap contains the trial script and the MixViu release key.
@@ -58,10 +58,10 @@ host desktop. It switches once on start; the host Wayland session keeps its VT.
 From the host terminal:
 
 ```text
-sudo ./mix-static try status
-sudo ./mix-static try stop
-sudo ./mix-static try start
-sudo ./mix-static try remove
+sudo ./mixit try status
+sudo ./mixit try stop
+sudo ./mixit try start
+sudo ./mixit try remove
 ```
 
 ## Advanced
@@ -80,15 +80,15 @@ Run these commands in your existing shell, stopping if any verification fails.
 For another version, use its release tag and exact asset filename throughout.
 
 ```text
-curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/mix-static-1.0.0-preview.1-x86_64-linux https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/try-mixviu.mix https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS.sig
+curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/mixit-1.0.0-preview.1-x86_64-linux https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/try-mixviu.mix https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS.sig
 ssh-keygen -Y verify -f allowed_signers -r revoked_signers -I release@mixviu -n mixviu-release -s SHA256SUMS.sig < SHA256SUMS
-test "$(grep -cE '^[0-9a-f]{64}  mix-static-1\.0\.0-preview\.1-x86_64-linux$' SHA256SUMS)" = 1 && test "$(grep -cE '^[0-9a-f]{64}  try-mixviu\.mix$' SHA256SUMS)" = 1 && grep -E '^[0-9a-f]{64}  (mix-static-1\.0\.0-preview\.1-x86_64-linux|try-mixviu\.mix)$' SHA256SUMS > try.SHA256SUMS && sha256sum -c try.SHA256SUMS
-chmod +x mix-static-1.0.0-preview.1-x86_64-linux
-mv mix-static-1.0.0-preview.1-x86_64-linux mix-static
-sudo ./mix-static try
+test "$(grep -cE '^[0-9a-f]{64}  mixit-1\.0\.0-preview\.1-x86_64-linux$' SHA256SUMS)" = 1 && test "$(grep -cE '^[0-9a-f]{64}  try-mixviu\.mix$' SHA256SUMS)" = 1 && grep -E '^[0-9a-f]{64}  (mixit-1\.0\.0-preview\.1-x86_64-linux|try-mixviu\.mix)$' SHA256SUMS > try.SHA256SUMS && sha256sum -c try.SHA256SUMS
+chmod +x mixit-1.0.0-preview.1-x86_64-linux
+mv mixit-1.0.0-preview.1-x86_64-linux mixit
+sudo ./mixit try
 ```
 
-To use the verified standalone script, run `sudo ./mix-static try-mixviu.mix`.
+To use the verified standalone script, run `sudo ./mixit try-mixviu.mix`.
 
 ### What the script verifies and installs
 
@@ -135,7 +135,7 @@ to override it.
 
 Use a decimal from 0.5 to 4 to set the scale explicitly:
 
-`sudo ./mix-static try --scale 2.5 start`
+`sudo ./mixit try --scale 2.5 start`
 
 The trial saves the selected scale. Running `start` with a different scale
 changes the guest session environment and restarts a running desktop session
@@ -197,10 +197,10 @@ ssh-keygen -Y verify -f allowed_signers -r revoked_signers -I release@mixviu -n 
 After both checks succeed:
 
 ```text
-chmod +x mix-static-1.0.0-preview.1-x86_64-linux
-ln -s mix-static-1.0.0-preview.1-x86_64-linux mix-static
-sudo ./mix-static try --release-dir . --trust-file ./allowed_signers --dry-run
-sudo ./mix-static try --release-dir . --trust-file ./allowed_signers start
+chmod +x mixit-1.0.0-preview.1-x86_64-linux
+ln -s mixit-1.0.0-preview.1-x86_64-linux mixit
+sudo ./mixit try --release-dir . --trust-file ./allowed_signers --dry-run
+sudo ./mixit try --release-dir . --trust-file ./allowed_signers start
 ```
 
 Both release options are required. The plan warns that it uses a lab key, and

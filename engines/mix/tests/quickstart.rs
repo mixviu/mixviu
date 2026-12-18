@@ -14,7 +14,7 @@ fn try_points_to_the_bootstrap_and_script() {
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(stderr.lines().count(), 1);
-    assert!(stderr.contains("mix-static"));
+    assert!(stderr.contains("mixit"));
     assert!(stderr.contains("share/quickstart/try-mixviu.mix"));
 }
 
@@ -55,15 +55,15 @@ fn try_runs_the_embedded_help_and_dry_run() {
         let file_stdout = String::from_utf8(file.stdout).unwrap();
         if args[0] == "--help" {
             let options = embedded_stdout
-                .strip_prefix("sudo ./mix-static try ")
+                .strip_prefix("sudo ./mixit try ")
                 .unwrap();
             assert_eq!(
-                file_stdout.strip_prefix("sudo ./mix-static try-mixviu.mix "),
+                file_stdout.strip_prefix("sudo ./mixit try-mixviu.mix "),
                 Some(options)
             );
         } else {
-            let file_hint = "To set a scale, run sudo ./mix-static try-mixviu.mix --version ";
-            let embedded_hint = "To set a scale, run sudo ./mix-static try --version ";
+            let file_hint = "To set a scale, run sudo ./mixit try-mixviu.mix --version ";
+            let embedded_hint = "To set a scale, run sudo ./mixit try --version ";
             assert!(file_stdout.contains(file_hint));
             assert_eq!(
                 embedded_stdout,
@@ -92,7 +92,7 @@ fn try_help_skips_the_configured_prelude_when_requested() {
     assert!(with_prelude.status.success(), "{with_prelude:?}");
     let with_prelude = String::from_utf8(with_prelude.stdout).unwrap();
     let help = with_prelude.strip_prefix("prelude loaded\n").unwrap();
-    assert!(help.starts_with("sudo ./mix-static try "));
+    assert!(help.starts_with("sudo ./mixit try "));
 
     let without_prelude = run(&["--no-prelude"]);
     assert!(without_prelude.status.success(), "{without_prelude:?}");

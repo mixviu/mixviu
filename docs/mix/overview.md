@@ -125,7 +125,7 @@ Before installation, a staged binary can print target defaults independently
 of its own location: `mix layout defaults --tier system --json`, with an
 optional `--prefix DIR`. The `user` tier requires `--prefix`. Installers run
 that staged command even when their own interpreter is the previous release
-or `mix-static`; relocatable paths (manual not included in this source tree) describes the target
+or `mixit`; relocatable paths (manual not included in this source tree) describes the target
 flags and receipt-based rollback.
 
 ## How to run it
