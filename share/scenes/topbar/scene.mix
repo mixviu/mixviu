@@ -27,7 +27,7 @@ centre: {"align":"center","children":["clock"],"fill":true,"justify":"center","w
 clock: {"align":"center","background":"= $model.clock.background","children":["clock_time"],"height":28,"hover":"panel.hover","activate_on_press":true,"on_hover":"popup_hover","on_leave":"popup_leave","on_click":"calendar","padding":6,"radius":8,"tooltip":"= $model.clock.tip","widget":"row"}
 clock_time: {"bold":true,"color":"= $model.clock.color ?? \"panel.foreground\"","size":17,"text":"= $model.clock.time","widget":"text"}
 right: {"align":"center","children":["bus_light","pw_restart","pw_off"],"gap":2,"justify":"end","min_width":320,"widget":"row"}
-bus_light: {"align":"center","children":["bus_dot"],"height":"design.interact","hover":"panel.hover","on_click":"bustap","padding_x":"design.space_md","radius":"design.radius_s","tooltip":"= $model.bus_activity.tip","widget":"row"}
+bus_light: {"align":"center","children":["bus_dot"],"height":"design.interact","hover":"panel.hover","on_click":"bustap","padding_x":"design.space_md","radius":"design.radius_sm","tooltip":"= $model.bus_activity.tip","widget":"row"}
 bus_dot: {"background":"= $model.bus_activity.color","children":[],"height":"design.space_lg","min_width":"design.space_lg","opacity":"= $model.bus_activity.opacity","pulse_hz":"= $model.bus_activity.pulse_hz","radius":"design.radius_pill","widget":"row"}
 pw_restart: {"enabled":"= $model.restart.enabled","align":"center","background":"= $model.restart.background","children":["pw_restart_i","pw_restart_t"],"height":28,"hover":"panel.hover","on_click":"restart","padding":6,"radius":6,"tooltip":"= $model.restart.tip","widget":"row"}
 pw_restart_i: {"h":16,"hidden":"= not $model.restart.has_icon","src":"= $model.restart.icon","w":16,"widget":"image"}
