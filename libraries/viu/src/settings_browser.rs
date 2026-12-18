@@ -1329,7 +1329,19 @@ fn radio_rows(
                         text(choice, "label"),
                     )
                 });
-                toolkit::toggle::paint_radio(ui, mark, &click, selected);
+                toolkit::toggle::paint_radio(
+                    ui,
+                    mark,
+                    &click,
+                    selected,
+                    Some(toolkit::toggle::RadioAppearance {
+                        selected: look.accent,
+                        well: look.field,
+                        outline: look.swatch_border,
+                        hover: look.text,
+                        dot: look.on_accent,
+                    }),
+                );
                 click
             })
             .inner;
@@ -3533,6 +3545,111 @@ fn cosmic_icon_button(
     focus_ring(ui, &response, rect, look.r_xl, look);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     response
+}
+
+#[cfg(test)]
+mod choice_control_tests {
+    use super::*;
+
+    #[test]
+    fn cosmic_switch_paints_disabled_track_and_thumb_at_the_token_alpha() {
+        let ctx = egui::Context::default();
+        let theme = toolkit::Theme::embedded();
+        crate::appearance::install_theme(&ctx, &theme).unwrap();
+        let look = Look::of(&theme, &Value::Null);
+        let chrome = toolkit::chrome::Chrome::of(&ctx);
+        let alpha = chrome.style.disabled_alpha as f32;
+        let track_size = toolkit::toggle::track_of(&ctx);
+
+        for (on, track) in [(true, look.accent), (false, look.track_off)] {
+            for (enabled, expected_alpha) in [(true, 1.0), (false, alpha)] {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.visuals_mut().disabled_alpha = 1.0;
+                    ui.add_enabled_ui(enabled, |ui| {
+                        assert_eq!(cosmic_switch(ui, on, &look, "Automatic time").enabled(), enabled);
+                    });
+                });
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Rect(rect) if rect.rect.size() == track_size
+                        && rect.fill == track.gamma_multiply(expected_alpha)
+                )));
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Circle(circle)
+                        if circle.fill == look.knob.gamma_multiply(expected_alpha)
+                )));
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    fn radio_row_emits_one_edit_from_mark_label_and_keyboard() {
+        let ctx = egui::Context::default();
+        let theme = toolkit::Theme::embedded();
+        crate::appearance::install_theme(&ctx, &theme).unwrap();
+        let look = Look::of(&theme, &Value::Null);
+        let row = json!({
+            "id": "numlock", "kind": "choice", "presentation": "radio", "value": "on",
+            "choices": [{"value":"on","label":"On"}, {"value":"off","label":"Off"}]
+        });
+        let side = toolkit::toggle::box_of(&ctx);
+        let frame = |input| {
+            let mut events = Vec::new();
+            let output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+                events: input,
+                ..Default::default()
+            }, |ui| {
+                draw_row(ui, "browser", &row, &look, &mut BTreeMap::new(), &mut events);
+            });
+            let mark = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.rect.width() == side && rect.fill == look.field => {
+                    Some(rect.rect.center())
+                }
+                _ => None,
+            });
+            let label = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "Off" => {
+                    Some(text.pos + text.galley.size() / 2.0)
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            (events, mark, label)
+        };
+        let assert_edit = |events: Vec<Intent>| {
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].id, "browser");
+            assert_eq!(events[0].action, "edit");
+            assert_eq!(events[0].value, json!({"row":"numlock","value":"off"}));
+        };
+        let (_, mark, label) = frame(Vec::new());
+        let key = |key| [true, false].map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }).to_vec();
+        for _ in 0..2 {
+            assert!(frame(key(egui::Key::Tab)).0.is_empty());
+        }
+        assert_edit(frame(key(egui::Key::Space)).0);
+
+        for pos in [mark.expect("unselected mark painted"), label.expect("choice label painted")] {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            assert!(frame(vec![button(true)]).0.is_empty());
+            assert_edit(frame(vec![button(false)]).0);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -75,14 +75,29 @@ fn row(
     )
 }
 
-fn paint_label(ui: &Ui, control: Rect, galley: Option<std::sync::Arc<egui::Galley>>, ink: Color32) {
+/// egui normally applies the disabled fade when creating the UI scope. Cap
+/// the opacity here so local visuals cannot bypass the token or stack it twice.
+fn choice_painter(ui: &Ui, response: &Response, chrome: &Chrome) -> egui::Painter {
+    let mut painter = ui.painter().clone();
+    if !response.enabled() {
+        painter.set_opacity(painter.opacity().min(chrome.style.disabled_alpha as f32));
+    }
+    painter
+}
+
+fn paint_label(
+    painter: &egui::Painter,
+    control: Rect,
+    galley: Option<std::sync::Arc<egui::Galley>>,
+    ink: Color32,
+) {
     if let Some(galley) = galley {
         let at = pos2(
-            control.right() + crate::chrome::Chrome::of(ui.ctx()).style.toggle_label_gap as f32,
+            control.right()
+                + Chrome::of(painter.ctx()).style.toggle_label_gap as f32,
             control.center().y - galley.size().y / 2.0,
         );
-        ui.painter()
-            .galley(at.round_to_pixels(ui.pixels_per_point()), galley, ink);
+        painter.galley(at.round_to_pixels(painter.pixels_per_point()), galley, ink);
     }
 }
 
@@ -105,25 +120,25 @@ impl Widget for Checkbox<'_> {
             response.mark_changed();
         }
         if ui.is_rect_visible(response.rect) {
-            let p = Chrome::of(ui.ctx()).palette;
+            let chrome = Chrome::of(ui.ctx());
+            let p = &chrome.palette;
+            let painter = choice_painter(ui, &response, &chrome);
             let outline = if response.hovered() {
                 p.text_dim
             } else {
                 p.text_faint
             };
-            paint_box(ui.painter(), &p, b, *self.checked, outline);
+            paint_box(&painter, p, b, *self.checked, outline);
             if response.hovered() && *self.checked {
-                let chrome = Chrome::of(ui.ctx());
-                ui.painter().rect_stroke(
+                painter.rect_stroke(
                     b,
                     chrome.style.toggle_box_radius as f32,
                     Stroke::new(chrome.style.toggle_outline as f32, outline),
                     StrokeKind::Inside,
                 );
             }
-            paint_label(ui, b, galley, p.text_dim);
+            paint_label(&painter, b, galley, p.text_dim);
             if response.has_focus() && response.enabled() {
-                let chrome = Chrome::of(ui.ctx());
                 chrome::control_focus_ring(ui, b, chrome.style.toggle_box_radius as f32, &chrome);
             }
         }
@@ -175,25 +190,49 @@ pub fn paint_box(
 pub fn radio(ui: &mut Ui, selected: bool, label: &str) -> Response {
     let side = box_of(ui.ctx());
     let (mark, response, galley) = row(ui, Vec2::splat(side), label, selected, Role::RadioButton);
-    paint_radio(ui, mark, &response, selected);
-    paint_label(ui, mark, galley, Chrome::of(ui.ctx()).palette.text);
+    paint_radio(ui, mark, &response, selected, None);
+    let chrome = Chrome::of(ui.ctx());
+    paint_label(&choice_painter(ui, &response, &chrome), mark, galley, chrome.palette.text);
     response
 }
 
+/// Palette roles for a radio indicator on a surface with its own palette.
+pub struct RadioAppearance {
+    pub selected: Color32,
+    pub well: Color32,
+    pub outline: Color32,
+    pub hover: Color32,
+    pub dot: Color32,
+}
+
 /// Paint a radio indicator for a row that owns the response and its label.
-pub fn paint_radio(ui: &Ui, mark: Rect, response: &Response, selected: bool) {
+pub fn paint_radio(
+    ui: &Ui,
+    mark: Rect,
+    response: &Response,
+    selected: bool,
+    appearance: Option<RadioAppearance>,
+) {
     let chrome = Chrome::of(ui.ctx());
     let p = &chrome.palette;
+    let painter = choice_painter(ui, response, &chrome);
+    let appearance = appearance.unwrap_or_else(|| RadioAppearance {
+        selected: p.accent,
+        well: p.field,
+        outline: p.text_faint,
+        hover: p.text_dim,
+        dot: crate::style::token_colour(chrome.style.toggle_mark),
+    });
     let radius = mark.height() / 2.0;
-    let fill = if selected { p.accent } else { p.field };
+    let fill = if selected { appearance.selected } else { appearance.well };
     let outline = if response.hovered() {
-        p.text_dim
+        appearance.hover
     } else {
-        p.text_faint
+        appearance.outline
     };
-    ui.painter().rect_filled(mark, radius, fill);
+    painter.rect_filled(mark, radius, fill);
     if !selected || response.hovered() {
-        ui.painter().rect_stroke(
+        painter.rect_stroke(
             mark,
             radius,
             Stroke::new(chrome.style.toggle_outline as f32, outline),
@@ -201,11 +240,7 @@ pub fn paint_radio(ui: &Ui, mark: Rect, response: &Response, selected: bool) {
         );
     }
     if selected {
-        ui.painter().circle_filled(
-            mark.center(),
-            mark.height() * 0.25,
-            crate::style::token_colour(chrome.style.toggle_mark),
-        );
+        painter.circle_filled(mark.center(), mark.height() * 0.25, appearance.dot);
     }
     if response.has_focus() && response.enabled() {
         chrome::control_focus_ring(ui, mark, radius, &chrome);
@@ -295,7 +330,7 @@ impl Widget for Switch<'_> {
                 160.0,
                 ui.style().animation_time != 0.0,
             );
-            let painter = ui.painter();
+            let painter = choice_painter(ui, &response, &chrome);
             let centre = pos2(
                 knob_x_with_inset(
                     track,
@@ -312,14 +347,14 @@ impl Widget for Switch<'_> {
                     Chrome::of(ui.ctx()).style.square_radius,
                     if *self.on { p.accent } else { p.field },
                 );
-                chrome::bevel(painter, track, false, p);
+                chrome::bevel(&painter, track, false, p);
                 let knob = Rect::from_center_size(
                     centre,
                     Vec2::splat(2.0 * crate::chrome::Chrome::of(ui.ctx()).style.toggle_knob as f32),
                 )
                 .round_to_pixels(ui.pixels_per_point());
                 painter.rect_filled(knob, Chrome::of(ui.ctx()).style.square_radius, p.card);
-                chrome::bevel(painter, knob, true, p);
+                chrome::bevel(&painter, knob, true, p);
             } else {
                 let appearance = self.appearance.unwrap_or_else(|| SwitchAppearance {
                     on: p.accent,
@@ -351,7 +386,7 @@ impl Widget for Switch<'_> {
                 chrome::control_focus_ring(ui, track, track.height() / 2.0, &chrome);
             }
             paint_label(
-                ui,
+                &painter,
                 track,
                 galley,
                 if *self.on { p.text } else { p.text_dim },
@@ -426,5 +461,64 @@ mod tests {
         );
         assert_eq!(knob_x(track, 0.0), 18.0);
         assert_eq!(knob_x(track, 1.0), 34.0);
+    }
+
+    #[test]
+    fn disabled_switch_paints_track_and_thumb_at_the_token_alpha() {
+        let ctx = egui::Context::default();
+        let chrome = Chrome::for_theme(&crate::Theme::embedded());
+        chrome::install(&ctx, &chrome);
+        let alpha = chrome.style.disabled_alpha as f32;
+        let size = track_of(&ctx);
+        let palette = &chrome.palette;
+        let thumb = crate::style::token_colour(chrome.style.toggle_mark);
+
+        for egui_alpha in [alpha, 1.0] {
+            for (mut on, track) in [(true, palette.accent), (false, palette.field_border)] {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.visuals_mut().disabled_alpha = egui_alpha;
+                    assert!(!ui.add_enabled(false, Switch::new(&mut on, "")).enabled());
+                });
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Rect(rect) if rect.rect.size() == size
+                        && rect.fill == track.gamma_multiply(alpha)
+                )));
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Circle(circle) if circle.fill == thumb.gamma_multiply(alpha)
+                )));
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_checkbox_and_radio_paint_their_marks_at_the_token_alpha() {
+        let ctx = egui::Context::default();
+        let chrome = Chrome::for_theme(&crate::Theme::embedded());
+        chrome::install(&ctx, &chrome);
+        let alpha = chrome.style.disabled_alpha as f32;
+        let fill = chrome.palette.accent.gamma_multiply(alpha);
+        let ink = crate::style::token_colour(chrome.style.toggle_mark).gamma_multiply(alpha);
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.visuals_mut().disabled_alpha = 1.0;
+            ui.add_enabled_ui(false, |ui| {
+                let mut checked = true;
+                ui.add(Checkbox::new(&mut checked, ""));
+                radio(ui, true, "");
+            });
+        });
+        assert_eq!(output.shapes.iter().filter(|shape| matches!(
+            &shape.shape, egui::Shape::Rect(rect) if rect.fill == fill
+        )).count(), 2);
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Path(path)
+                if matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(colour) if *colour == ink)
+        )));
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Circle(circle) if circle.fill == ink
+        )));
+        output.drop_without_applying_deltas();
     }
 }
