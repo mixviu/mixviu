@@ -1536,15 +1536,15 @@ impl crate::evaluator::CapabilityPolicy for CategoryAllowList {
 pub(crate) fn range_arity_hint(name: &str, count: usize) -> Option<&'static str> {
     (name == "range" && count == 1).then_some(
         "Mix range takes inclusive bounds. For Python's `range(n)`, \
-         use `range(0, n - 1)` when n > 0 (see: mix man from-bash)",
+         for example, write `range(0, 3)` for four values starting at zero (see: mix man from-bash)",
     )
 }
 
 pub(crate) fn process_list_hint(name: &str, arg: &str, actual: &str) -> Option<&'static str> {
     match (name, arg, actual) {
         ("run" | "run_rc", "cmd" | "opts", "list") => Some(
-            "for a program and its arguments as a list, use `run_argv([program, arg, …])` \
-            and read `.stdout` or `.exit_code` (see: mix man from-bash)",
+            "pass the program and its arguments to run_argv, for example `run_argv([\"ls\", \"-l\"]).stdout` \
+            for output or `run_argv([\"ls\", \"-l\"]).exit_code` for status (see: mix man from-bash)",
         ),
         _ => None,
     }

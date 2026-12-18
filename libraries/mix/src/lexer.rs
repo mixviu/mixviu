@@ -749,7 +749,7 @@ impl Lexer {
             // error naming that one use (it was a lexer error before).
             '@' => Ok(self.spanned(Token::At, line, col)),
             _ => Err(MixError::LexerError {
-                msg: format!("unexpected character '{}'", ch),
+                msg: unexpected_character_message(ch),
                 span: Span {
                     line,
                     column: col,
@@ -2002,6 +2002,22 @@ fn opener_key(lx: &Lexer, ch: char) -> Option<String> {
     }
 }
 
+fn unexpected_character_message(ch: char) -> String {
+    let ascii = match ch {
+        '｜' => '|',
+        '（' => '(',
+        '）' => ')',
+        '，' => ',',
+        '“' | '”' | '＂' => '"',
+        '‘' | '’' | '＇' => '\'',
+        _ => return format!("unexpected character '{ch}'"),
+    };
+    format!(
+        "unexpected character '{ch}' (U+{:04X}) — use ASCII `{ascii}`",
+        u32::from(ch)
+    )
+}
+
 /// The lexer's refusal text for a malformed number literal. A segment the
 /// lexer defers inside a hyphenated word (`Token::BusNameNumber`) and the
 /// parser then refuses outside a Bus name keeps exactly this wording.
@@ -2018,8 +2034,8 @@ pub(crate) fn malformed_number_message(s: &str) -> String {
         && end.bytes().all(|b| b.is_ascii_digit())
     {
         format!(
-            "invalid number '{s}' — `..` joins strings; for an inclusive range \
-            write `range(start, end)` or `for $i = start to end … end` \
+            "invalid number '{s}' — `..` joins strings. For an inclusive range, \
+            write `range(1, 15)` or `for $i = 1 to 15; print($i); end` \
             (see: mix man from-bash)"
         )
     } else {

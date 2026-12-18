@@ -19,16 +19,20 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("probe.mix");
     for (source, original, hint) in [
-        ("awk 'x'", "expected end of statement", "run_argv([...])"),
-        ("cat \"data\"", "expected end of statement", "name(args)"),
-        ("f 1", "got Number", "name(args)"),
-        ("f, 1", "got Comma", "name(args)"),
-        ("print \"x\" 1", "got Number", "print(expr)"),
-        ("print(1, 2)", "expected RParen, got Comma", "print a, b"),
+        (
+            "awk 'x'",
+            "expected end of statement",
+            "run_argv([\"ls\", \"-l\"])",
+        ),
+        ("cat \"data\"", "expected end of statement", "len(\"hello\")"),
+        ("f 1", "got Number", "len(\"hello\")"),
+        ("f, 1", "got Comma", "len(\"hello\")"),
+        ("print \"x\" 1", "got Number", "print(1)"),
+        ("print(1, 2)", "expected RParen, got Comma", "print 1, 2"),
         ("do", "unexpected `do`", "close with `end`"),
         ("let $n = 0", "Mix has no `let`", "$n ="),
-        ("1..15", "invalid number '1..15'", "range(start, end)"),
-        ("print(range(4))", "1 argument(s)", "range(0, n - 1)"),
+        ("1..15", "invalid number '1..15'", "range(1, 15)"),
+        ("print(range(4))", "1 argument(s)", "range(0, 3)"),
         ("print($argv)", "undefined variable '$argv'", "args()"),
         ("print(sys.argv)", "Python's `sys.argv`", "args()"),
         ("argv()", "undefined function 'argv'", "args()"),
@@ -45,7 +49,7 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
         (
             "os.listdir(\".\")",
             "undefined function 'os.listdir'",
-            "ls(path)",
+            "ls(\".\")",
         ),
         ("run([\"false\"])", "must be string, got list", "run_argv"),
         (
@@ -71,7 +75,7 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
         (
             "print(true ? 1 else 2)",
             "expected Colon",
-            "condition ? yes : no",
+            "true ? 1 : 2",
         ),
         ("fn f()\n| cat\nend", "unexpected token Pipe", "same line"),
         ("print(1 | cat)", "expected RParen, got Pipe", "same line"),
@@ -79,6 +83,31 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
             "print(\"text\"[\"rc\"])",
             "cannot index string with string",
             "numeric index",
+        ),
+        (
+            "$s = \"hello\"\n$x = $s.print()",
+            "undefined function 'print'",
+            "print(\"hello\")",
+        ),
+        (
+            "$s = \"hello\"\n$s.print()",
+            "cannot access field 'print' on string",
+            "print(\"hello\")",
+        ),
+        (
+            "$s = \"a,b\"\n$s.split(\",\")",
+            "cannot access field 'split' on string",
+            "split(\"a,b\", \",\")",
+        ),
+        (
+            "$x = \"hello\"\nprint($x.length)",
+            "cannot access field 'length' on string",
+            "len(\"hello\")",
+        ),
+        (
+            "$s = {}\n$s.print()",
+            "cannot call value of type 'nil' as a function",
+            "print(\"hello\")",
         ),
     ] {
         std::fs::write(&script, source).unwrap();
@@ -93,6 +122,90 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
             err.contains("see") && err.contains("mix man "),
             "{source}: {err}"
         );
+        if source.starts_with('$') {
+            assert!(
+                err.contains("Mix has no type-specific methods") && err.contains("mix man from-bash"),
+                "{source}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn lookalike_punctuation_names_the_ascii_replacement() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("probe.mix");
+    for (lookalike, ascii) in [
+        ('｜', '|'),
+        ('（', '('),
+        ('）', ')'),
+        ('，', ','),
+        ('“', '"'),
+        ('”', '"'),
+        ('‘', '\''),
+        ('’', '\''),
+        ('＂', '"'),
+        ('＇', '\''),
+    ] {
+        std::fs::write(&script, format!("print(1 {lookalike} 2)")).unwrap();
+        let out = mix(&home, &["--no-lint", "probe.mix"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{lookalike}: {out:?}");
+        assert!(
+            err.contains(&format!("unexpected character '{lookalike}'"))
+                && err.contains(&format!("use ASCII `{ascii}`")),
+            "{lookalike}: {err}"
+        );
+    }
+}
+
+#[test]
+fn valid_dot_forms_and_quoted_punctuation_still_work() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("probe.mix");
+    std::fs::write(
+        &script,
+        r#"
+$s = "a,b"
+print($s.split(",")[1])
+$m = {print: fn() = "member"}
+print($m.print())
+print($m.length)
+print("｜（），“”‘’")
+"#,
+    )
+    .unwrap();
+    let out = mix(&home, &["--no-lint", "probe.mix"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "b\nmember\nnil\n｜（），“”‘’"
+    );
+}
+
+#[test]
+fn from_bash_examples_run_as_written() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("probe.mix");
+    std::fs::write(home.path().join("data.txt"), "hello").unwrap();
+    let page = include_str!("../../../docs/mix/from-bash.md");
+    for row in page
+        .lines()
+        .filter(|line| line.starts_with("| ") && line.ends_with(" |"))
+    {
+        let mix_cell = row.rsplit('|').nth(1).unwrap();
+        for source in mix_cell.split('`').skip(1).step_by(2) {
+            if source.contains("run_argv(") || source.starts_with("run(") {
+                continue;
+            }
+            std::fs::write(&script, source).unwrap();
+            let out = mix(&home, &["--no-lint", "probe.mix"]);
+            assert!(
+                out.status.success(),
+                "{source}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 }
 

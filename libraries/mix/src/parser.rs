@@ -406,7 +406,7 @@ impl Parser {
     }
 
     const PIPE_HINT: &str = " — a shell pipe follows a statement on the same line. \
-                            To capture a shell pipeline, use `run_rc(\"a | b\").stdout`; \
+                            To capture a shell pipeline, use `run_rc(\"ls | head -n 2\").stdout`; \
                             for Mix values use function calls (see: mix man from-bash)";
 
     fn expect(&mut self, expected: &Token) -> MixResult<()> {
@@ -730,8 +730,7 @@ impl Parser {
             Token::Global => self.parse_global(),
             Token::Do => Err(MixError::ParseError {
                 msg: "unexpected `do` — Mix has no `do` keyword; blocks close with `end` \
-                      (write `for $i = 1 to 3 … end`, `while … end`, `on command … end` — \
-                      drop the `do`; see: mix man from-bash)"
+                      (for example, `for $i = 1 to 3; print($i); end`; see: mix man from-bash)"
                     .to_string(),
                 span: self.peek_span(),
             }),
@@ -764,8 +763,8 @@ impl Parser {
             return Err(MixError::ParseError {
                 msg: format!(
                     "expected end of statement, got {:?} — shell-style arguments? \
-                    Call a Mix function with `name(args)` or run a program with \
-                    `run_argv([...])` (see: mix man from-bash)",
+                    Call a Mix function with parentheses, as in `len(\"hello\")`, or run a program with \
+                    `run_argv([\"ls\", \"-l\"])` (see: mix man from-bash)",
                     self.peek()
                 ),
                 span: self.peek_span(),
@@ -794,18 +793,18 @@ impl Parser {
                 if declaration && self.bareword_at(self.pos + 1) =>
             {
                 format!(
-                    "Mix has no `{head}`: write `${name} = …` (a variable carries the `$` sigil, \
+                    "Mix has no `{head}`: write an assignment like `${name} = 1` (a variable carries the `$` sigil, \
                      and there is no declaration keyword — see `mix man syntax`)"
                 )
             }
             (Token::Variable(name), Token::Assign) if declaration => {
                 format!(
-                    "Mix has no `{head}`: drop it and write `${name} = …` (see: mix man from-bash)"
+                    "Mix has no `{head}`: drop it and assign directly, as in `${name} = 1` (see: mix man from-bash)"
                 )
             }
             (Token::Assign, _) => format!(
-                "bareword assignment `{head} = …`: a Mix variable carries the `$` sigil — \
-                 write `${head} = …` (see `mix man syntax`)"
+                "bareword assignment to '{head}': a Mix variable carries the `$` sigil — \
+                 for example, write `${head} = 1` (see `mix man syntax`)"
             ),
             _ => return None,
         };
@@ -1340,8 +1339,7 @@ impl Parser {
                     {
                         MixError::ParseError {
                             msg: format!(
-                                "{msg} — `{keyword}(a, b)` is a foreign call form; \
-                                write `{keyword} a, b` or `{keyword}(a)` for one value \
+                                "{msg} — write `{keyword} 1, 2` for two values or `{keyword}(1)` for one \
                                 (see: mix man from-bash)"
                             ),
                             span,
@@ -1358,8 +1356,8 @@ impl Parser {
         if !self.at_end_of_statement() {
             return Err(MixError::ParseError {
                 msg: format!(
-                    "expected end of statement, got {:?} — use `{keyword}(expr)` \
-                    for one expression or `{keyword} a, b` for several \
+                    "expected end of statement, got {:?} — use `{keyword}(1)` \
+                    for one expression or `{keyword} 1, 2` for several \
                     (see: mix man from-bash)",
                     self.peek()
                 ),
@@ -2346,8 +2344,8 @@ impl Parser {
             let then_branch = self.parse_expression()?;
             self.expect_with_hint(
                 &Token::Colon,
-                " — write a ternary as `condition ? yes : no` or use \
-                `if condition then yes else no end` (see: mix man operators)",
+                " — write a ternary like `true ? 1 : 2` or use \
+                `if true then 1 else 2 end` (see: mix man operators)",
             )?;
             let else_branch = self.parse_expression()?;
             return Ok(Expr::Ternary {
@@ -2733,8 +2731,8 @@ impl Parser {
                 };
                 self.expect_with_hint(
                     &Token::Colon,
-                    " — braces here make a map: write `{key: value}` or \
-                    `{\"key\": value}`. For a brace-delimited block, drop the \
+                    " — braces here make a map: write `{name: \"Ada\"}` or \
+                    `{\"name\": \"Ada\"}`. For a brace-delimited block, drop the \
                     braces and close with `end` (see: mix man from-bash)",
                 )?;
                 let value = self.parse_expression()?;

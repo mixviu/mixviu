@@ -412,6 +412,14 @@ fn json_quote(s: &str) -> String {
     out
 }
 
+fn value_method_hint(example: Option<&str>) -> String {
+    let form = match example {
+        Some(example) => format!("use the function form, for example `{example}`"),
+        None => "use a function call with the value as an argument".to_string(),
+    };
+    format!(" — Mix has no type-specific methods; {form} (see: mix man from-bash)")
+}
+
 /// In-place `container[idx] = val`. Returns `Some(error_message)` to
 /// raise, or `None` on success. Shared by the async `IndexAssignment`
 /// arm and the for-loop fast path so signed-index and non-container
@@ -8547,7 +8555,7 @@ impl Evaluator {
                 Some(f) => f,
                 None => {
                     let hint =
-                        crate::analyzer::undefined_function_hint(name, &self.function_names())
+                            crate::analyzer::undefined_function_hint(name, &self.function_names())
                             .unwrap_or_default();
                     return Err(MixError::structured(
                         "FUNCTION_UNDEFINED",
@@ -11589,7 +11597,7 @@ impl Evaluator {
                 if matches!((obj, idx), (Value::String(_), Value::String(_))) {
                     msg.push_str(
                         " — use a numeric index for text or a map for named keys. \
-                        `run()` returns text; use `run_argv([...]).exit_code` for status \
+                        run returns text; use `run_argv([\"ls\"]).exit_code` for status \
                         (see: mix man from-bash)",
                     );
                 }
@@ -15859,6 +15867,9 @@ impl Evaluator {
                             {
                                 msg.push_str(" — Python's `sys.argv`: ");
                                 msg.push_str(crate::analyzer::ARGUMENTS_HINT);
+                            } else if let Some(example) = crate::analyzer::value_method_example(field)
+                            {
+                                msg.push_str(&value_method_hint(Some(example)));
                             }
                             Err(MixError::RuntimeError { span: None, msg })
                         }
@@ -15980,12 +15991,18 @@ impl Evaluator {
                     let func = match &callee_val {
                         Value::Function(rc) => Rc::clone(rc),
                         other => {
+                            let mut msg = format!(
+                                "cannot call value of type '{}' as a function",
+                                other.type_name()
+                            );
+                            if let Expr::FieldAccess { field, .. } = &**callee {
+                                msg.push_str(&value_method_hint(
+                                    crate::analyzer::value_method_example(field),
+                                ));
+                            }
                             return Err(MixError::RuntimeError {
                                 span: None,
-                                msg: format!(
-                                    "cannot call value of type '{}' as a function",
-                                    other.type_name()
-                                ),
+                                msg,
                             });
                         }
                     };
@@ -16079,9 +16096,15 @@ impl Evaluator {
                     } else {
                         field
                     };
-                    let hint =
+                    let example = crate::analyzer::value_method_example(field);
+                    let mut hint = value_method_hint(example);
+                    if example.is_none() {
+                        hint.push_str(
                         crate::analyzer::undefined_function_hint(name, &self.function_names())
-                            .unwrap_or_default();
+                                .as_deref()
+                                .unwrap_or_default(),
+                        );
+                    }
                     Err(MixError::structured(
                         "FUNCTION_UNDEFINED",
                         format!(

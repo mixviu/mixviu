@@ -5922,6 +5922,18 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
 const INT_CAVEAT: &str = " (then trunc() or floor() for a whole number: to_number(\"3.7\") is 3.7)";
 pub(crate) const ARGUMENTS_HINT: &str = "did you mean `args()` or `$1`? (see: mix man from-bash)";
 
+pub(crate) fn value_method_example(name: &str) -> Option<&'static str> {
+    match name {
+        "print" => Some("print(\"hello\")"),
+        "split" => Some("split(\"a,b\", \",\")"),
+        "length" | "len" => Some("len(\"hello\")"),
+        "strip" | "trim" => Some("trim(\" hello \")"),
+        "toLowerCase" | "lower" => Some("lower(\"HELLO\")"),
+        "toUpperCase" | "upper" => Some("upper(\"hello\")"),
+        _ => None,
+    }
+}
+
 /// Foreign-language function names → the Mix builtin that does that job.
 ///
 /// Edit distance answers "what is SPELLED like this", which is the wrong
@@ -5951,7 +5963,7 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     (
         "int",
         "to_number",
-        " (use trunc() to drop the fraction; see: mix man from-bash)",
+        " (use `trunc(to_number(\"3.7\"))` to drop the fraction; see: mix man from-bash)",
     ),
     ("parse_int", "to_number", INT_CAVEAT),
     ("float", "to_number", ""),
@@ -6045,10 +6057,11 @@ pub(crate) fn function_suggestion<'a>(
     }
     let foreign_form = match name {
         "argv" | "sys.argv" => return Some(ARGUMENTS_HINT.to_string()),
-        "awk" => "use `split` and `for each` for fields, or `run_argv([\"awk\", …])`",
-        "sed" => "use `replace` or `re_replace` for substitutions, or `run_argv([\"sed\", …])`",
-        "readFile" | "open" => "did you mean `read_file(path)` or `write_file(path, text)`?",
-        "os.listdir" => "did you mean `ls(path)`?",
+        "awk" => "use `split(\"a,b\", \",\")` for fields, or `run_argv([\"awk\", \"BEGIN { print 1 }\"]).stdout`",
+        "sed" => "use `re_replace(\"a cat\", \"cat\", \"dog\")` for substitutions, or \
+                  `run_argv([\"sed\", \"s/cat/dog/g\"], {stdin: \"a cat\\n\"}).stdout`",
+        "readFile" | "open" => "did you mean `read_file(\"data.txt\")` or `write_file(\"data.txt\", \"hello\")`?",
+        "os.listdir" => "did you mean `ls(\".\")`?",
         _ => "",
     };
     if !foreign_form.is_empty() {
