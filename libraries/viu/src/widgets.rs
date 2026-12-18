@@ -1846,7 +1846,11 @@ impl Widgets {
                         .interactive(interactive)
                         .password(password)
                         .id_salt(id);
-                    ui.add(if weak { edit.text_color(ui.visuals().weak_text_color()) } else { edit })
+                    ui.add(if weak {
+                        edit.text_color(ui.visuals().weak_text_color())
+                    } else {
+                        edit
+                    })
                 } else {
                     let field = toolkit::field::text_edit(&mut text, hint, width)
                         .id_salt(id)
@@ -1857,7 +1861,9 @@ impl Widgets {
                         .invalid(widget.properties["invalid"] == true);
                     let requested_rows = whole(&widget.properties["rows"]);
                     if widget.kind == "multiline" || requested_rows.is_some() {
-                        let output = field.multiline(requested_rows.unwrap_or(1).clamp(1, 32) as usize).show(ui);
+                        let output = field
+                            .multiline(requested_rows.unwrap_or(1).clamp(1, 32) as usize)
+                            .show(ui);
                         multiline_page_keys(ui, output, &text)
                     } else {
                         ui.add(field)

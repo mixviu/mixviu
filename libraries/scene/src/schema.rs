@@ -205,7 +205,10 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("enabled", "bool", false, None),
         p("invalid", "bool", false, None),
         pn("rows", false, None),
-        pe("field_style", "\"shared\"", &["shared", "legacy"]),
+        Port {
+            enum_values: &["shared", "legacy"],
+            ..p("field_style", "string", false, None)
+        },
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
     ];

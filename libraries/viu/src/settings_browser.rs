@@ -463,60 +463,34 @@ pub(crate) fn draw(
             value["query_epoch"].as_f64().unwrap_or(0.0).to_bits(),
         ));
         let mut query = search_query(ui.ctx(), query_key, accepted_query);
-        egui::Frame::NONE
-            .fill(look.window)
-            .corner_radius(Look::radius(look.r_xl))
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(&mut side, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(crate::icons::image_of(
-                        ui.ctx(),
-                        crate::icons::Icon::from_name("search").unwrap(),
-                        16.0,
-                        look.icon,
-                    ));
-                    let r = ui
-                        .scope(|ui| {
-                            // TextEdit replaces hint colours with weak_text_color;
-                            // keep it opaque and local to this field's surface.
-                            ui.visuals_mut().weak_text_color = Some(look.text);
-                            ui.add(
-                                egui::TextEdit::singleline(&mut query)
-                                    .id_salt((id, "query"))
-                                    .frame(egui::Frame::NONE)
-                                    .hint_text(text(value, "search_hint"))
-                                    .text_color(look.text)
-                                    .desired_width(ui.available_width() - 24.0),
-                            )
-                        })
-                        .inner;
-                    record(geometry, id, "search", &r);
-                    if value["search_focus"] == true {
-                        r.request_focus();
-                    }
-                    if r.changed() && ui.is_enabled() {
-                        search_edited(ui.ctx(), query_key, accepted_query, &query);
-                        emit(events, id, "query", json!(query));
-                    }
-                    if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        search_edited(ui.ctx(), query_key, accepted_query, "");
-                        emit(events, id, "query", json!(""));
-                        ui.memory_mut(|m| m.surrender_focus(r.id));
-                    }
-                    if !query.is_empty()
-                        && ui
-                            .add(
-                                toolkit::button::IconButton::new(toolkit::Icon::X)
-                                    .size(16.0)
-                                    .tooltip(text(value, "search_clear")),
-                            )
-                            .clicked()
-                    {
-                        search_edited(ui.ctx(), query_key, accepted_query, "");
-                        emit(events, id, "query", json!(""));
-                    }
-                });
-            });
+        let r = side
+            .scope(|ui| {
+                ui.visuals_mut().weak_text_color = Some(look.text);
+                ui.visuals_mut().text_edit_bg_color = Some(look.window);
+                let field = toolkit::field::text_edit(
+                    &mut query,
+                    text(value, "search_hint"),
+                    ui.available_width(),
+                )
+                .id_salt((id, "query"))
+                .search(true)
+                .clear_label(text(value, "search_clear"));
+                ui.add(field)
+            })
+            .inner;
+        record(geometry, id, "search", &r);
+        if value["search_focus"] == true {
+            r.request_focus();
+        }
+        if r.changed() && side.is_enabled() {
+            search_edited(side.ctx(), query_key, accepted_query, &query);
+            emit(events, id, "query", json!(query));
+        }
+        if r.has_focus() && side.input(|i| i.key_pressed(egui::Key::Escape)) {
+            search_edited(side.ctx(), query_key, accepted_query, "");
+            emit(events, id, "query", json!(""));
+            r.surrender_focus();
+        }
         egui::ScrollArea::vertical()
             .id_salt((id, "pages-scroll"))
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -2717,7 +2691,8 @@ fn draw_inline_row(
                                         .password(secret)
                                         .invalid(row["invalid"] == true);
                                         let r = if text(row, "kind") == "multitext" {
-                                            let rows = row["lines"].as_u64().unwrap_or(3).clamp(1, 32);
+                                            let rows =
+                                                row["lines"].as_u64().unwrap_or(3).clamp(1, 32);
                                             let output = field.multiline(rows as usize).show(ui);
                                             crate::widgets::multiline_page_keys(ui, output, &v)
                                         } else {

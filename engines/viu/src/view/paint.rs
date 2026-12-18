@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::flex::{Placed, Source};
 use super::{
-    Route, SceneMessage, SceneUi, TITLEBAR, button_key, colour, field_id, flag, hex, linear, number,
+    Route, SceneMessage, SceneUi, TITLEBAR, button_key, colour, field_id, field_rows, flag, hex, linear, number,
 };
 use crate::templates::text as port_text;
 
@@ -679,18 +679,36 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     } else {
                         Id::unique(("scene-field-row", &item.key))
                     };
-                    let edit = egui::TextEdit::singleline(&mut text)
-                        .id(field)
-                        .hint_text(port_text(&node, "placeholder"))
-                        .password(flag(&node, "password"))
-                        .font(font(styles.ui.size, false, false))
-                        .margin(egui::Margin::symmetric(7, 4));
                     // In a child clipped like the other nodes, so a field half
                     // scrolled out of its list neither paints nor takes input
                     // outside the list's box.
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     child.set_clip_rect(clip.intersect(ui.clip_rect()));
-                    let response = child.put(rect, edit);
+                    if node.ports.get("enabled") == Some(&Value::Bool(false)) {
+                        child.disable();
+                    }
+                    let hint = port_text(&node, "placeholder");
+                    let response = if let Some(rows) = field_rows(&node) {
+                        let edit = toolkit::field::text_edit(&mut text, hint, rect.width())
+                            .id(field)
+                            .password(flag(&node, "password"))
+                            .search(flag(&node, "search"))
+                            .invalid(flag(&node, "invalid"));
+                        let edit = if node.ports.contains_key("rows") {
+                            edit.multiline(rows)
+                        } else {
+                            edit
+                        };
+                        child.put(rect, edit)
+                    } else {
+                        let edit = egui::TextEdit::singleline(&mut text)
+                            .id(field)
+                            .hint_text(hint)
+                            .password(flag(&node, "password"))
+                            .font(font(styles.ui.size, false, false))
+                            .margin(egui::Margin::symmetric(7, 4));
+                        child.put(rect, edit)
+                    };
                     let route = route_of(scene, item, &node);
                     if response.changed() {
                         emit.push(SceneMessage::Input(Arc::clone(&route), key, text.clone()));

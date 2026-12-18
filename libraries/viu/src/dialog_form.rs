@@ -191,27 +191,33 @@ fn field(
 ) -> (Response, FieldResponse) {
     ui.vertical(|ui| {
         let multiline = options["multiline"] == true;
-        let mut edit = if multiline {
-            egui::TextEdit::multiline(buffer)
-        } else {
-            egui::TextEdit::singleline(buffer)
-        };
-        if options["code_editor"] == true {
-            edit = edit.code_editor();
-        }
-        if let Some(rows) = crate::widgets::whole(&options["rows"]) {
-            edit = edit.desired_rows(rows as usize);
-        }
         let enabled = options["enabled"] != false;
-        let edit = edit
-            .id(id)
-            .desired_width(ui.available_width())
-            .hint_text(text(options, "placeholder"));
-        let response = if multiline && enabled {
-            let output = edit.show(ui);
-            crate::widgets::multiline_page_keys(ui, output, buffer)
+        let rows = crate::widgets::whole(&options["rows"]).unwrap_or(4).clamp(1, 32) as usize;
+        let hint = text(options, "placeholder");
+        let width = ui.available_width();
+        let response = if multiline && options["code_editor"] == true {
+            let edit = egui::TextEdit::multiline(buffer)
+                .code_editor()
+                .desired_rows(rows)
+                .id(id)
+                .desired_width(width)
+                .hint_text(hint);
+            if enabled {
+                crate::widgets::multiline_page_keys(ui, edit.show(ui), buffer)
+            } else {
+                ui.add_enabled(false, edit)
+            }
         } else {
-            ui.add_enabled(enabled, edit)
+            let edit = toolkit::field::text_edit(buffer, hint, width)
+                .id(id)
+                .invalid(!text(options, "field_error").is_empty());
+            if multiline && enabled {
+                crate::widgets::multiline_page_keys(ui, edit.multiline(rows).show(ui), buffer)
+            } else if multiline {
+                ui.add_enabled(false, edit.multiline(rows))
+            } else {
+                ui.add_enabled(enabled, edit)
+            }
         }
         .accessible_name(name);
         focus.owned.insert(response.id);

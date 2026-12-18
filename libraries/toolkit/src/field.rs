@@ -454,6 +454,7 @@ pub fn text_edit<'t>(text: &'t mut String, hint: &str, width: f32) -> TextField<
         salt: None,
         rows: None,
         search: false,
+        clear_label: None,
         password: false,
         interactive: true,
         invalid: false,
@@ -467,9 +468,10 @@ pub struct TextField<'t> {
     hint: String,
     width: f32,
     id: Option<egui::Id>,
-    salt: Option<egui::Id>,
+    salt: Option<egui::IdSalt>,
     rows: Option<usize>,
     search: bool,
+    clear_label: Option<String>,
     password: bool,
     interactive: bool,
     invalid: bool,
@@ -482,8 +484,8 @@ impl TextField<'_> {
         self
     }
 
-    pub fn id_salt(mut self, salt: impl std::hash::Hash) -> Self {
-        self.salt = Some(egui::Id::new(salt));
+    pub fn id_salt(mut self, salt: impl egui::AsIdSalt) -> Self {
+        self.salt = Some(egui::IdSalt::new(salt));
         self
     }
 
@@ -499,6 +501,11 @@ impl TextField<'_> {
 
     pub fn search(mut self, search: bool) -> Self {
         self.search = search;
+        self
+    }
+
+    pub fn clear_label(mut self, label: &str) -> Self {
+        self.clear_label = Some(label.to_owned());
         self
     }
 
@@ -537,19 +544,23 @@ impl TextField<'_> {
         if let Some(id) = self.id {
             edit = edit.id(id);
         } else if let Some(salt) = self.salt {
-            edit = edit.id_salt(salt);
+            edit = edit.id(ui.make_persistent_id(salt));
         }
         if self.weak {
             edit = edit.text_color(ui.visuals().weak_text_color());
         }
         let mut font = egui::TextStyle::Body.resolve(ui.style());
-        let scale = font.size / design::default_typography(design::TypographyRole::Ui).font_size as f32;
+        let scale =
+            font.size / design::default_typography(design::TypographyRole::Ui).font_size as f32;
         font.size = tokens::BODY_SIZE * scale;
-        let min_height = tokens::CONTROL_HEIGHT
-            + self.rows.unwrap_or(1).saturating_sub(1) as f32 * tokens::BODY_LINE_HEIGHT;
+        let row_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
+        let old_spacing = ui.spacing().extra_text_line_spacing;
+        let old_caret_width = ui.visuals().text_cursor.stroke.width;
+        ui.spacing_mut().extra_text_line_spacing = tokens::BODY_LINE_HEIGHT * scale - row_height;
+        ui.visuals_mut().text_cursor.stroke.width = tokens::CARET_WIDTH;
         let mut output = edit
+            .hint_text(egui::RichText::new(&self.hint).font(font.clone()))
             .font(font)
-            .hint_text(self.hint.as_str())
             .desired_width(self.width)
             .password(self.password)
             .interactive(self.interactive)
@@ -559,8 +570,10 @@ impl TextField<'_> {
                     .corner_radius(tokens::CONTROL_RADIUS)
                     .fill(ui.visuals().text_edit_bg_color()),
             )
-            .min_size(vec2(0.0, min_height))
+            .min_size(vec2(0.0, tokens::height(self.rows.unwrap_or(1))))
             .show(ui);
+        ui.spacing_mut().extra_text_line_spacing = old_spacing;
+        ui.visuals_mut().text_cursor.stroke.width = old_caret_width;
         let response = &mut output.response.response;
         if !self.hint.is_empty() {
             *response = response.clone().accessible_name(&self.hint);
@@ -579,7 +592,14 @@ impl TextField<'_> {
         ui.painter().rect_stroke(
             rect,
             tokens::CONTROL_RADIUS,
-            Stroke::new(if focused { tokens::FOCUS_WIDTH } else { tokens::BORDER_WIDTH }, border),
+            Stroke::new(
+                if focused {
+                    tokens::FOCUS_WIDTH
+                } else {
+                    tokens::BORDER_WIDTH
+                },
+                border,
+            ),
             StrokeKind::Inside,
         );
         if focused && self.invalid {
@@ -592,13 +612,26 @@ impl TextField<'_> {
         }
         if search {
             let side = f32::from(tokens::SEARCH_ICON);
-            let centre = pos2(rect.left() + f32::from(tokens::PADDING_X) + side / 2.0, rect.center().y);
+            let centre = pos2(
+                rect.left() + f32::from(tokens::PADDING_X) + side / 2.0,
+                rect.center().y,
+            );
             paint_icon(ui, Icon::Search, centre, side, palette.text_faint);
             if self.interactive && !self.text.is_empty() {
-                let centre = pos2(rect.right() - f32::from(clear_space) + tokens::SMALL_CONTROL_HEIGHT / 2.0, rect.center().y);
-                let target = Rect::from_center_size(centre, egui::Vec2::splat(tokens::SMALL_CONTROL_HEIGHT));
+                let centre = pos2(
+                    rect.right() - f32::from(clear_space) + tokens::SMALL_CONTROL_HEIGHT / 2.0,
+                    rect.center().y,
+                );
+                let target =
+                    Rect::from_center_size(centre, egui::Vec2::splat(tokens::SMALL_CONTROL_HEIGHT));
                 let clear = ui.interact(target, response.id.with("clear"), Sense::click());
-                clear.widget_info(|| WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Clear search"));
+                clear.widget_info(|| {
+                    WidgetInfo::labeled(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        self.clear_label.as_deref().unwrap_or("Clear search"),
+                    )
+                });
                 paint_icon(ui, Icon::X, centre, tokens::CLEAR_ICON, palette.text_faint);
                 if clear.clicked() {
                     self.text.clear();

@@ -295,6 +295,11 @@ pub(crate) fn flag(node: &Node, port: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn field_rows(node: &Node) -> Option<usize> {
+    (node.ports.get("field_style").and_then(Value::as_str) != Some("legacy"))
+        .then(|| (number(node, "rows").unwrap_or(1.0) as usize).clamp(1, 32))
+}
+
 /// The vertical list's intrinsic viewport: gaps occur only between rows.
 pub fn list_height(node: &Node) -> f32 {
     let count = rows(node).len();
