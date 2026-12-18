@@ -90,6 +90,7 @@
             "md_quote_indent": 1,
             "md_quote_rule": 3,
             "menu_margin": 6,
+            "menu_radius": 4,
             "menu_scroll_speed": 1000,
             "menu_search_width": 220,
             "menu_separator_height": 9.2,
@@ -246,6 +247,6 @@
             panel_groups: "cards", document_tabs: "cards", tool_bar_rule: false, dock_width: 300.0, dock_margin: 8.0,
             options_bar: 42.0, status_bar: 30.0, tool_bar: 50.0, tool_button: 36.0, tool_margin: 7.0, rail: 44.0, rail_button: 32.0,
             title_bar_height: 38.0, mark: 20.0, menu_title_height: 24.0, menu_row_height: 24.0,
-            menu_row_padding_x: 8.0, menu_row_padding_y: 0.0, menu_min_width: 220.0, menu_highlight_radius: 6,
+            menu_row_padding_x: 8.0, menu_row_padding_y: 0.0, menu_min_width: 220.0, menu_highlight_radius: 0,
             radius_sm: 6, radius: 9, radius_lg: 12
           }

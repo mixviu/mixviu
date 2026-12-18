@@ -117,6 +117,7 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.edge_gap") => json!(6.0),
             Some("design.interact") => json!(24.0),
             Some("design.menu_row_height") => json!(style.menu_row_height),
+            Some("design.menu_radius") => json!(f64::from(style.menu_radius)),
             Some("design.menu_row_padding_x") => json!(style.menu_row_padding_x),
             _ => {
                 assert!(

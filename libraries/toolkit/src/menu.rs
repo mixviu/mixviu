@@ -36,6 +36,37 @@ use std::{borrow::Cow, sync::Arc};
 /// Text equivalent of the painted submenu arrow.
 pub const SUBMENU_ARROW: &str = "⏵";
 
+/// The command-menu frame. egui's default radius is shared with other popups.
+pub fn frame(ui: &Ui) -> Frame {
+    Frame::menu(ui.style()).corner_radius(Chrome::of(ui.ctx()).style.menu_radius)
+}
+
+/// A command menu anchored to a button.
+pub fn button_popup(ui: &Ui, response: &egui::Response) -> egui::Popup<'static> {
+    egui::Popup::menu(response).frame(frame(ui))
+}
+
+/// Use the command-menu frame with egui's menu and submenu buttons.
+pub fn button<'a, R>(
+    ui: &mut Ui,
+    label: impl egui::IntoAtoms<'a>,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    use egui::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu, menu_style};
+
+    let radius = Chrome::of(ui.ctx()).style.menu_radius;
+    let config = MenuConfig::find(ui).style(move |style: &mut egui::Style| {
+        menu_style(style);
+        style.visuals.menu_corner_radius = egui::CornerRadius::same(radius);
+    });
+    let (response, inner) = if is_in_menu(ui) {
+        SubMenuButton::new(label).config(config).ui(ui, content)
+    } else {
+        MenuButton::new(label).config(config).ui(ui, content)
+    };
+    egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
+}
+
 /// The tick of a ticked choice row, in a gutter before the label (§3.5:
 /// "✔" and a space; every label of a level with choices indents by it).
 pub const TICK: &str = "✔";
@@ -2076,7 +2107,7 @@ fn render_picked(
         }
     }
     if let Some(open) = st.nav.open.filter(|_| !narrow) {
-        let frame = Frame::menu(ui.style()).fill(chrome.palette.card);
+        let frame = frame(ui).fill(chrome.palette.card);
         let margin = frame.total_margin();
         let anchor = titles[open].0;
         let screen = ctx.content_rect();
@@ -2548,7 +2579,7 @@ fn show_level(
             nav.just_opened[level] = false;
         }
         crate::scene_motion::menu_surface(ui);
-        Frame::menu(ui.style())
+        frame(ui)
             .fill(chrome.palette.card)
             .show(ui, |ui| {
                 if let Some(width) = max_width {
@@ -2934,6 +2965,23 @@ fn configure_scroll(ui: &mut Ui, chrome: &Chrome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_menu_corners_are_independent_of_other_surfaces() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        ctx.run_ui(Default::default(), |ui| {
+            let chrome = Chrome::of(ui.ctx());
+            let point = egui::CornerRadius::same;
+            assert_eq!(frame(ui).corner_radius, point(4));
+            assert_eq!(frame(ui).corner_radius, point(chrome.style.menu_radius));
+            assert_eq!(chrome.metrics.menu_highlight_radius, 0);
+            assert_ne!(chrome.metrics.radius, chrome.style.menu_radius);
+            assert_eq!(Frame::popup(ui.style()).corner_radius, point(chrome.metrics.radius));
+            assert_eq!(Frame::window(ui.style()).corner_radius, point(chrome.metrics.radius_lg));
+        })
+        .drop_without_applying_deltas();
+    }
 
     #[test]
     fn sizing_discard_follows_open_transitions_not_frame_gaps() {

@@ -6,7 +6,7 @@ window: {"chrome":false,"edge":"right","kind":"edge","title":"Notifications","w"
 model: {"count":0,"empty":true,"rows":[],"history":[],"history_empty":true}
 ---
 ```mix
-root: {"background":"menu.card","enter":"menu","exit":"menu","children":["nh","n_empty","n_list","n_earlier","n_history"],"scroll":true,"fill":true,"gap":10,"padding":16,"widget":"column"}
+root: {"background":"menu.card","radius":"design.menu_radius","enter":"menu","exit":"menu","children":["nh","n_empty","n_list","n_earlier","n_history"],"scroll":true,"fill":true,"gap":10,"padding":16,"widget":"column"}
 nh: {"align":"center","children":["nh_t","nh_fill","nh_clear"],"gap":8,"widget":"row"}
 nh_t: {"bold":true,"color":"panel.foreground","size":18,"text":"Notifications","widget":"text"}
 nh_fill: {"widget":"spacer"}

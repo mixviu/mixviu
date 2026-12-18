@@ -55,6 +55,8 @@ fn s8_deletion_preserves_every_house_token_in_twelve_contexts() {
             expected.menu_row_padding_x = 8.0;
             expected.menu_separator_height = 9.2;
             expected.menu_title_padding_x = 8.0;
+            expected.menu_radius = 4;
+            expected.menu_highlight_radius = 0;
             assert_eq!(
                 compile(&after, context.clone()).dictionary().style.unwrap(),
                 expected,

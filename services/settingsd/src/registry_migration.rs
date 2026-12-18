@@ -417,6 +417,8 @@ mod tests {
             tokens.menu_row_padding_x = 8.0;
             tokens.menu_separator_height = 9.2;
             tokens.menu_title_padding_x = 8.0;
+            tokens.menu_radius = 4;
+            tokens.menu_highlight_radius = 0;
             let new = render(
                 settings::EMBEDDED_DEFAULT_SOURCE,
                 design::Scheme::Mono,

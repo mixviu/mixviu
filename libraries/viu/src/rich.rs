@@ -452,7 +452,7 @@ fn menu(
         }
         if item.get("children").is_some() {
             let shown = ui.add_enabled_ui(item["enabled"] == true, |ui| {
-                ui.menu_button(label(item), |ui| {
+                toolkit::menu::button(ui, label(item), |ui| {
                     menu(ui, &item["children"], id, geometry, events)
                 })
             });
@@ -497,7 +497,7 @@ fn menu_roots(
 ) {
     for item in value.as_array().into_iter().flatten() {
         let shown = ui.add_enabled_ui(item["enabled"] == true, |ui| {
-            ui.menu_button(text(item, "label"), |ui| {
+            toolkit::menu::button(ui, text(item, "label"), |ui| {
                 menu(ui, &item["children"], id, geometry, events)
             })
         });
@@ -728,7 +728,7 @@ pub(crate) fn draw(
                 )
                 .on_hover_text("Window menu");
                 geometry.insert(format!("{id}.toggle"), response.rect);
-                if let Some(shown) = egui::Popup::menu(&response).show(|ui| {
+                if let Some(shown) = toolkit::menu::button_popup(ui, &response).show(|ui| {
                     menu_roots(ui, value, id, geometry, events);
                     ui.is_visible() && !ui.is_sizing_pass()
                 }) && shown.inner
@@ -750,6 +750,7 @@ pub(crate) fn draw(
                     ui.layer_id(),
                 )
                 .kind(egui::PopupKind::Menu)
+                .frame(toolkit::menu::frame(ui))
                 .layout(egui::Layout::top_down_justified(egui::Align::Min))
                 .align(if right {
                     egui::RectAlign::BOTTOM_END
@@ -1041,7 +1042,7 @@ pub(crate) fn draw(
                                 response.rect,
                             );
                             if item.get("children").is_some() {
-                                egui::Popup::menu(&response)
+                                toolkit::menu::button_popup(ui, &response)
                                     .show(|ui| menu(ui, &item["children"], id, geometry, events));
                             } else if response.clicked() {
                                 emit(events, id, "command", json!({"command":item["id"]}));
@@ -1064,6 +1065,7 @@ pub(crate) fn draw(
                     ui.layer_id(),
                 )
                 .kind(egui::PopupKind::Menu)
+                .frame(toolkit::menu::frame(ui))
                 .align(egui::RectAlign::BOTTOM_END)
                 .open_memory(None)
                 .show(|ui| menu(ui, &target["children"], id, geometry, events));

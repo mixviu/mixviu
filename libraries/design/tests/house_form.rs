@@ -56,6 +56,8 @@ fn house_form_dump_is_byte_equal_to_main_tokens() {
                 old_style.menu_row_padding_x = 8.0;
                 old_style.menu_separator_height = 9.2;
                 old_style.menu_title_padding_x = 8.0;
+                old_style.menu_radius = 4;
+                old_style.menu_highlight_radius = 0;
                 let changes: Vec<_> = old_style
                     .values()
                     .into_iter()
