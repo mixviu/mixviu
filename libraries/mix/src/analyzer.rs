@@ -7702,7 +7702,8 @@ mod instructional_error_tests {
         // Not drop-ins: the suggestion says what differs.
         let int = function_suggestion("int", std::iter::empty()).unwrap();
         assert!(
-            int.starts_with("did you mean 'to_number'?") && int.contains("trunc()"),
+            int.starts_with("did you mean 'to_number'?")
+                && int.contains("trunc(to_number(\"3.7\"))"),
             "{int}"
         );
         let strlen = function_suggestion("strlen", std::iter::empty()).unwrap();
