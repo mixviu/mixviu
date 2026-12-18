@@ -13,6 +13,10 @@ pub(crate) fn job(
     family: (Option<&str>, f32, Option<&str>),
 ) -> LayoutJob {
     let (name, weight, mono_name) = family;
+    // A scene text size is in points at text scale 1; the installed text
+    // scale (the app's override, else the desktop's) applies here, once, for
+    // paint and measurement alike. `font_state` in view.rs keys the caches.
+    let size = size * toolkit::ui_scale::of(ui.ctx()).text_scale as f32;
     let mut job = LayoutJob::default();
     for run in spans.as_array().into_iter().flatten() {
         let role = match run["role"].as_str().unwrap_or("text") {
