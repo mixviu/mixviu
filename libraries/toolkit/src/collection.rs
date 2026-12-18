@@ -117,11 +117,38 @@ pub fn header(
     metrics: Metrics,
     divider: bool,
 ) {
+    header_with_surface(
+        ui,
+        response,
+        label,
+        end,
+        descending,
+        metrics,
+        HeaderSurface { rect: response.rect, divider },
+    );
+}
+
+pub(crate) struct HeaderSurface {
+    pub rect: Rect,
+    pub divider: bool,
+}
+
+/// Allow a table's hover fill and rules to reach through its resize gutter.
+/// Content and focus stay in the column's hit rectangle.
+pub(crate) fn header_with_surface(
+    ui: &Ui,
+    response: &Response,
+    label: &str,
+    end: bool,
+    descending: Option<bool>,
+    metrics: Metrics,
+    surface: HeaderSurface,
+) {
     let rect = response.rect;
     let painter = ui.painter_at(rect);
     let rule = ui.visuals().widgets.noninteractive.bg_stroke;
     if response.hovered() {
-        row_surface(ui, rect, false, true);
+        row_surface(ui, surface.rect, false, true);
     }
     let ink = row_ink(ui, false, descending.is_none());
     let mark = descending.map_or(0.0, |_| metrics.sort_icon + metrics.sort_gap);
@@ -159,9 +186,10 @@ pub fn header(
         );
         image_of(ui.ctx(), icon, metrics.sort_icon, ink).paint_at(ui, slot.intersect(rect));
     }
-    painter.hline(rect.x_range(), rect.bottom() - rule.width / 2.0, rule);
-    if divider {
-        painter.vline(rect.right() - rule.width / 2.0, rect.y_range(), rule);
+    let rules = ui.painter_at(surface.rect);
+    rules.hline(surface.rect.x_range(), rect.bottom() - rule.width / 2.0, rule);
+    if surface.divider {
+        rules.vline(surface.rect.right() - rule.width / 2.0, rect.y_range(), rule);
     }
     if response.has_focus() {
         focus(ui, rect, ROW_RADIUS);

@@ -523,6 +523,7 @@ impl<'a> DataTable<'a> {
         // The rules are the header's own; a column edge shows only while
         // its resize handle is hovered or dragged.
         let header_ui = ui.new_child(UiBuilder::new());
+        let half_gap = ui.spacing().item_spacing.x / 2.0;
         ui.visuals_mut().widgets.noninteractive.bg_stroke.color = Color32::TRANSPARENT;
         let last = columns.len().saturating_sub(1);
         let available = ui.available_width();
@@ -570,14 +571,21 @@ impl<'a> DataTable<'a> {
                     header_node(&response, whole, sorted);
                     let mut header_response = response.clone();
                     header_response.rect = whole;
-                    collection::header(
+                    let mut surface = whole;
+                    if n > 0 {
+                        surface.min.x -= half_gap;
+                    }
+                    if n < last {
+                        surface.max.x += half_gap;
+                    }
+                    collection::header_with_surface(
                         &header_ui,
                         &header_response,
                         &label,
                         column.align == Align::End,
                         sorted.map(|order| order == Order::Descending),
                         metrics,
-                        n < last,
+                        collection::HeaderSurface { rect: surface, divider: n < last },
                     );
                     if column.sortable && response.clicked() {
                         events.extend(self.state.header_clicked(
