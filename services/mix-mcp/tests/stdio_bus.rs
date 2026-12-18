@@ -345,6 +345,7 @@ async fn stdio_tools_use_the_real_fixture_bus_and_reconnect_without_replay() {
             "mcp_status",
             "memory_feedback",
             "mix_execute",
+            "mix_manual",
             "noded_ping",
             "term_list",
             "term_pane",
@@ -779,6 +780,7 @@ async fn stdio_tool_inventory_status_and_bus_contract() {
     );
     assert_eq!(execution["stdout"], "42\n");
     assert_eq!(execution["exit_code"], 0);
+    assert!(execution.get("lint").is_none());
     service.cancel().await.unwrap();
 }
 
@@ -805,6 +807,134 @@ fn worker_server_command(
         .env("HOME", dir)
         .current_dir(dir);
     command
+}
+
+#[tokio::test]
+async fn mix_manual_and_lint_work_without_a_broker() {
+    let dir = tempfile::tempdir().unwrap();
+    stage_defaults(dir.path());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mix-mcp"));
+    command
+        .env(paths::env::NODED_URL, "ws://127.0.0.1:1/ws")
+        .env(paths::env::BUS_SOCKET, dir.path().join("missing.sock"))
+        .env(paths::env::ETC, dir.path())
+        .env(paths::env::VAR, dir.path())
+        .env(paths::env::RUN, dir.path())
+        .env(paths::env::PREFIX, dir.path())
+        .env("HOME", dir.path())
+        .env_remove("MIX_LINT")
+        .current_dir(dir.path());
+    let service = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let info = service.peer_info().unwrap();
+    let instructions = info.instructions.as_deref().unwrap();
+    assert!(instructions.starts_with("Mix is MixViu"));
+    assert!(instructions.contains("Mix is not Bash"));
+    assert!(instructions.contains("call mix_manual for gotchas, syntax and overview"));
+    assert!(instructions.len() < 2048);
+
+    let call = |name, args: Value| {
+        CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone())
+    };
+    let page = service
+        .call_tool(call("mix_manual", json!({"page":"gotchas"})))
+        .await
+        .unwrap();
+    let mix = std::path::Path::new(env!("CARGO_BIN_EXE_mix-mcp")).with_file_name("mix");
+    let cli_page = Command::new(&mix)
+        .args(["man", "gotchas"])
+        .env_remove("MIX_MAN_SOURCE")
+        .env_remove("MIX_MAN_URL")
+        .current_dir(dir.path())
+        .output()
+        .await
+        .unwrap();
+    assert!(cli_page.status.success());
+    assert_eq!(
+        page.content[0].as_text().unwrap().text.as_bytes(),
+        cli_page.stdout
+    );
+    let index = result(
+        service
+            .call_tool(CallToolRequestParams::new("mix_manual"))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(index["result"], mix::manual::topics().join("\n"));
+    let unknown = result(
+        service
+            .call_tool(call("mix_manual", json!({"page":"no-such-topic"})))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(unknown, index);
+
+    let parsed = service
+        .call_tool(call("mix_execute", json!({"script":"$x ="})))
+        .await
+        .unwrap();
+    assert_eq!(parsed.is_error, Some(true));
+    let parsed = parsed.structured_content.unwrap();
+    assert_eq!(parsed["exit_code"], 1);
+    assert_eq!(parsed["stdout"], "");
+    assert!(parsed["stderr"].as_str().unwrap().contains("parse error"));
+    assert_eq!(parsed["lint"][0]["code"], "MIX-E1002");
+    assert_eq!(parsed["lint"], cli_lint(&mix, dir.path(), "$x ="));
+
+    let warning_script = "$r = run_argv([\"true\"])\nprint($r[\"code\"])\n";
+    let warning = result(
+        service
+            .call_tool(call("mix_execute", json!({"script":warning_script})))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(warning["exit_code"], 0);
+    assert_eq!(warning["stderr"], "");
+    assert_eq!(warning["lint"].as_array().unwrap().len(), 1);
+    assert_eq!(warning["lint"][0]["code"], "MIX-W2304");
+    assert!(
+        warning["lint"][0]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("did you mean 'exit_code'")
+    );
+
+    let runtime_script = format!("{warning_script}raise(\"TEST\", \"runtime failure\")\n");
+    let runtime = service
+        .call_tool(call("mix_execute", json!({"script":runtime_script})))
+        .await
+        .unwrap();
+    assert_eq!(runtime.is_error, Some(true));
+    let runtime = runtime.structured_content.unwrap();
+    assert!(
+        runtime["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("runtime failure")
+    );
+    assert_eq!(runtime["lint"], cli_lint(&mix, dir.path(), &runtime_script));
+    service.cancel().await.unwrap();
+}
+
+fn cli_lint(mix: &std::path::Path, cwd: &std::path::Path, script: &str) -> Value {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(mix)
+        .args(["lint", "--json", "-"])
+        .env_remove("MIX_LINT")
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()["diagnostics"].clone()
 }
 
 #[tokio::test]
