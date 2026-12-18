@@ -192,7 +192,9 @@ fn field(
     ui.vertical(|ui| {
         let multiline = options["multiline"] == true;
         let enabled = options["enabled"] != false;
-        let rows = crate::widgets::whole(&options["rows"]).unwrap_or(4).clamp(1, 32) as usize;
+        let rows = crate::widgets::whole(&options["rows"])
+            .unwrap_or(4)
+            .clamp(1, 32) as usize;
         let hint = text(options, "placeholder");
         let width = ui.available_width();
         let response = if multiline && options["code_editor"] == true {

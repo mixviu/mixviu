@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 
 use super::flex::{Placed, Source};
 use super::{
-    Route, SceneMessage, SceneUi, TITLEBAR, button_key, colour, field_id, field_rows, flag, hex, linear, number,
+    Route, SceneMessage, SceneUi, TITLEBAR, button_key, colour, field_id, field_rows, flag, hex,
+    linear, number,
 };
 use crate::templates::text as port_text;
 

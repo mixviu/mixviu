@@ -2685,7 +2685,10 @@ fn draw_inline_row(
                                         )
                                         .id(field_id)
                                         .password(secret)
-                                        .invalid(row["invalid"] == true || !text(row, "error").is_empty());
+                                        .invalid(
+                                            row["invalid"] == true
+                                                || !text(row, "error").is_empty(),
+                                        );
                                         let r = if text(row, "kind") == "multitext" {
                                             let rows =
                                                 row["lines"].as_u64().unwrap_or(3).clamp(1, 32);
@@ -3409,9 +3412,7 @@ fn colour_editor(ui: &mut Ui, id: &str, row: &Value, look: &Look, events: &mut V
                 .size(12.0)
                 .color(look.text),
         );
-        let edit = ui.add(
-            toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id),
-        );
+        let edit = ui.add(toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id));
         if edit.changed() {
             ui.data_mut(|d| d.insert_temp(hex_id, value.clone()));
         }
@@ -3479,9 +3480,7 @@ fn colour_adder(ui: &mut Ui, id: &str, row: &Value, look: &Look, events: &mut Ve
                 .size(12.0)
                 .color(look.text),
         );
-        let r = ui.add(
-            toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id),
-        );
+        let r = ui.add(toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id));
         if r.changed() {
             ui.data_mut(|d| {
                 d.insert_temp(hex_id, value.clone());

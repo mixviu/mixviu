@@ -205,7 +205,9 @@ enum Leaf {
     Button {
         label: String,
     },
-    Field { rows: Option<usize> },
+    Field {
+        rows: Option<usize>,
+    },
     Toggle {
         label: String,
     },
@@ -670,7 +672,12 @@ impl<'a> Builder<'a> {
             }
             "field" => self
                 .tree
-                .new_leaf_with_context(style, meta(Some(Leaf::Field { rows: field_rows(node) })))
+                .new_leaf_with_context(
+                    style,
+                    meta(Some(Leaf::Field {
+                        rows: field_rows(node),
+                    })),
+                )
                 .ok()?,
             "toggle" => {
                 let leaf = Leaf::Toggle {
