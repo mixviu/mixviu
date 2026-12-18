@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+  <!-- SPDX-FileCopyrightText: 2026 Mark Constable <mc@mixviu.ai> -->
+  <rect x="1" y="1" width="30" height="30" rx="7" fill="#16607A"/>
+  <rect x="6" y="9" width="20" height="14" rx="2" fill="#BAF4EB"/>
+  <path d="m7 11 9 7 9-7" fill="none" stroke="#16607A" stroke-width="2" stroke-linejoin="round"/>
+  <circle cx="25" cy="8" r="3" fill="#FFCF75"/>
+</svg>
