@@ -38,7 +38,7 @@ end
 -- host incarnation should restore the default. Failed pins remain retryable.
 $topbar_source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
 $lifecycle = "fn restore_default($snapshot, $call)" .. before(after($topbar_source, "fn restore_default($snapshot, $call)"), "fn restore_initial()")
-$button = "fn button($label, $icon, $tip)" .. before(after($topbar_source, "fn button($label, $icon, $tip)"), "-- The panel owns")
+$button = "fn button($label, $icon, $tip)" .. before(after($topbar_source, "fn button($label, $icon, $tip)"), "-- Whole seconds left to confirm")
 $probe = trim(run_argv_must(["mktemp", "/tmp/topbar-lifetime.XXXXXXXX.mix"]))
 try
   write_file($probe, '$state={hosts:{}}
