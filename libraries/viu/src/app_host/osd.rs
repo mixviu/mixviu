@@ -174,7 +174,9 @@ fn show_text_item(
                 .entry(ui.layer_id())
                 .all_entries()
                 .skip(index.0 + 1)
-                .filter(|paint| matches!(paint.shape, egui::Shape::Text(_)))
+                .filter(|paint| {
+                    matches!(&paint.shape, egui::Shape::Text(text) if text.galley.mesh_bounds.is_positive())
+                })
                 .fold(egui::Rect::NOTHING, |rect, paint| {
                     let visible = paint.shape.visual_bounding_rect().intersect(paint.clip_rect);
                     if visible.is_positive() {
@@ -828,7 +830,7 @@ mod tests {
             for paint in shapes {
                 match &paint.shape {
                     egui::Shape::Rect(rect) if rect.fill == fill => backing = Some(rect.rect),
-                    egui::Shape::Text(_) => {
+                    egui::Shape::Text(text) if text.galley.mesh_bounds.is_positive() => {
                         let rect = paint.shape.visual_bounding_rect().intersect(paint.clip_rect);
                         if !rect.is_positive() {
                             continue;
