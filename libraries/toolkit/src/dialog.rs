@@ -282,8 +282,6 @@ impl Dialog {
                 if resize.is_none() {
                     ui.set_min_width(width.min);
                     ui.set_max_width(width.max);
-                } else if compact {
-                    ui.set_max_width((ctx.content_rect().width() - 32.0).max(0.0));
                 }
                 let font = crate::fonts::bound(
                     ui.ctx(),
