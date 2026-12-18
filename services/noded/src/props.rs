@@ -337,6 +337,11 @@ impl ChangeBus {
         self.activity.count();
     }
 
+    #[cfg(test)]
+    pub(crate) fn routed_count(&self) -> u64 {
+        self.activity.routed_count()
+    }
+
     pub(crate) fn activity_reading(&self) -> activity::Reading {
         self.activity.reading()
     }

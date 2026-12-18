@@ -56,6 +56,11 @@ impl Activity {
         self.routed.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
+    pub(super) fn routed_count(&self) -> u64 {
+        self.routed.load(Ordering::Relaxed)
+    }
+
     pub(super) fn reading(&self) -> Reading {
         self.sampler.lock().unwrap().reading
     }
