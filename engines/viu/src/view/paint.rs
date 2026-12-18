@@ -51,7 +51,7 @@ fn scheme_accent(theme: &toolkit::Theme) -> Color32 {
 // Semantic aliases resolve at paint time, so cached task/tray models recolour
 // on a session update. The cache belongs to the theme, never a scene model.
 pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
-    if !role.starts_with("panel.") && !role.starts_with("menu.") {
+    if !role.starts_with("panel.") && role != "menu.card" {
         return hex(role);
     }
     if let Some(name) = role.strip_prefix("panel.accent-ink.") {
@@ -83,19 +83,20 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
         }));
     }
     thread_local! {
-        static CACHE: std::cell::RefCell<Option<(toolkit::Theme, design::roles::Roles)>> = const { std::cell::RefCell::new(None) };
+        static CACHE: std::cell::RefCell<Option<(toolkit::Theme, design::roles::Roles, Color32)>> = const { std::cell::RefCell::new(None) };
     }
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.as_ref().is_none_or(|(key, _)| key != theme) {
+        if cache.as_ref().is_none_or(|(key, _, _)| key != theme) {
             *cache = Some((
                 theme.clone(),
                 roles(theme, design::scale::DEFAULT_STRENGTH).ok()?,
+                toolkit::chrome::Chrome::for_theme(theme).palette.card,
             ));
         }
-        let roles = &cache.as_ref()?.1;
-        if let Some(role) = role.strip_prefix("menu.") {
-            return roles.colour(role).map(linear);
+        let (_, roles, card) = cache.as_ref()?;
+        if role == "menu.card" {
+            return Some(*card);
         }
         roles.panel(role.strip_prefix("panel.")?).map(linear)
     })

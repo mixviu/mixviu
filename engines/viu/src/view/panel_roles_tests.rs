@@ -2,6 +2,13 @@
 use super::*;
 
 #[test]
+fn scene_menu_surface_matches_native_menu() {
+    let theme = toolkit::Theme::embedded();
+    let card = toolkit::chrome::Chrome::for_theme(&theme).palette.card;
+    assert_eq!(scene_colour(&theme, "menu.card"), Some(card));
+}
+
+#[test]
 fn recalibrated_house_panel_colours() {
     // S7 PR1 pins the intended panel change to the retained house colours.
     // Columns: muted, faint, hover, pressed, border, strong border, separator,
