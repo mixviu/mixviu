@@ -448,6 +448,25 @@ fn short_window(scheme: Scheme) -> Harness<'static, Fixture> {
 }
 
 #[test]
+fn hovering_the_end_strip_scrolls_an_open_bar_menu() {
+    let mut h = short_window(Scheme::Ocean);
+    open_file(&mut h);
+    let title = h.get_by_label("File").rect();
+    let first = h.get_by_label("New…").rect();
+    let chrome = toolkit::chrome::Chrome::of(&h.ctx);
+    let margin = egui::Frame::menu(&h.ctx.global_style()).total_margin();
+    let height = design::geometry::MENU_SCROLL_STRIP;
+    let bottom = h.ctx.content_rect().bottom() - chrome.metrics.edge_gap - margin.bottom;
+    assert!((first.left() - (title.left() + margin.left)).abs() < 1.0);
+    assert!((first.top() - (title.bottom() + margin.top + height)).abs() < 1.0);
+    h.hover_at(egui::pos2(first.center().x, bottom - height / 2.0));
+    h.run_steps(12);
+    assert!(h.get_by_label("New…").rect().top() < first.top());
+    assert!(current(&h).is_some());
+    assert!(h.state().ran.is_empty());
+}
+
+#[test]
 fn dragging_a_scroll_bar_keeps_the_menu_open() {
     // Classic has solid bars beside the rows; Pro thin floating ones whose
     // strip lies partly beyond the rows' edge.

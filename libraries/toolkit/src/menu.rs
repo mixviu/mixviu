@@ -1842,8 +1842,7 @@ fn render_picked(
         .filter(|_| !vertical && standalone.is_none())
     {
         if *hovered || st.nav.open == Some(index) {
-            ui.painter()
-                .rect_filled(*rect, 0, palette.hover);
+            ui.painter().rect_filled(*rect, 0, palette.hover);
         }
         let at = (rect.center() - galley.size() / 2.0).round_to_pixels(ppp);
         ui.painter().galley(at, galley.clone(), palette.text_dim);
@@ -1905,9 +1904,10 @@ fn render_picked(
             };
             let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
             let layout = Layout::new(ui, &chrome, entries, min_width);
-            let scroll_strips = !vertical && standalone.is_none()
+            let scroll_strips = !vertical
+                && standalone.is_none()
                 && max_width.is_some_and(|width| layout.size.x <= width);
-            let gutter = if !scroll_strips && layout.size.y + margin.sum().y > level_bottom - origin.y {
+            let gutter = if layout.size.y + margin.sum().y > level_bottom - origin.y {
                 ui.spacing().scroll.allocated_width()
             } else {
                 0.0
@@ -2335,11 +2335,13 @@ fn show_level(
                 };
                 let strips = strip_height > 0.0;
                 let rows_height = max_height - strip_height * 2.0;
-                let scroll_width = max_width.unwrap_or(layout.size.x);
+                let scroll_width = layout.size.x.min(max_width.unwrap_or(f32::INFINITY));
                 let mut back = Rect::NOTHING;
                 if strips {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    back = ui.allocate_exact_size(vec2(scroll_width, strip_height), Sense::hover()).0;
+                    back = ui
+                        .allocate_exact_size(vec2(scroll_width, strip_height), Sense::hover())
+                        .0;
                 }
                 let forward = back.translate(vec2(0.0, strip_height + rows_height));
                 let direction = if !strips || keyed {
@@ -2352,7 +2354,7 @@ fn show_level(
                     0.0
                 };
                 let scroll = if let Some(width) = max_width {
-                    let gutter = if !strips && layout.size.y > max_height {
+                    let gutter = if layout.size.y > rows_height {
                         ui.spacing().scroll.allocated_width()
                     } else {
                         0.0
@@ -2365,11 +2367,6 @@ fn show_level(
                     scroll.max_width(width).min_scrolled_width(0.0)
                 } else {
                     ScrollArea::vertical()
-                };
-                let scroll = if strips {
-                    scroll.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                } else {
-                    scroll
                 };
                 let out = scroll
                     .id_salt(id.with("scroll"))
@@ -2395,7 +2392,7 @@ fn show_level(
                         )
                     });
                 let view = out.inner_rect;
-                let bar = (!strips && out.content_size.y > view.height() + 0.5).then(|| {
+                let bar = (out.content_size.y > view.height() + 0.5).then(|| {
                     // egui's bar ends at the allocated strip's outer
                     // margin; a floating bar is wider than its strip and
                     // reaches back over the rows' right edge.
@@ -2410,7 +2407,9 @@ fn show_level(
                     Rect::from_x_y_ranges(left..=right, view.y_range())
                 });
                 if strips {
-                    let forward = ui.allocate_exact_size(vec2(scroll_width, strip_height), Sense::hover()).0;
+                    let forward = ui
+                        .allocate_exact_size(vec2(scroll_width, strip_height), Sense::hover())
+                        .0;
                     let offset = out.state.offset.y;
                     let can_scroll_up = offset > 0.5;
                     let can_scroll_down = offset + view.height() < out.content_size.y - 0.5;
@@ -2441,7 +2440,11 @@ fn paint_scroll_arrow(ui: &Ui, chrome: &Chrome, strip: Rect, up: bool, enabled: 
     let half_width = strip.height() * width / 2.0;
     let half_height = strip.height() * height / 2.0 * if up { -1.0 } else { 1.0 };
     let ink = chrome.palette.text;
-    let ink = if enabled { ink } else { ink.gamma_multiply(chrome.style.disabled_alpha as f32) };
+    let ink = if enabled {
+        ink
+    } else {
+        ink.gamma_multiply(chrome.style.disabled_alpha as f32)
+    };
     ui.painter().add(egui::Shape::convex_polygon(
         vec![
             center + vec2(-half_width, -half_height),
