@@ -592,8 +592,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     painter.text(pos2(x, rect.center().y), align, text, font, colour);
                 }
                 "button" => {
-                    let enabled = node.ports.get("enabled") != Some(&Value::Bool(false))
-                        && !flag(&node, "disabled");
+                    let enabled = node.ports.get("enabled") != Some(&Value::Bool(false));
                     let response = ui.interact(visible, id, if enabled { Sense::click() } else { Sense::hover() });
                     let name = port_text(&node, "label");
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
