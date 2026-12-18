@@ -137,6 +137,7 @@ impl State {
         let layout = edges::panel_layout(shell_edge(edge).unwrap(), &p, gap, page.is_some());
         json!({"output":id,"edge":edge,"mode":p.mode.as_str(),"mapped":p.mapped,
             "visible":p.mapped && page.is_some(),"fraction":finite_fraction(p.visible_fraction),
+            "target_fraction":finite_fraction(p.target_fraction),
             "pages":pages,"page":page,"declared":self.declared(edge),
             "settings_revision":self.settings_snapshot.as_ref().map(|s| s.revision),
             "settings_owner":owner.map(|r| &r.id),

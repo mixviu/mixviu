@@ -163,9 +163,9 @@ end
 
 -- The seat height: each body line and the button row add to the bare toast.
 fn height_of($m)
-  -- Two 14px insets and the 24px header. Each visible section adds one
-  -- 6px card gap; wrapped lines have their own 2px gap (scene.mix).
-  $h = 28 + 24
+  -- Compact collection padding and the header. Each visible section adds
+  -- one 6px gap; wrapped lines have their own 2px gap (scene.mix).
+  $h = 12 + 24
   if $m.summary_count > 0 then $h = $h + 6 + 20 * $m.summary_count + 2 * ($m.summary_count - 1) end
   if $m.has_body then $h = $h + 6 + 18 * $m.line_count + 2 * ($m.line_count - 1) end
   if $m.shown[0] then $h = $h + 6 + 24 end
@@ -183,7 +183,7 @@ fn refresh()
   -- Events are hints only; make every decision from authoritative state.
   $panel = $r.call($ctx.host, "shell.panel.state", {edge: "right"})
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
-  $absorbed = $panel.ok and $panel.value.visible == true and $panel.value.page == "scene-notes"
+  $absorbed = $panel.ok and $panel.value.visible == true and $panel.value.target_fraction != 0 and $panel.value.page == "scene-notes"
   if $absorbed then $state.flash = nil end
   if $absorbed != $state.panel_visible then disarm() end
   $state.panel_visible = $absorbed

@@ -396,29 +396,42 @@ impl State {
             self.input(&output, &edge, PanelInput::Hold(false));
         }
     }
-    fn fit_panel(&mut self, output: &str, edge: &str, scene: Option<String>, minimum: f32) {
-        let key = (output.into(), edge.into());
+    fn panel_fit(&self, output: &str, edge: &str, scene: Option<String>, minimum: f32) -> PanelFit {
         let preference = shell_edge(edge)
             .and_then(|e| self.preferences.record(e))
             .map(|r| r.preference);
         let requested = Self::requested_thickness(preference, edge, self.output_geometry(output));
-        let has_scene = scene.is_some();
-        let fit = PanelFit {
+        PanelFit {
             scene,
             requested,
             minimum,
-        };
+        }
+    }
+
+    fn fitted_thickness(&self, output: &str, edge: &str, fit: &PanelFit) -> f32 {
+        let key = (output.into(), edge.into());
+        if self.panel_fits.get(&key) == Some(fit)
+            && let Some(panel) = self.panels.get(&key)
+        {
+            return panel.snapshot().thickness_px.max(fit.minimum);
+        }
+        fit.requested.max(fit.minimum)
+    }
+
+    fn fit_panel(&mut self, output: &str, edge: &str, scene: Option<String>, minimum: f32) {
+        let key = (output.into(), edge.into());
+        let has_scene = scene.is_some();
+        let fit = self.panel_fit(output, edge, scene, minimum);
         // Keep live resizes across frames with the same sizing inputs.
         let changed = self
             .panel_fits
             .get(&key)
             .map_or(has_scene, |previous| previous != &fit);
+        let thickness = self.fitted_thickness(output, edge, &fit);
         self.panel_fits.insert(key, fit);
         let model = self.panel(output, edge);
-        if changed {
-            let _ = model.restore_thickness(requested.max(minimum));
-        } else if model.snapshot().thickness_px < minimum {
-            let _ = model.restore_thickness(minimum);
+        if changed || model.snapshot().thickness_px < minimum {
+            let _ = model.restore_thickness(thickness);
         }
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
@@ -527,27 +540,41 @@ impl State {
             .preferences
             .record(edge)
             .map_or(0, |r| r.preference.gap());
-        let mut layout = edges::panel_layout(edge, snap, gap, active);
+        let notes = edge == edges::Edge::Right && self.notes_selected(output);
+        let mut geometry = *snap;
+        if notes {
+            // Keep the notification card at its destination during the fade.
+            geometry.visible_fraction = 1.0;
+        }
+        let mut layout = edges::panel_layout(edge, &geometry, gap, active);
         if matches!(edge, edges::Edge::Left | edges::Edge::Right)
-            && self
+            && (notes || self
                 .holds
                 .get(&(output.into(), edge.as_str().into()))
-                .is_some_and(|hold| hold.page.is_some())
+                .is_some_and(|hold| hold.page.is_some()))
         {
             // Clear bars that sit over the usable area. A reserving bar's
             // inset already comes from the compositor, outside these margins.
-            layout.margin.0 =
-                layout
-                    .margin
-                    .0
-                    .saturating_add(self.bar_inset(output, edges::Edge::Top, true));
-            layout.margin.2 =
-                layout
-                    .margin
-                    .2
-                    .saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
+            self.clear_overlay_bars(output, &mut layout.margin);
         }
         layout
+    }
+
+    fn clear_overlay_bars(&self, output: &str, margin: &mut (i32, i32, i32, i32)) {
+        margin.0 = margin.0.saturating_add(self.bar_inset(output, edges::Edge::Top, true));
+        margin.2 = margin.2.saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
+    }
+
+    fn notes_selected(&self, output: &str) -> bool {
+        self.effective_page(output, "right").as_deref() == Some("scene-notes")
+    }
+
+    fn notes_motion(&self, output: &str) -> Option<edges::PanelSnapshot> {
+        if !self.notes_selected(output) {
+            return None;
+        }
+        let snap = self.panels.get(&(output.into(), "right".into()))?.snapshot();
+        snap.mapped.then_some(snap)
     }
 
     fn panel_tip_origin(&self, output: &str, name: &str, size: (f32, f32)) -> egui::Vec2 {
@@ -757,7 +784,7 @@ impl LayerProgram for Program {
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision, fully_visible, held_page) = {
+        let (content, look, look_revision, fully_visible, held_page, opacity) = {
             let state = self.state.lock().unwrap();
             (
                 state.content(&output, &self.edge),
@@ -774,6 +801,11 @@ impl LayerProgram for Program {
                     .holds
                     .get(&(output.clone(), self.edge.clone()))
                     .and_then(|hold| hold.page.clone()),
+                if self.edge == "right" {
+                    state.notes_motion(&output).map_or(1.0, |snap| snap.visible_fraction)
+                } else {
+                    1.0
+                },
             )
         };
         let Some((name, content)) = content else {
@@ -800,6 +832,7 @@ impl LayerProgram for Program {
         }
         let mut messages = Vec::new();
         let (content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
+        ui.set_opacity(opacity);
         let theme = entry.1.theme();
         // The strip belongs to the layer surface, so it shares the panel's
         // offset and lifetime. During motion it remains plain panel surface.

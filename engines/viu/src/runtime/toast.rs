@@ -4,7 +4,63 @@ use super::*;
 
 const MARGIN: i32 = 16;
 
-fn content(state: &State, output: &str) -> Option<(String, Arc<Content>, u32, u32)> {
+#[derive(Clone)]
+struct Card {
+    name: String,
+    content: Arc<Content>,
+    size: (u32, u32),
+    margin: (i32, i32, i32, i32),
+}
+
+fn card_bounds(width: u32, inset: f32, gutter: f32, header: f32, gap: f32) -> egui::Rect {
+    let panel = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 0.0));
+    let (area, _) = crate::panels::inner_edge("right", panel);
+    egui::Rect::from_min_max(
+        egui::pos2(area.left() + inset, inset + header + gap),
+        egui::pos2(area.right() - inset - gutter, inset + header + gap),
+    )
+}
+
+fn notes_geometry(
+    state: &State,
+    output: &str,
+    lengths: &viu::lengths::Lengths,
+) -> Option<(u32, (i32, i32, i32, i32))> {
+    let notes = state.store.scene("notes")?.tree();
+    let mut window = mount::mount_config(notes)?;
+    lengths.window(&mut window).ok()?;
+    let fit = state.panel_fit(output, "right", Some("notes".into()), window["w"].as_f64()? as f32);
+    let width = state.fitted_thickness(output, "right", &fit) as u32;
+    let length = |id: &str, port: &str| {
+        let value = notes.nodes.get(id)?.ports.get(port)?;
+        Some(value.as_f64().or_else(|| lengths.token(value))? as f32)
+    };
+    let style = state.look.as_ref().map_or_else(
+        || toolkit::Theme::embedded().style(),
+        |look| look.theme.style(),
+    );
+    let bounds = card_bounds(
+        width,
+        length("root", "padding")?,
+        toolkit::style::scroll_style(&style).allocated_width(),
+        length("nh", "height")?,
+        length("root", "gap")?,
+    );
+    let edge = edges::Edge::Right;
+    let gap = state.preferences.record(edge).map_or(0, |r| r.preference.gap());
+    let mut snap = State::fresh_panel(&state.preferences, "right", state.output_geometry(output))
+        .snapshot();
+    snap.visible_fraction = 1.0;
+    let mut margin = edges::panel_layout(edge, &snap, gap, true).margin;
+    state.clear_overlay_bars(output, &mut margin);
+    margin.0 += state.bar_reservation(output, edges::Edge::Top) as i32;
+    margin.0 += bounds.top().round() as i32;
+    margin.1 += width as i32 - bounds.right().round() as i32;
+    let width = (bounds.right().round() - bounds.left().round()).max(1.0) as u32;
+    Some((width, margin))
+}
+
+fn content(state: &State, output: &str) -> Option<Card> {
     let seat = state.store.toast_seat()?;
     if seat.output != output && seat.output != comp_model::snapshot::output_key(output) {
         return None;
@@ -14,32 +70,45 @@ fn content(state: &State, output: &str) -> Option<(String, Arc<Content>, u32, u3
         .look
         .as_ref()
         .map(|look| viu::lengths::Lengths::new(&look.length_style));
-    let (w, max_h, _, _) = mount::toast_geometry_with_lengths(
-        entry.tree(),
-        lengths.as_ref().unwrap_or_else(|| viu::lengths::defaults()),
-    );
+    let lengths = lengths.as_ref().unwrap_or_else(|| viu::lengths::defaults());
+    let (w, max_h, _, _) = mount::toast_geometry_with_lengths(entry.tree(), lengths);
+    let (w, margin) = if seat.scene == "toast" {
+        notes_geometry(state, output, lengths)
+    } else {
+        None
+    }
+    .unwrap_or((w as u32, (MARGIN, MARGIN, MARGIN, MARGIN)));
     let height = seat.h.min(max_h);
     let height = state.output_geometry(output).map_or(height, |size| {
-        height.min((size.height() - 2.0 * MARGIN as f32).max(1.0))
+        height.min((size.height() - margin.0 as f32 - margin.2 as f32).max(1.0))
     });
-    Some((
-        seat.scene.clone(),
-        Arc::new(Content {
+    Some(Card {
+        name: seat.scene.clone(),
+        content: Arc::new(Content {
             tree: entry.tree().clone(),
             lists: entry.prepared().clone(),
             revision: entry.revision(),
             frame: None,
             dialog: false,
         }),
-        w as u32,
-        height.floor() as u32,
-    ))
+        size: (w, height.floor() as u32),
+        margin,
+    })
+}
+
+#[derive(Default)]
+struct Handover {
+    card: Option<Card>,
+    opacity: f32,
+    absorbing: bool,
+    returning: Option<Instant>,
 }
 
 struct ToastProgram {
     state: Shared,
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
     views: BTreeMap<String, (String, SceneUi, u64)>,
+    handovers: BTreeMap<String, Handover>,
 }
 impl LayerProgram for ToastProgram {
     fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -61,27 +130,70 @@ impl LayerProgram for ToastProgram {
             .contexts
             .insert((output.into(), "toast".into()), ctx.clone());
         let candidate = content(&state, output);
+        let handover = self.handovers.entry(output.into()).or_default();
+        let notes = state.notes_motion(output).filter(|_| {
+            candidate.as_ref().or(handover.card.as_ref()).is_none_or(|card| card.name == "toast")
+        });
+        let absorbing = notes.is_some_and(|snap| snap.target_fraction > 0.0);
+        let fraction = notes.map_or(0.0, |snap| snap.visible_fraction);
+        if absorbing {
+            handover.returning = None;
+            if fraction == 1.0 {
+                handover.card = None;
+            }
+        } else if let Some(card) = candidate {
+            if handover.absorbing && handover.card.is_none() {
+                handover.returning = Some(Instant::now());
+            }
+            handover.card = Some(card);
+        } else {
+            handover.card = None;
+        }
+        // Keep the last painted card during absorption, even after the Mix
+        // behaviour releases its seat. It must immediately stop taking input.
+        if absorbing || notes.is_some() {
+            handover.absorbing = true;
+        } else if handover.card.is_some() {
+            handover.absorbing = false;
+        }
+        handover.opacity = 1.0 - fraction;
+        if let Some(start) = handover.returning {
+            let progress = (start.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0);
+            handover.opacity = handover.opacity.min(progress);
+            if progress == 1.0 {
+                handover.returning = None;
+            }
+        }
+        if handover.returning.is_some() || notes.is_some_and(|snap| {
+            snap.visible_fraction != snap.target_fraction
+        }) {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
         LayerPresentation {
-            visible: candidate.is_some(),
+            visible: handover.card.is_some(),
             exclusive_zone: Some(-1),
-            size: candidate.map(|(_, _, w, h)| (w, h)),
-            margin: Some((MARGIN, MARGIN, MARGIN, MARGIN)),
+            size: handover.card.as_ref().map(|card| card.size),
+            margin: handover.card.as_ref().map(|card| card.margin),
+            input_passthrough: absorbing,
             ..Default::default()
         }
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (candidate, look, look_revision) = {
+        let (look, look_revision) = {
             let state = self.state.lock().unwrap();
             (
-                content(&state, &output),
                 state.look.clone(),
                 state.look_revision,
             )
         };
-        let Some((name, content, _, _)) = candidate else {
+        let Some(handover) = self.handovers.get(&output) else {
             return;
         };
+        let Some(Card { name, content, .. }) = handover.card.clone() else {
+            return;
+        };
+        ui.set_opacity(handover.opacity);
         let entry = self.views.entry(output.clone()).or_insert_with(|| {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
@@ -112,7 +224,7 @@ impl LayerProgram for ToastProgram {
                 ));
             }
         }
-        for message in messages {
+        for message in messages.into_iter().filter(|_| !handover.absorbing) {
             if let Some((to, command, mut body)) = view::event_of(&message) {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
                 let _ = self
@@ -144,6 +256,7 @@ impl LayerProgram for ToastProgram {
             .contexts
             .remove(&(output.into(), "toast".into()));
         self.views.remove(output);
+        self.handovers.remove(output);
     }
 }
 
@@ -167,6 +280,7 @@ pub(super) fn start(
                 state,
                 send,
                 views: BTreeMap::new(),
+                handovers: BTreeMap::new(),
             },
         ) {
             eprintln!("viu toast: {error}");
@@ -221,6 +335,43 @@ mod tests {
             state: Arc::new(Mutex::new(state)),
             send,
             views: BTreeMap::new(),
+            handovers: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn toast_geometry_matches_the_first_notes_card_before_the_panel_opens() {
+        let program = program(864);
+        let mut state = program.state.lock().unwrap();
+        let source = include_str!("../../../../share/scenes/notes/scene.mix").replace(
+            "model: {\"count\":0,\"empty\":true,\"rows\":[],\"older\":false,\"newer\":false}",
+            r#"model: {"count":1,"empty":false,"rows":[{"id":"1","cells":["Test","Restart?","Some details"],"labels":["OK","Cancel","",""],"shown":[true,true,false,false]}],"older":false,"newer":false}"#,
+        );
+        load(&mut state, &source);
+        let mut view = SceneUi::new(state.content("test", "right").unwrap().1);
+        let ctx = egui::Context::default();
+        view.setup(&ctx);
+        let lengths = viu::lengths::Lengths::new(&view.theme().style());
+        for requested in [380., 440., 512.] {
+            state.fit_panel("test", "right", Some("notes".into()), 380.);
+            state.panel("test", "right").restore_thickness(requested).unwrap();
+            let snap = state.panel("test", "right").snapshot();
+            let right = state.panel_layout("test", edges::Edge::Right, &snap, true);
+            let (width, margin) = notes_geometry(&state, "test", &lengths).unwrap();
+            let rect = egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(requested, 700.),
+            );
+            ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                let (area, _) = crate::panels::inner_edge("right", ui.max_rect());
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                view.show(&mut child, &mut Vec::new());
+            }).drop_without_applying_deltas();
+            let row = view.layout().instances["n_list"]["1"];
+            let toast_right = requested - (margin.1 - right.margin.1) as f32;
+            assert!((toast_right - row.right()).abs() <= 1.0, "{row:?}, right={toast_right}");
+            assert!((toast_right - width as f32 - row.left()).abs() <= 1.0);
+            assert!(((margin.0 - right.margin.0) as f32 - row.top()).abs() <= 1.0);
         }
     }
 
@@ -359,7 +510,7 @@ mod tests {
             .set_toast_visible("toast", true, "o_test", Some(232.))
             .unwrap();
         assert_eq!(
-            content(&state, "test").map(|(_, _, w, h)| (w, h)),
+            content(&state, "test").map(|card| card.size),
             Some((360, 148))
         );
         // A new look resolves the authored width and cap without restoring
@@ -367,18 +518,18 @@ mod tests {
         look.length_style.tool_bar = 420.;
         state.look = Some(Arc::new(look.clone()));
         assert_eq!(
-            content(&state, "test").map(|(_, _, w, h)| (w, h)),
+            content(&state, "test").map(|card| card.size),
             Some((420, 148))
         );
         state.outputs["o_test"]["height"] = json!(768);
         assert_eq!(
-            content(&state, "test").map(|(_, _, w, h)| (w, h)),
+            content(&state, "test").map(|card| card.size),
             Some((420, 232))
         );
         look.length_style.tool_bar = 132.;
         state.look = Some(Arc::new(look));
         assert_eq!(
-            content(&state, "test").map(|(_, _, w, h)| (w, h)),
+            content(&state, "test").map(|card| card.size),
             Some((240, 132))
         );
     }
