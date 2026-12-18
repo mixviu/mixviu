@@ -114,6 +114,9 @@ try
     if not $removing then print("For AI agents, from a terminal in your desktop session: mix " .. script_path() .. " --extra " .. $name .. " --agents") end
     exit(0)
   end
+  -- Refuse a symlinked version directory before --remove too: removing
+  -- through it would delete whatever the link names.
+  if link_target($versions) != nil then raise("PREFIX", "version directory is a symlink; choose a new prefix") end
   if $g.opts.remove then
     if not managed($p) then raise("PREFIX", "refusing to remove an unmanaged prefix") end
     confirm_change("Remove " .. $p .. " and retained versions in " .. $versions, $g.opts.yes ?? false)
@@ -122,7 +125,6 @@ try
     remove_dir($versions)
     exit(0)
   end
-  if link_target($versions) != nil then raise("PREFIX", "version directory is a symlink; choose a new prefix") end
   $managed = managed($p)
   if (is_dir($p) or is_file($p) or link_target($p) != nil) and not $managed then raise("PREFIX", "existing prefix is unmanaged; choose a new prefix") end
   $previous = {}
