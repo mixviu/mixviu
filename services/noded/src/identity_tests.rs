@@ -437,15 +437,7 @@ async fn unauthenticated_dialled_frame_cannot_supply_connection_stamp() {
             .unwrap();
         let _ = stopped.await;
     });
-    let receiver = tokio::spawn(super::mesh_incoming_loop(
-        incoming,
-        state.mesh.clone(),
-        state.authority.clone(),
-        state.registry.clone(),
-        state.observe.clone(),
-        "alpha".into(),
-        AdmissionMode::Observe,
-    ));
+    let receiver = tokio::spawn(super::mesh_incoming_loop(incoming, state.clone()));
     state.mesh.send(peer, BusMessage::empty()).await.unwrap();
     let wire = tokio::time::timeout(Duration::from_secs(2), received.recv())
         .await

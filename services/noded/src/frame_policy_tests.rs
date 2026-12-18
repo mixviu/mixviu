@@ -285,7 +285,9 @@ async fn serve_mesh_receiver_policy_delivers_observe_and_drops_enforce() {
             ("", ""),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let (state, incoming, peer) = policy_mesh_state(listener.local_addr().unwrap()).await;
+            let (mut state, incoming, peer) =
+                policy_mesh_state(listener.local_addr().unwrap()).await;
+            state.frame_policy = mode;
             let (target, mut received) = mpsc::channel(8);
             state.registry.write().await.insert(
                 "recipient".into(),
@@ -346,15 +348,7 @@ async fn serve_mesh_receiver_policy_delivers_observe_and_drops_enforce() {
                 }
                 let _ = stopped.await;
             });
-            let receiver = tokio::spawn(super::mesh_incoming_loop(
-                incoming,
-                state.mesh.clone(),
-                state.authority.clone(),
-                state.registry.clone(),
-                state.observe.clone(),
-                "alpha".into(),
-                mode,
-            ));
+            let receiver = tokio::spawn(super::mesh_incoming_loop(incoming, state.clone()));
             state.mesh.send(peer, BusMessage::empty()).await.unwrap();
             go.send(()).unwrap();
             let first = tokio::time::timeout(Duration::from_secs(2), received.recv())
