@@ -173,7 +173,13 @@ fn named_upgrade()
     $dir = $tmp .. "/templates/" .. $name
     mkdir($dir)
     write_file($dir .. "/scene.mix", fixture_source($name, "old"))
-    write_file($dir .. "/behaviour.mix", 'write_atomic(dirname(env("SCENE_DIR")) .. "/../" .. env("SCENE_NAME") .. ".json", json_encode({version:"old",pid:pid()}))\n')
+    write_file($dir .. "/template.conf.mix", "{title:'Test'}\n")
+    write_file($dir .. "/behaviour.mix", '
+write_atomic(dirname(env("SCENE_DIR")) .. "/../" .. env("SCENE_NAME") .. ".json", json_encode({version:"old",pid:pid()}))
+on fixture.probe
+  reply(0, "alive")
+end
+')
     $r = call("scenes", "scenes.install", {template:$name, enable:true})
     check($r.rc == 0, "install " .. $name .. ": " .. json_encode($r))
   end
