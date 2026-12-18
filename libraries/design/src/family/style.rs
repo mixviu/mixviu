@@ -763,6 +763,8 @@ style! {
 
 /// Flat dialog title strip and corner action extent in logical points.
 pub const DIALOG_TITLE_HEIGHT: f32 = 30.0;
+/// Regular dialog copy in the compact type scale.
+pub const DIALOG_BODY_SIZE: f32 = 12.0;
 
 impl ResolvedStyle {
     /// Maximum interval between clicks for client and server title bars.

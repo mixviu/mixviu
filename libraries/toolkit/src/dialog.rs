@@ -15,9 +15,9 @@
 //! open); Enter runs the default button while no widget had keyboard focus
 //! when the frame began (a focused button or field takes Enter itself).
 //!
-//! **Button order.** Buttons are given in the Windows and Linux order, the
-//! default first ("OK, Cancel, Apply"; "Yes, No, Cancel"). On macOS the
-//! default goes last with Cancel beside it and the alternates further left.
+//! **Button order.** Buttons are given in the Windows order, the
+//! default first ("OK, Cancel, Apply"; "Yes, No, Cancel"). On macOS and
+//! Linux the default goes last with Cancel beside it and alternates further left.
 //! Either way they are laid out left to right, so Tab follows reading order.
 
 use crate::button::{PushButton, paint_icon};
@@ -110,10 +110,10 @@ impl Choice {
 }
 
 /// `choices` in the order the platform lays them out, as indices into
-/// `choices` (given in the Windows and Linux order).
+/// `choices` (given in the Windows order).
 pub fn order(choices: &[Choice], os: OperatingSystem) -> Vec<usize> {
     let all = 0..choices.len();
-    if os != OperatingSystem::Mac {
+    if os == OperatingSystem::Windows {
         return all.collect();
     }
     let of = |role: Role| all.clone().filter(move |&i| choices[i].role == role);
@@ -223,8 +223,9 @@ impl Dialog {
         let chrome = Chrome::of(ctx);
         let tokens = &chrome.style;
         let pad = tokens.space_md as i8;
-        let title_height = design::family::style::DIALOG_TITLE_HEIGHT
-            * crate::ui_scale::of(ctx).density as f32;
+        let scale = crate::ui_scale::of(ctx);
+        let title_height = (design::family::style::DIALOG_TITLE_HEIGHT * scale.density as f32)
+            .max(tokens.dialog_title_size as f32 + f32::from(pad));
         let frame = egui::Frame::popup(&ctx.global_style())
             .inner_margin(egui::Margin { left: pad, right: pad, top: 0, bottom: pad })
             .fill(chrome.palette.card)
@@ -300,6 +301,10 @@ impl Dialog {
                     Vec2::INFINITY
                 };
                 let body = |ui: &mut Ui| {
+                    let mut font = egui::TextStyle::Body.resolve(ui.style());
+                    font.size = design::family::style::DIALOG_BODY_SIZE * scale.text_scale as f32;
+                    ui.style_mut().text_styles.insert(egui::TextStyle::Body, font);
+                    ui.spacing_mut().item_spacing.y = tokens.space_sm as f32;
                     if compact {
                         egui::ScrollArea::both()
                             .id_salt(id.with("compact-body"))
@@ -446,10 +451,10 @@ fn button_row(
                 .max(crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_min as f32)
         })
         .collect();
-    let total = widths.iter().sum::<f32>()
-        + crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_gap as f32
-            * (widths.len().saturating_sub(1)) as f32;
-    let height = Chrome::of(ui.ctx()).metrics.push_height;
+    let chrome = Chrome::of(ui.ctx());
+    let gap = chrome.style.space_md as f32;
+    let total = widths.iter().sum::<f32>() + gap * (widths.len().saturating_sub(1)) as f32;
+    let height = chrome.metrics.push_height;
     let (_, row) = ui.allocate_space(egui::vec2(ui.available_width(), height));
     // Placed left to right, so focus order is reading order, flush right.
     let mut x = row.right() - total;
@@ -464,7 +469,7 @@ fn button_row(
         if choice.activated(&cell, &response) {
             chosen = Some(index);
         }
-        x += width + crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_gap as f32;
+        x += width + gap;
     }
     chosen
 }
@@ -490,8 +495,8 @@ mod tests {
     }
 
     #[test]
-    fn the_default_comes_first_except_on_macos() {
-        assert_eq!(order(&choices(), OperatingSystem::Nix), [0, 1, 2]);
+    fn the_default_comes_first_on_windows() {
+        assert_eq!(order(&choices(), OperatingSystem::Nix), [2, 1, 0]);
         assert_eq!(order(&choices(), OperatingSystem::Windows), [0, 1, 2]);
         assert_eq!(
             order(&choices(), OperatingSystem::Mac),
