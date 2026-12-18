@@ -148,8 +148,12 @@ fn clickable_scene_row_keeps_a_separate_keyboard_focus_ring() {
             },
         );
         if !tab && ctx.memory(|m| m.focused()).is_some() {
-            let stroke = ctx.global_style().visuals.selection.stroke;
-            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(r) if r.stroke==stroke && r.rect==view.geometry["row"])));
+            let chrome = toolkit::chrome::Chrome::of(&ctx);
+            let stroke = egui::Stroke::new(chrome.style.focus_ring as f32, chrome.palette.accent);
+            let rect = view.geometry["row"];
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(r) if r.stroke == stroke && r.rect == rect)
+            }));
             return;
         }
         output.drop_without_applying_deltas();

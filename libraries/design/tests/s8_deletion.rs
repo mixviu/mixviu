@@ -53,6 +53,9 @@ fn s8_deletion_preserves_every_house_token_in_twelve_contexts() {
             expected.scroll_track_alpha_active = 0.08;
             // Compact Craft control geometry adopted after the frozen fixture.
             expected.checkbox_box = 16.0;
+            expected.toggle_box_radius = 3.0;
+            expected.rail = 50.0;
+            expected.rail_button = 36.0;
             expected.switch_track_w = 32.0;
             expected.switch_track_h = 16.0;
             expected.toggle_knob = 6.0;

@@ -708,7 +708,7 @@ pub fn segment(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
         ui.add(button)
     }).inner;
     if response.has_focus() && response.enabled() {
-        crate::button::focus_ring(ui, response.rect, style.field_radius as f32, &chrome);
+        crate::chrome::control_focus_ring(ui, response.rect, style.field_radius as f32, &chrome);
     }
     response
 }
@@ -734,7 +734,7 @@ pub fn page_tab(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
     }
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), selected, name));
     if response.has_focus() && response.enabled() {
-        crate::button::focus_ring(ui, rect, style.field_radius as f32, &chrome);
+        crate::chrome::control_focus_ring(ui, rect, style.field_radius as f32, &chrome);
     }
     response
 }

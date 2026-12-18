@@ -216,7 +216,7 @@
             "title_link_room": 120,
             "title_min_room": 80,
             "title_size": 15.254,
-            "toggle_box_radius": 2,
+            "toggle_box_radius": 3,
             "toggle_knob": 6,
             "toggle_knob_inset": 8,
             "toggle_label_gap": 4,
@@ -244,7 +244,7 @@
             push_shape: "rounded", secondary_button: "filled", push_height: 30.0,
             primary_hover_alpha: 0.93, primary_press_alpha: 0.85,
             panel_groups: "cards", document_tabs: "cards", tool_bar_rule: false, dock_width: 300.0, dock_margin: 8.0,
-            options_bar: 42.0, status_bar: 30.0, tool_bar: 50.0, tool_button: 36.0, tool_margin: 7.0, rail: 44.0, rail_button: 32.0,
+            options_bar: 42.0, status_bar: 30.0, tool_bar: 50.0, tool_button: 36.0, tool_margin: 7.0, rail: 50.0, rail_button: 36.0,
             title_bar_height: 38.0, mark: 20.0, menu_title_height: 24.0, menu_row_height: 24.0,
             menu_row_padding_x: 2.0, menu_row_padding_y: 0.0, menu_min_width: 220.0, menu_highlight_radius: 6,
             radius_sm: 6, radius: 9, radius_lg: 12

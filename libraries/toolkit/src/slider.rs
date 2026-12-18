@@ -614,7 +614,7 @@ impl Widget for Slider<'_> {
             }
             let centre = pos2(knob_x, cy);
             if focused {
-                crate::button::focus_ring(ui, rect, chrome.style.field_radius as f32, &chrome);
+                crate::chrome::control_focus_ring(ui, rect, chrome.style.field_radius as f32, &chrome);
             }
             if chrome.style.knob == Knob::Block {
                 let knob = Rect::from_center_size(

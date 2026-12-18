@@ -7,7 +7,7 @@
 // Adapted from craft-libs crates/ui-contract/src/primitives/glyph.rs @60f7753d93f0093503759d4dd3900073106fa601
 // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
 
-//! **Checkbox.** A 16 pt box at radius 2 and its label 4 pt after in
+//! **Checkbox.** A 16 pt box at radius 3 and its label 4 pt after in
 //! `text_dim`; the label is part of the click target. Off: `field` with a
 //! 1.5 pt outline inside, `text_faint` (`text_dim` on hover). On: `accent`
 //! with a white 1.5 pt tick.
@@ -113,10 +113,18 @@ impl Widget for Checkbox<'_> {
                 p.text_faint
             };
             paint_box(ui.painter(), &p, b, *self.checked, outline);
+            if response.hovered() && *self.checked {
+                let chrome = Chrome::of(ui.ctx());
+                ui.painter().rect_stroke(
+                    b, chrome.style.toggle_box_radius as f32,
+                    Stroke::new(chrome.style.toggle_outline as f32, outline),
+                    StrokeKind::Inside,
+                );
+            }
             paint_label(ui, b, galley, p.text_dim);
             if response.has_focus() && response.enabled() {
                 let chrome = Chrome::of(ui.ctx());
-                crate::button::focus_ring(ui, b, chrome.style.toggle_box_radius as f32, &chrome);
+                chrome::control_focus_ring(ui, b, chrome.style.toggle_box_radius as f32, &chrome);
             }
         }
         response
@@ -196,7 +204,7 @@ pub fn paint_radio(ui: &Ui, mark: Rect, response: &Response, selected: bool) {
         );
     }
     if response.has_focus() && response.enabled() {
-        crate::button::focus_ring(ui, mark, radius, &chrome);
+        chrome::control_focus_ring(ui, mark, radius, &chrome);
     }
 }
 
@@ -326,7 +334,7 @@ impl Widget for Switch<'_> {
                 painter.circle_filled(centre, chrome.style.toggle_knob as f32, appearance.thumb);
             }
             if response.has_focus() && response.enabled() {
-                crate::button::focus_ring(ui, track, track.height() / 2.0, &chrome);
+                chrome::control_focus_ring(ui, track, track.height() / 2.0, &chrome);
             }
             paint_label(
                 ui,
@@ -344,8 +352,6 @@ impl Widget for Switch<'_> {
 pub struct Toggle<'a> {
     on: &'a mut bool,
     label: String,
-    appearance: Option<SwitchAppearance>,
-    accessible_label: Option<String>,
 }
 
 impl<'a> Toggle<'a> {
@@ -389,7 +395,7 @@ mod tests {
             pos2(0.0, 0.0),
             Vec2::splat(crate::style::default_tokens().checkbox_box as f32),
         );
-        assert_eq!(tick(b), [(pos2(0.22, 0.52).to_vec2() * 16.0).to_pos2(), (pos2(0.42, 0.72).to_vec2() * 16.0).to_pos2(), (pos2(0.78, 0.30).to_vec2() * 16.0).to_pos2()]);
+        assert_eq!(tick(b), [pos2(3.52, 8.32), pos2(6.72, 11.52), pos2(12.48, 4.8)]);
     }
 
     #[test]

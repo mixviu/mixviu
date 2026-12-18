@@ -1985,6 +1985,7 @@ impl Widgets {
                 let mut number = value.as_f64().unwrap_or(50.0);
                 let r = if widget.kind == "number" {
                     ui.add(toolkit::field::ValueField::new(&mut number, 0.0..=100.0))
+                        .accessible_name(&widget.label)
                 } else if widget.kind == "split" {
                     let (rect, r) = ui
                         .allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::drag());
@@ -2017,8 +2018,8 @@ impl Widgets {
                             slider = slider.snap(step);
                         }
                         let mut response = ui.add(slider);
-                        let field = ui.add(toolkit::field::ValueField::new(&mut number, range.clone())
-                            .unit(if percentage { "%" } else { "" }));
+                        let field = toolkit::field::ValueField::new(&mut number, range.clone());
+                        let field = ui.add(if percentage { field.unit("%") } else { field });
                         if field.changed() {
                             if step > 0.0 && number > *range.start() && number < *range.end() {
                                 number = (*range.start() + ((number - range.start()) / step).round() * step)

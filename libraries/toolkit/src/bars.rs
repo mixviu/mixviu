@@ -10,7 +10,7 @@
 //! | options bar (height) | 36 | 42 | top and bottom |
 //! | status bar (height) | 24 | 30 | top |
 //! | tool bar (width) | 40 | 50 | right (Pro only) |
-//! | icon rail (width) | 36 | 44 | one 6 pt left of its left edge |
+//! | icon rail (width) | 40 | 50 | one 6 pt left of its left edge |
 //!
 //! Each is an egui panel of exact size, so call them in egui's panel order:
 //! after the title bar and before the central panel.

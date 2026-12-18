@@ -1994,7 +1994,7 @@ fn draw_control(
                 ink,
             );
             if r.has_focus() && r.enabled() {
-                toolkit::button::focus_ring(ui, rect, chrome.style.field_radius as f32, &chrome);
+                toolkit::chrome::control_focus_ring(ui, rect, chrome.style.field_radius as f32, &chrome);
             }
             r.widget_info(|| {
                 egui::WidgetInfo::selected(
