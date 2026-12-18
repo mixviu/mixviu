@@ -16097,10 +16097,14 @@ impl Evaluator {
                         field
                     };
                     let example = crate::analyzer::value_method_example(field);
-                    let mut hint = value_method_hint(example);
+                    let mut hint = if name == "os.listdir" {
+                        String::new()
+                    } else {
+                        value_method_hint(example)
+                    };
                     if example.is_none() {
                         hint.push_str(
-                        crate::analyzer::undefined_function_hint(name, &self.function_names())
+                            crate::analyzer::undefined_function_hint(name, &self.function_names())
                                 .as_deref()
                                 .unwrap_or_default(),
                         );

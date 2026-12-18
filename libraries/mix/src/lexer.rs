@@ -2008,6 +2008,14 @@ fn unexpected_character_message(ch: char) -> String {
         '（' => '(',
         '）' => ')',
         '，' => ',',
+        '：' => ':',
+        '；' => ';',
+        '｛' => '{',
+        '｝' => '}',
+        '［' => '[',
+        '］' => ']',
+        '？' => '?',
+        '！' => '!',
         '“' | '”' | '＂' => '"',
         '‘' | '’' | '＇' => '\'',
         _ => return format!("unexpected character '{ch}'"),
@@ -2030,12 +2038,16 @@ pub(crate) fn malformed_number_message(s: &str) -> String {
         )
     } else if let Some((start, end)) = s.split_once("..")
         && !start.is_empty()
+        && !end.is_empty()
         && start.bytes().all(|b| b.is_ascii_digit())
         && end.bytes().all(|b| b.is_ascii_digit())
     {
+        // A standalone decimal bound cannot have leading zeroes.
+        let end = end.trim_start_matches('0');
+        let end = if end.is_empty() { "0" } else { end };
         format!(
             "invalid number '{s}' — `..` joins strings. For an inclusive range, \
-            write `range(1, 15)` or `for $i = 1 to 15; print($i); end` \
+            write `range({start}, {end})` or `for $i = {start} to {end}; print($i); end` \
             (see: mix man from-bash)"
         )
     } else {

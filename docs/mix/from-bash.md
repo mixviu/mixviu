@@ -23,7 +23,7 @@ and system categories). Read a function's full contract with `mix builtins len`.
 | `cat file`, `open(path).read()`, `readFile(path)` | `read_file("data.txt")` returns text or raises. Check first with `is_file("data.txt")`. |
 | `os.listdir(path)` | `ls(".")` returns names. Use `glob("*.txt")` for matching paths. |
 | `awk '…' file`, `sed 's/a/b/g' file` | `split("a,b", ",")` for fields, `re_replace("a cat", "cat", "dog")` for substitutions. To invoke the tools, use `run_argv(["awk", "BEGIN { print 1 }"]).stdout` or `run_argv(["sed", "s/cat/dog/g"], {stdin: "a cat\n"}).stdout`. |
-| `subprocess.run(["ls", "-l"])`, `ls -l` | `run_argv(["ls", "-l"]).stdout` for output or `run_argv(["ls", "-l"]).exit_code` for status. `run("ls -l")` takes a shell string and returns text. |
+| `subprocess.run(["cat", "data.txt"])`, `cat data.txt` | `print(run_argv(["cat"], {stdin: "hi"}).stdout)` shows captured output from supplied input. `print(run_argv(["cat", "data.txt"]).exit_code)` shows the exit status. `print(run("cat data.txt"))` shows text returned by a shell command. |
 | Shell pipeline as a value or a line starting with a pipe | For Mix data, pass values to functions such as `filter([1, 2, 3], fn($x) = $x > 1)`. To capture shell output, use the example below. |
 | `print(a, b)`, `console.log(a, b)` | `print "hello", "Ada"` joins with a space. For one expression, use `print("hello")`. |
 

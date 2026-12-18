@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-use std::process::{Command, Output};
+use std::{
+    collections::HashMap,
+    process::{Command, Output},
+};
 
 fn mix(home: &tempfile::TempDir, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_mix"))
         .args(args)
         .current_dir(home.path())
         .env("HOME", home.path())
+        .env("LC_ALL", "C")
         .env("MIX_STATS", "off")
         .env_remove("MIXRC")
         .output()
@@ -31,7 +35,6 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
         ("print(1, 2)", "expected RParen, got Comma", "print 1, 2"),
         ("do", "unexpected `do`", "close with `end`"),
         ("let $n = 0", "Mix has no `let`", "$n ="),
-        ("1..15", "invalid number '1..15'", "range(1, 15)"),
         ("print(range(4))", "1 argument(s)", "range(0, 3)"),
         ("print($argv)", "undefined variable '$argv'", "args()"),
         ("print(sys.argv)", "Python's `sys.argv`", "args()"),
@@ -128,6 +131,38 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
                 "{source}: {err}"
             );
         }
+        if source == "os.listdir(\".\")" {
+            assert_eq!(err.matches("(see: mix man from-bash)").count(), 1, "{err}");
+        }
+    }
+}
+
+#[test]
+fn range_hints_use_the_input_bounds_and_require_both() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("probe.mix");
+    for (source, bounds) in [
+        ("0..9", Some(("0", "9"))),
+        ("1..100", Some(("1", "100"))),
+        ("1..009", Some(("1", "9"))),
+        ("1..", None),
+    ] {
+        std::fs::write(&script, source).unwrap();
+        let out = mix(&home, &["--no-lint", "probe.mix"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{source}: {out:?}");
+        assert!(err.contains(&format!("invalid number '{source}'")), "{err}");
+        if let Some((start, end)) = bounds {
+            assert!(err.contains(&format!("range({start}, {end})")), "{err}");
+            assert!(
+                err.contains(&format!("for $i = {start} to {end}; print($i); end")),
+                "{err}"
+            );
+            assert!(err.contains("mix man from-bash"), "{err}");
+        } else {
+            assert!(!err.contains("inclusive range"), "{err}");
+            assert!(!err.contains("mix man from-bash"), "{err}");
+        }
     }
 }
 
@@ -140,6 +175,14 @@ fn lookalike_punctuation_names_the_ascii_replacement() {
         ('（', '('),
         ('）', ')'),
         ('，', ','),
+        ('：', ':'),
+        ('；', ';'),
+        ('｛', '{'),
+        ('｝', '}'),
+        ('［', '['),
+        ('］', ']'),
+        ('？', '?'),
+        ('！', '!'),
         ('“', '"'),
         ('”', '"'),
         ('‘', '\''),
@@ -171,7 +214,7 @@ print($s.split(",")[1])
 $m = {print: fn() = "member"}
 print($m.print())
 print($m.length)
-print("｜（），“”‘’")
+print("｜（），：；｛｝［］？！“”‘’")
 "#,
     )
     .unwrap();
@@ -179,7 +222,7 @@ print("｜（），“”‘’")
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "b\nmember\nnil\n｜（），“”‘’"
+        "b\nmember\nnil\n｜（），：；｛｝［］？！“”‘’"
     );
 }
 
@@ -188,25 +231,52 @@ fn from_bash_examples_run_as_written() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("probe.mix");
     std::fs::write(home.path().join("data.txt"), "hello").unwrap();
+    std::fs::write(home.path().join("extra.txt"), "").unwrap();
+
+    let run_example = |source: &str| {
+        std::fs::write(&script, source).unwrap();
+        let out = mix(&home, &["--no-lint", "probe.mix"]);
+        assert!(
+            out.status.success(),
+            "{source}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+
     let page = include_str!("../../../docs/mix/from-bash.md");
+    let range_output = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n";
+    let mut expected_stdout = HashMap::from([
+        ("for $i = 1 to 15; print($i); end", range_output),
+        ("for each $i in range(1, 15); print($i); end", range_output),
+        (r#"print "hello", "Ada""#, "hello Ada\n"),
+        (r#"$m = {name: "Ada"}; print($m.name)"#, "Ada\n"),
+        (r#"print(run_argv(["cat"], {stdin: "hi"}).stdout)"#, "hi\n"),
+        (r#"print(run_argv(["cat", "data.txt"]).exit_code)"#, "0\n"),
+        (r#"print(run("cat data.txt"))"#, "hello\n"),
+    ]);
     for row in page
         .lines()
-        .filter(|line| line.starts_with("| ") && line.ends_with(" |"))
+        .filter_map(|line| line.strip_prefix("| ")?.strip_suffix(" |"))
     {
-        let mix_cell = row.rsplit('|').nth(1).unwrap();
+        let (_, mix_cell) = row.split_once(" | ").unwrap();
         for source in mix_cell.split('`').skip(1).step_by(2) {
-            if source.contains("run_argv(") || source.starts_with("run(") {
-                continue;
+            let stdout = run_example(source);
+            if let Some(expected) = expected_stdout.remove(source) {
+                assert_eq!(stdout, expected, "{source}");
             }
-            std::fs::write(&script, source).unwrap();
-            let out = mix(&home, &["--no-lint", "probe.mix"]);
-            assert!(
-                out.status.success(),
-                "{source}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
         }
     }
+    assert!(
+        expected_stdout.is_empty(),
+        "missing examples: {expected_stdout:?}"
+    );
+
+    let (_, code) = page
+        .split_once("\n```mix\n")
+        .expect("fenced pipeline example");
+    let (source, _) = code.split_once("\n```").expect("end of pipeline example");
+    assert_eq!(run_example(source), "data.txt\nextra.txt\n");
 }
 
 #[test]
