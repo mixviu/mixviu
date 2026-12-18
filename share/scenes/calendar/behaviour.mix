@@ -5,12 +5,31 @@ $m = require($LIB .. "/models.mix")
 $p = require($LIB .. "/data.mix")
 $ctx = $r.scene_context("calendar")
 $APPS = env("APPS_SERVICE", "apps")
-$state = {offset: 0, clock_armed: false, ready: false, model: $m.calendar(time(), 0)}
+$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, model: $m.calendar(time(), 0)}
+
+fn marker_size($width)
+  -- Leave room around the circle and cap it at the fixed week-row height.
+  return min(48, max(28, round(($width - 60) / 8)))
+end
+
+fn sync_marker($hint = nil)
+  -- Use the notice only to skip work when the diameter would stay the same.
+  $width = $hint.panels.right.width_px
+  if type($width) == "number" and marker_size($width) == $state.marker_size then return false end
+  $panel = $r.call($ctx.host, "shell.panel.state", {edge: "right"})
+  $width = $panel.value.width_px
+  if not $panel.ok or type($width) != "number" then return false end
+  $size = marker_size($width)
+  if $size == $state.marker_size then return false end
+  $state.marker_size = $size
+  return true
+end
 
 fn refresh()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $state.model = $m.calendar(time(), $state.offset)
+  $state.model.marker_size = $state.marker_size
   return $r.publish_model($ctx, $state.model)
 end
 
@@ -65,6 +84,9 @@ end
 on calendar.state
   reply(0, json_encode({year: $state.model.year, month: $state.model.month}))
 end
+on "shell.panel.changed"
+  if $event.headers.topic == $ctx.host .. ".panel.changed" and $state.ready and sync_marker($event.args) then refresh() end
+end
 on open_calendar async
   $out = $r.call($APPS, "apps.list", {category: "Calendar"})
   if not $out.ok then $r.respond($out); return end
@@ -85,19 +107,29 @@ on bus.connected
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
-  if $state.ready then refresh() end
+  if $state.ready then
+    sync_marker()
+    refresh()
+  end
 end
 on props.changed
   $a = $r.event_args($event)
   if not $state.ready and $a.path == "services.registered" then
     $ready = $r.ready($ctx)
     $state.ready = $ready.ok
-    if $state.ready then refresh() end
+    if $state.ready then
+      sync_marker()
+      refresh()
+    end
   end
 end
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
+subscribe($ctx.host .. ".panel.changed")
 $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok
-if $state.ready then refresh() end
+if $state.ready then
+  sync_marker()
+  refresh()
+end
 start_clock()
