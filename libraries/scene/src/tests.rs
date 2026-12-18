@@ -140,8 +140,12 @@ fn list_row_fit_is_an_optional_boolean() {
             assert!(codes(&document).iter().any(|c| c == "port-type"));
         }
     }
-    let tree = resolve(&doc("root: {widget: \"list\", rows: [], row: \"t\", row_height: 24}\nt: {widget: \"text\", text: \"x\"}")).unwrap();
+    let tree = resolve(&doc(
+        "root: {widget: \"list\", rows: [], row: \"t\"}\nt: {widget: \"text\", text: \"x\"}",
+    ))
+    .unwrap();
     assert!(!tree.nodes["root"].ports.contains_key("row_fit"));
+    assert_eq!(tree.nodes["root"].ports["row_height"], json!(24));
 }
 
 fn codes(document: &SceneDocument) -> Vec<String> {
