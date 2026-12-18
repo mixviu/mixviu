@@ -25,7 +25,7 @@ pub fn for_command<S>(ctx: &egui::Context, command: &Action<S>, strings: &String
 }
 
 #[cfg(test)]
-mod tests {
+mod wording_tests {
     use super::*;
 
     #[test]
@@ -136,7 +136,7 @@ impl Card {
                     FontFamily::Proportional
                 };
                 let format = TextFormat {
-                    font_id: FontId::new(tokens::FONT_SIZE * scale, family),
+                    font_id: FontId::unique(tokens::FONT_SIZE * scale, family),
                     line_height: Some(tokens::LINE_HEIGHT * scale),
                     ..Default::default()
                 };
@@ -338,7 +338,7 @@ pub fn attach_lines(
             let rect = place(bounds, anchor, card.size, menu);
             let style = ctx.global_style();
             let visuals = &style.visuals;
-            let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, id.with(response.id)));
+            let painter = ctx.layer_painter(LayerId::unique(Order::Tooltip, id.with(response.id)));
             card.paint(
                 &painter,
                 rect,
@@ -358,16 +358,25 @@ mod tests {
     #[test]
     fn dwell_waits_then_hands_off_during_grace_and_dismisses_on_press() {
         let mut dwell = Dwell::default();
-        let a = Some(Id::new("a"));
-        let b = Some(Id::new("b"));
-        assert_eq!(dwell.pass(0.0, a, false), Visibility::Waiting(Duration::from_millis(600)));
-        assert!(matches!(dwell.pass(0.599, a, false), Visibility::Waiting(_)));
+        let a = Some(Id::unique("a"));
+        let b = Some(Id::unique("b"));
+        assert_eq!(
+            dwell.pass(0.0, a, false),
+            Visibility::Waiting(Duration::from_millis(600))
+        );
+        assert!(matches!(
+            dwell.pass(0.599, a, false),
+            Visibility::Waiting(_)
+        ));
         assert_eq!(dwell.pass(0.600, a, false), Visibility::Visible);
         assert_eq!(dwell.pass(0.700, None, false), Visibility::Hidden);
         assert_eq!(dwell.pass(0.999, b, false), Visibility::Visible);
         assert_eq!(dwell.pass(1.000, b, true), Visibility::Hidden);
         assert_eq!(dwell.pass(1.300, b, false), Visibility::Hidden);
-        assert!(matches!(dwell.pass(1.301, a, false), Visibility::Waiting(_)));
+        assert!(matches!(
+            dwell.pass(1.301, a, false),
+            Visibility::Waiting(_)
+        ));
     }
 
     #[test]

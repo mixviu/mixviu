@@ -195,7 +195,7 @@ pub enum Outcome {
 
 impl Hover {
     pub fn pass(&mut self, now: f64, candidate: Option<Candidate>, pressed: bool) -> Outcome {
-        let subject = candidate.as_ref().map(|candidate| Id::new(&candidate.key));
+        let subject = candidate.as_ref().map(|candidate| Id::unique(&candidate.key));
         match (self.dwell.pass(now, subject, pressed), candidate) {
             (Visibility::Visible, Some(candidate)) => {
                 let at = TipAt {
