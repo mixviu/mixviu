@@ -2083,8 +2083,8 @@ impl SceneView {
             } else {
                 basis.is_none().then_some(HeightAssignment::Measure)
             };
-            let old =
-                assignment.and_then(|assignment| self.stretch_heights.insert(id.into(), assignment));
+            let old = assignment
+                .and_then(|assignment| self.stretch_heights.insert(id.into(), assignment));
             if measured && child.ports.get("clip") != Some(&Value::Bool(false)) {
                 let clip = ui.clip_rect();
                 cell.set_clip_rect(clip.intersect(egui::Rect::from_min_max(
