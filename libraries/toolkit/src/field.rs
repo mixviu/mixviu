@@ -577,7 +577,7 @@ impl TextField<'_> {
             .hint_text(
                 egui::RichText::new(&self.hint)
                     .font(font.clone())
-                    .line_height(Some(line_height)),
+                    .line_height((row_height > line_height).then_some(line_height)),
             )
             .font(font)
             .desired_width(self.width)
