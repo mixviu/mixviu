@@ -2145,8 +2145,10 @@ impl Widgets {
                     .collect::<std::collections::HashSet<_>>();
                 if widget.kind == "table" {
                     let reversed = model["sorted"][id].as_bool().unwrap_or(false);
-                    let (rect, header) =
-                        ui.allocate_exact_size(Vec2::new(ui.available_width(), row_height), Sense::click());
+                    let (rect, header) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), row_height),
+                        Sense::click(),
+                    );
                     let split = rect.right() - rect.width() / 3.0;
                     let mut name = header.clone();
                     name.rect.max.x = split;
@@ -2154,9 +2156,18 @@ impl Widgets {
                     size.rect.min.x = split;
                     let label = widget.properties["columns"][0].as_str().unwrap_or("");
                     collection::header(ui, &name, label, false, Some(reversed), metrics, true);
-                    collection::header(ui, &size, widget.properties["columns"][1].as_str().unwrap_or(""),
-                        true, None, metrics, false);
-                    header.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+                    collection::header(
+                        ui,
+                        &size,
+                        widget.properties["columns"][1].as_str().unwrap_or(""),
+                        true,
+                        None,
+                        metrics,
+                        false,
+                    );
+                    header.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+                    });
                     self.remember(ui, &format!("{id}.sort"), &header);
                     if header.clicked() {
                         events.push(Intent {
@@ -2168,10 +2179,14 @@ impl Widgets {
                 }
                 let expanded = model["expanded"][id].as_bool().unwrap_or(true);
                 if widget.kind == "tree" {
-                    let (rect, header) =
-                        ui.allocate_exact_size(Vec2::new(ui.available_width(), row_height), Sense::click());
+                    let (rect, header) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), row_height),
+                        Sense::click(),
+                    );
                     let label = widget.text("parent");
-                    header.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+                    header.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+                    });
                     collection::row_surface(ui, rect, false, header.hovered());
                     let ink = collection::row_ink(ui, false, false);
                     let mut content = rect.shrink2(Vec2::new(metrics.pad, 0.0));
@@ -2181,8 +2196,21 @@ impl Widgets {
                     );
                     collection::disclosure(ui, disclosure, expanded, ink);
                     content.min.x = disclosure.right().min(content.right());
-                    let content = collection::leading_icon(ui, content, widget.text("parent_icon"), metrics, ink);
-                    collection::label(ui, content, label, collection::font(ui, metrics.body), ink, false);
+                    let content = collection::leading_icon(
+                        ui,
+                        content,
+                        widget.text("parent_icon"),
+                        metrics,
+                        ink,
+                    );
+                    collection::label(
+                        ui,
+                        content,
+                        label,
+                        collection::font(ui, metrics.body),
+                        ink,
+                        false,
+                    );
                     if header.has_focus() {
                         collection::focus(ui, rect, design::collection::ROW_RADIUS);
                     }
@@ -2227,17 +2255,24 @@ impl Widgets {
                                     widget.kind == "list" && ui.style().animation_time != 0.0,
                                 );
                                 let (rect, r) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width(), row_height), Sense::click(),
+                                    Vec2::new(ui.available_width(), row_height),
+                                    Sense::click(),
                                 );
                                 let selected = whole(value) == Some(row as u64);
-                                r.widget_info(|| egui::WidgetInfo::selected(
-                                    egui::Role::Button, ui.is_enabled(), selected, name,
-                                ));
+                                r.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::Role::Button,
+                                        ui.is_enabled(),
+                                        selected,
+                                        name,
+                                    )
+                                });
                                 collection::row_surface(ui, rect, selected, r.hovered());
                                 let ink = collection::row_ink(ui, selected, false);
                                 let mut content = rect.shrink2(Vec2::new(metrics.pad, 0.0));
                                 if widget.kind == "tree" {
-                                    content.min.x = (content.left() + metrics.icon).min(content.right());
+                                    content.min.x =
+                                        (content.left() + metrics.icon).min(content.right());
                                 }
                                 let name_end = if widget.kind == "table" {
                                     (rect.right() - rect.width() / 3.0).max(content.left())
@@ -2246,12 +2281,31 @@ impl Widgets {
                                 };
                                 let mut label = content;
                                 label.max.x = name_end;
-                                let label = collection::leading_icon(ui, label, widget.text("row_icon"), metrics, ink);
-                                collection::label(ui, label, name, collection::font(ui, metrics.body), ink, false);
+                                let label = collection::leading_icon(
+                                    ui,
+                                    label,
+                                    widget.text("row_icon"),
+                                    metrics,
+                                    ink,
+                                );
+                                collection::label(
+                                    ui,
+                                    label,
+                                    name,
+                                    collection::font(ui, metrics.body),
+                                    ink,
+                                    false,
+                                );
                                 if widget.kind == "table" {
                                     content.min.x = (name_end + metrics.gap).min(content.right());
-                                    collection::label(ui, content, cells[1].as_str().unwrap_or(""),
-                                        collection::font(ui, metrics.caption), collection::row_ink(ui, selected, true), true);
+                                    collection::label(
+                                        ui,
+                                        content,
+                                        cells[1].as_str().unwrap_or(""),
+                                        collection::font(ui, metrics.caption),
+                                        collection::row_ink(ui, selected, true),
+                                        true,
+                                    );
                                 }
                                 if r.has_focus() {
                                     collection::focus(ui, rect, design::collection::ROW_RADIUS);
