@@ -23,6 +23,7 @@
 
 use crate::chrome::Chrome;
 use crate::icons::{self, Icon};
+use crate::tooltip::TooltipResponse;
 use design::family::{button as tokens, style::SecondaryButton};
 use design::{
     ButtonCellKey, ButtonSize, ButtonVariant, InteractionState, ResolvedButtonCell,
