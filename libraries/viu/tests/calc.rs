@@ -965,7 +965,11 @@ fn footer_margin_matches_keypad_sides_after_resize() {
                 view.geometry
             );
             // Keys share the window height (#825); 54 px stays the floor.
-            assert!(view.geometry["key-0"].height() >= 54., "{:?}", view.geometry["key-0"]);
+            assert!(
+                view.geometry["key-0"].height() >= 54.,
+                "{:?}",
+                view.geometry["key-0"]
+            );
         }
     }
 }
