@@ -29,7 +29,15 @@ fn bound_motion_values_are_typed_and_revalidated() {
 fn motion_ports_validate_without_changing_defaults() {
     let base = doc("root: {widget: \"text\", text: \"still\"}");
     let resolved = resolve(&base).unwrap();
-    for port in ["enter", "exit", "motion", "transition", "opacity", "offset", "pulse_hz"] {
+    for port in [
+        "enter",
+        "exit",
+        "motion",
+        "transition",
+        "opacity",
+        "offset",
+        "pulse_hz",
+    ] {
         assert!(!resolved.nodes["root"].ports.contains_key(port));
         assert!(describe("text").unwrap().iter().any(|p| p.path == port));
     }

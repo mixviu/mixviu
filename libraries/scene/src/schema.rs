@@ -598,7 +598,10 @@ pub(crate) fn check_port_value(
         out.push(Diagnostic::error(
             "motion-value",
             line,
-            format!("pulse_hz must be at most {} Hz", motion::scene::MAX_PULSE_HZ),
+            format!(
+                "pulse_hz must be at most {} Hz",
+                motion::scene::MAX_PULSE_HZ
+            ),
         ));
     }
     if k == "shadow"
