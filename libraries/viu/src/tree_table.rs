@@ -258,7 +258,7 @@ mod numeric_state_tests {
         use egui_kittest::kittest::{NodeT, Queryable};
 
         let value = json!({
-            "columns": [{"label": "Name"}],
+            "columns": [{"id": "name", "label": "Name"}],
             "rows": [{"key": "file", "cells": ["File row"]}],
             "context": [
                 {"id": "omitted", "label": "Missing enabled"},
