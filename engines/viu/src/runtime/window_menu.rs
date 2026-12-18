@@ -38,6 +38,7 @@ pub(super) struct Popup {
     target: Value,
     menu: Menu,
     actions: Vec<(String, Option<u32>)>,
+    citizen: Option<String>,
 }
 
 impl Popup {
@@ -113,6 +114,7 @@ impl Popup {
                 entries,
             },
             actions,
+            citizen: None,
         })
     }
 
@@ -124,6 +126,35 @@ impl Popup {
         }
         Some((command.clone(), target))
     }
+}
+
+/// Open the same output menu seat from a mounted scene. Commands return to
+/// the scene's citizen with its original row identity and output.
+pub(super) fn open_scene(
+    state: &mut State,
+    output: String,
+    anchor: egui::Pos2,
+    route: &view::Route,
+    entries: Vec<Entry>,
+) {
+    let mut target =
+        json!({"scene":route.scene,"node":route.node,"kind":"context","output":output});
+    if let Some(item) = &route.item {
+        target["item"] = item.clone();
+    }
+    state.window_menu = Some(Arc::new(Popup {
+        output,
+        anchor,
+        requested_ms: 0.0,
+        target,
+        menu: Menu {
+            title: String::new(),
+            entries,
+        },
+        actions: Vec::new(),
+        citizen: Some(route.citizen.clone()),
+    }));
+    state.wake_window_menu();
 }
 
 /// The existing shell connection delivers this topic beside its normal command
@@ -155,6 +186,14 @@ pub(super) fn delivery(
     match popup {
         Ok(popup) => {
             let mut shared = state.lock().unwrap();
+            if popup.is_none()
+                && shared
+                    .window_menu
+                    .as_ref()
+                    .is_some_and(|current| current.citizen.is_some())
+            {
+                return true;
+            }
             shared.window_menu = popup;
             shared.wake_window_menu();
         }
@@ -221,7 +260,15 @@ impl LayerProgram for Program {
         if visible {
             let output = info.output.as_deref().unwrap_or("default");
             // This overlay ignores layer-shell reservations, including a docked bar.
-            paint.top_inset = shared.bar_inset(output, edges::Edge::Top, false);
+            paint.top_inset = if shared
+                .window_menu
+                .as_ref()
+                .is_some_and(|popup| popup.citizen.is_some())
+            {
+                0
+            } else {
+                shared.bar_inset(output, edges::Edge::Top, false)
+            };
         }
         LayerPresentation {
             visible,
@@ -248,7 +295,7 @@ impl LayerProgram for Program {
         let before = menu::painted_levels(ui.ctx());
         let local_anchor = popup.anchor - egui::vec2(0.0, paint.top_inset as f32);
         let anchor = (local_anchor.to_vec2() / ui.ctx().zoom_factor()).to_pos2();
-        let picked = menu::anchored_picked(ui, &popup.menu, anchor, opening);
+        let picked = menu::context_at(ui, &popup.menu, anchor, opening);
         if menu::painted_levels(ui.ctx()) > 1 && before < 2 {
             paint.submenu_started = Some(started);
         }
@@ -263,10 +310,17 @@ impl LayerProgram for Program {
             {
                 shared.window_menu = None;
                 shared.wake_window_menu();
-                if let Some((command, body)) = picked.as_deref().and_then(|id| popup.action(id)) {
-                    let _ = self
-                        .send
-                        .send(Outgoing::Fire(self.comp.clone(), command, body));
+                if let Some(id) = picked.as_deref() {
+                    let action = if let Some(citizen) = &popup.citizen {
+                        Some((citizen.clone(), id.to_owned(), popup.target.clone()))
+                    } else {
+                        popup
+                            .action(id)
+                            .map(|(command, body)| (self.comp.clone(), command, body))
+                    };
+                    if let Some((citizen, command, body)) = action {
+                        let _ = self.send.send(Outgoing::Fire(citizen, command, body));
+                    }
                 }
             }
             ui.ctx().request_discard("dismissed window menu");
@@ -292,7 +346,9 @@ impl LayerProgram for Program {
         };
         if !paint.opened {
             paint.opened = true;
-            if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            if popup.citizen.is_none()
+                && let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            {
                 let elapsed = now.as_secs_f64() * 1000.0 - popup.requested_ms;
                 eprintln!("VIU_WINDOW_MENU_OPEN_PAINT_MS={elapsed:.3}");
             }

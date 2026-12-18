@@ -22,6 +22,22 @@
 pub use crate::cosmic_tables::{Density, Roundness};
 use crate::family::style::ResolvedStyle;
 
+/// Menu text relative to the standard 14.667 pt UI face.
+pub const MENU_TEXT_SCALE: f32 = 12.0 / 14.667;
+
+// Adapted from craft-libs crates/ui-widgets/src/controls/disclosure.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+/// Submenu triangle width and height as shares of the menu text size.
+pub const MENU_ARROW: (f32, f32) = (0.35, 0.55);
+
+/// Height of each scroll strip on an overflowing menu.
+pub const MENU_SCROLL_STRIP: f32 = 20.0;
+
+// Adapted from craft-libs crates/ui-contract/src/primitives/scroll_bar.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+/// Scroll triangle width and height as shares of the strip height.
+pub const MENU_SCROLL_ARROW: (f32, f32) = (0.75, 0.28125);
+
 /// The two geometry axes. The default is `round`, `comfortable`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Geometry {

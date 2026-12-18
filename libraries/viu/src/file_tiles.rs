@@ -51,6 +51,7 @@ fn emit(events: &mut Vec<Intent>, id: &str, action: &str, key: Value) {
     });
 }
 pub(crate) fn menu(
+    ui: &mut Ui,
     response: &egui::Response,
     p: &Value,
     v: &Value,
@@ -69,28 +70,20 @@ pub(crate) fn menu(
             p["key"].clone(),
         );
     }
-    response.context_menu(|ui| {
-        let open = ui.add_enabled(
-            p["enabled"] == true && p["save_only"] != true,
-            egui::Button::new(text(v, "open")),
-        );
-        let open = if p["save_only"] == true {
-            open.on_disabled_hover_text(text(v, "save_only"))
-        } else {
-            open
-        };
-        if open.clicked() {
-            emit(events, id, "open", p["key"].clone());
-            ui.close();
-        }
-        if ui
-            .add_enabled(p["enabled"] == true, egui::Button::new(text(v, "save")))
-            .clicked()
-        {
-            emit(events, id, "save", p["key"].clone());
-            ui.close();
-        }
-    });
+    use toolkit::menu::{self, Entry, Row};
+    let open = p["enabled"] == true && p["save_only"] != true;
+    let entries = [
+        Entry::Row(Row::command("open", text(v, "open"), None, open)),
+        Entry::Row(Row::command(
+            "save",
+            text(v, "save"),
+            None,
+            p["enabled"] == true,
+        )),
+    ];
+    if let Some(action) = menu::context(ui, response, &entries) {
+        emit(events, id, &action, p["key"].clone());
+    }
 }
 fn intrinsic_height(ui: &Ui) -> f32 {
     let vp = ui.ctx().viewport_id();
@@ -258,7 +251,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                         text(p, "label"),
                                     )
                                 });
-                                menu(&response, p, v, id, events);
+                                menu(ui, &response, p, v, id, events);
                             }
                         },
                     );

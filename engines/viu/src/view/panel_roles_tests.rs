@@ -2,6 +2,13 @@
 use super::*;
 
 #[test]
+fn scene_menu_surface_matches_native_menu() {
+    let theme = toolkit::Theme::embedded();
+    let card = toolkit::chrome::Chrome::for_theme(&theme).palette.card;
+    assert_eq!(scene_colour(&theme, "menu.card"), Some(card));
+}
+
+#[test]
 fn recalibrated_house_panel_colours() {
     // S7 PR1 pins the intended panel change to the retained house colours.
     // Columns: muted, faint, hover, pressed, border, strong border, separator,
@@ -472,14 +479,22 @@ fn furniture_colour_ports_and_expression_literals_are_semantic() {
             }
         } else {
             assert!(
-                value.starts_with("panel.") || value == "#00000000",
+                value.starts_with("panel.") || matches!(value, "menu.card" | "#00000000"),
                 "{value}"
             );
         }
     }
     for source in FURNITURE {
         let doc = scene::parse(source).unwrap();
-        assert_eq!(doc.nodes["root"].ports["background"], "panel.background");
+        let background = if matches!(
+            doc.name.as_str(),
+            "launcher" | "notes" | "network" | "volume" | "calendar" | "quoin-settings"
+        ) {
+            "menu.card"
+        } else {
+            "panel.background"
+        };
+        assert_eq!(doc.nodes["root"].ports["background"], background);
         for node in doc.nodes.values() {
             for (port, value) in &node.ports {
                 if [
@@ -534,8 +549,9 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
                     .split(['"', '\''])
                     .map(|s| s.trim_end_matches('\\'))
                     .filter(|s| {
-                        s.starts_with("panel.")
-                            && !matches!(*s, "panel.accent." | "panel.accent-ink.")
+                        *s == "menu.card"
+                            || (s.starts_with("panel.")
+                                && !matches!(*s, "panel.accent." | "panel.accent-ink."))
                     })
                 {
                     assert!(

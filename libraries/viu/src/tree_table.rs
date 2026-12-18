@@ -935,31 +935,23 @@ fn icon(ui: &Ui, name: &str, rect: Rect, colour: egui::Color32) {
 }
 fn context(
     ui: &mut Ui,
+    response: &egui::Response,
     items: &Value,
     key: &Value,
     id: &str,
     geometry: &mut BTreeMap<String, Rect>,
     events: &mut Vec<Intent>,
 ) {
-    for item in items.as_array().into_iter().flatten() {
-        if item["separator"] == true {
-            ui.separator();
-            continue;
-        }
-        let response = ui.add_enabled(
-            item["enabled"] == true,
-            egui::Button::new(text(item, "label")),
-        );
-        geometry.insert(format!("{id}.context.{}", text(item, "id")), response.rect);
-        if response.clicked() {
-            emit(
-                events,
-                id,
-                "command",
-                json!({"command":item["id"],"key":key}),
-            );
-            ui.close();
-        }
+    if !response.secondary_clicked() && !toolkit::menu::context_is_open(ui.ctx(), response.id) {
+        return;
+    }
+    let entries = crate::native_menu::context_entries(items, None);
+    let picked = toolkit::menu::context(ui, response, &entries);
+    for (command, rect) in toolkit::menu::context_rows(ui.ctx(), response.id) {
+        geometry.insert(format!("{id}.context.{command}"), rect);
+    }
+    if let Some(command) = picked {
+        emit(events, id, "command", json!({"command":command,"key":key}));
     }
 }
 
@@ -1097,7 +1089,7 @@ pub(crate) fn draw(
         let background=ui.interact(body,Id::unique((ui.ctx().viewport_id(),id,"background")),Sense::click());
         geometry.insert(format!("{id}.background"),body);
         if background.clicked(){background.request_focus();emit(events,id,"activate-pane",Value::Null);}
-        background.context_menu(|ui|context(ui,&value["background_context"],&Value::Null,id,geometry,events));
+        context(ui,&background,&value["background_context"],&Value::Null,id,geometry,events);
         egui::ScrollArea::vertical().id_salt((id,"rows")).auto_shrink([false,false]).max_height(list_h).show_rows(ui,row_h,rows.len(),|ui,range|{
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::accesskit::Role::Table);
@@ -1163,7 +1155,7 @@ pub(crate) fn draw(
                     response.dnd_set_drag_payload(DragRows{source:id.clone(),keys,label:row["cells"][0].as_str().unwrap_or("").into()});
                 }
                 if row["branch"]==true {drop_target(ui,&response,key,id,events);}
-                response.context_menu(|ui|context(ui,&value["context"],&row["key"],id,geometry,events));
+                context(ui,&response,&value["context"],&row["key"],id,geometry,events);
             }
         });
         drop_target(ui,&background,text(value,"key"),id,events);

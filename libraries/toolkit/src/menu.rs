@@ -33,7 +33,7 @@ use egui::{
 };
 use std::{borrow::Cow, sync::Arc};
 
-/// The stock submenu arrow, in the shortcut column (§3.5).
+/// Text equivalent of the painted submenu arrow.
 pub const SUBMENU_ARROW: &str = "⏵";
 
 /// The tick of a ticked choice row, in a gutter before the label (§3.5:
@@ -586,6 +586,8 @@ struct State {
     alt_used: bool,
     alt_blocked: bool,
     search_active: bool,
+    context: Option<(Id, Pos2, u64)>,
+    context_rows: Vec<(Cow<'static, str>, Rect)>,
 }
 
 fn state_id(ctx: &Context) -> Id {
@@ -596,11 +598,16 @@ fn state_id(ctx: &Context) -> Id {
 pub fn is_open(ctx: &Context) -> bool {
     let state_key = state_id(ctx);
     let viewport = ctx.viewport_id();
+    let frame = ctx.cumulative_frame_nr();
     ctx.data(|d| d.get_temp::<bool>(crate::window_id(viewport, "toolkit.anchored-open")))
         .unwrap_or(false)
         || ctx
             .data(|d| d.get_temp::<State>(state_key))
-            .is_some_and(|s| s.nav.open.is_some())
+            .is_some_and(|s| {
+                s.nav.open.is_some()
+                    && s.context
+                        .is_none_or(|(_, _, seen)| frame.saturating_sub(seen) <= 1)
+            })
 }
 
 /// A release or keyboard activation from an icon-anchored menu.
@@ -949,6 +956,7 @@ pub fn anchored(
             &mut nav,
             &menus,
             View {
+                scroll_strips: false,
                 max_height: (rect.height() - margin.y).max(0.0),
                 max_width: Some((rect.width() - margin.x).max(0.0)),
                 moved: ctx.input(|i| i.pointer.delta() != Vec2::ZERO),
@@ -1232,6 +1240,7 @@ pub fn close(ctx: &Context) -> bool {
     let was = st.nav.open.is_some();
     st.nav.close();
     st.current = None;
+    st.context = None;
     st.popup_anchor = None;
     st.vertical = st.compact;
     ctx.data_mut(|d| d.insert_temp(state_key, st));
@@ -1381,24 +1390,227 @@ pub fn compact_picked(
     render_picked(ui, menus, search, Some(anchor), None).and_then(static_pick)
 }
 
-/// Draw an externally triggered menu using the same rows and cascade as a bar menu.
-pub fn anchored_picked(ui: &mut Ui, menu: &Menu, anchor: Pos2, opening: bool) -> Option<String> {
+/// Draw a context menu for a widget. The opening click never activates a row.
+pub fn context(
+    ui: &mut Ui,
+    response: &egui::Response,
+    entries: &[Entry],
+) -> Option<Cow<'static, str>> {
+    let opening = response
+        .secondary_clicked()
+        .then(|| response.interact_pointer_pos())
+        .flatten();
+    context_over(ui, response.id, opening, entries)
+}
+
+/// Draw a context menu for a named surface or region. Pass the local pointer
+/// position on the opening frame and call again while the owner is present.
+pub fn context_over(
+    ui: &mut Ui,
+    id: Id,
+    opening: Option<Pos2>,
+    entries: &[Entry],
+) -> Option<Cow<'static, str>> {
+    let ctx = ui.ctx().clone();
+    let state_key = state_id(&ctx);
+    let frame = ctx.cumulative_frame_nr();
+    let anchor = if let Some(point) = opening.filter(|_| !entries.is_empty()) {
+        point
+    } else {
+        let (owner, point, seen) = ctx.data(|d| d.get_temp::<State>(state_key)?.context)?;
+        if owner != id || frame.saturating_sub(seen) > 1 {
+            return None;
+        }
+        point
+    };
+    let menu = Menu {
+        title: String::new(),
+        entries: entries.to_vec(),
+    };
+    let picked = context_at(ui, &menu, anchor, opening.is_some());
+    ctx.data_mut(|d| {
+        if let Some(mut state) = d.get_temp::<State>(state_key) {
+            state.context = state.nav.open.is_some().then_some((id, anchor, frame));
+            d.insert_temp(state_key, state);
+        }
+    });
+    picked
+}
+
+/// Visible command geometry for drive and hit inspection.
+pub fn context_rows(ctx: &Context, owner: Id) -> Vec<(Cow<'static, str>, Rect)> {
+    let key = state_id(ctx);
+    ctx.data(|d| d.get_temp::<State>(key))
+        .filter(|state| state.context.is_some_and(|(id, _, _)| id == owner))
+        .map_or_else(Vec::new, |state| state.context_rows)
+}
+
+pub fn context_is_open(ctx: &Context, owner: Id) -> bool {
+    let key = state_id(ctx);
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data(|d| d.get_temp::<State>(key))
+        .and_then(|state| state.context)
+        .is_some_and(|(id, _, seen)| id == owner && frame.saturating_sub(seen) <= 1)
+}
+
+/// Draw an externally triggered context menu in viewport coordinates.
+pub fn context_at(
+    ui: &mut Ui,
+    menu: &Menu,
+    anchor: Pos2,
+    opening: bool,
+) -> Option<Cow<'static, str>> {
+    let ctx = ui.ctx().clone();
+    let state_key = state_id(&ctx);
     if opening {
-        let state_key = state_id(ui.ctx());
+        take_keyboard(&ctx);
         let mut state = State {
             layer: Some(ui.layer_id()),
             ..Default::default()
         };
         state.nav.open(0);
-        ui.ctx().data_mut(|data| data.insert_temp(state_key, state));
+        ctx.data_mut(|data| data.insert_temp(state_key, state));
+    } else {
+        let events = ctx.data_mut(|data| {
+            let state = data.get_temp_mut_or_default::<State>(state_key);
+            std::mem::take(&mut state.deferred)
+        });
+        ctx.input_mut(|input| input.events.splice(..0, events).for_each(drop));
     }
-    render_picked(ui, std::slice::from_ref(menu), None, None, Some(anchor))
-        .map(|(id, _)| id.into_owned())
+    render_picked(ui, std::slice::from_ref(menu), None, None, Some(anchor)).map(|(id, _)| id)
+}
+
+/// Keep context-menu navigation ahead of an editor or field drawn before it.
+pub(crate) fn context_keyboard(ctx: &Context) {
+    let key = state_id(ctx);
+    let frame = ctx.cumulative_frame_nr();
+    let Some(mut state) = ctx.data(|data| data.get_temp::<State>(key)) else {
+        return;
+    };
+    if state
+        .context
+        .is_none_or(|(_, _, seen)| frame.saturating_sub(seen) > 1)
+    {
+        return;
+    }
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            let owned = match event {
+                egui::Event::Text(_) => true,
+                egui::Event::Key { key, modifiers, .. } => {
+                    modifiers.matches_logically(Modifiers::NONE)
+                        && KEYS.iter().any(|(k, _)| k == key)
+                }
+                _ => false,
+            };
+            if owned {
+                state.deferred.push(event.clone());
+            }
+            !owned
+        })
+    });
+    ctx.data_mut(|data| data.insert_temp(key, state));
+}
+
+// Adapted from craft-libs crates/ui-contract/src/contract/overlay/placement.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+fn context_origin(point: Pos2, size: Vec2, bounds: Rect) -> Pos2 {
+    fn axis(point: f32, size: f32, min: f32, max: f32) -> f32 {
+        let opposite = point - size;
+        let start = if point + size <= max || opposite < min {
+            point
+        } else {
+            opposite
+        };
+        start.clamp(min, (max - size).max(min))
+    }
+    pos2(
+        axis(point.x, size.x, bounds.left(), bounds.right()),
+        axis(point.y, size.y, bounds.top(), bounds.bottom()),
+    )
+}
+
+#[test]
+fn pointer_menu_starts_at_click_or_flips_across_it() {
+    let screen = Rect::from_min_size(pos2(10.0, 20.0), vec2(300.0, 240.0));
+    let size = vec2(120.0, 80.0);
+    assert_eq!(
+        context_origin(pos2(50.0, 40.0), size, screen),
+        pos2(50.0, 40.0)
+    );
+    assert_eq!(
+        context_origin(pos2(300.0, 250.0), size, screen),
+        pos2(180.0, 170.0)
+    );
+    assert_eq!(
+        context_origin(pos2(150.0, 130.0), screen.size(), screen),
+        screen.min
+    );
+}
+
+pub(crate) fn window_commands(
+    ui: &Ui,
+    labels: Vec<String>,
+    selected: &mut usize,
+) -> (Rect, Option<usize>) {
+    let ctx = ui.ctx();
+    let chrome = Chrome::of(ctx);
+    let menus = [Menu {
+        title: String::new(),
+        entries: labels
+            .into_iter()
+            .map(|label| Entry::Row(Row::command("window", label, None, true)))
+            .collect(),
+    }];
+    let mut nav = Nav::default();
+    nav.open(0);
+    nav.just_opened[0] = false;
+    nav.highlight[0] = Some(*selected);
+    let layout = Layout::new(
+        ui,
+        &chrome,
+        &menus[0].entries,
+        chrome.metrics.menu_min_width,
+    );
+    let origin = ctx.content_rect().left_top()
+        + vec2(
+            chrome.metrics.menu_title_padding.x,
+            chrome.metrics.title_bar_height,
+        );
+    let rect = anchored_content_rect(ui, Rect::from_min_size(origin, Vec2::ZERO), layout.size);
+    let content = (rect.size() - Frame::menu(ui.style()).total_margin().sum()).max(Vec2::ZERO);
+    let shown = show_level(
+        ctx,
+        &chrome,
+        0,
+        &menus[0].entries,
+        &layout,
+        rect,
+        &mut nav,
+        &menus,
+        View {
+            scroll_strips: true,
+            max_height: content.y,
+            max_width: Some(content.x),
+            moved: ctx.input(|i| i.pointer.delta() != Vec2::ZERO),
+            keyed: true,
+            deeper: None,
+        },
+        None,
+    );
+    *selected = nav.highlight[0].unwrap_or(*selected);
+    let picked = shown.activated.or_else(|| {
+        shown
+            .under
+            .filter(|_| ctx.input(|i| i.pointer.primary_clicked()))
+    });
+    (shown.frame, picked)
 }
 
 /// Number of menu levels painted in the last pass.
 pub fn painted_levels(ctx: &Context) -> usize {
-    ctx.data(|data| data.get_temp::<State>(state_id(ctx)))
+    let key = state_id(ctx);
+    ctx.data(|data| data.get_temp::<State>(key))
         .map_or(0, |state| state.frames.len())
 }
 
@@ -1427,9 +1639,14 @@ fn render_picked(
     // belonging to the dialog above it.
     // It looks exactly like an idle bar (same colour, rounding and
     // accessibility labels), so covering it changes no pixel.
-    if !ui.is_enabled() || !ctx.memory(|m| m.allows_interaction(ui.layer_id())) {
+    let context_active = standalone.is_none()
+        && ctx
+            .data(|d| d.get_temp::<State>(state_key).and_then(|s| s.context))
+            .is_some_and(|(_, _, seen)| ctx.cumulative_frame_nr().saturating_sub(seen) <= 1);
+    if context_active || !ui.is_enabled() || !ctx.memory(|m| m.allows_interaction(ui.layer_id())) {
         ctx.data_mut(|d| {
             if let Some(st) = d.get_temp::<State>(state_key)
+                && !context_active
                 && st.layer == Some(ui.layer_id())
                 && st.nav.open.is_some()
             {
@@ -1467,7 +1684,9 @@ fn render_picked(
         return None;
     }
     let mut st: State = ctx.data(|d| d.get_temp(state_key)).unwrap_or_default();
-    if st.layer.is_some_and(|layer| layer != ui.layer_id()) {
+    if st.layer.is_some_and(|layer| layer != ui.layer_id())
+        || (standalone.is_none() && st.context.is_some())
+    {
         st = State {
             alt_blocked: st.alt_blocked,
             ..State::default()
@@ -1555,7 +1774,7 @@ fn render_picked(
                     )
                 })
         });
-    let open_key = st.alt_down && !alt && !st.alt_used;
+    let open_key = standalone.is_none() && st.alt_down && !alt && !st.alt_used;
     st.alt_down = alt;
     if open_key && !menus.is_empty() {
         if st.nav.open_menu().is_some() {
@@ -1784,17 +2003,7 @@ fn render_picked(
         titles.push((rect, galley, response.hovered()));
     }
     if let Some(point) = standalone {
-        let bounds = ctx.content_rect();
-        let frame = Frame::menu(ui.style());
-        let height = Layout::new(ui, &chrome, &menus[0].entries, metrics.menu_min_width)
-            .size
-            .y
-            + frame.total_margin().sum().y;
-        let y = point
-            .y
-            .min(bounds.bottom() - metrics.edge_gap - height)
-            .max(bounds.top());
-        let rect = Rect::from_min_size(pos2(point.x, y), Vec2::ZERO);
+        let rect = Rect::from_min_size(point, Vec2::ZERO);
         let galley = ui
             .painter()
             .layout_no_wrap(String::new(), font, Color32::PLACEHOLDER);
@@ -1841,8 +2050,7 @@ fn render_picked(
         .filter(|_| !vertical && standalone.is_none())
     {
         if *hovered || st.nav.open == Some(index) {
-            ui.painter()
-                .rect_filled(*rect, metrics.radius_sm, palette.hover);
+            ui.painter().rect_filled(*rect, 0, palette.hover);
         }
         let at = (rect.center() - galley.size() / 2.0).round_to_pixels(ppp);
         ui.painter().galley(at, galley.clone(), palette.text_dim);
@@ -1852,6 +2060,7 @@ fn render_picked(
     // applied before the next level is placed, so a hover that closes a
     // submenu takes effect this frame.
     let mut frames: Vec<Rect> = Vec::new();
+    let mut context_rows = Vec::new();
     let mut bars: Vec<Rect> = Vec::new();
     let mut under: Option<(usize, usize)> = None;
     let narrow = vertical
@@ -1870,19 +2079,29 @@ fn render_picked(
         let frame = Frame::menu(ui.style()).fill(chrome.palette.card);
         let margin = frame.total_margin();
         let anchor = titles[open].0;
-        let bar_bottom = anchor.bottom();
         let screen = ctx.content_rect();
+        let bar_bottom = if standalone.is_some() {
+            screen.top()
+        } else {
+            anchor.bottom()
+        };
         // The frame hangs from the title's bottom edge (measured: its border
         // starts where the title's hover fill ends).
         let mut origin = pos2(anchor.left(), anchor.bottom());
-        let bottom = screen.bottom() - metrics.edge_gap;
+        let bottom = if standalone.is_some() {
+            screen.bottom()
+        } else {
+            screen.bottom() - metrics.edge_gap
+        };
         // A level taller than the window below the bar scrolls.
         let tallest = (bottom - bar_bottom).max(metrics.menu_row_height + margin.sum().y);
         // Reserve adjacent columns for the opt-in narrow cascade so a child
         // cannot cover its parent row between pointer press and release.
         let compact_cascade =
             vertical && chrome.narrow_form == NarrowForm::Cascade && screen.width() < 640.0;
-        let compact_width = Some(if compact_cascade {
+        let compact_width = Some(if standalone.is_some() {
+            screen.width()
+        } else if compact_cascade {
             ((screen.width() - 2.0 * metrics.edge_gap - metrics.submenu_gap) * 0.5).max(0.0)
         } else {
             (screen.width() - 2.0 * metrics.edge_gap).max(0.0)
@@ -1904,7 +2123,13 @@ fn render_picked(
             };
             let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
             let layout = Layout::new(ui, &chrome, entries, min_width);
-            let gutter = if layout.size.y + margin.sum().y > level_bottom - origin.y {
+            let scroll_strips = !vertical && max_width.is_some_and(|width| layout.size.x <= width);
+            let room = if level == 0 && standalone.is_some() {
+                screen.height()
+            } else {
+                level_bottom - origin.y
+            };
+            let gutter = if layout.size.y + margin.sum().y > room {
                 ui.spacing().scroll.allocated_width()
             } else {
                 0.0
@@ -1914,7 +2139,9 @@ fn render_picked(
             if let Some(width) = compact_width {
                 outer.x = outer.x.min(width);
             }
-            if level == 0 {
+            if let Some(point) = standalone.filter(|_| level == 0) {
+                origin = context_origin(point, outer.min(screen.size()), screen);
+            } else if level == 0 {
                 let right = match st.popup_anchor {
                     Some(_) => st.popup_right,
                     None => chrome.menu_side == design::MenuSide::Right,
@@ -1958,6 +2185,7 @@ fn render_picked(
             // A key reveals the highlight of every level it acts through, so
             // a submenu entered by keyboard brings its parent row into view.
             let view = View {
+                scroll_strips,
                 max_height,
                 max_width,
                 moved,
@@ -1978,6 +2206,13 @@ fn render_picked(
                 header,
             );
             frames.push(shown.frame);
+            if standalone.is_some() {
+                context_rows.extend(entries.iter().zip(&shown.rows).filter_map(|(entry, rect)| {
+                    let id = entry.row()?.id.clone()?;
+                    let visible = rect.intersect(shown.view);
+                    visible.is_positive().then_some((id, visible))
+                }));
+            }
             bars.extend(shown.bar);
             if let Some(index) = shown.under {
                 under = Some((level, index));
@@ -2072,7 +2307,12 @@ fn render_picked(
 
     let inside = |pos: Pos2| frames.iter().any(|f| f.contains(pos));
     if standalone.is_some()
-        && ui.input(|i| i.pointer.any_pressed() && !i.pointer.interact_pos().is_some_and(inside))
+        && (lost_focus
+            || ui.input(|i| {
+                i.pointer.any_pressed()
+                    && !i.pointer.secondary_clicked()
+                    && !i.pointer.interact_pos().is_some_and(inside)
+            }))
     {
         st.nav.close();
     }
@@ -2137,7 +2377,9 @@ fn render_picked(
     st.current = current_in_form(&st.nav, menus, vertical);
     st.menus = model;
     st.frames = frames;
+    st.context_rows = context_rows;
     if st.nav.open.is_none() {
+        st.context = None;
         st.query.clear();
         st.popup_anchor = None;
     }
@@ -2148,7 +2390,7 @@ fn render_picked(
     fired
 }
 
-/// A row's laid-out label and its right column (shortcut or arrow).
+/// A row's laid-out label and shortcut.
 type Line = (Arc<Galley>, Option<Arc<Galley>>);
 
 /// One level's text and size, before placement.
@@ -2161,6 +2403,7 @@ struct Layout {
     /// The tick's gutter before every label, when the level has choices.
     gutter: f32,
     tick: Option<Arc<Galley>>,
+    arrow_side: f32,
 }
 
 impl Layout {
@@ -2169,6 +2412,7 @@ impl Layout {
     fn new(ui: &Ui, chrome: &Chrome, entries: &[Entry], min_width: f32) -> Self {
         let m = &chrome.metrics;
         let font = Chrome::menu_font(ui.style());
+        let arrow_side = font.size;
         let painter = ui.painter();
         let galley = |text: &str| {
             painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
@@ -2196,12 +2440,16 @@ impl Layout {
                 Entry::Row(row) => {
                     let label = galley(&row.label);
                     let right = if row.is_submenu() {
-                        Some(galley(SUBMENU_ARROW))
+                        None
                     } else {
                         row.shortcut.as_deref().map(galley)
                     };
                     // Labels never wrap: the menu widens instead (§3.4).
-                    let right_width = right.as_ref().map_or(0.0, |g| m.shortcut_gap + g.size().x);
+                    let right_width = if row.is_submenu() {
+                        m.shortcut_gap + arrow_side
+                    } else {
+                        right.as_ref().map_or(0.0, |g| m.shortcut_gap + g.size().x)
+                    };
                     width = width
                         .max(2.0 * m.menu_row_padding.x + gutter + label.size().x + right_width);
                     let text_height = label
@@ -2223,6 +2471,7 @@ impl Layout {
             size,
             gutter,
             tick,
+            arrow_side,
         }
     }
 }
@@ -2243,6 +2492,8 @@ struct Shown {
 
 /// How one level is viewed this frame.
 struct View {
+    /// A horizontal app menu uses scroll arrows when its rows fit across.
+    scroll_strips: bool,
     /// The tallest the level's content may be; taller content scrolls.
     max_height: f32,
     /// Anchored menus constrain oversized content to the native window.
@@ -2272,6 +2523,7 @@ fn show_level(
     header: Option<(&Search, &mut String)>,
 ) -> Shown {
     let View {
+        scroll_strips,
         max_height,
         max_width,
         moved,
@@ -2314,8 +2566,33 @@ fn show_level(
                 // a long level would scroll in a 400 pt box however tall
                 // the window. Asking for the rows makes the area grow.
                 configure_scroll(ui, chrome);
+                let strip_height = if scroll_strips && layout.size.y > max_height {
+                    design::geometry::MENU_SCROLL_STRIP.min(max_height.max(0.0) / 3.0)
+                } else {
+                    0.0
+                };
+                let strips = strip_height > 0.0;
+                let rows_height = max_height - strip_height * 2.0;
+                let scroll_width = layout.size.x.min(max_width.unwrap_or(f32::INFINITY));
+                let mut back = Rect::NOTHING;
+                if strips {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    back = ui
+                        .allocate_exact_size(vec2(scroll_width, strip_height), Sense::hover())
+                        .0;
+                }
+                let forward = back.translate(vec2(0.0, strip_height + rows_height));
+                let direction = if !strips || keyed {
+                    0.0
+                } else if ui.rect_contains_pointer(back) {
+                    1.0
+                } else if ui.rect_contains_pointer(forward) {
+                    -1.0
+                } else {
+                    0.0
+                };
                 let scroll = if let Some(width) = max_width {
-                    let gutter = if layout.size.y > max_height {
+                    let gutter = if layout.size.y > rows_height {
                         ui.spacing().scroll.allocated_width()
                     } else {
                         0.0
@@ -2331,14 +2608,22 @@ fn show_level(
                 };
                 let out = scroll
                     .id_salt(id.with("scroll"))
-                    .max_height(max_height)
+                    .max_height(rows_height)
                     .min_scrolled_height(if max_width.is_some() {
                         0.0
                     } else {
-                        max_height.min(layout.size.y)
+                        rows_height.min(layout.size.y)
                     })
                     .auto_shrink([true, true])
                     .show(ui, |ui| {
+                        if direction != 0.0 {
+                            let speed = chrome.style.menu_scroll_speed as f32;
+                            let dt = ui.input(|i| i.stable_dt);
+                            ui.scroll_with_delta_animation(
+                                vec2(0.0, direction * speed * dt),
+                                egui::style::ScrollAnimation::none(),
+                            );
+                        }
                         level_rows(
                             ui, chrome, level, entries, layout, nav, menus, moved, keyed, deeper,
                             id,
@@ -2359,6 +2644,19 @@ fn show_level(
                     let left = view.right().min(right - s.bar_outer_margin - s.bar_width);
                     Rect::from_x_y_ranges(left..=right, view.y_range())
                 });
+                if strips {
+                    let forward = ui
+                        .allocate_exact_size(vec2(scroll_width, strip_height), Sense::hover())
+                        .0;
+                    let offset = out.state.clamped_offset().y;
+                    let can_scroll_up = offset > 0.5;
+                    let can_scroll_down = offset + view.height() < out.content_size.y - 0.5;
+                    paint_scroll_arrow(ui, chrome, back, true, can_scroll_up);
+                    paint_scroll_arrow(ui, chrome, forward, false, can_scroll_down);
+                    if (direction > 0.0 && can_scroll_up) || (direction < 0.0 && can_scroll_down) {
+                        ui.ctx().request_repaint();
+                    }
+                }
                 (out.inner, view, bar)
             })
             .inner
@@ -2372,6 +2670,28 @@ fn show_level(
         view,
         bar,
     }
+}
+
+fn paint_scroll_arrow(ui: &Ui, chrome: &Chrome, strip: Rect, up: bool, enabled: bool) {
+    let (width, height) = design::geometry::MENU_SCROLL_ARROW;
+    let center = strip.center();
+    let half_width = strip.height() * width / 2.0;
+    let half_height = strip.height() * height / 2.0 * if up { -1.0 } else { 1.0 };
+    let ink = chrome.palette.text;
+    let ink = if enabled {
+        ink
+    } else {
+        ink.gamma_multiply(chrome.style.disabled_alpha as f32)
+    };
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            center + vec2(-half_width, -half_height),
+            center + vec2(half_width, -half_height),
+            center + vec2(0.0, half_height),
+        ],
+        ink,
+        Stroke::NONE,
+    ));
 }
 
 /// The search menu's field (§3.5): egui's single-line field, 220 wide, in
@@ -2576,13 +2896,25 @@ fn paint(
                 let x = x + layout.gutter;
                 let at = pos2(x, rect.center().y - label.size().y / 2.0).round_to_pixels(ppp);
                 painter.galley(at, label.clone(), ink);
-                if let Some(right) = right {
-                    // The submenu arrow keeps the label's ink; a shortcut is weak.
-                    let tint = if row.is_submenu() {
-                        ink
-                    } else {
-                        ink.gamma_multiply(chrome.style.weak_alpha as f32)
-                    };
+                if row.is_submenu() {
+                    let (width, height) = design::geometry::MENU_ARROW;
+                    let half = vec2(width, height) * (layout.arrow_side / 2.0);
+                    let center = pos2(
+                        rect.right() - m.menu_row_padding.x - layout.arrow_side / 2.0,
+                        rect.center().y,
+                    );
+                    let base = (center.x - half.x).round_to_pixels(ppp);
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            pos2(base, center.y - half.y),
+                            center + vec2(half.x, 0.0),
+                            pos2(base, center.y + half.y),
+                        ],
+                        ink,
+                        Stroke::NONE,
+                    ));
+                } else if let Some(right) = right {
+                    let tint = ink.gamma_multiply(chrome.style.weak_alpha as f32);
                     let x = rect.right() - m.menu_row_padding.x - right.size().x;
                     let at = pos2(x, rect.center().y - right.size().y / 2.0).round_to_pixels(ppp);
                     painter.galley(at, right.clone(), tint);
@@ -2706,6 +3038,7 @@ mod tests {
                         &mut nav,
                         &menus,
                         View {
+                            scroll_strips: false,
                             max_height: 210.0,
                             max_width: Some(180.0),
                             moved: false,
@@ -2809,6 +3142,7 @@ mod tests {
                         &mut nav,
                         &menus,
                         View {
+                            scroll_strips: false,
                             max_height: (frame.height() - margin.y).max(0.0),
                             max_width: Some((frame.width() - margin.x).max(0.0)),
                             moved: false,

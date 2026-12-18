@@ -6,7 +6,7 @@ use super::{
     sessions::Sessions,
 };
 use crate::widgets::{Intent, Widget};
-use egui::{Color32, Rect, Response, Sense, Ui};
+use egui::{Color32, PointerButton, Rect, Response, Sense, Ui};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -1783,6 +1783,68 @@ impl Views {
         self.placements.clear();
         self.layout_origin = ui.available_rect_before_wrap().min;
         let response = self.draw_leaf(ui, widget, value, sessions, events);
+        let grabbed = self
+            .mice
+            .get(&widget.id)
+            .is_some_and(|mouse| mouse.grabbed());
+        let secondary = ui.input(|i| {
+            (!grabbed
+                && (i.pointer.button_pressed(PointerButton::Secondary)
+                    || i.pointer.button_released(PointerButton::Secondary)))
+            .then(|| i.pointer.interact_pos())
+            .flatten()
+        });
+        let mut menu_gesture = false;
+        for placed in &self.placements {
+            use toolkit::menu::{self, Entry, Row};
+            let id = placed.id.with("context");
+            let at = secondary.filter(|at| {
+                placed.area.contains(*at) && ui.ctx().layer_id_at(*at) == Some(ui.layer_id())
+            });
+            if at.is_none() && !menu::context_is_open(ui.ctx(), id) {
+                continue;
+            }
+            let Ok(terminal) = sessions.get(&placed.handle) else {
+                continue;
+            };
+            let terminal = terminal.lock().unwrap();
+            let local =
+                at.filter(|_| ui.input(|i| i.modifiers.shift) || !terminal.mouse_reporting());
+            menu_gesture |= local.is_some();
+            let opening = local.filter(|_| ui.input(|i| i.pointer.secondary_clicked()));
+            if opening.is_none() && !menu::context_is_open(ui.ctx(), id) {
+                continue;
+            }
+            let can_copy = terminal.selection_text().is_some();
+            drop(terminal);
+            let entries = [
+                Entry::Row(Row::command(
+                    "copy",
+                    "Copy",
+                    Some("Ctrl+Shift+C".into()),
+                    can_copy,
+                )),
+                Entry::Row(Row::command(
+                    "paste",
+                    "Paste",
+                    Some("Ctrl+Shift+V".into()),
+                    true,
+                )),
+            ];
+            match menu::context_over(ui, id, opening, &entries).as_deref() {
+                Some("copy") => events.push(Intent {
+                    id: widget.id.clone(),
+                    action: "clipboard".into(),
+                    value: json!({"kind":"copy","handle":placed.handle}),
+                }),
+                Some("paste") => events.push(Intent {
+                    id: widget.id.clone(),
+                    action: "clipboard".into(),
+                    value: json!({"kind":"read","handle":placed.handle,"primary":false}),
+                }),
+                _ => {}
+            }
+        }
         let another_grab = self
             .mice
             .iter()
@@ -1805,6 +1867,19 @@ impl Views {
         let mut position = mouse.position();
         for event in std::iter::once(None).chain(raw.iter().map(Some)) {
             if let Some(event) = event {
+                // A local context gesture belongs to the menu. A reported
+                // secondary button still follows the terminal's PTY path.
+                if menu_gesture
+                    && matches!(
+                        event,
+                        egui::Event::PointerButton {
+                            button: PointerButton::Secondary,
+                            ..
+                        }
+                    )
+                {
+                    continue;
+                }
                 if let egui::Event::ModifiersChanged(value) = event {
                     self.wheels.modifiers_changed(*value);
                 }

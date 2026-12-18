@@ -126,6 +126,8 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.notes_pager_label") => json!(12.0),
             Some("design.calendar_column_min") => json!(38.0),
             Some("design.calendar_week_height") => json!(48.0),
+            Some("design.menu_row_height") => json!(style.menu_row_height),
+            Some("design.menu_row_padding_x") => json!(style.menu_row_padding_x),
             _ => {
                 assert!(
                     !value.as_str().is_some_and(|s| s.starts_with("design.")),

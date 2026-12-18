@@ -6,6 +6,36 @@ use serde_json::Value;
 use std::sync::OnceLock;
 use toolkit::menu::{Entry, Menu, Row};
 
+/// The shared scene command-menu model. A separator is a row with
+/// `separator:true`; command rows carry an id, label and optional shortcut.
+pub fn context_entries(items: &Value, default_command: Option<&str>) -> Vec<Entry> {
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            if item["separator"] == true {
+                return Some(Entry::Separator);
+            }
+            let children = context_entries(&item["children"], default_command);
+            let command = item["id"].as_str().or(default_command);
+            if children.is_empty() && command.is_none() {
+                return None;
+            }
+            Some(Entry::Row(Row {
+                id: command
+                    .filter(|_| children.is_empty())
+                    .map(|id| id.to_owned().into()),
+                label: item["label"].as_str()?.to_owned(),
+                shortcut: item["shortcut"].as_str().map(str::to_owned),
+                enabled: item["enabled"] != false,
+                checked: item["checked"].as_bool(),
+                children,
+            }))
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub struct NativeMenu;
 impl NativeMenu {
