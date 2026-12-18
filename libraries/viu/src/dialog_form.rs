@@ -203,7 +203,8 @@ fn field(
                 .desired_width(width)
                 .hint_text(hint);
             if enabled {
-                crate::widgets::multiline_page_keys(ui, edit.show(ui), buffer)
+                let output = edit.show(ui);
+                crate::widgets::multiline_page_keys(ui, output, buffer)
             } else {
                 ui.add_enabled(false, edit)
             }
@@ -212,7 +213,8 @@ fn field(
                 .id(id)
                 .invalid(!text(options, "field_error").is_empty());
             if multiline && enabled {
-                crate::widgets::multiline_page_keys(ui, edit.multiline(rows).show(ui), buffer)
+                let output = edit.multiline(rows).show(ui);
+                crate::widgets::multiline_page_keys(ui, output, buffer)
             } else if multiline {
                 ui.add_enabled(false, edit.multiline(rows))
             } else {

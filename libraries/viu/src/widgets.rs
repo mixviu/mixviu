@@ -1838,7 +1838,8 @@ impl Widgets {
                     } else {
                         edit.code_editor()
                     };
-                    multiline_page_keys(ui, edit.show(ui), &text)
+                    let output = edit.show(ui);
+                    multiline_page_keys(ui, output, &text)
                 } else if widget.properties["field_style"] == "legacy" {
                     let edit = egui::TextEdit::singleline(&mut text)
                         .desired_width(width)

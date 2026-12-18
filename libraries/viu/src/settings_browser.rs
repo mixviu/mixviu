@@ -2685,7 +2685,7 @@ fn draw_inline_row(
                                         )
                                         .id(field_id)
                                         .password(secret)
-                                        .invalid(row["invalid"] == true);
+                                        .invalid(row["invalid"] == true || !text(row, "error").is_empty());
                                         let r = if text(row, "kind") == "multitext" {
                                             let rows =
                                                 row["lines"].as_u64().unwrap_or(3).clamp(1, 32);
