@@ -707,7 +707,7 @@ export: {{widget: "button", label: "Export", tone: "primary"}}
 }
 
 #[test]
-fn narrowing_an_auto_grid_adds_an_overlay_bar_only_on_overflow() {
+fn narrowing_an_auto_grid_shows_the_bar_only_on_overflow() {
     let source = responsive_grid_source(json!("auto"), 7).replace(
         "\"root\":{",
         "\"root\":{\"scroll\":true,\"min_height\":140,\"max_height\":140,\"shrink\":0,",
@@ -716,11 +716,14 @@ fn narrowing_an_auto_grid_adds_an_overlay_bar_only_on_overflow() {
     let ctx = egui::Context::default();
     scene.setup(&ctx);
     let tokens = scene.theme().style();
+    let scroll = toolkit::style::scroll_style(&tokens);
+    let gutter = scroll.bar_width + scroll.bar_outer_margin;
     let colour = colour(scene.palette().base.foreground)
         .gamma_multiply(tokens.scroll_handle_alpha_rest as f32);
-    for (width, overflowing) in [(836., false), (412., true), (836., false)] {
+    for (content_width, overflowing) in [(836., false), (412., true), (836., false)] {
+        let width = content_width + gutter;
         let mut messages = Vec::new();
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -730,6 +733,7 @@ fn narrowing_an_auto_grid_adds_an_overlay_bar_only_on_overflow() {
             },
             |ui| scene.show(ui, &mut messages),
         );
+        output.textures_delta.clear();
         assert!(
             messages.is_empty(),
             "resize and wrapping send no state changes"
@@ -741,8 +745,8 @@ fn narrowing_an_auto_grid_adds_an_overlay_bar_only_on_overflow() {
         assert_eq!(pane.content_height > pane.rect.height(), overflowing);
         assert_eq!(
             scene.layout.nodes["tiles"].width(),
-            width,
-            "the overlay bar reserves no width"
+            content_width,
+            "the gutter stays allocated even when the bar is hidden"
         );
         output.drop_without_applying_deltas();
     }
@@ -2464,7 +2468,7 @@ fn fit_rows_measure_content_and_scroll_and_hit_test_at_fractional_scale() {
         assert!((long.height() - 62.).abs() < 1., "{scale}: {long:?}");
         assert_eq!(long.top(), short.bottom() + 5.);
         assert_eq!(last.top(), long.bottom() + 5.);
-        assert_eq!(long.width(), 180.);
+        assert_eq!(long.width(), scene.layout.lists["root"].viewport.width());
         assert_eq!(scene.layout.nodes["list"].bottom(), last.bottom());
         assert!(!scene.layout.lists.contains_key("list"));
         assert_eq!(scene.layout.lists["root"].content_height, last.bottom());
@@ -3074,7 +3078,8 @@ fn a_scrolling_column_clamps_and_clips_its_descendants() {
     };
     let mut output = ctx.run_ui(raw(), |ui| scene.show(ui, &mut Vec::new()));
     output.textures_delta.clear();
-    let pane = scene.layout.lists["pane"].rect;
+    let area = &scene.layout.lists["pane"];
+    let pane = area.rect;
     assert_eq!(pane.height(), 100.0, "the parent fixes the viewport");
     assert_eq!(scene.layout.lists["pane"].content_height, 160.0);
     assert_eq!(scene.scrolled("pane"), 60.0);
@@ -3089,7 +3094,7 @@ fn a_scrolling_column_clamps_and_clips_its_descendants() {
         })
         .expect("partly visible first section paints");
     assert_eq!(first.0.top(), pane.top() - 60.0);
-    assert_eq!(first.1, pane, "descendants clip at the fixed viewport");
+    assert_eq!(first.1, area.viewport, "descendants clip at the gutter");
     let label = output
         .shapes
         .iter()
@@ -3099,7 +3104,7 @@ fn a_scrolling_column_clamps_and_clips_its_descendants() {
         })
         .expect("nested text paints with its section");
     assert!(label.0.y >= pane.top() && label.0.y < pane.top() + 20.0);
-    assert_eq!(label.1, pane);
+    assert_eq!(label.1, area.viewport);
 
     // The last section extends below the viewport but cannot take a click there.
     let pos = egui::pos2(pane.center().x, pane.bottom() + 10.0);
