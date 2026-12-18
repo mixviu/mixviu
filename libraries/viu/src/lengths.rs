@@ -48,6 +48,7 @@ impl Lengths {
             ("panel_inline_gap", 8.0),
             ("panel_action_size", 28.0),
             ("panel_action_radius", 6.0),
+            ("notification_summary_height", 20.0),
             ("notes_pager_height", 30.0),
             ("notes_pager_label", 12.0),
             ("calendar_column_min", 38.0),

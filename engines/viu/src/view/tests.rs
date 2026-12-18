@@ -984,9 +984,10 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
         }
     }
     for lines in [1, 2, 3] {
+        let body = ["one", "two", "three"][..lines].join("\n");
         let model = json!({
             "app":"Example", "summary":"Notice",
-            "body":["one", "two", "three"][..lines].join("\n"),
+            "body":body,
             "labels":["OK","","",""], "shown":[true,false,false,false]
         });
         let original = include_str!("../../../../share/scenes/toast/scene.mix");

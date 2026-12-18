@@ -22,7 +22,7 @@ n_row: {"on_click":"note_body","context_menu":[{"label":"Dismiss notification","
 n_col: {"children":["n_head","n_sum","n_body","n_buttons"],"fill":true,"gap":"design.panel_card_gap","widget":"column"}
 n_buttons: {widget:"row",align:"center",align_self:"stretch",shrink:0,justify:"end",wrap:true,gap:8,hidden:"= not $item.shown[0]",children:["n_button0","n_button1","n_button2","n_button3"]}
 n_app: {"color":"panel.muted","elide":true,"size":"design.collection_caption","text":"= $item.cells[0]","widget":"text"}
-n_sum: {"bold":true,"color":"panel.foreground","elide":true,"line_height":20,"hidden":"= $item.cells[1] == ''","size":"design.collection_text","text":"= $item.cells[1]","widget":"text"}
+n_sum: {"bold":true,"color":"panel.foreground","elide":true,"height":"design.notification_summary_height","hidden":"= $item.cells[1] == ''","size":"design.collection_text","text":"= $item.cells[1]","widget":"text"}
 n_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"hidden":"= $item.cells[2] == ''","line_height":18,"size":"design.collection_text","text":"= $item.cells[2]","widget":"text"}
 n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":"design.collection_caption","text":"No notifications","widget":"text"}
 n_head: {widget:"row",align:"center",gap:8,min_height:"design.interact",max_height:"design.interact",shrink:0,children:["n_app","n_head_fill","n_dismiss"]}
