@@ -40,11 +40,13 @@ fn s8_deletion_preserves_every_house_token_in_twelve_contexts() {
                 .dictionary()
                 .style
                 .unwrap();
-            // Apply the quiet solid bars from #610 and their wider defaults.
+            // Apply the quiet solid bars with the Craft geometry.
             expected.scroll_bars = design::family::style::ScrollBars::Solid;
-            expected.scroll_width *= 2.0;
-            expected.scroll_width_hot *= 2.0;
-            expected.scroll_allocated *= 2.0;
+            expected.scroll_width = 2.0;
+            expected.scroll_width_hot = 6.0;
+            expected.scroll_allocated = 6.0;
+            expected.scroll_handle_min = 16.0;
+            expected.scroll_margin = 0.0;
             expected.scroll_handle_alpha_rest = 0.12;
             expected.scroll_handle_alpha_hot = 0.22;
             expected.scroll_handle_alpha_active = 0.28;

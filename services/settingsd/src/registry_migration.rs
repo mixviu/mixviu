@@ -405,9 +405,11 @@ mod tests {
             );
             let tokens = old.style.as_mut().unwrap();
             tokens.scroll_bars = design::family::style::ScrollBars::Solid;
-            tokens.scroll_allocated = 12.0;
-            tokens.scroll_width = 8.0;
-            tokens.scroll_width_hot = 20.0;
+            tokens.scroll_allocated = 6.0;
+            tokens.scroll_width = 2.0;
+            tokens.scroll_width_hot = 6.0;
+            tokens.scroll_handle_min = 16.0;
+            tokens.scroll_margin = 0.0;
             tokens.scroll_handle_alpha_rest = 0.12;
             tokens.scroll_handle_alpha_hot = 0.22;
             tokens.scroll_handle_alpha_active = 0.28;
