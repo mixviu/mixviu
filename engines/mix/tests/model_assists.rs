@@ -83,6 +83,11 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
         ("fn f()\n| cat\nend", "unexpected token Pipe", "same line"),
         ("print(1 | cat)", "expected RParen, got Pipe", "same line"),
         (
+            r#"print("x" | grep y)"#,
+            "expected RParen, got Pipe",
+            "a shell pipe follows a statement",
+        ),
+        (
             "print(\"text\"[\"rc\"])",
             "cannot index string with string",
             "numeric index",
@@ -145,6 +150,8 @@ fn range_hints_use_the_input_bounds_and_require_both() {
         ("0..9", Some(("0", "9"))),
         ("1..100", Some(("1", "100"))),
         ("1..009", Some(("1", "9"))),
+        ("01..2", Some(("1", "2"))),
+        ("00..9", Some(("0", "9"))),
         ("1..", None),
     ] {
         std::fs::write(&script, source).unwrap();
@@ -163,6 +170,24 @@ fn range_hints_use_the_input_bounds_and_require_both() {
             assert!(!err.contains("inclusive range"), "{err}");
             assert!(!err.contains("mix man from-bash"), "{err}");
         }
+    }
+}
+
+#[test]
+fn print_arguments_can_be_followed_by_a_shell_pipe() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("probe.mix");
+    for (source, expected) in [
+        (r#"print "x" | grep y"#, ""),
+        (r#"print "x" | grep x"#, "x\n"),
+    ] {
+        std::fs::write(&script, source).unwrap();
+        let out = mix(&home, &["--no-lint", "probe.mix"]);
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{source}: {out:?}"
+        );
+        assert_eq!(out.stdout, expected.as_bytes(), "{source}");
     }
 }
 

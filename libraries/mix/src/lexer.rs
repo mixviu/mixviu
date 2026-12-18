@@ -2031,24 +2031,26 @@ fn unexpected_character_message(ch: char) -> String {
 /// parser then refuses outside a Bus name keeps exactly this wording.
 pub(crate) fn malformed_number_message(s: &str) -> String {
     let int_part = s.split('.').next().unwrap_or(s);
-    if int_part.len() > 1 && int_part.starts_with('0') {
-        format!(
-            "ambiguous leading-zero number '{s}' — use a 0o (octal) / 0x (hex) / \
-             0b (binary) prefix, or drop the leading zero(s) for decimal"
-        )
-    } else if let Some((start, end)) = s.split_once("..")
+    if let Some((start, end)) = s.split_once("..")
         && !start.is_empty()
         && !end.is_empty()
         && start.bytes().all(|b| b.is_ascii_digit())
         && end.bytes().all(|b| b.is_ascii_digit())
     {
         // A standalone decimal bound cannot have leading zeroes.
-        let end = end.trim_start_matches('0');
-        let end = if end.is_empty() { "0" } else { end };
+        let [start, end] = [start, end].map(|bound| {
+            let bound = bound.trim_start_matches('0');
+            if bound.is_empty() { "0" } else { bound }
+        });
         format!(
             "invalid number '{s}' — `..` joins strings. For an inclusive range, \
             write `range({start}, {end})` or `for $i = {start} to {end}; print($i); end` \
             (see: mix man from-bash)"
+        )
+    } else if int_part.len() > 1 && int_part.starts_with('0') {
+        format!(
+            "ambiguous leading-zero number '{s}' — use a 0o (octal) / 0x (hex) / \
+             0b (binary) prefix, or drop the leading zero(s) for decimal"
         )
     } else {
         format!("invalid number '{s}'")
