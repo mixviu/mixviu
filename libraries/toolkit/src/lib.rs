@@ -74,6 +74,7 @@ pub mod macros;
 pub mod markdown;
 pub mod menu;
 pub mod panel;
+pub mod progress;
 pub mod saved;
 pub mod scene_motion;
 pub mod scrollbar;

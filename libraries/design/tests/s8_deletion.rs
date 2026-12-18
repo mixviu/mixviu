@@ -59,6 +59,24 @@ fn s8_deletion_preserves_every_house_token_in_twelve_contexts() {
             expected.menu_title_padding_x = 8.0;
             expected.menu_radius = 4;
             expected.menu_highlight_radius = 0;
+            // Compact Craft control geometry adopted after the frozen fixture.
+            expected.checkbox_box = 16.0;
+            expected.toggle_box_radius = 3.0;
+            expected.rail = 50.0;
+            expected.rail_button = 36.0;
+            expected.switch_track_w = 32.0;
+            expected.switch_track_h = 16.0;
+            expected.toggle_knob = 6.0;
+            expected.toggle_knob_inset = 8.0;
+            expected.toggle_label_gap = 4.0;
+            expected.toggle_tick = 1.5;
+            expected.slider_knob_studio = 6.0;
+            expected.slider_inset = 6.0;
+            expected.slider_width = 128.0;
+            expected.slider_height = 24.0;
+            expected.value_width = 72.0;
+            expected.dialog_title_size = 15.0;
+            expected.dialog_below_rule = 12.0;
             assert_eq!(
                 compile(&after, context.clone()).dictionary().style.unwrap(),
                 expected,

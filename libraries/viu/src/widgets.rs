@@ -1961,7 +1961,10 @@ impl Widgets {
             "checkbox" | "toggle" => {
                 let mut checked = value.as_bool().unwrap_or(false);
                 let r = if widget.kind == "checkbox" {
-                    ui.checkbox(&mut checked, widget.text("text"))
+                    ui.add(toolkit::toggle::Checkbox::new(
+                        &mut checked,
+                        widget.text("text"),
+                    ))
                 } else {
                     if widget.properties["style"] == "gold" {
                         ui.add_enabled(
@@ -1991,9 +1994,10 @@ impl Widgets {
                     .horizontal(|ui| {
                         for option in widget.choices() {
                             let r = if widget.kind == "radio" {
-                                ui.radio(value == option, option)
+                                toolkit::toggle::radio(ui, value == option, option)
                             } else {
-                                ui.selectable_label(
+                                toolkit::tabs::page_tab(
+                                    ui,
                                     value == option,
                                     widget.properties["labels"][option]
                                         .as_str()
@@ -2025,11 +2029,8 @@ impl Widgets {
             "slider" | "number" | "split" => {
                 let mut number = value.as_f64().unwrap_or(50.0);
                 let r = if widget.kind == "number" {
-                    ui.add(
-                        egui::DragValue::new(&mut number)
-                            .range(0.0..=100.0)
-                            .speed(1.0),
-                    )
+                    ui.add(toolkit::field::ValueField::new(&mut number, 0.0..=100.0))
+                        .accessible_name(&widget.label)
                 } else if widget.kind == "split" {
                     let (rect, r) = ui
                         .allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::drag());
@@ -2053,25 +2054,39 @@ impl Widgets {
                 } else {
                     let range = widget.slider_range().expect("validated slider bounds");
                     let percentage = range == (0.0..=100.0);
-                    let mut slider = egui::Slider::new(&mut number, range);
-                    let step = widget.properties["step"].as_f64().unwrap_or(0.0);
-                    if step > 0.0 {
-                        slider = slider.step_by(step);
-                    }
-                    if percentage {
-                        slider = slider.suffix(" %");
-                    }
-                    ui.add(slider)
+                    ui.horizontal(|ui| {
+                        let mut slider = toolkit::slider::Slider::new(&mut number, range.clone())
+                            .width(ui.spacing().slider_width)
+                            .label(&widget.label);
+                        let step = widget.properties["step"].as_f64().unwrap_or(0.0);
+                        if step > 0.0 {
+                            slider = slider.snap(step);
+                        }
+                        let mut response = ui.add(slider);
+                        let field = toolkit::field::ValueField::new(&mut number, range.clone());
+                        let field = ui.add(if percentage { field.unit("%") } else { field });
+                        if field.changed() {
+                            if step > 0.0 && number > *range.start() && number < *range.end() {
+                                number = (*range.start()
+                                    + ((number - range.start()) / step).round() * step)
+                                    .clamp(*range.start(), *range.end());
+                            }
+                            response.mark_changed();
+                        }
+                        response
+                    })
+                    .inner
                 };
                 if r.changed() || r.dragged() {
                     changed = Some(json!(number));
                 }
                 r
             }
-            "progress" => ui.add(
-                egui::ProgressBar::new(value.as_f64().unwrap_or(50.0) as f32 / 100.0)
-                    .show_percentage()
-                    .desired_width(ui.available_width()),
+            "progress" => toolkit::progress::show(
+                ui,
+                value.as_f64().unwrap_or(50.0) as f32 / 100.0,
+                None,
+                true,
             ),
             "combo" if widget.properties["native"] == true => {
                 let ids = widget.choices();

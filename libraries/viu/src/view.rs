@@ -1892,8 +1892,10 @@ impl SceneView {
                             || node.ports.contains_key("on_leave")
                         {
                             let hit = ui.interact(response.rect, response.id.with("click"), Sense::click());
-                            if hit.has_focus() {
-                                ui.painter().rect_stroke(response.rect, ui.visuals().widgets.inactive.corner_radius, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+                            if hit.has_focus() && hit.enabled() {
+                                let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+                                let radius = num(node, "radius").unwrap_or(chrome.style.field_radius as f32);
+                                toolkit::chrome::control_focus_ring(ui, response.rect, radius, &chrome);
                             }
                             if hit.hovered() && !ui.input(|i| i.pointer.any_down())
                                 && let Some(hover) = color(text(node,"hover")).or_else(||text(node,"hover").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))) {

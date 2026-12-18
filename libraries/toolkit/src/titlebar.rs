@@ -959,7 +959,7 @@ pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome
         ui.scope_id().with(("toolkit-caption", key)),
         Sense::CLICK,
     );
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, response.enabled(), &name));
     let p = &chrome.palette;
     let pressed = response.is_pointer_button_down_on();
     let hovered = response.hovered() || pressed;
