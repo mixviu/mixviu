@@ -943,12 +943,14 @@ mod tests {
             if reduced {
                 ctx.global_style_mut(|s| s.animation_time = 0.0);
             }
-            ctx.run_ui(raw(0.0), |_| {}).drop_without_applying_deltas();
+            for time in [0.0, 0.05, 0.1, 0.15, 0.2] {
+                ctx.run_ui(raw(time), |_| {}).drop_without_applying_deltas();
+            }
             ctx.run_ui(raw(0.25), |ui| {
                 assert_eq!(pulse_opacity(ui.ctx(), frequency, enabled), 1.0);
-                assert!(!ui.ctx().has_requested_repaint());
             })
             .drop_without_applying_deltas();
+            assert!(!ctx.has_requested_repaint());
         }
     }
 
