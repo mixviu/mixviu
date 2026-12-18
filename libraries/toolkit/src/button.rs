@@ -23,8 +23,11 @@
 
 use crate::chrome::Chrome;
 use crate::icons::{self, Icon};
-use design::{ButtonCellKey, ButtonSize, ButtonVariant, InteractionState, ResolvedButtonCell, ResolvedButtonTable};
 use design::family::{button as tokens, style::SecondaryButton};
+use design::{
+    ButtonCellKey, ButtonSize, ButtonVariant, InteractionState, ResolvedButtonCell,
+    ResolvedButtonTable,
+};
 use egui::emath::GuiRounding;
 use egui::{
     Color32, CornerRadius, FontId, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -57,7 +60,8 @@ impl Face {
                 c.green as f32,
                 c.blue as f32,
                 c.alpha as f32,
-            ).into()
+            )
+            .into()
         };
         let radius = if panel {
             cell.radius as f32
@@ -72,9 +76,8 @@ impl Face {
             } else {
                 tokens::BORDER_WIDTH
             };
-            cell.border.map_or(Stroke::NONE, |ink| {
-                Stroke::new(line, colour(ink))
-            })
+            cell.border
+                .map_or(Stroke::NONE, |ink| Stroke::new(line, colour(ink)))
         } else {
             Stroke::NONE
         };
@@ -143,7 +146,8 @@ struct SceneStyle {
 
 impl SceneStyle {
     fn for_theme(theme: &crate::Theme) -> Self {
-        let record = design::active_typography(Some(theme.typography()), design::TypographyRole::Ui);
+        let record =
+            design::active_typography(Some(theme.typography()), design::TypographyRole::Ui);
         let scale = theme.interface_size_scale();
         Self {
             table: theme.design().tables().button.clone(),
@@ -156,7 +160,9 @@ impl SceneStyle {
         ctx.data(|data| data.get_temp(egui::Id::unique("toolkit.scene-button")))
             .unwrap_or_else(|| {
                 static DEFAULT: std::sync::OnceLock<Arc<SceneStyle>> = std::sync::OnceLock::new();
-                DEFAULT.get_or_init(|| Arc::new(Self::for_theme(&crate::Theme::embedded()))).clone()
+                DEFAULT
+                    .get_or_init(|| Arc::new(Self::for_theme(&crate::Theme::embedded())))
+                    .clone()
             })
     }
 }
@@ -208,13 +214,19 @@ impl SceneButton<'_> {
             label_font(ui.ctx())
         };
         let label = (!self.label.is_empty()).then(|| {
-            ui.painter().layout_no_wrap(self.label.to_owned(), font.clone(), Color32::PLACEHOLDER)
+            ui.painter()
+                .layout_no_wrap(self.label.to_owned(), font.clone(), Color32::PLACEHOLDER)
         });
         let text = label.as_ref().map_or(Vec2::ZERO, |text| text.size());
         let icon = self.icon().map_or(0.0, |(_, side)| side);
         let size = if self.panel {
-            let line = style.line_height.unwrap_or_else(|| ui.fonts_mut(|f| f.row_height(&font)));
-            vec2((text.x + tokens::PANEL_PADDING_X).ceil(), line + tokens::PANEL_PADDING_Y)
+            let line = style
+                .line_height
+                .unwrap_or_else(|| ui.fonts_mut(|f| f.row_height(&font)));
+            vec2(
+                (text.x + tokens::PANEL_PADDING_X).ceil(),
+                line + tokens::PANEL_PADDING_Y,
+            )
         } else {
             let scale = density(ui.ctx());
             let geometry = tokens::ButtonGeometry::for_size(self.size);
@@ -265,7 +277,11 @@ impl Widget for SceneButton<'_> {
                 let travel = crate::scene_motion::scalar(
                     ui.ctx(),
                     response.id.with("press"),
-                    if interaction == InteractionState::Pressed { tokens::PANEL_PRESS_TRAVEL } else { 0.0 },
+                    if interaction == InteractionState::Pressed {
+                        tokens::PANEL_PRESS_TRAVEL
+                    } else {
+                        0.0
+                    },
                     90.0,
                     self.motion,
                 );
@@ -273,8 +289,15 @@ impl Widget for SceneButton<'_> {
             } else {
                 rect
             };
-            Face::for_scene(cell, self.variant, self.panel, self.icon_only(), rect.height(), self.gap(ui.ctx()))
-                .paint(ui, rect, label, self.icon());
+            Face::for_scene(
+                cell,
+                self.variant,
+                self.panel,
+                self.icon_only(),
+                rect.height(),
+                self.gap(ui.ctx()),
+            )
+            .paint(ui, rect, label, self.icon());
         }
         response
     }
@@ -530,7 +553,10 @@ impl PushButton {
         let density = density(ui.ctx());
         let height = geometry.height * density;
         if self.icon_only() {
-            return (None, vec2(height.max(self.min_width).min(self.max_width), height));
+            return (
+                None,
+                vec2(height.max(self.min_width).min(self.max_width), height),
+            );
         }
 
         let galley = (!self.label.is_empty()).then(|| {
@@ -541,13 +567,18 @@ impl PushButton {
             )
         });
         let text = galley.as_ref().map_or(Vec2::ZERO, |galley| galley.size());
-        let icon_width = self.icon.map_or(0.0, |_| geometry.icon + tokens::ICON_GAP * density);
+        let icon_width = self
+            .icon
+            .map_or(0.0, |_| geometry.icon + tokens::ICON_GAP * density);
         // Keep existing live padding edits relative to the shipped face.
         let default_padding = crate::style::default_tokens().button_push_padding as f32;
         let live_padding = Chrome::of(ui.ctx()).style.button_push_padding as f32;
-        let padding = ((2.0 * geometry.padding() - default_padding) * density + live_padding).max(0.0);
+        let padding =
+            ((2.0 * geometry.padding() - default_padding) * density + live_padding).max(0.0);
         let size = vec2(
-            (text.x + icon_width + padding).max(self.min_width).min(self.max_width),
+            (text.x + icon_width + padding)
+                .max(self.min_width)
+                .min(self.max_width),
             height.max(text.y),
         );
         (galley, size)
@@ -623,7 +654,11 @@ impl Widget for PushButton {
             }
         };
         Face {
-            radius: if self.icon_only() { tokens::ICON_RADIUS } else { size.y / 2.0 },
+            radius: if self.icon_only() {
+                tokens::ICON_RADIUS
+            } else {
+                size.y / 2.0
+            },
             fill,
             border,
             focus: if response.has_focus() {
@@ -640,7 +675,14 @@ impl Widget for PushButton {
             galley,
             self.icon.map(|icon| {
                 let geometry = tokens::ButtonGeometry::for_size(self.size);
-                (icon, if self.icon_only() { geometry.glyph } else { geometry.icon })
+                (
+                    icon,
+                    if self.icon_only() {
+                        geometry.glyph
+                    } else {
+                        geometry.icon
+                    },
+                )
             }),
         );
         response
@@ -863,23 +905,32 @@ mod tests {
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 let label = if label {
                     Some(ui.painter().layout_no_wrap(
-                        String::new(), label_font(&ctx), Color32::PLACEHOLDER,
+                        String::new(),
+                        label_font(&ctx),
+                        Color32::PLACEHOLDER,
                     ))
                 } else {
                     None
                 };
                 Face {
-                    radius: tokens::ICON_RADIUS, fill: None, border: Stroke::NONE,
-                    focus: Stroke::NONE, ink: Chrome::of(&ctx).palette.primary_text,
+                    radius: tokens::ICON_RADIUS,
+                    fill: None,
+                    border: Stroke::NONE,
+                    focus: Stroke::NONE,
+                    ink: Chrome::of(&ctx).palette.primary_text,
                     icon_gap: tokens::ICON_GAP,
-                }.paint(ui, rect, label, Some((Icon::Check, geometry.glyph)));
+                }
+                .paint(ui, rect, label, Some((Icon::Check, geometry.glyph)));
             })
         };
         let icon_bounds = |out: &egui::FullOutput| {
-            out.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
-                _ => None,
-            }).expect("icon mesh")
+            out.shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .expect("icon mesh")
         };
         let empty_galley = painter(true);
         let no_label = painter(false);
@@ -897,7 +948,8 @@ mod tests {
         let sizes = crate::ui_scale::DENSITY_STEPS.map(|density| {
             let ctx = egui::Context::default();
             let theme = crate::Theme::embedded().with_ui(crate::ui_scale::CommonUi {
-                density, ..Default::default()
+                density,
+                ..Default::default()
             });
             crate::install(&ctx, &theme);
             let (push, _) = rest_and_hover_in(&ctx, |ui| ui.add(PushButton::primary("Apply")));
@@ -905,7 +957,9 @@ mod tests {
             (push.size(), icon.size())
         });
         for pair in sizes.windows(2) {
-            let [(push_a, icon_a), (push_b, icon_b)] = pair else { unreachable!() };
+            let [(push_a, icon_a), (push_b, icon_b)] = pair else {
+                unreachable!()
+            };
             assert!(push_a.x < push_b.x && push_a.y < push_b.y && icon_a.x < icon_b.x);
         }
     }

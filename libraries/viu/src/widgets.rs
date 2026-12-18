@@ -285,9 +285,15 @@ impl Widget {
         let style = self.properties["button_style"].as_str()?;
         Some(toolkit::button::SceneButton {
             name: &self.label,
-            label: if self.text("style") == "icon" { "" } else { self.text("text") },
+            label: if self.text("style") == "icon" {
+                ""
+            } else {
+                self.text("text")
+            },
             icon: crate::icons::Icon::from_name(self.text("icon")),
-            icon_size: self.properties["icon_size"].as_f64().map(|size| size as f32),
+            icon_size: self.properties["icon_size"]
+                .as_f64()
+                .map(|size| size as f32),
             size: self.button_size(),
             variant: match self.text("tone") {
                 "primary" => design::ButtonVariant::Primary,

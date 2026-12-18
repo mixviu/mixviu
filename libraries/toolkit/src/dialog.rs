@@ -416,9 +416,9 @@ impl Footer {
 
         let density = crate::button::density(ui.ctx());
         let min = egui::vec2(tokens::DIALOG_MIN_WIDTH, tokens::DIALOG_HEIGHT) * density;
-        let size = choices.iter().fold(min, |size, choice| {
-            size.max(choice.button().size(ui))
-        });
+        let size = choices
+            .iter()
+            .fold(min, |size, choice| size.max(choice.button().size(ui)));
         let available = ui.available_width().max(0.0);
         let gap = tokens::DIALOG_GAP * density;
         let width = size.x.min(available);
@@ -448,7 +448,14 @@ fn button_row(
 ) -> Option<usize> {
     let ordered = order(choices, os);
     let layout = Footer::measure(ui, choices);
-    let Footer { available, width, row_height, gap, per_line, .. } = layout;
+    let Footer {
+        available,
+        width,
+        row_height,
+        gap,
+        per_line,
+        ..
+    } = layout;
     let (_, footer) = ui.allocate_space(egui::vec2(available, layout.height()));
     let mut chosen = None;
     for (row, line) in ordered.chunks(per_line).enumerate() {
@@ -521,24 +528,39 @@ mod tests {
         let ctx = Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(160.0, 270.0));
         for frame in 0..3 {
-            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-                let mut choices = choices();
-                choices.push(Choice::new("Discard", Role::Other));
-                let dialog = Dialog::new("wrapped-footer", "Confirm")
-                    .buttons(choices)
-                    .show(ui.ctx(), |ui| {
-                        for _ in 0..40 {
-                            ui.label("Body");
-                        }
-                    });
-                if frame > 0 {
-                    assert_eq!(dialog.buttons.len(), 4);
-                    assert!(dialog.buttons.windows(2).all(|pair| pair[0].1.bottom() < pair[1].1.top()));
-                    let bottom = dialog.buttons.last().unwrap().1.bottom();
-                    assert!(bottom <= screen.bottom(), "footer ends at {bottom} in {screen:?}");
-                    assert!(dialog.rect.height() <= screen.height(), "{:?}", dialog.rect);
-                }
-            }).drop_without_applying_deltas();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut choices = choices();
+                    choices.push(Choice::new("Discard", Role::Other));
+                    let dialog = Dialog::new(Id::new("wrapped-footer"), "Confirm")
+                        .buttons(choices)
+                        .show(ui.ctx(), |ui| {
+                            for _ in 0..40 {
+                                ui.label("Body");
+                            }
+                        });
+                    if frame > 0 {
+                        assert_eq!(dialog.buttons.len(), 4);
+                        assert!(
+                            dialog
+                                .buttons
+                                .windows(2)
+                                .all(|pair| pair[0].1.bottom() < pair[1].1.top())
+                        );
+                        let bottom = dialog.buttons.last().unwrap().1.bottom();
+                        assert!(
+                            bottom <= screen.bottom(),
+                            "footer ends at {bottom} in {screen:?}"
+                        );
+                        assert!(dialog.rect.height() <= screen.height(), "{:?}", dialog.rect);
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
         }
     }
 

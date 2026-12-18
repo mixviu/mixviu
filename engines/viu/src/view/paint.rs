@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use design::family::button as button_tokens;
 use design::InteractionState;
+use design::family::button as button_tokens;
 use egui::{
     Align2, Color32, FontFamily, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };

@@ -3190,7 +3190,8 @@ mod scene_button_tests {
         let theme = toolkit::Theme::embedded();
         let ctx = egui::Context::default();
         toolkit::install(&ctx, &theme);
-        let mut view = button_view("button_style:\"panel\",tone:\"danger\",icon:\"check\",icon_size:22");
+        let mut view =
+            button_view("button_style:\"panel\",tone:\"danger\",icon:\"check\",icon_size:22");
         let cell = theme.design().tables().button.cell(design::ButtonCellKey {
             variant: design::ButtonVariant::Destructive,
             size: design::ButtonSize::Md,
@@ -3199,8 +3200,12 @@ mod scene_button_tests {
         });
         let c = cell.pair.surface;
         let expected_fill: egui::Color32 = egui::Rgba::from_rgba_unmultiplied(
-            c.red as f32, c.green as f32, c.blue as f32, c.alpha as f32,
-        ).into();
+            c.red as f32,
+            c.green as f32,
+            c.blue as f32,
+            c.alpha as f32,
+        )
+        .into();
         let output = ctx.run_ui(RawInput::default(), |ui| {
             assert!(view.show(ui).is_empty());
         });
@@ -3223,17 +3228,33 @@ mod scene_button_tests {
             let mut hit = Rect::NOTHING;
             ctx.run_ui(RawInput::default(), |ui| {
                 assert!(view.show(ui).is_empty());
-                hit = *view.widgets.geometry.values().next().expect("button hit target");
-            }).drop_without_applying_deltas();
+                hit = *view
+                    .widgets
+                    .geometry
+                    .values()
+                    .next()
+                    .expect("button hit target");
+            })
+            .drop_without_applying_deltas();
             let mut activation = Vec::new();
             for pressed in [true, false] {
                 let pos = hit.center();
-                ctx.run_ui(RawInput {
-                    events: vec![InputEvent::PointerMoved(pos), InputEvent::PointerButton {
-                        pos, button: PointerButton::Primary, pressed, modifiers: Default::default(),
-                    }],
-                    ..Default::default()
-                }, |ui| activation.extend(view.show(ui))).drop_without_applying_deltas();
+                ctx.run_ui(
+                    RawInput {
+                        events: vec![
+                            InputEvent::PointerMoved(pos),
+                            InputEvent::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| activation.extend(view.show(ui)),
+                )
+                .drop_without_applying_deltas();
             }
             assert_eq!(activation.len(), usize::from(enabled));
             if enabled {

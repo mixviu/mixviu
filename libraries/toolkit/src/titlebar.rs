@@ -1053,24 +1053,36 @@ mod caption_stroke_tests {
             let chrome = crate::chrome::Chrome::of(&ctx);
             let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(60.0, 40.0));
             let mut button = Rect::NOTHING;
-            let input = |events| RawInput { events, ..Default::default() };
+            let input = |events| RawInput {
+                events,
+                ..Default::default()
+            };
             ctx.run_ui(input(vec![]), |ui| {
                 let response = super::menu_button_at(ui, room);
                 button = response.rect;
                 if focused {
                     response.request_focus();
                 }
-            }).drop_without_applying_deltas();
-            let at = if hover { button.center() } else { pos2(150.0, 80.0) };
+            })
+            .drop_without_applying_deltas();
+            let at = if hover {
+                button.center()
+            } else {
+                pos2(150.0, 80.0)
+            };
             let mut events = vec![Event::PointerMoved(at)];
             if pressed {
                 events.push(Event::PointerButton {
-                    pos: at, button: PointerButton::Primary, pressed: true,
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed: true,
                     modifiers: Default::default(),
                 });
             }
-            ctx.run_ui(input(events), |ui| { super::menu_button_at(ui, room); })
-                .drop_without_applying_deltas();
+            ctx.run_ui(input(events), |ui| {
+                super::menu_button_at(ui, room);
+            })
+            .drop_without_applying_deltas();
             let actual = ctx.run_ui(input(vec![]), |ui| {
                 let response = super::menu_button_at(ui, room);
                 if !pressed {
@@ -1083,22 +1095,35 @@ mod caption_stroke_tests {
             let expected = ctx.run_ui(input(vec![]), |ui| {
                 let p = chrome.palette;
                 if hover {
-                    ui.painter().rect_filled(button, chrome.metrics.radius_sm, p.hover);
+                    ui.painter()
+                        .rect_filled(button, chrome.metrics.radius_sm, p.hover);
                 }
                 let glyph = (button.width() / crate::ui_scale::of(&ctx).density as f32
-                    * chrome.style.button_icon_share as f32).round();
+                    * chrome.style.button_icon_share as f32)
+                    .round();
                 crate::button::paint_icon(
-                    ui, crate::Icon::Menu, button.center(), glyph,
+                    ui,
+                    crate::Icon::Menu,
+                    button.center(),
+                    glyph,
                     if hover { p.text } else { p.icon },
                 );
             });
             let painted = |output: &egui::FullOutput| -> Vec<Shape> {
-                output.shapes.iter().filter_map(|shape| match &shape.shape {
-                    Shape::Noop => None,
-                    shape => Some(shape.clone()),
-                }).collect()
+                output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        Shape::Noop => None,
+                        shape => Some(shape.clone()),
+                    })
+                    .collect()
             };
-            assert!(painted(&expected).iter().any(|shape| matches!(shape, Shape::Mesh(_))));
+            assert!(
+                painted(&expected)
+                    .iter()
+                    .any(|shape| matches!(shape, Shape::Mesh(_)))
+            );
             assert_eq!(painted(&actual), painted(&expected));
             actual.drop_without_applying_deltas();
             expected.drop_without_applying_deltas();
