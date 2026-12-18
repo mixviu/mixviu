@@ -325,7 +325,7 @@ end
 on props.changed
   if $event.headers.topic != $NODED .. ".props.changed" then return end
   $a = $r.event_args($event)
-  if $a.path == "bus.activity" then
+  if $a.path == "bus.activity" and type($a.new) == "map" then
     $state.bus_activity = $a.new
     push_model()
   elif $a.path == "services.registered" and not $state.ready then
