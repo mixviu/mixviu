@@ -130,10 +130,15 @@ pub fn install(
                 return Ok(PostAction::Continue);
             }
             #[cfg(feature = "test-support")]
-            if size == 2 && command[0] == b'Y'
-                && native::wire::input::fixture::contact(state, command[1])
-            {
-                let _ = socket.send(b"Y");
+            if matches!(size, 2 | 6) && command[0] == b'Y' {
+                let position = if size == 6 {
+                    (u16::from_le_bytes([command[2], command[3]]), u16::from_le_bytes([command[4], command[5]]))
+                } else {
+                    (260, 260)
+                };
+                if native::wire::input::fixture::contact(state, command[1], position) {
+                    let _ = socket.send(b"Y");
+                }
                 return Ok(PostAction::Continue);
             }
             if size != 1 {

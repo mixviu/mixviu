@@ -57,10 +57,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
     let mut format = Format::Human;
     let mut format_set = false;
     let mut deny_warnings = false;
-    let mut agent = matches!(
-        std::env::var("MIX_LINT").as_deref(),
-        Ok("agent") | Ok("error")
-    );
+    let mut agent = agent_from_env();
     let mut require_version = false;
     let mut fix = false;
     let mut cfg = AnalyzerConfig::default();
@@ -179,11 +176,13 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
         }
         match outcome {
             Ok(LintOutcome::Script(analysis)) => {
-                all_diags.extend(analysis.diagnostics);
-                if let Some(diag) = version_header_diag(&source, file, require_version) {
-                    all_diags.push(diag);
-                }
-                all_diags.extend(host_header_diag(&source, file, &analysis.service_builtins));
+                all_diags.extend(script_diagnostics(
+                    &source,
+                    file,
+                    require_version,
+                    analysis.diagnostics,
+                    &analysis.service_builtins,
+                ));
                 for cap in analysis.capabilities {
                     if !capabilities.contains(&cap) {
                         capabilities.push(cap);
@@ -198,19 +197,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
     }
     capabilities.sort_unstable();
 
-    // Errors first, then warnings, then notes; within a class, by
-    // file+line.
-    all_diags.sort_by(|a, b| {
-        let sev = |d: &Diagnostic| match d.severity {
-            Severity::Error => 0u8,
-            Severity::Warning => 1,
-            Severity::Note => 2,
-        };
-        sev(a)
-            .cmp(&sev(b))
-            .then_with(|| a.file.cmp(&b.file))
-            .then_with(|| a.line.unwrap_or(0).cmp(&b.line.unwrap_or(0)))
-    });
+    sort_diagnostics(&mut all_diags);
 
     let errors = all_diags
         .iter()
@@ -311,6 +298,64 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
     }
 
     if errors > 0 || denied { 1 } else { 0 }
+}
+
+fn agent_from_env() -> bool {
+    matches!(
+        std::env::var("MIX_LINT").as_deref(),
+        Ok("agent") | Ok("error")
+    )
+}
+
+/// Lint inline source with the same defaults as `mix lint --json -`.
+pub(crate) fn inline_diagnostics(source: &str) -> Vec<serde_json::Value> {
+    let cfg = AnalyzerConfig {
+        agent: agent_from_env(),
+        extensions: analyzer::MIX_SHELL_EXTENSIONS
+            .iter()
+            .map(|name| name.to_string())
+            .collect(),
+        ..AnalyzerConfig::default()
+    };
+    let mut diags = match lint_one(source, Some("-"), &cfg) {
+        Ok(LintOutcome::Script(analysis)) => script_diagnostics(
+            source,
+            "-",
+            false,
+            analysis.diagnostics,
+            &analysis.service_builtins,
+        ),
+        Ok(LintOutcome::StrictData) => Vec::new(),
+        Err(diag) => vec![*diag],
+    };
+    sort_diagnostics(&mut diags);
+    diags.iter().map(diagnostic_json).collect()
+}
+
+fn script_diagnostics(
+    source: &str,
+    file: &str,
+    require_version: bool,
+    mut diags: Vec<Diagnostic>,
+    service_builtins: &[&'static str],
+) -> Vec<Diagnostic> {
+    diags.extend(version_header_diag(source, file, require_version));
+    diags.extend(host_header_diag(source, file, service_builtins));
+    diags
+}
+
+fn sort_diagnostics(diags: &mut [Diagnostic]) {
+    diags.sort_by(|a, b| {
+        let sev = |d: &Diagnostic| match d.severity {
+            Severity::Error => 0u8,
+            Severity::Warning => 1,
+            Severity::Note => 2,
+        };
+        sev(a)
+            .cmp(&sev(b))
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.unwrap_or(0).cmp(&b.line.unwrap_or(0)))
+    });
 }
 
 /// Is `file` run as a script (so it owes a `-- version:` header), rather than
@@ -777,22 +822,7 @@ fn report_json(
         "mix_version": version,
         "files": files,
         "strict_data_files": strict_data_files,
-        "diagnostics": diags.iter().map(|d| serde_json::json!({
-            "code": d.code,
-            "severity": d.severity.wire_name(),
-            "file": d.file,
-            "line": d.line,
-            "column": d.column,
-            "message": d.message,
-            "hint": d.hint,
-            // Additive under schema 3: present (null) on every diagnostic.
-            "fix": d.fix.as_ref().map(|f| serde_json::json!({
-                "line": f.line,
-                "column": f.column,
-                "replace": f.replace,
-                "with": f.with,
-            })),
-        })).collect::<Vec<_>>(),
+        "diagnostics": diags.iter().map(diagnostic_json).collect::<Vec<_>>(),
         "capabilities": capabilities,
         "handlers": handlers.iter().map(|h| serde_json::json!({
             "command": h.command,
@@ -810,6 +840,24 @@ fn report_json(
             "notes": summary.notes,
             "denied_warnings": summary.denied_warnings,
         },
+    })
+}
+
+fn diagnostic_json(d: &Diagnostic) -> serde_json::Value {
+    serde_json::json!({
+        "code": d.code,
+        "severity": d.severity.wire_name(),
+        "file": d.file,
+        "line": d.line,
+        "column": d.column,
+        "message": d.message,
+        "hint": d.hint,
+        "fix": d.fix.as_ref().map(|f| serde_json::json!({
+            "line": f.line,
+            "column": f.column,
+            "replace": f.replace,
+            "with": f.with,
+        })),
     })
 }
 

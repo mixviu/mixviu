@@ -1,12 +1,13 @@
 # gotchas — what you will guess wrong on your first try
 
+Start with `mix man from-bash` for a short translation table. Use
+`mix builtins CATEGORY --brief` for signatures and `mix builtins NAME`
+for one function's full contract.
+
 Mix has almost no presence in any model's training data, so a new session
 extrapolates from bash, Python and JavaScript — and several of those guesses
 are **silently wrong**: they run, produce a value, and mean something else.
 This page is the list of them.
-
-Read it before writing Mix. It is the one page that pays for itself in a
-single session. `mix man syntax` is the mental model; this is the errata.
 
 Every row below is executed by `cargo test -p mix --test man_gotchas`,
 which runs the **probe** column through `mix -c` and compares the **prints**

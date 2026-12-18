@@ -143,6 +143,16 @@ try
   if $r.ok or not contains($r.stderr,"PREFIX: version directory is a symlink") or read_link($prefix .. ".versions") != $tmp .. "/foreign" then
     raise("TEST","indexd opt-in accepted a version directory symlink")
   end
+  -- --remove must refuse the symlinked version directory too, even when the
+  -- prefix looks managed through it, and leave what the link names alone.
+  remove($prefix)
+  mkdir($tmp .. "/foreign/v1")
+  write_file($tmp .. "/foreign/v1/.mixviu-install","receipt")
+  symlink($prefix .. ".versions/v1",$prefix)
+  $r = run_argv(concat([$mix],$install,["--remove"]))
+  if $r.ok or not contains($r.stderr,"PREFIX: version directory is a symlink") or not is_file($tmp .. "/foreign/v1/.mixviu-install") or read_link($prefix) != $prefix .. ".versions/v1" or read_link($prefix .. ".versions") != $tmp .. "/foreign" then
+    raise("TEST","--remove followed a version directory symlink")
+  end
   remove($prefix)
   remove($prefix .. ".versions")
   -- Model a signed release whose manifest and checksums omit the overlay.
@@ -197,6 +207,10 @@ try
   $target = "/share/mixviu/units/session@.target"
   if is_file($previous .. $target) or read_file($tmp .. "/prefix" .. $target) != read_file("share/session/units/session@.target") then
     raise("TEST","signed desktop install lost its canonical session target")
+  end
+  $seatd = lines(read_file($prefix .. "/share/mixviu/units/seatd@.service"))
+  if not contains($seatd,"EnvironmentFile=-/opt/mix/etc/session/%i.env") or not contains($seatd,"BindPaths=-/opt/mix/run/seat/%i:/run") then
+    raise("TEST","installed seatd unit lost its optional private seat paths")
   end
   print("Installed server and desktop version directories are 0755 and release file modes are preserved")
   remove($tmp .. "/missing")

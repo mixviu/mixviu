@@ -196,11 +196,8 @@ pub fn dispatch_on(
         && (!was_constrain_locked || delta.is_some())
         && let Some(surface) = pointer.current_focus()
     {
-        if (prev_focus.as_ref() != Some(&surface)
-            && world::comp::panels::input::kind() == Some(world::comp::panels::input::Kind::Motion))
-            || world::comp::panels::input::kind()
-                == Some(world::comp::panels::input::Kind::Operator)
-        {
+        // Physical pointer entry records recency without granting keyboard focus.
+        if world::comp::panels::input::kind() == Some(world::comp::panels::input::Kind::Operator) {
             world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         } else {
             world::comp::panels::note_delivery(&mut _loop.inner.comp, &surface, serial);

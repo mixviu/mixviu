@@ -168,6 +168,71 @@ fn cleanup()
   if env("SCENES_BOOT_KEEP", "0") != "1" then remove_dir($tmp) else print("evidence: " .. $tmp) end
 end
 
+fn named_upgrade()
+  for $name in ["upgrade-a", "upgrade-b"]
+    $dir = $tmp .. "/templates/" .. $name
+    mkdir($dir)
+    write_file($dir .. "/scene.mix", fixture_source($name, "old"))
+    write_file($dir .. "/template.conf.mix", "{title:'Test'}\n")
+    write_file($dir .. "/behaviour.mix", '
+write_atomic(dirname(env("SCENE_DIR")) .. "/../" .. env("SCENE_NAME") .. ".json", json_encode({version:"old",pid:pid()}))
+on fixture.probe
+  reply(0, "alive")
+end
+')
+    $r = call("scenes", "scenes.install", {template:$name, enable:true})
+    check($r.rc == 0, "install " .. $name .. ": " .. json_encode($r))
+  end
+  $marker_a = $tmp .. "/upgrade-a.json"
+  $marker_b = $tmp .. "/upgrade-b.json"
+  wait_file($marker_a)
+  wait_file($marker_b)
+  $before = rows()
+  $a = json_parse(read_file($marker_a))
+  $b = json_parse(read_file($marker_b))
+  $catalogue = $tmp .. "/templates/upgrade-a"
+  $user = $tmp .. "/scenes/upgrade-a"
+  $original = read_file($user .. "/scene.mix")
+  write_file($catalogue .. "/scene.mix", fixture_source("upgrade-a", "new"))
+  write_file($catalogue .. "/behaviour.mix", replace(read_file($catalogue .. "/behaviour.mix"), '"old"', '"new"'))
+  $r = call("scenes", "scenes.upgrade", {name:"upgrade-a"})
+  check($r.rc == 0 and $r.value.accepted, "named upgrade accepted: " .. json_encode($r))
+  check(read_file($r.value.recovery .. "/scene.mix") == $original, "upgrade backs up the old installation")
+  check(contains(read_file($user .. "/scene.mix"), "'new'") and read_file($user .. "/behaviour.mix") == read_file($catalogue .. "/behaviour.mix"),
+    "named upgrade installs the new document and behaviour")
+  $deadline = monotonic() + 5
+  $running = $a
+  while monotonic() < $deadline and $running.version != "new"
+    sleep(0.02)
+    $running = json_parse(read_file($marker_a))
+  end
+  $after = rows()
+  check($running.version == "new" and $running.pid != $a.pid and process_alive($running.pid), "replacement behaviour runs the new template")
+  check($after["upgrade-a"].generation > $before["upgrade-a"].generation, "A advances its behaviour generation")
+
+  write_file($catalogue .. "/scene.mix", fixture_source("upgrade-a", "BROKEN"))
+  $r = call("scenes", "scenes.upgrade", {name:"upgrade-a"})
+  $invalid = rows()["upgrade-a"]
+  check($r.rc == 10 and $r.value.error_code == $invalid.upgrade.error_code, "invalid template reports the boot diagnostic")
+  check(contains(read_file($user .. "/scene.mix"), "'new'") and $invalid.generation == $after["upgrade-a"].generation and process_alive($running.pid),
+    "invalid template retains the live last-good copy")
+
+  $edited = fixture_source("upgrade-a", "edited")
+  write_file($user .. "/scene.mix", $edited)
+  write_file($catalogue .. "/scene.mix", fixture_source("upgrade-a", "newer"))
+  $recovery = sort(ls($tmp .. "/scenes/.recovery"))
+  $r = call("scenes", "scenes.upgrade", {name:"upgrade-a"})
+  $after = rows()
+  $notice = $after["upgrade-a"].upgrade
+  check($r.rc == 10 and $notice.error_code == "SCENES_EDITED" and $notice.reason == $after.beta.upgrade.reason and $notice.old != nil and $notice.local != nil and $notice.new != nil,
+    "edited copy receives the same Reset or Keep comparison as boot")
+  check(read_file($user .. "/scene.mix") == $edited and deep_eq(sort(ls($tmp .. "/scenes/.recovery")), $recovery),
+    "edited copy stays in place without a recovery swap")
+  check($after["upgrade-b"].generation == $before["upgrade-b"].generation and json_parse(read_file($marker_b)).pid == $b.pid and process_alive($b.pid),
+    "B retains its behaviour generation and live process")
+  print("PASS named scene upgrade: new files and behaviour, recovery, last-good, edited copy, independent generation and PID")
+end
+
 try
   if env("SCENES_BOOT_LOAD", "0") == "1" then
     for $i = 1 to 4
@@ -363,6 +428,7 @@ end
   end
   check($done, "registration re-arms exhausted work within one second")
   print("PASS scenes boot/reload upgrade: late host, edited copy, validation refusal, bounded exhaustion; seconds=" .. to_string(monotonic() - $started) .. " load_workers=" .. to_string(len($load_children)) .. " load=" .. trim(read_file("/proc/loadavg")))
+  named_upgrade()
 catch $message, $error
   $failure.active = true
   -- Snapshot the original before diagnostics. The runtime supplies a record;

@@ -12,6 +12,12 @@ $key = $root .. "/etc/release/allowed_signers"
 $catalogue = $tmp .. "/release/share/mixviu/units"
 $fixture = $tmp .. "/host"
 try
+  -- docs/try/index.html embeds the script; a script fix must regenerate it.
+  -- The page may move to the mixviu.ai site build; check it while it is here.
+  $page = $root .. "/docs/try/index.html"
+  if is_file($page) and not contains(read_file($page),html_escape(read_file($script))) then
+    raise("TEST","docs/try/index.html embeds a stale copy of share/quickstart/try-mixviu.mix: regenerate its textarea with html_escape(read_file(\"share/quickstart/try-mixviu.mix\"))")
+  end
   $units = require("../../tools/bundle_units.mix")
   $units.install($tmp .. "/release",lines(run_argv_must(["git","-C",$root,"ls-files"])),$root)
   mkdir($fixture)

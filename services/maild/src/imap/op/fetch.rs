@@ -200,6 +200,19 @@ impl FetchAtom {
         }
     }
 
+    fn needs_headers(&self) -> bool {
+        matches!(
+            self,
+            Self::Envelope
+                | Self::Body {
+                    section: BodySection::Header
+                        | BodySection::HeaderFields(_)
+                        | BodySection::HeaderFieldsNot(_),
+                    ..
+                }
+        )
+    }
+
     /// True if rendering this atom must mark the message `\Seen` (RFC
     /// 9051 §6.4.5: `BODY[...]` *without* `.PEEK` and the legacy
     /// `RFC822` / `RFC822.TEXT` data items set `\Seen`; `BODY.PEEK[...]`
@@ -770,6 +783,18 @@ pub async fn handle_with_access(
     };
 
     let needs_body = req.atoms.iter().any(|a| a.needs_body());
+    let needs_headers = req.atoms.iter().any(FetchAtom::needs_headers);
+    let needs_mime = req.atoms.iter().any(|atom| {
+        atom.needs_body()
+            && !atom.needs_headers()
+            && !matches!(
+                atom,
+                FetchAtom::Body {
+                    section: BodySection::Whole,
+                    ..
+                }
+            )
+    });
     let needs_seen = !read_only && req.atoms.iter().any(|a| a.sets_seen());
 
     let mut out: Vec<u8> = Vec::new();
@@ -778,12 +803,7 @@ pub async fn handle_with_access(
             .get(&r.item_id)
             .expect("resolver returned ItemId absent from snapshot");
         // Per-row blob load when any requested atom needs it.
-        // Phase 5 IDLE may add a per-mailbox cache, but the per-FETCH
-        // path keeps small. A miss / panic logs and emits NIL
-        // for the body-derived atoms rather than aborting the whole
-        // response — partial FETCH is wire-legal (RFC 9051 §6.4.5
-        // does not require a row per requested message) but
-        // truncating mid-response is not.
+        // An unreadable blob ends the command with NO [UNAVAILABLE].
         let body_bytes: Option<Vec<u8>> = if needs_body {
             let store = store.clone();
             let hash = handle.blob_hash;
@@ -793,7 +813,7 @@ pub async fn handle_with_access(
                     tracing::warn!(
                         error = %e,
                         item_id = %handle.id.0,
-                        "FETCH read_blob failed; emitting NIL body atoms"
+                        "FETCH read_blob failed"
                     );
                     None
                 }
@@ -801,7 +821,7 @@ pub async fn handle_with_access(
                     tracing::warn!(
                         error = %e,
                         item_id = %handle.id.0,
-                        "FETCH read_blob spawn_blocking panicked; emitting NIL body atoms"
+                        "FETCH read_blob spawn_blocking panicked"
                     );
                     None
                 }
@@ -816,19 +836,33 @@ pub async fn handle_with_access(
             return out;
         }
 
+        let parsed = match body_bytes.as_deref() {
+            Some(bytes) if needs_mime => {
+                match mail_parser::MessageParser::default().parse_checked(bytes) {
+                    Ok(message) => Some(message),
+                    Err(mail_parser::parsers::message::ParseError::NoMessage) => None,
+                    Err(mail_parser::parsers::message::ParseError::MimeLimit) => {
+                        let uid = handle.uid;
+                        let reason = crate::attachments::MIME_PARSER_LIMIT;
+                        let hint = format!(
+                            "{reason} for UID {uid}. Use UID FETCH {uid} BODY.PEEK[] to retrieve the raw message"
+                        );
+                        out.extend_from_slice(
+                            tagged(tag, Status::No, Some("LIMIT"), &hint).as_bytes(),
+                        );
+                        return out;
+                    }
+                }
+            }
+            Some(bytes) if needs_headers => {
+                mail_parser::MessageParser::default().parse_headers(bytes)
+            }
+            _ => None,
+        };
         // Fail before changing flags or emitting a row when decoding fails.
-        if req
-            .atoms
-            .iter()
-            .any(|a| matches!(a, FetchAtom::Binary { .. }))
-        {
-            let Some(bytes) = body_bytes.as_deref() else {
-                return tagged(tag, Status::No, Some("UNAVAILABLE"), "message unreadable")
-                    .into_bytes();
-            };
-            let parsed = mail_parser::MessageParser::default().parse(bytes);
+        if let (Some(msg), Some(bytes)) = (parsed.as_ref(), body_bytes.as_deref()) {
             for atom in &req.atoms {
-                if let (FetchAtom::Binary { path, .. }, Some(msg)) = (atom, parsed.as_ref())
+                if let FetchAtom::Binary { path, .. } = atom
                     && let Some((part, _, _)) = locate_part(msg, bytes, path)
                     && matches!(
                         part.body,
@@ -841,7 +875,7 @@ pub async fn handle_with_access(
                     );
                     return out;
                 }
-                if let (FetchAtom::Binary { path, .. }, Some(msg)) = (atom, parsed.as_ref())
+                if let FetchAtom::Binary { path, .. } = atom
                     && binary_bytes(msg, bytes, path).is_err()
                 {
                     out.extend_from_slice(
@@ -945,6 +979,7 @@ pub async fn handle_with_access(
             &effective_handle,
             &atoms,
             body_bytes.as_deref(),
+            parsed.as_ref(),
         ));
     }
 
@@ -970,19 +1005,11 @@ fn render_fetch_row(
     handle: &EmailHandle,
     atoms: &[FetchAtom],
     body: Option<&[u8]>,
+    parsed: Option<&mail_parser::Message<'_>>,
 ) -> Vec<u8> {
     let mut s: Vec<u8> = Vec::with_capacity(96);
     s.extend_from_slice(format!("* {msn} FETCH (").as_bytes());
     let mut first = true;
-    // Parse the body lazily — only when a body-derived atom is
-    // actually requested. `body == None` means either no body atom
-    // was requested or the blob load failed; the second case still
-    // emits the atom name with `NIL` so the response shape stays
-    // legal and the client can react.
-    let parsed: Option<mail_parser::Message<'_>> = match body {
-        Some(bytes) => mail_parser::MessageParser::default().parse(bytes),
-        None => None,
-    };
     for atom in atoms {
         if !first {
             s.push(b' ');
@@ -1001,7 +1028,7 @@ fn render_fetch_row(
             FetchAtom::InternalDate => {
                 s.extend_from_slice(render_internaldate(handle.received_at).as_bytes())
             }
-            FetchAtom::Envelope => match parsed.as_ref() {
+            FetchAtom::Envelope => match parsed {
                 Some(m) => s.extend_from_slice(render_envelope(m).as_bytes()),
                 // RFC 9051 §7.5.2: the `ENVELOPE` *value* is the
                 // 10-field parenthesised envelope-structure — the
@@ -1011,7 +1038,7 @@ fn render_fetch_row(
                 // even when the body load / parse failed.
                 None => s.extend_from_slice(ENVELOPE_ALL_NIL.as_bytes()),
             },
-            FetchAtom::BodyStructure | FetchAtom::BodyBasic => match (parsed.as_ref(), body) {
+            FetchAtom::BodyStructure | FetchAtom::BodyBasic => match (parsed, body) {
                 (Some(m), Some(bytes)) => {
                     let mut structure = String::new();
                     render_part(
@@ -1031,7 +1058,10 @@ fn render_fetch_row(
             },
             FetchAtom::Body {
                 section, partial, ..
-            } => match (parsed.as_ref(), body) {
+            } => match (parsed, body) {
+                (_, Some(bytes)) if *section == BodySection::Whole => {
+                    s.extend_from_slice(&render_body_literal(bytes, partial.as_ref()));
+                }
                 (Some(m), Some(bytes)) => {
                     s.extend_from_slice(&render_body_section(section, partial.as_ref(), m, bytes));
                 }
@@ -1047,7 +1077,6 @@ fn render_fetch_row(
                 ..
             } => {
                 let decoded = parsed
-                    .as_ref()
                     .and_then(|m| binary_bytes(m, body.unwrap_or_default(), path).ok())
                     .flatten();
                 match decoded {
@@ -1607,7 +1636,11 @@ fn render_body_section(
         }
     }
     let bytes = body_section_bytes(section, msg, raw);
-    let sliced: &[u8] = apply_partial(bytes.as_ref(), partial);
+    render_body_literal(bytes.as_ref(), partial)
+}
+
+fn render_body_literal(bytes: &[u8], partial: Option<&BodyPartial>) -> Vec<u8> {
+    let sliced = apply_partial(bytes, partial);
     let mut out = Vec::with_capacity(sliced.len() + 16);
     out.extend_from_slice(format!("{{{}}}\r\n", sliced.len()).as_bytes());
     out.extend_from_slice(sliced);
@@ -2189,6 +2222,7 @@ mod tests {
                 FetchAtom::InternalDate,
             ],
             None,
+            None,
         );
         assert_eq!(
             row,
@@ -2204,7 +2238,7 @@ mod tests {
         // guards against future callers building requests by hand
         // and emitting malformed wire.
         let h = handle(1, 0, 0, 0);
-        let row = render_fetch_row(1, &h, &[], None);
+        let row = render_fetch_row(1, &h, &[], None, None);
         assert_eq!(row, b"* 1 FETCH ()\r\n" as &[u8]);
     }
 
@@ -2474,7 +2508,7 @@ mod tests {
     #[test]
     fn render_row_bodystructure_with_nil_blob_emits_fallback() {
         let h = handle(1, 0, 0, 0);
-        let row = render_fetch_row(1, &h, &[FetchAtom::BodyStructure], None);
+        let row = render_fetch_row(1, &h, &[FetchAtom::BodyStructure], None, None);
         assert_eq!(
             row,
             b"* 1 FETCH (BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 0 0 NIL NIL NIL NIL))\r\n"
@@ -2495,7 +2529,7 @@ mod tests {
         // a legal envelope value per RFC 9051 §7.5.2 (individual
         // fields may be NIL, the structure itself may not).
         let h = handle(1, 0, 0, 0);
-        let row = render_fetch_row(1, &h, &[FetchAtom::Envelope], None);
+        let row = render_fetch_row(1, &h, &[FetchAtom::Envelope], None, None);
         assert_eq!(
             row,
             b"* 1 FETCH (ENVELOPE (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL))\r\n" as &[u8]
@@ -2661,7 +2695,7 @@ mod tests {
             peek: true,
             rfc822_alias: None,
         };
-        let row = render_fetch_row(1, &h, &[atom], None);
+        let row = render_fetch_row(1, &h, &[atom], None, None);
         assert_eq!(row, b"* 1 FETCH (BODY[HEADER] {0}\r\n)\r\n" as &[u8]);
     }
 

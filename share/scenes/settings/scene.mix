@@ -8,7 +8,7 @@ model: {"schemes":{"crimson":{"accent":"panel.accent.crimson","background":"pane
 ```mix
 root: {"background":"panel.background","enter":"menu","exit":"menu","children":["viewport"],"fill":true,"min_height":0,"scroll":true,"widget":"column"}
 viewport: {"basis":0,"grow":1,"min_height":0,"scroll":false,"row":"content","row_height":760,"rows":[{"cells":[],"id":"appearance"}],"shrink":1,"widget":"list"}
-content: {"children":["title","theme_head","scheme_grid","size_head","size_top","size_bottom","size_left","size_right"],"gap":10,"padding":12,"widget":"column"}
+content: {"children":["title","theme_head","scheme_grid","size_head","size_top","size_bottom","size_left","size_right"],"gap":10,"padding":"design.panel_card_inset","widget":"column"}
 title: {"bold":true,"color":"panel.foreground","size":16,"text":"Appearance","widget":"text"}
 theme_head: {"bold":true,"color":"panel.foreground","size":13,"text":"Colour","widget":"text"}
 scheme_grid: {"children":["scheme_col_a","scheme_col_b"],"gap":6,"widget":"row"}

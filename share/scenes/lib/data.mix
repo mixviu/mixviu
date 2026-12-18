@@ -195,6 +195,42 @@ fn craft_entry($apps, $name)
   return nil
 end
 
+-- Shared with the task and tray buttons. Only these identities can select
+-- an app-specific glyph. Desktop entries cannot supply artwork to the bar.
+$APP_GLYPHS = {
+  firefox: "globe", thunderbird: "mail", photocraft: "image", vectorcraft: "pen-tool",
+  filmcraft: "film", lightcraft: "camera", pdfcraft: "file-text", effectcraft: "layers",
+  anicraft: "play", designcraft: "layout-template", figcraft: "mouse-pointer-2",
+  wordcraft: "type", soundcraft: "audio-lines", deckcraft: "presentation",
+  cadcraft: "square-dashed", gridcraft: "file-spreadsheet", texturecraft: "crop",
+  materialcraft: "palette", "craft-anything": "package", solidcraft: "blocks",
+  mailcraft: "mail-open", notecraft: "square-pen",
+  "dev.mix.term": "square-terminal", "dev.mix.ced": "file-code", "dev.mix.dopus": "folder-open",
+  "dev.mix.screenshot": "camera", "dev.mix.workshop": "plug", "dev.mix.monitor": "monitor",
+  "dev.mix.prefs": "settings", "dev.mix.email": "mail", "dev.mix.gallery": "layout-grid",
+  "mixviu.calc": "file-spreadsheet", "mixviu.deck": "presentation", "mixviu.bustap": "audio-lines",
+  "mixviu.viewer": "image", "mixviu.chat": "message-square"
+}
+
+fn app_icon_key($identity)
+  $id = lower(canonical_app_id(re_replace($identity ?? "", "(?i)\\.(desktop|exe)$", "")))
+  return re_replace($id, "^(ai\\.storyteller|org\\.mozilla|io\\.github\\.billsecond|io\\.tangencylabs|com\\.alientechsoftware)\\.", "")
+end
+
+fn app_outline_icon($identity, $desktop_id = nil, $fallback = "icon:app-window")
+  $glyph = $APP_GLYPHS[app_icon_key($identity)] ?? $APP_GLYPHS[app_icon_key($desktop_id)]
+  return $glyph == nil ? $fallback : "icon:" .. $glyph
+end
+
+fn launcher_cached_icon($share, $identity)
+  $key = app_icon_key($identity)
+  if not re_match($key, "^[a-z0-9][a-z0-9-]*$") then return "" end
+  $base = $share .. "/icons/mix/launcher/" .. $key
+  if is_file($base .. ".png") then return $base .. ".png" end
+  if is_file($base .. ".svg") then return $base .. ".svg" end
+  return ""
+end
+
 fn application_entries($apps, $releases, $prefix, $running = [])
   $entries = []
   -- Prefer the current canonical identity, regardless of registry order.

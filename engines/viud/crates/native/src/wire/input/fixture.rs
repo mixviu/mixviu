@@ -10,7 +10,7 @@ use smithay::backend::input::{
 };
 use world::state::{CoordinateTrait, Loop};
 
-pub fn contact(state: &mut Loop, action: u8) -> bool {
+pub fn contact(state: &mut Loop, action: u8, position: (u16, u16)) -> bool {
     if action == b'k' {
         let time = state.inner.start_time.elapsed().as_millis() as u32;
         for key_state in [KeyState::Pressed, KeyState::Released] {
@@ -29,8 +29,8 @@ pub fn contact(state: &mut Loop, action: u8) -> bool {
     let (width, height) = state.size_ctx_all().screen_size_physical;
     let mut event = Sample {
         time: state.inner.start_time.elapsed().as_millis() as u64 * 1000,
-        x: 260.0 / width,
-        y: 260.0 / height,
+        x: f64::from(position.0) / width,
+        y: f64::from(position.1) / height,
         pressure: 0.0,
     };
     let input = match action {
@@ -41,6 +41,10 @@ pub fn contact(state: &mut Loop, action: u8) -> bool {
         }
         b'd' | b'u' => {
             event.pressure = if action == b'd' { 1.0 } else { 0.0 };
+            InputEvent::TabletToolAxis { event }
+        }
+        b'h' => {
+            event.pressure = 0.25;
             InputEvent::TabletToolAxis { event }
         }
         b't' => InputEvent::TouchDown { event },
