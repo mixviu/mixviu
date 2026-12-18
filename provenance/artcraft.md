@@ -23,6 +23,9 @@ The image integration uses the same revision and licence for `craft-cms`,
 
 ## Code imports
 
+- `crates/ui-widgets/src/controls/disclosure.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/geometry.rs`: submenu triangle proportions, stored in width and height order.
+- `crates/ui-contract/src/primitives/scroll_bar.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/geometry.rs`: scroll strip triangle proportions.
+
 - `crates/testkit/src/hostile.rs@2d21b372f` → `libraries/media/test_support/hammer.rs`: mutation iterator; local channel-based deadline runner, no environment knobs or runtime dependencies.
 
 - `crates/cms/src/builtin.rs@1076f1a27` → `services/av/src/still/rgb_profiles.rs`: construct av's CICP and sRGB display profiles through the matrix/TRC API without linking the press-profile catalogue.

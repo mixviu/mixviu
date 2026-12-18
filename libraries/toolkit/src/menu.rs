@@ -33,7 +33,7 @@ use egui::{
 };
 use std::{borrow::Cow, sync::Arc};
 
-/// The stock submenu arrow, in the shortcut column (§3.5).
+/// Text equivalent of the painted submenu arrow.
 pub const SUBMENU_ARROW: &str = "⏵";
 
 /// The tick of a ticked choice row, in a gutter before the label (§3.5:
@@ -949,6 +949,7 @@ pub fn anchored(
             &mut nav,
             &menus,
             View {
+                scroll_strips: false,
                 max_height: (rect.height() - margin.y).max(0.0),
                 max_width: Some((rect.width() - margin.x).max(0.0)),
                 moved: ctx.input(|i| i.pointer.delta() != Vec2::ZERO),
@@ -1842,7 +1843,7 @@ fn render_picked(
     {
         if *hovered || st.nav.open == Some(index) {
             ui.painter()
-                .rect_filled(*rect, metrics.radius_sm, palette.hover);
+                .rect_filled(*rect, 0, palette.hover);
         }
         let at = (rect.center() - galley.size() / 2.0).round_to_pixels(ppp);
         ui.painter().galley(at, galley.clone(), palette.text_dim);
@@ -1904,7 +1905,9 @@ fn render_picked(
             };
             let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
             let layout = Layout::new(ui, &chrome, entries, min_width);
-            let gutter = if layout.size.y + margin.sum().y > level_bottom - origin.y {
+            let scroll_strips = !vertical && standalone.is_none()
+                && max_width.is_some_and(|width| layout.size.x <= width);
+            let gutter = if !scroll_strips && layout.size.y + margin.sum().y > level_bottom - origin.y {
                 ui.spacing().scroll.allocated_width()
             } else {
                 0.0
@@ -1958,6 +1961,7 @@ fn render_picked(
             // A key reveals the highlight of every level it acts through, so
             // a submenu entered by keyboard brings its parent row into view.
             let view = View {
+                scroll_strips,
                 max_height,
                 max_width,
                 moved,
@@ -2148,7 +2152,7 @@ fn render_picked(
     fired
 }
 
-/// A row's laid-out label and its right column (shortcut or arrow).
+/// A row's laid-out label and shortcut.
 type Line = (Arc<Galley>, Option<Arc<Galley>>);
 
 /// One level's text and size, before placement.
@@ -2161,6 +2165,7 @@ struct Layout {
     /// The tick's gutter before every label, when the level has choices.
     gutter: f32,
     tick: Option<Arc<Galley>>,
+    arrow_side: f32,
 }
 
 impl Layout {
@@ -2169,6 +2174,7 @@ impl Layout {
     fn new(ui: &Ui, chrome: &Chrome, entries: &[Entry], min_width: f32) -> Self {
         let m = &chrome.metrics;
         let font = Chrome::menu_font(ui.style());
+        let arrow_side = font.size;
         let painter = ui.painter();
         let galley = |text: &str| {
             painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
@@ -2196,12 +2202,16 @@ impl Layout {
                 Entry::Row(row) => {
                     let label = galley(&row.label);
                     let right = if row.is_submenu() {
-                        Some(galley(SUBMENU_ARROW))
+                        None
                     } else {
                         row.shortcut.as_deref().map(galley)
                     };
                     // Labels never wrap: the menu widens instead (§3.4).
-                    let right_width = right.as_ref().map_or(0.0, |g| m.shortcut_gap + g.size().x);
+                    let right_width = if row.is_submenu() {
+                        m.shortcut_gap + arrow_side
+                    } else {
+                        right.as_ref().map_or(0.0, |g| m.shortcut_gap + g.size().x)
+                    };
                     width = width
                         .max(2.0 * m.menu_row_padding.x + gutter + label.size().x + right_width);
                     let text_height = label
@@ -2223,6 +2233,7 @@ impl Layout {
             size,
             gutter,
             tick,
+            arrow_side,
         }
     }
 }
@@ -2243,6 +2254,8 @@ struct Shown {
 
 /// How one level is viewed this frame.
 struct View {
+    /// A horizontal app menu uses scroll arrows when its rows fit across.
+    scroll_strips: bool,
     /// The tallest the level's content may be; taller content scrolls.
     max_height: f32,
     /// Anchored menus constrain oversized content to the native window.
@@ -2272,6 +2285,7 @@ fn show_level(
     header: Option<(&Search, &mut String)>,
 ) -> Shown {
     let View {
+        scroll_strips,
         max_height,
         max_width,
         moved,
@@ -2314,8 +2328,31 @@ fn show_level(
                 // a long level would scroll in a 400 pt box however tall
                 // the window. Asking for the rows makes the area grow.
                 configure_scroll(ui, chrome);
+                let strip_height = if scroll_strips && layout.size.y > max_height {
+                    design::geometry::MENU_SCROLL_STRIP.min(max_height.max(0.0) / 3.0)
+                } else {
+                    0.0
+                };
+                let strips = strip_height > 0.0;
+                let rows_height = max_height - strip_height * 2.0;
+                let scroll_width = max_width.unwrap_or(layout.size.x);
+                let mut back = Rect::NOTHING;
+                if strips {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    back = ui.allocate_exact_size(vec2(scroll_width, strip_height), Sense::hover()).0;
+                }
+                let forward = back.translate(vec2(0.0, strip_height + rows_height));
+                let direction = if !strips || keyed {
+                    0.0
+                } else if ui.rect_contains_pointer(back) {
+                    1.0
+                } else if ui.rect_contains_pointer(forward) {
+                    -1.0
+                } else {
+                    0.0
+                };
                 let scroll = if let Some(width) = max_width {
-                    let gutter = if layout.size.y > max_height {
+                    let gutter = if !strips && layout.size.y > max_height {
                         ui.spacing().scroll.allocated_width()
                     } else {
                         0.0
@@ -2329,23 +2366,36 @@ fn show_level(
                 } else {
                     ScrollArea::vertical()
                 };
+                let scroll = if strips {
+                    scroll.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                } else {
+                    scroll
+                };
                 let out = scroll
                     .id_salt(id.with("scroll"))
-                    .max_height(max_height)
+                    .max_height(rows_height)
                     .min_scrolled_height(if max_width.is_some() {
                         0.0
                     } else {
-                        max_height.min(layout.size.y)
+                        rows_height.min(layout.size.y)
                     })
                     .auto_shrink([true, true])
                     .show(ui, |ui| {
+                        if direction != 0.0 {
+                            let speed = chrome.style.menu_scroll_speed as f32;
+                            let dt = ui.input(|i| i.stable_dt);
+                            ui.scroll_with_delta_animation(
+                                vec2(0.0, direction * speed * dt),
+                                egui::style::ScrollAnimation::none(),
+                            );
+                        }
                         level_rows(
                             ui, chrome, level, entries, layout, nav, menus, moved, keyed, deeper,
                             id,
                         )
                     });
                 let view = out.inner_rect;
-                let bar = (out.content_size.y > view.height() + 0.5).then(|| {
+                let bar = (!strips && out.content_size.y > view.height() + 0.5).then(|| {
                     // egui's bar ends at the allocated strip's outer
                     // margin; a floating bar is wider than its strip and
                     // reaches back over the rows' right edge.
@@ -2359,6 +2409,17 @@ fn show_level(
                     let left = view.right().min(right - s.bar_outer_margin - s.bar_width);
                     Rect::from_x_y_ranges(left..=right, view.y_range())
                 });
+                if strips {
+                    let forward = ui.allocate_exact_size(vec2(scroll_width, strip_height), Sense::hover()).0;
+                    let offset = out.state.offset.y;
+                    let can_scroll_up = offset > 0.5;
+                    let can_scroll_down = offset + view.height() < out.content_size.y - 0.5;
+                    paint_scroll_arrow(ui, chrome, back, true, can_scroll_up);
+                    paint_scroll_arrow(ui, chrome, forward, false, can_scroll_down);
+                    if (direction > 0.0 && can_scroll_up) || (direction < 0.0 && can_scroll_down) {
+                        ui.ctx().request_repaint();
+                    }
+                }
                 (out.inner, view, bar)
             })
             .inner
@@ -2372,6 +2433,24 @@ fn show_level(
         view,
         bar,
     }
+}
+
+fn paint_scroll_arrow(ui: &Ui, chrome: &Chrome, strip: Rect, up: bool, enabled: bool) {
+    let (width, height) = design::geometry::MENU_SCROLL_ARROW;
+    let center = strip.center();
+    let half_width = strip.height() * width / 2.0;
+    let half_height = strip.height() * height / 2.0 * if up { -1.0 } else { 1.0 };
+    let ink = chrome.palette.text;
+    let ink = if enabled { ink } else { ink.gamma_multiply(chrome.style.disabled_alpha as f32) };
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            center + vec2(-half_width, -half_height),
+            center + vec2(half_width, -half_height),
+            center + vec2(0.0, half_height),
+        ],
+        ink,
+        Stroke::NONE,
+    ));
 }
 
 /// The search menu's field (§3.5): egui's single-line field, 220 wide, in
@@ -2576,13 +2655,24 @@ fn paint(
                 let x = x + layout.gutter;
                 let at = pos2(x, rect.center().y - label.size().y / 2.0).round_to_pixels(ppp);
                 painter.galley(at, label.clone(), ink);
-                if let Some(right) = right {
-                    // The submenu arrow keeps the label's ink; a shortcut is weak.
-                    let tint = if row.is_submenu() {
-                        ink
-                    } else {
-                        ink.gamma_multiply(chrome.style.weak_alpha as f32)
-                    };
+                if row.is_submenu() {
+                    let (width, height) = design::geometry::MENU_ARROW;
+                    let half = vec2(width, height) * (layout.arrow_side / 2.0);
+                    let center = pos2(
+                        rect.right() - m.menu_row_padding.x - layout.arrow_side / 2.0,
+                        rect.center().y,
+                    );
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            center + vec2(-half.x, -half.y),
+                            center + vec2(half.x, 0.0),
+                            center + vec2(-half.x, half.y),
+                        ],
+                        ink,
+                        Stroke::NONE,
+                    ));
+                } else if let Some(right) = right {
+                    let tint = ink.gamma_multiply(chrome.style.weak_alpha as f32);
                     let x = rect.right() - m.menu_row_padding.x - right.size().x;
                     let at = pos2(x, rect.center().y - right.size().y / 2.0).round_to_pixels(ppp);
                     painter.galley(at, right.clone(), tint);
@@ -2706,6 +2796,7 @@ mod tests {
                         &mut nav,
                         &menus,
                         View {
+                            scroll_strips: false,
                             max_height: 210.0,
                             max_width: Some(180.0),
                             moved: false,
@@ -2809,6 +2900,7 @@ mod tests {
                         &mut nav,
                         &menus,
                         View {
+                            scroll_strips: false,
                             max_height: (frame.height() - margin.y).max(0.0),
                             max_width: Some((frame.width() - margin.x).max(0.0)),
                             moved: false,

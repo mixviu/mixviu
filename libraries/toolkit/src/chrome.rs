@@ -542,9 +542,11 @@ impl Chrome {
         chrome
     }
 
-    /// The menu-bar and menu text: egui's Button style.
+    /// Menus use the regular UI face at the menu text scale.
     pub fn menu_font(style: &Style) -> FontId {
-        TextStyle::Button.resolve(style)
+        let mut font = TextStyle::Button.resolve(style);
+        font.size *= design::geometry::MENU_TEXT_SCALE;
+        font
     }
 }
 
