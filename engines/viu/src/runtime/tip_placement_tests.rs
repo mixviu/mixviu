@@ -2,8 +2,7 @@
 //! Exercise the actual presentation, including the configured-panel trap.
 use super::*;
 
-#[test]
-fn launcher_anchors_include_the_top_bar_reservation() {
+fn with_top_bar(mode: PanelMode) -> State {
     let mut state = State::new();
     state
         .store
@@ -16,11 +15,40 @@ fn launcher_anchors_include_the_top_bar_reservation() {
         .unwrap();
     let bar = state.panel("o", "top");
     bar.restore_thickness(40.0).unwrap();
-    bar.apply(Duration::ZERO, PanelInput::SetMode(PanelMode::Docked))
+    bar.apply(Duration::ZERO, PanelInput::SetMode(mode))
         .unwrap();
     bar.tick(Duration::from_secs(1)).unwrap();
+    state
+}
+
+#[test]
+fn launcher_anchors_include_the_top_bar_reservation() {
+    let mut state = with_top_bar(PanelMode::Docked);
     state.panel("o", "left").restore_thickness(52.0).unwrap();
     assert_eq!(state.panel_tip_origin("o", "left", (1536.0, 864.0)).y, 40.0);
+}
+
+#[test]
+fn a_held_side_panel_counts_the_top_bar_once() {
+    for (mode, top_margin) in [(PanelMode::Docked, 0), (PanelMode::Pinned, 40)] {
+        let mut state = with_top_bar(mode);
+        for edge in [edges::Edge::Left, edges::Edge::Right] {
+            let name = edge.as_str();
+            let side = state.panel("o", name);
+            side.restore_thickness(52.0).unwrap();
+            let snapshot = side.snapshot();
+            state.holds.insert(
+                ("o".into(), name.into()),
+                PanelHold {
+                    owner: "loader".into(),
+                    page: Some("held-page".into()),
+                    anchor: None,
+                },
+            );
+            assert_eq!(state.panel_layout("o", edge, &snapshot, true).margin.0, top_margin);
+            assert_eq!(state.panel_tip_origin("o", name, (1536.0, 864.0)).y, 40.0);
+        }
+    }
 }
 
 #[test]

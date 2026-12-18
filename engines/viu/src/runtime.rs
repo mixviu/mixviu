@@ -476,16 +476,13 @@ impl State {
             .map(|(_, name, content)| (name, content))
     }
 
-    fn bar_inset(&self, output: &str, edge: edges::Edge, respect_reservation: bool) -> i32 {
+    fn bar_inset(&self, output: &str, edge: edges::Edge) -> i32 {
         let name = edge.as_str();
         let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
             return 0;
         };
         let snap = panel.snapshot();
-        if !snap.mapped
-            || (respect_reservation && snap.exclusive_zone_px > 0.0)
-            || self.effective_page(output, name).is_none()
-        {
+        if !snap.mapped || self.effective_page(output, name).is_none() {
             return 0;
         }
         let gap = self
@@ -494,6 +491,20 @@ impl State {
             .map_or(0, |r| r.preference.gap().min(i32::MAX as u32) as i32);
         // Keep popups clear of the full bar while it opens or closes.
         (snap.thickness_px as i32).saturating_add(gap)
+    }
+
+    /// The compositor adds this inset before applying a side panel's margin.
+    fn bar_reservation(&self, output: &str, edge: edges::Edge) -> f32 {
+        let name = edge.as_str();
+        let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
+            return 0.0;
+        };
+        let gap = self
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap());
+        let active = self.effective_page(output, name).is_some();
+        edges::panel_layout(edge, &panel.snapshot(), gap, active).reserved_px
     }
 
     fn panel_layout(
@@ -514,16 +525,14 @@ impl State {
                 .get(&(output.into(), edge.as_str().into()))
                 .is_some_and(|hold| hold.page.is_some())
         {
-            layout.margin.0 =
-                layout
-                    .margin
-                    .0
-                    .saturating_add(self.bar_inset(output, edges::Edge::Top, true));
-            layout.margin.2 =
-                layout
-                    .margin
-                    .2
-                    .saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
+            // Clear bars that sit over the usable area. A reserving bar's
+            // inset already comes from the compositor, outside these margins.
+            if self.bar_reservation(output, edges::Edge::Top) == 0.0 {
+                layout.margin.0 = layout.margin.0.saturating_add(self.bar_inset(output, edges::Edge::Top));
+            }
+            if self.bar_reservation(output, edges::Edge::Bottom) == 0.0 {
+                layout.margin.2 = layout.margin.2.saturating_add(self.bar_inset(output, edges::Edge::Bottom));
+            }
         }
         layout
     }
@@ -538,24 +547,16 @@ impl State {
         };
         let snap = panel.snapshot();
         let (top, right, bottom, left) = self.panel_layout(output, edge, &snap, true).margin;
-        let top_reserved = self
-            .panels
-            .get(&(output.into(), "top".into()))
-            .map_or(0.0, |panel| {
-                let bar = panel.snapshot();
-                let active = self.effective_page(output, "top").is_some();
-                self.panel_layout(output, edges::Edge::Top, &bar, active)
-                    .reserved_px
-            });
+        let side_top = || top as f32 + self.bar_reservation(output, edges::Edge::Top);
         match edge {
             edges::Edge::Top => egui::vec2(left as f32, top as f32),
             edges::Edge::Bottom => {
                 egui::vec2(left as f32, size.1 - snap.thickness_px - bottom as f32)
             }
-            edges::Edge::Left => egui::vec2(left as f32, top_reserved + top as f32),
+            edges::Edge::Left => egui::vec2(left as f32, side_top()),
             edges::Edge::Right => egui::vec2(
                 size.0 - snap.thickness_px - right as f32,
-                top_reserved + top as f32,
+                side_top(),
             ),
         }
     }
@@ -652,7 +653,7 @@ impl LayerProgram for Program {
         let before_inset = if side {
             0
         } else {
-            state.bar_inset(output, edge, false)
+            state.bar_inset(output, edge)
         };
         let now = state.started.elapsed();
         state.fit_panel(output, &self.edge, content.map(|(name, _)| name), minimum);
@@ -665,7 +666,7 @@ impl LayerProgram for Program {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         let layout = state.panel_layout(output, edge, &snap, has_content);
-        if !side && before_inset != state.bar_inset(output, edge, false) {
+        if !side && before_inset != state.bar_inset(output, edge) {
             state.wake();
         }
         state.observe_panels();
