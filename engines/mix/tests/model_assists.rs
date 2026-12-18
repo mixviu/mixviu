@@ -28,7 +28,7 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
         ("do", "unexpected `do`", "close with `end`"),
         ("let $n = 0", "Mix has no `let`", "$n ="),
         ("1..15", "invalid number '1..15'", "range(start, end)"),
-        ("print(range(4))", "range() expects", "range(0, n - 1)"),
+        ("print(range(4))", "1 argument(s)", "range(0, n - 1)"),
         ("print($argv)", "undefined variable '$argv'", "args()"),
         ("print(sys.argv)", "Python's `sys.argv`", "args()"),
         ("argv()", "undefined function 'argv'", "args()"),
@@ -73,7 +73,7 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
             "expected Colon",
             "condition ? yes : no",
         ),
-        ("print(1)\n| cat", "unexpected token Pipe", "same line"),
+        ("fn f()\n| cat\nend", "unexpected token Pipe", "same line"),
         ("print(1 | cat)", "expected RParen, got Pipe", "same line"),
         (
             "print(\"text\"[\"rc\"])",
