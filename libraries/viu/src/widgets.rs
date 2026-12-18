@@ -2553,8 +2553,7 @@ fn label_text(ui: &egui::Ui, widget: &Widget, value: &Value) -> egui::RichText {
         // Monospace keeps its family; the heading face is proportional.
         text = text.strong();
     } else if widget.properties["bold"] == true {
-        let size = authored_size
-            .unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()).size);
+        let size = authored_size.unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()).size);
         text = text
             .font(toolkit::fonts::bound(
                 ui.ctx(),
