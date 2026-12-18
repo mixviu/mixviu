@@ -1143,6 +1143,7 @@ impl SceneView {
             || id.to_owned(),
             |(_, _, item)| format!("{}#{id}", item["id"].as_str().unwrap_or("")),
         );
+        let assignment = self.stretch_heights.get(id).copied();
         let mut accessibility_id = None;
         let mut response = ui
             .push_id(&key, |ui| {
@@ -1155,10 +1156,15 @@ impl SceneView {
                 if let Some(width) = num(node, "width").or(num(node, "min_width")) {
                     ui.set_width(width);
                 }
-                if let Some(height) = num(node, "max_height") { ui.set_max_height(height); }
-                if let Some(height) = num(node, "min_height") { ui.set_min_height(height); }
+                let min_height = if matches!(assignment, Some(HeightAssignment::Measure)) {
+                    None
+                } else {
+                    if let Some(height) = num(node, "max_height") { ui.set_max_height(height); }
+                    num(node, "min_height")
+                };
+                if let Some(height) = min_height { ui.set_min_height(height); }
                 if let Some(reserve) = num(node, "reserve_height") {
-                    ui.set_height((ui.available_height()-reserve).max(num(node,"min_height").unwrap_or(0.)));
+                    ui.set_height((ui.available_height()-reserve).max(min_height.unwrap_or(0.)));
                 }
                 if matches!(node.family.as_str(),"panes"|"content"|"section"|"sides") || node.ports.get("native_spacing")==Some(&Value::Bool(true)) {
                     ui.spacing_mut().item_spacing=ui.ctx().global_style().spacing.item_spacing;
@@ -1549,14 +1555,13 @@ impl SceneView {
                                         num(node, "height").unwrap_or(0.0),
                                     ));
                                 }
-                                let assignment = self.stretch_heights.get(id).copied();
-                                let assigned_height = assignment.map(HeightAssignment::height);
+                                let assigned_height = assignment.and_then(HeightAssignment::height);
                                 let inner_height = if let Some(HeightAssignment::Flex(height)) = assignment {
                                     Some(unpadded_height(node,height))
                                 } else {
                                     column_inner_height(node, assigned_height)
                                 };
-                                let flex_height = inner_height.filter(|_| column_grows(node,nodes));
+                                let flex_height = inner_height.filter(|_| self.column_grows(node,nodes));
                                 let stretch_last=flex_height.is_none() && node.ports.get("stretch_last")==Some(&Value::Bool(true));
                                 let last_key=stretch_last.then(||layout_height_key(ui,node,&key,ui.available_width(),self.frame_palette));
                                 let previous_last=last_key.and_then(|k|measure_get::<(f32,f32)>(ui,k));
@@ -1582,7 +1587,7 @@ impl SceneView {
                                         let actual=ui.scope(|ui|self.node(ui,child,nodes,route,depth+1,events)).response.rect.height();
                                         last_natural=bounded_layout(if assigned{self.natural_heights.get(child).copied().unwrap_or(actual)}else{actual},1e6);
                                         if assigned{last_layout_growth=(actual-last_natural).max(0.);}
-                                        if let Some(h)=old{self.stretch_heights.insert(child.into(),h);}else{self.stretch_heights.remove(child);}
+                                        restore_height(&mut self.stretch_heights,child,old);
                                     }
                                 };
                                 if node.family == "row" {
@@ -1840,7 +1845,7 @@ impl SceneView {
                             })
                             .response;
                         if let Some(width)=bound_width {response.rect.max.x=response.rect.min.x+constrained_width(node,width);}
-                        if let Some(assignment)=self.stretch_heights.get(id).copied() {
+                        if let Some(assignment)=assignment {
                             assignment.apply(&mut response.rect);
                         }
                         if !node.ports.contains_key("background_radials") {let mut background_rect=response.rect;if let Some(a)=node.ports.get("background_inset").and_then(Value::as_array).filter(|a|a.len()==4){let v:Vec<f32>=a.iter().map(|v|bounded_layout(v.as_f64().unwrap_or(0.) as f32,1e6)).collect();background_rect.min+=egui::vec2(v[3],v[0]);background_rect.max-=egui::vec2(v[1],v[2]);background_rect.max=background_rect.max.max(background_rect.min);}ui.painter().set(radial_shape,egui::Shape::rect_filled(background_rect,num(node,"radius").unwrap_or(0.),background));}
@@ -1900,7 +1905,7 @@ impl SceneView {
                 }
             })
             .response;
-        if let Some(assignment) = self.stretch_heights.get(id).copied() {
+        if let Some(assignment) = assignment {
             assignment.apply(&mut response.rect);
         }
         if matches!(node.family.as_str(), "column" | "row")
@@ -1978,7 +1983,25 @@ impl SceneView {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "passes the scene traversal context")]
+    fn column_grows(&self, node: &Node, nodes: &BTreeMap<String, Node>) -> bool {
+        node.family == "column"
+            && column_children(node, nodes)
+                .any(|(id, child)| self.column_child_visible(id, child) && grows(child))
+    }
+
+    fn column_child_visible(&self, id: &str, node: &Node) -> bool {
+        !self.overlays.contains(id)
+            && node
+                .ports
+                .get("slot_only")
+                .and_then(Value::as_str)
+                .is_none_or(|slot| self.slots.contains_key(slot))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "passes the scene traversal context"
+    )]
     fn draw_flex_column(
         &mut self,
         ui: &mut egui::Ui,
@@ -1991,15 +2014,8 @@ impl SceneView {
         height: f32,
     ) {
         let area = ui.available_rect_before_wrap();
-        let mut cells: Vec<_> = children(node)
-            .filter_map(|id| nodes.get(id).map(|child| (id, child)))
-            .filter(|(id, child)| {
-                child.ports.get("hidden") != Some(&Value::Bool(true))
-                    && !self.overlays.contains(*id)
-                    && child.ports.get("slot_only")
-                        .and_then(Value::as_str)
-                        .is_none_or(|slot| self.slots.contains_key(slot))
-            })
+        let cells: Vec<_> = column_children(node, nodes)
+            .filter(|(id, child)| self.column_child_visible(id, child))
             .map(|(id, child)| {
                 let cache = layout_height_key(
                     ui,
@@ -2032,7 +2048,10 @@ impl SceneView {
                 "center" => (free / 2., 0.),
                 "end" => (free, 0.),
                 "between" if cells.len() > 1 => (0., free / (cells.len() - 1) as f32),
-                "around" => (free / (2 * cells.len().max(1)) as f32, free / cells.len().max(1) as f32),
+                "around" => (
+                    free / (2 * cells.len().max(1)) as f32,
+                    free / cells.len().max(1) as f32,
+                ),
                 "evenly" => {
                     let space = free / (cells.len() + 1) as f32;
                     (space, space)
@@ -2042,7 +2061,8 @@ impl SceneView {
             y += leading;
             spacing += extra;
         }
-        for ((id, child, cache, basis), size) in cells.iter_mut().zip(&sizes) {
+        let mut natural = gaps;
+        for ((id, child, cache, basis), size) in cells.into_iter().zip(sizes) {
             let cell_height = if measured {
                 size.height
             } else {
@@ -2053,11 +2073,18 @@ impl SceneView {
                 egui::vec2(area.width(), cell_height),
             );
             let mut cell = ui.new_child(
-                egui::UiBuilder::new().id_salt(*id).max_rect(rect).layout(*ui.layout()),
+                egui::UiBuilder::new()
+                    .id_salt(id)
+                    .max_rect(rect)
+                    .layout(*ui.layout()),
             );
-            let old = measured
-                .then(|| self.stretch_heights.insert((*id).into(), HeightAssignment::Flex(cell_height)))
-                .flatten();
+            let assignment = if measured {
+                Some(HeightAssignment::Flex(cell_height))
+            } else {
+                basis.is_none().then_some(HeightAssignment::Measure)
+            };
+            let old =
+                assignment.and_then(|assignment| self.stretch_heights.insert(id.into(), assignment));
             if measured && child.ports.get("clip") != Some(&Value::Bool(false)) {
                 let clip = ui.clip_rect();
                 cell.set_clip_rect(clip.intersect(egui::Rect::from_min_max(
@@ -2066,15 +2093,16 @@ impl SceneView {
                 )));
             }
             self.node(&mut cell, id, nodes, route, depth + 1, events);
+            if assignment.is_some() {
+                restore_height(&mut self.stretch_heights, id, old);
+            }
             let actual = cell.min_rect();
             let used = if measured {
-                restore_height(&mut self.stretch_heights, id, old);
                 cell_height
             } else {
                 let natural = bounded_layout(actual.height(), 1e6);
                 if basis.is_none() {
-                    measure_put(ui, *cache, natural);
-                    *basis = Some(natural);
+                    measure_put(ui, cache, natural);
                 }
                 natural
             };
@@ -2082,14 +2110,13 @@ impl SceneView {
                 egui::pos2(actual.left(), y),
                 egui::pos2(actual.right(), y + used),
             ));
+            natural += basis.unwrap_or(used).clamp(size.min, size.max);
             y += used + spacing;
         }
         if !measured {
             ui.ctx().request_discard("column flex basis");
         }
-        let natural = cells.iter().map(|(_, child, _, basis)| {
-            FlexHeight::new(child, basis.unwrap_or(0.)).height
-        }).sum::<f32>() + gaps + scene_padding(node, "padding_top") + scene_padding(node, "padding_bottom");
+        natural += scene_padding(node, "padding_top") + scene_padding(node, "padding_bottom");
         self.natural_heights.insert(parent_id.into(), natural);
     }
 
@@ -2833,7 +2860,9 @@ impl SceneView {
                 _ => {}
             }
             let assign_fill_height = edge == "fill"
-                && nodes.get(child).is_some_and(|node| column_grows(node, nodes));
+                && nodes
+                    .get(child)
+                    .is_some_and(|node| self.column_grows(node, nodes));
             let old_height = assign_fill_height
                 .then(|| {
                     self.stretch_heights.insert(
@@ -3527,20 +3556,23 @@ fn unpadded_height(node: &Node, height: f32) -> f32 {
 enum HeightAssignment {
     Stretch(f32),
     Flex(f32),
+    // Measure the basis before applying the flex bounds.
+    Measure,
 }
 
 impl HeightAssignment {
-    fn height(self) -> f32 {
+    fn height(self) -> Option<f32> {
         match self {
-            Self::Stretch(height) | Self::Flex(height) => height,
+            Self::Stretch(height) | Self::Flex(height) => Some(height),
+            Self::Measure => None,
         }
     }
 
     fn apply(self, rect: &mut egui::Rect) {
-        let bottom = rect.top() + self.height();
         rect.max.y = match self {
-            Self::Stretch(_) => rect.bottom().max(bottom),
-            Self::Flex(_) => bottom,
+            Self::Stretch(height) => rect.bottom().max(rect.top() + height),
+            Self::Flex(height) => rect.top() + height,
+            Self::Measure => rect.bottom(),
         };
     }
 }
@@ -3557,12 +3589,17 @@ fn restore_height(
     }
 }
 
-fn column_grows(node: &Node, nodes: &BTreeMap<String, Node>) -> bool {
-    node.family == "column"
-        && children(node).filter_map(|id| nodes.get(id)).any(|child| {
-            child.ports.get("hidden") != Some(&Value::Bool(true))
-                && num(child, "grow").unwrap_or(0.) > 0.
-        })
+fn column_children<'a>(
+    node: &'a Node,
+    nodes: &'a BTreeMap<String, Node>,
+) -> impl Iterator<Item = (&'a str, &'a Node)> {
+    children(node)
+        .filter_map(|id| nodes.get(id).map(|child| (id, child)))
+        .filter(|(_, child)| child.ports.get("hidden") != Some(&Value::Bool(true)))
+}
+
+fn grows(node: &Node) -> bool {
+    num(node, "grow").unwrap_or(0.) > 0.
 }
 
 struct FlexHeight {
@@ -3610,9 +3647,16 @@ fn distribute_heights(cells: &mut [FlexHeight], available: f32) {
         if total_weight == 0. {
             break;
         }
-        let used = cells.iter().map(|cell| {
-            if cell.weight == 0. { cell.height } else { cell.basis }
-        }).sum::<f32>();
+        let used = cells
+            .iter()
+            .map(|cell| {
+                if cell.weight == 0. {
+                    cell.height
+                } else {
+                    cell.basis
+                }
+            })
+            .sum::<f32>();
         let free = available - used;
         let mut violation = 0.;
         for cell in cells.iter_mut().filter(|cell| cell.weight > 0.) {
@@ -4242,9 +4286,10 @@ fn prepare_measurements(
         node.ports.insert("__measure_key".into(), json!(hash));
     }
     if nodes.values().any(|n| {
-        column_grows(n, nodes) || ["equal_height", "stretch_last"]
-            .iter()
-            .any(|p| n.ports.get(*p) == Some(&Value::Bool(true)))
+        (n.family == "column" && column_children(n, nodes).any(|(_, child)| grows(child)))
+            || ["equal_height", "stretch_last"]
+                .iter()
+                .any(|p| n.ports.get(*p) == Some(&Value::Bool(true)))
     }) {
         // Iterative DFS finalises each node once and visits every edge once.
         // A visiting marker terminates malformed cycles; validated scenes are
@@ -4698,7 +4743,11 @@ mod round7_tests {
     #[test]
     fn column_starts_growth_from_basis_or_natural_height() {
         check_column_heights(
-            ["grow:1,basis:80,height:30", "grow:1,height:20", "height:100"],
+            [
+                "grow:1,basis:80,height:30",
+                "grow:1,height:20",
+                "height:100",
+            ],
             [180., 120., 100.],
         );
     }
@@ -4706,7 +4755,11 @@ mod round7_tests {
     #[test]
     fn column_shrinks_overfull_children_and_redistributes_at_minimum() {
         check_column_heights(
-            ["grow:1,shrink:1,height:200,min_height:180", "shrink:1,height:200", "height:100"],
+            [
+                "grow:1,shrink:1,height:200,min_height:180",
+                "shrink:1,height:200",
+                "height:100",
+            ],
             [180., 120., 100.],
         );
     }
