@@ -2,6 +2,7 @@
 -- Keep the app catalogue data check on the existing CI icon-test path.
 require("app_icons_test.mix")
 $a = require("../scripts/lib/apps.mix")
+$scene_data = require("../../../share/scenes/lib/data.mix")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-outline-icons.XXXXXXXX"]))
 fn fixture($path, $content)
   mkdir(dirname($tmp .. "/" .. $path))
@@ -40,6 +41,14 @@ try
   check($r.hit != nil and $r.hit.path == $tmp .. "/icons/selected/scalable/apps/firefox-symbolic.svg", "explicit symbolic name")
   $r = $a.resolve_icon($ctx, $tmp .. "/absolute.png", 48, 1, "selected")
   check($r.hit != nil and $r.hit.path == $tmp .. "/absolute.png", "absolute artwork stays explicit")
+  $repo = dirname(dirname(dirname(dirname(script_path()))))
+  for $row in load_data($repo .. "/services/releasesd/scripts/catalogues/craft.mx").apps
+    $path = $scene_data.app_outline_icon($row.name)
+    check($path != "icon:app-window" and is_file($repo .. "/libraries/icons/assets/" .. substr($path, 5) .. ".svg"), "Craft app needs a shared Lucide glyph: " .. $row.name)
+  end
+  check($scene_data.app_outline_icon("firefox.desktop") == "icon:globe", "Firefox outline")
+  check($scene_data.app_outline_icon("org.mozilla.Thunderbird") == "icon:mail", "Thunderbird outline")
+  check($scene_data.app_outline_icon("unknown") == "icon:app-window", "unknown app outline")
   print("PASS selected-theme outline aliases and unchanged foreign artwork")
 catch $err
   run_argv_must(["rm", "-rf", $tmp])

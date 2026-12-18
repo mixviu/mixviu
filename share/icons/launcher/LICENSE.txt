@@ -1,0 +1,41 @@
+MIT License
+
+photocraft.png — Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors
+vectorcraft.png — Copyright (c) 2026 ArtCraft Team and the VectorCraft contributors
+filmcraft.png — Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors
+lightcraft.png — Copyright (c) 2026 ArtCraft Team and the LightCraft contributors
+pdfcraft.png — Copyright (c) 2026 ArtCraft Team and the PdfCraft contributors
+effectcraft.png — Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors
+anicraft.png — Copyright (c) 2026 ArtCraft Team and the AniCraft contributors
+designcraft.png — Copyright (c) 2026 ArtCraft Team and the DesignCraft contributors
+figcraft.png — Copyright (c) 2026 ArtCraft Team and the FigCraft contributors
+wordcraft.png — Copyright (c) 2026 ArtCraft Team and the WordCraft contributors
+soundcraft.png — Copyright (c) 2026 ArtCraft Team and the SoundCraft contributors
+deckcraft.png — Copyright (c) 2026 ArtCraft Team and the DeckCraft contributors
+cadcraft.png — Copyright (c) 2026 ArtCraft Team and the CADCraft contributors
+gridcraft.png — Copyright (c) 2026 ArtCraft Team and the GridCraft contributors
+texturecraft.png — Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors
+materialcraft.png — Copyright (c) 2026 ArtCraft Team and the MaterialCraft contributors
+solidcraft.png — Copyright (c) 2026 SolidCraft contributors
+mailcraft.png — Copyright (c) 2026 the MailCraft contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The four SVG fallbacks are original MixViu work (MIT OR Apache-2.0).
+Firefox and Thunderbird are trademarks of the Mozilla Foundation in the US and other countries.
