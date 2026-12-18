@@ -267,7 +267,7 @@ widgets today. The ordinary app renderer has a separate implementation.
 | sides | children:l!, wrap:b=false | `libraries/scene/src/schema.rs:154` |
 | text | line_height:n? (0.1..4096), letter_spacing:n? (-100..4096), spans:l?, number:o?, text:s!, size:n=13, bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs:183` |
 | field | value:s!, placeholder:s?, width:n?, fill:b=false, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:198` |
-| button | label:s!, tone:s=normal (normal/danger/primary), width:n?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:207` |
+| button | label:s!, tone:s=normal (normal/danger/primary), button_size:s=md (sm/md/lg), button_style:s=standard (standard/panel), enabled:b?, icon:s?, icon_with_label:b?, icon_size:n?, width:n?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:207` |
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:225` |
 | list | rows:l!, row:s!, row_height:n!, row_fit:b=false, scroll:b=true, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s?, viewport:b?, stick_to_bottom:b?, scroll_to:o? | `libraries/scene/src/schema.rs:230` |
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:251` |

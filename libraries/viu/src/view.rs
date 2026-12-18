@@ -1396,8 +1396,8 @@ impl SceneView {
                         if node.ports.get("fill")==Some(&Value::Bool(true)){ui.add_sized(egui::vec2(width,0.),label);}else{ui.add(label);}
                     }
                     "button" => {
-                        let widget=Widget::new(&key,"button","",json!("Ready")).with_properties(json!({"text":text(node,"label")}));
-                        for intent in self.widgets.widget(ui,&widget,&json!({})) {
+                        let widget = scene_button(node, &key);
+                        for intent in self.widgets.widget_inline(ui, &widget, &Value::Null) {
                             if intent.action=="activate" { route_event(&self.tree.name,id,node,route,events); }
                         }
                     }
@@ -1597,6 +1597,12 @@ impl SceneView {
                                     }
                                 };
                                 if node.family == "row" {
+                                    let measured_buttons = children(node).any(|id| {
+                                        nodes.get(id).is_some_and(|child| {
+                                            child.family == "button"
+                                                && child.ports.get("hidden") != Some(&Value::Bool(true))
+                                        })
+                                    });
                                     if !row_measurable(node,nodes,0) {
 
                                     if node.ports.get("wrap").and_then(Value::as_bool)==Some(true) {
@@ -1740,6 +1746,7 @@ impl SceneView {
                                         ui.horizontal(|ui|{let active:Vec<_>=children(node).filter(|c|nodes.get(*c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)))).collect();if let Some(first)=active.first(){self.node(ui,first,nodes,route,depth+1,events);ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|for child in active.iter().skip(1).rev(){self.node(ui,child,nodes,route,depth+1,events);});}});
                                     } else if node.ports.get("equal_height")==Some(&Value::Bool(true))
                                         || node.ports.contains_key("cross_align")
+                                        || measured_buttons
                                         || children(node).any(|c|nodes.get(c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)) && ["grow","shrink","basis"].iter().any(|p|num(n,p).unwrap_or(0.)>0.)))
                                         // Sibling fills must share the row before any child is drawn.
                                         || children(node)
@@ -1776,7 +1783,12 @@ impl SceneView {
                                         let origin=ui.available_rect_before_wrap().min;let row_id=ui.scope_id();
                                         let equal=node.ports.get("equal_height")==Some(&Value::Bool(true));
                                         let equal_keys:Vec<_>=if equal{active.iter().zip(&widths).map(|(c,w)|layout_height_key(ui,&nodes[*c],&format!("{key}/{c}"),*w,self.frame_palette)).collect()}else{Vec::new()};
-                                        let cross=active.iter().enumerate().map(|(i,c)|if equal{measure_get::<f32>(ui,equal_keys[i]).unwrap_or(0.)}else{ui.ctx().data(|d|d.get_temp::<f32>(row_id.with(("flex-height",c)))).unwrap_or(0.)}).fold(if node.ports.contains_key("cross_align"){num(node,"height").unwrap_or(0.)}else{0.},f32::max);
+                                        let cross_min = if measured_buttons || node.ports.contains_key("cross_align") {
+                                            num(node, "height").unwrap_or(0.)
+                                        } else {
+                                            0.
+                                        };
+                                        let cross=active.iter().enumerate().map(|(i,c)|if equal{measure_get::<f32>(ui,equal_keys[i]).unwrap_or(0.)}else{ui.ctx().data(|d|d.get_temp::<f32>(row_id.with(("flex-height",c)))).unwrap_or(0.)}).fold(cross_min,f32::max);
                                         let cross=if equal{bounded_layout(cross,1e6)}else{cross};
                                         let cross=match assignment {
                                             Some(HeightAssignment::Flex(height)) if cross_align(node,text(node,"align"))=="stretch" =>
@@ -3324,6 +3336,122 @@ fn band_groups(
     }).collect()
 }
 
+fn scene_button(node: &Node, key: &str) -> Widget {
+    let label = text(node, "label");
+    let icon = text(node, "icon");
+    let style = if crate::icons::Icon::from_name(icon).is_some()
+        && node.ports.get("icon_with_label") != Some(&Value::Bool(true))
+    {
+        "icon"
+    } else if text(node, "tone") == "primary" {
+        "primary"
+    } else {
+        "secondary"
+    };
+    Widget::new(key, "button", label, json!("")).with_properties(json!({
+        "text": label,
+        "icon": icon,
+        "style": style,
+        "button_style": text(node, "button_style"),
+        "button_size": text(node, "button_size"),
+        "tone": text(node, "tone"),
+        "icon_size": num(node, "icon_size"),
+        "motion": node.ports.get("motion") != Some(&Value::Bool(false)),
+        "enabled": node.ports.get("enabled") != Some(&Value::Bool(false)),
+    }))
+}
+
+#[cfg(test)]
+mod scene_button_tests {
+    use super::*;
+    use egui::{Event as InputEvent, PointerButton, RawInput, Rect, Shape};
+
+    fn button_view(ports: &str) -> SceneView {
+        SceneView::new(&format!(
+            "---\nscene: 1\nname: button-test\ncitizen: test\n---\n```mix\n{{root:{{widget:\"button\",label:\"Remove\",on_click:\"test.remove\",{ports}}}}}\n```\n"
+        )).unwrap()
+    }
+
+    #[test]
+    fn scene_button_paints_the_panel_face_and_destructive_tone_with_the_authored_icon_size() {
+        let theme = toolkit::Theme::embedded();
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &theme);
+        let mut view =
+            button_view("button_style:\"panel\",tone:\"danger\",icon:\"check\",icon_size:22");
+        let cell = theme.design().tables().button.cell(design::ButtonCellKey {
+            variant: design::ButtonVariant::Destructive,
+            size: design::ButtonSize::Md,
+            interaction: design::InteractionState::Resting,
+            focus_visible: false,
+        });
+        let c = cell.pair.surface;
+        let expected_fill: egui::Color32 = egui::Rgba::from_rgba_unmultiplied(
+            c.red as f32,
+            c.green as f32,
+            c.blue as f32,
+            c.alpha as f32,
+        )
+        .into();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            assert!(view.show(ui).is_empty());
+        });
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(rect) if rect.fill == expected_fill
+                && rect.rect.width() == design::family::button::PANEL_PADDING_X
+                && rect.corner_radius == egui::CornerRadius::same(cell.radius.round() as u8)
+        )));
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(rect) if rect.brush.is_some() && rect.rect.size() == egui::Vec2::splat(22.0)
+        )));
+    }
+
+    #[test]
+    fn disabled_scene_button_cannot_activate_through_widget_inline() {
+        for enabled in [false, true] {
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            let mut view = button_view(&format!("enabled:{enabled}"));
+            let mut hit = Rect::NOTHING;
+            ctx.run_ui(RawInput::default(), |ui| {
+                assert!(view.show(ui).is_empty());
+                hit = *view
+                    .widgets
+                    .geometry
+                    .values()
+                    .next()
+                    .expect("button hit target");
+            })
+            .drop_without_applying_deltas();
+            let mut activation = Vec::new();
+            for pressed in [true, false] {
+                let pos = hit.center();
+                ctx.run_ui(
+                    RawInput {
+                        events: vec![
+                            InputEvent::PointerMoved(pos),
+                            InputEvent::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| activation.extend(view.show(ui)),
+                )
+                .drop_without_applying_deltas();
+            }
+            assert_eq!(activation.len(), usize::from(enabled));
+            if enabled {
+                assert_eq!(activation[0].command, "test.remove");
+            }
+        }
+    }
+}
+
 fn route_event(
     scene: &str,
     id: &str,
@@ -4091,7 +4219,9 @@ fn intrinsic_text_width(
                 if let Some(v) = measure_get::<f32>(ui, key) {
                     return constrain(v);
                 }
-                let width =
+                let width = if node.family == "button" {
+                    scene_button(node, "").button_width(ui)
+                } else {
                     ui.fonts_mut(|f| {
                         f.layout_no_wrap(
                             text(node, "label").chars().take(4096).collect(),
@@ -4100,7 +4230,8 @@ fn intrinsic_text_width(
                         )
                     })
                     .size()
-                    .x + 2. * ui.spacing().button_padding.x;
+                    .x + 2. * ui.spacing().button_padding.x
+                };
                 measure_put(ui, key, width);
                 width
             }

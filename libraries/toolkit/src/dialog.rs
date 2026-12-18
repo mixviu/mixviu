@@ -18,10 +18,9 @@
 //! open); Enter runs the default button while no widget had keyboard focus
 //! when the frame began (a focused button or field takes Enter itself).
 //!
-//! **Button order.** Buttons are given in the Windows and Linux order, the
-//! default first ("OK, Cancel, Apply"; "Yes, No, Cancel"). On macOS the
-//! default goes last with Cancel beside it and the alternates further left.
-//! Either way they are laid out left to right, so Tab follows reading order.
+//! **Button order.** Windows puts the default first. Linux and macOS put it
+//! last, with Cancel beside it and the alternates further left. Buttons are
+//! laid out left to right, so Tab follows reading order.
 
 use crate::bars;
 use crate::button::PushButton;
@@ -80,17 +79,24 @@ impl Choice {
         self
     }
 
+    fn button(&self) -> PushButton {
+        match self.role {
+            Role::Default => PushButton::primary(&self.label),
+            Role::Cancel | Role::Other => PushButton::secondary(&self.label),
+        }
+    }
+
     /// Draw a choice outside the standard footer, with identical activation
     /// and refusal semantics (for example in a scrolling command list).
     pub fn show(&self, ui: &mut Ui, min_width: f32) -> egui::Response {
+        self.show_button(ui, self.button().min_width(min_width))
+    }
+
+    fn show_button(&self, ui: &mut Ui, button: PushButton) -> egui::Response {
         // Native button activation may consume Enter while drawing, so keep
         // its presence before the button processes keyboard input.
         let enter = self.destructive && ui.input(|i| i.key_pressed(Key::Enter));
-        let button = match self.role {
-            Role::Default => PushButton::primary(&self.label),
-            Role::Cancel | Role::Other => PushButton::secondary(&self.label),
-        };
-        let response = ui.add_enabled(self.enabled, button.min_width(min_width));
+        let response = ui.add_enabled(self.enabled, button);
         ui.ctx()
             .data_mut(|d| d.insert_temp(response.id.with("destructive-enter"), enter));
         if let Some(reason) = &self.disabled_reason {
@@ -112,18 +118,23 @@ impl Choice {
     }
 }
 
-/// `choices` in the order the platform lays them out, as indices into
-/// `choices` (given in the Windows and Linux order).
+/// Choice indices in the platform's reading order.
+// Adapted from craft-libs crates/ui-panels/src/sections/footer.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
 pub fn order(choices: &[Choice], os: OperatingSystem) -> Vec<usize> {
-    let all = 0..choices.len();
-    if os != OperatingSystem::Mac {
-        return all.collect();
-    }
-    let of = |role: Role| all.clone().filter(move |&i| choices[i].role == role);
-    of(Role::Other)
-        .chain(of(Role::Cancel))
-        .chain(of(Role::Default))
-        .collect()
+    let windows = os == OperatingSystem::Windows;
+    let mut indices: Vec<_> = (0..choices.len()).collect();
+    indices.sort_by_key(|&i| {
+        let choice = &choices[i];
+        match (windows, choice.role, choice.destructive) {
+            (true, Role::Default, _) | (false, Role::Other, false) => 0,
+            (false, Role::Default, _) => 3,
+            (_, _, true) => 1,
+            (_, Role::Cancel, false) => 2,
+            (true, Role::Other, false) => 3,
+        }
+    });
+    indices
 }
 
 /// What happened in a dialog this frame.
@@ -298,8 +309,11 @@ impl Dialog {
                 // sizing the body. A small viewport must clamp both bounds:
                 // egui::Resize cannot accept a minimum above its maximum.
                 let body_max = if compact {
-                    let footer =
-                        tokens.dialog_above_buttons as f32 + Chrome::of(ctx).metrics.push_height;
+                    let footer = if choices.is_empty() {
+                        0.0
+                    } else {
+                        tokens.dialog_above_buttons as f32 + Footer::measure(ui, &choices).height()
+                    };
                     let header = title.rect.height()
                         + tokens.dialog_above_rule as f32
                         + tokens.dialog_below_rule as f32;
@@ -385,7 +399,44 @@ impl Dialog {
     }
 }
 
-/// The button row, right-aligned and laid out left to right.
+struct Footer {
+    available: f32,
+    width: f32,
+    row_height: f32,
+    gap: f32,
+    per_line: usize,
+    lines: usize,
+}
+
+impl Footer {
+    fn measure(ui: &Ui, choices: &[Choice]) -> Self {
+        use design::family::button as tokens;
+
+        let density = crate::button::density(ui.ctx());
+        let min = egui::vec2(tokens::DIALOG_MIN_WIDTH, tokens::DIALOG_HEIGHT) * density;
+        let size = choices
+            .iter()
+            .fold(min, |size, choice| size.max(choice.button().size(ui)));
+        let available = ui.available_width().max(0.0);
+        let gap = tokens::DIALOG_GAP * density;
+        let width = size.x.min(available);
+        let per_line = (((available + gap) / (width + gap)).floor() as usize).max(1);
+        Self {
+            available,
+            width,
+            row_height: size.y,
+            gap,
+            per_line,
+            lines: choices.len().div_ceil(per_line),
+        }
+    }
+
+    fn height(&self) -> f32 {
+        self.row_height * self.lines as f32 + self.gap * self.lines.saturating_sub(1) as f32
+    }
+}
+
+/// Equal-width buttons in reading order, with each line aligned to the end.
 fn button_row(
     ui: &mut Ui,
     choices: &[Choice],
@@ -393,42 +444,38 @@ fn button_row(
     buttons: &mut Vec<(usize, egui::Rect)>,
     button_ids: &mut Vec<(usize, Id)>,
 ) -> Option<usize> {
-    let font = crate::fonts::bound(
-        ui.ctx(),
-        crate::fonts::medium(crate::button::push_size_of(ui.ctx())),
-    );
     let ordered = order(choices, os);
-    let widths: Vec<f32> = ordered
-        .iter()
-        .map(|&i| {
-            let galley = ui.painter().layout_no_wrap(
-                choices[i].label.clone(),
-                font.clone(),
-                Color32::PLACEHOLDER,
-            );
-            (galley.size().x + Chrome::of(ui.ctx()).style.button_push_padding as f32)
-                .max(crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_min as f32)
-        })
-        .collect();
-    let total = widths.iter().sum::<f32>()
-        + crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_gap as f32
-            * (widths.len().saturating_sub(1)) as f32;
-    let height = Chrome::of(ui.ctx()).metrics.push_height;
-    let (_, row) = ui.allocate_space(egui::vec2(ui.available_width(), height));
-    // Placed left to right, so focus order is reading order, flush right.
-    let mut x = row.right() - total;
+    let layout = Footer::measure(ui, choices);
+    let Footer {
+        available,
+        width,
+        row_height,
+        gap,
+        per_line,
+        ..
+    } = layout;
+    let (_, footer) = ui.allocate_space(egui::vec2(available, layout.height()));
     let mut chosen = None;
-    for (&index, width) in ordered.iter().zip(&widths) {
-        let choice = &choices[index];
-        let rect = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(*width, height));
-        buttons.push((index, rect));
-        let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        let response = choice.show(&mut cell, *width);
-        button_ids.push((index, response.id));
-        if choice.activated(&cell, &response) {
-            chosen = Some(index);
+    for (row, line) in ordered.chunks(per_line).enumerate() {
+        let total = width * line.len() as f32 + gap * (line.len() - 1) as f32;
+        let mut x = footer.right() - total;
+        let y = footer.top() + row as f32 * (row_height + gap);
+        for &index in line {
+            let choice = &choices[index];
+            let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, row_height));
+            let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            let button = choice.button();
+            if button.width(&cell) > width {
+                cell.set_clip_rect(cell.clip_rect().intersect(rect));
+            }
+            let response = choice.show_button(&mut cell, button.min_width(width).max_width(width));
+            buttons.push((index, response.rect));
+            button_ids.push((index, response.id));
+            if choice.activated(&cell, &response) {
+                chosen = Some(index);
+            }
+            x += width + gap;
         }
-        x += width + crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_gap as f32;
     }
     chosen
 }
@@ -454,13 +501,109 @@ mod tests {
     }
 
     #[test]
-    fn the_default_comes_first_except_on_macos() {
-        assert_eq!(order(&choices(), OperatingSystem::Nix), [0, 1, 2]);
+    fn the_default_comes_first_on_windows() {
+        assert_eq!(order(&choices(), OperatingSystem::Nix), [2, 1, 0]);
         assert_eq!(order(&choices(), OperatingSystem::Windows), [0, 1, 2]);
         assert_eq!(
             order(&choices(), OperatingSystem::Mac),
             [2, 1, 0],
             "alternates, Cancel, then the default"
         );
+    }
+
+    #[test]
+    fn a_destructive_default_still_comes_last_on_linux_and_macos() {
+        let mut choices = choices();
+        choices[0].destructive = true;
+        choices.push(Choice::new("Remove", Role::Other).destructive(true));
+        assert_eq!(order(&choices, OperatingSystem::Nix), [2, 3, 1, 0]);
+        assert_eq!(order(&choices, OperatingSystem::Mac), [2, 3, 1, 0]);
+        assert_eq!(order(&choices, OperatingSystem::Windows), [0, 3, 1, 2]);
+    }
+
+    #[test]
+    fn a_compact_dialog_reserves_every_wrapped_footer_row() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(160.0, 270.0));
+        for frame in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut choices = choices();
+                    choices.push(Choice::new("Discard", Role::Other));
+                    let dialog = Dialog::new(Id::unique("wrapped-footer"), "Confirm")
+                        .buttons(choices)
+                        .show(ui.ctx(), |ui| {
+                            for _ in 0..40 {
+                                ui.label("Body");
+                            }
+                        });
+                    if frame > 0 {
+                        assert_eq!(dialog.buttons.len(), 4);
+                        assert!(
+                            dialog
+                                .buttons
+                                .windows(2)
+                                .all(|pair| pair[0].1.bottom() < pair[1].1.top())
+                        );
+                        let bottom = dialog.buttons.last().unwrap().1.bottom();
+                        assert!(
+                            bottom <= screen.bottom(),
+                            "footer ends at {bottom} in {screen:?}"
+                        );
+                        assert!(dialog.rect.height() <= screen.height(), "{:?}", dialog.rect);
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn footer_and_hit_targets_fit_a_dialog_narrower_than_one_button() {
+        let ctx = Context::default();
+        let mut rects = Vec::new();
+        let mut ids = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(42.0);
+            let left = ui.cursor().left();
+            let choices = [Choice::new("Keep everything unchanged", Role::Default)];
+            button_row(ui, &choices, OperatingSystem::Nix, &mut rects, &mut ids);
+            assert_eq!(rects[0].1.x_range(), egui::Rangef::new(left, left + 42.0));
+            assert!(ui.min_rect().right() <= left + 42.0);
+        });
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(shape.shape, egui::Shape::Text(_))
+                && shape.clip_rect.x_range() == rects[0].1.x_range()
+        }));
+    }
+
+    #[test]
+    fn narrow_footers_keep_equal_buttons_in_reading_order() {
+        use design::family::button as tokens;
+
+        let ctx = Context::default();
+        let mut rects = Vec::new();
+        let mut ids = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(180.0);
+            button_row(ui, &choices(), OperatingSystem::Nix, &mut rects, &mut ids);
+        });
+        output.textures_delta.clear();
+        assert_eq!(
+            rects.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            [2, 1, 0]
+        );
+        let [(_, other), (_, cancel), (_, default)] = rects.as_slice() else {
+            panic!("expected three button rectangles");
+        };
+        assert_eq!(other.width(), tokens::DIALOG_MIN_WIDTH);
+        assert_eq!(other.size(), default.size());
+        assert_eq!(cancel.right(), default.right());
+        assert_eq!(default.top() - cancel.bottom(), tokens::DIALOG_GAP);
     }
 }
