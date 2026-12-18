@@ -1505,17 +1505,25 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
             })
             .sum()
     };
+    let samples = [
+        (toolkit::Icon::Bell, 17.0),
+        (toolkit::Icon::EthernetPort, 2.0),
+    ];
     for scale in [1.0, 1.25, 2.5] {
         for stroke in [1.5, 2.5] {
             let mut widths = Vec::new();
-            for (source, side) in [
+            // Give both scenes the same catalogue icons so we can measure
+            // the same straight edges at their different authored sizes.
+            for (source, side, images) in [
                 (
                     include_str!("../../../../share/scenes/topbar/scene.mix"),
                     16.0,
+                    [("restart", "pw_restart_i"), ("poweroff", "pw_off_i")],
                 ),
                 (
                     include_str!("../../../../share/scenes/panel/scene.mix"),
                     24.0,
+                    [("notes", "st_notes_i"), ("network", "st_net_i")],
                 ),
             ] {
                 let mut desktop = settings::Desktop::default();
@@ -1525,8 +1533,8 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
                 );
                 let mut document = scene::parse(source).unwrap();
                 let model = document.model.as_mut().unwrap();
-                for (role, icon) in [("notes", "bell"), ("network", "ethernet-port")] {
-                    model[role]["icon"] = json!(format!("icon:{icon}"));
+                for ((role, _), (icon, _)) in images.into_iter().zip(samples) {
+                    model[role]["icon"] = json!(format!("icon:{}", icon.name()));
                     model[role]["has_icon"] = json!(true);
                 }
                 let tree = scene::resolve(&document).unwrap();
@@ -1566,7 +1574,7 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
                     output.textures_delta.clear();
                 }
                 let mut measured = Vec::new();
-                for (id, edge) in [("st_notes_i", 17.0), ("st_net_i", 2.0)] {
+                for ((_, id), (icon, edge)) in images.into_iter().zip(samples) {
                     let placed = scene.layout.placed.iter().find(|p| p.id == id).unwrap();
                     assert_eq!(placed.rect.size(), egui::Vec2::splat(side));
                     let crate::images::Asset::Svg(svg) =
@@ -1589,11 +1597,6 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
                         "MEASURED_STROKE {id} logical={side} scale={scale} stroke={stroke} physical_width={width:.3}"
                     );
                     if scale == 2.5 && stroke == 1.5 && side == 24.0 {
-                        let icon = if id == "st_notes_i" {
-                            toolkit::Icon::Bell
-                        } else {
-                            toolkit::Icon::EthernetPort
-                        };
                         let old = crate::images::Svg {
                             id: 0,
                             bytes: toolkit::icons::source(icon, 1.5).into_bytes().into(),

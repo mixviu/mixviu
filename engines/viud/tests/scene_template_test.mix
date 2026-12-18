@@ -566,7 +566,9 @@ $pw.sent = true
 check($models.topbar_power($pw).label == "Restarting…", "sent restart says so")
 $off = $models.topbar_power({label: "Shutdown", icon: "", desk: "desk32", vt: "3", left: 0, sent: false, notice: ""})
 check($off.show_label and $off.label == "Shutdown", "power button without an icon shows its label")
-$topbar_model = json_parse(header(read_file($root .. "/share/scenes/topbar/scene.mix"), "model"))
+$topbar_scene = read_file($root .. "/share/scenes/topbar/scene.mix")
+check(deep_eq(fence($topbar_scene).right.children, ["bus_light", "pw_restart", "pw_off"]), "top bar right row holds the Bus light, restart and shutdown")
+$topbar_model = json_parse(header($topbar_scene, "model"))
 check(deep_eq($models.topbar_bus_activity({}), $topbar_model.bus_activity), "Bus light starts with the idle model")
 check(deep_eq($models.topbar_bus_activity({level: "future", rate: 12}),
   {color: "panel.muted", opacity: 0.55, pulse_hz: 0, tip: {title: "Bus: idle (12 msg/s)"}}), "Bus light falls back to idle for an unknown level")
