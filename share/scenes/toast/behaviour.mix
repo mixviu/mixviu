@@ -31,10 +31,16 @@ fn schedule()
   end
 end
 
--- What to show from the open list: the oldest question, else the passive
--- notification still within its flash. {note, more} or nil.
+-- What to show from the open list: the oldest critical card (a MixViu
+-- question such as a desk restart, `notify --ask`), else the oldest other card
+-- with buttons (an app's new-mail actions), else the passive notification still
+-- within its flash. Cards with buttons from other apps never bury a critical
+-- question under "+N more" (desk4 gold questions timed out three times behind
+-- Thunderbird cards, 2026-12-19). {note, more} or nil.
 fn pick($open, $flash, $now)
   $questions = filter($open, fn($n) = len($n.actions ?? []) > 0 or $n.urgency == "critical")
+  $critical = filter($questions, fn($n) = $n.urgency == "critical")
+  if len($critical) > 0 then return {note: $critical[0], more: len($questions) - 1} end
   if len($questions) > 0 then return {note: $questions[0], more: len($questions) - 1} end
   if $flash != nil and $flash.until > $now then
     for each $n in $open
