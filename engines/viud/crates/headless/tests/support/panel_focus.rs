@@ -317,6 +317,53 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
         owner.state.keyboard_enters, enters,
         "replacement inherited the corner click"
     );
+
+    // A human keyboard grab must neither discard the Agent click nor block
+    // its pin report. The Human keyboard stays on the popup throughout.
+    replacement_role.set_margin(0, 0, 8, 0);
+    replacement.commit();
+    owner.roundtrip();
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
+    hover_panel(&bus, true);
+    owner.roundtrip();
+    assert_eq!(owner.state.pointer_focus.as_ref(), Some(&replacement));
+    let pinned_surface = seats()["human"]["pointer_focus"].clone();
+    assert!(pinned_surface.is_object(), "{pinned_surface}");
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"press"}),
+    );
+    owner.roundtrip();
+    let (popup_surface, popup) = owner.layer_popup_grabbed(&replacement_role, true);
+    owner.roundtrip();
+    assert_eq!(owner.state.keyboard_focus.as_ref(), Some(&popup_surface));
+    let grabbed = seats();
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"agent","output":"headless-0","x":1,"y":719}),
+    );
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"agent","button":"left","action":"click"}),
+    );
+    reporter.call(
+        &bus,
+        "comp.panel.mode",
+        args(json!({"mode":"pinned","seat":"agent"})),
+        0,
+    );
+    let after = seats();
+    assert_eq!(after["agent"]["keyboard_focus"], pinned_surface, "{after}");
+    assert_eq!(
+        after["human"]["keyboard_focus"],
+        grabbed["human"]["keyboard_focus"]
+    );
+    popup.destroy();
+    popup_surface.destroy();
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"release"}),
+    );
 }
 
 #[test]
@@ -456,6 +503,134 @@ fn native_contact_input_invalidates_delayed_corner_focus() {
 }
 
 #[test]
+fn native_contact_input_preserves_pending_pin_focus_on_the_panel() {
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+
+    if !inactive_fixture_available() {
+        return;
+    }
+    let bus = Bus::start("panel-contact-preservation");
+    let mut process = process::spawn_agent_transitions("panel-contact-preservation", &bus.url);
+    let mut prior = Pattern::named(connect(&mut process), "contact-prior", false);
+    prior.wait_callback(0);
+    let mut panel = TestClient::new(connect(&mut process));
+    roundtrip(&mut panel);
+    panel.bind_globals();
+    panel.bind_tablet();
+    panel.bind_touch(0);
+    panel.bind_keyboards();
+    let surface = panel.create_surface();
+    let layer = panel.layer(&surface, "viu-panel-bottom");
+    layer.set_anchor(Anchor::Bottom);
+    layer.set_size(400, 40);
+    layer.set_exclusive_zone(-1);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    panel.commit(&surface);
+    pump(&mut panel, |c| !c.state.layer_configures.is_empty());
+    panel.attach(&surface, 400, 40);
+    roundtrip(&mut panel);
+    bus.ready();
+    activate_panel_fixture(&process);
+    let prior_row = bus.window_for("contact-prior", &mut [&mut prior]);
+    bus.call(
+        "comp.window.focus",
+        place_args(&prior_row, json!({"raise":true})),
+    );
+    let focus = || {
+        bus.call("comp.props.get", json!({"path":"input.seats"}))["human"]["keyboard_focus"].clone()
+    };
+    let before = focus();
+    assert!(before.is_object(), "{before}");
+    let reporter = Reporter::named(&bus, "panel-preservation-reporter");
+    let args = |extra: Value| {
+        let mut args = json!({"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        args
+    };
+    let sample = |action, name, panel: &mut TestClient| {
+        // Inside the bottom layer and well away from either hot corner.
+        let [x0, x1] = 640u16.to_le_bytes();
+        let [y0, y1] = 700u16.to_le_bytes();
+        expect_fixture_ack(&process, &[b'Y', action, x0, x1, y0, y1], name);
+        roundtrip(panel);
+    };
+
+    for (action, name) in [
+        (b'm', "tracked touch motion on the panel"),
+        (b'h', "below-threshold pen axis on the panel"),
+        (b'u', "pressure-derived pen up on the panel"),
+    ] {
+        reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
+        match action {
+            b'm' => {
+                sample(b't', "touch down on the panel", &mut panel);
+                assert_eq!(panel.state.touch_focus.as_ref(), Some(&surface));
+            }
+            b'h' => {
+                sample(b'p', "pen proximity on the panel", &mut panel);
+                assert_ne!(panel.state.tablet.proximity_serial, 0);
+            }
+            b'u' => {
+                sample(b'd', "pen down on the panel", &mut panel);
+                assert!(matches!(panel.state.tablet.tips.as_slice(), [(_, true)]));
+            }
+            _ => {}
+        }
+        // The contact start can focus an OnDemand layer. Start the corner
+        // sequence with the keyboard back on the application.
+        bus.call(
+            "comp.window.focus",
+            place_args(&prior_row, json!({"raise":true})),
+        );
+        for (x, y) in [(600, 100), (1, 719)] {
+            bus.call(
+                "comp.input.pointer.move",
+                json!({"seat":"human","output":"headless-0","x":x,"y":y}),
+            );
+        }
+        bus.call(
+            "comp.input.pointer.button",
+            json!({"seat":"human","button":"left","action":"click"}),
+        );
+        sample(action, name, &mut panel);
+        match action {
+            b'm' => assert_eq!(panel.state.touch_motions, 1),
+            b'h' => {
+                assert!(
+                    panel
+                        .state
+                        .tablet
+                        .pressure
+                        .is_some_and(|pressure| pressure > 0)
+                );
+                assert!(panel.state.tablet.tips.is_empty());
+            }
+            b'u' => assert!(matches!(
+                panel.state.tablet.tips.as_slice(),
+                [(_, true), (_, false)]
+            )),
+            _ => unreachable!(),
+        }
+        assert_eq!(focus(), before, "{name} changed focus before the pin");
+        reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned"})), 0);
+        let keys = panel.state.keys.len();
+        bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+        roundtrip(&mut panel);
+        assert!(
+            panel.state.keys.len() > keys,
+            "pin after {name} did not grant the keyboard"
+        );
+        reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+        assert_eq!(focus(), before, "release after {name} lost the prior focus");
+        if action == b'm' {
+            sample(b'e', "touch up", &mut panel);
+        }
+    }
+}
+
+#[test]
 fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     if !inactive_fixture_available() {
         return;
@@ -529,8 +704,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     owner.pump();
-    // Same-surface physical motion must not revive old enter authority after
-    // the user typed elsewhere. Fresh enter and click remain deliberate input.
+    // Physical motion must not revive authority after the user typed elsewhere.
     let pointer = owner.state.pointer_focus.clone();
     physical_input(
         &bus,
@@ -560,8 +734,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         Some(&surface),
         "physical enter missed the panel"
     );
-    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
-    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     hover_panel(&bus, true);
     let fresh_top = bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner]);
     bus.call(
