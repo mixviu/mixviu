@@ -743,8 +743,11 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     }
                     let hint = port_text(&node, "placeholder");
                     let response = if let Some(rows) = field_rows(&node) {
+                        child.set_clip_rect(rect.intersect(child.clip_rect()));
                         let edit = toolkit::field::text_edit(&mut text, hint, rect.width())
                             .id(field)
+                            .body_font(font(styles.ui.size, false, false))
+                            .interactive(child.is_enabled())
                             .password(flag(&node, "password"))
                             .search(flag(&node, "search"))
                             .invalid(flag(&node, "invalid"));
@@ -757,6 +760,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     } else {
                         let edit = egui::TextEdit::singleline(&mut text)
                             .id(field)
+                            .interactive(child.is_enabled())
                             .hint_text(hint)
                             .password(flag(&node, "password"))
                             .font(font(styles.ui.size, false, false))
@@ -767,7 +771,8 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     if response.changed() {
                         emit.push(SceneMessage::Input(Arc::clone(&route), key, text.clone()));
                     }
-                    if response.lost_focus()
+                    if response.enabled()
+                        && response.lost_focus()
                         && ui.ctx().input(|input| input.key_pressed(egui::Key::Enter))
                     {
                         emit.push(SceneMessage::Submit(route, text));

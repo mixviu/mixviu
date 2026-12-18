@@ -976,7 +976,7 @@ fn leaf_size(
             width: 160.0,
             height: rows.map_or_else(
                 || line(false, styles.ui.size) + 8.0,
-                design::text_field::height,
+                |rows| toolkit::field::text_height(styles.ui.size, rows),
             ),
         },
         Leaf::Toggle { label } => {
