@@ -16,6 +16,7 @@
 //! | [`MEDIUM`] | Inter at the `ui` weight + 100 (emphasis, selected rows) |
 //! | [`HEADING`] | Inter at the `ui_display` role's weight |
 //! | `Monospace` | JetBrains Mono |
+//! | `mono-medium` | JetBrains Mono Medium |
 //!
 //! Each named family falls back to the proportional stack, so a missing glyph
 //! still renders through egui's own fallbacks.
@@ -27,6 +28,7 @@ pub mod optional;
 
 /// The named family for emphasised body text.
 pub const MEDIUM: &str = "medium";
+const MONO_MEDIUM: &str = "mono-medium";
 
 /// The named family for headings.
 pub const HEADING: &str = "heading";
@@ -65,6 +67,7 @@ pub fn definitions(theme: &Theme) -> FontDefinitions {
         .entry(FontFamily::Monospace)
         .or_default()
         .insert(0, mono);
+    register_mono_medium(&mut fonts);
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     for (family, primary) in [(MEDIUM, medium), (HEADING, heading)] {
         let mut stack = vec![primary];
@@ -88,6 +91,11 @@ pub fn definitions(theme: &Theme) -> FontDefinitions {
             display,
         ),
         (design::TypographyRole::Mono, FontFamily::Monospace, 400),
+        (
+            design::TypographyRole::Mono,
+            FontFamily::Name(MONO_MEDIUM.into()),
+            500,
+        ),
     ] {
         let record = design::active_typography(Some(theme.typography()), role);
         let name = if role == design::TypographyRole::Mono {
@@ -112,6 +120,24 @@ pub fn install(ctx: &egui::Context, theme: &Theme) {
 /// Emphasised body text at `size`.
 pub fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(MEDIUM.into()))
+}
+
+/// Emphasised monospace text at `size`.
+pub fn mono_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(MONO_MEDIUM.into()))
+}
+
+/// Install the embedded Medium weight with the context's monospace fallbacks.
+pub fn register_mono_medium(fonts: &mut FontDefinitions) {
+    let (name, bytes) = ::fonts::mono_face(500);
+    fonts
+        .font_data
+        .insert(name.into(), Arc::new(FontData::from_static(bytes)));
+    let mut stack = fonts.families[&FontFamily::Monospace].clone();
+    stack.insert(0, name.into());
+    fonts
+        .families
+        .insert(FontFamily::Name(MONO_MEDIUM.into()), stack);
 }
 
 /// `font`, or the same size in the proportional family while `font`'s

@@ -64,6 +64,7 @@ struct MeasurementKey {
     fonts: Vec<FontId>,
     generation: u64,
     scale: f32,
+    density: Option<f64>,
 }
 
 struct MeasurementInputs<'a> {
@@ -71,6 +72,7 @@ struct MeasurementInputs<'a> {
     fonts: &'a [FontId],
     generation: u64,
     scale: f32,
+    density: Option<f64>,
 }
 
 #[derive(Default)]
@@ -91,6 +93,7 @@ impl ColumnMeasurements {
         if !self.key.as_ref().is_some_and(|key| {
             key.generation == input.generation
                 && key.scale == input.scale
+                && key.density == input.density
                 && key.fonts == input.fonts
                 && &key.column == input.column
         }) {
@@ -103,6 +106,7 @@ impl ColumnMeasurements {
                 fonts: input.fonts.to_vec(),
                 generation: input.generation,
                 scale: input.scale,
+                density: input.density,
             });
         }
         let mut count = 0;
@@ -172,6 +176,7 @@ fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize)
         fonts: &fonts,
         generation: font_generation(ui),
         scale: ui.ctx().pixels_per_point(),
+        density: None,
     };
     let cache_id = Id::unique((ui.ctx().viewport_id(), id, index, "sample-width"));
     let width = column_cache(ui, cache_id)
@@ -252,6 +257,78 @@ fn native_table_state(value: &Value) -> Result<toolkit::datatable::TableState, S
 #[cfg(test)]
 mod numeric_state_tests {
     use super::*;
+
+    #[test]
+    fn collection_review_outline_label_can_be_mono_and_bold() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for row in [
+                json!({"cells":["Regular mono"],"mono":true}),
+                json!({"cells":["Bold mono"],"mono":true,"bold":true}),
+                json!({"cells":["Strong mono"],"mono":true,"strong":true}),
+            ] {
+                paint_outline_row(ui, &row, false, OutlineRow::Tree);
+            }
+        });
+        for (label, face) in [
+            ("Regular mono", FontId::monospace(12.0).family),
+            ("Bold mono", toolkit::fonts::mono_medium(12.0).family),
+            ("Strong mono", toolkit::fonts::mono_medium(12.0).family),
+        ] {
+            assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.job.text == label
+                    && text.galley.job.sections[0].format.font_id.family == face
+            )), "{label}");
+        }
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.fonts(|fonts| {
+                let family = toolkit::fonts::mono_medium(12.0).family;
+                assert_eq!(fonts.definitions().families[&family][0], ::fonts::mono_face(500).0);
+            });
+        }).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn collection_review_busy_table_does_not_paint_empty_text() {
+        let ctx = egui::Context::default();
+        let widget = Widget::new("files", "tree-table", "", json!({}));
+        for busy in [true, false] {
+            let value = json!({"columns":[{"id":"name","label":"Name"}],
+                "rows":[],"empty":"Test empty message","busy":busy});
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+            });
+            let painted = out.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.job.text == "Test empty message"));
+            assert_eq!(painted, !busy);
+        }
+    }
+
+    #[test]
+    fn collection_review_column_cache_remeasures_after_density_change() {
+        let ctx = egui::Context::default();
+        let value = json!({"columns":[{"label":"Name"},{"label":"Metadata column"}],
+            "rows":[{"cells":["Name","Sample metadata"]}]});
+        let mut compact = 0.0;
+        for (density, expect_layout) in [(1.0, true), (1.0, false), (1.2, true), (1.2, false)] {
+            if toolkit::ui_scale::of(&ctx).density != density || compact == 0.0 {
+                toolkit::install(&ctx, &toolkit::Theme::embedded().with_ui(
+                    toolkit::ui_scale::CommonUi { density, ..Default::default() },
+                ));
+            }
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                WIDTH_LAYOUTS.set(0);
+                let width = widths(ui, "files", &value, 1.0)[1];
+                assert_eq!(WIDTH_LAYOUTS.get(), if expect_layout {3} else {0});
+                if density == 1.0 {
+                    compact = width;
+                } else {
+                    assert!(width > compact);
+                }
+            }).drop_without_applying_deltas();
+        }
+    }
 
     #[test]
     fn scroll_body_is_a_labelled_table_in_the_drive_tree() {
@@ -863,6 +940,7 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
     let columns = value["columns"].as_array().expect("validated columns");
     let rows = table_rows(value);
     let metrics = toolkit::collection::metrics(ui);
+    let density = toolkit::ui_scale::of(ui.ctx()).density;
     let body = toolkit::collection::font(ui, metrics.caption * metadata_scale);
     let small = toolkit::collection::font(ui, metrics.header);
     let generation = font_generation(ui);
@@ -874,6 +952,7 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
             fonts: &fonts,
             generation,
             scale: ui.ctx().pixels_per_point(),
+            density: Some(density),
         };
         let cache_id = Id::unique((ui.ctx().viewport_id(), id, i, "column-widths"));
         let label = text(column, "label");
@@ -1100,7 +1179,8 @@ pub(crate) fn draw(
                 let painter=ui.painter_at(rect);
                 collection::row_surface(ui, rect, is_selected, response.hovered());
                 if row["branch"]==true && response.dnd_hover_payload::<DragRows>().is_some_and(|drag|drag.source!=*id) {
-                    painter.rect_stroke(rect.shrink(1.0),2.0,egui::Stroke::new(1.5,ui.visuals().selection.stroke.color),egui::StrokeKind::Inside);
+                    let ink = toolkit::chrome::Chrome::of(ui.ctx()).palette.menu_highlight_text;
+                    painter.rect_stroke(rect.shrink(1.0),2.0,egui::Stroke::new(1.5,ink),egui::StrokeKind::Inside);
                 }
                 if focused(value,row)&&value["active"]==true{
                     collection::focus(ui, rect, design::collection::ROW_RADIUS);
@@ -1148,7 +1228,7 @@ pub(crate) fn draw(
                 response.context_menu(|ui|context(ui,&value["context"],&row["key"],id,geometry,events));
             }
         });
-        if rows.is_empty() {
+        if rows.is_empty() && value["busy"] != true {
             collection::empty(ui, body, value["empty"].as_str().unwrap_or("No items"), metrics);
         }
         drop_target(ui,&background,text(value,"key"),id,events);
@@ -1569,7 +1649,7 @@ fn draw_outline(
 }
 
 fn outline_empty(ui: &mut Ui, value: &Value, empty: bool, fallback: &str) {
-    if empty {
+    if empty && value["busy"] != true {
         let text = value["empty"].as_str().unwrap_or(fallback);
         let metrics = toolkit::collection::metrics(ui);
         let (rect, _) =
@@ -1643,10 +1723,20 @@ fn paint_outline_row(
     let muted = row["weak"] == true;
     let size = if muted { metrics.caption } else { metrics.body };
     let mut font = collection::font(ui, size);
-    if row["mono"] == true {
+    let mono = row["mono"] == true;
+    if mono {
         font.family = TextStyle::Monospace.resolve(ui.style()).family;
-    } else if row["bold"] == true || row["strong"] == true {
-        font = toolkit::fonts::bound(ui.ctx(), toolkit::fonts::medium(font.size));
+    }
+    if row["bold"] == true || row["strong"] == true {
+        font = toolkit::fonts::bound_or(
+            ui.ctx(),
+            if mono {
+                toolkit::fonts::mono_medium(font.size)
+            } else {
+                toolkit::fonts::medium(font.size)
+            },
+            font.family,
+        );
     }
     let tail = match kind {
         OutlineRow::Counted => crate::widgets::whole(&row["count"])
