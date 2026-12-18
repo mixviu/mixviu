@@ -51,6 +51,7 @@
 use std::sync::Arc;
 
 use mail_parser::MessageParser;
+use mail_parser::parsers::message::ParseError;
 use mds::{Flags, Tags};
 
 use crate::imap::mailbox_name::{ResolveResult, resolve};
@@ -200,7 +201,8 @@ pub async fn handle_many(
         let body = if body.contains(&0) {
             match normalise_binary_message(&body) {
                 Ok(body) => body,
-                Err(()) => {
+                Err(BinaryError::MimeLimit) => return mime_limit(tag),
+                Err(BinaryError::CannotEncode) => {
                     return tagged(
                         tag,
                         Status::No,
@@ -212,8 +214,12 @@ pub async fn handle_many(
         } else {
             body
         };
-        let Some(parsed) = MessageParser::default().parse(&body) else {
-            return tagged(tag, Status::No, Some("PARSE"), "message body not parseable");
+        let parsed = match MessageParser::default().parse_checked(&body) {
+            Ok(parsed) => parsed,
+            Err(ParseError::MimeLimit) => return mime_limit(tag),
+            Err(ParseError::NoMessage) => {
+                return tagged(tag, Status::No, Some("PARSE"), "message body not parseable");
+            }
         };
         let envelope = build_envelope(&parsed);
         let in_reply_to = extract_in_reply_to(&parsed);
@@ -268,14 +274,28 @@ pub async fn handle_many(
     }
 }
 
+fn mime_limit(tag: &str) -> String {
+    tagged(
+        tag,
+        Status::No,
+        Some("LIMIT"),
+        crate::attachments::MIME_PARSER_LIMIT,
+    )
+}
+
+enum BinaryError {
+    MimeLimit,
+    CannotEncode,
+}
+
 /// BODY fetches are ordinary IMAP strings, which cannot contain NUL. RFC 3516
 /// permits changing the transfer encoding during binary APPEND. Encode raw
 /// binary leaf bodies without changing their decoded octets or other headers.
-fn normalise_binary_message(raw: &[u8]) -> Result<Vec<u8>, ()> {
+fn normalise_binary_message(raw: &[u8]) -> Result<Vec<u8>, BinaryError> {
     normalise_binary_message_at_depth(raw, 0)
 }
 
-fn normalise_binary_message_at_depth(raw: &[u8], depth: usize) -> Result<Vec<u8>, ()> {
+fn normalise_binary_message_at_depth(raw: &[u8], depth: usize) -> Result<Vec<u8>, BinaryError> {
     use base64::Engine;
     use mail_parser::{MimeHeaders, PartType};
     if !raw.contains(&0) {
@@ -283,20 +303,29 @@ fn normalise_binary_message_at_depth(raw: &[u8], depth: usize) -> Result<Vec<u8>
     }
     // Reparsing an embedded message resets mail_parser's own nesting budget.
     // Keep one budget across the complete APPEND normalisation.
-    if depth >= 64 {
-        return Err(());
+    if depth >= crate::attachments::MAX_DEPTH {
+        return Err(BinaryError::MimeLimit);
     }
-    let message = MessageParser::default().parse(raw).ok_or(())?;
+    let message = MessageParser::default()
+        .parse_checked(raw)
+        .map_err(|error| match error {
+            ParseError::MimeLimit => BinaryError::MimeLimit,
+            ParseError::NoMessage => BinaryError::CannotEncode,
+        })?;
     let mut replacements: Vec<(usize, usize, Vec<u8>)> = Vec::new();
     for part in &message.parts {
         let header_start = part.offset_header as usize;
         let body_start = part.offset_body as usize;
         let body_end = part.offset_end as usize;
-        let header = raw.get(header_start..body_start).ok_or(())?;
+        let header = raw
+            .get(header_start..body_start)
+            .ok_or(BinaryError::CannotEncode)?;
         if header.contains(&0) {
-            return Err(());
+            return Err(BinaryError::CannotEncode);
         }
-        let data = raw.get(body_start..body_end).ok_or(())?;
+        let data = raw
+            .get(body_start..body_end)
+            .ok_or(BinaryError::CannotEncode)?;
         if !data.contains(&0) {
             continue;
         }
@@ -305,7 +334,7 @@ fn normalise_binary_message_at_depth(raw: &[u8], depth: usize) -> Result<Vec<u8>
             .iter()
             .any(|s| s.eq_ignore_ascii_case(encoding))
         {
-            return Err(());
+            return Err(BinaryError::CannotEncode);
         }
         let (cte, data) = match &part.body {
             PartType::Multipart(_) => continue,
@@ -333,7 +362,7 @@ fn normalise_binary_message_at_depth(raw: &[u8], depth: usize) -> Result<Vec<u8>
                 let start = field.offset_field as usize;
                 let mut end = field.offset_end as usize;
                 if start < cursor || end > body_start {
-                    return Err(());
+                    return Err(BinaryError::CannotEncode);
                 }
                 while end < body_start && matches!(raw[end], b'\r' | b'\n') {
                     end += 1;
@@ -360,7 +389,7 @@ fn normalise_binary_message_at_depth(raw: &[u8], depth: usize) -> Result<Vec<u8>
     let mut cursor = 0;
     for (start, end, bytes) in replacements {
         if start < cursor || end < start {
-            return Err(());
+            return Err(BinaryError::CannotEncode);
         }
         output.extend_from_slice(&raw[cursor..start]);
         output.extend_from_slice(&bytes);
@@ -368,7 +397,7 @@ fn normalise_binary_message_at_depth(raw: &[u8], depth: usize) -> Result<Vec<u8>
     }
     output.extend_from_slice(&raw[cursor..]);
     if output.contains(&0) {
-        return Err(());
+        return Err(BinaryError::CannotEncode);
     }
     Ok(output)
 }

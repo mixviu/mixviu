@@ -147,9 +147,11 @@ pub fn mailbox_addresses(addr: &str) -> Vec<String> {
     addresses
 }
 
-pub fn utf8_headers(data: &[u8]) -> bool {
+fn utf8_headers(data: &[u8]) -> Result<bool, mail_parser::parsers::message::ParseError> {
+    use mail_parser::parsers::message::ParseError;
+
     if data.is_ascii() {
-        return false;
+        return Ok(false);
     }
     let end = data
         .windows(4)
@@ -159,12 +161,14 @@ pub fn utf8_headers(data: &[u8]) -> bool {
         .min()
         .unwrap_or(data.len());
     if !data[..end].is_ascii() {
-        return true;
+        return Ok(true);
     }
     // RFC 6531 section 3.6 includes MIME part headers. Body text alone
     // requires 8BITMIME, while a raw UTF-8 MIME header requires SMTPUTF8.
-    let Some(message) = mail_parser::MessageParser::default().parse(data) else {
-        return false;
+    let message = match mail_parser::MessageParser::default().parse_checked(data) {
+        Ok(message) => message,
+        Err(ParseError::NoMessage) => return Ok(false),
+        Err(error) => return Err(error),
     };
     let mut pending = vec![&message];
     while let Some(message) = pending.pop() {
@@ -174,7 +178,7 @@ pub fn utf8_headers(data: &[u8]) -> bool {
                 .get(part.offset_header as usize..part.offset_body as usize)
                 .is_some_and(|header| !header.is_ascii())
             {
-                return true;
+                return Ok(true);
             }
             if part.encoding == mail_parser::Encoding::None
                 && let mail_parser::PartType::Message(inner) = &part.body
@@ -183,11 +187,18 @@ pub fn utf8_headers(data: &[u8]) -> bool {
             }
         }
     }
-    false
+    Ok(false)
 }
 
-pub fn needs_smtputf8(from: &str, recipients: &[&String], data: &[u8]) -> bool {
-    !from.is_ascii() || recipients.iter().any(|addr| !addr.is_ascii()) || utf8_headers(data)
+pub fn needs_smtputf8(
+    from: &str,
+    recipients: &[&String],
+    data: &[u8],
+) -> Result<bool, mail_parser::parsers::message::ParseError> {
+    if !from.is_ascii() || recipients.iter().any(|addr| !addr.is_ascii()) {
+        return Ok(true);
+    }
+    utf8_headers(data)
 }
 
 pub fn has_extension(ehlo: &str, name: &str) -> bool {
