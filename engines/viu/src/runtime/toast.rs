@@ -3,6 +3,77 @@
 use super::*;
 
 const MARGIN: i32 = 16;
+const NOTES_FADE: Duration = Duration::from_millis(200);
+
+pub(super) struct NotesReveal {
+    note_id: u64,
+    requested: Instant,
+    ready: Option<Instant>,
+}
+
+pub(super) fn begin_handover(state: &mut State, output: &str) {
+    let Some(seat) = state.store.toast_seat().filter(|seat| {
+        seat.scene == "toast"
+            && (seat.output == output || seat.output == comp_model::snapshot::output_key(output))
+    }) else {
+        return;
+    };
+    if let Some(note_id) = state
+        .store
+        .scene(&seat.scene)
+        .and_then(|entry| entry.tree().model["id"].as_u64())
+        .filter(|id| *id > 0)
+    {
+        state.notes_reveals.insert(
+            output.into(),
+            NotesReveal {
+                note_id,
+                requested: Instant::now(),
+                ready: None,
+            },
+        );
+    }
+}
+
+pub(super) fn advance_handover(state: &mut State, output: &str, ctx: &egui::Context) {
+    let Some(snap) = state.notes_motion(output) else {
+        state.notes_reveals.remove(output);
+        return;
+    };
+    let Some(fade) = state.notes_reveals.get_mut(output) else {
+        return;
+    };
+    if fade.ready.is_none() && snap.target_fraction > 0.0 {
+        let first_id = state
+            .store
+            .scene("notes")
+            .and_then(|entry| entry.tree().model["rows"][0]["id"].as_str())
+            .and_then(|id| id.parse().ok());
+        // Give the Mix behaviour time to place the toast's notification at
+        // the top. The panel can still open if the notification has vanished.
+        if first_id == Some(fade.note_id) || fade.requested.elapsed() >= Duration::from_millis(300)
+        {
+            fade.ready = Some(Instant::now());
+        }
+    }
+    if fade.ready.is_some_and(|start| start.elapsed() >= NOTES_FADE) {
+        state.notes_reveals.remove(output);
+    } else {
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+}
+
+pub(super) fn notes_fraction(state: &State, output: &str, snap: &edges::PanelSnapshot) -> f32 {
+    state
+        .notes_reveals
+        .get(output)
+        .map_or(snap.visible_fraction, |fade| {
+            let progress = fade.ready.map_or(0.0, |start| {
+                start.elapsed().as_secs_f32() / NOTES_FADE.as_secs_f32()
+            });
+            progress.min(snap.visible_fraction)
+        })
+}
 
 #[derive(Clone)]
 struct Card {
@@ -141,7 +212,7 @@ impl LayerProgram for ToastProgram {
                 .is_none_or(|card| card.name == "toast")
         });
         let absorbing = notes.is_some_and(|snap| snap.target_fraction > 0.0);
-        let fraction = notes.map_or(0.0, |snap| snap.visible_fraction);
+        let fraction = notes.map_or(0.0, |snap| notes_fraction(&state, output, &snap));
         if absorbing {
             handover.returning = None;
             if fraction == 1.0 {
@@ -173,7 +244,7 @@ impl LayerProgram for ToastProgram {
             }
         }
         if handover.returning.is_some()
-            || notes.is_some_and(|snap| snap.visible_fraction != snap.target_fraction)
+            || notes.is_some_and(|snap| fraction != snap.target_fraction)
         {
             ctx.request_repaint_after(Duration::from_millis(16));
         }

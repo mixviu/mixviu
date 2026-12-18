@@ -227,6 +227,7 @@ struct State {
     selected: BTreeMap<Key, String>,
     holds: BTreeMap<Key, PanelHold>,
     closing_notes: BTreeSet<String>,
+    notes_reveals: BTreeMap<String, toast::NotesReveal>,
     errors: BTreeMap<String, String>,
     bus_wake: Arc<tokio::sync::Notify>,
 }
@@ -305,6 +306,7 @@ impl State {
             selected: BTreeMap::new(),
             holds: BTreeMap::new(),
             closing_notes: BTreeSet::new(),
+            notes_reveals: BTreeMap::new(),
             errors: BTreeMap::new(),
             bus_wake: Arc::new(tokio::sync::Notify::new()),
             preferences: crate::preferences::Preferences::prepare(&settings::view::Panels::of(
@@ -440,10 +442,18 @@ impl State {
         self.input_at(output, edge, input, None);
     }
     fn input_at(&mut self, output: &str, edge: &str, input: PanelInput, revision: Option<&Value>) {
-        let before = self.panel(output, edge).snapshot().mode;
+        let before = self.panel(output, edge).snapshot();
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
-        let after = self.panel(output, edge).snapshot().mode;
+        let after = self.panel(output, edge).snapshot();
+        if edge == "right"
+            && before.target_fraction == 0.0
+            && after.target_fraction > 0.0
+            && self.notes_selected(output)
+        {
+            toast::begin_handover(self, output);
+        }
+        let (before, after) = (before.mode, after.mode);
         if before != after {
             self.panel_seats
                 .insert((output.into(), edge.into()), "human".into());
@@ -735,6 +745,9 @@ impl LayerProgram for Program {
         if edge == edges::Edge::Right && (!snap.mapped || snap.target_fraction > 0.0) {
             state.closing_notes.remove(output);
         }
+        if edge == edges::Edge::Right {
+            toast::advance_handover(&mut state, output, ctx);
+        }
         let layout = state.panel_layout(output, edge, &snap, has_content);
         if !side && before_inset != state.bar_inset(output, edge, false) {
             state.wake();
@@ -796,7 +809,9 @@ impl LayerProgram for Program {
         }
         LayerPresentation {
             keyboard_request: None,
-            input_passthrough: false,
+            input_passthrough: edge == edges::Edge::Right
+                && state.notes_selected(output)
+                && toast::notes_fraction(&state, output, &snap) < 1.0,
             input_regions: None,
             visible: has_content && snap.mapped,
             exclusive_zone: Some(layout.exclusive_zone),
@@ -833,7 +848,9 @@ impl LayerProgram for Program {
                 if self.edge == "right" {
                     state
                         .notes_motion(&output)
-                        .map_or(1.0, |snap| (snap.visible_fraction * 2.0).min(1.0))
+                        .map_or(1.0, |snap| {
+                            (toast::notes_fraction(&state, &output, &snap) * 2.0).min(1.0)
+                        })
                 } else {
                     1.0
                 },
@@ -2240,6 +2257,7 @@ fn dispatch_inner(
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             }
             let mut dismiss = false;
+            let was_notes = edge == "right" && shared.notes_selected(&output);
             if held {
                 if let Some(page) = page.and_then(Value::as_str)
                     && !shared.page_order(&output, edge).iter().any(|p| p == page)
@@ -2291,6 +2309,14 @@ fn dispatch_inner(
                     PanelInput::Hold(held)
                 },
             );
+            if held
+                && !was_notes
+                && edge == "right"
+                && shared.notes_selected(&output)
+                && !shared.notes_reveals.contains_key(&output)
+            {
+                toast::begin_handover(shared, &output);
+            }
             let id = resolved.as_deref().unwrap();
             let mut snapshot = shared.panel_snapshot(id);
             let row = snapshot["panels"][edge].as_object().unwrap().clone();
