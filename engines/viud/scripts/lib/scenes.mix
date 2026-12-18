@@ -1882,11 +1882,18 @@ fn drive_popups($s)
 end
 
 fn drive_popups_inner($s)
+  for each $edge in keys($s.holds)
+    $h = $s.holds[$edge]
+    if $h.name != $s.open then
+      $s = hold_command($s, $edge, false, nil)
+      $s.holds = delete($s.holds, $edge)
+    end
+  end
   -- Recovery records survive loader/host restarts. Restore saved state only
   -- while the edge still selects our page; never hide another owner's page.
   for each $edge in keys($s.desired.recovery)
     $r = $s.desired.recovery[$edge]
-    if $r.phase == "failed" then continue end
+    if $r.phase == "failed" or $s.holds[$edge] != nil then continue end
     $p = $s.panels[$edge]
     if $p == nil then continue end
     $previous = $r.previous ?? $r.page
@@ -1916,13 +1923,6 @@ fn drive_popups_inner($s)
     if $p.page == $previous and $p.mode == $r.mode then
       $s.desired.recovery = delete($s.desired.recovery, $edge)
       $s = persist($s)
-    end
-  end
-  for each $edge in keys($s.holds)
-    $h = $s.holds[$edge]
-    if $h.name != $s.open then
-      $s = hold_command($s, $edge, false, nil)
-      $s.holds = delete($s.holds, $edge)
     end
   end
   if $s.open == nil then return $s end
