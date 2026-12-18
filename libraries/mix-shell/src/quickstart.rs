@@ -19,7 +19,7 @@ pub(super) fn run(args: &[String], no_prelude: bool) -> i32 {
     super::warn_trailing_flag_args(args, mix::parse_script_header(SCRIPT).version_flag_script);
     super::run_source(
         SCRIPT,
-        Some("<mix-static try>"),
+        Some("<mixit try>"),
         args,
         no_prelude,
         Some(provenance),

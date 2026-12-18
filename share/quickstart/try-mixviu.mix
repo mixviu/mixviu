@@ -15,7 +15,7 @@ catch $message,$error
   if $error.code != "NAME_UNDEFINED" then raise($error.code,$message) end
 end
 $entry = if $bootstrap_exe != nil then "try" else "try-mixviu.mix" end
-$trial_command = "sudo ./mix-static " .. $entry
+$trial_command = "sudo ./mixit " .. $entry
 
 -- The guest's own `mix` user. Its home exists only inside the nspawn guest
 -- root; it is never a host or operator path.
@@ -133,7 +133,7 @@ end
 fn show_scale($scale,$version,$source,$headless,$restart,$entrypoint)
   print("  Output scale " .. to_string($scale.value) .. " (" .. $scale.note .. ")")
   if $scale.fallback ?? false then
-    $command = "sudo ./mix-static " .. $entrypoint .. " --version " .. shell_quote($version)
+    $command = "sudo ./mixit " .. $entrypoint .. " --version " .. shell_quote($version)
     if $source != nil then $command = $command .. " --release-dir " .. shell_quote($source.dir) .. " --trust-file " .. shell_quote($source.trust) end
     if $headless then $command = $command .. " --headless-host" end
     print("  To set a scale, run " .. $command .. " --scale 2.5 start")
@@ -341,7 +341,7 @@ end
 fn check_signer($path,$published,$embedded=nil)
   $hint = "Inspect " .. shell_quote($path) .. " with cat -- " .. shell_quote($path) .. "; follow docs/install.md to obtain the correct trust file"
   if $embedded != nil then
-    $hint = "Download the current mix-static from the MixViu release"
+    $hint = "Download the current mixit from the MixViu release"
   elif not is_file($path) then refuse("TRUST",$hint) end
   $rows = filter(map(lines($embedded ?? read_file($path)),fn($l)=trim($l)),fn($l)=$l != "" and not starts_with($l,"#"))
   if len($rows) != 1 or not re_match($rows[0], '^release@mixviu namespaces="mixviu-release" ssh-ed25519 [A-Za-z0-9+/]+={0,2}$') then
@@ -451,7 +451,7 @@ fn verify_bootstrap_release($p,$version,$key,$download)
   try
     check_release_signature($path,$trust,$current)
   catch $message,$error
-    refuse("SIGNATURE",$message .. ". Download the current mix-static and use a release signed by a trusted key")
+    refuse("SIGNATURE",$message .. ". Download the current mixit and use a release signed by a trusted key")
   end
   return {trust:$trust,revoked:$revoked,metadata:$path}
 end
@@ -1291,7 +1291,7 @@ fn test_bootstrap_revocation($base)
         if stat($verification.metadata($file)).perm != 0o600 then raise("TEST","staged bootstrap permissions for " .. $file) end
       end
     catch $message,$error
-      if $error.code != "QUICKSTART_REFUSAL" or not starts_with($message,"SIGNATURE:") or not contains($message,"Download the current mix-static") then
+      if $error.code != "QUICKSTART_REFUSAL" or not starts_with($message,"SIGNATURE:") or not contains($message,"Download the current mixit") then
         raise($error.code,$message)
       end
       $blocked = true
@@ -1408,7 +1408,7 @@ try
       end
     else
       $bad = run_argv(concat($cli,["--dry-run","stop"]),{timeout:5})
-      if $bad.exit_code != 1 or $bad.stdout != "" or trim($bad.stderr) != "ROOT: Run sudo ./mix-static " .. $entry .. " '--dry-run' 'stop'" then
+      if $bad.exit_code != 1 or $bad.stdout != "" or trim($bad.stderr) != "ROOT: Run sudo ./mixit " .. $entry .. " '--dry-run' 'stop'" then
         raise("TEST","root refusal was not one clean line: " .. $bad.stderr)
       end
     end
@@ -1443,14 +1443,14 @@ try
   if not re_match($version, '^[0-9][A-Za-z0-9.+-]*$') then refuse("VERSION", "Use " .. $command .. " --version 1.0.0-preview.1") end
   -- Offline fixture planning is read-only and cannot select a mutation path.
   if $g.opts["test-root"] != nil then
-    if not ($g.opts["dry-run"] ?? false) then refuse("USAGE","Use ./mix-static " .. $entry .. " --dry-run --test-root /tmp/FIXTURE") end
+    if not ($g.opts["dry-run"] ?? false) then refuse("USAGE","Use ./mixit " .. $entry .. " --dry-run --test-root /tmp/FIXTURE") end
     offline_plan(fixture_root($g.opts["test-root"]),$source,$version,$headless,$requested_scale,$entry)
     exit(0)
   end
   $p = paths_for("")
   $machine = "mixviu-try"
   $unit = "systemd-nspawn@" .. $machine .. ".service"
-  if uid() != 0 then refuse("ROOT", "Run " .. join(concat(["sudo","./mix-static",$entry],if len(args()) == 0 then ["start"] else map(args(),fn($v)=shell_quote($v)) end)," ")) end
+  if uid() != 0 then refuse("ROOT", "Run " .. join(concat(["sudo","./mixit",$entry],if len(args()) == 0 then ["start"] else map(args(),fn($v)=shell_quote($v)) end)," ")) end
   $os = os_release(read_file("/etc/os-release"))
   $tools = if $action == "start" then ["systemd-nspawn","systemctl","systemd-run","machinectl","journalctl","loginctl","uname","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
   if contains(["stop","remove"],$action) then $tools = concat($tools,["chvt","machinectl","rmdir"]) end

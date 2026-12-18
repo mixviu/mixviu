@@ -13,8 +13,8 @@ mkdir($g.opts.out, {parents:true})
 $out = realpath($g.opts.out)
 if len(glob($out .. "/*")) != 0 then raise("OUTPUT", "output directory must be empty") end
 $bin = realpath($g.opts.bin)
-if not is_file($bin .. "/mix-static") then
-  raise("RELEASE_STATIC", "Supply mix-static in --bin DIR from tools/release_static.mix built on CBC at the release commit")
+if not is_file($bin .. "/mixit") then
+  raise("RELEASE_STATIC", "Supply mixit in --bin DIR from tools/release_static.mix built on CBC at the release commit")
 end
 $deps = require("release_deps.mix")
 $deps.check($bin, load_data("etc/release/deps.conf.mix"))
@@ -86,8 +86,8 @@ try
   place($out, $bin .. "/mix", "mix-" .. $v .. "-x86_64-linux")
   chmod($out .. "/mix-" .. $v .. "-x86_64-linux", 0o755)
   -- Standalone host bootstrap; never put musl binaries in the Arch profiles.
-  place($out, $bin .. "/mix-static", "mix-static-" .. $v .. "-x86_64-linux")
-  chmod($out .. "/mix-static-" .. $v .. "-x86_64-linux", 0o755)
+  place($out, $bin .. "/mixit", "mixit-" .. $v .. "-x86_64-linux")
+  chmod($out .. "/mixit-" .. $v .. "-x86_64-linux", 0o755)
   place($out, "share/quickstart/try-mixviu.mix", "try-mixviu.mix")
   $rows = []
   for $profile in ["server", "desktop", "indexd"]

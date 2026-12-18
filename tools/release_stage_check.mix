@@ -15,7 +15,7 @@ end
 if $key == nil then
   print(run_argv_must(["mix","tools/release_static.mix"], {timeout:7200, stdout:"inherit", stderr:"inherit"}))
 else
-  copy("target/release/mix-static",$bin .. "/mix-static")
+  copy("target/release/mixit",$bin .. "/mixit")
 end
 $deps = require("release_deps.mix")
 $derived = $deps.check($bin, load_data("etc/release/deps.conf.mix"))
