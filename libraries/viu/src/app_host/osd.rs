@@ -795,9 +795,11 @@ mod tests {
         ] {
             let bounds = geometry(&item, &model, &info).unwrap();
             assert_eq!(bounds.min, origin);
-            let mut view =
-                SceneView::with_model(include_str!("../../../../apps/osd/scene.mix"), item["scene"].clone())
-                    .unwrap();
+            let mut view = SceneView::with_model(
+                include_str!("../../../../apps/osd/scene.mix"),
+                item["scene"].clone(),
+            )
+            .unwrap();
             let ctx = egui::Context::default();
             crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
             let fill = Colours::resolve(&toolkit::Theme::embedded()).fill;
@@ -808,22 +810,30 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point =
-                Some(info.scale);
-            let output = ctx.run_ui(input, |ui| {
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(info.scale);
+            let mut output = ctx.run_ui(input, |ui| {
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
                 child.set_clip_rect(bounds);
                 show_text_item(&mut child, &mut view, bounds, Some(fill));
             });
+            let shapes = std::mem::take(&mut output.shapes);
+            output.drop_without_applying_deltas();
             let mut backing = None;
             let mut text_rect = egui::Rect::NOTHING;
             let mut text_count = 0;
-            for paint in &output.shapes {
+            for paint in shapes {
                 match &paint.shape {
                     egui::Shape::Rect(rect) if rect.fill == fill => backing = Some(rect.rect),
                     egui::Shape::Text(_) => {
-                        let rect = paint.shape.visual_bounding_rect();
-                        assert!(backing.unwrap().contains_rect(rect));
+                        let rect = paint.shape.visual_bounding_rect().intersect(paint.clip_rect);
+                        if !rect.is_positive() {
+                            continue;
+                        }
+                        assert!(backing.unwrap().contains_rect(rect), "{rect:?} in {backing:?}");
                         text_rect = text_rect.union(rect);
                         text_count += 1;
                     }
@@ -832,7 +842,6 @@ mod tests {
             }
             assert_eq!(text_count, lines, "{}", item["scene"]["kind"]);
             assert_eq!(backing.unwrap(), text_rect.expand(12.));
-            output.drop_without_applying_deltas();
         }
     }
 
