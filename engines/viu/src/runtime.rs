@@ -476,13 +476,16 @@ impl State {
             .map(|(_, name, content)| (name, content))
     }
 
-    fn bar_inset(&self, output: &str, edge: edges::Edge) -> i32 {
+    fn bar_inset(&self, output: &str, edge: edges::Edge, respect_reservation: bool) -> i32 {
         let name = edge.as_str();
         let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
             return 0;
         };
         let snap = panel.snapshot();
-        if !snap.mapped || self.effective_page(output, name).is_none() {
+        if !snap.mapped
+            || self.effective_page(output, name).is_none()
+            || (respect_reservation && self.bar_reservation(output, edge) > 0.0)
+        {
             return 0;
         }
         let gap = self
@@ -527,18 +530,16 @@ impl State {
         {
             // Clear bars that sit over the usable area. A reserving bar's
             // inset already comes from the compositor, outside these margins.
-            if self.bar_reservation(output, edges::Edge::Top) == 0.0 {
-                layout.margin.0 = layout
+            layout.margin.0 =
+                layout
                     .margin
                     .0
-                    .saturating_add(self.bar_inset(output, edges::Edge::Top));
-            }
-            if self.bar_reservation(output, edges::Edge::Bottom) == 0.0 {
-                layout.margin.2 = layout
+                    .saturating_add(self.bar_inset(output, edges::Edge::Top, true));
+            layout.margin.2 =
+                layout
                     .margin
                     .2
-                    .saturating_add(self.bar_inset(output, edges::Edge::Bottom));
-            }
+                    .saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
         }
         layout
     }
@@ -656,7 +657,7 @@ impl LayerProgram for Program {
         let before_inset = if side {
             0
         } else {
-            state.bar_inset(output, edge)
+            state.bar_inset(output, edge, false)
         };
         let now = state.started.elapsed();
         state.fit_panel(output, &self.edge, content.map(|(name, _)| name), minimum);
@@ -669,7 +670,7 @@ impl LayerProgram for Program {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         let layout = state.panel_layout(output, edge, &snap, has_content);
-        if !side && before_inset != state.bar_inset(output, edge) {
+        if !side && before_inset != state.bar_inset(output, edge, false) {
             state.wake();
         }
         state.observe_panels();

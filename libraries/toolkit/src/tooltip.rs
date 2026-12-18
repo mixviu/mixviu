@@ -368,7 +368,7 @@ mod tests {
         at_pointer: bool,
     ) -> Option<(String, Rect)> {
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0));
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
                 time: Some(time),
@@ -387,8 +387,10 @@ mod tests {
                 }
             },
         );
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
         let mut card = None;
-        for clipped in &output.shapes {
+        for clipped in &shapes {
             match &clipped.shape {
                 egui::Shape::Rect(shape) => card = Some(shape.rect),
                 egui::Shape::Text(text)
