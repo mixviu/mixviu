@@ -258,6 +258,21 @@ impl Widget {
             .fold(0.0, f32::max);
         minimum.max(longest + ui.spacing().icon_spacing + ui.spacing().icon_width)
     }
+
+    fn push_button(&self) -> toolkit::button::PushButton {
+        use toolkit::button::PushButton;
+
+        let button = if self.properties["style"] == "primary" {
+            PushButton::primary(self.text("text"))
+        } else {
+            PushButton::secondary(self.text("text"))
+        };
+        match crate::icons::Icon::from_name(self.text("icon")) {
+            Some(icon) => button.icon(icon),
+            None => button,
+        }
+    }
+
     /// Untruncated native label width, using exactly the same typography as
     /// drawing. Containers choose whether and how this preferred size shrinks.
     pub fn intrinsic_width(&self, ui: &egui::Ui, model: &Value) -> Result<f32, String> {
@@ -419,21 +434,12 @@ impl Widget {
             return Ok(n as f32 * chrome.style.icon_button as f32
                 + n.saturating_sub(1) as f32 * chrome.style.title_control_spacing as f32);
         }
-        if self.kind == "button" && self.text("style") == "icon" {
-            return Ok(toolkit::button::icon_button_of(ui.ctx()));
-        }
-        if self.kind == "button" && ["primary", "secondary"].contains(&self.text("style")) {
-            let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-            let font = toolkit::fonts::bound(
-                ui.ctx(),
-                toolkit::fonts::medium(chrome.style.push_label_size as f32),
-            );
-            return Ok(ui
-                .painter()
-                .layout_no_wrap(self.text("text").into(), font, Color32::PLACEHOLDER)
-                .size()
-                .x
-                + chrome.style.button_push_padding as f32);
+        if self.kind == "button" {
+            return Ok(if self.text("style") == "icon" {
+                design::family::button::ButtonGeometry::for_size(design::ButtonSize::Md).height
+            } else {
+                self.push_button().width(ui)
+            });
         }
         if self.kind != "label" {
             return Err("intrinsic text width requires a label".into());
@@ -1689,7 +1695,7 @@ impl Widgets {
                 }
             }
             "button" => {
-                use toolkit::button::{IconButton, PushButton};
+                use toolkit::button::IconButton;
                 let r = if widget.properties["style"] == "icon" {
                     ui.add(
                         IconButton::new(
@@ -1699,15 +1705,7 @@ impl Widgets {
                         .tooltip(&widget.label),
                     )
                 } else {
-                    let mut button = if widget.properties["style"] == "primary" {
-                        PushButton::primary(widget.text("text"))
-                    } else {
-                        PushButton::secondary(widget.text("text"))
-                    };
-                    if let Some(icon) = crate::icons::Icon::from_name(widget.text("icon")) {
-                        button = button.icon(icon);
-                    }
-                    ui.add(button)
+                    ui.add(widget.push_button())
                 };
                 let r = if let Some(tip) = widget.properties["tooltip"].as_str() {
                     let shortcut = widget.properties["shortcut"]

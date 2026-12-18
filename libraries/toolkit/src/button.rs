@@ -285,6 +285,26 @@ impl PushButton {
         self.icon = Some(icon);
         self
     }
+
+    /// Intrinsic width for containers that measure before placing the widget.
+    pub fn width(&self, ui: &Ui) -> f32 {
+        self.layout(ui).1.x
+    }
+
+    fn layout(&self, ui: &Ui) -> (Arc<egui::Galley>, Vec2) {
+        let galley = ui.painter().layout_no_wrap(
+            self.label.clone(),
+            label_font(ui.ctx()),
+            Color32::PLACEHOLDER,
+        );
+        let geometry = tokens::ButtonGeometry::for_size(self.size);
+        let icon_width = self.icon.map_or(0.0, |_| geometry.icon + tokens::ICON_GAP);
+        let size = vec2(
+            (galley.size().x + icon_width + 2.0 * geometry.padding()).max(self.min_width),
+            geometry.height.max(galley.size().y),
+        );
+        (galley, size)
+    }
 }
 
 pub fn label_font(ctx: &egui::Context) -> FontId {
@@ -295,17 +315,7 @@ impl Widget for PushButton {
     fn ui(self, ui: &mut Ui) -> Response {
         let chrome = Chrome::of(ui.ctx());
         let (style, p) = (&chrome.style, &chrome.palette);
-        let font = label_font(ui.ctx());
-        let galley = ui
-            .painter()
-            .layout_no_wrap(self.label.clone(), font, Color32::PLACEHOLDER);
-        let geometry = tokens::ButtonGeometry::for_size(self.size);
-        let height = geometry.height.max(galley.size().y);
-        let icon_width = self.icon.map_or(0.0, |_| geometry.icon + tokens::ICON_GAP);
-        let size = vec2(
-            (galley.size().x + icon_width + 2.0 * geometry.padding()).max(self.min_width),
-            height,
-        );
+        let (galley, size) = self.layout(ui);
         let (rect, response) =
             ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &self.label));
@@ -350,7 +360,7 @@ impl Widget for PushButton {
             }
         };
         Face {
-            radius: height / 2.0,
+            radius: size.y / 2.0,
             fill,
             border,
             focus: if response.has_focus() {
@@ -360,7 +370,14 @@ impl Widget for PushButton {
             },
             ink,
         }
-        .paint(ui, rect, Some(galley), self.icon.map(|icon| (icon, geometry.icon)));
+        .paint(
+            ui,
+            rect,
+            Some(galley),
+            self.icon.map(|icon| {
+                (icon, tokens::ButtonGeometry::for_size(self.size).icon)
+            }),
+        );
         response
     }
 }

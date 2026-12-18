@@ -80,17 +80,20 @@ impl Choice {
         self
     }
 
+    fn button(&self) -> PushButton {
+        match self.role {
+            Role::Default => PushButton::primary(&self.label),
+            Role::Cancel | Role::Other => PushButton::secondary(&self.label),
+        }
+    }
+
     /// Draw a choice outside the standard footer, with identical activation
     /// and refusal semantics (for example in a scrolling command list).
     pub fn show(&self, ui: &mut Ui, min_width: f32) -> egui::Response {
         // Native button activation may consume Enter while drawing, so keep
         // its presence before the button processes keyboard input.
         let enter = self.destructive && ui.input(|i| i.key_pressed(Key::Enter));
-        let button = match self.role {
-            Role::Default => PushButton::primary(&self.label),
-            Role::Cancel | Role::Other => PushButton::secondary(&self.label),
-        };
-        let response = ui.add_enabled(self.enabled, button.min_width(min_width));
+        let response = ui.add_enabled(self.enabled, self.button().min_width(min_width));
         ui.ctx()
             .data_mut(|d| d.insert_temp(response.id.with("destructive-enter"), enter));
         if let Some(reason) = &self.disabled_reason {
@@ -399,19 +402,10 @@ fn button_row(
 ) -> Option<usize> {
     use design::family::button as tokens;
 
-    let font = crate::button::label_font(ui.ctx());
-    let geometry = tokens::ButtonGeometry::for_size(design::ButtonSize::Md);
     let ordered = order(choices, os);
-    let width = ordered
+    let width = choices
         .iter()
-        .map(|&i| {
-            let galley = ui.painter().layout_no_wrap(
-                choices[i].label.clone(),
-                font.clone(),
-                Color32::PLACEHOLDER,
-            );
-            galley.size().x + 2.0 * geometry.padding()
-        })
+        .map(|choice| choice.button().width(ui))
         .fold(tokens::DIALOG_MIN_WIDTH, f32::max);
     let gap = tokens::DIALOG_GAP;
     let total = width * ordered.len() as f32 + gap * ordered.len().saturating_sub(1) as f32;
