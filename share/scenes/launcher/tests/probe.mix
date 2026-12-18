@@ -21,6 +21,7 @@ $ctx = {name:"launcher"}
 $APPS = "fixture-apps"
 $REL = "fixture-releases"
 $prefix = "/opt/example"
+$share = "/opt/example/share"
 $calls = {rows:[],models:[],release_rc:0,last:nil}
 $registry = [
   {id:"native-z",name:"Zebra",path:"/opt/example/share/applications/z.desktop",icon:"z",generic_name:"Native tool"},
