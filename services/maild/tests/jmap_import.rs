@@ -1802,11 +1802,17 @@ impl Fixture {
             "urn:ietf:params:jmap:submission",
         ];
         using.extend(capability);
-        let response = self.client.post(format!("{}/jmap", self.url))
+        let response = self
+            .client
+            .post(format!("{}/jmap", self.url))
             .basic_auth("alice@example.com", Some("password"))
             .header("Content-Type", "application/json")
             .body(json!({"using": using, "createdIds": {}, "methodCalls": calls}).to_string())
-            .send().await.unwrap().error_for_status().unwrap();
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
         serde_json::from_str(&response.text().await.unwrap()).unwrap()
     }
 
