@@ -8,6 +8,7 @@ use serde::Deserialize;
 use std::io::{Read, Write};
 
 pub const ARG: &str = "--internal-mix-worker";
+pub const LINT_ARG: &str = "--internal-mix-lint-worker";
 const SCRIPT_LIMIT: usize = 256 * 1024;
 const INPUT_LIMIT: usize = SCRIPT_LIMIT * 6 + 4096;
 const OUTPUT_LIMIT: usize = 1024 * 1024;
@@ -216,9 +217,7 @@ impl mix::evaluator::BusHandler for AgentBusHandler {
     }
 }
 
-/// Run a Mix script in the internal isolated worker process only.
-async fn run_mix_script(script: &str, cwd: Option<&str>) -> Result<(String, String, i32), String> {
-    // Set working directory if requested
+fn set_requested_cwd(cwd: Option<&str>) -> Result<(), String> {
     if let Some(cwd) = cwd {
         let expanded = if cwd.starts_with("~/") {
             if let Some(mut home) = paths::env::os("HOME") {
@@ -235,7 +234,11 @@ async fn run_mix_script(script: &str, cwd: Option<&str>) -> Result<(String, Stri
         std::env::set_current_dir(&expanded)
             .map_err(|e| format!("ERROR: failed to set cwd to {}: {e}", expanded.display()))?;
     }
+    Ok(())
+}
 
+/// Run a Mix script in the internal isolated worker process only.
+async fn run_mix_script(script: &str) -> Result<(String, String, i32), String> {
     // Parse
     let mut lexer = mix::lexer::Lexer::new(script);
     let tokens = lexer
@@ -283,7 +286,7 @@ async fn run_mix_script(script: &str, cwd: Option<&str>) -> Result<(String, Stri
 
 /// Internal execution entrypoint, after the side-effect-free --version gate
 /// and before logging/MCP startup. Worker stdout is tool output, never JSON-RPC.
-pub fn run() -> i32 {
+pub fn run(lint: bool) -> i32 {
     crate::register_build_snapshot();
     let mut input = Vec::new();
     if let Err(e) = std::io::stdin()
@@ -308,6 +311,18 @@ pub fn run() -> i32 {
         eprintln!("Mix script exceeds input limit");
         return 1;
     }
+    if let Err(error) = set_requested_cwd(request.cwd.as_deref()) {
+        eprintln!("{error}");
+        return 1;
+    }
+    if lint {
+        let diagnostics = crate::lint::inline_diagnostics(&request.script);
+        if let Err(error) = serde_json::to_writer(std::io::stdout().lock(), &diagnostics) {
+            eprintln!("write Mix lint diagnostics: {error}");
+            return 1;
+        }
+        return 0;
+    }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -318,7 +333,7 @@ pub fn run() -> i32 {
             return 1;
         }
     };
-    let result = runtime.block_on(run_mix_script(&request.script, request.cwd.as_deref()));
+    let result = runtime.block_on(run_mix_script(&request.script));
     match result {
         Ok((stdout, stderr, code)) => {
             if let Err(e) = std::io::stdout().write_all(stdout.as_bytes()) {
