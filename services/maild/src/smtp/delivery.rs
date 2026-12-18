@@ -1100,7 +1100,10 @@ where
     use tokio::io::AsyncWriteExt;
 
     let utf8 = super::envelope::needs_smtputf8(from, recipients, data).map_err(|_| {
-        PermanentFailure(format!("552 5.3.4 {}", crate::attachments::MIME_PARSER_LIMIT))
+        PermanentFailure(format!(
+            "552 5.3.4 {}",
+            crate::attachments::MIME_PARSER_LIMIT
+        ))
     })?;
     let eight_bit = super::envelope::eight_bit_body(data);
     if utf8 && !super::envelope::has_extension(ehlo, "SMTPUTF8") {
