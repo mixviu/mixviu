@@ -284,6 +284,7 @@ mod numeric_state_tests {
                 "{label}"
             );
         }
+        out.drop_without_applying_deltas();
         ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.fonts(|fonts| {
                 let family = toolkit::fonts::mono_medium(12.0).family;
@@ -311,6 +312,7 @@ mod numeric_state_tests {
                 egui::Shape::Text(text) if text.galley.job.text == "Test empty message")
             });
             assert_eq!(painted, !busy);
+            out.drop_without_applying_deltas();
         }
     }
 
@@ -349,6 +351,7 @@ mod numeric_state_tests {
         assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Rect(shape) if shape.rect == row.shrink(1.0)
                 && shape.stroke.color == expected)));
+        out.drop_without_applying_deltas();
     }
 
     #[test]

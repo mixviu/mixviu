@@ -83,5 +83,6 @@ fn collection_review_sort_headers_hover_and_focus_independently() {
         };
         assert_eq!(painted(true), [cell], "{key} hover");
         assert_eq!(painted(false), [cell], "{key} focus");
+        out.drop_without_applying_deltas();
     }
 }
