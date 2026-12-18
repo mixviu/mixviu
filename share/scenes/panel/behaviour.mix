@@ -15,9 +15,7 @@ $APPS = env("APPS_SERVICE", "apps")
 $TRAY = env("TRAY_SERVICE", "tray")
 $NOTIFY = env("NOTIFY_SERVICE", "notify")
 $NODED = env("MIX_NODED_SERVICE", "noded")
--- The shipped symbolic Lucide icons take the panel ink in either scheme.
--- Empty means the apps citizen's selected theme, for status and tasks alike.
--- An explicit panel override remains supported.
+-- Theme override for the optional KDE launcher button.
 $ICON_THEME = env("PANEL_ICON_THEME", "")
 -- PipeWire lives in the login session's runtime dir, not the desktop's.
 $PW_RUNTIME = env("PIPEWIRE_RUNTIME_DIR", "/run/user/" .. to_string(uid()))
@@ -424,41 +422,47 @@ fn apps_icon($name, $size, $theme)
   return ""
 end
 
--- A compositor app_id to {icon, name}: the desktop entry's Icon= and Name=
--- when one matches (tried as-is, then lower-case), else the app_id as an
--- icon name, else a generic window icon. The name goes in the task tip.
+-- The registry supplies the display name for the task tip. Use the identity
+-- for the glyph even if the registry is absent or advertises a colour icon.
 fn window_entry($app_id)
-  $icon_name = ""
-  $name = nil
   if $app_id != nil and $app_id != "" then
-    for each $candidate in [$app_id, lower($app_id)]
-      if $icon_name == "" then
-        $entry = $r.call($APPS, "apps.get", {id: $candidate})
-        if $entry.ok and type($entry.value) == "map" then
-          if type($entry.value.icon) == "string" then $icon_name = $entry.value.icon end
-          if $name == nil and type($entry.value.name) == "string" and $entry.value.name != "" then $name = $entry.value.name end
-        end
+    for each $candidate in unique([$app_id, lower($app_id)])
+      $entry = $r.call($APPS, "apps.get", {id: $candidate})
+      if $entry.ok and type($entry.value) == "map" then
+        $name = $entry.value.name ?? ""
+        return {icon: $p.app_outline_icon($app_id, $entry.value.id), name: $name == "" ? nil : $name}
       end
     end
-    if $icon_name == "" then $icon_name = $app_id end
   end
-  $path = apps_icon($icon_name, 48, "")
-  if $path == "" then $path = apps_icon("application-x-executable-symbolic", 48, "") end
-  return {icon: $path, name: $name}
+  return {icon: $p.app_outline_icon($app_id), name: nil}
+end
+
+-- Panel status buttons and notifier items can share these catalogue glyphs.
+$STATUS_ICONS = {
+  "notification-active": "icon:bell-ring", "notification-inactive": "icon:bell",
+  "notifications": "icon:bell", "audio-volume-muted": "icon:volume-x",
+  "audio-volume-high": "icon:volume-2", "audio-volume-medium": "icon:volume-1",
+  "audio-volume-low": "icon:volume", "audio-card": "icon:speaker",
+  "network-wireless-signal-excellent": "icon:wifi", "network-wired-activated": "icon:ethernet-port",
+  "network-offline": "icon:unplug", "network-wired": "icon:plug",
+  network: "icon:wifi", bluetooth: "icon:bluetooth", battery: "icon:battery-medium",
+  volume: "icon:volume"
+}
+
+fn tray_icon($name)
+  $base = re_replace($name, "-symbolic$", "")
+  $glyph = $STATUS_ICONS[$base] ?? $p.app_outline_icon($base, nil, "")
+  if $glyph != "" then return $glyph end
+  -- tray.list supplies an icon name, not a desktop entry. Preserve a
+  -- notifier's theme glyph without admitting absolute paths or colour icons.
+  if not re_match($base, "^[A-Za-z0-9][A-Za-z0-9._-]*$") then return "" end
+  return apps_icon($base .. "-symbolic", 24, "")
 end
 
 fn resolve_icons()
   if length(keys($state.icons.windows)) + length(keys($state.icons.plain)) >= 512 then $state.icons = empty_icons() end
-  -- Model keys retain the shared panel contract; values are embedded
-  -- libraries/icons catalogue sources, never installed theme names.
   if not has_key($state.icons.themed, "start-here") then
-    $state.icons.themed = {"start-here": "brand:cyclops",
-    "notification-active": "icon:bell-ring", "notification-inactive": "icon:bell",
-    "notifications": "icon:bell", "audio-volume-muted": "icon:volume-x",
-    "audio-volume-high": "icon:volume-2", "audio-volume-medium": "icon:volume-1",
-    "audio-volume-low": "icon:volume", "audio-card": "icon:speaker",
-    "network-wireless-signal-excellent": "icon:wifi", "network-wired-activated": "icon:ethernet-port",
-    "network-offline": "icon:unplug", "network-wired": "icon:plug"}
+    $state.icons.themed = merge($STATUS_ICONS, {"start-here": "brand:cyclops"})
     -- Retain the optional system-theme KDE launcher, with the embedded brand
     -- when it is absent. Both successes and misses are retained per session.
     $state.icons.themed["start-here-kde"] = apps_icon("start-here-kde", $m.LAUNCHER_ICON_SIZE, $ICON_THEME)
@@ -473,7 +477,7 @@ fn resolve_icons()
   end
   for each $item in $state.tray
     $name = $item.icon_name ?? ""
-    if not has_key($state.icons.plain, $name) then $state.icons.plain[$name] = apps_icon($name, 24, "") end
+    if not has_key($state.icons.plain, $name) then $state.icons.plain[$name] = tray_icon($name) end
   end
 end
 

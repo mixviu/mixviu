@@ -15,11 +15,14 @@ end
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-status.XXXXXXXX"]))
 try
   $probe = '$m = require(' .. json_encode($dir .. "/../lib/models.mix") .. ')
-fn empty_icons() return {} end
+$p = require(' .. json_encode($dir .. "/../lib/data.mix") .. ')
+$t = require(' .. json_encode($dir .. "/../lib/taskbar.mix") .. ')
 fn check($ok) if not $ok then raise("TEST", "status loading contract failed") end end
 $PW_RUNTIME = ""
+$APPS = "apps"
+$ICON_THEME = ""
 $r = {status_net:fn()={up:true,wireless:true},status_volume:fn($dir)={ok:true,level:52,muted:false}}
-' .. '$state = ' .. before(after($source, "$state = "), "\n$first = ") .. "\n" ..
+' .. 'fn empty_icons()' .. before(after($source, "fn empty_icons()"), "\n$first = ") .. "\n" ..
     'fn apply_net()' .. before(after($source, "fn apply_net()"), "\n-- ── service state") .. '
 fn model() return status_model($m.panel($state, {}, 0), $state.net, $state.vol) end
 $initial = model()
@@ -45,6 +48,45 @@ apply_status()
 check($state.net.loading == false and $state.vol.loading == false)
 check(model().network.tip.subtitle == "Offline" and not model().volume.shown)
 print("PASS panel initial loading, independent first state, offline and no device")
+'
+  $probe = $probe .. "\nfn apps_icon(" .. before(after($source, "fn apps_icon("), "\n-- ── one queued rebuild") .. '
+fn fixture_icon($target, $command, $args)
+  push($requests, $command)
+  if $command == "apps.get" then return {ok:true,value:{id:$args.id,name:"Example",icon:"/icons/colour.png"}} end
+  if $args.name == "battery-good-charging-symbolic" then
+    return {ok:true,value:{path:"/icons/battery-good-charging-symbolic.svg"}}
+  end
+  return {ok:false}
+end
+$requests = []
+$r.call = fn($target,$command,$args) = fixture_icon($target,$command,$args)
+$expected = {
+  network:"icon:wifi", bluetooth:"icon:bluetooth", battery:"icon:battery-medium", volume:"icon:volume",
+  "network-wireless-signal-excellent-symbolic":"icon:wifi", "network-wired-activated":"icon:ethernet-port",
+  "network-offline":"icon:unplug", "audio-volume-high":"icon:volume-2", "audio-volume-muted-symbolic":"icon:volume-x",
+  "audio-volume-medium":"icon:volume-1",
+  "notification-active":"icon:bell-ring", "battery-good-charging":"/icons/battery-good-charging-symbolic.svg",
+  firefox:"icon:globe", "org.mozilla.Thunderbird-symbolic":"icon:mail", "ai.storyteller.photocraft":"icon:image",
+  "/icons/colour.png":""
+}
+$state.tray = map(keys($expected), fn($name) = {key:$name, icon_name:$name, title:$name})
+$state.windows = [
+  {id:1,app_id:"firefox",title:"Firefox",band:"normal",workspace:1},
+  {id:2,app_id:"unknown",title:"Unknown",band:"normal",workspace:1}
+]
+resolve_icons()
+$panel = $m.panel(snapshot(), $state.icons, 0)
+for $item in $panel.tray
+  if $item.icon != $expected[$item.key] then raise("TEST", "tray icon for " .. $item.key .. " was " .. $item.icon) end
+end
+if len($panel.tray) != len(keys($expected)) then raise("TEST", "tray items missing from the panel model") end
+if not contains(map($panel.tasks, fn($task) = $task.icon), "icon:globe") or not contains(map($panel.tasks, fn($task) = $task.icon), "icon:app-window") then
+  raise("TEST", "task entries must use outline glyphs")
+end
+$seen = len($requests)
+resolve_icons()
+if len($requests) != $seen then raise("TEST", "tray and task lookups should be cached") end
+print("PASS tray status glyphs, symbolic theme fallback, app task and tray outlines, and cached lookups")
 '
   write_file($tmp .. "/probe.mix", $probe)
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/probe.mix"], {timeout:4})
