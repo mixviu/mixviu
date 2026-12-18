@@ -45,7 +45,10 @@ fn a_held_side_panel_counts_the_top_bar_once() {
                     anchor: None,
                 },
             );
-            assert_eq!(state.panel_layout("o", edge, &snapshot, true).margin.0, top_margin);
+            assert_eq!(
+                state.panel_layout("o", edge, &snapshot, true).margin.0,
+                top_margin
+            );
             assert_eq!(state.panel_tip_origin("o", name, (1536.0, 864.0)).y, 40.0);
         }
     }

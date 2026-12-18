@@ -528,10 +528,16 @@ impl State {
             // Clear bars that sit over the usable area. A reserving bar's
             // inset already comes from the compositor, outside these margins.
             if self.bar_reservation(output, edges::Edge::Top) == 0.0 {
-                layout.margin.0 = layout.margin.0.saturating_add(self.bar_inset(output, edges::Edge::Top));
+                layout.margin.0 = layout
+                    .margin
+                    .0
+                    .saturating_add(self.bar_inset(output, edges::Edge::Top));
             }
             if self.bar_reservation(output, edges::Edge::Bottom) == 0.0 {
-                layout.margin.2 = layout.margin.2.saturating_add(self.bar_inset(output, edges::Edge::Bottom));
+                layout.margin.2 = layout
+                    .margin
+                    .2
+                    .saturating_add(self.bar_inset(output, edges::Edge::Bottom));
             }
         }
         layout
@@ -554,10 +560,7 @@ impl State {
                 egui::vec2(left as f32, size.1 - snap.thickness_px - bottom as f32)
             }
             edges::Edge::Left => egui::vec2(left as f32, side_top()),
-            edges::Edge::Right => egui::vec2(
-                size.0 - snap.thickness_px - right as f32,
-                side_top(),
-            ),
+            edges::Edge::Right => egui::vec2(size.0 - snap.thickness_px - right as f32, side_top()),
         }
     }
 }

@@ -391,7 +391,9 @@ mod tests {
         for clipped in &output.shapes {
             match &clipped.shape {
                 egui::Shape::Rect(shape) => card = Some(shape.rect),
-                egui::Shape::Text(text) if ["First tip", "Second tip"].contains(&text.galley.text()) => {
+                egui::Shape::Text(text)
+                    if ["First tip", "Second tip"].contains(&text.galley.text()) =>
+                {
                     return Some((text.galley.text().to_owned(), card.unwrap()));
                 }
                 _ => {}
@@ -409,11 +411,19 @@ mod tests {
             let second = pos2(120.0, 20.0);
             assert!(tooltip_frame(&ctx, 0.0, first, false).is_none());
             assert!(tooltip_frame(&ctx, 0.1, first, false).is_none());
-            assert_eq!(tooltip_frame(&ctx, 0.75, first, false).unwrap().0, "First tip");
+            assert_eq!(
+                tooltip_frame(&ctx, 0.75, first, false).unwrap().0,
+                "First tip"
+            );
             for offset in 0..blank_frames {
-                assert!(tooltip_frame(&ctx, 0.8 + f64::from(offset) * 0.05, blank, false).is_none());
+                assert!(
+                    tooltip_frame(&ctx, 0.8 + f64::from(offset) * 0.05, blank, false).is_none()
+                );
             }
-            assert_eq!(tooltip_frame(&ctx, 1.0, second, false).unwrap().0, "Second tip");
+            assert_eq!(
+                tooltip_frame(&ctx, 1.0, second, false).unwrap().0,
+                "Second tip"
+            );
             assert!(tooltip_frame(&ctx, 1.1, blank, false).is_none());
             assert!(tooltip_frame(&ctx, 1.5, first, false).is_none());
         }
