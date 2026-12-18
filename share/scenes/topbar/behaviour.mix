@@ -11,6 +11,7 @@ $h = require($LIB .. "/hostd.mix")
 $menus = require($LIB .. "/popup-menu.mix")
 $ctx = $r.scene_context("topbar")
 $APPS = env("APPS_SERVICE", "apps")
+$NODED = env("MIX_NODED_SERVICE", "noded")
 $PANEL = "scene-panel"
 $ICON_THEME = env("TOPBAR_ICON_THEME", "")
 -- Popup table: node, logical key and configured loader scene.
@@ -76,7 +77,8 @@ end
 $LAUNCH = {term: {app: "mixviu.term", icon: "icon:file-terminal", label: "Terminal"},
   files: {app: "dev.mix.dopus", icon: "icon:folder-open", label: "Files"},
   shot: {app: "dev.mix.screenshot", icon: "icon:camera", label: "Screenshot"},
-  settings: {app: "dev.mix.prefs", icon: "icon:settings", label: "Settings"}}
+  settings: {app: "dev.mix.prefs", icon: "icon:settings", label: "Settings"},
+  bustap: {app: "mixviu.bustap"}}
 -- Desk power actions. Each names a hostd command and passes this desk's name:
 -- restart and stop this machine only, never the host. Writes go only through
 -- hostd.
@@ -86,7 +88,7 @@ $CONFIRM_S = 5
 $NOTICE_S = 30
 
 $state = {ready: false, clock_armed: false, ticking: false, themed: {}, hosts: {}, armed: nil, armed_at: 0,
-  notice: {}}
+  notice: {}, bus_activity: {}}
 
 -- Topbar lifetime: application policy, not a settingsd top-record revival.
 -- Restore once per output/host incarnation, only after our page is seated.
@@ -192,6 +194,7 @@ fn build_model()
   $m.clock = {time: $p.clock_text($now),
     tip: {title: date_format($now, "%A %-d %B %Y")}}
   $m.apps = $models.topbar_apps(launcher_themed())
+  $m.bus_activity = $models.topbar_bus_activity($state.bus_activity)
   for each $key in ["term", "files", "shot", "settings"]
     $a = $LAUNCH[$key]
     $m[$key] = button($a.label, $a.icon, $a.label)
@@ -212,6 +215,11 @@ end
 
 fn launch($key)
   return $r.call($APPS, "apps.launch", {id: $LAUNCH[$key].app})
+end
+
+fn read_bus_activity()
+  $out = $r.call($NODED, "noded.props.get", {path: "bus.activity"})
+  $state.bus_activity = if $out.ok and type($out.value) == "map" then $out.value else {} end
 end
 
 -- The countdown and the notices change with time, not events: one
@@ -295,6 +303,9 @@ end
 on settings async
   $r.respond(launch("settings"))
 end
+on bustap async
+  $r.respond(launch("bustap"))
+end
 
 on apps.changed
   forget_icons()
@@ -313,8 +324,12 @@ on "shell.panel.changed"
 end
 
 on props.changed
+  if $event.headers.topic != $NODED .. ".props.changed" then return end
   $a = $r.event_args($event)
-  if $event.headers.topic == env("MIX_NODED_SERVICE", "noded") .. ".props.changed" and $a.path == "services.registered" and not $state.ready then
+  if $a.path == "bus.activity" then
+    $state.bus_activity = $a.new
+    push_model()
+  elif $a.path == "services.registered" and not $state.ready then
     sync_popup_inventory()
     push_model()
   end
@@ -323,6 +338,7 @@ end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   forget_icons()
+  read_bus_activity()
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
@@ -381,8 +397,9 @@ end
 
 subscribe($APPS .. ".changed")
 subscribe("scenes.changed")
-subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
+subscribe($NODED .. ".props.changed")
 subscribe($ctx.host .. ".panel.changed")
+read_bus_activity()
 $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok

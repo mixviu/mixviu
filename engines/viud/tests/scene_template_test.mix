@@ -546,6 +546,13 @@ check($models.topbar_power($pw).label == "Restarting…", "sent restart says so"
 $off = $models.topbar_power({label: "Shutdown", icon: "", desk: "desk32", vt: "3", left: 0, sent: false, notice: ""})
 check($off.show_label and $off.label == "Shutdown", "power button without an icon shows its label")
 $topbar_model = json_parse(header(read_file($root .. "/share/scenes/topbar/scene.mix"), "model"))
+check(deep_eq($models.topbar_bus_activity({}), $topbar_model.bus_activity), "Bus light starts with the idle model")
+check(deep_eq($models.topbar_bus_activity({level: "idle", rate: 2}),
+  {color: "panel.muted", tip: {title: "Bus: idle (2 msg/s)"}}), "Bus light shows the measured idle rate")
+check(deep_eq($models.topbar_bus_activity({level: "low", rate: 13}),
+  {color: "panel.accent-fill", tip: {title: "Bus: active (13 msg/s)"}}), "Bus light shows low as active")
+check(deep_eq($models.topbar_bus_activity({level: "busy", rate: 87}),
+  {color: "panel.accent", tip: {title: "Bus: busy (87 msg/s)"}}), "Bus light shows busy with the stronger accent role")
 for each $k in ["apps", "term", "files", "shot", "settings", "restart", "poweroff"]
   check($topbar_model[$k].has_icon and $topbar_model[$k].icon != "", "top bar " .. $k .. " has an icon before behaviour starts")
 end
