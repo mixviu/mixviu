@@ -469,6 +469,38 @@ struct Shell {
     app: String,
 }
 impl Shell {
+    fn apply_session(&mut self, ctx: &egui::Context, snapshot: &Value) {
+        match crate::appearance::install_session(
+            ctx,
+            snapshot,
+            &self.app,
+            &self.file_theme,
+            &self.last_ui,
+        ) {
+            Ok(ui) => self.last_ui = ui,
+            Err(error) => self.error = error,
+        }
+        // The hidden root can poll settings without running its UI callback.
+        // Deliver the snapshot directly to each already registered viewport.
+        for (id, window) in &self.viewers {
+            window.lock().unwrap().follow_session(snapshot);
+            ctx.request_repaint_of(viewport(id));
+        }
+        ctx.request_repaint();
+    }
+
+    fn show_viewers(&self, ctx: &egui::Context) {
+        for (id, window) in &self.viewers {
+            let window = window.clone();
+            ctx.show_viewport_deferred(
+                viewport(id),
+                toolkit::titlebar::viewport("dev.mix.dopus.viewer", "Image — Dopus")
+                    .with_inner_size([1040., 720.]),
+                move |ui, _| window.lock().unwrap().show(ui),
+            );
+        }
+    }
+
     fn engine_call(
         &mut self,
         command: &str,
@@ -507,8 +539,9 @@ impl Shell {
                     &[request.args.to_string()],
                 ) {
                     Ok(bundle) => {
-                        let window =
+                        let mut window =
                             crate::app_host::ProviderWindow::new(bundle, ctx, viewport(&id));
+                        window.follow_session(&self.session.snapshot);
                         self.viewers
                             .insert(id.clone(), Arc::new(Mutex::new(window)));
                         let _ = request
@@ -693,17 +726,7 @@ impl eframe::App for Shell {
             self.session.hint(&notice.command, &notice.args);
         }
         if let Some(snapshot) = self.session.poll() {
-            match crate::appearance::install_session(
-                ctx,
-                &snapshot,
-                &self.app,
-                &self.file_theme,
-                &self.last_ui,
-            ) {
-                Ok(ui) => self.last_ui = ui,
-                Err(error) => self.error = error,
-            }
-            ctx.request_repaint();
+            self.apply_session(ctx, &snapshot);
         }
         if let Some(deadline) = self.session.deadline() {
             ctx.request_repaint_after(
@@ -881,16 +904,7 @@ impl eframe::App for Shell {
         }
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        for (id, window) in &self.viewers {
-            let window = window.clone();
-            let snapshot = self.session.snapshot.clone();
-            ui.ctx().show_viewport_deferred(
-                viewport(id),
-                toolkit::titlebar::viewport("dev.mix.dopus.viewer", "Image — Dopus")
-                    .with_inner_size([1040., 720.]),
-                move |ui, _| window.lock().unwrap().show(ui, &snapshot),
-            );
-        }
+        self.show_viewers(ui.ctx());
         let windows: Vec<_> = self
             .windows
             .lock()
@@ -1086,4 +1100,105 @@ pub fn run(
             }))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider_text_scale_follows(key: &str) {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let wake: Wake = Arc::new(|| {});
+        let bus = Endpoint::offline();
+        let mut shell = Shell {
+            clear_context: ctx.clone(),
+            app_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus"),
+            profile: PathBuf::new(),
+            topic: "files.chosen".into(),
+            home: json!("/"),
+            service: crate::chooser::Service::new(1, b"/".to_vec(), wake.clone()).unwrap(),
+            engine: Runtime::new(32, wake.clone(), None),
+            pending: BTreeMap::new(),
+            delivery: BTreeMap::new(),
+            windows: Arc::default(),
+            viewers: BTreeMap::new(),
+            next_viewer: 0,
+            quitting: None,
+            error: String::new(),
+            session: crate::session::Session::embedded("dopus", "default", wake, bus.backend())
+                .unwrap(),
+            bus,
+            file_theme: toolkit::Theme::embedded(),
+            last_ui: Default::default(),
+            app: "dopus".into(),
+        };
+        shell.session.snapshot = json!({"state":{"values":{}},"appearance":{}});
+        let (reply, mut result) = tokio::sync::oneshot::channel();
+        shell.request(
+            Request {
+                command: "files.view".into(),
+                args: json!({}),
+                body: "{}".into(),
+                from: "test".into(),
+                headers: Default::default(),
+                reply,
+                close_after_reply: Default::default(),
+                dispatch: Default::default(),
+                delivery: Default::default(),
+                deferred: Default::default(),
+            },
+            &ctx,
+        );
+        let (rc, body) = result.try_recv().unwrap();
+        assert_eq!(rc, 0, "{body}");
+        let id = body["viewport"].as_str().unwrap();
+        let child = viewport(id);
+        let window = shell.viewers[id].clone();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| shell.show_viewers(ui.ctx()));
+        let draw = output.viewport_output[&child]
+            .viewport_ui_cb
+            .clone()
+            .unwrap();
+        output.drop_without_applying_deltas();
+        let mut input = egui::RawInput {
+            viewport_id: child,
+            ..Default::default()
+        };
+        input.viewports.insert(child, Default::default());
+
+        for scale in [1.5, 1.0] {
+            let mut snapshot = json!({"state":{"values":{}},"appearance":{}});
+            snapshot["state"]["values"][key] = json!(scale);
+            // The hidden root runs logic, so the original callback stays registered.
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+                shell.apply_session(ctx, &snapshot);
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                ctx.run_ui(input.clone(), |ui| {
+                    draw(ui);
+                    assert_eq!(toolkit::ui_scale::of(ui.ctx()).text_scale, scale, "{key}");
+                })
+                .drop_without_applying_deltas();
+                let state = window.lock().unwrap().state();
+                if state["ready"] == true {
+                    break;
+                }
+                assert_eq!(state["error"], "", "{state}");
+                assert!(std::time::Instant::now() < deadline, "{state}");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
+    fn provider_follows_accessibility_text_scale() {
+        provider_text_scale_follows("accessibility.text_scale");
+    }
+
+    #[test]
+    fn provider_follows_app_text_scale() {
+        provider_text_scale_follows("apps.viewer.text_scale");
+    }
 }
