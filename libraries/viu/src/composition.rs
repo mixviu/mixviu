@@ -209,11 +209,11 @@ impl Composition {
                     ui.add(label);
                 }
                 "progress" => {
-                    ui.add(
-                        egui::ProgressBar::new(
-                            n["value"].as_f64().unwrap_or(0.).clamp(0., 1.) as f32
-                        )
-                        .fill(colour(ui, &n["colour"])),
+                    toolkit::progress::show(
+                        ui,
+                        n["value"].as_f64().unwrap_or(0.) as f32,
+                        Some(colour(ui, &n["colour"])),
+                        false,
                     );
                 }
                 "columns" => {

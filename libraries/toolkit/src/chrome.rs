@@ -21,6 +21,18 @@ use egui::{
     TextStyle, Vec2, Visuals, vec2,
 };
 
+// Adapted from craft-libs crates/ui-contract/src/style/cx.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+/// Draw the shared control focus ring at the edge of the control.
+pub fn control_focus_ring(ui: &egui::Ui, rect: Rect, radius: f32, chrome: &Chrome) {
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        Stroke::new(chrome.style.focus_ring as f32, chrome.palette.accent),
+        egui::StrokeKind::Middle,
+    );
+}
+
 /// Whether egui's dark base palette underlies `theme` (§1.5): for pair
 /// widgets the theme's mode; for chrome widgets the palette's own, read from
 /// its `chrome` role, so a palette's lightness and not its style decides

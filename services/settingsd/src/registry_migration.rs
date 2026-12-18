@@ -419,6 +419,24 @@ mod tests {
             tokens.menu_row_padding_x = 8.0;
             tokens.menu_separator_height = 9.2;
             tokens.menu_title_padding_x = 8.0;
+            // The frozen source predates the new shared controls and rails.
+            tokens.checkbox_box = 16.0;
+            tokens.toggle_box_radius = 3.0;
+            tokens.rail = 50.0;
+            tokens.rail_button = 36.0;
+            tokens.switch_track_w = 32.0;
+            tokens.switch_track_h = 16.0;
+            tokens.toggle_knob = 6.0;
+            tokens.toggle_knob_inset = 8.0;
+            tokens.toggle_label_gap = 4.0;
+            tokens.toggle_tick = 1.5;
+            tokens.slider_knob_studio = 6.0;
+            tokens.slider_inset = 6.0;
+            tokens.slider_width = 128.0;
+            tokens.slider_height = 24.0;
+            tokens.value_width = 72.0;
+            tokens.dialog_title_size = 15.0;
+            tokens.dialog_below_rule = 12.0;
             let new = render(
                 settings::EMBEDDED_DEFAULT_SOURCE,
                 design::Scheme::Mono,

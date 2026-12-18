@@ -576,8 +576,8 @@ pub fn draw(
                         emit(events, action, Value::Null);
                     }
                 }
-                ui.checkbox(&mut regex, "Regex");
-                ui.checkbox(&mut case, "Match case");
+                ui.add(toolkit::toggle::Checkbox::new(&mut regex, "Regex"));
+                ui.add(toolkit::toggle::Checkbox::new(&mut case, "Match case"));
                 if let Some(status) = value["status"].as_str() {
                     ui.weak(status);
                 }

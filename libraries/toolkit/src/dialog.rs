@@ -268,7 +268,11 @@ impl Dialog {
         let mut buttons = Vec::new();
         let mut button_ids = Vec::new();
         let mut title_drag = Vec2::ZERO;
+        // Craft's ruled dialog uses the regular compact inset.
+        let mut frame = egui::Frame::popup(&ctx.global_style());
+        frame.inner_margin = egui::Margin::same(Chrome::of(ctx).style.space_md as i8);
         let modal = Modal::new(id)
+            .frame(frame)
             .area(area)
             .backdrop_color(Color32::TRANSPARENT)
             .show(ctx, |ui| {
@@ -294,8 +298,7 @@ impl Dialog {
                 title_drag = ui
                     .interact(row, id.with("title"), Sense::drag())
                     .drag_delta();
-                // 4 pt beyond the item spacing (measured: the rule sits 11.5 pt
-                // under the title's glyphs); 8 pt exactly below it.
+                // Set the ruled header's spacing independently of the body layout.
                 ui.add_space(crate::chrome::Chrome::of(ctx).style.dialog_above_rule as f32);
                 bars::hairline(ui);
                 ui.add_space(
