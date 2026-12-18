@@ -2040,25 +2040,30 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $s = $l.cap_recovery($s, nil)
   check(len(ls($s.root .. "/.recovery")) == 16, "quiet backups from prior loader may be capped")
 
-  $s = se_fresh("named-upgrade-cap", $ut)
+  $cap_templates = $tmp .. "/cap-templates"
+  mkdir($cap_templates)
+  install_fixture($cap_templates, "alpha", true)
+  $s = se_fresh("named-upgrade-cap", $cap_templates)
   $s = $l.request($s, "install", {template:"alpha"})
+  check($s.rc == 0, "install cap fixture: " .. json_encode($s.response))
+  $revision = $s.scenes.alpha.revision
   $dir = $s.root .. "/.recovery"
   mkdir($dir)
   for $i = 1 to 20 mkdir($dir .. "/quiet-" .. to_string($i)) end
   $s.recovery_boot = ls($dir)
   $s.recovery_clock = time() + 601
   $s = $l.request($s, "upgrade", {name:"alpha"})
-  check($s.rc == 0 and deep_eq($s.response, {name:"alpha", accepted:true, revision:0}) and len(ls($dir)) == 16,
-    "current disabled scene accepts and prunes eligible backups to the boot cap")
-  $behaviour = $ut .. "/alpha/behaviour.mix"
+  check($s.rc == 0 and type($revision) == "number" and deep_eq($s.response, {name:"alpha", accepted:true, revision:$revision}),
+    "current disabled scene accepts: " .. json_encode($s.response))
+  check(len(ls($dir)) == 16, "current named upgrade prunes eligible backups to the boot cap: " .. json_encode($s.recovery_prune_error))
+  $behaviour = $cap_templates .. "/alpha/behaviour.mix"
   $original = read_file($behaviour)
   for $i = 1 to 3
     write_file($behaviour, $original .. "-- named cap upgrade " .. to_string($i) .. "\n")
     $s = $l.request($s, "upgrade", {name:"alpha"})
     check($s.rc == 0 and is_dir($s.response.recovery) and len(ls($dir)) == 16,
-      "repeated named replacements keep their backups within the boot cap")
+      "repeated named replacements keep their backups within the boot cap: " .. json_encode($s.response))
   end
-  write_file($behaviour, $original)
 
   -- Count and byte high-water marks refuse before staging or replacing code.
   $s = $l.request($s, "install", {template:"alpha"})
