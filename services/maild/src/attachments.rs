@@ -8,6 +8,7 @@
 //! own raw buffer and therefore their own offset space.
 
 use crate::mailstore::{MailStore, SqliteMailStore, parse_hash};
+use mail_parser::parsers::message::{MAX_MIME_DEPTH, MAX_MIME_PARTS, ParseError};
 use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders, PartType};
 use mds::{BlobHash, ItemId, Mds, blob};
 use std::{fmt, io::Read};
@@ -22,8 +23,12 @@ pub(crate) const MAX_MESSAGE_ID_LIST_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_HEADER_PROPERTIES: usize = 64;
 pub(crate) const MAX_HEADER_PROJECTION_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_PART: usize = 64 * 1024 * 1024;
-pub const MAX_DEPTH: usize = 32;
-pub const MAX_PARTS: usize = 1000;
+pub const MAX_DEPTH: usize = MAX_MIME_DEPTH;
+pub(crate) const MIME_STRUCTURE_LIMIT: &str =
+    "MIME structure limit (depth 32, parts 1000, path 64)";
+pub(crate) const MIME_PREFLIGHT_STRUCTURE_LIMIT: &str = "MIME pre-parse structure limit";
+pub(crate) const MIME_PARSER_LIMIT: &str = "MIME parser limit (depth 32, parts 1000)";
+pub const MAX_PARTS: usize = MAX_MIME_PARTS;
 pub const MAX_PATH: usize = 64;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -333,7 +338,7 @@ impl Preflight {
         // The iterator below processes non-overlapping candidate suffixes.
         self.blocks += data.windows(2).filter(|w| *w == b"--").count();
         if self.blocks > 2 * MAX_PARTS {
-            return Err(Error::TooLarge("MIME pre-parse structure limit"));
+            return Err(Error::TooLarge(MIME_PREFLIGHT_STRUCTURE_LIMIT));
         }
         let mut lines = PreflightLines(data).peekable();
         let mut starts_block = true;
@@ -383,7 +388,7 @@ impl Preflight {
                 self.blocks += 1;
                 starts_block = false;
                 if self.blocks > 2 * MAX_PARTS {
-                    return Err(Error::TooLarge("MIME pre-parse structure limit"));
+                    return Err(Error::TooLarge(MIME_PREFLIGHT_STRUCTURE_LIMIT));
                 }
             }
             if let Some((is_type, value)) = preflight_header_value(line, &mut lines, after_boundary)
@@ -433,7 +438,7 @@ impl Preflight {
                     message = true;
                     self.messages += 1;
                     if self.messages > MAX_PARTS {
-                        return Err(Error::TooLarge("MIME pre-parse structure limit"));
+                        return Err(Error::TooLarge(MIME_PREFLIGHT_STRUCTURE_LIMIT));
                     }
                 }
             }
@@ -606,9 +611,7 @@ fn inspect_inner<T>(
     body_values: bool,
     project: impl FnOnce(&Message<'_>, &Inspection) -> T,
 ) -> Result<(Inspection, T), Error> {
-    let message = MessageParser::default()
-        .parse(data)
-        .ok_or_else(|| Error::Unreadable("cannot parse message".into()))?;
+    let message = parse_mime(data)?;
     let mut walker = Walker {
         count: 0,
         decoded_bytes: 0,
@@ -628,6 +631,15 @@ fn inspect_inner<T>(
     }
     let projection = project(&message, &walker.result);
     Ok((walker.result, projection))
+}
+
+pub(crate) fn parse_mime(data: &[u8]) -> Result<Message<'_>, Error> {
+    MessageParser::default()
+        .parse_checked(data)
+        .map_err(|error| match error {
+            ParseError::MimeLimit => Error::TooLarge(MIME_PARSER_LIMIT),
+            ParseError::NoMessage => Error::Unreadable("cannot parse message".into()),
+        })
 }
 
 fn message_ids(value: &mail_parser::HeaderValue<'_>) -> Result<Vec<String>, Error> {
@@ -687,9 +699,7 @@ impl Walker<'_> {
     ) -> Result<(), Error> {
         self.count += 1;
         if self.count > MAX_PARTS || path.split('.').count() > MAX_DEPTH || path.len() > MAX_PATH {
-            return Err(Error::TooLarge(
-                "MIME structure limit (depth 32, parts 1000, path 64)",
-            ));
+            return Err(Error::TooLarge(MIME_STRUCTURE_LIMIT));
         }
         let part = message
             .parts
@@ -809,9 +819,7 @@ impl Walker<'_> {
                 self.charge(bytes.len())?;
                 structure_preflight(&bytes)?;
                 self.reparse_depth += 1;
-                let inner = MessageParser::default()
-                    .parse(&bytes)
-                    .ok_or_else(|| Error::Unreadable("cannot parse embedded message".into()))?;
+                let inner = parse_mime(&bytes)?;
                 self.visit(
                     &inner,
                     0,
@@ -896,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn preflight_refuses_unencoded_nesting_before_parse_and_walker_bounds_multipart() {
+    fn preflight_refuses_unencoded_nesting_and_parser_bounds_multipart() {
         let raw = format!(
             "{}Content-Type: text/plain\r\n\r\nx",
             "cOnTeNt-TyPe: MeSsAgE/RfC822\r\n\r\n".repeat(5000)
@@ -920,7 +928,7 @@ mod tests {
         structure_preflight(raw.as_bytes()).unwrap();
         assert_eq!(
             inspect(raw.as_bytes(), None, false).unwrap_err(),
-            Error::TooLarge("MIME structure limit (depth 32, parts 1000, path 64)")
+            Error::TooLarge(MIME_PARSER_LIMIT)
         );
     }
 
@@ -1274,9 +1282,9 @@ mod tests {
     }
 
     #[test]
-    fn five_hundred_message_levels_parse_and_drop_before_walker_refusal() {
+    fn parser_refuses_five_hundred_message_levels_after_preflight() {
         // No shared multipart boundaries: each wrapper is a complete message
-        // with its own headers, ending at EOF. This parses in both profiles.
+        // with its own headers, ending at EOF. The raw preflight accepts this.
         let raw = format!(
             "{}Subject: leaf\r\nContent-Type: text/plain\r\n\r\nx",
             "Subject: wrapper\r\nContent-Type: message/rfc822\r\n\r\n".repeat(500)
@@ -1284,7 +1292,7 @@ mod tests {
         structure_preflight(raw.as_bytes()).unwrap();
         assert_eq!(
             inspect(raw.as_bytes(), None, false).unwrap_err(),
-            Error::TooLarge("MIME structure limit (depth 32, parts 1000, path 64)")
+            Error::TooLarge(MIME_PARSER_LIMIT)
         );
     }
 

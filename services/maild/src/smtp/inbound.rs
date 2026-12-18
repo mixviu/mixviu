@@ -203,10 +203,12 @@ pub async fn deliver(
     }
 
     // --- Parse the message ---
-    let parser = MessageParser::default();
-    let message = parser
-        .parse(&augmented_data)
-        .ok_or_else(|| anyhow::anyhow!("Failed to parse message"))?;
+    let message = crate::attachments::parse_mime(&augmented_data).map_err(|error| match error {
+        crate::attachments::Error::TooLarge(reason) => {
+            anyhow::Error::new(crate::sieve::delivery::Rejected(reason.into()))
+        }
+        error => anyhow::Error::new(error),
+    })?;
 
     // Extract headers used by routing (subject feeds the Mix filter)
     // and the verdict event (message_id). The RFC 5322 origination
