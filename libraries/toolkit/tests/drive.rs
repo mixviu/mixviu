@@ -101,7 +101,8 @@ fn window_with(builder: egui_kittest::HarnessBuilder<App>) -> Harness<'static, A
                 }
                 ui.add(
                     toolkit::slider::Slider::new(&mut app.level, 0.0..=200.0)
-                        .reset_to(150.0)
+                        .snap(5.0)
+                        .reset_to(149.0)
                         .wheel(1.0)
                         .label("Level"),
                 );

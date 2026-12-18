@@ -511,7 +511,7 @@ impl Widget for Slider<'_> {
                     Effect::Follow(x) => *value = value_on_step(value_at(span, x, &range)),
                     Effect::Reset => {
                         if let Some(reset) = reset {
-                            *value = clamp(reset);
+                            *value = value_on_step(clamp(reset));
                         }
                     }
                 }
