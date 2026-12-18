@@ -202,6 +202,9 @@ try
       $wire.check($event.args)
       $checked=$launch.override($event.args,{colour:nil,image:nil})
       $s=stage($s,$checked,owed("set"));$p=pump($s,$running);$s=$p.state;$running=$p.running;show_state($s)
+      -- A Bus set replaces what prefs last applied, so the next prefs hint
+      -- must apply even if its document equals the old one (#817 r1).
+      $settings.applied=nil
       reply(0,json_encode({requested:$s.requested,active:$s.active,config_file:$store}))
     catch $message
       reply(10,json_encode({error_code:"ARGUMENT",message:$message}))
