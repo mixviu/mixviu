@@ -1856,7 +1856,10 @@ async fn binary_append_bounds_reparsed_message_nesting() -> Result<()> {
     wire.extend_from_slice(b"\r\n");
     let response = exchange(&mut r, &mut w, "a", &wire).await?;
     let response = String::from_utf8_lossy(&response);
-    assert!(response.contains("a NO [UNKNOWN-CTE]"), "{response}");
+    assert!(
+        response.contains("a NO [LIMIT] MIME parser limit"),
+        "{response}"
+    );
     assert!(command(&mut r, &mut w, "n", "NOOP").await?.contains("n OK"));
     let total: u64 = ms
         .list_mailboxes(1)?
