@@ -2410,7 +2410,7 @@ fn show_level(
                     let forward = ui
                         .allocate_exact_size(vec2(scroll_width, strip_height), Sense::hover())
                         .0;
-                    let offset = out.state.offset().y;
+                    let offset = out.state.clamped_offset().y;
                     let can_scroll_up = offset > 0.5;
                     let can_scroll_down = offset + view.height() < out.content_size.y - 0.5;
                     paint_scroll_arrow(ui, chrome, back, true, can_scroll_up);
