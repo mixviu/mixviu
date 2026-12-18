@@ -16079,8 +16079,9 @@ impl Evaluator {
                     } else {
                         field
                     };
-                    let hint = crate::analyzer::undefined_function_hint(name, &self.function_names())
-                        .unwrap_or_default();
+                    let hint =
+                        crate::analyzer::undefined_function_hint(name, &self.function_names())
+                            .unwrap_or_default();
                     Err(MixError::structured(
                         "FUNCTION_UNDEFINED",
                         format!(
@@ -17158,7 +17159,9 @@ impl Evaluator {
                     msg.push_str(" — ");
                     msg.push_str(hint);
                 }
-                if let Some(hint) = builtins::process_list_hint(name, arg_info.name, value.type_name()) {
+                if let Some(hint) =
+                    builtins::process_list_hint(name, arg_info.name, value.type_name())
+                {
                     msg.push_str(" — ");
                     msg.push_str(hint);
                 }

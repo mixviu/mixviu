@@ -386,7 +386,7 @@ fn builtins_brief_string(category: &str) -> String {
             .split_once(". ")
             .map_or(row.description, |(first, _)| first)
             .split_whitespace();
-        let summary = words.by_ref().take(10).collect::<Vec<_>>().join(" ");
+        let summary = words.by_ref().take(8).collect::<Vec<_>>().join(" ");
         let ellipsis = if words.next().is_some() { "…" } else { "" };
         let _ = writeln!(out, "{} — {summary}{ellipsis}", row.signature());
     }

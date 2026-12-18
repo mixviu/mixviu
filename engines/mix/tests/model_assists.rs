@@ -35,26 +35,64 @@ fn foreign_forms_get_short_diagnostics_in_script_mode() {
         ("awk()", "undefined function 'awk'", "split"),
         ("sed()", "undefined function 'sed'", "re_replace"),
         ("open(\"x\")", "undefined function 'open'", "read_file"),
-        ("readFile(\"x\")", "undefined function 'readFile'", "read_file"),
+        (
+            "readFile(\"x\")",
+            "undefined function 'readFile'",
+            "read_file",
+        ),
         ("int(\"5\")", "undefined function 'int'", "trunc"),
         ("str(5)", "undefined function 'str'", "to_string"),
-        ("os.listdir(\".\")", "undefined function 'os.listdir'", "ls(path)"),
+        (
+            "os.listdir(\".\")",
+            "undefined function 'os.listdir'",
+            "ls(path)",
+        ),
         ("run([\"false\"])", "must be string, got list", "run_argv"),
-        ("run_rc(\"false\", [])", "must be map | nil, got list", "run_argv"),
-        ("try { read_file(\"x\") } catch $err end", "expected Colon, got LParen", "close with `end`"),
-        ("try { let x = 1 } catch $err end", "expected Colon, got String", "close with `end`"),
-        ("try { obj.field } catch $err end", "expected Colon, got Dot", "close with `end`"),
-        ("print(true ? 1 else 2)", "expected Colon", "condition ? yes : no"),
+        (
+            "run_rc(\"false\", [])",
+            "must be map | nil, got list",
+            "run_argv",
+        ),
+        (
+            "try { read_file(\"x\") } catch $err end",
+            "expected Colon, got LParen",
+            "close with `end`",
+        ),
+        (
+            "try { let x = 1 } catch $err end",
+            "expected Colon, got String",
+            "close with `end`",
+        ),
+        (
+            "try { obj.field } catch $err end",
+            "expected Colon, got Dot",
+            "close with `end`",
+        ),
+        (
+            "print(true ? 1 else 2)",
+            "expected Colon",
+            "condition ? yes : no",
+        ),
         ("print(1)\n| cat", "unexpected token Pipe", "same line"),
         ("print(1 | cat)", "expected RParen, got Pipe", "same line"),
-        ("print(\"text\"[\"rc\"])", "cannot index string with string", "numeric index"),
+        (
+            "print(\"text\"[\"rc\"])",
+            "cannot index string with string",
+            "numeric index",
+        ),
     ] {
         std::fs::write(&script, source).unwrap();
         let out = mix(&home, &["--no-lint", "probe.mix"]);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{source}: {out:?}");
-        assert!(err.contains(original) && err.contains(hint), "{source}: {err}");
-        assert!(err.contains("see") && err.contains("mix man "), "{source}: {err}");
+        assert!(
+            err.contains(original) && err.contains(hint),
+            "{source}: {err}"
+        );
+        assert!(
+            err.contains("see") && err.contains("mix man "),
+            "{source}: {err}"
+        );
     }
 }
 
@@ -68,11 +106,18 @@ fn brief_categories_keep_every_signature_and_shorten_the_descriptions() {
         let full = String::from_utf8(full.stdout).unwrap();
         let brief = String::from_utf8(brief.stdout).unwrap();
         assert!(brief.len() < full.len() / 2, "{category}");
-        assert_eq!(brief.lines().count(), full.lines().count() - 1, "{category}");
+        assert_eq!(
+            brief.lines().count(),
+            full.lines().count() - 1,
+            "{category}"
+        );
         for (short, long) in brief.lines().zip(full.lines().skip(1)) {
             let (sig, summary) = short.split_once(" — ").unwrap();
             assert!(long.trim_start().starts_with(sig), "{short}\n{long}");
-            assert!((1..=10).contains(&summary.split_whitespace().count()), "{short}");
+            assert!(
+                (1..=8).contains(&summary.split_whitespace().count()),
+                "{short}"
+            );
         }
     }
 }

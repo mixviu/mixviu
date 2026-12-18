@@ -1552,15 +1552,15 @@ pub(crate) fn process_list_hint(name: &str, arg: &str, actual: &str) -> Option<&
 
 fn expect_args(name: &str, args: &[Value], min: usize) -> MixResult<()> {
     if args.len() < min {
-        let mut msg = format!("{name}() expects at least {min} argument(s), got {}", args.len());
+        let mut msg = format!(
+            "{name}() expects at least {min} argument(s), got {}",
+            args.len()
+        );
         if let Some(hint) = range_arity_hint(name, args.len()) {
             msg.push_str(" — ");
             msg.push_str(hint);
         }
-        Err(MixError::RuntimeError {
-            span: None,
-            msg,
-        })
+        Err(MixError::RuntimeError { span: None, msg })
     } else {
         Ok(())
     }

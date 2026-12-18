@@ -405,9 +405,9 @@ impl Parser {
         tok
     }
 
-    const PIPE_HINT: &str = " — a shell pipe needs a command or statement before it \
-                            on the same line; for Mix values use function calls \
-                            such as `filter(list, fn)` (see: mix man from-bash)";
+    const PIPE_HINT: &str = " — a shell pipe follows a statement on the same line. \
+                            To capture a shell pipeline, use `run_rc(\"a | b\").stdout`; \
+                            for Mix values use function calls (see: mix man from-bash)";
 
     fn expect(&mut self, expected: &Token) -> MixResult<()> {
         self.expect_with_hint(expected, "")
@@ -754,7 +754,11 @@ impl Parser {
         if self.bareword_at(start)
             && matches!(
                 self.peek(),
-                Token::String(_) | Token::InterpString(_) | Token::Number(_) | Token::Variable(_) | Token::Comma
+                Token::String(_)
+                    | Token::InterpString(_)
+                    | Token::Number(_)
+                    | Token::Variable(_)
+                    | Token::Comma
             )
         {
             return Err(MixError::ParseError {
@@ -795,7 +799,9 @@ impl Parser {
                 )
             }
             (Token::Variable(name), Token::Assign) if declaration => {
-                format!("Mix has no `{head}`: drop it and write `${name} = …` (see: mix man from-bash)")
+                format!(
+                    "Mix has no `{head}`: drop it and write `${name} = …` (see: mix man from-bash)"
+                )
             }
             (Token::Assign, _) => format!(
                 "bareword assignment `{head} = …`: a Mix variable carries the `$` sigil — \
