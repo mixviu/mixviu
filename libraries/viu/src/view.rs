@@ -627,6 +627,12 @@ impl SceneView {
                 family.hash(&mut hash);
                 names.hash(&mut hash);
             }
+            // Scene text sizes take the text scale (spans::job), so a scale
+            // change must miss every cached galley and measurement.
+            toolkit::ui_scale::of(ui.ctx())
+                .text_scale
+                .to_bits()
+                .hash(&mut hash);
             hash.finish()
         });
         ui.ctx()
