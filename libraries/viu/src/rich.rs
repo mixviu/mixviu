@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Application-supplied menus, command bars, property fields and modal forms.
 //! Command identity, availability and form outcomes remain application data.
+use toolkit::tooltip::TooltipResponse;
 use crate::widgets::{Intent, Widget};
 use egui::{Rect, Ui};
 use serde_json::{Value, json};
@@ -726,7 +727,7 @@ pub(crate) fn draw(
                     true,
                     false,
                 )
-                .on_hover_text("Window menu");
+                .with_tooltip("Window menu");
                 geometry.insert(format!("{id}.toggle"), response.rect);
                 if let Some(shown) = egui::Popup::menu(&response).show(|ui| {
                     menu_roots(ui, value, id, geometry, events);
@@ -1032,7 +1033,7 @@ pub(crate) fn draw(
                                     );
                                 }
                             }
-                            let response = response.on_hover_text(text(item, "label"));
+                            let response = response.with_tooltip(text(item, "label"));
                             if item["macro_anchor"] == true {
                                 toolkit::macros::anchor(ui.ctx(), response.rect);
                             }

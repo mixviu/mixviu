@@ -27,6 +27,7 @@
 //! gets a 1.5 pt `accent` outline; a background job shows a progress
 //! underline.
 
+use crate::tooltip::TooltipResponse;
 use crate::button::paint_icon;
 use crate::chrome::Chrome;
 use crate::icons::Icon;
@@ -687,7 +688,7 @@ fn doc_tab(
         },
     );
     let response = if cut {
-        response.on_hover_text(name)
+        response.with_tooltip(name)
     } else {
         response
     };

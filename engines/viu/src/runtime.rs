@@ -760,7 +760,7 @@ impl LayerProgram for Program {
                     state
                         .tips
                         .insert(output.clone(), (self.edge.clone(), tip.clone()));
-                } else {
+                } else if state.tips.get(&output).is_some_and(|(edge, _)| edge == &self.edge) {
                     state.tips.remove(&output);
                 }
                 state.wake();
@@ -843,6 +843,7 @@ impl LayerProgram for TooltipProgram {
             toolkit::install(&metrics, &toolkit::Theme::embedded());
             let mut view = crate::tooltip::TooltipUi {
                 tip: Tip::default(),
+                viewport_width: 0.0,
                 look: shared.look.clone(),
                 installed: None,
                 previews: shared.thumbnails.clone(),
@@ -890,25 +891,10 @@ impl LayerProgram for TooltipProgram {
                 ..Tip::default()
             },
         });
-        let metrics = &card.metrics;
-        let ui_size = shared
-            .look
-            .as_ref()
-            .map_or(13.0, |l| appearance::ui_size(&l.theme, l.text_scale));
-        let measure = |tip: &Tip| {
-            tip::card(tip, ui_size, &|text, font| {
-                let size = metrics.fonts_mut(|f| {
-                    f.layout_no_wrap(text.into(), font.clone(), egui::Color32::WHITE)
-                        .size()
-                });
-                (size.x, size.y)
-            })
-        };
         match card.hover.pass(
-            Instant::now(),
+            shared.started.elapsed().as_secs_f64(),
             candidate,
             active && hover["pressed"] == true,
-            &measure,
         ) {
             Outcome::Show(at) => card.shown = Some(at),
             Outcome::Hide => card.shown = None,
@@ -929,44 +915,43 @@ impl LayerProgram for TooltipProgram {
                     values[1].as_f64().unwrap_or(0.0) as f32,
                 );
             }
-            let (x, y, w, h) = at.anchor;
-            let mut at = at.clone();
-            at.anchor = (0.0, 0.0, w, h);
-            Some(((x, y, w, h), at))
+            Some((at.anchor, at.tip.clone()))
         } else {
             shared.tips.get(output).map(|(edge, at)| {
-                let mut at = at.clone();
-                if !shared.window_previews && at.tip.thumbnail.take().is_some() {
-                    at.tip.lines.push("Window previews unavailable".into());
-                    let laid = measure(&at.tip);
-                    at.size = laid.size;
-                    at.thumb = None;
+                let mut tip = at.tip.clone();
+                if !shared.window_previews && tip.thumbnail.take().is_some() {
+                    tip.lines.push("Window previews unavailable".into());
                 }
-                let thickness = shared
-                    .panels
-                    .get(&(output.into(), edge.clone()))
-                    .map_or(40.0, |p| p.snapshot().thickness_px);
-                let scene = match edge.as_str() {
-                    "left" => (0.0, 0.0, thickness, size.1),
-                    "right" => (size.0 - thickness, 0.0, thickness, size.1),
-                    "top" => (0.0, 0.0, size.0, thickness),
-                    _ => (0.0, size.1 - thickness, size.0, thickness),
+                let thickness = shared.panels.get(&(output.into(), edge.clone()))
+                    .map_or(0.0, |p| p.snapshot().thickness_px);
+                let origin = if let Some((x, y)) = shared.panel_anchor(output, edge) {
+                    egui::vec2(x as f32, y as f32)
+                } else {
+                    match edge.as_str() {
+                        "left" | "top" => egui::Vec2::ZERO,
+                        "right" => egui::vec2(size.0 - thickness, 0.0),
+                        _ => egui::vec2(0.0, size.1 - thickness),
+                    }
                 };
-                (scene, at)
+                (at.anchor.translate(origin), tip)
             })
         };
-        let Some((scene, at)) = want.filter(|_| size.0 > 0.0 && size.1 > 0.0) else {
+        let Some((anchor, tip)) = want.filter(|_| size.0 > 0.0 && size.1 > 0.0) else {
             return LayerPresentation {
                 visible: false,
                 input_passthrough: true,
                 ..Default::default()
             };
         };
-        let (x, y, w, h) = crate::tooltip::place(scene, &at, size);
-        if card.view.tip != at.tip {
-            card.view.update(crate::tooltip::Message::Replace(at.tip));
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1));
+        let layout = tip.layout(&card.metrics, size.0, card.view.scale());
+        let rect = toolkit::tooltip::place(bounds, anchor, layout.size, None);
+        if card.view.viewport_width != size.0 || card.view.tip != tip {
+            card.view.viewport_width = size.0;
+            card.view.update(crate::tooltip::Message::Replace(tip));
             ctx.request_repaint();
         }
+        let (x, y, w, h) = (rect.left(), rect.top(), rect.width(), rect.height());
         let margin = crate::tooltip::MARGIN;
         LayerPresentation {
             visible: true,

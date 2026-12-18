@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Renderer-neutral virtual tree/table. Rows, selection, commands and sorting
 //! belong to the application; this control only draws and emits intents.
+use toolkit::tooltip::TooltipResponse;
 use crate::widgets::{Intent, Widget};
 use egui::{Align2, FontId, Id, Rect, Sense, TextStyle, Ui, pos2, vec2};
 use serde_json::{Value, json};
@@ -1257,7 +1258,7 @@ fn draw_grid(
                             ui.add(egui::Button::new(label).frame(false))
                         };
                         let response = if let Some(tip) = column["tooltip"].as_str() {
-                            response.on_hover_text(tip)
+                            response.with_tooltip(tip)
                         } else {
                             response
                         };
@@ -1299,7 +1300,7 @@ fn draw_grid(
                                 }
                                 let response = ui.label(label);
                                 if let Some(tip) = data["tooltips"][i].as_str() {
-                                    response.on_hover_text(tip);
+                                    response.with_tooltip(tip);
                                 }
                             }
                         });
@@ -1608,7 +1609,7 @@ fn outline_rows(
                 label = label.color(ui.visuals().error_fg_color);
             }
             let r = toolkit::selectable(ui, row["selected"] == true, label)
-                .on_hover_text(text(row, "tooltip"));
+                .with_tooltip(text(row, "tooltip"));
             if widget.properties["reveal_row"] == key {
                 let marker = ui.scope_id().with((id, "revealed"));
                 let serial = widget.properties["reveal_serial"].clone();

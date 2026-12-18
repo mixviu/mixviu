@@ -24,6 +24,7 @@
 //! Disabled buttons need nothing here: a disabled `Ui` paints at
 //! `disabled_alpha` (50%, §1.4).
 
+use crate::tooltip::TooltipResponse;
 use crate::chrome::{self, Chrome};
 use crate::icons::{self, Icon};
 use design::family::style::{PushShape, SecondaryButton};
@@ -157,7 +158,7 @@ impl Widget for IconButton {
             );
         }
         match tooltip {
-            Some(text) => response.on_hover_text(text),
+            Some(text) => response.with_tooltip(text),
             None => response,
         }
     }
@@ -552,7 +553,7 @@ mod tests {
             }),
             ("label with a tooltip", |ui| {
                 ui.label("Update")
-                    .on_hover_text("A newer release is published")
+                    .with_tooltip("A newer release is published")
             }),
             ("section label", |ui| {
                 crate::panel::section_label(ui, "Scheme")

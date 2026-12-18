@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native file tiles and transfer controls. Labels, eligibility, paths and
 //! actions are supplied by the caller; this renderer never opens a file.
+use toolkit::tooltip::TooltipResponse;
 use crate::widgets::Intent;
 use egui::{RichText, Sense, Ui};
 use serde_json::Value;
@@ -75,7 +76,7 @@ pub(crate) fn menu(
             egui::Button::new(text(v, "open")),
         );
         let open = if p["save_only"] == true {
-            open.on_disabled_hover_text(text(v, "save_only"))
+            open.with_disabled_tooltip(text(v, "save_only"))
         } else {
             open
         };
@@ -250,7 +251,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                     .inner;
                                 let response = ui
                                     .interact(shown.rect, shown.id.with("open"), Sense::click())
-                                    .on_hover_text(text(p, "name"));
+                                    .with_tooltip(text(p, "name"));
                                 response.widget_info(|| {
                                     egui::WidgetInfo::labeled(
                                         egui::Role::Button,

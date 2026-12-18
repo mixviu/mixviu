@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Caller-owned local image previews with the same file actions as file tiles.
+use toolkit::tooltip::TooltipResponse;
 use crate::widgets::Intent;
 use egui::{Sense, Ui};
 use serde_json::{Value, json};
@@ -32,7 +33,7 @@ pub(crate) fn draw(
                 ui.painter()
                     .hline(short.x_range(), short.center().y, stroke);
                 ui.add(egui::Label::new(name).truncate())
-                    .on_hover_text(name);
+                    .with_tooltip(name);
                 let (line, _) = ui
                     .allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
                 ui.painter().hline(line.x_range(), line.center().y, stroke);

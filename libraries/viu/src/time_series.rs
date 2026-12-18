@@ -2,6 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The replaceable large-chart renderer. The engine supplies the same rings
 //! used by painted sparklines; plotting types never enter that data path.
+use toolkit::tooltip::TooltipResponse;
 use egui::{Ui, Vec2};
 use egui_plot::{
     AxisHints, GridMark, HoverPosition, ItemId, ItemIdSet, Line, Plot, PlotMemory, PlotResponse,
@@ -616,7 +617,7 @@ fn title_line(
                 egui::WidgetInfo::selected(egui::Role::Button, true, visible, series[i].name)
             });
             let clicked = response.clicked();
-            response.on_hover_text(series[i].name);
+            response.with_tooltip(series[i].name);
             if clicked {
                 let id = ItemId::new(series[i].name);
                 if visible {

@@ -427,6 +427,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     let tip = node
                         .ports
                         .get("tooltip")
+                        .or_else(|| node.ports.get("tip"))
                         .and_then(super::tip::Tip::from_port);
                     let hovered = if clickable || selected || hover != normal || tip.is_some() {
                         let response = ui.interact(
@@ -615,6 +616,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         && let Some(tip) = node
                             .ports
                             .get("tooltip")
+                            .or_else(|| node.ports.get("tip"))
                             .and_then(super::tip::Tip::from_port)
                     {
                         tip_candidate = Some(super::tip::Candidate {
@@ -953,20 +955,8 @@ fn tip_pass(
     emit: &mut Vec<SceneMessage>,
 ) {
     let ctx = ui.ctx().clone();
-    let pressed = ctx.input(|input| input.pointer.any_pressed());
-    let size = scene.text_styles().ui.size;
-    let measure = |text: &str, font: &egui::FontId| {
-        let size = ctx.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
-                .size()
-        });
-        (size.x, size.y)
-    };
-    let size_of = |tip: &super::tip::Tip| super::tip::card(tip, size, &measure);
-    match scene
-        .hover
-        .pass(std::time::Instant::now(), candidate, pressed, &size_of)
+    let (now, pressed) = ctx.input(|input| (input.time, input.pointer.any_down() || input.pointer.any_pressed()));
+    match scene.hover.pass(now, candidate, pressed)
     {
         super::tip::Outcome::Same => {}
         super::tip::Outcome::Show(at) => emit.push(SceneMessage::Tooltip(Some(at))),

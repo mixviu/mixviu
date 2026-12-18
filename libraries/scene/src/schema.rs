@@ -432,6 +432,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
     // an object is accepted, bound or literal.
     if matches!(f, "row" | "column" | "button") {
         ports.push(p("tooltip", "object", false, None));
+        ports.push(p("tip", "object", false, None));
     }
     if matches!(f, "row" | "column") {
         ports.push(p("background_inset", "list", false, None));

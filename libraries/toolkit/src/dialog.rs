@@ -23,6 +23,7 @@
 //! default goes last with Cancel beside it and the alternates further left.
 //! Either way they are laid out left to right, so Tab follows reading order.
 
+use crate::tooltip::TooltipResponse;
 use crate::bars;
 use crate::button::PushButton;
 use crate::chrome::Chrome;
@@ -96,7 +97,7 @@ impl Choice {
         if let Some(reason) = &self.disabled_reason {
             ui.ctx()
                 .accesskit_node_builder(response.id, |node| node.set_description(reason.clone()));
-            response.on_disabled_hover_text(reason)
+            response.with_disabled_tooltip(reason)
         } else {
             response
         }

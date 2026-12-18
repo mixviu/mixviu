@@ -2,6 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Data-authored page browser, cards and controls. Policy and writes belong to Mix.
 //! Visual tokens adapted from gold prefs cosmic.rs at 8779f3328.
+use toolkit::tooltip::TooltipResponse;
 use crate::widgets::Intent;
 use design::cosmic_tables::{Density, Roundness};
 use egui::{
@@ -2480,7 +2481,7 @@ fn draw_inline_row(
                                         if cell["tone"] == "error" {
                                             label = label.color(ui.visuals().error_fg_color);
                                         }
-                                        ui.label(label).on_hover_text(text(cell, "hint"));
+                                        ui.label(label).with_tooltip(text(cell, "hint"));
                                     }
                                     ui.end_row();
                                 }

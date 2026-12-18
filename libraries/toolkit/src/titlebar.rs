@@ -4,6 +4,7 @@
 //! layout with SSD. The mark stays with the menu. Registered SSD apps may
 //! expose their Action Bar through the drive for viud to host.
 
+use crate::tooltip::TooltipResponse;
 use crate::action::{Origin, Registry};
 use crate::button::{IconButton, Link};
 use crate::chrome::Chrome;
@@ -1019,7 +1020,7 @@ pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome
             painter.line_segment([b.right_top(), b.left_bottom()], line);
         }
     }
-    if response.on_hover_text(&name).clicked() {
+    if response.with_tooltip(&name).clicked() {
         let command = match caption {
             Caption::Minimize => ViewportCommand::Minimized(true),
             Caption::Maximize => ViewportCommand::Maximized(!max),

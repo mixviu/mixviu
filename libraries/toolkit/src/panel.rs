@@ -18,6 +18,7 @@
 //! drags reorder them: the insertion line shows where a group would land,
 //! and the drop hands back the new order.
 
+use crate::tooltip::TooltipResponse;
 use crate::button::IconButton;
 use crate::chrome::Chrome;
 use crate::icons::Icon;
@@ -258,7 +259,7 @@ fn section<R>(
                 .round_to_pixels(ui.pixels_per_point());
             ui.painter().galley(at, galley, ink);
             let response = if cut {
-                response.on_hover_text(*name)
+                response.with_tooltip(*name)
             } else {
                 response
             };

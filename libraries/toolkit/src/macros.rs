@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Per-window macro menu, editor and background runtime.
 mod notifications;
+use crate::tooltip::TooltipResponse;
 use crate::menu::{self, Entry as MenuEntry, Menu, Row};
 use crate::strings::{own, own_with};
 #[cfg(test)]
@@ -831,7 +832,7 @@ impl State {
                     if self.engine.runner_status() != Status::Running
                         && let Some(last) = &self.retained
                     {
-                        ui.label(&last.status).on_hover_text(&last.title);
+                        ui.label(&last.status).with_tooltip(&last.title);
                     }
                     if self.engine.status()["origin"].as_str()
                         == Some(format!("gui:{}", self.window).as_str())

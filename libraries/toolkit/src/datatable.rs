@@ -45,6 +45,7 @@ pub use model::{
     TableEvent, TableKey, TableState, Total, Width, compare_text, page_of, sort_rows,
 };
 
+use crate::tooltip::TooltipResponse;
 use egui::accesskit::{Role, SortDirection};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
@@ -591,7 +592,7 @@ impl<'a> DataTable<'a> {
                             }
                         });
                         if elided {
-                            response.on_hover_text(cell.text.clone());
+                            response.with_tooltip(cell.text.clone());
                         }
                         if !cell.text.is_empty() {
                             texts.push(cell.text);

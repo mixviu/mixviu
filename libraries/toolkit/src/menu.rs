@@ -2482,7 +2482,7 @@ fn level_rows(
                         .map(|(_, tip)| tip)
                 })
             {
-                response.clone().on_hover_text(tip);
+                crate::tooltip::attach(&response, &tip, false, Some(ui.clip_rect()));
             }
         }
         if response.contains_pointer() {

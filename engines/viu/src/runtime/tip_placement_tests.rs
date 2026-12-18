@@ -52,9 +52,7 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
                             title: "Launcher".into(),
                             ..Default::default()
                         },
-                        anchor: (100.0, 6.0, 40.0, 40.0),
-                        size: (120.0, 40.0),
-                        thumb: None,
+                        anchor: egui::Rect::from_min_size(egui::pos2(100.0, 6.0), egui::vec2(40.0, 40.0)),
                     },
                 ),
             );
@@ -75,18 +73,18 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
             let (top, _, _, left) = presentation.margin.unwrap();
             let (width, height) = presentation.size.unwrap();
             let margin = crate::tooltip::MARGIN;
-            assert_eq!(left as f32 + margin, 60.0);
-            assert_eq!(width as f32 - 2.0 * margin, 120.0);
+            assert_eq!(left as f32 + margin, 100.0);
+            assert!(width as f32 - 2.0 * margin < 1536.0 * design::tooltip::WIDTH_SHARE);
             let card_top = top as f32 + margin;
             let card_bottom = top as f32 + height as f32 - margin;
             // Layer-shell coordinates remain logical. On the real output,
             // viud multiplies the arranged origin and card extent once.
             let physical_gap = if edge == "bottom" {
-                (864.0 - 52.0) * scale - card_bottom * scale
+                (864.0 - 52.0 + 6.0) * scale - card_bottom * scale
             } else {
-                card_top * scale - 52.0 * scale
+                card_top * scale - 46.0 * scale
             };
-            assert_eq!(physical_gap, crate::tooltip::GAP * scale);
+            assert_eq!(physical_gap, 0.0);
         }
     }
 }
