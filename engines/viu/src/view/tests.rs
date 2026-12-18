@@ -1182,7 +1182,11 @@ fn long_toast_offscreen() {
 #[test]
 #[ignore = "offscreen snapshot requires a wgpu adapter; layout and pointer tests run headless"]
 fn guarded_toast_offscreen() {
-    let mut scene = SceneUi::new(content(&guarded_toast(), None, false));
+    let source = long_toast().replace(
+        "\"body\":\"\"",
+        "\"body\":\"First body line\\nSecond body line\\nThird body line\"",
+    );
+    let mut scene = SceneUi::new(content(&source, None, false));
     let mut setup = false;
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(360.0, 154.0))
