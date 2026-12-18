@@ -3030,7 +3030,7 @@ fn upgrade_inner($s, $retry, $only)
   $names = $only == nil ? keys($s.desired.origins) : [$only]
   for $name in $names
     if $retry and not contains($pending, $name) then continue end
-    $s.upgrades = delete($s.upgrades, $name)
+    $s.upgrades = delete($s.upgrades ?? {}, $name)
     if ($s.desired.forks ?? {})[$name] != nil then continue end
     $dir = $s.root .. "/" .. $name
     if not is_dir($dir) then continue end

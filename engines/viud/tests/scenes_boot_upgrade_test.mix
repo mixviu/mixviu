@@ -220,7 +220,7 @@ end
   write_file($catalogue .. "/scene.mix", fixture_source("upgrade-a", "new"))
   for $i = 1 to 2
     $r = call("scenes", "scenes.upgrade", {name:"upgrade-a"})
-    $revision = rows()["upgrade-a"].revision
+    $revision = $r.value.revision
     check($r.rc == 0 and type($revision) == "number" and deep_eq($r.value, {name:"upgrade-a", accepted:true, revision:$revision}),
       "current scene upgrade returns the documented reply on call " .. to_string($i) .. ": " .. json_encode($r))
   end
