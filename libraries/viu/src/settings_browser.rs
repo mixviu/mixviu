@@ -347,11 +347,6 @@ fn emit(events: &mut Vec<Intent>, id: &str, action: &str, value: Value) {
         value,
     });
 }
-fn icon(ui: &Ui, name: &str, at: egui::Pos2, colour: Color32) {
-    if let Some(icon) = toolkit::Icon::from_name(name) {
-        toolkit::button::paint_icon(ui, icon, at, 16.0, colour);
-    }
-}
 // Keep native edits visible until their owner acknowledges them. Replaying an
 // older model into TextEdit would otherwise clamp its caret back to zero.
 fn search_query(ctx: &egui::Context, key: egui::Id, accepted: &str) -> String {

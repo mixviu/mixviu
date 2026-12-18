@@ -983,9 +983,7 @@ pub(crate) fn draw(
     if widget.properties["style"] == "sides" {
         return ui
             .scope(|ui| {
-                use toolkit::collection;
                 let id = &widget.id;
-                let metrics = collection::metrics(ui);
                 if value["busy"] == true {
                     ui.weak(value["loading"].as_str().unwrap_or("Loading…"));
                 }
@@ -1236,7 +1234,7 @@ fn draw_grid(
                         let sortable = !read_only && column["sortable"] != false;
                         let response = ui.interact(
                             rect,
-                            ui.id().with("header"),
+                            ui.scope_id().with("header"),
                             if sortable {
                                 Sense::click()
                             } else {

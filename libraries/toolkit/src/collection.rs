@@ -94,6 +94,18 @@ pub fn label(ui: &Ui, rect: Rect, text: &str, font: FontId, ink: Color32, end: b
     );
 }
 
+pub fn leading_icon(ui: &Ui, mut rect: Rect, name: &str, metrics: Metrics, ink: Color32) -> Rect {
+    if let Some(icon) = Icon::from_name(name) {
+        let slot = Rect::from_center_size(
+            rect.left_center() + vec2(metrics.icon / 2.0, 0.0),
+            egui::Vec2::splat(metrics.icon),
+        );
+        image_of(ui.ctx(), icon, metrics.icon, ink).paint_at(ui, slot.intersect(rect));
+        rect.min.x = (slot.right() + metrics.gap).min(rect.right());
+    }
+    rect
+}
+
 // Adapted from craft-libs crates/ui-contract/src/contract/items/header.rs @60f7753d93f0093503759d4dd3900073106fa601
 // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
 pub fn header(
