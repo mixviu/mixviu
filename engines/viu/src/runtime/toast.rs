@@ -43,7 +43,7 @@ fn notes_geometry(
         width,
         length("root", "padding")?,
         toolkit::style::scroll_style(&style).allocated_width(),
-        length("nh", "height")?,
+        length("nh", "max_height")?,
         length("root", "gap")?,
     );
     let edge = edges::Edge::Right;
