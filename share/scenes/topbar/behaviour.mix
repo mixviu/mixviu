@@ -1,7 +1,7 @@
 -- version: 0.3.0
 -- The top bar's behaviour: launches and popup toggles in, one complete model
--- out through the loader (scenes.model). Icons come from the apps citizen; a
--- missing icon shows its label. Power is two clicks: the first arms the
+-- out through the loader (scenes.model). Only the optional launcher mark
+-- needs the apps icon service. Power is two clicks: the first arms the
 -- action for five seconds and the second sends it to hostd.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
 $r = require($LIB .. "/runtime.mix")
@@ -11,6 +11,7 @@ $h = require($LIB .. "/hostd.mix")
 $menus = require($LIB .. "/popup-menu.mix")
 $ctx = $r.scene_context("topbar")
 $APPS = env("APPS_SERVICE", "apps")
+$PANEL = "scene-panel"
 $ICON_THEME = env("TOPBAR_ICON_THEME", "")
 -- Popup table: node, logical key and configured loader scene.
 $BUTTONS = {apps_btn:{key:"launcher", name:env("TOPBAR_LAUNCHER_SCENE","launcher")},
@@ -75,9 +76,9 @@ fn hover_popup($node,$call)
 end
 -- Launch buttons: the desktop entry to start and the icon to show.
 $LAUNCH = {term: {app: "mixviu.term", icon: "icon:file-terminal", label: "Terminal"},
-  files: {app: "dev.mix.dopus", icon: "dev.mix.dopus-symbolic", label: "Files"},
-  shot: {app: "dev.mix.screenshot", icon: "dev.mix.screenshot-symbolic", label: "Screenshot"},
-  settings: {app: "dev.mix.prefs", icon: "dev.mix.prefs-symbolic", label: "Settings"}}
+  files: {app: "dev.mix.dopus", icon: "icon:folder-open", label: "Files"},
+  shot: {app: "dev.mix.screenshot", icon: "icon:camera", label: "Screenshot"},
+  settings: {app: "dev.mix.prefs", icon: "icon:settings", label: "Settings"}}
 -- Desk power actions. Each names a hostd command and passes this desk's name:
 -- restart and stop this machine only, never the host. Writes go only through
 -- hostd.
@@ -86,7 +87,7 @@ $CONFIRM_S = 5
 -- How long a refusal, or a sent action, stays on the bar.
 $NOTICE_S = 30
 
-$state = {ready: false, clock_armed: false, ticking: false, icons: {}, themed: {}, hosts: {}, armed: nil, armed_at: 0,
+$state = {ready: false, clock_armed: false, ticking: false, themed: {}, status: {}, hosts: {}, armed: nil, armed_at: 0,
   notice: {}}
 
 -- Topbar lifetime: application policy, not a settingsd top-record revival.
@@ -147,14 +148,6 @@ fn apps_icon($name, $size)
   return ""
 end
 
-fn icon_path($name)
-  -- Term uses this same shared catalogue icon in its own window frame.
-  -- Native scene sources are rendered by viu, not XDG theme file lookup.
-  if starts_with($name, "icon:") then return $name end
-  if not has_key($state.icons, $name) then $state.icons[$name] = apps_icon($name, 24) end
-  return $state.icons[$name]
-end
-
 -- The launcher mark, as the panel resolves it (panel/behaviour.mix
 -- resolve_icons): the optional system-theme start-here-kde, else the embedded
 -- Alien Cyclops brand. The theme's dev.mix entry is not consulted, so the top
@@ -168,13 +161,20 @@ fn launcher_themed()
 end
 
 fn forget_icons()
-  $state.icons = {}
   $state.themed = {}
 end
 
 fn button($label, $icon, $tip)
-  $path = icon_path($icon)
-  return {label: $label, icon: $path, has_icon: $path != "", background: nil, tip: {title: $tip}}
+  return {label: $label, icon: $icon, has_icon: $icon != "", background: nil, tip: {title: $tip}}
+end
+
+-- The panel owns the live status glyphs and sends only changes. Read its
+-- current model for a topbar that starts or reconnects after the panel.
+fn sync_status()
+  $out = $r.call($PANEL, "panel.state", {})
+  if $out.ok and $out.value.model != nil then
+    $state.status = $models.panel_status_icons($out.value.model)
+  end
 end
 
 -- Whole seconds left to confirm $key; 0 when it is not armed.
@@ -193,7 +193,7 @@ end
 
 fn power_model($key, $label, $icon)
   $n = notice($key)
-  return $models.topbar_power({label: $label, icon: icon_path($icon), desk: $IDENTITY.desk, vt: $IDENTITY.vt,
+  return $models.topbar_power({label: $label, icon: $icon, desk: $IDENTITY.desk, vt: $IDENTITY.vt,
     left: armed_left($key), sent: $n.sent, notice: $n.text})
 end
 
@@ -207,10 +207,12 @@ fn build_model()
     $a = $LAUNCH[$key]
     $m[$key] = button($a.label, $a.icon, $a.label)
   end
-  $m.notes = button("Notes", "notifications-symbolic", "Notifications")
-  $m.network = button("Network", "network-wired-activated-symbolic", "Network")
-  $m.restart = power_model("restart", "Restart", "dev.mix.restart-symbolic")
-  $m.poweroff = power_model("poweroff", "Shutdown","dev.mix.shutdown-symbolic")
+  $m.notes = button("Notes", $state.status.notes ?? "icon:bell", "Notifications")
+  $m.network = button("Network", $state.status.network ?? "icon:ethernet-port", "Network")
+  -- The shipped aliases also work on hosts with the older embedded catalogue.
+  $actions = "/opt/mix/share/icons/mix/scalable/actions/"
+  $m.restart = power_model("restart", "Restart", $actions .. "dev.mix.restart-symbolic.svg")
+  $m.poweroff = power_model("poweroff", "Shutdown", $actions .. "dev.mix.shutdown-symbolic.svg")
   return popup_selection($m)
 end
 
@@ -312,6 +314,15 @@ on apps.changed
   push_model()
 end
 
+on panel.status.changed
+  if $event.headers.topic != $PANEL .. ".status.changed" then return end
+  $status = $r.event_args($event)
+  if not deep_eq($state.status, $status) then
+    $state.status = $status
+    push_model()
+  end
+end
+
 on scenes.changed
   $before = $OPEN
   if not apply_popup_inventory($r.event_args($event)) then sync_popup_inventory() end
@@ -337,6 +348,7 @@ on bus.connected
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
+  sync_status()
   sync_popup_inventory()
   push_model()
   restore_initial()
@@ -391,6 +403,7 @@ on clock.deadline async
 end
 
 subscribe($APPS .. ".changed")
+subscribe($PANEL .. ".status.changed")
 subscribe("scenes.changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 subscribe($ctx.host .. ".panel.changed")
@@ -398,6 +411,7 @@ $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok
 if $state.ready then
+  sync_status()
   sync_popup_inventory()
   push_model()
   restore_initial()

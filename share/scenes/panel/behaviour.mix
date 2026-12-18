@@ -494,7 +494,12 @@ fn rebuild()
   $model = status_model($m.panel(snapshot(), $state.icons, time()), $state.net, $state.vol)
   $out = $r.publish_model($ctx, $model)
   if $out.ok then
+    $previous = $m.panel_status_icons($state.model ?? {})
     $state.model = $model
+    $status = $m.panel_status_icons($model)
+    if not deep_eq($previous, $status) then
+      publish(serve_name() .. ".status.changed", json_encode($status), {command:"panel.status.changed"})
+    end
   else
     eprint("panel model refused: " .. json_encode($out.value))
   end
