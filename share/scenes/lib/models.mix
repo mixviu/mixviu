@@ -134,7 +134,9 @@ fn topbar_apps($themed)
 end
 
 fn panel_status_icons($model)
-  return {notes: $model.notes.icon, network: $model.network.icon}
+  $notes = $model.notes ?? {}
+  $network = $model.network ?? {}
+  return {notes: $notes.icon, network: $network.icon}
 end
 
 -- A top bar power button. $p: {label, icon (a path or ""), desk, vt, left
