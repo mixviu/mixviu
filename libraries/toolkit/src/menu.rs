@@ -2977,8 +2977,14 @@ mod tests {
             assert_eq!(frame(ui).corner_radius, point(chrome.style.menu_radius));
             assert_eq!(chrome.metrics.menu_highlight_radius, 0);
             assert_ne!(chrome.metrics.radius, chrome.style.menu_radius);
-            assert_eq!(Frame::popup(ui.style()).corner_radius, point(chrome.metrics.radius));
-            assert_eq!(Frame::window(ui.style()).corner_radius, point(chrome.metrics.radius_lg));
+            assert_eq!(
+                Frame::popup(ui.style()).corner_radius,
+                point(chrome.metrics.radius)
+            );
+            assert_eq!(
+                Frame::window(ui.style()).corner_radius,
+                point(chrome.metrics.radius_lg)
+            );
         })
         .drop_without_applying_deltas();
     }
