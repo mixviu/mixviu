@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! A bounded navigation rail. The Mix owner supplies selection and destinations.
-use toolkit::tooltip::TooltipResponse;
 use serde_json::{Value, json};
+use toolkit::tooltip::TooltipResponse;
 
 pub fn validate(value: &Value) -> Result<(), String> {
     if value["rows"].as_array().is_some_and(|rows| {

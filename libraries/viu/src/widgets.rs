@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Shared native widgets. Applications supply their own definitions and model;
 //! this module draws and reports intents, never executes application policy.
-use toolkit::tooltip::TooltipResponse;
 use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, Id, Rect, Sense, Vec2};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use toolkit::tooltip::TooltipResponse;
 
 pub(crate) fn multiline_page_keys(
     ui: &mut egui::Ui,

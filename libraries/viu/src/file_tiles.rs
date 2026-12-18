@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native file tiles and transfer controls. Labels, eligibility, paths and
 //! actions are supplied by the caller; this renderer never opens a file.
-use toolkit::tooltip::TooltipResponse;
 use crate::widgets::Intent;
 use egui::{RichText, Sense, Ui};
 use serde_json::Value;
+use toolkit::tooltip::TooltipResponse;
 use toolkit::{Icon, button::IconButton};
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {

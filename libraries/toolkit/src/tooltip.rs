@@ -80,7 +80,9 @@ impl Dwell {
             return Visibility::Hidden;
         }
         let remaining = tokens::DELAY - (now - self.since);
-        let quick = self.closed.is_some_and(|closed| now - closed < tokens::GRACE);
+        let quick = self
+            .closed
+            .is_some_and(|closed| now - closed < tokens::GRACE);
         if !self.shown && !quick && remaining > 0.0 {
             return Visibility::Waiting(Duration::from_secs_f64(remaining));
         }
@@ -155,14 +157,27 @@ impl Card {
         Self {
             size,
             preview: preview.map(|size_of_preview| {
-                Rect::from_min_size(pos2((size.x - size_of_preview.x) / 2.0, top), size_of_preview)
+                Rect::from_min_size(
+                    pos2((size.x - size_of_preview.x) / 2.0, top),
+                    size_of_preview,
+                )
             }),
-            text: text.into_iter().map(|(at, g)| (at + vec2(0.0, top), g)).collect(),
+            text: text
+                .into_iter()
+                .map(|(at, g)| (at + vec2(0.0, top), g))
+                .collect(),
         }
     }
 
     /// The card uses the caller's current theme roles.
-    pub fn paint(&self, painter: &Painter, rect: Rect, fill: Color32, ink: Color32, border: Color32) {
+    pub fn paint(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        fill: Color32,
+        ink: Color32,
+        border: Color32,
+    ) {
         painter.rect(
             rect,
             tokens::RADIUS,
@@ -190,7 +205,10 @@ pub fn place(bounds: Rect, anchor: Rect, size: Vec2, menu: Option<Rect>) -> Rect
             } else {
                 menu.right()
             };
-            return Rect::from_min_size(pos2(x, anchor.top()).clamp(bounds.min, bounds.max - size), size);
+            return Rect::from_min_size(
+                pos2(x, anchor.top()).clamp(bounds.min, bounds.max - size),
+                size,
+            );
         }
         return vertical(bounds, menu, size, true);
     }
@@ -205,8 +223,15 @@ fn vertical(bounds: Rect, anchor: Rect, size: Vec2, prefer_above: bool) -> Rect 
     } else {
         below < size.y && above > below
     };
-    let y = if flip_up { anchor.top() - size.y } else { anchor.bottom() };
-    Rect::from_min_size(pos2(anchor.left(), y).clamp(bounds.min, bounds.max - size), size)
+    let y = if flip_up {
+        anchor.top() - size.y
+    } else {
+        anchor.bottom()
+    };
+    Rect::from_min_size(
+        pos2(anchor.left(), y).clamp(bounds.min, bounds.max - size),
+        size,
+    )
 }
 
 #[derive(Clone, Debug, Default)]
@@ -245,20 +270,34 @@ pub fn attach(response: &Response, text: &str, at_pointer: bool, menu: Option<Re
     attach_lines(response, &[(text, false)], at_pointer, menu);
 }
 
-pub fn attach_lines(response: &Response, lines: &[(&str, bool)], at_pointer: bool, menu: Option<Rect>) {
+pub fn attach_lines(
+    response: &Response,
+    lines: &[(&str, bool)],
+    at_pointer: bool,
+    menu: Option<Rect>,
+) {
     let ctx = &response.ctx;
     let (now, pressed, down, pointer) = ctx.input(|input| {
-        (input.time, input.pointer.any_pressed(), input.pointer.any_down(), input.pointer.hover_pos())
+        (
+            input.time,
+            input.pointer.any_pressed(),
+            input.pointer.any_down(),
+            input.pointer.hover_pos(),
+        )
     });
     let id = crate::window_id(ctx.viewport_id(), "toolkit.tooltip");
-    let wants = (response.hovered() || (!response.enabled() && response.contains_pointer())
+    let wants = (response.hovered()
+        || (!response.enabled() && response.contains_pointer())
         || (!at_pointer && response.has_focus() && pointer.is_none()))
         && lines.iter().any(|(text, _)| !text.is_empty());
     let frame = ctx.cumulative_frame_nr();
     let visibility = ctx.data_mut(|data| {
         let state = data.get_temp_mut_or_default::<AppHover>(id);
         if wants {
-            if state.frame.is_some_and(|last| frame.saturating_sub(last) > 1) {
+            if state
+                .frame
+                .is_some_and(|last| frame.saturating_sub(last) > 1)
+            {
                 state.dwell = Dwell::default();
             }
             if state.dwell.subject != Some(response.id) {
@@ -285,14 +324,75 @@ pub fn attach_lines(response: &Response, lines: &[(&str, bool)], at_pointer: boo
         Some((Visibility::Waiting(after), _)) => ctx.request_repaint_after(after),
         Some((Visibility::Visible, anchor)) => {
             let bounds = ctx.content_rect();
-            let card = Card::layout(ctx, bounds.width(), crate::ui_scale::of(ctx).text_scale as f32,
-                lines.iter().map(|&(text, bold)| Line {text, bold, gap_before: false}), None);
+            let card = Card::layout(
+                ctx,
+                bounds.width(),
+                crate::ui_scale::of(ctx).text_scale as f32,
+                lines.iter().map(|&(text, bold)| Line {
+                    text,
+                    bold,
+                    gap_before: false,
+                }),
+                None,
+            );
             let rect = place(bounds, anchor, card.size, menu);
-            let style = ctx.style();
+            let style = ctx.global_style();
             let visuals = &style.visuals;
             let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, id.with(response.id)));
-            card.paint(&painter, rect, visuals.window_fill, visuals.text_color(), visuals.window_stroke.color);
+            card.paint(
+                &painter,
+                rect,
+                visuals.window_fill,
+                visuals.text_color(),
+                visuals.window_stroke.color,
+            );
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dwell_waits_then_hands_off_during_grace_and_dismisses_on_press() {
+        let mut dwell = Dwell::default();
+        let a = Some(Id::new("a"));
+        let b = Some(Id::new("b"));
+        assert_eq!(dwell.pass(0.0, a, false), Visibility::Waiting(Duration::from_millis(600)));
+        assert!(matches!(dwell.pass(0.599, a, false), Visibility::Waiting(_)));
+        assert_eq!(dwell.pass(0.600, a, false), Visibility::Visible);
+        assert_eq!(dwell.pass(0.700, None, false), Visibility::Hidden);
+        assert_eq!(dwell.pass(0.999, b, false), Visibility::Visible);
+        assert_eq!(dwell.pass(1.000, b, true), Visibility::Hidden);
+        assert_eq!(dwell.pass(1.300, b, false), Visibility::Hidden);
+        assert!(matches!(dwell.pass(1.301, a, false), Visibility::Waiting(_)));
+    }
+
+    #[test]
+    fn placement_aligns_to_start_and_flips_at_the_bottom_edge() {
+        let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(440.0, 200.0));
+        let size = vec2(120.0, tokens::MIN_HEIGHT);
+        let high = Rect::from_min_size(pos2(20.0, 10.0), vec2(30.0, 24.0));
+        assert_eq!(place(bounds, high, size, None).min, high.left_bottom());
+        let low = high.translate(vec2(390.0, 170.0));
+        let flipped = place(bounds, low, size, None);
+        assert_eq!(flipped.bottom(), low.top());
+        assert_eq!(flipped.right(), bounds.right());
+    }
+
+    #[test]
+    fn long_tooltip_text_wraps_within_the_viewport_share() {
+        let ctx = Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let card = Card::layout(ui.ctx(), 400.0, 1.0, [Line {
+                text: "A long tooltip with a word that exceeds the wrap width: abcdefghijklmnopqrstuvwxyz",
+                bold: false,
+                gap_before: false,
+            }], None);
+            assert!(card.size.x <= 160.0);
+            assert!(card.text[0].1.rows.len() > 1);
+        }).drop_without_applying_deltas();
     }
 }

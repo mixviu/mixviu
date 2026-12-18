@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Caller-owned local image previews with the same file actions as file tiles.
-use toolkit::tooltip::TooltipResponse;
 use crate::widgets::Intent;
 use egui::{Sense, Ui};
 use serde_json::{Value, json};
+use toolkit::tooltip::TooltipResponse;
 pub fn validate(v: &Value) -> Result<(), String> {
     crate::file_tiles::validate(v)?;
     for p in v["items"].as_array().unwrap() {
@@ -32,8 +32,7 @@ pub(crate) fn draw(
                 let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
                 ui.painter()
                     .hline(short.x_range(), short.center().y, stroke);
-                ui.add(egui::Label::new(name).truncate())
-                    .with_tooltip(name);
+                ui.add(egui::Label::new(name).truncate()).with_tooltip(name);
                 let (line, _) = ui
                     .allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
                 ui.painter().hline(line.x_range(), line.center().y, stroke);

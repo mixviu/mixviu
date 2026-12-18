@@ -27,10 +27,10 @@
 //! gets a 1.5 pt `accent` outline; a background job shows a progress
 //! underline.
 
-use crate::tooltip::TooltipResponse;
 use crate::button::paint_icon;
 use crate::chrome::Chrome;
 use crate::icons::Icon;
+use crate::tooltip::TooltipResponse;
 use design::family::style::DocumentTabs;
 use egui::emath::GuiRounding;
 use egui::text::{LayoutJob, TextWrapping};

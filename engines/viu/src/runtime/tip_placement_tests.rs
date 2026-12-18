@@ -52,7 +52,10 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
                             title: "Launcher".into(),
                             ..Default::default()
                         },
-                        anchor: egui::Rect::from_min_size(egui::pos2(100.0, 6.0), egui::vec2(40.0, 40.0)),
+                        anchor: egui::Rect::from_min_size(
+                            egui::pos2(100.0, 6.0),
+                            egui::vec2(40.0, 40.0),
+                        ),
                     },
                 ),
             );

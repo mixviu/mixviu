@@ -24,9 +24,9 @@
 //! Disabled buttons need nothing here: a disabled `Ui` paints at
 //! `disabled_alpha` (50%, §1.4).
 
-use crate::tooltip::TooltipResponse;
 use crate::chrome::{self, Chrome};
 use crate::icons::{self, Icon};
+use crate::tooltip::TooltipResponse;
 use design::family::style::{PushShape, SecondaryButton};
 use egui::emath::GuiRounding;
 use egui::{

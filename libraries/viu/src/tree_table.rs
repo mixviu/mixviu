@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Renderer-neutral virtual tree/table. Rows, selection, commands and sorting
 //! belong to the application; this control only draws and emits intents.
-use toolkit::tooltip::TooltipResponse;
 use crate::widgets::{Intent, Widget};
 use egui::{Align2, FontId, Id, Rect, Sense, TextStyle, Ui, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use toolkit::tooltip::TooltipResponse;
 
 fn table_rows(value: &Value) -> &[Value] {
     value["rows"].as_array().map(Vec::as_slice).unwrap_or(&[])

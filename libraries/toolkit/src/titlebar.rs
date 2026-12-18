@@ -4,12 +4,12 @@
 //! layout with SSD. The mark stays with the menu. Registered SSD apps may
 //! expose their Action Bar through the drive for viud to host.
 
-use crate::tooltip::TooltipResponse;
 use crate::action::{Origin, Registry};
 use crate::button::{IconButton, Link};
 use crate::chrome::Chrome;
 use crate::icons::{self, Icon};
 use crate::strings::Strings;
+use crate::tooltip::TooltipResponse;
 pub mod hosting;
 mod window_menu;
 /// Whether the CSD window menu currently owns keyboard input.

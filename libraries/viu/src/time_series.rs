@@ -2,7 +2,6 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The replaceable large-chart renderer. The engine supplies the same rings
 //! used by painted sparklines; plotting types never enter that data path.
-use toolkit::tooltip::TooltipResponse;
 use egui::{Ui, Vec2};
 use egui_plot::{
     AxisHints, GridMark, HoverPosition, ItemId, ItemIdSet, Line, Plot, PlotMemory, PlotResponse,
@@ -10,6 +9,7 @@ use egui_plot::{
 use serde_json::Value;
 use std::{cell::Cell, collections::HashMap};
 use toolkit::graph::{self, Hue};
+use toolkit::tooltip::TooltipResponse;
 pub(crate) fn whole(value: &Value) -> Option<u64> {
     value
         .as_f64()

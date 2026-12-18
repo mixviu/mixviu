@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Shared header rows and removable attachment chips. Callers own all state,
 //! labels, identities, completion lists and validation.
-use crate::tooltip::TooltipResponse;
 use crate::field;
+use crate::tooltip::TooltipResponse;
 use egui::Ui;
 /// Space between a row label and its field, and before caller-drawn buttons.
 pub const GAP: f32 = 8.0;

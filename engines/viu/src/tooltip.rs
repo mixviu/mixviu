@@ -95,11 +95,7 @@ impl TooltipUi {
         if let Some(well) = laid.preview {
             let well = well.translate(card.min.to_vec2());
             // The theme's secondary surface, rounded like the card's inside.
-            painter.rect_filled(
-                well,
-                radius,
-                crate::view::colour(palette.secondary.surface),
-            );
+            painter.rect_filled(well, radius, crate::view::colour(palette.secondary.surface));
             if let Some(target) = &self.tip.thumbnail {
                 crate::thumbnails::paint(ui, well, target, &self.previews);
             }
@@ -168,5 +164,4 @@ mod tests {
             rt.tick();
         }
     }
-
 }

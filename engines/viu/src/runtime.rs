@@ -760,7 +760,11 @@ impl LayerProgram for Program {
                     state
                         .tips
                         .insert(output.clone(), (self.edge.clone(), tip.clone()));
-                } else if state.tips.get(&output).is_some_and(|(edge, _)| edge == &self.edge) {
+                } else if state
+                    .tips
+                    .get(&output)
+                    .is_some_and(|(edge, _)| edge == &self.edge)
+                {
                     state.tips.remove(&output);
                 }
                 state.wake();
@@ -922,7 +926,9 @@ impl LayerProgram for TooltipProgram {
                 if !shared.window_previews && tip.thumbnail.take().is_some() {
                     tip.lines.push("Window previews unavailable".into());
                 }
-                let thickness = shared.panels.get(&(output.into(), edge.clone()))
+                let thickness = shared
+                    .panels
+                    .get(&(output.into(), edge.clone()))
                     .map_or(0.0, |p| p.snapshot().thickness_px);
                 let origin = if let Some((x, y)) = shared.panel_anchor(output, edge) {
                     egui::vec2(x as f32, y as f32)

@@ -23,10 +23,10 @@
 //! default goes last with Cancel beside it and the alternates further left.
 //! Either way they are laid out left to right, so Tab follows reading order.
 
-use crate::tooltip::TooltipResponse;
 use crate::bars;
 use crate::button::PushButton;
 use crate::chrome::Chrome;
+use crate::tooltip::TooltipResponse;
 use egui::{
     Align2, Area, Color32, Context, Id, Key, Label, Modal, Modifiers, Order, Pos2, Rangef,
     RichText, Sense, Ui, UiKind, Vec2, os::OperatingSystem,

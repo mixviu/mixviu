@@ -18,11 +18,11 @@
 //! drags reorder them: the insertion line shows where a group would land,
 //! and the drop hands back the new order.
 
-use crate::tooltip::TooltipResponse;
 use crate::button::IconButton;
 use crate::chrome::Chrome;
 use crate::icons::Icon;
 use crate::tabs;
+use crate::tooltip::TooltipResponse;
 use egui::emath::GuiRounding;
 use egui::{
     Color32, FontId, Frame, Id, Margin, Pos2, Rect, Response, Role, Sense, Stroke, Ui, WidgetInfo,

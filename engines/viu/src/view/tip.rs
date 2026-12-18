@@ -123,7 +123,8 @@ fn framed(w: f32, h: f32, extents: Option<decor::DecoExtents>) -> (f32, f32) {
 impl Thumbnail {
     /// The box the window fits into: its aspect, at most [`design::tooltip::PREVIEW_MAX`].
     pub fn fitted(&self) -> (f32, f32) {
-        let s = (design::tooltip::PREVIEW_MAX.0 / self.w).min(design::tooltip::PREVIEW_MAX.1 / self.h);
+        let s =
+            (design::tooltip::PREVIEW_MAX.0 / self.w).min(design::tooltip::PREVIEW_MAX.1 / self.h);
         ((self.w * s).round().max(1.0), (self.h * s).round().max(1.0))
     }
 }
@@ -139,9 +140,19 @@ impl Tip {
     pub fn layout(&self, ctx: &egui::Context, width: f32, scale: f32) -> toolkit::tooltip::Card {
         let rich = !self.subtitle.is_empty() || !self.lines.is_empty() || self.thumbnail.is_some();
         let lines = [
-            Line { text: &self.title, bold: rich, gap_before: false },
-            Line { text: &self.subtitle, bold: false, gap_before: false },
-        ].into_iter().chain(self.lines.iter().enumerate().map(|(index, text)| Line {
+            Line {
+                text: &self.title,
+                bold: rich,
+                gap_before: false,
+            },
+            Line {
+                text: &self.subtitle,
+                bold: false,
+                gap_before: false,
+            },
+        ]
+        .into_iter()
+        .chain(self.lines.iter().enumerate().map(|(index, text)| Line {
             text,
             bold: false,
             gap_before: index == 0 && (!self.title.is_empty() || !self.subtitle.is_empty()),
@@ -187,7 +198,10 @@ impl Hover {
         let subject = candidate.as_ref().map(|candidate| Id::new(&candidate.key));
         match (self.dwell.pass(now, subject, pressed), candidate) {
             (Visibility::Visible, Some(candidate)) => {
-                let at = TipAt { tip: candidate.tip, anchor: candidate.rect };
+                let at = TipAt {
+                    tip: candidate.tip,
+                    anchor: candidate.rect,
+                };
                 if self.sent.as_ref() == Some(&at) {
                     return Outcome::Same;
                 }
@@ -249,5 +263,4 @@ mod tests {
         let many = json!({"lines": (0..20).map(|i| i.to_string()).collect::<Vec<_>>()});
         assert_eq!(Tip::from_port(&many).unwrap().lines.len(), MAX_LINES);
     }
-
 }

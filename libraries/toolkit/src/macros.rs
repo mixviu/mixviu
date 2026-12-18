@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Per-window macro menu, editor and background runtime.
 mod notifications;
-use crate::tooltip::TooltipResponse;
 use crate::menu::{self, Entry as MenuEntry, Menu, Row};
 use crate::strings::{own, own_with};
+use crate::tooltip::TooltipResponse;
 #[cfg(test)]
 use ::macros::Runner;
 use ::macros::{Catalogue, Entry, Roots, Status, Tier};

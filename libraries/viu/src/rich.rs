@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Application-supplied menus, command bars, property fields and modal forms.
 //! Command identity, availability and form outcomes remain application data.
-use toolkit::tooltip::TooltipResponse;
 use crate::widgets::{Intent, Widget};
 use egui::{Rect, Ui};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use toolkit::tooltip::TooltipResponse;
 
 pub const KINDS: &[&str] = &[
     "menubar",

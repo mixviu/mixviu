@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use toolkit::tooltip::TooltipResponse;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use toolkit::tooltip::TooltipResponse;
 
 pub fn errors(body: &Value) -> BTreeMap<String, String> {
     body["scenes"]
