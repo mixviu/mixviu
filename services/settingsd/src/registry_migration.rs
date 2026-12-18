@@ -414,6 +414,20 @@ mod tests {
             tokens.scroll_track_alpha_rest = 0.03;
             tokens.scroll_track_alpha_hot = 0.06;
             tokens.scroll_track_alpha_active = 0.08;
+            // Account for the authored Craft dialog and document tab defaults.
+            tokens.dialog_title_size = 15.0;
+            tokens.tabs_pro_close = 16.0;
+            tokens.tabs_pro_close_from_right = 20.0;
+            tokens.tabs_pro_close_icon = 12.0;
+            tokens.tabs_pro_pad = 44.0;
+            tokens.tabs_pro_size = 11.5;
+            tokens.tabs_pro_title_left = 12.0;
+            tokens.tabs_studio_close_from_right = 20.0;
+            tokens.tabs_studio_close_icon = 12.0;
+            tokens.tabs_studio_meta_gap = 4.0;
+            tokens.tabs_studio_meta_size = 10.5;
+            tokens.tabs_studio_name_left = 12.0;
+            tokens.tabs_studio_name_size = 11.5;
             let new = render(
                 settings::EMBEDDED_DEFAULT_SOURCE,
                 design::Scheme::Mono,
@@ -439,7 +453,7 @@ mod tests {
             }
             assert_eq!(
                 new_tokens, old_tokens,
-                "the migration must preserve layout outside the approved scrollbar changes"
+                "the migration must preserve layout outside the authored control changes"
             );
             // The renderers use the shared surface, rather than the raw
             // authored chrome colour (which they replace during painting).
