@@ -18,8 +18,9 @@ fn sync_marker($hint = nil)
   $width = ($panels.right ?? {}).width_px
   if type($width) == "number" and marker_size($width) == $state.marker_size then return false end
   $panel = $r.call($ctx.host, "shell.panel.state", {edge: "right"})
-  $width = $panel.value.width_px
-  if not $panel.ok or type($width) != "number" then return false end
+  if not $panel.ok then return false end
+  $width = ($panel.value ?? {}).width_px
+  if type($width) != "number" then return false end
   $size = marker_size($width)
   if $size == $state.marker_size then return false end
   $state.marker_size = $size
