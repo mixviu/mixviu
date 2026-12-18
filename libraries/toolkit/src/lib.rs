@@ -82,6 +82,7 @@ pub mod slider;
 pub mod space;
 pub mod strings;
 pub mod style;
+pub mod scrollbar;
 pub mod tabs;
 pub mod text;
 pub mod theme;

@@ -13,6 +13,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
+use toolkit::scrollbar;
 
 struct Surface {
     blink: super::blink::Blink,
@@ -46,8 +47,8 @@ impl ScrollBar {
         if history == 0 || area.height() <= 0.0 {
             return None;
         }
-        let length = (area.height() * rows as f32 / (history + rows) as f32)
-            .clamp(style.handle_min_length.min(area.height()), area.height());
+        let track = scrollbar::track(area, &style);
+        let length = scrollbar::thumb_length(track, rows as f32 / (history + rows) as f32, &style);
         Some(Self {
             area,
             style,
@@ -57,31 +58,16 @@ impl ScrollBar {
         })
     }
 
-    fn track(&self, hot: bool) -> Rect {
-        let width = if self.style.floating && !hot {
-            self.style.floating_width
-        } else {
-            self.style.bar_width
-        };
-        Rect::from_min_max(
-            egui::pos2(
-                self.area.right() - self.style.bar_outer_margin - width,
-                self.area.top(),
-            ),
-            egui::pos2(
-                self.area.right() - self.style.bar_outer_margin,
-                self.area.bottom(),
-            ),
-        )
+    fn track(&self) -> Rect {
+        scrollbar::track(self.area, &self.style)
     }
 
     fn thumb(&self, hot: bool) -> Rect {
-        let track = self.track(hot);
-        let start = (1.0 - self.offset as f32 / self.history as f32).clamp(0.0, 1.0)
-            * (track.height() - self.length);
-        Rect::from_min_size(
-            track.min + egui::vec2(0.0, start),
-            egui::vec2(track.width(), self.length),
+        scrollbar::thumb(
+            self.track(),
+            self.length,
+            1.0 - self.offset as f32 / self.history as f32,
+            scrollbar::thumb_width(&self.style, hot, false),
         )
     }
 
@@ -111,7 +97,7 @@ impl ScrollBar {
                 pressed,
                 ..
             } => {
-                if *pressed && self.track(true).contains(*pos) {
+                if *pressed && self.track().contains(*pos) {
                     let thumb = self.thumb(true);
                     *grab = Some(if thumb.contains(*pos) {
                         (pos.y - thumb.top()) / self.length
@@ -136,42 +122,23 @@ impl ScrollBar {
     }
 
     fn paint(&self, ui: &Ui, ink: Color32, active: bool) {
-        let hot = ui.rect_contains_pointer(self.track(true));
-        let (handle, track) = if active {
-            (
-                self.style.active_handle_opacity,
-                self.style.active_background_opacity,
-            )
-        } else if hot {
-            (
-                self.style.interact_handle_opacity,
-                self.style.interact_background_opacity,
-            )
-        } else {
-            (
-                self.style.dormant_handle_opacity,
-                self.style.dormant_background_opacity,
-            )
-        };
-        let rect = self.track(hot || active);
-        let radius = if self.style.floating {
-            rect.width() / 2.0
-        } else {
-            0.0
-        };
+        let hot = ui.rect_contains_pointer(self.track());
         let painter = ui.painter().with_clip_rect(self.area);
-        painter.rect_filled(rect, radius, ink.gamma_multiply(track));
-        painter.rect_filled(
+        scrollbar::paint(
+            &painter,
+            &self.style,
+            self.track(),
             self.thumb(hot || active),
-            radius,
-            ink.gamma_multiply(handle),
+            ink,
+            (hot, active),
         );
     }
 }
 
 fn scroll_grid_area(mut area: Rect, history: usize, tokens: &design::ResolvedStyle) -> Rect {
-    if history > 0 && tokens.scroll_bars == design::family::style::ScrollBars::Solid {
-        area.max.x = (area.max.x - tokens.scroll_width as f32).max(area.min.x);
+    if history > 0 {
+        let gutter = toolkit::style::scroll_style(tokens).allocated_width();
+        area.max.x = (area.max.x - gutter).max(area.min.x);
     }
     area
 }
@@ -345,7 +312,7 @@ mod tests {
             0,
             "pressing the knob must not jump"
         );
-        let middle = egui::pos2(bar.track(true).center().x, area.center().y);
+        let middle = egui::pos2(bar.track().center().x, area.center().y);
         assert!(bar.event(&egui::Event::PointerMoved(middle), &mut grab, &terminal));
         assert!(terminal.display_offset().abs_diff(bar.history / 2) <= 1);
         let top = egui::pos2(middle.x, area.top());
@@ -436,10 +403,10 @@ mod tests {
     }
 
     #[test]
-    fn solid_scrollbar_reserves_its_width_before_fitting_grid_columns_only_with_history() {
+    fn either_scrollbar_mode_reserves_the_same_gutter_only_with_history() {
         let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
         let mut tokens = toolkit::Theme::for_context(Default::default()).style();
-        tokens.scroll_width = 10.0;
+        tokens.scroll_width_hot = 10.0;
         for solid in [true, false] {
             tokens.scroll_bars = if solid {
                 design::family::style::ScrollBars::Solid
@@ -448,7 +415,7 @@ mod tests {
             };
             for history in [0, 100] {
                 let fitted = scroll_grid_area(area, history, &tokens);
-                let expected = if solid && history > 0 { 790.0 } else { 800.0 };
+                let expected = if history > 0 { 790.0 } else { 800.0 };
                 assert_eq!(fitted.width(), expected);
                 assert_eq!(
                     grid_geometry(fitted, (10, 10), 1.0, 1.0, 0.0).0.0,
@@ -478,15 +445,9 @@ mod tests {
                 let style = toolkit::style::scroll_style(&tokens);
                 let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
                 let bar = ScrollBar::new(area, (100, 24, 0), style).unwrap();
-                assert_eq!(bar.track(false).width(), tokens.scroll_width as f32);
-                assert_eq!(
-                    bar.track(true).width(),
-                    if tokens.scroll_bars == design::family::style::ScrollBars::Solid {
-                        tokens.scroll_width
-                    } else {
-                        tokens.scroll_width_hot
-                    } as f32
-                );
+                assert_eq!(bar.track().width(), style.bar_width);
+                assert_eq!(bar.thumb(false).width(), style.floating_width);
+                assert_eq!(bar.thumb(true).width(), style.bar_width);
                 let ink =
                     toolkit::style::colour(toolkit::style::roles(&theme).colour("ink").unwrap());
                 for (hot, active, handle, track) in [
@@ -513,7 +474,7 @@ mod tests {
                     let output = ctx.run_ui(
                         egui::RawInput {
                             events: if hot {
-                                vec![egui::Event::PointerMoved(bar.track(true).center())]
+                                vec![egui::Event::PointerMoved(bar.track().center())]
                             } else {
                                 vec![]
                             },
@@ -2189,7 +2150,7 @@ impl Views {
         if let Some(scroll) = &surface.scroll {
             // The terminal processes its drag events in order. Register the
             // same full-width track with egui so window resize yields to it.
-            ui.interact(scroll.track(true), id.with("scroll-bar"), Sense::drag());
+            ui.interact(scroll.track(), id.with("scroll-bar"), Sense::drag());
         } else {
             surface.scroll_grab = None;
         }

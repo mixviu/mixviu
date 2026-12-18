@@ -674,7 +674,7 @@ impl SceneUi {
             ui.max_rect(),
             styles,
             &self.images,
-            scroll.bar_width + scroll.bar_outer_margin,
+            scroll.allocated_width(),
             &measure,
         );
         paint::paint(self, ui, emit);

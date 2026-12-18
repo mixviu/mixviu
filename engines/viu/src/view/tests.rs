@@ -720,7 +720,7 @@ fn narrowing_an_auto_grid_shows_the_bar_only_on_overflow() {
     scene.setup(&ctx);
     let tokens = scene.theme().style();
     let scroll = toolkit::style::scroll_style(&tokens);
-    let gutter = scroll.bar_width + scroll.bar_outer_margin;
+    let gutter = scroll.allocated_width();
     let colour = colour(scene.palette().base.foreground)
         .gamma_multiply(tokens.scroll_handle_alpha_rest as f32);
     for (content_width, overflowing) in [(836., false), (412., true), (836., false)] {
@@ -741,7 +741,7 @@ fn narrowing_an_auto_grid_shows_the_bar_only_on_overflow() {
             messages.is_empty(),
             "resize and wrapping send no state changes"
         );
-        let bars = output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == colour && r.rect.width() == tokens.scroll_width as f32)).count();
+        let bars = output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == colour && r.rect.width() == tokens.scroll_width_hot as f32)).count();
         assert_eq!(bars, usize::from(overflowing));
         let pane = &scene.layout.lists["root"];
         assert_eq!(pane.rect.width(), width);
@@ -1295,7 +1295,7 @@ fn desktop_card_panels_share_spacing_and_lay_out_in_the_inset_viewport() {
         assert_eq!(area.viewport.right() - first.right(), inset);
         assert_eq!(
             area.rect.right() - area.viewport.right(),
-            style.bar_width + style.bar_outer_margin
+            style.allocated_width()
         );
         assert_eq!(area.rect.right(), viewport.right());
     }
@@ -2984,13 +2984,13 @@ fn desk_snapshot_scroll_bars_are_solid_and_quiet_at_rest() {
                     .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
                 // Rounded like egui's own (floating) app bars, so panels and
                 // apps match.
-                if r.fill == expected && r.rect.width() == scene.theme().style().scroll_width as f32)),
+                if r.fill == expected && r.rect.width() == scene.theme().style().scroll_width_hot as f32)),
                 "{mode}: quiet bar at rest, alpha={alpha}"
             );
         }
         let old_handle = ink.gamma_multiply(0.6);
         assert!(!output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
-            if r.fill == old_handle && r.rect.width() == scene.theme().style().scroll_width as f32)));
+            if r.fill == old_handle && r.rect.width() == scene.theme().style().scroll_width_hot as f32)));
         output.drop_without_applying_deltas();
     }
 }
@@ -3029,7 +3029,6 @@ fn scene_scroll_bar_drag_tracks_total_travel_and_owns_row_presses() {
         0.0,
         &style,
         (true, false),
-        egui::Color32::WHITE,
     );
     let start = bar.thumb.center();
     draw(&mut scene, vec![egui::Event::PointerMoved(start)]);
@@ -3137,11 +3136,12 @@ fn scene_scroll_bars_follow_design_tokens_in_both_styles_and_all_states() {
             }
             let output = draw(&mut scene, events);
             let ink = colour(scene.palette().base.foreground);
-            let width = if mode == "thin" && hot { 11.0 } else { 5.0 };
-            for alpha in [handle, track] {
-                let expected = ink.gamma_multiply(alpha);
-                assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == expected && r.rect.width() == width)), "{mode} hot={hot} active={active} alpha={alpha}");
-            }
+            let width = if mode == "thin" && !hot { 5.0 } else { 11.0 };
+            let thumb = ink.gamma_multiply(handle);
+            assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == thumb && r.rect.width() == width)), "{mode} hot={hot} active={active}");
+            let track = ink.gamma_multiply(track);
+            let drawn = output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == track && r.rect.width() == 11.0));
+            assert_eq!(drawn, mode == "solid" || hot);
             output.drop_without_applying_deltas();
         }
     }
@@ -3251,7 +3251,7 @@ fn a_short_column_shows_no_bar_and_an_overflowing_column_does() {
                 .iter()
                 .filter_map(|s| match &s.shape {
                     egui::Shape::Rect(r)
-                        if r.fill == colour && r.rect.width() == tokens.scroll_width as f32 =>
+                        if r.fill == colour && r.rect.width() == tokens.scroll_width_hot as f32 =>
                     {
                         Some(r)
                     }

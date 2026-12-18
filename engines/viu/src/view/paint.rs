@@ -796,7 +796,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 .mul_rect(*r);
         }
     }
-    // Register overlay bars after content so they own presses over clickable rows.
+    // Register bars after content so they own presses in the gutter.
     let scroll_style = toolkit::style::scroll_style(&scene.theme().style());
     for item in &placed {
         let id = item.scroll_id();
@@ -813,7 +813,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             continue;
         }
         // Floating bars expand only when the pointer reaches the bar.
-        let hot_rect = scroll_track(rect, scroll_style.bar_width, scroll_style.bar_outer_margin);
+        let hot_rect = toolkit::scrollbar::track(rect, &scroll_style);
         let hot = pointer.is_some_and(|at| hot_rect.intersect(clip).contains(at));
         let response_id = Id::unique(("scene-scroll", id));
         let response = ui.interact(
@@ -829,7 +829,6 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             *offset,
             &scroll_style,
             (hot, active),
-            ink,
         );
         if response.drag_started() {
             ui.ctx()
@@ -864,14 +863,14 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             *offset,
             &scroll_style,
             (hot, active),
-            ink,
         );
         let painter = ui
             .ctx()
             .layer_painter(layers.get(&item.key).copied().unwrap_or(ui.layer_id()))
             .with_clip_rect(clip.intersect(ui.clip_rect()));
-        painter.rect_filled(bar.track, bar.radius, bar.track_colour);
-        painter.rect_filled(bar.thumb, bar.radius, bar.handle_colour);
+        toolkit::scrollbar::paint(
+            &painter, &scroll_style, bar.track, bar.thumb, ink, (hot, active),
+        );
     }
     motion.end(ui);
     scene.motion = motion;
@@ -890,17 +889,6 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
 pub(super) struct ScrollBar {
     pub track: Rect,
     pub thumb: Rect,
-    pub handle_colour: Color32,
-    pub track_colour: Color32,
-    radius: f32,
-}
-
-fn scroll_track(rect: Rect, width: f32, margin: f32) -> Rect {
-    let right = (rect.right() - margin).max(rect.left());
-    Rect::from_min_max(
-        pos2((right - width).max(rect.left()), rect.top()),
-        pos2(right, rect.bottom()),
-    )
 }
 
 /// Scene bars use the same resolved scroll style as egui widgets.
@@ -910,37 +898,14 @@ pub(super) fn scroll_bar(
     offset: f32,
     style: &egui::style::ScrollStyle,
     (hot, active): (bool, bool),
-    ink: Color32,
 ) -> ScrollBar {
-    let width = if style.floating && !hot && !active {
-        style.floating_width
-    } else {
-        style.bar_width
-    };
-    let track = scroll_track(rect, width, style.bar_outer_margin);
-    let length = (rect.height() * rect.height() / content_height)
-        .clamp(style.handle_min_length.min(rect.height()), rect.height());
-    let start =
-        (offset / (content_height - rect.height())).clamp(0.0, 1.0) * (rect.height() - length);
-    let (handle, background) = if active {
-        (style.active_handle_opacity, style.active_background_opacity)
-    } else if hot {
-        (
-            style.interact_handle_opacity,
-            style.interact_background_opacity,
-        )
-    } else {
-        (
-            style.dormant_handle_opacity,
-            style.dormant_background_opacity,
-        )
-    };
+    let track = toolkit::scrollbar::track(rect, style);
+    let length = toolkit::scrollbar::thumb_length(track, rect.height() / content_height, style);
+    let fraction = offset / (content_height - rect.height());
+    let width = toolkit::scrollbar::thumb_width(style, hot, active);
     ScrollBar {
         track,
-        thumb: Rect::from_min_size(track.min + vec2(0.0, start), vec2(track.width(), length)),
-        handle_colour: ink.gamma_multiply(handle),
-        track_colour: ink.gamma_multiply(background),
-        radius: if style.floating { width / 2.0 } else { 0.0 },
+        thumb: toolkit::scrollbar::thumb(track, length, fraction, width),
     }
 }
 
