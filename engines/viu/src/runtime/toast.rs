@@ -81,6 +81,79 @@ struct Card {
     content: Arc<Content>,
     size: (u32, u32),
     margin: (i32, i32, i32, i32),
+    fit: Option<Fit>,
+    natural_height: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Fit {
+    width: u32,
+    scale: f32,
+    zoom: f32,
+    look_revision: u64,
+}
+
+impl Card {
+    fn fit_height(
+        &mut self,
+        ctx: &egui::Context,
+        info: &SurfaceInfo,
+        state: &State,
+        last: Option<&Card>,
+    ) {
+        if self.name != "toast" {
+            return;
+        }
+        let fit = Fit {
+            width: self.size.0,
+            scale: info.scale,
+            zoom: ctx.zoom_factor(),
+            look_revision: state.look_revision,
+        };
+        let height = if let Some(height) = last
+            .filter(|card| card.fit == Some(fit) && card.content.revision == self.content.revision)
+            .map(|card| card.natural_height)
+        {
+            height
+        } else {
+            let mut view = SceneUi::new(self.content.clone());
+            if let Some(look) = &state.look {
+                view.apply_appearance(look.clone());
+            }
+            // Presentation runs outside the paint pass. Measure with the same
+            // fonts and scale in a separate context before sizing the layer.
+            let measure = egui::Context::default();
+            measure.set_zoom_factor(fit.zoom);
+            view.setup(&measure);
+            let mut input = egui::RawInput::default();
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(fit.scale);
+            let mut height = 0.0;
+            measure
+                .run_ui(input, |_| {
+                    height = view.fit_height(&measure, fit.width as f32 / fit.zoom);
+                })
+                .drop_without_applying_deltas();
+            (height * fit.zoom).ceil().max(1.0) as u32
+        };
+        self.fit = Some(fit);
+        self.natural_height = height;
+        if self.is_capped()
+            && let Some(text) = Arc::make_mut(&mut self.content).tree.nodes.get_mut("t_text")
+        {
+            // Keep the controls visible when the output or authored cap
+            // cannot fit the whole card. Only then reserve a scroll gutter.
+            text.ports.insert("scroll".into(), Value::Bool(true));
+        }
+        self.size.1 = self.size.1.min(height);
+    }
+
+    fn is_capped(&self) -> bool {
+        self.natural_height > self.size.1
+    }
 }
 
 fn card_bounds(width: u32, inset: f32, gutter: f32, header: f32, gap: f32) -> egui::Rect {
@@ -167,6 +240,8 @@ fn content(state: &State, output: &str) -> Option<Card> {
         }),
         size: (w, height.floor() as u32),
         margin,
+        fit: None,
+        natural_height: 0,
     })
 }
 
@@ -181,7 +256,7 @@ struct Handover {
 struct ToastProgram {
     state: Shared,
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
-    views: BTreeMap<String, (String, SceneUi, u64)>,
+    views: BTreeMap<String, (String, SceneUi, u64, bool)>,
     handovers: BTreeMap<String, Handover>,
 }
 impl LayerProgram for ToastProgram {
@@ -218,7 +293,8 @@ impl LayerProgram for ToastProgram {
             if fraction == 1.0 {
                 handover.card = None;
             }
-        } else if let Some(card) = candidate {
+        } else if let Some(mut card) = candidate {
+            card.fit_height(ctx, info, &state, handover.card.as_ref());
             if handover.absorbing && handover.card.is_none() {
                 handover.returning = Some(Instant::now());
             }
@@ -266,22 +342,25 @@ impl LayerProgram for ToastProgram {
         let Some(handover) = self.handovers.get(&output) else {
             return;
         };
-        let Some(Card { name, content, .. }) = handover.card.clone() else {
+        let Some(card) = &handover.card else {
             return;
         };
+        let capped = card.is_capped();
+        let Card { name, content, .. } = card.clone();
         ui.set_opacity(handover.opacity);
         let entry = self.views.entry(output.clone()).or_insert_with(|| {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            (name.clone(), view, u64::MAX)
+            (name.clone(), view, u64::MAX, capped)
         });
         if entry.0 != name {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            *entry = (name.clone(), view, u64::MAX);
+            *entry = (name.clone(), view, u64::MAX, capped);
         }
-        if entry.1.revision() != content.revision {
+        if entry.1.revision() != content.revision || entry.3 != capped {
             entry.1.update(SceneMessage::Replace(content));
+            entry.3 = capped;
         }
         if entry.2 != look_revision {
             if let Some(look) = look {
@@ -312,7 +391,7 @@ impl LayerProgram for ToastProgram {
         }
     }
     fn presented(&mut self, info: &SurfaceInfo) {
-        if let Some((name, view, _)) = self.views.get(info.output.as_deref().unwrap_or("default")) {
+        if let Some((name, view, ..)) = self.views.get(info.output.as_deref().unwrap_or("default")) {
             let _ = self.send.send(Outgoing::Presented(
                 name.clone(),
                 info.output.clone().unwrap_or_default(),
@@ -321,7 +400,7 @@ impl LayerProgram for ToastProgram {
         }
     }
     fn frame(&mut self, info: &SurfaceInfo, time: u32) {
-        if let Some((name, _, _)) = self.views.get(info.output.as_deref().unwrap_or("default")) {
+        if let Some((name, ..)) = self.views.get(info.output.as_deref().unwrap_or("default")) {
             let _ = self.send.send(Outgoing::Frame(name.clone(), time));
         }
     }
@@ -372,14 +451,9 @@ mod tests {
 
     const SOURCE: &str = include_str!("../../../../share/scenes/toast/scene.mix");
 
-    fn source(body_lines: usize, summary_lines: usize, actions: bool) -> String {
+    fn source(body: &str, actions: bool) -> String {
         let model = json!({
-            "app":"Dev ship", "more":"", "summary":"Restart?",
-            "summary_lines":["Restart desk4 for a dev ship?", "A longer summary", "Last summary line"],
-            "summary_shown":(0..3).map(|i| i < summary_lines).collect::<Vec<_>>(),
-            "has_body":body_lines > 0,
-            "lines":["First body line", "Second body line", "Third body line", "Fourth body line", "Fifth body line", "Sixth body line"],
-            "line_shown":(0..6).map(|i| i < body_lines).collect::<Vec<_>>(),
+            "app":"Dev ship", "more":"", "summary":"Restart?", "body":body,
             "labels":["Restart now", "Cancel", "", ""],
             "shown":[actions, actions, false, false]
         });
@@ -418,18 +492,41 @@ mod tests {
 
     #[test]
     fn toast_geometry_matches_the_first_notes_card_before_the_panel_opens() {
-        let program = program(864);
-        let mut state = program.state.lock().unwrap();
+        for body in [
+            "Click the bell: this card should sink into the top of the panel.",
+            LONG_BODY,
+            "",
+        ] {
+            check_card_geometry(body);
+        }
+    }
+
+    fn check_card_geometry(body: &str) {
+        let mut program = program(864);
+        let shared = program.state.clone();
+        let mut state = shared.lock().unwrap();
+        let model = json!({
+            "count":1, "empty":false, "older":false, "newer":false,
+            "rows":[{"id":"1","cells":["Dev ship","Restart?",body],
+                     "labels":["Restart now","Cancel","",""],"shown":[true,true,false,false]}],
+        });
         let source = include_str!("../../../../share/scenes/notes/scene.mix").replace(
             "model: {\"count\":0,\"empty\":true,\"rows\":[],\"older\":false,\"newer\":false}",
-            r#"model: {"count":1,"empty":false,"rows":[{"id":"1","cells":["Test","Restart?","Some details"],"labels":["OK","Cancel","",""],"shown":[true,true,false,false]}],"older":false,"newer":false}"#,
+            &format!("model: {model}"),
         );
         load(&mut state, &source);
+        load(&mut state, &self::source(body, true));
+        state
+            .store
+            .set_toast_visible("toast", true, "o_test", None)
+            .unwrap();
         let mut view = SceneUi::new(state.content("test", "right").unwrap().1);
+        drop(state);
         let ctx = egui::Context::default();
         view.setup(&ctx);
         let lengths = viu::lengths::Lengths::new(&view.theme().style());
         for requested in [380., 440., 512.] {
+            let mut state = shared.lock().unwrap();
             state.fit_panel("test", "right", Some("notes".into()), 380.);
             state
                 .panel("test", "right")
@@ -438,6 +535,7 @@ mod tests {
             let snap = state.panel("test", "right").snapshot();
             let right = state.panel_layout("test", edges::Edge::Right, &snap, true);
             let (width, margin) = notes_geometry(&state, "test", &lengths).unwrap();
+            drop(state);
             let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(requested, 700.));
             ctx.run_ui(
                 egui::RawInput {
@@ -459,22 +557,28 @@ mod tests {
             );
             assert!((toast_right - width as f32 - row.left()).abs() <= 1.0);
             assert!(((margin.0 - right.margin.0) as f32 - row.top()).abs() <= 1.0);
+            let info = SurfaceInfo {
+                output: Some("test".into()),
+                width,
+                height: 132,
+                scale: 1.0,
+            };
+            let (toast_width, height) = program.presentation(&ctx, &info).size.unwrap();
+            assert_eq!(toast_width, width);
+            assert!(
+                (row.height() - height as f32).abs() <= 1.0,
+                "{body:?}: {row:?}, toast height={height}"
+            );
         }
     }
 
-    fn present(
-        program: &mut ToastProgram,
-        source: &str,
-        requested: f32,
-        expected: u32,
-        actions: bool,
-    ) {
+    fn present(program: &mut ToastProgram, source: &str, expected: u32, actions: bool) {
         {
             let mut state = program.state.lock().unwrap();
             load(&mut state, source);
             state
                 .store
-                .set_toast_visible("toast", true, "o_test", Some(requested))
+                .set_toast_visible("toast", true, "o_test", None)
                 .unwrap();
             // A late loader snapshot must keep the size of the notification
             // just shown, including when a short notice replaces a question.
@@ -529,45 +633,32 @@ mod tests {
         }
     }
 
-    #[test]
-    fn toast_content_six_body_lines_and_two_actions_fit_then_shrink_and_grow() {
-        let mut program = program(768);
-        present(&mut program, &source(6, 1, true), 232., 232, true);
-        present(&mut program, &source(0, 1, false), 78., 78, false);
-        present(&mut program, &source(6, 1, true), 232., 232, true);
-    }
+    const LONG_BODY: &str = "First body line\nSecond body line\nThird body line\nFourth body line";
 
     #[test]
-    fn toast_content_long_card_is_capped_with_full_controls() {
-        present(&mut program(768), &source(6, 3, true), 270., 240, true);
+    fn toast_content_grows_and_shrinks_with_the_layout() {
+        let mut program = program(768);
+        present(&mut program, &source(LONG_BODY, true), 152, true);
+        present(&mut program, &source("", false), 62, false);
+        present(&mut program, &source("Some details", true), 116, true);
     }
 
     #[test]
     fn toast_content_output_height_caps_before_controls() {
-        present(&mut program(180), &source(6, 1, true), 232., 148, true);
-        present(&mut program(120), &source(6, 3, true), 270., 88, true);
+        present(&mut program(180), &source(LONG_BODY, true), 148, true);
+        present(&mut program(120), &source(LONG_BODY, true), 88, true);
     }
 
     #[test]
     fn toast_content_legacy_authored_height_is_a_cap() {
-        let source = source(6, 1, true).replace("\"h\":240", "\"h\":132");
-        present(&mut program(768), &source, 232., 132, true);
-    }
-
-    #[test]
-    fn toast_content_reload_keeps_requested_height() {
-        let mut program = program(768);
-        let source = source(6, 1, true);
-        present(&mut program, &source, 232., 232, true);
-        let mut state = program.state.lock().unwrap();
-        load(&mut state, &source);
-        assert_eq!(state.store.toast_seat().unwrap().h, 232.);
+        let source = source(LONG_BODY, true).replace("\"h\":240", "\"h\":132");
+        present(&mut program(768), &source, 132, true);
     }
 
     #[test]
     fn toast_content_uses_live_design_cap_on_show_and_reload() {
-        let source = source(6, 3, true).replace("\"h\":240", "\"h\":\"design.tool_bar\"");
-        for (cap, expected) in [(300., 270), (148., 148)] {
+        let source = source(LONG_BODY, true).replace("\"h\":240", "\"h\":\"design.tool_bar\"");
+        for (cap, expected) in [(300., 152), (148., 148)] {
             let mut program = program(768);
             let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
             look.length_style.tool_bar = cap;
@@ -576,14 +667,14 @@ mod tests {
                 state.store.lengths = Some(viu::lengths::Lengths::new(&look.length_style));
                 state.look = Some(Arc::new(look));
             }
-            present(&mut program, &source, 270., expected, true);
+            present(&mut program, &source, expected, true);
         }
     }
 
     #[test]
     fn toast_content_live_length_changes_preserve_content_and_output_caps() {
         let program = program(180);
-        let source = source(6, 1, true)
+        let source = source(LONG_BODY, true)
             .replace("\"h\":240", "\"h\":\"design.tool_bar\"")
             .replace("\"w\":360", "\"w\":\"design.tools_width\"");
         let mut state = program.state.lock().unwrap();

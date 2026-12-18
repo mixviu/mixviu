@@ -50,79 +50,6 @@ fn pick($open, $flash, $now)
   return nil
 end
 
--- The host's text widget draws one line, so the body is broken here: at
--- word boundaries, about LINE_CHARS a line, at most LINES lines, the last
--- ending in "…" when the body is longer. Each line also elides on screen.
-$LINE_CHARS = 48
-$LINES = 6
--- Older hosts only draw single-line text. Keep the title bold, in at most
--- three 38-character lines at 14px; the body remains independent.
-$SUMMARY_LINE_CHARS = 38
-$SUMMARY_LINES = 3
-
-fn wrap_lines($text, $limit, $count)
-  $lines = []
-  $cur = ""
-  for each $word in split(trim($text), " ")
-    if $word == "" then continue end
-    -- Bound unbroken words too, including URLs and wide test fixtures.
-    while len($word) > $limit
-      $room = $limit
-      if $cur != "" then $room = $limit - len($cur) - 1 end
-      if $room > 0 then
-        if $cur != "" then $cur = $cur .. " " end
-        $cur = $cur .. slice($word, 0, $room)
-        $word = slice($word, $room)
-      end
-      push($lines, $cur)
-      $cur = ""
-      if len($lines) > $count then break end
-    end
-    if len($lines) > $count then break end
-    if $cur == "" then
-      $cur = $word
-    elif len($cur) + 1 + len($word) <= $limit then
-      $cur = $cur .. " " .. $word
-    else
-      push($lines, $cur)
-      $cur = $word
-    end
-  end
-  if $cur != "" then push($lines, $cur) end
-  if len($lines) > $count then
-    $kept = slice($lines, 0, $count)
-    $kept[$count - 1] = trim(slice($kept[$count - 1], 0, $limit - 1)) .. "…"
-    return $kept
-  end
-  return $lines
-end
-
--- Notification bodies may carry freedesktop body markup (<b>, <i>, <a>)
--- and entities; mail clients also send one line per message. Strip the tags,
--- decode the common entities, and keep newlines as hard breaks.
-
--- Wrap each paragraph on its own so a newline never lands inside a line.
-fn wrap_paragraphs($text, $limit, $count)
-  $out = []
-  for each $para in split($text, "\n")
-    if trim($para) == "" then continue end
-    for each $l in wrap_lines($para, $limit, $count + 1)
-      push($out, $l)
-    end
-    if len($out) > $count then break end
-  end
-  if len($out) > $count then
-    $kept = slice($out, 0, $count)
-    $kept[$count - 1] = trim(slice($kept[$count - 1], 0, $limit - 1)) .. "…"
-    return $kept
-  end
-  return $out
-end
-
-fn wrap($text)
-  return wrap_paragraphs($text, $LINE_CHARS, $LINES)
-end
-
 fn model_of($note, $more)
   $labels = ["", "", "", ""]
   $shown = [false, false, false, false]
@@ -136,43 +63,12 @@ fn model_of($note, $more)
   end
   $body = $p.plain($note.body ?? "")
   $summary = $p.plain($note.summary ?? "")
-  $summary_wrapped = wrap_paragraphs($summary, $SUMMARY_LINE_CHARS, $SUMMARY_LINES)
-  $summary_lines = ["", "", ""]
-  $summary_shown = [false, false, false]
-  $k = 0
-  for each $l in $summary_wrapped
-    $summary_lines[$k] = $l
-    $summary_shown[$k] = true
-    $k = $k + 1
-  end
-  $wrapped = wrap($body)
-  $lines = ["", "", "", "", "", ""]
-  $line_shown = [false, false, false, false, false, false]
-  $j = 0
-  for each $l in $wrapped
-    $lines[$j] = $l
-    $line_shown[$j] = true
-    $j = $j + 1
-  end
   $app = $note.app ?? ""
   if $app == "" then $app = "Notification" end
   if $note.read != true then $app = $app .. " · New" end
   return {id: $note.id, app: $app, summary: $summary, body: $body,
-    summary_lines: $summary_lines, summary_shown: $summary_shown, summary_count: len($summary_wrapped),
-    has_body: len($wrapped) > 0, lines: $lines, line_shown: $line_shown, line_count: len($wrapped),
     labels: $labels, shown: $shown,
     more: if $more > 0 then "+" .. to_string($more) .. " more" else "" end}
-end
-
--- The seat height: each body line and the button row add to the bare toast.
-fn height_of($m)
-  -- Compact collection padding and the header. Each visible section adds
-  -- one 6px gap; wrapped lines have their own 2px gap (scene.mix).
-  $h = 12 + 24
-  if $m.summary_count > 0 then $h = $h + 6 + 20 * $m.summary_count + 2 * ($m.summary_count - 1) end
-  if $m.has_body then $h = $h + 6 + 18 * $m.line_count + 2 * ($m.line_count - 1) end
-  if $m.shown[0] then $h = $h + 6 + 24 end
-  return $h
 end
 
 fn refresh()
@@ -221,7 +117,7 @@ fn refresh()
   if $changed then $state.shown_id = 0 end
   $published = $r.publish_model($ctx, $model)
   if not $published.ok then return $published end
-  $shown = $r.call($ctx.host, "shell.toast.show", {scene: $ctx.name, h: height_of($model)})
+  $shown = $r.call($ctx.host, "shell.toast.show", {scene: $ctx.name})
   if $sequence != $state.sequence then
     disarm()
     $state.shown_id = 0

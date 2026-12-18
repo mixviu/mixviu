@@ -930,56 +930,11 @@ fn row_of(rt: &UiRuntime<SceneUi>, list: &str, item: &str) -> egui::Rect {
 
 fn long_toast() -> String {
     let source = include_str!("../../../../share/scenes/toast/scene.mix");
-    let summary = source.lines().find(|s| s.starts_with("t_sum:")).unwrap();
     source
-        // Exercise the original single title too: the behaviour guard must
-        // not mask the renderer regression.
-        .replace(summary, "t_sum: {\"bold\":true,\"elide\":true,\"fill\":true,\"size\":14,\"text\":\"= $model.summary\",\"widget\":\"text\"}")
-        .replace("\"summary_shown\":[false,false,false]", "\"summary_shown\":[true,false,false]")
         .replace("\"summary\":\"\"", &format!("\"summary\":\"{}\"", "W".repeat(120)))
         .replace("\"app\":\"\"", &format!("\"app\":\"{}\"", "W".repeat(120)))
         .replace("\"shown\":[false,false,false,false]", "\"shown\":[true,false,false,false]")
         .replace("\"labels\":[\"\",\"\",\"\",\"\"]", "\"labels\":[\"Got it\",\"\",\"\",\"\"]")
-}
-
-fn guarded_toast() -> String {
-    include_str!("../../../../share/scenes/toast/scene.mix")
-        .replace(
-            "\"summary_lines\":[\"\",\"\",\"\"]",
-            &format!(
-                "\"summary_lines\":[\"{}\",\"{}\",\"{}…\"]",
-                "W".repeat(38),
-                "W".repeat(38),
-                "W".repeat(37)
-            ),
-        )
-        .replace(
-            "\"summary_shown\":[false,false,false]",
-            "\"summary_shown\":[true,true,true]",
-        )
-        .replace("\"app\":\"\"", &format!("\"app\":\"{}\"", "W".repeat(120)))
-        .replace(
-            "\"shown\":[false,false,false,false]",
-            "\"shown\":[true,false,false,false]",
-        )
-        .replace(
-            "\"labels\":[\"\",\"\",\"\",\"\"]",
-            "\"labels\":[\"Got it\",\"\",\"\",\"\"]",
-        )
-}
-
-#[test]
-fn guarded_toast_fits_the_behaviour_seat_height() {
-    let rt = runtime(&guarded_toast(), (360, 154));
-    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 154.0));
-    for placed in &rt.program.layout().placed {
-        assert!(
-            bounds.contains_rect(placed.rect),
-            "{}: {:?}",
-            placed.id,
-            placed.rect
-        );
-    }
 }
 
 #[test]
@@ -1028,23 +983,18 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
             );
         }
     }
-    for lines in [1, 3, 6] {
-        let mut model = json!({
-            "app":"Example", "summary_lines":["Notice","",""],
-            "summary_shown":[true,false,false], "has_body":true,
-            "lines":["one","two","three","four","five","six"],
-            "line_shown":[false,false,false,false,false,false],
+    for lines in [1, 2, 3] {
+        let model = json!({
+            "app":"Example", "summary":"Notice",
+            "body":["one", "two", "three"][..lines].join("\n"),
             "labels":["OK","","",""], "shown":[true,false,false,false]
         });
-        for i in 0..lines {
-            model["line_shown"][i] = json!(true);
-        }
         let original = include_str!("../../../../share/scenes/toast/scene.mix");
         let old_model = original.lines().find(|s| s.starts_with("model: ")).unwrap();
         let source = original.replace(old_model, &format!("model: {model}"));
         let padding = design::collection::COMPACT.pad;
-        // The behaviour's exact line boxes, gaps and collection insets.
-        let height = 2 * padding as usize + 24 + 6 + 20 + 6 + 18 * lines + 2 * (lines - 1) + 6 + 24;
+        // The shared line boxes, gaps and collection insets.
+        let height = 2 * padding as usize + 24 + 6 + 20 + 6 + 18 * lines + 6 + 24;
         let rt = runtime(&source, (360, height as u32));
         let action = rect_of(&rt, "t_actions");
         assert!(
