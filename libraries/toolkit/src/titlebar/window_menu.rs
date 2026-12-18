@@ -34,6 +34,7 @@ impl Plugin for WindowMenu {
     }
     fn on_begin_pass(&mut self, ui: &mut Ui) {
         keyboard(ui.ctx());
+        crate::menu::context_keyboard(ui.ctx());
     }
 }
 

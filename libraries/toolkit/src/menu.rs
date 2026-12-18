@@ -1444,18 +1444,51 @@ pub fn context_is_open(ctx: &Context, owner: Id) -> bool {
 
 /// Draw an externally triggered context menu in viewport coordinates.
 pub fn context_at(ui: &mut Ui, menu: &Menu, anchor: Pos2, opening: bool) -> Option<Cow<'static, str>> {
+    let ctx = ui.ctx().clone();
+    let state_key = state_id(&ctx);
     if opening {
-        let state_key = state_id(ui.ctx());
-        take_keyboard(ui.ctx());
+        take_keyboard(&ctx);
         let mut state = State {
             layer: Some(ui.layer_id()),
             ..Default::default()
         };
         state.nav.open(0);
-        ui.ctx().data_mut(|data| data.insert_temp(state_key, state));
+        ctx.data_mut(|data| data.insert_temp(state_key, state));
+    } else {
+        let events = ctx.data_mut(|data| {
+            let state = data.get_temp_mut_or_default::<State>(state_key);
+            std::mem::take(&mut state.deferred)
+        });
+        ctx.input_mut(|input| input.events.splice(..0, events).for_each(drop));
     }
     render_picked(ui, std::slice::from_ref(menu), None, None, Some(anchor))
         .map(|(id, _)| id)
+}
+
+/// Keep context-menu navigation ahead of an editor or field drawn before it.
+pub(crate) fn context_keyboard(ctx: &Context) {
+    let key = state_id(ctx);
+    let frame = ctx.cumulative_frame_nr();
+    let Some(mut state) = ctx.data(|data| data.get_temp::<State>(key)) else {
+        return;
+    };
+    if state.context.is_none_or(|(_, _, seen)| frame.saturating_sub(seen) > 1) {
+        return;
+    }
+    ctx.input_mut(|input| input.events.retain(|event| {
+        let owned = match event {
+            egui::Event::Text(_) => true,
+            egui::Event::Key { key, modifiers, .. } => {
+                modifiers.matches_logically(Modifiers::NONE) && KEYS.iter().any(|(k, _)| k == key)
+            }
+            _ => false,
+        };
+        if owned {
+            state.deferred.push(event.clone());
+        }
+        !owned
+    }));
+    ctx.data_mut(|data| data.insert_temp(key, state));
 }
 
 // Adapted from craft-libs crates/ui-contract/src/contract/overlay/placement.rs @60f7753d93f0093503759d4dd3900073106fa601

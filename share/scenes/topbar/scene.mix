@@ -8,7 +8,7 @@ model: {"clock":{"time":"","tip":{"title":""}},"apps":{"label":"Apps","icon":"",
 ```mix
 root: {"background":"panel.background","align":"center","children":["left","centre","right"],"fill":true,"gap":4,"padding":4,"widget":"row"}
 left: {"align":"center","children":["apps_btn","term_btn","files_btn","shot_btn","settings_btn"],"gap":2,"justify":"start","min_width":320,"widget":"row"}
-apps_btn: {"align":"center","background":"= $model.apps.background","children":["apps_i","apps_t"],"height":28,"hover":"panel.hover","activate_on_press":true,"on_hover":"popup_hover","on_leave":"popup_leave","on_click":"apps","padding":6,"radius":6,"tooltip":"= $model.apps.tip","widget":"row"}
+apps_btn: {"align":"center","background":"= $model.apps.background","children":["apps_i","apps_t"],"height":28,"hover":"panel.hover","activate_on_press":true,"on_hover":"popup_hover","on_leave":"popup_leave","on_click":"apps","context_menu":[{"label":"Applications","id":"apps"}],"padding":6,"radius":6,"tooltip":"= $model.apps.tip","widget":"row"}
 apps_i: {"h":16,"hidden":"= not $model.apps.has_icon","src":"= $model.apps.icon","w":16,"widget":"image"}
 apps_t: {"bold":true,"color":"= $model.apps.color ?? \"panel.foreground\"","hidden":"= $model.apps.has_icon","size":12,"text":"= $model.apps.label","widget":"text"}
 term_btn: {"align":"center","children":["term_i","term_t"],"height":28,"hover":"panel.hover","on_click":"term","padding":6,"radius":6,"tooltip":"= $model.term.tip","widget":"row"}
