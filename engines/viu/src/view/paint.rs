@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use design::InteractionState;
+use design::family::button as button_tokens;
 use egui::{
     Align2, Color32, FontFamily, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -591,26 +592,20 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     painter.text(pos2(x, rect.center().y), align, text, font, colour);
                 }
                 "button" => {
-                    let response = ui.interact(visible, id, Sense::click());
-                    let interaction = if response.is_pointer_button_down_on() {
+                    let enabled = node.ports.get("enabled") != Some(&Value::Bool(false))
+                        && !flag(&node, "disabled");
+                    let response = ui.interact(visible, id, if enabled { Sense::click() } else { Sense::hover() });
+                    let name = port_text(&node, "label");
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+                    let interaction = if !enabled {
+                        InteractionState::Disabled
+                    } else if response.is_pointer_button_down_on() {
                         InteractionState::Pressed
                     } else if response.hovered() {
                         InteractionState::Hovered
                     } else {
                         InteractionState::Resting
                     };
-                    let travel = toolkit::scene_motion::scalar(
-                        ui.ctx(),
-                        id.with("press"),
-                        if response.is_pointer_button_down_on() {
-                            1.0
-                        } else {
-                            0.0
-                        },
-                        90.0,
-                        motion_enabled,
-                    );
-                    let rect = rect.translate(vec2(0.0, travel));
                     if response.hovered()
                         && let Some(tip) = node
                             .ports
@@ -623,42 +618,55 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             tip,
                         });
                     }
-                    let theme = scene.theme();
-                    let tables = theme.design().tables();
-                    let cell = tables.button.cell(button_key(&node, interaction));
-                    let radius = cell.radius as f32;
-                    painter.rect_filled(rect, radius, linear(cell.pair.surface));
-                    if let Some(border) = cell.border {
-                        painter.rect_stroke(
-                            rect,
-                            radius,
-                            Stroke::new(cell.border_width as f32, linear(border)),
-                            StrokeKind::Inside,
-                        );
-                    }
-                    if let Some(icon) = toolkit::Icon::from_name(port_text(&node, "icon")) {
-                        let size = number(&node, "icon_size").unwrap_or(16.0);
-                        toolkit::icons::image_of(
+                    let panel = port_text(&node, "button_style") == "panel";
+                    let rect = if panel {
+                        let travel = toolkit::scene_motion::scalar(
                             ui.ctx(),
-                            icon,
-                            size,
-                            linear(cell.pair.foreground),
-                        )
-                        .paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
-                    } else {
-                        painter.text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            port_text(&node, "label"),
-                            font(styles.ui.size, false, false),
-                            linear(cell.pair.foreground),
+                            id.with("press"),
+                            if interaction == InteractionState::Pressed { 1.0 } else { 0.0 },
+                            90.0,
+                            motion_enabled,
                         );
+                        rect.translate(vec2(0.0, travel))
+                    } else {
+                        rect
+                    };
+                    let mut key = button_key(&node, interaction);
+                    key.focus_visible = enabled && !panel && response.has_focus();
+                    let theme = scene.theme();
+                    let cell = theme.design().tables().button.cell(key);
+                    let geometry = button_tokens::ButtonGeometry::for_size(key.size);
+                    let icon = toolkit::Icon::from_name(port_text(&node, "icon"));
+                    let label = super::button_label(&node, icon);
+                    let icon_only = icon.is_some() && label.is_empty();
+                    let radius = if panel {
+                        cell.radius as f32
+                    } else if icon_only {
+                        button_tokens::ICON_RADIUS
+                    } else {
+                        rect.height() / 2.0
+                    };
+                    let line = if panel { cell.border_width as f32 } else { button_tokens::BORDER_WIDTH };
+                    let size = if panel { styles.ui.size } else { button_tokens::LABEL_SIZE };
+                    let label = (!label.is_empty()).then(|| {
+                        painter.layout_no_wrap(label.to_owned(), font(size, false, false), Color32::PLACEHOLDER)
+                    });
+                    let icon = icon.map(|icon| {
+                        let side = if panel { 16.0 } else if icon_only { geometry.glyph } else { geometry.icon };
+                        (icon, number(&node, "icon_size").unwrap_or(side))
+                    });
+                    ui.set_clip_rect(clip.intersect(ui.clip_rect()));
+                    toolkit::button::Face {
+                        radius,
+                        fill: Some(linear(cell.pair.surface)),
+                        border: cell.border.map_or(Stroke::NONE, |ink| Stroke::new(line, linear(ink))),
+                        focus: cell.ring.map_or(Stroke::NONE, |ink| Stroke::new(button_tokens::FOCUS_WIDTH, linear(ink))),
+                        ink: linear(cell.pair.foreground),
                     }
+                    .paint(ui, rect, label, icon);
                     if response.clicked() {
                         emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                     }
-                    // A right click: the button's own on_context (or, inside a
-                    // list row, the list's).
                     if response.secondary_clicked() {
                         let route = route_of(scene, item, &node);
                         if route.context.is_some() {

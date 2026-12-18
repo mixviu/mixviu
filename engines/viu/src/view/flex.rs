@@ -44,6 +44,7 @@
 
 use std::collections::BTreeMap;
 
+use design::family::button as button_tokens;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 // taffy's prelude also names a Rect; ours is egui's.
 use scene::Node;
@@ -204,6 +205,9 @@ enum Leaf {
     },
     Button {
         label: String,
+        geometry: button_tokens::ButtonGeometry,
+        panel: bool,
+        icon: Option<f32>,
     },
     Field,
     Toggle {
@@ -661,8 +665,22 @@ impl<'a> Builder<'a> {
                     .ok()?
             }
             "button" => {
+                let geometry = button_tokens::ButtonGeometry::for_size(
+                    super::button_key(node, design::InteractionState::Resting).size,
+                );
+                let icon = toolkit::Icon::from_name(port_text(node, "icon"));
+                let label = super::button_label(node, icon).to_owned();
                 let leaf = Leaf::Button {
-                    label: port_text(node, "label").to_owned(),
+                    icon: icon.map(|_| {
+                        number(node, "icon_size").unwrap_or(if label.is_empty() {
+                            geometry.glyph
+                        } else {
+                            geometry.icon
+                        })
+                    }),
+                    label,
+                    geometry,
+                    panel: port_text(node, "button_style") == "panel",
                 };
                 self.tree
                     .new_leaf_with_context(style, meta(Some(leaf)))
@@ -915,11 +933,24 @@ fn leaf_size(
                 height: line_height.unwrap_or_else(|| line(*mono, *size)),
             }
         }
-        Leaf::Button { label } => {
+        Leaf::Button { label, panel: true, .. } => {
             let w = measure(label, styles.ui.size, false, false).x;
             Size {
                 width: (w + 20.0).ceil(),
                 height: line(false, styles.ui.size) + 8.0,
+            }
+        }
+        Leaf::Button { label, geometry, icon, .. } => {
+            if let Some(icon) = icon.filter(|_| label.is_empty()) {
+                let side = geometry.height.max(icon);
+                Size { width: side, height: side }
+            } else {
+                let text = measure(label, button_tokens::LABEL_SIZE, false, false);
+                let icon_room = icon.map_or(0.0, |side| side + button_tokens::ICON_GAP);
+                Size {
+                    width: (text.x + icon_room + 2.0 * geometry.padding()).ceil(),
+                    height: geometry.height.max(text.y),
+                }
             }
         }
         Leaf::Field => Size {

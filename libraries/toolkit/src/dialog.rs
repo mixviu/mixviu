@@ -112,18 +112,22 @@ impl Choice {
     }
 }
 
-/// `choices` in the order the platform lays them out, as indices into
-/// `choices` (given in the Windows and Linux order).
+/// Choice indices in the platform's reading order.
+// Adapted from craft-libs crates/ui-panels/src/sections/footer.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
 pub fn order(choices: &[Choice], os: OperatingSystem) -> Vec<usize> {
-    let all = 0..choices.len();
-    if os != OperatingSystem::Mac {
-        return all.collect();
-    }
-    let of = |role: Role| all.clone().filter(move |&i| choices[i].role == role);
-    of(Role::Other)
-        .chain(of(Role::Cancel))
-        .chain(of(Role::Default))
-        .collect()
+    let windows = os == OperatingSystem::Windows;
+    let mut indices: Vec<_> = (0..choices.len()).collect();
+    indices.sort_by_key(|&i| {
+        let choice = &choices[i];
+        match (windows, choice.role, choice.destructive) {
+            (true, Role::Default, _) | (false, Role::Other, false) => 0,
+            (_, _, true) => 1,
+            (_, Role::Cancel, false) => 2,
+            (true, Role::Other, false) | (false, Role::Default, false) => 3,
+        }
+    });
+    indices
 }
 
 /// What happened in a dialog this frame.
@@ -299,7 +303,7 @@ impl Dialog {
                 // egui::Resize cannot accept a minimum above its maximum.
                 let body_max = if compact {
                     let footer =
-                        tokens.dialog_above_buttons as f32 + Chrome::of(ctx).metrics.push_height;
+                        tokens.dialog_above_buttons as f32 + design::family::button::DIALOG_HEIGHT;
                     let header = title.rect.height()
                         + tokens.dialog_above_rule as f32
                         + tokens.dialog_below_rule as f32;
@@ -393,12 +397,12 @@ fn button_row(
     buttons: &mut Vec<(usize, egui::Rect)>,
     button_ids: &mut Vec<(usize, Id)>,
 ) -> Option<usize> {
-    let font = crate::fonts::bound(
-        ui.ctx(),
-        crate::fonts::medium(crate::button::push_size_of(ui.ctx())),
-    );
+    use design::family::button as tokens;
+
+    let font = crate::button::label_font(ui.ctx());
+    let geometry = tokens::ButtonGeometry::for_size(design::ButtonSize::Md);
     let ordered = order(choices, os);
-    let widths: Vec<f32> = ordered
+    let width = ordered
         .iter()
         .map(|&i| {
             let galley = ui.painter().layout_no_wrap(
@@ -406,29 +410,27 @@ fn button_row(
                 font.clone(),
                 Color32::PLACEHOLDER,
             );
-            (galley.size().x + Chrome::of(ui.ctx()).style.button_push_padding as f32)
-                .max(crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_min as f32)
+            galley.size().x + 2.0 * geometry.padding()
         })
-        .collect();
-    let total = widths.iter().sum::<f32>()
-        + crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_gap as f32
-            * (widths.len().saturating_sub(1)) as f32;
-    let height = Chrome::of(ui.ctx()).metrics.push_height;
+        .fold(tokens::DIALOG_MIN_WIDTH, f32::max);
+    let gap = tokens::DIALOG_GAP;
+    let total = width * ordered.len() as f32 + gap * ordered.len().saturating_sub(1) as f32;
+    let height = tokens::DIALOG_HEIGHT;
     let (_, row) = ui.allocate_space(egui::vec2(ui.available_width(), height));
     // Placed left to right, so focus order is reading order, flush right.
     let mut x = row.right() - total;
     let mut chosen = None;
-    for (&index, width) in ordered.iter().zip(&widths) {
+    for index in ordered {
         let choice = &choices[index];
-        let rect = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(*width, height));
+        let rect = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(width, height));
         buttons.push((index, rect));
         let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        let response = choice.show(&mut cell, *width);
+        let response = choice.show(&mut cell, width);
         button_ids.push((index, response.id));
         if choice.activated(&cell, &response) {
             chosen = Some(index);
         }
-        x += width + crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_gap as f32;
+        x += width + gap;
     }
     chosen
 }
@@ -454,8 +456,8 @@ mod tests {
     }
 
     #[test]
-    fn the_default_comes_first_except_on_macos() {
-        assert_eq!(order(&choices(), OperatingSystem::Nix), [0, 1, 2]);
+    fn the_default_comes_first_on_windows() {
+        assert_eq!(order(&choices(), OperatingSystem::Nix), [2, 1, 0]);
         assert_eq!(order(&choices(), OperatingSystem::Windows), [0, 1, 2]);
         assert_eq!(
             order(&choices(), OperatingSystem::Mac),

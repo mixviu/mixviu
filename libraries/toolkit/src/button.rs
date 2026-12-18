@@ -15,23 +15,65 @@
 //! The rail variant is `card` with a 1 pt `card_border` and `text` when on,
 //! `hover` and `text` on hover, and `text_faint` at rest.
 //!
-//! Push buttons are Inter Medium 13, label plus 28 wide (or the caller's
-//! minimum). Pro draws them 28 high and fully round; Studio and Classic 30
-//! high at `radius_sm`, and Classic bevels them instead of outlining. A
-//! push button shows a 2 pt `accent` focus ring only while it has keyboard
-//! focus: egui never focuses a button on click.
+//! Push buttons and scene buttons share the Craft face geometry. The caller
+//! supplies the state colours from its own resolved theme.
 //!
 //! Disabled buttons need nothing here: a disabled `Ui` paints at
 //! `disabled_alpha` (50%, §1.4).
 
 use crate::chrome::{self, Chrome};
 use crate::icons::{self, Icon};
-use design::family::style::{PushShape, SecondaryButton};
+use design::ButtonSize;
+use design::family::{button as tokens, style::SecondaryButton};
 use egui::emath::GuiRounding;
 use egui::{
-    Color32, CornerRadius, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2, Widget,
-    WidgetInfo, pos2, vec2,
+    Color32, CornerRadius, FontId, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
+    Vec2, Widget, WidgetInfo, pos2, vec2,
 };
+use std::sync::Arc;
+
+/// The shape, colours and content shared by native and scene buttons.
+pub struct Face {
+    pub radius: f32,
+    pub fill: Option<Color32>,
+    pub border: Stroke,
+    pub focus: Stroke,
+    pub ink: Color32,
+}
+
+impl Face {
+    pub fn paint(
+        self,
+        ui: &Ui,
+        rect: Rect,
+        label: Option<Arc<egui::Galley>>,
+        icon: Option<(Icon, f32)>,
+    ) {
+        let painter = ui.painter();
+        if let Some(fill) = self.fill {
+            painter.rect_filled(rect, self.radius, fill);
+        }
+        painter.rect_stroke(rect, self.radius, self.border, StrokeKind::Inside);
+        painter.rect_stroke(rect, self.radius, self.focus, StrokeKind::Middle);
+
+        let text_width = label.as_ref().map_or(0.0, |text| text.size().x);
+        let gap = if label.is_some() && icon.is_some() {
+            tokens::ICON_GAP
+        } else {
+            0.0
+        };
+        let icon_width = icon.map_or(0.0, |(_, side)| side);
+        let start = rect.center().x - (text_width + gap + icon_width) / 2.0;
+        if let Some((icon, side)) = icon {
+            let centre = pos2(start + side / 2.0, rect.center().y);
+            paint_icon(ui, icon, centre, side, self.ink);
+        }
+        if let Some(label) = label {
+            let at = pos2(start + icon_width + gap, rect.center().y - label.size().y / 2.0);
+            painter.galley(at.round_to_pixels(painter.pixels_per_point()), label, self.ink);
+        }
+    }
+}
 
 /// Which family of icon button (§3.8).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +94,7 @@ pub struct IconButton {
     kind: IconKind,
     tooltip: Option<String>,
     titlebar: bool,
+    control_size: ButtonSize,
 }
 
 impl IconButton {
@@ -63,12 +106,19 @@ impl IconButton {
             kind: IconKind::Bar,
             tooltip: None,
             titlebar: false,
+            control_size: ButtonSize::default(),
         }
     }
 
     /// The box's side; the icon is 52% of it.
     pub fn size(mut self, size: f32) -> Self {
         self.size = Some(size);
+        self
+    }
+
+    /// The semantic size of an icon button without an explicit box size.
+    pub fn control_size(mut self, size: ButtonSize) -> Self {
+        self.control_size = size;
         self
     }
 
@@ -106,8 +156,16 @@ impl Widget for IconButton {
             kind,
             tooltip,
             titlebar,
+            control_size,
         } = self;
-        let size = size.unwrap_or(Chrome::of(ui.ctx()).style.icon_button as f32);
+        let chrome = Chrome::of(ui.ctx());
+        let geometry = tokens::ButtonGeometry::for_size(control_size);
+        let custom = size.is_some() || titlebar || kind == IconKind::Rail;
+        let size = size.unwrap_or(if custom {
+            chrome.style.icon_button as f32
+        } else {
+            geometry.height
+        });
         let (rect, response) = ui.allocate_exact_size(
             Vec2::splat(size),
             crate::titlebar::sense(ui, Sense::click()),
@@ -116,14 +174,14 @@ impl Widget for IconButton {
         response
             .widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, &name));
         if ui.is_rect_visible(rect) {
-            let chrome = Chrome::of(ui.ctx());
             let p = &chrome.palette;
             let hot = response.hovered() || response.is_pointer_button_down_on();
-            // A pressed icon button is undetermined (§5.4): it keeps the
-            // hover look, as caption buttons do before their press fill.
             let (fill, outline, tint) = match kind {
                 IconKind::Bar if selected => {
                     (Some(p.accent_soft), Some(p.accent_border), p.accent_text)
+                }
+                IconKind::Bar if !custom && response.is_pointer_button_down_on() => {
+                    (Some(p.pressed), None, p.text)
                 }
                 IconKind::Bar if hot => (Some(p.hover), None, p.text),
                 IconKind::Bar => (None, None, p.icon),
@@ -132,29 +190,25 @@ impl Widget for IconButton {
                 IconKind::Rail => (None, None, p.text_faint),
             };
             let tint = if titlebar { p.text_dim } else { tint };
-            let radius = chrome.metrics.radius_sm;
-            let painter = ui.painter();
-            if let Some(fill) = fill {
-                painter.rect_filled(rect, radius, fill);
+            let (radius, line, glyph) = if custom {
+                let glyph = size / crate::ui_scale::of(ui.ctx()).density as f32
+                    * chrome.style.button_icon_share as f32;
+                (f32::from(chrome.metrics.radius_sm), chrome.style.hairline_width as f32, glyph.round())
+            } else {
+                (tokens::ICON_RADIUS, tokens::BORDER_WIDTH, geometry.glyph)
+            };
+            Face {
+                radius,
+                fill,
+                border: outline.map_or(Stroke::NONE, |ink| Stroke::new(line, ink)),
+                focus: if !custom && response.has_focus() {
+                    Stroke::new(tokens::FOCUS_WIDTH, p.accent)
+                } else {
+                    Stroke::NONE
+                },
+                ink: tint,
             }
-            if let Some(outline) = outline {
-                painter.rect_stroke(
-                    rect,
-                    radius,
-                    Stroke::new(Chrome::of(ui.ctx()).style.hairline_width as f32, outline),
-                    StrokeKind::Inside,
-                );
-            }
-            paint_icon(
-                ui,
-                icon,
-                rect.center(),
-                // Density changes the control's bounds, never its glyph.
-                (size / crate::ui_scale::of(ui.ctx()).density as f32
-                    * crate::chrome::Chrome::of(ui.ctx()).style.button_icon_share as f32)
-                    .round(),
-                tint,
-            );
+            .paint(ui, rect, None, Some((icon, glyph)));
         }
         match tooltip {
             Some(text) => response.on_hover_text(text),
@@ -185,6 +239,8 @@ pub struct PushButton {
     label: String,
     kind: Kind,
     min_width: f32,
+    size: ButtonSize,
+    icon: Option<Icon>,
 }
 
 impl PushButton {
@@ -193,6 +249,8 @@ impl PushButton {
             label: label.into(),
             kind: Kind::Primary,
             min_width: 0.0,
+            size: ButtonSize::default(),
+            icon: None,
         }
     }
 
@@ -201,6 +259,8 @@ impl PushButton {
             label: label.into(),
             kind: Kind::Secondary,
             min_width: 0.0,
+            size: ButtonSize::default(),
+            icon: None,
         }
     }
 
@@ -209,35 +269,35 @@ impl PushButton {
         self.min_width = width;
         self
     }
+
+    pub fn control_size(mut self, size: ButtonSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
 }
 
-/// A push button's corner radius: fully round for a pill (Pro), else
-/// `radius_sm`.
-fn push_radius(chrome: &Chrome, height: f32) -> f32 {
-    match chrome.style.push_shape {
-        PushShape::Pill => height / 2.0,
-        PushShape::Rounded => f32::from(chrome.metrics.radius_sm),
-    }
+pub fn label_font(ctx: &egui::Context) -> FontId {
+    crate::fonts::bound(ctx, FontId::proportional(tokens::LABEL_SIZE))
 }
 
 impl Widget for PushButton {
     fn ui(self, ui: &mut Ui) -> Response {
         let chrome = Chrome::of(ui.ctx());
         let (style, p) = (&chrome.style, &chrome.palette);
-        let font = crate::fonts::bound(
-            ui.ctx(),
-            crate::fonts::medium(crate::chrome::Chrome::of(ui.ctx()).style.push_label_size as f32),
-        );
+        let font = label_font(ui.ctx());
         let galley = ui
             .painter()
             .layout_no_wrap(self.label.clone(), font, Color32::PLACEHOLDER);
-        let height = chrome.metrics.push_height.max(galley.size().y);
+        let geometry = tokens::ButtonGeometry::for_size(self.size);
+        let height = geometry.height.max(galley.size().y);
+        let icon_width = self.icon.map_or(0.0, |_| geometry.icon + tokens::ICON_GAP);
         let size = vec2(
-            (galley.size().x
-                + crate::chrome::Chrome::of(ui.ctx())
-                    .style
-                    .button_push_padding as f32)
-                .max(self.min_width),
+            (galley.size().x + icon_width + 2.0 * geometry.padding()).max(self.min_width),
             height,
         );
         let (rect, response) =
@@ -247,19 +307,8 @@ impl Widget for PushButton {
             return response;
         }
         let pressed = response.is_pointer_button_down_on();
-        let travel = crate::scene_motion::scalar(
-            ui.ctx(),
-            response.id.with("press"),
-            if pressed { 1.0 } else { 0.0 },
-            90.0,
-            ui.style().animation_time != 0.0,
-        );
-        let rect = rect.translate(egui::vec2(0.0, travel));
         let hovered = response.hovered();
-        let radius = push_radius(&chrome, height);
-        let corner = CornerRadius::same(radius.round() as u8);
-        let painter = ui.painter();
-        let ink = match self.kind {
+        let (fill, border, ink) = match self.kind {
             Kind::Primary => {
                 // Primary hover and pressed opacities (§1.4).
                 let [hover, press] = chrome.metrics.primary_alpha;
@@ -270,28 +319,16 @@ impl Widget for PushButton {
                 } else {
                     1.0
                 };
-                painter.rect_filled(rect, corner, p.primary_bg.gamma_multiply(alpha));
-                p.primary_text
+                (Some(p.primary_bg.gamma_multiply(alpha)), Stroke::NONE, p.primary_text)
             }
             Kind::Secondary if style.secondary_button == SecondaryButton::Outline => {
-                if hovered || pressed {
-                    painter.rect_filled(rect, corner, p.hover);
-                }
                 let outline = if hovered || pressed {
                     p.text
                 } else {
                     p.text_dim
                 };
-                painter.rect_stroke(
-                    rect,
-                    corner,
-                    Stroke::new(
-                        crate::chrome::Chrome::of(ui.ctx()).style.button_pro_outline as f32,
-                        outline,
-                    ),
-                    StrokeKind::Inside,
-                );
-                p.text
+                let fill = if pressed { Some(p.pressed) } else { hovered.then_some(p.hover) };
+                (fill, Stroke::new(tokens::BORDER_WIDTH, outline), p.text)
             }
             Kind::Secondary => {
                 // "85% when pressed" is read as the hover fill at 85%, the
@@ -303,29 +340,21 @@ impl Widget for PushButton {
                 } else {
                     p.field
                 };
-                painter.rect_filled(rect, corner, fill);
-                if !style.bevels {
-                    painter.rect_stroke(
-                        rect,
-                        corner,
-                        Stroke::new(
-                            Chrome::of(ui.ctx()).style.hairline_width as f32,
-                            p.field_border,
-                        ),
-                        StrokeKind::Inside,
-                    );
-                }
-                p.text
+                (Some(fill), Stroke::new(tokens::BORDER_WIDTH, p.field_border), p.text)
             }
         };
-        if style.bevels {
-            chrome::bevel(painter, rect, !pressed, p);
+        Face {
+            radius: height / 2.0,
+            fill,
+            border,
+            focus: if response.has_focus() {
+                Stroke::new(tokens::FOCUS_WIDTH, p.accent)
+            } else {
+                Stroke::NONE
+            },
+            ink,
         }
-        let at = (rect.center() - galley.size() / 2.0).round_to_pixels(ui.pixels_per_point());
-        painter.galley(at, galley, ink);
-        if response.has_focus() {
-            focus_ring(ui, rect, radius, &chrome);
-        }
+        .paint(ui, rect, Some(galley), self.icon.map(|icon| (icon, geometry.icon)));
         response
     }
 }

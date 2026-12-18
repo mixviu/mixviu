@@ -1689,39 +1689,26 @@ impl Widgets {
                 }
             }
             "button" => {
-                let start = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
+                use toolkit::button::{IconButton, PushButton};
                 let r = if widget.properties["style"] == "icon" {
                     ui.add(
-                        toolkit::button::IconButton::new(
+                        IconButton::new(
                             crate::icons::Icon::from_name(widget.text("icon"))
                                 .expect("validated icon"),
                         )
                         .tooltip(&widget.label),
                     )
-                } else if widget.properties["style"] == "primary" {
-                    ui.add(toolkit::button::PushButton::primary(widget.text("text")))
-                } else if widget.properties["style"] == "secondary" {
-                    ui.add(toolkit::button::PushButton::secondary(widget.text("text")))
                 } else {
-                    icon_button(ui, widget.text("icon"), widget.text("text"), false)
+                    let mut button = if widget.properties["style"] == "primary" {
+                        PushButton::primary(widget.text("text"))
+                    } else {
+                        PushButton::secondary(widget.text("text"))
+                    };
+                    if let Some(icon) = crate::icons::Icon::from_name(widget.text("icon")) {
+                        button = button.icon(icon);
+                    }
+                    ui.add(button)
                 };
-                // PushButton already paints its own 90 ms travel; avoid applying it twice.
-                if widget.properties["style"] != "primary"
-                    && widget.properties["style"] != "secondary"
-                {
-                    let travel = toolkit::scene_motion::scalar(
-                        ui.ctx(),
-                        r.id.with("press"),
-                        if r.is_pointer_button_down_on() {
-                            1.0
-                        } else {
-                            0.0
-                        },
-                        90.,
-                        ui.style().animation_time != 0.0,
-                    );
-                    toolkit::scene_motion::visual(ui, start, r.rect, 1., [0., f64::from(travel)]);
-                }
                 let r = if let Some(tip) = widget.properties["tooltip"].as_str() {
                     let shortcut = widget.properties["shortcut"]
                         .as_str()

@@ -343,9 +343,20 @@ pub(crate) fn button_key(node: &Node, interaction: InteractionState) -> ButtonCe
     };
     ButtonCellKey {
         variant,
-        size: ButtonSize::default(),
+        size: ButtonSize::ALL
+            .into_iter()
+            .find(|size| size.name() == port_text(node, "button_size"))
+            .unwrap_or_default(),
         interaction,
         focus_visible: false,
+    }
+}
+
+fn button_label(node: &Node, icon: Option<toolkit::Icon>) -> &str {
+    if icon.is_some() && !flag(node, "icon_with_label") {
+        ""
+    } else {
+        port_text(node, "label")
     }
 }
 

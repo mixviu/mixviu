@@ -23,6 +23,10 @@ The image integration uses the same revision and licence for `craft-cms`,
 
 ## Code imports
 
+- `crates/theme/tests/dumps/tokens/artcraft-dark-standard-comfortable.txt@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/family/button.rs`: size, spacing, shape and typography tokens for comfortable buttons.
+- `crates/ui-widgets/src/buttons/face.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/family/button.rs`: inline button padding derived from the capsule radius and icon gap.
+- `crates/ui-panels/src/sections/footer.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/dialog.rs`: platform footer order adapted to the available MixViu choice roles.
+
 - `crates/testkit/src/hostile.rs@2d21b372f` → `libraries/media/test_support/hammer.rs`: mutation iterator; local channel-based deadline runner, no environment knobs or runtime dependencies.
 
 - `crates/cms/src/builtin.rs@1076f1a27` → `services/av/src/still/rgb_profiles.rs`: construct av's CICP and sRGB display profiles through the matrix/TRC API without linking the press-profile catalogue.
