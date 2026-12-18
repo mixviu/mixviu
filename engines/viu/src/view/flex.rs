@@ -55,7 +55,7 @@ use taffy::prelude::{
 };
 use taffy::{AvailableSpace, LayoutInput, LayoutOutput, Overflow};
 
-use super::{Content, Nodes, TITLEBAR, flag, number};
+use super::{Content, Nodes, TITLEBAR, field_rows, flag, number};
 use crate::templates::{children, rows, text as port_text};
 
 /// Text metrics a layout is measured with: the scene's ui and mono styles.
@@ -210,7 +210,9 @@ enum Leaf {
         panel: bool,
         icon: Option<f32>,
     },
-    Field,
+    Field {
+        rows: Option<usize>,
+    },
     Toggle {
         label: String,
     },
@@ -690,7 +692,12 @@ impl<'a> Builder<'a> {
             }
             "field" => self
                 .tree
-                .new_leaf_with_context(style, meta(Some(Leaf::Field)))
+                .new_leaf_with_context(
+                    style,
+                    meta(Some(Leaf::Field {
+                        rows: field_rows(node),
+                    })),
+                )
                 .ok()?,
             "toggle" => {
                 let leaf = Leaf::Toggle {
@@ -965,9 +972,12 @@ fn leaf_size(
                 }
             }
         }
-        Leaf::Field => Size {
+        Leaf::Field { rows } => Size {
             width: 160.0,
-            height: line(false, styles.ui.size) + 8.0,
+            height: rows.map_or_else(
+                || line(false, styles.ui.size) + 8.0,
+                design::text_field::height,
+            ),
         },
         Leaf::Toggle { label } => {
             let h = line(false, styles.ui.size);

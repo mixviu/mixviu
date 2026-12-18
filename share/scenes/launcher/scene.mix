@@ -13,7 +13,7 @@ head: {"align":"center","children":["head_t","head_fill","head_n"],"gap":8,"widg
 head_t: {"bold":true,"color":"panel.foreground","size":18,"text":"Applications","widget":"text"}
 head_fill: {"widget":"spacer"}
 head_n: {"color":"panel.muted","size":11,"text":"= $model.count","widget":"text"}
-search: {"on_change":"filter","on_submit":"launch_first","placeholder":"Search…","value":"= $model.query","widget":"field","width":380}
+search: {"on_change":"filter","on_submit":"launch_first","placeholder":"Search…","value":"= $model.query","field_style":"legacy","widget":"field","width":380}
 status: {"color":"panel.muted","wrap":true,"hidden":"= $model.status == \"\"","size":11,"text":"= $model.status","widget":"text"}
 list: {"fill":true,"gap":"design.panel_card_gap","on_click":"pick","on_context":"details","row":"app_row","row_height":52,"rows":"= $model.rows","scroll":false,"widget":"list"}
 app_row: {"align":"center","background":"= $item.cells[7]","children":["app_icon","app_col","app_running","app_progress","app_open","app_badge","app_remove"],"gap":"design.panel_inline_gap","height":52,"hover":"panel.hover","padding":8,"radius":8,"tooltip":"= if $item.tip != nil then {title: $item.tip} else nil end","widget":"row"}

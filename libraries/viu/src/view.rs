@@ -1402,7 +1402,15 @@ impl SceneView {
                         }
                     }
                     "field" | "toggle" => {
-                        let widget=Widget::new(&key,&node.family,"",node.ports["value"].clone()).with_properties(json!({"text":text(node,"label"),"placeholder":text(node,"placeholder"),"password":node.ports.get("password")}));
+                        let mut properties = json!({"text":text(node,"label"),"placeholder":text(node,"placeholder"),"password":node.ports.get("password")});
+                        if node.family == "field" {
+                            for name in ["search", "enabled", "invalid", "rows", "field_style"] {
+                                if let Some(value) = node.ports.get(name) {
+                                    properties[name] = value.clone();
+                                }
+                            }
+                        }
+                        let widget=Widget::new(&key,&node.family,"",node.ports["value"].clone()).with_properties(properties);
                         for intent in self.widgets.widget(ui,&widget,&json!({})) {
                             let port=if intent.action=="submit" {"on_submit"} else {"on_change"};
                             if let Some(command)=node.ports.get(port).and_then(Value::as_str) {

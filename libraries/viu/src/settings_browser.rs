@@ -463,60 +463,34 @@ pub(crate) fn draw(
             value["query_epoch"].as_f64().unwrap_or(0.0).to_bits(),
         ));
         let mut query = search_query(ui.ctx(), query_key, accepted_query);
-        egui::Frame::NONE
-            .fill(look.window)
-            .corner_radius(Look::radius(look.r_xl))
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(&mut side, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(crate::icons::image_of(
-                        ui.ctx(),
-                        crate::icons::Icon::from_name("search").unwrap(),
-                        16.0,
-                        look.icon,
-                    ));
-                    let r = ui
-                        .scope(|ui| {
-                            // TextEdit replaces hint colours with weak_text_color;
-                            // keep it opaque and local to this field's surface.
-                            ui.visuals_mut().weak_text_color = Some(look.text);
-                            ui.add(
-                                egui::TextEdit::singleline(&mut query)
-                                    .id_salt((id, "query"))
-                                    .frame(egui::Frame::NONE)
-                                    .hint_text(text(value, "search_hint"))
-                                    .text_color(look.text)
-                                    .desired_width(ui.available_width() - 24.0),
-                            )
-                        })
-                        .inner;
-                    record(geometry, id, "search", &r);
-                    if value["search_focus"] == true {
-                        r.request_focus();
-                    }
-                    if r.changed() && ui.is_enabled() {
-                        search_edited(ui.ctx(), query_key, accepted_query, &query);
-                        emit(events, id, "query", json!(query));
-                    }
-                    if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        search_edited(ui.ctx(), query_key, accepted_query, "");
-                        emit(events, id, "query", json!(""));
-                        ui.memory_mut(|m| m.surrender_focus(r.id));
-                    }
-                    if !query.is_empty()
-                        && ui
-                            .add(
-                                toolkit::button::IconButton::new(toolkit::Icon::X)
-                                    .size(16.0)
-                                    .tooltip(text(value, "search_clear")),
-                            )
-                            .clicked()
-                    {
-                        search_edited(ui.ctx(), query_key, accepted_query, "");
-                        emit(events, id, "query", json!(""));
-                    }
-                });
-            });
+        let r = side
+            .scope(|ui| {
+                ui.visuals_mut().weak_text_color = Some(look.text);
+                ui.visuals_mut().text_edit_bg_color = Some(look.window);
+                let field = toolkit::field::text_edit(
+                    &mut query,
+                    text(value, "search_hint"),
+                    ui.available_width(),
+                )
+                .id_salt((id, "query"))
+                .search(true)
+                .clear_label(text(value, "search_clear"));
+                ui.add(field)
+            })
+            .inner;
+        record(geometry, id, "search", &r);
+        if value["search_focus"] == true {
+            r.request_focus();
+        }
+        if r.changed() && side.is_enabled() {
+            search_edited(side.ctx(), query_key, accepted_query, &query);
+            emit(events, id, "query", json!(query));
+        }
+        if r.has_focus() && side.input(|i| i.key_pressed(egui::Key::Escape)) {
+            search_edited(side.ctx(), query_key, accepted_query, "");
+            emit(events, id, "query", json!(""));
+            r.surrender_focus();
+        }
         egui::ScrollArea::vertical()
             .id_salt((id, "pages-scroll"))
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -1969,11 +1943,7 @@ fn draw_control(
         }
         "text" => {
             let mut value = text(row, "value").to_owned();
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut value)
-                    .id_salt((id, key))
-                    .desired_width(160.0),
-            );
+            let r = ui.add(toolkit::field::text_edit(&mut value, "", 160.0).id_salt((id, key)));
             record(geometry, id, &format!("row.{key}.control"), &r);
             if r.changed() && ui.is_enabled() {
                 edit = Some(json!(value));
@@ -2342,13 +2312,13 @@ fn draw_inline_row(
                     let mut query = ui
                         .data(|d| d.get_temp::<String>(filter_id))
                         .unwrap_or_default();
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut query)
-                                .hint_text(text(row, "search_hint"))
-                                .desired_width(ui.available_width()),
-                        )
-                        .changed()
+                    if toolkit::field::search(
+                        ui,
+                        &mut query,
+                        text(row, "search_hint"),
+                        ui.available_width(),
+                    )
+                    .changed()
                     {
                         ui.data_mut(|d| d.insert_temp(filter_id, query.clone()));
                     }
@@ -2621,7 +2591,7 @@ fn draw_inline_row(
                 } else {
                     egui::Grid::new("form-row")
                         .num_columns(2)
-                        .spacing([24.0, 10.0])
+                        .spacing([design::text_field::FORM_LABEL_GAP, 10.0])
                         .show(ui, |ui| {
                             let title = ui
                                 .allocate_ui_with_layout(
@@ -2708,37 +2678,24 @@ fn draw_inline_row(
                                         } else {
                                             text(row, "value").into()
                                         };
-                                        let r = if text(row, "kind") == "text" && !secret {
-                                            ui.push_id(field_id, |ui| {
-                                                toolkit::field::text(
-                                                    ui,
-                                                    &mut v,
-                                                    text(row, "hint"),
-                                                    ui.available_width(),
-                                                )
-                                            })
-                                            .inner
+                                        let field = toolkit::field::text_edit(
+                                            &mut v,
+                                            text(row, "hint"),
+                                            ui.available_width(),
+                                        )
+                                        .id(field_id)
+                                        .password(secret)
+                                        .invalid(
+                                            row["invalid"] == true
+                                                || !text(row, "error").is_empty(),
+                                        );
+                                        let r = if text(row, "kind") == "multitext" {
+                                            let rows =
+                                                row["lines"].as_u64().unwrap_or(3).clamp(1, 32);
+                                            let output = field.multiline(rows as usize).show(ui);
+                                            crate::widgets::multiline_page_keys(ui, output, &v)
                                         } else {
-                                            let multiline = text(row, "kind") == "multitext";
-                                            let field = if multiline {
-                                                egui::TextEdit::multiline(&mut v).desired_rows(
-                                                    row["lines"].as_u64().unwrap_or(3).min(32)
-                                                        as usize,
-                                                )
-                                            } else {
-                                                egui::TextEdit::singleline(&mut v)
-                                            };
-                                            let field = field
-                                                .id(field_id)
-                                                .desired_width(ui.available_width())
-                                                .hint_text(text(row, "hint"))
-                                                .password(secret);
-                                            if multiline {
-                                                let output = field.show(ui);
-                                                crate::widgets::multiline_page_keys(ui, output, &v)
-                                            } else {
-                                                ui.add(field)
-                                            }
+                                            ui.add(field)
                                         };
                                         record(geometry, id, &format!("row.{key}.control"), &r);
                                         let commit = r.lost_focus()
@@ -2839,10 +2796,11 @@ fn append_list(
     let mut query = ui
         .data(|d| d.get_temp::<String>(filter_id))
         .unwrap_or_default();
-    let search = ui.add(
-        egui::TextEdit::singleline(&mut query)
-            .hint_text(text(row, "search_hint"))
-            .desired_width(ui.available_width()),
+    let search = toolkit::field::search(
+        ui,
+        &mut query,
+        text(row, "search_hint"),
+        ui.available_width(),
     );
     record(geometry, id, &format!("row.{key}.search"), &search);
     if search.changed() {
@@ -3047,7 +3005,7 @@ fn picker(ui: &mut Ui, id: &str, row: &Value) -> (Response, Option<Value>) {
                 .data_mut(|d| d.get_temp::<String>(query_id))
                 .unwrap_or_default();
             if array(&row["choices"]).count() > 20 {
-                let r = ui.text_edit_singleline(&mut query);
+                let r = toolkit::field::search(ui, &mut query, "", ui.spacing().text_edit_width);
                 r.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Search")
                 });
@@ -3454,11 +3412,7 @@ fn colour_editor(ui: &mut Ui, id: &str, row: &Value, look: &Look, events: &mut V
                 .size(12.0)
                 .color(look.text),
         );
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut value)
-                .desired_width(120.0)
-                .id_salt(hex_id),
-        );
+        let edit = ui.add(toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id));
         if edit.changed() {
             ui.data_mut(|d| d.insert_temp(hex_id, value.clone()));
         }
@@ -3526,11 +3480,7 @@ fn colour_adder(ui: &mut Ui, id: &str, row: &Value, look: &Look, events: &mut Ve
                 .size(12.0)
                 .color(look.text),
         );
-        let r = ui.add(
-            egui::TextEdit::singleline(&mut value)
-                .desired_width(120.0)
-                .id_salt(hex_id),
-        );
+        let r = ui.add(toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id));
         if r.changed() {
             ui.data_mut(|d| {
                 d.insert_temp(hex_id, value.clone());
