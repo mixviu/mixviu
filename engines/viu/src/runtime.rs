@@ -686,7 +686,10 @@ impl LayerProgram for Program {
                         let snap = panel.snapshot();
                         snap.mapped && snap.visible_fraction == 1.0
                     }),
-                state.holds.get(&(output.clone(), self.edge.clone())).and_then(|hold| hold.page.clone()),
+                state
+                    .holds
+                    .get(&(output.clone(), self.edge.clone()))
+                    .and_then(|hold| hold.page.clone()),
             )
         };
         let Some((name, content)) = content else {
@@ -733,10 +736,17 @@ impl LayerProgram for Program {
         let mut close = false;
         if held {
             let button = egui::Rect::from_min_max(
-                egui::pos2((content_rect.right() - 36.0).max(content_rect.left()), content_rect.top()),
-                egui::pos2(content_rect.right() - 8.0, (content_rect.top() + 24.0).min(content_rect.bottom())),
+                egui::pos2(
+                    (content_rect.right() - 36.0).max(content_rect.left()),
+                    content_rect.top(),
+                ),
+                egui::pos2(
+                    content_rect.right() - 8.0,
+                    (content_rect.top() + 24.0).min(content_rect.bottom()),
+                ),
             );
-            close = ui.put(button, egui::Button::new("×").frame(false))
+            close = ui
+                .put(button, egui::Button::new("×").frame(false))
                 .on_hover_text("Close popup")
                 .clicked();
             content_rect.min.y = button.bottom();
@@ -764,7 +774,11 @@ impl LayerProgram for Program {
                 if held {
                     close = true;
                 } else {
-                    let _ = self.send.send(Outgoing::Mode(output.clone(), self.edge.clone(), "hidden".into()));
+                    let _ = self.send.send(Outgoing::Mode(
+                        output.clone(),
+                        self.edge.clone(),
+                        "hidden".into(),
+                    ));
                 }
             }
             if let SceneMessage::Tooltip(tip) = &message {
@@ -782,7 +796,11 @@ impl LayerProgram for Program {
         }
         if close {
             let (command, body) = popup_close(&name);
-            let _ = self.send.send(Outgoing::Fire(crate::dev_loop::scenes_service(), command.into(), body));
+            let _ = self.send.send(Outgoing::Fire(
+                crate::dev_loop::scenes_service(),
+                command.into(),
+                body,
+            ));
         }
         self.last.insert(output, (name, content.revision));
     }
@@ -2137,7 +2155,15 @@ fn dispatch_inner(
                     }
                 }
             }
-            shared.input(&output, edge, if dismiss { PanelInput::Escape } else { PanelInput::Hold(held) });
+            shared.input(
+                &output,
+                edge,
+                if dismiss {
+                    PanelInput::Escape
+                } else {
+                    PanelInput::Hold(held)
+                },
+            );
             let id = resolved.as_deref().unwrap();
             let mut snapshot = shared.panel_snapshot(id);
             let row = snapshot["panels"][edge].as_object().unwrap().clone();
@@ -2214,13 +2240,21 @@ fn dispatch_inner(
                         format!("{command} {{name: {}}}", json!(scene))
                     }
                 } else {
-                    format!("shell.panel.hold {{edge: {}, output: {}, owner: {}, held: false}}", json!(edge), json!(resolved), json!(hold.owner))
+                    format!(
+                        "shell.panel.hold {{edge: {}, output: {}, owner: {}, held: false}}",
+                        json!(edge),
+                        json!(resolved),
+                        json!(hold.owner)
+                    )
                 };
-                return (10, json!({
-                    "error_code":"PANEL_HELD", "edge":edge, "hold_owner":hold.owner,
-                    "message":"The hold takes precedence over mode changes. Release it to change the mode.",
-                    "hint":hint
-                }));
+                return (
+                    10,
+                    json!({
+                        "error_code":"PANEL_HELD", "edge":edge, "hold_owner":hold.owner,
+                        "message":"The hold takes precedence over mode changes. Release it to change the mode.",
+                        "hint":hint
+                    }),
+                );
             }
             // A disabled record leaves its edge to Quoin's own model: the mode
             // applies live and is not persisted, as on top.
