@@ -855,11 +855,17 @@ mod tests {
                 match &paint.shape {
                     egui::Shape::Rect(rect) if rect.fill == fill => backing = Some(rect.rect),
                     egui::Shape::Text(text) if text.galley.mesh_bounds.is_positive() => {
-                        let rect = paint.shape.visual_bounding_rect().intersect(paint.clip_rect);
+                        let rect = paint
+                            .shape
+                            .visual_bounding_rect()
+                            .intersect(paint.clip_rect);
                         if !rect.is_positive() {
                             continue;
                         }
-                        assert!(backing.unwrap().contains_rect(rect), "{rect:?} in {backing:?}");
+                        assert!(
+                            backing.unwrap().contains_rect(rect),
+                            "{rect:?} in {backing:?}"
+                        );
                         text_rect = text_rect.union(rect);
                         text_count += 1;
                     }

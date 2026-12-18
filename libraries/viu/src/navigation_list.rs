@@ -2,8 +2,8 @@
 //! A bounded navigation rail. The Mix owner supplies selection and destinations.
 use egui::{Sense, Vec2, vec2};
 use serde_json::{Value, json};
-use toolkit::tooltip::TooltipResponse;
 use toolkit::collection;
+use toolkit::tooltip::TooltipResponse;
 
 pub fn validate(value: &Value) -> Result<(), String> {
     if value["rows"].as_array().is_some_and(|rows| {

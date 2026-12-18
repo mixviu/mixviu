@@ -6057,10 +6057,16 @@ pub(crate) fn function_suggestion<'a>(
     }
     let foreign_form = match name {
         "argv" | "sys.argv" => return Some(ARGUMENTS_HINT.to_string()),
-        "awk" => "use `split(\"a,b\", \",\")` for fields, or `run_argv([\"awk\", \"BEGIN { print 1 }\"]).stdout`",
-        "sed" => "use `re_replace(\"a cat\", \"cat\", \"dog\")` for substitutions, or \
-                  `run_argv([\"sed\", \"s/cat/dog/g\"], {stdin: \"a cat\\n\"}).stdout`",
-        "readFile" | "open" => "did you mean `read_file(\"data.txt\")` or `write_file(\"data.txt\", \"hello\")`?",
+        "awk" => {
+            "use `split(\"a,b\", \",\")` for fields, or `run_argv([\"awk\", \"BEGIN { print 1 }\"]).stdout`"
+        }
+        "sed" => {
+            "use `re_replace(\"a cat\", \"cat\", \"dog\")` for substitutions, or \
+                  `run_argv([\"sed\", \"s/cat/dog/g\"], {stdin: \"a cat\\n\"}).stdout`"
+        }
+        "readFile" | "open" => {
+            "did you mean `read_file(\"data.txt\")` or `write_file(\"data.txt\", \"hello\")`?"
+        }
         "os.listdir" => "did you mean `ls(\".\")`?",
         _ => "",
     };
