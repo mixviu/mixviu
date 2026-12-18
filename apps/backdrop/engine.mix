@@ -97,7 +97,7 @@ fn apply($state,$now)
   end
   $state.config=$p.config;$state.display=$display;$state.schedules=$p.schedules;$state.images=$p.images
   $state.active=$p.revision;$state.error=nil;$state.pending=nil
-  if $p.owed.op=="set" then $state.view="wallpaper" end
+  if contains(["set","settings"],$p.owed.op) then $state.view="wallpaper" end
   return $state
 end
 fn fit($fill)

@@ -22,6 +22,20 @@ try
   $s.view_availability=$views.availability($live,{})
   $train=require("train.mix");$reader_module=require("reader.mix")
   $snapshot=$train.fresh();$reader=$reader_module.fresh();$train_busy=nil;$train_generation=0
+  -- Follow prefs (settingsd wallpaper.* keys). 12a4b307a dropped the old
+  -- tick-polled follower, so choices made in prefs never reached the desktop.
+  -- Now event-driven: read on bus.connected and on each wallpaper hint, in a
+  -- worker job; one read in flight, a hint during it reads once more after.
+  $core=require("core.mix")
+  $settings={binding:{instance:env("MIX_INSTANCE","desktop"),profile:"default"},busy:false,again:false,serial:0,applied:nil,error:nil}
+  fn settings_read($st)
+    if $st.busy then $st.again=true;return $st end
+    $st.serial=$st.serial+1
+    $path=path_join(dirname(script_path()),"read-job.mix");$id="backdrop-settings-"..to_string($st.serial)
+    send "viu-local" "jobs.start" id=$id owner={kind:"settings",serial:$st.serial} path=$path source=read_file($path) command="job.run" args={requests:[{key:"settings",target:"settingsd",command:"settings.get",body:{binding:$st.binding,view:"values"}}]}
+    if $rc==0 then $st.busy=true;$st.again=false else $st.error="settings read could not start" end
+    return $st
+  end
   fn visible()
     $outputs=viu_ui_state().outputs ?? {}
     return any(values($outputs),fn($output)=$output.visible==true)
@@ -130,7 +144,7 @@ try
   end
   fn commit($s)
     $p=$s.pending;$stored={stored:true,unconfirmed:false}
-    if $p.owed.op=="set" and $store!=nil then
+    if contains(["set","settings"],$p.owed.op) and $store!=nil then
       $stored=viu_store($store,data_encode($p.config))
       if not $stored.stored then return refuse($s,"STORE",$stored.message,nil) end
     end
@@ -236,6 +250,26 @@ try
   end
   on viu.job.completed
     $d=$event.args
+    if type($d.tag.owner)=="map" and $d.tag.owner.kind=="settings" then
+      $settings.busy=false
+      $got=if $d.rc==0 then ($d.body.results ?? [])[0] else nil end
+      if $got==nil or $got.rc!=0 then $settings.error="settingsd: "..($got.message ?? "settings.get failed")
+      else
+        try
+          $doc=$core.settings_document($got.body.values ?? {})
+          if not $core.settings_empty($doc) and not deep_eq($doc,$settings.applied) then
+            $wire.check($doc)
+            $settings.applied=$doc;$settings.error=nil
+            $s=stage($s,$doc,{op:"settings",token:nil});$p=pump($s,$running);$s=$p.state;$running=$p.running;show_state($s)
+          end
+        catch $message
+          $settings.error="wallpaper settings refused: "..$message
+        end
+      end
+      if $settings.error!=nil then eprint("backdrop: "..$settings.error) end
+      if $settings.again then $settings=settings_read($settings) end
+      return
+    end
     if type($d.tag.owner)=="map" and $d.tag.owner.kind=="train" then
       if $train_busy!=nil and $d.tag.owner.ticket==$train_busy.ticket then
         $train_busy=nil
@@ -281,9 +315,14 @@ try
   end
   on bus.connected
     subscribe("noded.props.changed")
+    subscribe("settingsd.desktop.keys.default.wallpaper")
+    $settings=settings_read($settings)
     $s=refresh_views($s)
     for $topic in ["train.landed","train.rejected","buildd.started","buildd.done","pipeline.alert","pipeline.clear","pipeline.alerts"] subscribe($topic) end
     $poll=train_poll($reader,$snapshot,$live,$train_busy,$s.view,true);$reader=$poll.reader;$train_busy=$poll.busy
+  end
+  on settingsd.desktop.keys.default.wallpaper
+    $settings=settings_read($settings)
   end
   on props.changed
     if starts_with($event.args.path ?? "","services.") then
