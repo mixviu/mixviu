@@ -769,6 +769,20 @@ mod tests {
     }
 
     #[test]
+    fn launcher_app_aliases_use_the_session_stroke() {
+        use viu::icons::Icon;
+
+        let apps = Path::new("/opt/mix/share/icons/mix/scalable/apps");
+        for (alias, icon) in [
+            ("dev.mix.ced-symbolic.svg", Icon::NotebookPen),
+            ("mixviu.calc-symbolic.svg", Icon::Calculator),
+            ("mixviu.bustap-symbolic.svg", Icon::Activity),
+        ] {
+            assert_eq!(owned_icon(&apps.join(alias)), Some(icon), "{alias}");
+        }
+    }
+
+    #[test]
     fn panel_catalogue_names_all_exist() {
         use sha2::{Digest, Sha256};
         let mut names = BTreeSet::new();
