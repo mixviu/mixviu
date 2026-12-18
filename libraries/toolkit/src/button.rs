@@ -316,7 +316,8 @@ impl PushButton {
         // Keep existing live padding edits relative to the shipped face.
         let density = crate::ui_scale::of(ui.ctx()).density;
         let padding_adjustment = (Chrome::of(ui.ctx()).style.button_push_padding / density
-            - crate::style::default_tokens().button_push_padding) as f32;
+            - crate::style::default_tokens().button_push_padding)
+            as f32;
         let padding = (2.0 * geometry.padding() + padding_adjustment).max(0.0);
         let size = vec2(
             (galley.size().x + icon_width + padding).max(self.min_width),
