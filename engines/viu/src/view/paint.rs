@@ -869,7 +869,12 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             .layer_painter(layers.get(&item.key).copied().unwrap_or(ui.layer_id()))
             .with_clip_rect(clip.intersect(ui.clip_rect()));
         toolkit::scrollbar::paint(
-            &painter, &scroll_style, bar.track, bar.thumb, ink, (hot, active),
+            &painter,
+            &scroll_style,
+            bar.track,
+            bar.thumb,
+            ink,
+            (hot, active),
         );
     }
     motion.end(ui);

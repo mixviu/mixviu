@@ -1245,8 +1245,7 @@ fn desktop_card_panels_share_spacing_and_lay_out_in_the_inset_viewport() {
             "shown": [false, false, false, false], "labels": ["", "", "", ""],
         })
     });
-    let viewport =
-        egui::Rect::from_min_max(egui::pos2(1.0, 24.0), egui::pos2(400.0, 195.0));
+    let viewport = egui::Rect::from_min_max(egui::pos2(1.0, 24.0), egui::pos2(400.0, 195.0));
     for (source, rows, list, scroll, header, header_children) in [
         (
             include_str!("../../../../share/scenes/launcher/scene.mix"),
@@ -2767,7 +2766,10 @@ fn network_panel_scrolls_tall_editors_and_all_wifi_results_below_the_header() {
                 })
                 .unwrap();
             let (rect, clip) = last.scrolled(&scene.layout, &scene.scroll, area.rect);
-            assert!(clip.contains_rect(rect), "the 30th network must be reachable");
+            assert!(
+                clip.contains_rect(rect),
+                "the 30th network must be reachable"
+            );
         }
     }
 }
@@ -3023,13 +3025,7 @@ fn scene_scroll_bar_drag_tracks_total_travel_and_owns_row_presses() {
     draw(&mut scene, vec![]);
     let area = scene.layout.lists["pane"].clone();
     let style = toolkit::style::scroll_style(&scene.theme().style());
-    let bar = super::paint::scroll_bar(
-        area.rect,
-        area.content_height,
-        0.0,
-        &style,
-        (true, false),
-    );
+    let bar = super::paint::scroll_bar(area.rect, area.content_height, 0.0, &style, (true, false));
     let start = bar.thumb.center();
     draw(&mut scene, vec![egui::Event::PointerMoved(start)]);
     assert!(draw(&mut scene, vec![button(start, true)]).is_empty());

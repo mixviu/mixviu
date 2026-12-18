@@ -8,7 +8,10 @@ use egui::{Color32, Painter, Rect, pos2, style::ScrollStyle};
 pub fn track(viewport: Rect, style: &ScrollStyle) -> Rect {
     let right = (viewport.right() - style.bar_outer_margin).max(viewport.left());
     Rect::from_min_max(
-        pos2((right - style.bar_width).max(viewport.left()), viewport.top()),
+        pos2(
+            (right - style.bar_width).max(viewport.left()),
+            viewport.top(),
+        ),
         pos2(right, viewport.bottom()),
     )
 }
@@ -58,7 +61,10 @@ pub fn paint(
             style.interact_background_opacity,
         )
     } else {
-        (style.dormant_handle_opacity, style.dormant_background_opacity)
+        (
+            style.dormant_handle_opacity,
+            style.dormant_background_opacity,
+        )
     };
     let radius = |rect: Rect| rect.width().min(rect.height()) / 2.0;
     if background > 0.0 {
