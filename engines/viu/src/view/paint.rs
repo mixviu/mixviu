@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use design::{ButtonVariant, InteractionState};
 use design::family::button as button_tokens;
+use design::{ButtonVariant, InteractionState};
 use egui::{
     Align2, Color32, FontFamily, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -660,9 +660,11 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         rect.height() / 2.0
                     };
                     let border = if panel {
-                        cell.border.map(|ink| Stroke::new(cell.border_width as f32, linear(ink)))
+                        cell.border
+                            .map(|ink| Stroke::new(cell.border_width as f32, linear(ink)))
                     } else if key.variant == ButtonVariant::Default && !icon_only {
-                        cell.border.map(|ink| Stroke::new(button_tokens::BORDER_WIDTH, linear(ink)))
+                        cell.border
+                            .map(|ink| Stroke::new(button_tokens::BORDER_WIDTH, linear(ink)))
                     } else {
                         None
                     };
