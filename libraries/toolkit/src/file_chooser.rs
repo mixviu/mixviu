@@ -588,59 +588,84 @@ impl FileChooser {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (at, entry) in self.entries.iter().enumerate() {
                     ui.push_id(&entry.path, |ui| {
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), collection::height(ui, metrics)),
-                        egui::Sense::click(),
-                    );
-                    let selected =
-                        self.selection.files.contains(&at) || self.selection.cursor == Some(at);
-                    let response = response
-                        .accessible_name(&entry.name)
-                        .on_hover_text(entry.path.display().to_string());
-                    collection::row_surface(ui, rect, selected, response.hovered());
-                    let secondary = collection::row_ink(ui, selected, true);
-                    let icon = if entry.directory { Icon::Folder } else { Icon::File };
-                    let content = rect.shrink2(egui::vec2(metrics.pad, 0.0));
-                    let icon_rect = egui::Rect::from_center_size(
-                        content.left_center() + egui::vec2(metrics.icon / 2.0, 0.0),
-                        egui::Vec2::splat(metrics.icon),
-                    );
-                    icons::image_of(ui.ctx(), icon, metrics.icon, secondary).paint_at(ui, icon_rect);
-                    let font = collection::font(ui, metrics.caption);
-                    let measure = |text: &str| {
-                        ui.painter().layout_no_wrap(text.into(), font.clone(), secondary).size().x
-                    };
-                    let start = icon_rect.right() + metrics.gap;
-                    let date_start = (content.right() - measure("0000-00-00")).max(start);
-                    let size_end = (date_start - metrics.gap).max(start);
-                    let size_start = (size_end - measure("1023 MB")).max(start);
-                    let cell = |left, right| egui::Rect::from_x_y_ranges(left..=right, content.y_range());
-                    collection::label(ui, cell(start, (size_start - metrics.gap).max(start)),
-                        &entry.name, collection::font(ui, metrics.body),
-                        collection::row_ink(ui, selected, false), false);
-                    if !entry.directory {
-                        collection::label(ui, cell(size_start, size_end), &crate::text::human_size(entry.size),
-                            font.clone(), secondary, true);
-                    }
-                    if let Some(date) = entry.modified.and_then(modified_date) {
-                        let date_rect = cell(date_start, content.right().max(date_start));
-                        collection::label(ui, date_rect, &date, font, secondary, false);
-                        ui.interact(date_rect, response.id.with("modified"), egui::Sense::hover())
+                        let (rect, response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), collection::height(ui, metrics)),
+                            egui::Sense::click(),
+                        );
+                        let selected =
+                            self.selection.files.contains(&at) || self.selection.cursor == Some(at);
+                        let response = response
+                            .accessible_name(&entry.name)
+                            .on_hover_text(entry.path.display().to_string());
+                        collection::row_surface(ui, rect, selected, response.hovered());
+                        let secondary = collection::row_ink(ui, selected, true);
+                        let icon = if entry.directory {
+                            Icon::Folder
+                        } else {
+                            Icon::File
+                        };
+                        let content = rect.shrink2(egui::vec2(metrics.pad, 0.0));
+                        let icon_rect = egui::Rect::from_center_size(
+                            content.left_center() + egui::vec2(metrics.icon / 2.0, 0.0),
+                            egui::Vec2::splat(metrics.icon),
+                        );
+                        icons::image_of(ui.ctx(), icon, metrics.icon, secondary)
+                            .paint_at(ui, icon_rect);
+                        let font = collection::font(ui, metrics.caption);
+                        let measure = |text: &str| {
+                            ui.painter()
+                                .layout_no_wrap(text.into(), font.clone(), secondary)
+                                .size()
+                                .x
+                        };
+                        let start = icon_rect.right() + metrics.gap;
+                        let date_start = (content.right() - measure("0000-00-00")).max(start);
+                        let size_end = (date_start - metrics.gap).max(start);
+                        let size_start = (size_end - measure("1023 MB")).max(start);
+                        let cell = |left, right| {
+                            egui::Rect::from_x_y_ranges(left..=right, content.y_range())
+                        };
+                        collection::label(
+                            ui,
+                            cell(start, (size_start - metrics.gap).max(start)),
+                            &entry.name,
+                            collection::font(ui, metrics.body),
+                            collection::row_ink(ui, selected, false),
+                            false,
+                        );
+                        if !entry.directory {
+                            collection::label(
+                                ui,
+                                cell(size_start, size_end),
+                                &crate::text::human_size(entry.size),
+                                font.clone(),
+                                secondary,
+                                true,
+                            );
+                        }
+                        if let Some(date) = entry.modified.and_then(modified_date) {
+                            let date_rect = cell(date_start, content.right().max(date_start));
+                            collection::label(ui, date_rect, &date, font, secondary, false);
+                            ui.interact(
+                                date_rect,
+                                response.id.with("modified"),
+                                egui::Sense::hover(),
+                            )
                             .on_hover_text(own("file-chooser-modified"));
-                    }
-                    if response.has_focus() {
-                        collection::focus(ui, rect, design::collection::ROW_RADIUS);
-                    }
-                    self.row_ids.insert(response.id);
-                    if self.scroll_to_cursor && self.selection.cursor == Some(at) {
-                        response.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if response.clicked() {
-                        clicked = Some((at, ui.input(|i| i.modifiers)));
-                    }
-                    if response.double_clicked() {
-                        double = Some(at);
-                    }
+                        }
+                        if response.has_focus() {
+                            collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                        }
+                        self.row_ids.insert(response.id);
+                        if self.scroll_to_cursor && self.selection.cursor == Some(at) {
+                            response.scroll_to_me(Some(egui::Align::Center));
+                        }
+                        if response.clicked() {
+                            clicked = Some((at, ui.input(|i| i.modifiers)));
+                        }
+                        if response.double_clicked() {
+                            double = Some(at);
+                        }
                     });
                 }
                 if self.entries.is_empty() && self.error.is_none() {

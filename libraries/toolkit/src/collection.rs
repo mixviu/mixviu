@@ -3,7 +3,9 @@
 
 use crate::chrome::Chrome;
 use crate::icons::{Icon, image_of};
-use design::collection::{COMFORTABLE, COMPACT, DISCLOSURE_BASE, DISCLOSURE_DEPTH, Metrics, ROW_RADIUS};
+use design::collection::{
+    COMFORTABLE, COMPACT, DISCLOSURE_BASE, DISCLOSURE_DEPTH, Metrics, ROW_RADIUS,
+};
 use egui::{Color32, FontId, Rect, Response, Stroke, StrokeKind, TextStyle, Ui, pos2, vec2};
 
 pub fn metrics(ui: &Ui) -> Metrics {
@@ -22,7 +24,9 @@ pub fn font(ui: &Ui, size: f32) -> FontId {
 
 pub fn height(ui: &Ui, metrics: Metrics) -> f32 {
     let font = font(ui, metrics.body);
-    metrics.row.max(ui.fonts_mut(|fonts| fonts.row_height(&font)) + 2.0 * metrics.gap)
+    metrics
+        .row
+        .max(ui.fonts_mut(|fonts| fonts.row_height(&font)) + 2.0 * metrics.gap)
 }
 
 pub fn row_ink(ui: &Ui, selected: bool, secondary: bool) -> Color32 {
@@ -39,7 +43,11 @@ pub fn row_ink(ui: &Ui, selected: bool, secondary: bool) -> Color32 {
 pub fn row_surface(ui: &Ui, rect: Rect, selected: bool, hovered: bool) {
     let palette = Chrome::of(ui.ctx()).palette;
     if selected || hovered {
-        let fill = if selected { palette.menu_highlight } else { ui.visuals().widgets.hovered.weak_bg_fill };
+        let fill = if selected {
+            palette.menu_highlight
+        } else {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        };
         ui.painter().rect_filled(rect, ROW_RADIUS, fill);
     }
 }
@@ -50,7 +58,12 @@ pub fn focus(ui: &Ui, rect: Rect, radius: f32) {
 }
 
 pub(crate) fn focus_at(painter: &egui::Painter, rect: Rect, radius: f32, chrome: &Chrome) {
-    painter.rect_stroke(rect, radius, Stroke::new(chrome.style.focus_ring as f32, chrome.palette.accent), StrokeKind::Middle);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(chrome.style.focus_ring as f32, chrome.palette.accent),
+        StrokeKind::Middle,
+    );
 }
 
 pub fn empty(ui: &Ui, rect: Rect, text: &str, metrics: Metrics) {
@@ -65,13 +78,20 @@ pub fn empty(ui: &Ui, rect: Rect, text: &str, metrics: Metrics) {
 
 pub fn label(ui: &Ui, rect: Rect, text: &str, font: FontId, ink: Color32, end: bool) {
     let painter = ui.painter_at(rect);
-    let mut job = egui::text::LayoutJob::single_section(
-        text.into(), egui::TextFormat::simple(font, ink),
-    );
+    let mut job =
+        egui::text::LayoutJob::single_section(text.into(), egui::TextFormat::simple(font, ink));
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(0.0));
     let galley = painter.layout_job(job);
-    let x = if end { rect.right() - galley.size().x } else { rect.left() };
-    painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
+    let x = if end {
+        rect.right() - galley.size().x
+    } else {
+        rect.left()
+    };
+    painter.galley(
+        pos2(x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        ink,
+    );
 }
 
 // Adapted from craft-libs crates/ui-contract/src/contract/items/header.rs @60f7753d93f0093503759d4dd3900073106fa601
@@ -96,17 +116,33 @@ pub fn header(
     let left = rect.left() + metrics.gap;
     let right = rect.right() - metrics.gap;
     let mut job = egui::text::LayoutJob::single_section(
-        label.into(), egui::TextFormat::simple(font(ui, metrics.header), ink),
+        label.into(),
+        egui::TextFormat::simple(font(ui, metrics.header), ink),
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width((right - left - mark).max(0.0));
     let galley = painter.layout_job(job);
-    let x = if end { (right - galley.size().x - mark).max(left) } else { left };
+    let x = if end {
+        (right - galley.size().x - mark).max(left)
+    } else {
+        left
+    };
     let text_end = x + galley.size().x;
-    painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
+    painter.galley(
+        pos2(x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        ink,
+    );
     if let Some(descending) = descending {
-        let icon = if descending { Icon::ArrowDown } else { Icon::ArrowUp };
+        let icon = if descending {
+            Icon::ArrowDown
+        } else {
+            Icon::ArrowUp
+        };
         let slot = Rect::from_center_size(
-            pos2(text_end + metrics.sort_gap + metrics.sort_icon / 2.0, rect.center().y),
+            pos2(
+                text_end + metrics.sort_gap + metrics.sort_icon / 2.0,
+                rect.center().y,
+            ),
             vec2(metrics.sort_icon, metrics.sort_icon),
         );
         image_of(ui.ctx(), icon, metrics.sort_icon, ink).paint_at(ui, slot.intersect(rect));
@@ -126,7 +162,10 @@ pub fn disclosure(ui: &Ui, rect: Rect, expanded: bool, ink: Color32) {
     let depth = rect.width() * DISCLOSURE_DEPTH / 2.0;
     let points = [vec2(-depth, -half), vec2(-depth, half), vec2(depth, 0.0)];
     ui.painter().add(egui::Shape::convex_polygon(
-        points.into_iter().map(|p| center + if expanded { vec2(-p.y, p.x) } else { p }).collect(),
+        points
+            .into_iter()
+            .map(|p| center + if expanded { vec2(-p.y, p.x) } else { p })
+            .collect(),
         ink,
         Stroke::NONE,
     ));

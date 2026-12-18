@@ -2,7 +2,7 @@
 //! Renderer-neutral virtual tree/table. Rows, selection, commands and sorting
 //! belong to the application; this control only draws and emits intents.
 use crate::widgets::{Intent, Widget};
-use egui::{Align2, FontId, Id, Rect, Sense, TextStyle, Ui, pos2, vec2};
+use egui::{Align2, FontId, Id, Rect, Sense, TextStyle, Ui, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -893,7 +893,11 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
                         .layout_no_wrap(text.into(), font.clone(), ui.visuals().text_color())
                         .size()
                         .x
-                        + if header { 2.0 * metrics.gap + metrics.sort_icon + metrics.sort_gap } else { 2.0 * metrics.pad }
+                        + if header {
+                            2.0 * metrics.gap + metrics.sort_icon + metrics.sort_gap
+                        } else {
+                            2.0 * metrics.pad
+                        }
                 },
             );
         widths.push(width.ceil().max(number(column, "min_width", 40.0)));
@@ -977,34 +981,41 @@ pub(crate) fn draw(
         return draw_counted_outline(ui, widget, value, geometry, events);
     }
     if widget.properties["style"] == "sides" {
-        return ui.scope(|ui| {
-            use toolkit::collection;
-            let id = &widget.id;
-            let metrics = collection::metrics(ui);
-            if value["busy"] == true {
-                ui.weak(value["loading"].as_str().unwrap_or("Loading…"));
-            }
-            egui::ScrollArea::vertical()
-                .id_salt((id, "sides"))
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    let rows = table_rows(value);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for row in rows {
-                        let key = text(row, "key");
-                        ui.push_id(key, |ui| {
-                            let (response, _) = paint_outline_row(ui, row, selected(value, row), OutlineRow::Sides);
-                            geometry.insert(format!("{id}.key.{key}"), response.rect);
-                            if response.clicked() {
-                                emit(events, id, "select", json!({"key":key}));
-                            }
-                        });
-                    }
-                    if value["busy"] != true {
-                        outline_empty(ui, value, rows.is_empty(), "No items");
-                    }
-                });
-        }).response;
+        return ui
+            .scope(|ui| {
+                use toolkit::collection;
+                let id = &widget.id;
+                let metrics = collection::metrics(ui);
+                if value["busy"] == true {
+                    ui.weak(value["loading"].as_str().unwrap_or("Loading…"));
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt((id, "sides"))
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        let rows = table_rows(value);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for row in rows {
+                            let key = text(row, "key");
+                            ui.push_id(key, |ui| {
+                                let (response, _) = paint_outline_row(
+                                    ui,
+                                    row,
+                                    selected(value, row),
+                                    OutlineRow::Sides,
+                                );
+                                geometry.insert(format!("{id}.key.{key}"), response.rect);
+                                if response.clicked() {
+                                    emit(events, id, "select", json!({"key":key}));
+                                }
+                            });
+                        }
+                        if value["busy"] != true {
+                            outline_empty(ui, value, rows.is_empty(), "No items");
+                        }
+                    });
+            })
+            .response;
     }
 
     if widget.properties["style"] == "grid" {
@@ -1038,7 +1049,11 @@ pub(crate) fn draw(
     .max(32.0);
     use toolkit::collection;
     let metrics = collection::metrics(ui);
-    let row_h = number(&widget.properties, "row_height", collection::height(ui, metrics));
+    let row_h = number(
+        &widget.properties,
+        "row_height",
+        collection::height(ui, metrics),
+    );
     let result=ui.allocate_ui(vec2(available,height),|ui| {
         ui.set_min_size(vec2(available,height));
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -1219,20 +1234,35 @@ fn draw_grid(
                     header.col(|ui| {
                         let rect = ui.max_rect();
                         let sortable = !read_only && column["sortable"] != false;
-                        let response = ui.interact(rect, ui.id().with("header"),
-                            if sortable { Sense::click() } else { Sense::hover() });
+                        let response = ui.interact(
+                            rect,
+                            ui.id().with("header"),
+                            if sortable {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            },
+                        );
                         let label = text(column, "label");
-                        response.widget_info(|| egui::WidgetInfo::labeled(
-                            egui::Role::Button, sortable, label,
-                        ));
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, sortable, label)
+                        });
                         let response = if let Some(tip) = column["tooltip"].as_str() {
                             response.on_hover_text(tip)
                         } else {
                             response
                         };
-                        let descending = (value["sort"] == column["id"]).then(|| value["reverse"] != true);
-                        collection::header(ui, &response, label, column["align"] == "right",
-                            descending, metrics, i + 1 < columns.len());
+                        let descending =
+                            (value["sort"] == column["id"]).then(|| value["reverse"] != true);
+                        collection::header(
+                            ui,
+                            &response,
+                            label,
+                            column["align"] == "right",
+                            descending,
+                            metrics,
+                            i + 1 < columns.len(),
+                        );
                         geometry.insert(format!("{id}.column.{}", text(column, "id")), rect);
                         if sortable && response.clicked() {
                             emit(events, id, "sort", json!({"column":column["id"]}));
@@ -1263,9 +1293,17 @@ fn draw_grid(
                             } else {
                                 collection::row_ink(ui, selected, weak)
                             };
-                            collection::label(ui, rect, data["cells"][i].as_str().unwrap_or(""),
-                                collection::font(ui, if weak { metrics.caption } else { metrics.body }),
-                                ink, column["align"] == "right");
+                            collection::label(
+                                ui,
+                                rect,
+                                data["cells"][i].as_str().unwrap_or(""),
+                                collection::font(
+                                    ui,
+                                    if weak { metrics.caption } else { metrics.body },
+                                ),
+                                ink,
+                                column["align"] == "right",
+                            );
                             ui.allocate_space(ui.max_rect().size());
                         });
                         if let Some(tip) = data["tooltips"][i].as_str() {
@@ -1477,14 +1515,20 @@ fn draw_outline(
         for row in rows {
             let key = text(row, "key");
             ui.push_id(key, |ui| {
-                let (response, toggle) = paint_outline_row(ui, row, row["selected"] == true, OutlineRow::Tree);
+                let (response, toggle) =
+                    paint_outline_row(ui, row, row["selected"] == true, OutlineRow::Tree);
                 let response = response.on_hover_text(text(row, "tooltip"));
                 geometry.insert(format!("{id}.row.{key}"), response.rect);
                 geometry.insert(format!("{id}.key.{key}"), response.rect);
                 if let Some(toggle) = toggle {
                     geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
                     if toggle.clicked() {
-                        emit(events, id, "expand", json!({"key":key,"open":row["expanded"]!=true}));
+                        emit(
+                            events,
+                            id,
+                            "expand",
+                            json!({"key":key,"open":row["expanded"]!=true}),
+                        );
                     }
                 }
                 if response.clicked() {
@@ -1528,7 +1572,8 @@ fn outline_empty(ui: &mut Ui, value: &Value, empty: bool, fallback: &str) {
     if empty {
         let text = value["empty"].as_str().unwrap_or(fallback);
         let metrics = toolkit::collection::metrics(ui);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), metrics.row), Sense::hover());
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), metrics.row), Sense::hover());
         toolkit::collection::empty(ui, rect, text, metrics);
     }
 }
@@ -1550,23 +1595,31 @@ fn paint_outline_row(
     use toolkit::collection;
     let metrics = collection::metrics(ui);
     let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), collection::height(ui, metrics)), Sense::click(),
+        vec2(ui.available_width(), collection::height(ui, metrics)),
+        Sense::click(),
     );
     let label = row["cells"][0].as_str().unwrap_or("");
-    response.widget_info(|| egui::WidgetInfo::selected(
-        egui::Role::Button, ui.is_enabled(), selected, label,
-    ));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
     let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
     let indent = (metrics.icon * number(row, "depth", 0.)).min(content.width());
     content.min.x += indent;
-    let slot = |x| Rect::from_min_size(
-        pos2(x, rect.center().y - metrics.icon / 2.0), Vec2::splat(metrics.icon),
-    );
+    let slot = |x| {
+        Rect::from_min_size(
+            pos2(x, rect.center().y - metrics.icon / 2.0),
+            Vec2::splat(metrics.icon),
+        )
+    };
     let secondary = collection::row_ink(ui, selected, true);
     let toggle = (kind != OutlineRow::Sides && row["branch"] == true).then(|| {
         let disclosure = slot(content.left()).intersect(content);
         let toggle = ui.interact(disclosure, response.id.with("expand"), Sense::click());
-        let name = if counted { "disclosure_label" } else { "toggle_label" };
+        let name = if counted {
+            "disclosure_label"
+        } else {
+            "toggle_label"
+        };
         toggle.accessible_name(text(row, name))
     });
     let hovered = response.hovered() || toggle.as_ref().is_some_and(egui::Response::hovered);
@@ -1596,13 +1649,19 @@ fn paint_outline_row(
         font = toolkit::fonts::bound(ui.ctx(), toolkit::fonts::medium(font.size));
     }
     let tail = match kind {
-        OutlineRow::Counted => crate::widgets::whole(&row["count"]).filter(|n| *n > 0).map(|n| n.to_string()),
+        OutlineRow::Counted => crate::widgets::whole(&row["count"])
+            .filter(|n| *n > 0)
+            .map(|n| n.to_string()),
         OutlineRow::Sides => row["cells"][1].as_str().map(str::to_owned),
         OutlineRow::Tree => None,
     };
     if let Some(count) = tail {
         let caption = collection::font(ui, metrics.caption);
-        let width = ui.painter().layout_no_wrap(count.clone(), caption.clone(), secondary).size().x;
+        let width = ui
+            .painter()
+            .layout_no_wrap(count.clone(), caption.clone(), secondary)
+            .size()
+            .x;
         let mut tail = content;
         tail.min.x = (tail.right() - width).max(tail.left());
         collection::label(ui, tail, &count, caption, secondary, true);
@@ -1679,7 +1738,8 @@ fn draw_counted_outline(
                 for row in rows {
                     let key = text(row, "key");
                     ui.push_id(key, |ui| {
-                        let (response, toggle) = paint_outline_row(ui, row, selected(value, row), OutlineRow::Counted);
+                        let (response, toggle) =
+                            paint_outline_row(ui, row, selected(value, row), OutlineRow::Counted);
                         geometry.insert(format!("{id}.key.{key}"), response.rect);
                         if let Some(toggle) = toggle {
                             geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
@@ -1696,8 +1756,14 @@ fn draw_counted_outline(
                             }
                             emit(events, id, "select", json!({"key":key}));
                         }
-                        if focused(value, row) && (!keyboard || ui.memory(|m| m.has_focus(focus_id))) {
-                            toolkit::collection::focus(ui, response.rect, design::collection::ROW_RADIUS);
+                        if focused(value, row)
+                            && (!keyboard || ui.memory(|m| m.has_focus(focus_id)))
+                        {
+                            toolkit::collection::focus(
+                                ui,
+                                response.rect,
+                                design::collection::ROW_RADIUS,
+                            );
                         }
                     });
                 }

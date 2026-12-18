@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! A bounded navigation rail. The Mix owner supplies selection and destinations.
 use egui::{Sense, Vec2, vec2};
-use toolkit::collection;
 use serde_json::{Value, json};
+use toolkit::collection;
 
 pub fn validate(value: &Value) -> Result<(), String> {
     if value["rows"].as_array().is_some_and(|rows| {
@@ -46,27 +46,46 @@ pub fn draw(
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for row in value["rows"].as_array().unwrap() {
                         ui.push_id(row["key"].as_str().unwrap(), |ui| {
-                            let icon = crate::icons::Icon::from_name(row["icon"].as_str().unwrap()).unwrap();
+                            let icon = crate::icons::Icon::from_name(row["icon"].as_str().unwrap())
+                                .unwrap();
                             let selected = row["selected"] == true;
                             let label = row["cells"][0].as_str().unwrap();
                             let (rect, response) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), collection::height(ui, metrics)), Sense::click(),
+                                vec2(ui.available_width(), collection::height(ui, metrics)),
+                                Sense::click(),
                             );
-                            response.widget_info(|| egui::WidgetInfo::selected(
-                                egui::Role::Button, ui.is_enabled(), selected, label,
-                            ));
-                            let response = response.on_hover_text(row["path"].as_str().unwrap_or(""));
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::Button,
+                                    ui.is_enabled(),
+                                    selected,
+                                    label,
+                                )
+                            });
+                            let response =
+                                response.on_hover_text(row["path"].as_str().unwrap_or(""));
                             collection::row_surface(ui, rect, selected, response.hovered());
                             let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
                             let icon_rect = egui::Rect::from_center_size(
                                 content.left_center() + vec2(metrics.icon / 2.0, 0.0),
                                 Vec2::splat(metrics.icon),
                             );
-                            crate::icons::image_of(ui.ctx(), icon, metrics.icon,
-                                collection::row_ink(ui, selected, true)).paint_at(ui, icon_rect);
+                            crate::icons::image_of(
+                                ui.ctx(),
+                                icon,
+                                metrics.icon,
+                                collection::row_ink(ui, selected, true),
+                            )
+                            .paint_at(ui, icon_rect);
                             content.min.x = (icon_rect.right() + metrics.gap).min(content.right());
-                            collection::label(ui, content, label, font.clone(),
-                                collection::row_ink(ui, selected, false), false);
+                            collection::label(
+                                ui,
+                                content,
+                                label,
+                                font.clone(),
+                                collection::row_ink(ui, selected, false),
+                                false,
+                            );
                             if response.has_focus() {
                                 collection::focus(ui, rect, design::collection::ROW_RADIUS);
                             }

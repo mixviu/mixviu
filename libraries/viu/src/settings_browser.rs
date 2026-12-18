@@ -524,7 +524,8 @@ pub(crate) fn draw(
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for p in array(&value["pages"]).filter(|p| p["parent"].is_null()) {
                     let (rect, r) = ui.allocate_exact_size(
-                        vec2(inner.width(), collection::height(ui, metrics)), Sense::click(),
+                        vec2(inner.width(), collection::height(ui, metrics)),
+                        Sense::click(),
                     );
                     let selected = p["id"] == value["root"];
                     collection::row_surface(ui, rect, selected, r.hovered());
@@ -534,12 +535,23 @@ pub(crate) fn draw(
                             content.left_center() + vec2(metrics.icon / 2.0, 0.0),
                             egui::Vec2::splat(metrics.icon),
                         );
-                        crate::icons::image_of(ui.ctx(), glyph, metrics.icon,
-                            collection::row_ink(ui, selected, true)).paint_at(ui, slot);
+                        crate::icons::image_of(
+                            ui.ctx(),
+                            glyph,
+                            metrics.icon,
+                            collection::row_ink(ui, selected, true),
+                        )
+                        .paint_at(ui, slot);
                         content.min.x = (slot.right() + metrics.gap).min(content.right());
                     }
-                    collection::label(ui, content, text(p, "title"), collection::font(ui, metrics.body),
-                        collection::row_ink(ui, selected, false), false);
+                    collection::label(
+                        ui,
+                        content,
+                        text(p, "title"),
+                        collection::font(ui, metrics.body),
+                        collection::row_ink(ui, selected, false),
+                        false,
+                    );
                     if r.has_focus() {
                         collection::focus(ui, rect, design::collection::ROW_RADIUS);
                     }

@@ -48,16 +48,16 @@ pub use model::{
 use egui::accesskit::{Role, SortDirection};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    Color32, EventFilter, FontId, Id, Key, Layout, Modifiers, Rect, Sense,
-    TextStyle, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Color32, EventFilter, FontId, Id, Key, Layout, Modifiers, Rect, Sense, TextStyle, Ui,
+    UiBuilder, WidgetInfo, pos2, vec2,
 };
 use egui_extras::TableBuilder;
 use serde_json::{Value, json};
 
 use crate::button::{IconButton, paint_icon};
-use crate::{chrome::Chrome, collection};
 use crate::icons::Icon;
 use crate::strings::Strings;
+use crate::{chrome::Chrome, collection};
 
 /// One cell: its text, and icons drawn at the cell's end (markers such as a
 /// flag or an attachment). The text is what tooltips, row labels and
@@ -690,8 +690,16 @@ impl<'a> DataTable<'a> {
                         response.ctx.memory_mut(|m| m.request_focus(focus));
                     }
                     if focused && self.state.focus == Some(index) {
-                        let painter = response.ctx.layer_painter(response.layer_id).with_clip_rect(clip);
-                        collection::focus_at(&painter, whole, design::collection::ROW_RADIUS, &chrome);
+                        let painter = response
+                            .ctx
+                            .layer_painter(response.layer_id)
+                            .with_clip_rect(clip);
+                        collection::focus_at(
+                            &painter,
+                            whole,
+                            design::collection::ROW_RADIUS,
+                            &chrome,
+                        );
                     }
                 });
             });
@@ -984,7 +992,14 @@ fn paint_cell(
     let pad = metrics.pad;
     let colour = collection::row_ink(ui, selected, style.weak || cell.weak);
     let marker = collection::row_ink(ui, selected, true);
-    let body = collection::font(ui, if style.weak || cell.weak { metrics.caption } else { metrics.body });
+    let body = collection::font(
+        ui,
+        if style.weak || cell.weak {
+            metrics.caption
+        } else {
+            metrics.body
+        },
+    );
     let font = if style.strong {
         crate::fonts::bound(ui.ctx(), crate::fonts::medium(body.size))
     } else {
