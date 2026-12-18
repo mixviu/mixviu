@@ -885,6 +885,7 @@ impl SceneView {
                 "enter",
                 "exit",
                 "opacity",
+                "pulse_hz",
                 "offset",
                 "transition",
                 "paint_effect",
@@ -914,7 +915,8 @@ impl SceneView {
             enabled,
         )
         .as_f64()
-        .unwrap_or(1.0);
+        .unwrap_or(1.0)
+            * toolkit::scene_motion::pulse_opacity(ui.ctx(), node.ports.get("pulse_hz"), enabled);
         let offset = toolkit::scene_motion::value(
             ui.ctx(),
             &key,

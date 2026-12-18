@@ -842,6 +842,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
         .as_f64()
         .unwrap_or(1.0);
         let opacity = opacity.clamp(0., 1.)
+            * toolkit::scene_motion::pulse_opacity(ui.ctx(), node.ports.get("pulse_hz"), enabled)
             * item
                 .parent
                 .as_ref()
