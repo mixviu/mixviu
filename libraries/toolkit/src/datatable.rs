@@ -585,7 +585,10 @@ impl<'a> DataTable<'a> {
                         column.align == Align::End,
                         sorted.map(|order| order == Order::Descending),
                         metrics,
-                        collection::HeaderSurface { rect: surface, divider: n < last },
+                        collection::HeaderSurface {
+                            rect: surface,
+                            divider: n < last,
+                        },
                     );
                     if column.sortable && response.clicked() {
                         events.extend(self.state.header_clicked(

@@ -43,10 +43,16 @@ fn collection_review_sort_headers_hover_and_focus_independently() {
     let model = json!({"datasets":{"rows":[["Example", "1 KiB"]]}});
     let mut widgets = Widgets::default();
     let frame = |widgets: &mut Widgets, events| {
-        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-            ui.set_max_width(400.0);
-            widgets.draw(ui, &widget, &json!(0), &model, &mut Vec::new());
-        })
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_max_width(400.0);
+                widgets.draw(ui, &widget, &json!(0), &model, &mut Vec::new());
+            },
+        )
     };
     frame(&mut widgets, Vec::new()).drop_without_applying_deltas();
     let name = widgets.geometry["table.sort"];
@@ -59,15 +65,21 @@ fn collection_review_sort_headers_hover_and_focus_independently() {
         widgets.request_focus(key, None).unwrap();
         let out = frame(&mut widgets, vec![egui::Event::PointerMoved(cell.center())]);
         let painted = |fill: bool| -> Vec<Rect> {
-            out.shapes.iter().filter_map(|shape| match &shape.shape {
-                egui::Shape::Rect(shape)
-                    if (if fill {shape.fill == hover} else {shape.stroke == stroke})
-                        && (shape.rect == name || shape.rect == size) =>
-                {
-                    Some(shape.rect)
-                }
-                _ => None,
-            }).collect()
+            out.shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(shape)
+                        if (if fill {
+                            shape.fill == hover
+                        } else {
+                            shape.stroke == stroke
+                        }) && (shape.rect == name || shape.rect == size) =>
+                    {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .collect()
         };
         assert_eq!(painted(true), [cell], "{key} hover");
         assert_eq!(painted(false), [cell], "{key} focus");

@@ -124,7 +124,10 @@ pub fn header(
         end,
         descending,
         metrics,
-        HeaderSurface { rect: response.rect, divider },
+        HeaderSurface {
+            rect: response.rect,
+            divider,
+        },
     );
 }
 
@@ -187,9 +190,17 @@ pub(crate) fn header_with_surface(
         image_of(ui.ctx(), icon, metrics.sort_icon, ink).paint_at(ui, slot.intersect(rect));
     }
     let rules = ui.painter_at(surface.rect);
-    rules.hline(surface.rect.x_range(), rect.bottom() - rule.width / 2.0, rule);
+    rules.hline(
+        surface.rect.x_range(),
+        rect.bottom() - rule.width / 2.0,
+        rule,
+    );
     if surface.divider {
-        rules.vline(surface.rect.right() - rule.width / 2.0, rect.y_range(), rule);
+        rules.vline(
+            surface.rect.right() - rule.width / 2.0,
+            rect.y_range(),
+            rule,
+        );
     }
     if response.has_focus() {
         focus(ui, rect, ROW_RADIUS);

@@ -602,8 +602,7 @@ impl FileChooser {
                                 &entry.name,
                             )
                         });
-                        let response = response
-                            .on_hover_text(entry.path.display().to_string());
+                        let response = response.on_hover_text(entry.path.display().to_string());
                         collection::row_surface(ui, rect, selected, response.hovered());
                         let secondary = collection::row_ink(ui, selected, true);
                         let icon = if entry.directory {
@@ -1385,13 +1384,18 @@ mod tests {
     #[test]
     fn collection_review_file_rows_report_selected_state() {
         use egui::accesskit::{Role, Toggled};
-        use egui_kittest::kittest::Queryable;
+        use egui_kittest::kittest::{NodeT, Queryable};
 
         let mut chooser = save_fixture();
         chooser.selection.files.insert(1);
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(900.0, 700.0))
-            .build_ui_state(|ui, chooser| { chooser.show(ui.ctx()); }, chooser);
+            .build_ui_state(
+                |ui, chooser| {
+                    chooser.show(ui.ctx());
+                },
+                chooser,
+            );
         h.run_steps(4);
         for (label, selected) in [("Reports", Toggled::False), ("notes.md", Toggled::True)] {
             let row = h.get_by_role_and_label(Role::Button, label);

@@ -2152,8 +2152,9 @@ impl Widgets {
                     left.max.x = split;
                     let mut right = rect;
                     right.min.x = split;
-                    for (column, (cell, key)) in
-                        [(left, "sort"), (right, "sort.size")].into_iter().enumerate()
+                    for (column, (cell, key)) in [(left, "sort"), (right, "sort.size")]
+                        .into_iter()
+                        .enumerate()
                     {
                         let label = widget.properties["columns"][column].as_str().unwrap_or("");
                         let header = ui.interact(cell, header_id.with(column), Sense::click());
