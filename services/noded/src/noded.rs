@@ -4214,8 +4214,10 @@ async fn emit_props_change(state: &AppState, cause: &str) {
     state.change_bus.observe(&snap, cause).await;
 }
 
+/// Every full snapshot carries the sampled Bus activity reading, so no
+/// reader can see the idle default by accident.
 async fn collect_props(state: &AppState) -> crate::props::NodedPropsSnapshot {
-    crate::props::collect(
+    let mut snapshot = crate::props::collect(
         state.started,
         &state.started_at,
         &state.bind,
@@ -4224,7 +4226,9 @@ async fn collect_props(state: &AppState) -> crate::props::NodedPropsSnapshot {
         &state.registry,
         &state.broker,
     )
-    .await
+    .await;
+    snapshot.activity = state.change_bus.activity_reading();
+    snapshot
 }
 
 /// Route broker-emitted notifications (topic.active / topic.idle) to their
@@ -6286,8 +6290,7 @@ async fn handle_noded_command(
         // node daemon's observable state.
         c if c.starts_with("noded.props.") && c != "noded.props.watch" => {
             let suffix = &c["noded.props.".len()..];
-            let mut snapshot = collect_props(state).await;
-            snapshot.activity = state.change_bus.activity_reading();
+            let snapshot = collect_props(state).await;
             // Accept args as either an `args` header (string-encoded JSON,
             // per SPEC 07 §2 examples) or as the message body (RPC-style
             // call from Mix/bus::native_client, which puts named args in the
