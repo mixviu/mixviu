@@ -140,6 +140,11 @@ async fn run_worker(input: &[u8], arg: &str) -> Result<(String, String, i32), St
         use std::os::unix::process::CommandExt;
         command.as_std_mut().process_group(0);
     }
+    #[cfg(test)]
+    assert!(
+        tests::FORBID_WORKER_SPAWN.try_with(|()| ()).is_err(),
+        "oversized script reached the worker spawn"
+    );
     let mut child = command
         .spawn()
         .map_err(|e| format!("start Mix worker: {e}"))?;
@@ -183,10 +188,20 @@ async fn run_worker(input: &[u8], arg: &str) -> Result<(String, String, i32), St
 mod tests {
     use super::*;
 
-    #[test]
-    fn oversized_script_is_rejected_before_starting_the_interpreter() {
-        let error = worker_input("x".repeat(SCRIPT_LIMIT + 1), None).unwrap_err();
-        assert!(error.contains("nothing was started"));
+    tokio::task_local! {
+        pub(super) static FORBID_WORKER_SPAWN: ();
+    }
+
+    #[tokio::test]
+    async fn oversized_script_is_rejected_before_starting_the_interpreter() {
+        let result = FORBID_WORKER_SPAWN
+            .scope((), execute("x".repeat(SCRIPT_LIMIT + 1), None))
+            .await;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            result.content[0].as_text().unwrap().text,
+            format!("script exceeds {SCRIPT_LIMIT} bytes; nothing was started")
+        );
     }
 
     #[tokio::test]
