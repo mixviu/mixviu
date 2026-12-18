@@ -136,7 +136,7 @@ impl Card {
                     FontFamily::Proportional
                 };
                 let format = TextFormat {
-                    font_id: FontId::unique(tokens::FONT_SIZE * scale, family),
+                    font_id: FontId::new(tokens::FONT_SIZE * scale, family),
                     line_height: Some(tokens::LINE_HEIGHT * scale),
                     ..Default::default()
                 };
@@ -338,7 +338,7 @@ pub fn attach_lines(
             let rect = place(bounds, anchor, card.size, menu);
             let style = ctx.global_style();
             let visuals = &style.visuals;
-            let painter = ctx.layer_painter(LayerId::unique(Order::Tooltip, id.with(response.id)));
+            let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, id.with(response.id)));
             card.paint(
                 &painter,
                 rect,
