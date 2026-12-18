@@ -11,7 +11,6 @@ $h = require($LIB .. "/hostd.mix")
 $menus = require($LIB .. "/popup-menu.mix")
 $ctx = $r.scene_context("topbar")
 $APPS = env("APPS_SERVICE", "apps")
-$PANEL = "scene-panel"
 $ICON_THEME = env("TOPBAR_ICON_THEME", "")
 -- Popup table: node, logical key and configured loader scene.
 $BUTTONS = {apps_btn:{key:"launcher", name:env("TOPBAR_LAUNCHER_SCENE","launcher")},
@@ -197,7 +196,7 @@ fn build_model()
     $m[$key] = button($a.label, $a.icon, $a.label)
   end
   -- The shipped aliases also work on hosts with the older embedded catalogue.
-  $actions = "/opt/mix/share/icons/mix/scalable/actions/"
+  $actions = env("MIX_PREFIX", "/opt/mix") .. "/share/icons/mix/scalable/actions/"
   $m.restart = power_model("restart", "Restart", $actions .. "dev.mix.restart-symbolic.svg")
   $m.poweroff = power_model("poweroff", "Shutdown", $actions .. "dev.mix.shutdown-symbolic.svg")
   return popup_selection($m)
