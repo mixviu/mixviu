@@ -43,4 +43,6 @@ the caller receives `retired_key` in the diagnostics and the live mode reverts.
 
 `shell.panel.hold {edge, output?, owner, held, page?}` reveals an edge while held and blocks conceal. The optional page overrides the effective page without changing selection or mode. The reply includes the panel snapshot and its row, with `held` and `hold_owner`; readiness is `visible && held`.
 
-One owner holds an edge at a time. A different owner receives `PANEL_HELD` with `hold_owner`; repeating the same hold is idempotent. Release with `held:false`. Owner deregistration, output loss and host restart also drop holds. Holds never write settings or require a revision fence. User mode changes during a hold still apply and persist normally.
+One owner holds an edge at a time. A different owner receives `PANEL_HELD` with `hold_owner`. Repeating the same hold is idempotent. A `shell.panel.mode` request on a held edge returns `PANEL_HELD` with a `hint` such as `scenes.close {name: "quoin-settings"}` for a mounted popup.
+
+A held popup closes with its × button, Escape while it has keyboard focus, or the command in the hint. The scene loader releases the hold with `held:false`. A held page borrows visibility and leaves a docked edge docked. Other edges hide on release without writing settings. Owner deregistration, output loss and host restart also drop holds. Holds require no settings revision fence.
