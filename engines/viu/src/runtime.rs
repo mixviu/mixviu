@@ -516,7 +516,7 @@ struct Program {
 }
 
 fn menu_origin_id() -> egui::Id {
-    egui::Id::new("viu.panel-menu-origin")
+    egui::Id::unique("viu.panel-menu-origin")
 }
 impl LayerProgram for Program {
     fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {

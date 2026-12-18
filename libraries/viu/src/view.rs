@@ -1898,12 +1898,11 @@ impl SceneView {
         }
         if let Some(items) = node.ports.get("context_menu") {
             let entries = crate::native_menu::context_entries(items, None);
-            let hit = ui.interact(
-                response.rect.intersect(ui.clip_rect()),
-                response.id.with("context-menu"),
-                Sense::click(),
-            );
-            if let Some(command) = toolkit::menu::context(ui, &hit, &entries) {
+            let at = ui
+                .input(|i| i.pointer.secondary_clicked().then(|| i.pointer.interact_pos()).flatten())
+                .filter(|pos| response.rect.intersect(ui.clip_rect()).contains(*pos)
+                    && ui.ctx().layer_id_at(*pos) == Some(ui.layer_id()));
+            if let Some(command) = toolkit::menu::context_over(ui, response.id.with("context-menu"), at, &entries) {
                 events.push(Event {
                     command: command.into_owned(),
                     body: json!({}),
