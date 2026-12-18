@@ -440,93 +440,187 @@ impl Widget for ValueField<'_> {
     }
 }
 
-/// A single-line text field (§3.15), `width` wide and one control high.
+/// A single-line text field, `width` wide and one control high.
 pub fn text(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     ui.add(text_edit(text, hint, width))
 }
 
-/// The text field [`text`] adds, for a caller that sets more on it (an
-/// id, to know its focus before it is drawn).
 pub fn text_edit<'t>(text: &'t mut String, hint: &str, width: f32) -> TextField<'t> {
     TextField {
-        edit: TextEdit::singleline(text)
-            .hint_text(hint)
-            .desired_width(width)
-            .align(egui::Align2::LEFT_CENTER),
+        text,
+        hint: hint.to_owned(),
+        width,
+        id: None,
+        salt: None,
+        rows: None,
         search: false,
-        accessible_name: hint.to_owned(),
+        password: false,
+        interactive: true,
+        invalid: false,
+        weak: false,
     }
 }
 
-#[must_use = "add it with ui.add"]
+#[must_use = "call show or add it with ui.add"]
 pub struct TextField<'t> {
-    edit: TextEdit<'t>,
+    text: &'t mut String,
+    hint: String,
+    width: f32,
+    id: Option<egui::Id>,
+    salt: Option<egui::Id>,
+    rows: Option<usize>,
     search: bool,
-    accessible_name: String,
+    password: bool,
+    interactive: bool,
+    invalid: bool,
+    weak: bool,
 }
 
 impl TextField<'_> {
     pub fn id(mut self, id: egui::Id) -> Self {
-        self.edit = self.edit.id(id);
+        self.id = Some(id);
         self
     }
-    pub fn password(mut self, password: bool) -> Self {
-        self.edit = self.edit.password(password);
+
+    pub fn id_salt(mut self, salt: impl std::hash::Hash) -> Self {
+        self.salt = Some(egui::Id::new(salt));
         self
+    }
+
+    pub fn password(mut self, password: bool) -> Self {
+        self.password = password;
+        self
+    }
+
+    pub fn multiline(mut self, rows: usize) -> Self {
+        self.rows = Some(rows);
+        self
+    }
+
+    pub fn search(mut self, search: bool) -> Self {
+        self.search = search;
+        self
+    }
+
+    pub fn interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
+
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+
+    pub fn weak(mut self, weak: bool) -> Self {
+        self.weak = weak;
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui) -> egui::text_edit::TextEditOutput {
+        use design::text_field as tokens;
+
+        let chrome = Chrome::of(ui.ctx());
+        let field = Style::of(ui.ctx());
+        let search = self.search && self.rows.is_none() && !self.password;
+        let clear_space = (tokens::CLEAR_INSET + tokens::SMALL_CONTROL_HEIGHT) as i8;
+        let mut padding = Margin::symmetric(tokens::PADDING_X, tokens::PADDING_Y);
+        if search {
+            padding.left += tokens::SEARCH_ICON + tokens::ICON_GAP;
+            padding.right = clear_space + tokens::ICON_GAP;
+        }
+        let mut edit = if let Some(rows) = self.rows {
+            TextEdit::multiline(self.text).desired_rows(rows)
+        } else {
+            TextEdit::singleline(self.text).align(egui::Align2::LEFT_CENTER)
+        };
+        if let Some(id) = self.id {
+            edit = edit.id(id);
+        } else if let Some(salt) = self.salt {
+            edit = edit.id_salt(salt);
+        }
+        if self.weak {
+            edit = edit.text_color(ui.visuals().weak_text_color());
+        }
+        let mut font = egui::TextStyle::Body.resolve(ui.style());
+        let scale = font.size / design::default_typography(design::TypographyRole::Ui).font_size as f32;
+        font.size = tokens::BODY_SIZE * scale;
+        let min_height = tokens::CONTROL_HEIGHT
+            + self.rows.unwrap_or(1).saturating_sub(1) as f32 * tokens::BODY_LINE_HEIGHT;
+        let mut output = edit
+            .font(font)
+            .hint_text(self.hint.as_str())
+            .desired_width(self.width)
+            .password(self.password)
+            .interactive(self.interactive)
+            .frame(
+                egui::Frame::new()
+                    .inner_margin(padding)
+                    .corner_radius(tokens::CONTROL_RADIUS)
+                    .fill(ui.visuals().text_edit_bg_color()),
+            )
+            .min_size(vec2(0.0, min_height))
+            .show(ui);
+        let response = &mut output.response.response;
+        if !self.hint.is_empty() {
+            *response = response.clone().accessible_name(&self.hint);
+        }
+        let focused = self.interactive && response.has_focus();
+        let palette = &chrome.palette;
+        let focus = field.stroke(palette, true).color;
+        let border = if focused {
+            focus
+        } else if self.invalid {
+            ui.visuals().error_fg_color
+        } else {
+            palette.field_border
+        };
+        let rect = response.rect;
+        ui.painter().rect_stroke(
+            rect,
+            tokens::CONTROL_RADIUS,
+            Stroke::new(if focused { tokens::FOCUS_WIDTH } else { tokens::BORDER_WIDTH }, border),
+            StrokeKind::Inside,
+        );
+        if focused && self.invalid {
+            ui.painter().rect_stroke(
+                rect.shrink(tokens::FOCUS_WIDTH),
+                tokens::CONTROL_RADIUS.saturating_sub(tokens::FOCUS_WIDTH as u8),
+                Stroke::new(tokens::BORDER_WIDTH, ui.visuals().error_fg_color),
+                StrokeKind::Inside,
+            );
+        }
+        if search {
+            let side = f32::from(tokens::SEARCH_ICON);
+            let centre = pos2(rect.left() + f32::from(tokens::PADDING_X) + side / 2.0, rect.center().y);
+            paint_icon(ui, Icon::Search, centre, side, palette.text_faint);
+            if self.interactive && !self.text.is_empty() {
+                let centre = pos2(rect.right() - f32::from(clear_space) + tokens::SMALL_CONTROL_HEIGHT / 2.0, rect.center().y);
+                let target = Rect::from_center_size(centre, egui::Vec2::splat(tokens::SMALL_CONTROL_HEIGHT));
+                let clear = ui.interact(target, response.id.with("clear"), Sense::click());
+                clear.widget_info(|| WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Clear search"));
+                paint_icon(ui, Icon::X, centre, tokens::CLEAR_ICON, palette.text_faint);
+                if clear.clicked() {
+                    self.text.clear();
+                    response.request_focus();
+                    response.mark_changed();
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        output
     }
 }
 
 impl Widget for TextField<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let chrome = Chrome::of(ui.ctx());
-        let field = Style::of(ui.ctx());
-        let mut padding = field.padding;
-        if self.search {
-            padding.left = chrome.style.search_lead as i8;
-        }
-        let response = ui.add(
-            self.edit
-                .frame(
-                    egui::Frame::new()
-                        .inner_margin(padding)
-                        .corner_radius(field.radius)
-                        .fill(ui.visuals().text_edit_bg_color()),
-                )
-                .min_size(vec2(0.0, field.height)),
-        );
-        let response = if self.accessible_name.is_empty() {
-            response
-        } else {
-            response.accessible_name(&self.accessible_name)
-        };
-        if chrome.style.bevels {
-            chrome::bevel(ui.painter(), response.rect, false, &chrome.palette);
-        }
-        if !chrome.style.bevels || response.has_focus() {
-            ui.painter().rect_stroke(
-                response.rect,
-                field.radius,
-                field.stroke(&chrome.palette, response.has_focus()),
-                StrokeKind::Inside,
-            );
-        }
-        if self.search {
-            let side = chrome.style.search_icon as f32;
-            let centre = pos2(
-                response.rect.left() + f32::from(field.padding.left) + side / 2.0,
-                response.rect.center().y,
-            );
-            paint_icon(ui, Icon::Search, centre, side, chrome.palette.text_faint);
-        }
-        response
+        self.show(ui).response.response
     }
 }
 
-/// A search field: a text field led by the search icon in `text_faint`.
+/// A search field with leading search and trailing clear controls.
 pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
-    let mut edit = text_edit(text, hint, width);
-    edit.search = true;
-    ui.add(edit)
+    ui.add(text_edit(text, hint, width).search(true))
 }
 
 /// The installed value of the former `HEIGHT` constant.

@@ -1817,50 +1817,50 @@ impl Widgets {
                     range[1] = range[1].min(len);
                 }
                 let rows = whole(&widget.properties["rows"]).unwrap_or(24) as usize;
-                let r = if widget.kind == "field" && widget.properties["search"] == true {
-                    let width = widget.properties["width"]
-                        .as_f64()
-                        .unwrap_or(ui.available_width() as f64)
-                        as f32;
-                    toolkit::field::search(ui, &mut text, widget.text("placeholder"), width)
-                } else if widget.kind == "field" && widget.properties["native"] == true {
-                    let width = ui.available_width();
-                    toolkit::field::text(ui, &mut text, widget.text("placeholder"), width)
-                } else {
-                    let edit = if widget.kind == "field" {
-                        let edit = egui::TextEdit::singleline(&mut text);
-                        if widget.properties["weak"] == true {
-                            edit.text_color(ui.visuals().weak_text_color())
-                        } else {
-                            edit
-                        }
-                    } else if widget.kind == "editor" {
-                        let edit = egui::TextEdit::multiline(&mut text)
-                            .desired_rows(rows)
-                            .char_limit(65536);
-                        if widget.properties["plain"] == true {
-                            edit
-                        } else {
-                            edit.code_editor()
-                        }
-                    } else {
-                        egui::TextEdit::multiline(&mut text).desired_rows(1)
-                    };
-                    let edit = edit
-                        .desired_width(
-                            widget.properties["width"]
-                                .as_f64()
-                                .map_or(ui.available_width(), |w| w as f32),
-                        )
-                        .hint_text(widget.text("placeholder"))
-                        .interactive(widget.properties["interactive"] != false)
-                        .password(widget.properties["password"] == true)
+                let width = widget.properties["width"]
+                    .as_f64()
+                    .map_or(ui.available_width(), |w| w as f32);
+                let hint = widget.text("placeholder");
+                let interactive = widget.properties["interactive"] != false;
+                let password = widget.properties["password"] == true;
+                let weak = widget.properties["weak"] == true;
+                let r = if widget.kind == "editor" {
+                    let edit = egui::TextEdit::multiline(&mut text)
+                        .desired_rows(rows)
+                        .char_limit(65536)
+                        .desired_width(width)
+                        .hint_text(hint)
+                        .interactive(interactive)
+                        .password(password)
                         .id_salt(id);
-                    if widget.kind == "field" {
-                        ui.add(edit)
+                    let edit = if widget.properties["plain"] == true {
+                        edit
                     } else {
-                        let output = edit.show(ui);
+                        edit.code_editor()
+                    };
+                    multiline_page_keys(ui, edit.show(ui), &text)
+                } else if widget.properties["field_style"] == "legacy" {
+                    let edit = egui::TextEdit::singleline(&mut text)
+                        .desired_width(width)
+                        .hint_text(hint)
+                        .interactive(interactive)
+                        .password(password)
+                        .id_salt(id);
+                    ui.add(if weak { edit.text_color(ui.visuals().weak_text_color()) } else { edit })
+                } else {
+                    let field = toolkit::field::text_edit(&mut text, hint, width)
+                        .id_salt(id)
+                        .password(password)
+                        .interactive(interactive)
+                        .weak(weak)
+                        .search(widget.properties["search"] == true)
+                        .invalid(widget.properties["invalid"] == true);
+                    let requested_rows = whole(&widget.properties["rows"]);
+                    if widget.kind == "multiline" || requested_rows.is_some() {
+                        let output = field.multiline(requested_rows.unwrap_or(1).clamp(1, 32) as usize).show(ui);
                         multiline_page_keys(ui, output, &text)
+                    } else {
+                        ui.add(field)
                     }
                 };
                 // The key which ends editing belongs to the field this frame.

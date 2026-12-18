@@ -2621,7 +2621,7 @@ fn draw_inline_row(
                 } else {
                     egui::Grid::new("form-row")
                         .num_columns(2)
-                        .spacing([24.0, 10.0])
+                        .spacing([design::text_field::FORM_LABEL_GAP, 10.0])
                         .show(ui, |ui| {
                             let title = ui
                                 .allocate_ui_with_layout(
@@ -2708,37 +2708,20 @@ fn draw_inline_row(
                                         } else {
                                             text(row, "value").into()
                                         };
-                                        let r = if text(row, "kind") == "text" && !secret {
-                                            ui.push_id(field_id, |ui| {
-                                                toolkit::field::text(
-                                                    ui,
-                                                    &mut v,
-                                                    text(row, "hint"),
-                                                    ui.available_width(),
-                                                )
-                                            })
-                                            .inner
+                                        let field = toolkit::field::text_edit(
+                                            &mut v,
+                                            text(row, "hint"),
+                                            ui.available_width(),
+                                        )
+                                        .id(field_id)
+                                        .password(secret)
+                                        .invalid(row["invalid"] == true);
+                                        let r = if text(row, "kind") == "multitext" {
+                                            let rows = row["lines"].as_u64().unwrap_or(3).clamp(1, 32);
+                                            let output = field.multiline(rows as usize).show(ui);
+                                            crate::widgets::multiline_page_keys(ui, output, &v)
                                         } else {
-                                            let multiline = text(row, "kind") == "multitext";
-                                            let field = if multiline {
-                                                egui::TextEdit::multiline(&mut v).desired_rows(
-                                                    row["lines"].as_u64().unwrap_or(3).min(32)
-                                                        as usize,
-                                                )
-                                            } else {
-                                                egui::TextEdit::singleline(&mut v)
-                                            };
-                                            let field = field
-                                                .id(field_id)
-                                                .desired_width(ui.available_width())
-                                                .hint_text(text(row, "hint"))
-                                                .password(secret);
-                                            if multiline {
-                                                let output = field.show(ui);
-                                                crate::widgets::multiline_page_keys(ui, output, &v)
-                                            } else {
-                                                ui.add(field)
-                                            }
+                                            ui.add(field)
                                         };
                                         record(geometry, id, &format!("row.{key}.control"), &r);
                                         let commit = r.lost_focus()
