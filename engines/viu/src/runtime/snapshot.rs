@@ -406,13 +406,23 @@ mod tests {
             (PanelMode::Docked, true),
         ] {
             let mut shared = state();
-            shared.store.request_mounted(
-                SceneCommand::Load,
-                "",
-                &json!({"source":source}),
-                Some(&SceneMount { output: "z", owner: "scenes", accepted_at: 1 }),
-            ).unwrap();
-            shared.panel("z", "right").apply(Duration::ZERO, PanelInput::SetMode(initial)).unwrap();
+            shared
+                .store
+                .request_mounted(
+                    SceneCommand::Load,
+                    "",
+                    &json!({"source":source}),
+                    Some(&SceneMount {
+                        output: "z",
+                        owner: "scenes",
+                        accepted_at: 1,
+                    }),
+                )
+                .unwrap();
+            shared
+                .panel("z", "right")
+                .apply(Duration::ZERO, PanelInput::SetMode(initial))
+                .unwrap();
             let command = bus::IncomingCommand {
                 generation: 0,
                 from: "scenes".into(),
@@ -422,26 +432,47 @@ mod tests {
                 body: "{}".into(),
                 headers: BTreeMap::new(),
             };
-            let (rc, row) = dispatch_inner(&mut shared, "shell", &command,
-                &json!({"edge":"right","owner":"scenes","held":true,"page":"settings.appearance"}));
+            let (rc, row) = dispatch_inner(
+                &mut shared,
+                "shell",
+                &command,
+                &json!({"edge":"right","owner":"scenes","held":true,"page":"settings.appearance"}),
+            );
             assert_eq!(rc, 0);
             assert_eq!(row["mode"], initial.as_str());
             assert_eq!(row["visible"], true);
             let state = Arc::new(Mutex::new(shared));
             let (send, mut messages) = tokio::sync::mpsc::unbounded_channel();
             let mut program = Program {
-                edge: "right".into(), state: state.clone(), send,
-                views: BTreeMap::new(), last: BTreeMap::new(), cold: false, cold_frame: false,
+                edge: "right".into(),
+                state: state.clone(),
+                send,
+                views: BTreeMap::new(),
+                last: BTreeMap::new(),
+                cold: false,
+                cold_frame: false,
             };
             let ctx = egui::Context::default();
             program.setup(&ctx);
-            let info = SurfaceInfo { output: Some("z".into()), width: 400, height: 800, scale: 1.0 };
+            let info = SurfaceInfo {
+                output: Some("z".into()),
+                width: 400,
+                height: 800,
+                scale: 1.0,
+            };
             let mut draw = |events| {
-                let _ = ctx.run_ui(egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 800.0))),
-                    events,
-                    ..Default::default()
-                }, |ui| program.show(ui, &info));
+                let mut frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400.0, 800.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| program.show(ui, &info),
+                );
+                frame.textures_delta.clear();
             };
             draw(vec![]);
             if click {
@@ -449,13 +480,19 @@ mod tests {
                 draw(vec![egui::Event::PointerMoved(pos)]);
                 for pressed in [true, false] {
                     draw(vec![egui::Event::PointerButton {
-                        pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
                     }]);
                 }
             } else {
                 draw(vec![egui::Event::Key {
-                    key: egui::Key::Escape, physical_key: None, pressed: true,
-                    repeat: false, modifiers: egui::Modifiers::NONE,
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
                 }]);
             }
             let (service, command_name, body) = std::iter::from_fn(|| messages.try_recv().ok())
@@ -470,12 +507,19 @@ mod tests {
 
             // The loader translates scenes.close into release of its edge hold.
             let mut shared = state.lock().unwrap();
-            let (rc, row) = dispatch_inner(&mut shared, "shell", &command,
-                &json!({"edge":"right","owner":"scenes","held":false}));
+            let (rc, row) = dispatch_inner(
+                &mut shared,
+                "shell",
+                &command,
+                &json!({"edge":"right","owner":"scenes","held":false}),
+            );
             assert_eq!(rc, 0);
             assert_eq!(row["held"], false);
             let now = shared.started.elapsed();
-            shared.panel("z", "right").tick(now + Duration::from_secs(1)).unwrap();
+            shared
+                .panel("z", "right")
+                .tick(now + Duration::from_secs(1))
+                .unwrap();
             let row = shared.panel_row("o_z", "right");
             assert_eq!(row["visible"], initial == PanelMode::Docked);
             assert!(shared.mode_writes.is_empty());
