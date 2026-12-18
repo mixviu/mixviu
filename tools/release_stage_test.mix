@@ -208,6 +208,10 @@ try
   if is_file($previous .. $target) or read_file($tmp .. "/prefix" .. $target) != read_file("share/session/units/session@.target") then
     raise("TEST","signed desktop install lost its canonical session target")
   end
+  $seatd = lines(read_file($prefix .. "/share/mixviu/units/seatd@.service"))
+  if not contains($seatd,"EnvironmentFile=-/opt/mix/etc/session/%i.env") or not contains($seatd,"BindPaths=-/opt/mix/run/seat/%i:/run") then
+    raise("TEST","installed seatd unit lost its optional private seat paths")
+  end
   print("Installed server and desktop version directories are 0755 and release file modes are preserved")
   remove($tmp .. "/missing")
   if not is_file($tmp .. "/prefix/bin/viu") or not is_file($previous .. "/bin/mix") or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","desktop upgrade") end
