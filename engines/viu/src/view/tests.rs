@@ -2025,6 +2025,48 @@ fn a_right_click_on_a_button_emits_its_context_event() {
 }
 
 #[test]
+fn calendar_columns_fill_the_inner_width_at_each_panel_size() {
+    let source = include_str!("../../../../share/scenes/calendar/scene.mix");
+    for (width, marker_size) in [(338, 35), (480, 48)] {
+        let mut model: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../viud/tests/fixtures/scenes/calendar-leap.model.json"
+        ))
+        .unwrap();
+        model["marker_size"] = json!(marker_size);
+        let model_line = source
+            .lines()
+            .find(|line| line.starts_with("model: "))
+            .unwrap();
+        let source = source.replacen(model_line, &format!("model: {model}"), 1);
+        let rt = runtime(&source, (width, 700));
+        let root = rect_of(&rt, "root");
+        assert_eq!(root.width(), width as f32);
+        let left = root.left() + 18.0;
+        let right = root.right() - 18.0;
+        let column_width = (right - left - 6.0 * 4.0) / 7.0;
+        for col in 0..7 {
+            let header = rect_of(&rt, &format!("wh_{col}"));
+            let expected_left = left + col as f32 * (column_width + 4.0);
+            assert!((header.left() - expected_left).abs() < 1.0, "{header:?}");
+            assert!((header.width() - column_width).abs() < 1.0, "{header:?}");
+            for week in 0..6 {
+                let id = format!("d_{week}_{col}");
+                let cell = rect_of(&rt, &id);
+                let marker = rect_of(&rt, &format!("{id}_mark"));
+                assert!((cell.left() - header.left()).abs() < 0.1, "{id}");
+                assert!((cell.right() - header.right()).abs() < 0.1, "{id}");
+                assert!((marker.center() - cell.center()).length() < 1.0, "{id}");
+                assert_eq!(
+                    marker.size(),
+                    egui::Vec2::splat(marker_size as f32),
+                    "{id}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn every_calendar_node_has_visible_non_zero_bounds_including_the_footer() {
     for (width, height) in [(360, 600), (380, 812), (360, 600)] {
         let rt = runtime(
