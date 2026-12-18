@@ -68,7 +68,7 @@ pub struct Panels {
     pub keyboard_returns: BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
     /// Saved returns temporarily displaced by lock/latch/grab policy.
     pub protected_returns: BTreeSet<SurfaceId>,
-    /// Authenticated releases awaiting the end of lock/latch/grab policy.
+    /// Authenticated releases awaiting an unguarded return to panel focus.
     pub released_returns: BTreeSet<SurfaceId>,
     pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
     pub input_authority: BTreeMap<SurfaceId, (u64, Serial)>,
@@ -102,6 +102,8 @@ type RoutedInput = (Option<ObjectId>, Serial);
 
 #[derive(Debug, Default)]
 struct CornerInput {
+    // An unconfirmed deliberate event never expires. The next deliberate
+    // event moves it into history as delivery to an unknown recipient.
     pending: Option<Serial>,
     latest: Option<RoutedInput>,
     // Keep the latest different recipient so input to a panel cannot erase

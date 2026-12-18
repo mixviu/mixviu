@@ -4,7 +4,8 @@
 //! surface (window or layer), the whole sequence is delivered to that client as
 //! native multi-touch via smithay's `TouchHandle`. Compositor UI (UI) and empty
 //! desktop are handled by the pointer-emulation / gesture paths instead.
-use smithay::input::touch::{DownEvent, MotionEvent, UpEvent};
+use dispatcher::state::Dispatch;
+use smithay::input::touch::{DownEvent, MotionEvent, TouchDownGrab, UpEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point};
 use world::state::Loop;
@@ -141,7 +142,14 @@ pub fn motion(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) 
         }
     }
     let serial = world::comp::panels::input::serial();
-    let grabbed = touch.is_grabbed();
+    // Normal client motion is delivered through Smithay's implicit down grab.
+    // An explicit grab can intercept motion without changing the slot focus.
+    let can_confirm = || {
+        touch
+            .with_grab(|_, grab| grab.is::<TouchDownGrab<Dispatch>>())
+            .unwrap_or(true)
+    };
+    let slot_route = can_confirm();
     touch.motion(
         &mut _loop.state,
         focus,
@@ -151,8 +159,8 @@ pub fn motion(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) 
             time,
         },
     );
-    if !grabbed
-        && !touch.is_grabbed()
+    if slot_route
+        && can_confirm()
         && let Some((surface, _)) = touch.current_focus(slot(id))
     {
         world::comp::panels::note_delivery(&mut _loop.inner.comp, &surface, serial);
