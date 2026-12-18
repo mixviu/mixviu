@@ -141,7 +141,9 @@ fn options(widget: &Widget, value: &Value) -> Value {
     }
     // The single document field historically uses the code editor font;
     // multiline rows such as an Email signature retain the normal font.
-    options["code_editor"] = json!(value["multiline"] == true);
+    if options["code_editor"].is_null() {
+        options["code_editor"] = json!(value["multiline"] == true);
+    }
     options
 }
 
@@ -197,18 +199,22 @@ fn field(
             .clamp(1, 32) as usize;
         let hint = text(options, "placeholder");
         let width = ui.available_width();
-        let response = if multiline && options["code_editor"] == true {
-            let edit = egui::TextEdit::multiline(buffer)
+        let response = if options["code_editor"] == true {
+            let edit = if multiline {
+                egui::TextEdit::multiline(buffer).desired_rows(rows)
+            } else {
+                egui::TextEdit::singleline(buffer)
+            };
+            let edit = edit
                 .code_editor()
-                .desired_rows(rows)
                 .id(id)
                 .desired_width(width)
                 .hint_text(hint);
-            if enabled {
+            if multiline && enabled {
                 let output = edit.show(ui);
                 crate::widgets::multiline_page_keys(ui, output, buffer)
             } else {
-                ui.add_enabled(false, edit)
+                ui.add_enabled(enabled, edit)
             }
         } else {
             let edit = toolkit::field::text_edit(buffer, hint, width)
@@ -819,6 +825,40 @@ fn body_height(ui: &Ui) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_line_code_field_keeps_monospace() {
+        let widget = Widget::new("dialog", "dialog-form", "", json!({}))
+            .with_properties(json!({"code_editor": true}));
+        let options = options(&widget, &json!({"multiline":false}));
+        let ctx = Context::default();
+        let mut buffer = "Code name".to_owned();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            field(
+                ui,
+                Id::unique("code-name"),
+                &mut buffer,
+                "Name",
+                &options,
+                false,
+                &mut Focus::default(),
+            );
+        });
+        let galley = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == buffer => Some(&text.galley),
+                _ => None,
+            })
+            .expect("the field text was painted");
+        assert_eq!(galley.rows.len(), 1);
+        assert_eq!(
+            galley.job.sections[0].format.font_id.family,
+            egui::FontFamily::Monospace
+        );
+    }
+
     #[test]
     fn local_reasons_count_unicode_and_accept_app_refusals() {
         assert!(field_reason(" \t", &json!({"required":true})).is_some());

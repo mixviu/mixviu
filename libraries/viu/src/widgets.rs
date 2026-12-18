@@ -1821,7 +1821,8 @@ impl Widgets {
                     .as_f64()
                     .map_or(ui.available_width(), |w| w as f32);
                 let hint = widget.text("placeholder");
-                let interactive = widget.properties["interactive"] != false;
+                let interactive = widget.properties["interactive"] != false
+                    && (widget.kind == "editor" || ui.is_enabled());
                 let password = widget.properties["password"] == true;
                 let weak = widget.properties["weak"] == true;
                 let r = if widget.kind == "editor" {
@@ -1841,6 +1842,7 @@ impl Widgets {
                     let output = edit.show(ui);
                     multiline_page_keys(ui, output, &text)
                 } else if widget.properties["field_style"] == "legacy" {
+                    // An approved legacy field keeps its plain face even if search is set.
                     let edit = egui::TextEdit::singleline(&mut text)
                         .desired_width(width)
                         .hint_text(hint)

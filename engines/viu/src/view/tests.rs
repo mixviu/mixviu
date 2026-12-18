@@ -314,6 +314,84 @@ fn runtime(source: &str, size: (u32, u32)) -> UiRuntime<SceneUi> {
     rt
 }
 
+#[test]
+fn shared_fields_reserve_their_painted_height_at_each_text_scale() {
+    let source = "---\nscene: 1\nname: fields\ncitizen: test\n---\n```mix\n\
+root: {widget:\"column\", children:[\"single\",\"multi\",\"next\"]}\n\
+single: {widget:\"field\", value:\"\", placeholder:\"Name\"}\n\
+multi: {widget:\"field\", rows:3, value:\"one\\ntwo\\nthree\"}\n\
+next: {widget:\"text\", text:\"Next row\"}\n```\n";
+    for (scale, single, multi) in [(1.0, 24.0, 56.0), (1.25, 28.0, 68.0), (1.5, 32.0, 80.0)] {
+        let mut scene = SceneUi::new(content(source, None, false));
+        scene.apply_appearance(crate::appearance::fixture("dark", scale));
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()));
+        for (id, height, next) in [("single", single, "multi"), ("multi", multi, "next")] {
+            let reserved = scene.layout.nodes[id];
+            assert_eq!(reserved.height(), height, "{id} at {scale}");
+            let painted = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.min == reserved.min && rect.stroke.width > 0.0 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            }).expect("field border was painted");
+            assert_eq!(painted, reserved, "{id} at {scale}");
+            assert!(painted.bottom() <= scene.layout.nodes[next].top());
+        }
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn disabled_scene_field_rejects_focus_and_edits_in_both_renderers() {
+    let source = "---\nscene: 1\nname: fields\ncitizen: test\n---\n```mix\n\
+root: {widget:\"column\", children:[\"disabled\",\"enabled\"]}\n\
+disabled: {widget:\"field\", value:\"Off\", enabled:false, on_change:\"change\"}\n\
+enabled: {widget:\"field\", value:\"On\", on_change:\"change\"}\n```\n";
+    for library in [false, true] {
+        let mut native = SceneUi::new(content(source, None, false));
+        let mut view = viu::view::SceneView::new(source).unwrap();
+        let ctx = egui::Context::default();
+        native.setup(&ctx);
+        let mut draw = |events| {
+            let mut edited = false;
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                if library {
+                    edited = view.show(ui).iter().any(|event| event.command == "change");
+                } else {
+                    let mut events = Vec::new();
+                    native.show(ui, &mut events);
+                    edited = events.iter().any(|event| matches!(event, SceneMessage::Input(..)));
+                }
+            }).drop_without_applying_deltas();
+            let rects = if library { &view.geometry } else { &native.layout.nodes };
+            (edited, rects["disabled"].center(), rects["enabled"].center())
+        };
+        let (_, disabled, enabled) = draw(vec![]);
+        for (pos, can_edit) in [(disabled, false), (enabled, true)] {
+            draw(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(vec![egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            assert_eq!(ctx.memory(|memory| memory.focused().is_some()), can_edit);
+            assert_eq!(draw(vec![egui::Event::Text("!".into())]).0, can_edit);
+        }
+        if library {
+            assert!(view.request_focus("disabled").is_err());
+        } else {
+            assert!(!native.focus_field(&ctx, "disabled"));
+        }
+    }
+}
+
 fn padding_scene(family: &str, ports: serde_json::Value, child: serde_json::Value) -> String {
     let mut root = json!({"widget":family,"fill":true,"align":"stretch","children":["child"]});
     root.as_object_mut()

@@ -763,6 +763,11 @@ impl SceneView {
         if !self.geometry.contains_key(id) {
             return Err("focus target not visible".into());
         }
+        if self.tree.nodes.get(id).is_some_and(|node| {
+            node.family == "field" && node.ports.get("enabled") == Some(&Value::Bool(false))
+        }) {
+            return Err("focus target disabled".into());
+        }
         self.widgets.request_focus(id, None)?;
         Ok(())
     }

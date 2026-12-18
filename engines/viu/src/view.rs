@@ -602,7 +602,9 @@ impl SceneUi {
                 .tree
                 .nodes
                 .get(id)
-                .is_some_and(|node| node.family == "field");
+                .is_some_and(|node| {
+                    node.family == "field" && node.ports.get("enabled") != Some(&Value::Bool(false))
+                });
         if drawn {
             ctx.memory_mut(|memory| memory.request_focus(field_id(id)));
         }

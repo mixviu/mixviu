@@ -449,6 +449,7 @@ pub fn text_edit<'t>(text: &'t mut String, hint: &str, width: f32) -> TextField<
         text,
         hint: hint.to_owned(),
         width,
+        body_font: None,
         id: None,
         salt: None,
         rows: None,
@@ -466,6 +467,7 @@ pub struct TextField<'t> {
     text: &'t mut String,
     hint: String,
     width: f32,
+    body_font: Option<FontId>,
     id: Option<egui::Id>,
     salt: Option<egui::IdSalt>,
     rows: Option<usize>,
@@ -478,6 +480,12 @@ pub struct TextField<'t> {
 }
 
 impl TextField<'_> {
+    /// Use the body font the caller resolved for layout.
+    pub fn body_font(mut self, font: FontId) -> Self {
+        self.body_font = Some(font);
+        self
+    }
+
     pub fn id(mut self, id: egui::Id) -> Self {
         self.id = Some(id);
         self
@@ -551,17 +559,22 @@ impl TextField<'_> {
         if self.weak {
             edit = edit.text_color(ui.visuals().weak_text_color());
         }
-        let mut font = egui::TextStyle::Body.resolve(ui.style());
-        let scale =
-            font.size / design::default_typography(design::TypographyRole::Ui).font_size as f32;
+        let mut font = self
+            .body_font
+            .unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()));
+        let rows = self.rows.unwrap_or(1);
+        let height = text_height(font.size, rows);
+        let scale = text_scale(font.size);
+        let line_height = tokens::BODY_LINE_HEIGHT * scale;
         font.size = tokens::BODY_SIZE * scale;
         let row_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
         let old_spacing = ui.spacing().extra_text_line_spacing;
         let old_caret_width = ui.visuals().text_cursor.stroke.width;
-        ui.spacing_mut().extra_text_line_spacing = tokens::BODY_LINE_HEIGHT * scale - row_height;
+        // A tall font can require negative spacing to keep the Craft line advance.
+        ui.spacing_mut().extra_text_line_spacing = line_height - row_height;
         ui.visuals_mut().text_cursor.stroke.width = tokens::CARET_WIDTH;
         let mut output = edit
-            .hint_text(egui::RichText::new(&self.hint).font(font.clone()))
+            .hint_text(egui::RichText::new(&self.hint).font(font.clone()).line_height(Some(line_height)))
             .font(font)
             .desired_width(self.width)
             .password(self.password)
@@ -572,7 +585,7 @@ impl TextField<'_> {
                     .corner_radius(tokens::CONTROL_RADIUS)
                     .fill(ui.visuals().text_edit_bg_color()),
             )
-            .min_size(vec2(0.0, tokens::height(self.rows.unwrap_or(1))))
+            .min_size(vec2(0.0, height))
             .show(ui);
         ui.spacing_mut().extra_text_line_spacing = old_spacing;
         ui.visuals_mut().text_cursor.stroke.width = old_caret_width;
@@ -626,13 +639,12 @@ impl TextField<'_> {
                 );
                 let target =
                     Rect::from_center_size(centre, egui::Vec2::splat(tokens::SMALL_CONTROL_HEIGHT));
-                let clear = ui.interact(target, response.id.with("clear"), Sense::click());
+                let label = self.clear_label.as_deref().unwrap_or("Clear search");
+                let clear = ui
+                    .interact(target, response.id.with("clear"), Sense::click())
+                    .on_hover_text(label);
                 clear.widget_info(|| {
-                    WidgetInfo::labeled(
-                        egui::Role::Button,
-                        ui.is_enabled(),
-                        self.clear_label.as_deref().unwrap_or("Clear search"),
-                    )
+                    WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
                 });
                 paint_icon(ui, Icon::X, centre, tokens::CLEAR_ICON, palette.text_faint);
                 if clear.clicked() {
@@ -645,6 +657,22 @@ impl TextField<'_> {
         }
         output
     }
+}
+
+fn text_scale(body_size: f32) -> f32 {
+    body_size / design::default_typography(design::TypographyRole::Ui).font_size as f32
+}
+
+/// Minimum outer height for the resolved body size and requested line count.
+/// Round up to whole points so the scene layout can round its cell edges
+/// without cutting into the scaled line advance or its padding.
+pub fn text_height(body_size: f32, rows: usize) -> f32 {
+    use design::text_field as tokens;
+
+    let line_height = tokens::BODY_LINE_HEIGHT * text_scale(body_size);
+    (rows.max(1) as f32 * line_height + 2.0 * f32::from(tokens::PADDING_Y))
+        .ceil()
+        .max(tokens::height(rows))
 }
 
 impl Widget for TextField<'_> {
