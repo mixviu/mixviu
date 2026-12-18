@@ -154,6 +154,62 @@ fn shape_geometry(scene: &Value, origin: egui::Pos2) -> Option<egui::Rect> {
     })
 }
 
+fn show_text_item(
+    ui: &mut egui::Ui,
+    view: &mut SceneView,
+    bounds: egui::Rect,
+    backing: Option<egui::Color32>,
+) {
+    const PADDING: f32 = 12.;
+    // Reserve the backing's place in the paint list before laying out the text.
+    let background = backing.map(|fill| (ui.painter().add(egui::Shape::Noop), fill));
+    let content = bounds.shrink(PADDING).intersect(bounds);
+    let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content));
+    content_ui.set_clip_rect(content);
+    let _ = view.show(&mut content_ui);
+
+    if let Some((index, fill)) = background {
+        let text_rect = ui.ctx().graphics_mut(|graphics| {
+            let list = graphics.entry(ui.layer_id());
+            let start = index.0 + 1;
+            let ink = list
+                .all_entries()
+                .skip(start)
+                .filter(|paint| {
+                    matches!(&paint.shape, egui::Shape::Text(text) if text.galley.mesh_bounds.is_positive())
+                })
+                .fold(egui::Rect::NOTHING, |rect, paint| {
+                    rect.union(paint.shape.visual_bounding_rect())
+                });
+            // Fit the full glyphs vertically before applying the scene limit.
+            // The empty heading in a caption can put its sole line too low.
+            let mut shift = egui::Vec2::ZERO;
+            if ink.is_positive() && ink.height() <= content.height() {
+                shift.y = (content.bottom() - ink.bottom())
+                    .min(0.)
+                    .max(content.top() - ink.top());
+                if shift.y != 0. {
+                    for i in start..list.next_idx().0 {
+                        list.mutate_shape(egui::layers::ShapeIdx(i), |paint| {
+                            if matches!(paint.shape, egui::Shape::Text(_)) {
+                                paint.shape.translate(shift);
+                            }
+                        });
+                    }
+                }
+            }
+            ink.translate(shift).intersect(content)
+        });
+        let rect = if text_rect.is_positive() {
+            text_rect.expand(PADDING)
+        } else {
+            bounds
+        };
+        ui.painter()
+            .set(index, egui::Shape::rect_filled(rect, 8., fill));
+    }
+}
+
 impl Program {
     fn snapshots(&self) -> Vec<Value> {
         self.host
@@ -430,15 +486,10 @@ impl LayerProgram for Program {
                     egui::FontId::proportional(28.),
                     colours.on_attention,
                 );
-            } else if snapshot["backing"] != "none" {
-                child.painter().rect_filled(draw_rect, 8., colours.fill);
-            }
-            if !shape && kind != "step" {
-                let content = draw_rect.shrink(12.).intersect(draw_rect);
-                let mut content_ui = child.new_child(egui::UiBuilder::new().max_rect(content));
-                content_ui.set_clip_rect(content);
+            } else {
                 let entry = self.items.get_mut(&key).unwrap();
-                let _ = entry.view.show(&mut content_ui);
+                let backing = (snapshot["backing"] != "none").then_some(colours.fill);
+                show_text_item(&mut child, &mut entry.view, draw_rect, backing);
             }
             #[allow(deprecated)]
             ui.ctx().transform_layer_shapes(
@@ -729,6 +780,134 @@ mod tests {
             assert!(!output.shapes.is_empty(), "{kind} scene draws content");
             output.drop_without_applying_deltas();
         }
+    }
+
+    fn paint_text_item(
+        scene: &Value,
+        info: &SurfaceInfo,
+        bounds: egui::Rect,
+        fill: egui::Color32,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut view = SceneView::with_model(
+            include_str!("../../../../apps/osd/scene.mix"),
+            scene.clone(),
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(info.width as f32, info.height as f32),
+            )),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(info.scale);
+        let mut output = ctx.run_ui(input, |ui| {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
+            child.set_clip_rect(bounds);
+            show_text_item(&mut child, &mut view, bounds, Some(fill));
+        });
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        shapes
+    }
+
+    #[test]
+    fn backing_wraps_text_at_bottom_and_window_anchors() {
+        let info = SurfaceInfo {
+            output: Some("HEADLESS-1".into()),
+            width: 1536,
+            height: 864,
+            scale: 2.5,
+        };
+        let model = json!({"windows":{"1":{"generation":7,"visible":true,"output":"HEADLESS-1","x":100,"y":200}}});
+        for (item, origin, lines) in [
+            (
+                json!({
+                    "scene":{"kind":"caption","title":"","text":"Bottom caption","text_size":22,"width":600,"height":80},
+                    "anchor":{"output":"HEADLESS-1","edge":"bottom","margin":{"bottom":72}}
+                }),
+                egui::pos2(468., 712.),
+                1,
+            ),
+            (
+                json!({
+                    "scene":{"kind":"card","title":"Card title","title_size":24,"text":"Beside the window","text_size":22,"width":400,"height":160},
+                    "anchor":{"window":{"id":1,"generation":7},"offset":{"x":520,"y":24}}
+                }),
+                egui::pos2(620., 224.),
+                2,
+            ),
+        ] {
+            let bounds = geometry(&item, &model, &info).unwrap();
+            assert_eq!(bounds.min, origin);
+            let fill = Colours::resolve(&toolkit::Theme::embedded()).fill;
+            let shapes = paint_text_item(&item["scene"], &info, bounds, fill);
+            let mut backing = None;
+            let mut text_rect = egui::Rect::NOTHING;
+            let mut text_count = 0;
+            for paint in shapes {
+                match &paint.shape {
+                    egui::Shape::Rect(rect) if rect.fill == fill => backing = Some(rect.rect),
+                    egui::Shape::Text(text) if text.galley.mesh_bounds.is_positive() => {
+                        let rect = paint.shape.visual_bounding_rect().intersect(paint.clip_rect);
+                        if !rect.is_positive() {
+                            continue;
+                        }
+                        assert!(backing.unwrap().contains_rect(rect), "{rect:?} in {backing:?}");
+                        text_rect = text_rect.union(rect);
+                        text_count += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(text_count, lines, "{}", item["scene"]["kind"]);
+            assert_eq!(backing.unwrap(), text_rect.expand(12.));
+        }
+    }
+
+    #[test]
+    fn bottom_caption_keeps_descenders_inside_clip_and_backing() {
+        let caption = "Bottom caption · 72 px margin";
+        let item = json!({
+            "scene":{"kind":"caption","title":"","title_size":24,"text":caption,"text_size":22,"width":600,"height":80},
+            "anchor":{"output":"HEADLESS-1","edge":"bottom","margin":{"bottom":72}}
+        });
+        let info = SurfaceInfo {
+            output: Some("HEADLESS-1".into()),
+            width: 1536,
+            height: 864,
+            scale: 2.5,
+        };
+        let bounds = geometry(&item, &Value::Null, &info).unwrap();
+        let fill = Colours::resolve(&toolkit::Theme::embedded()).fill;
+        let shapes = paint_text_item(&item["scene"], &info, bounds, fill);
+        let (backing, backing_clip) = shapes
+            .iter()
+            .find_map(|paint| match &paint.shape {
+                egui::Shape::Rect(rect) if rect.fill == fill => Some((rect.rect, paint.clip_rect)),
+                _ => None,
+            })
+            .expect("caption backing");
+        let paint = shapes
+            .iter()
+            .find(|paint| matches!(&paint.shape, egui::Shape::Text(text) if text.galley.job.text == caption))
+            .expect("caption text");
+        let glyphs = paint.shape.visual_bounding_rect();
+        assert!(glyphs.is_positive());
+        assert!(
+            paint.clip_rect.contains_rect(glyphs),
+            "full glyph bounds {glyphs:?} must fit inside {:?}",
+            paint.clip_rect
+        );
+        assert!(backing.contains_rect(glyphs));
+        assert_eq!(backing, glyphs.expand(12.));
+        assert!(backing_clip.contains_rect(backing));
     }
 
     #[test]
