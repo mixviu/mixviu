@@ -908,7 +908,7 @@ impl Lexer {
         }
 
         let n: f64 = s.parse().map_err(|_| MixError::LexerError {
-            msg: format!("invalid number '{}'", s),
+            msg: malformed_number_message(&s),
             span: Span {
                 line,
                 column: col,
@@ -2011,6 +2011,16 @@ pub(crate) fn malformed_number_message(s: &str) -> String {
         format!(
             "ambiguous leading-zero number '{s}' — use a 0o (octal) / 0x (hex) / \
              0b (binary) prefix, or drop the leading zero(s) for decimal"
+        )
+    } else if let Some((start, end)) = s.split_once("..")
+        && !start.is_empty()
+        && start.bytes().all(|b| b.is_ascii_digit())
+        && end.bytes().all(|b| b.is_ascii_digit())
+    {
+        format!(
+            "invalid number '{s}' — `..` joins strings; for an inclusive range \
+            write `range(start, end)` or `for $i = start to end … end` \
+            (see: mix man from-bash)"
         )
     } else {
         format!("invalid number '{s}'")

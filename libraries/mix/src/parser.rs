@@ -405,7 +405,15 @@ impl Parser {
         tok
     }
 
+    const PIPE_HINT: &str = " — a shell pipe needs a command or statement before it \
+                            on the same line; for Mix values use function calls \
+                            such as `filter(list, fn)` (see: mix man from-bash)";
+
     fn expect(&mut self, expected: &Token) -> MixResult<()> {
+        self.expect_with_hint(expected, "")
+    }
+
+    fn expect_with_hint(&mut self, expected: &Token, hint: &str) -> MixResult<()> {
         let span = self.peek_span();
         let tok = self.advance().clone();
         if std::mem::discriminant(&tok) == std::mem::discriminant(expected) {
@@ -416,7 +424,12 @@ impl Parser {
                     "unexpected ';' inside expression; ';' separates Mix statements only"
                         .to_string()
                 } else {
-                    format!("expected {:?}, got {:?}", expected, tok)
+                    let hint = if matches!(tok, Token::Pipe) {
+                        Self::PIPE_HINT
+                    } else {
+                        hint
+                    };
+                    format!("expected {expected:?}, got {tok:?}{hint}")
                 },
                 span,
             })
@@ -718,7 +731,7 @@ impl Parser {
             Token::Do => Err(MixError::ParseError {
                 msg: "unexpected `do` — Mix has no `do` keyword; blocks close with `end` \
                       (write `for $i = 1 to 3 … end`, `while … end`, `on command … end` — \
-                      drop the `do`)"
+                      drop the `do`; see: mix man from-bash)"
                     .to_string(),
                 span: self.peek_span(),
             }),
@@ -728,12 +741,34 @@ impl Parser {
                 if let Some(error) = self.foreign_assignment_error() {
                     return Err(error);
                 }
-                let expr = self.parse_expression()?;
-                self.expect_end_of_statement()?;
+                let expr = self.parse_statement_expression()?;
                 Ok(StmtKind::Expression(expr))
             }
         }?;
         Ok(Stmt::new(kind, line))
+    }
+
+    fn parse_statement_expression(&mut self) -> MixResult<Expr> {
+        let start = self.pos;
+        let expr = self.parse_expression()?;
+        if self.bareword_at(start)
+            && matches!(
+                self.peek(),
+                Token::String(_) | Token::InterpString(_) | Token::Number(_) | Token::Variable(_) | Token::Comma
+            )
+        {
+            return Err(MixError::ParseError {
+                msg: format!(
+                    "expected end of statement, got {:?} — shell-style arguments? \
+                    Call a Mix function with `name(args)` or run a program with \
+                    `run_argv([...])` (see: mix man from-bash)",
+                    self.peek()
+                ),
+                span: self.peek_span(),
+            });
+        }
+        self.expect_end_of_statement()?;
+        Ok(expr)
     }
 
     /// `let i = 0`, `var i = 0`, `const i = 0`, `let $i = 0` and the bareword
@@ -760,7 +795,7 @@ impl Parser {
                 )
             }
             (Token::Variable(name), Token::Assign) if declaration => {
-                format!("Mix has no `{head}`: drop it and write `${name} = …`")
+                format!("Mix has no `{head}`: drop it and write `${name} = …` (see: mix man from-bash)")
             }
             (Token::Assign, _) => format!(
                 "bareword assignment `{head} = …`: a Mix variable carries the `$` sigil — \
@@ -821,8 +856,7 @@ impl Parser {
         match self.peek().clone() {
             Token::Assign => {
                 self.advance();
-                let value = self.parse_expression()?;
-                self.expect_end_of_statement()?;
+                let value = self.parse_statement_expression()?;
                 Ok(StmtKind::Assignment { name, value })
             }
             // `$config.* = default` — the wildcard-default form. Only
@@ -1286,19 +1320,46 @@ impl Parser {
 
     fn parse_print(&mut self, stderr: bool) -> MixResult<StmtKind> {
         self.advance(); // skip 'print' / 'eprint'
+        let keyword = if stderr { "eprint" } else { "print" };
         let mut args = Vec::new();
 
         // Parse arguments until end of statement
         match self.peek() {
             Token::Newline | Token::Semicolon | Token::Eof => {}
             _ => {
-                args.push(self.parse_expression()?);
+                let parenthesized = self.check(&Token::LParen);
+                args.push(self.parse_expression().map_err(|error| match error {
+                    MixError::ParseError { msg, span }
+                        if parenthesized && msg == "expected RParen, got Comma" =>
+                    {
+                        MixError::ParseError {
+                            msg: format!(
+                                "{msg} — `{keyword}(a, b)` is a foreign call form; \
+                                write `{keyword} a, b` or `{keyword}(a)` for one value \
+                                (see: mix man from-bash)"
+                            ),
+                            span,
+                        }
+                    }
+                    other => other,
+                })?);
                 while self.match_token(&Token::Comma) {
                     args.push(self.parse_expression()?);
                 }
             }
         }
 
+        if !self.at_end_of_statement() {
+            return Err(MixError::ParseError {
+                msg: format!(
+                    "expected end of statement, got {:?} — use `{keyword}(expr)` \
+                    for one expression or `{keyword} a, b` for several \
+                    (see: mix man from-bash)",
+                    self.peek()
+                ),
+                span: self.peek_span(),
+            });
+        }
         self.expect_end_of_statement()?;
         Ok(StmtKind::Print { args, stderr })
     }
@@ -2277,7 +2338,11 @@ impl Parser {
         if self.check(&Token::Question) {
             self.advance(); // consume '?'
             let then_branch = self.parse_expression()?;
-            self.expect(&Token::Colon)?;
+            self.expect_with_hint(
+                &Token::Colon,
+                " — write a ternary as `condition ? yes : no` or use \
+                `if condition then yes else no end` (see: mix man operators)",
+            )?;
             let else_branch = self.parse_expression()?;
             return Ok(Expr::Ternary {
                 cond: Box::new(cond),
@@ -2494,6 +2559,12 @@ impl Parser {
                     span: self.peek_span(),
                 });
             }
+            Token::Pipe => {
+                return Err(MixError::ParseError {
+                    msg: format!("unexpected token Pipe{}", Self::PIPE_HINT),
+                    span: self.peek_span(),
+                });
+            }
             _ => {
                 let span = self.peek_span();
                 return Err(MixError::ParseError {
@@ -2654,7 +2725,12 @@ impl Parser {
                     // {to: "x"}. (`fn` excepted — see keyword_lexeme.)
                     _ => self.expect_name_or_keyword()?,
                 };
-                self.expect(&Token::Colon)?;
+                self.expect_with_hint(
+                    &Token::Colon,
+                    " — braces here make a map: write `{key: value}` or \
+                    `{\"key\": value}`. For a brace-delimited block, drop the \
+                    braces and close with `end` (see: mix man from-bash)",
+                )?;
                 let value = self.parse_expression()?;
                 // C4 (TODO-mix 2026-09-24): a duplicate LITERAL key silently
                 // overwrote (`{ok: false, ok: true}` -> {ok: true}) and lint

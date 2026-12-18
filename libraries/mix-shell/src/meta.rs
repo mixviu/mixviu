@@ -376,6 +376,23 @@ fn push_category(out: &mut String, cat: &str) {
     }
 }
 
+fn builtins_brief_string(category: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    for row in all_builtin_rows().filter(|row| row.category == category) {
+        let mut words = row
+            .description
+            .split_once(". ")
+            .map_or(row.description, |(first, _)| first)
+            .split_whitespace();
+        let summary = words.by_ref().take(10).collect::<Vec<_>>().join(" ");
+        let ellipsis = if words.next().is_some() { "…" } else { "" };
+        let _ = writeln!(out, "{} — {summary}{ellipsis}", row.signature());
+    }
+    out
+}
+
 /// The human/agent-readable listing. `None` = every category in order (the
 /// full remit, the default `mix builtins`); `Some(cat)` = one category.
 fn builtins_report_string(filter: Option<&str>) -> String {
@@ -2993,8 +3010,19 @@ fn cmd_keywords() {
 /// remit for capability discovery. No argument = every builtin (the default
 /// an agent should reach for — no category steering required); `--json` = the
 /// machine-readable table; `--names` = the bare name list; a `<name>` = a
-/// detail block; a `<category>` = that group. Also reached via `mix --builtins`.
+/// detail block; a `<category>` = that group, with `--brief` for one line
+/// per entry. Also reached via `mix --builtins`.
 pub fn cmd_builtins(args: &[&str], version: &str) {
+    if let [category, "--brief"] = args {
+        if builtin_categories().contains(category) {
+            print!("{}", builtins_brief_string(category));
+        } else {
+            eprintln!("mix builtins: unknown category '{category}'");
+            mark_missed();
+            eprintln!("Categories: {}", builtin_categories().join(", "));
+        }
+        return;
+    }
     // At most one argument: a flag, a name, or a category. Reject trailing
     // junk (`mix builtins --json oops`) rather than silently ignoring it.
     if args.len() > 1 {

@@ -2060,7 +2060,9 @@ fn check_expr(
                     } else {
                         format!("undefined variable '${name}' (assigned nowhere in this file)")
                     },
-                    Some(if ctx.remote_body {
+                    Some(if let Some(hint) = foreign_variable_suggestion(name) {
+                        hint.to_string()
+                    } else if ctx.remote_body {
                         // env() in a body reads the REMOTE environment, and
                         // --allow-global only silences lint; neither ships
                         // a local value.
@@ -2158,9 +2160,12 @@ fn check_expr(
                 // a known reflex shape gets the Mix form named — the
                 // reflex-call table, so a Python/JS/bash hand learns the
                 // Mix spelling at the exact site it guessed wrong.
-                let reflex = REFLEX_SURPLUS_HINTS
-                    .iter()
-                    .find(|(n, count, _)| *n == name.as_str() && args.len() == *count);
+                let reflex = builtins::range_arity_hint(name, args.len()).or_else(|| {
+                    REFLEX_SURPLUS_HINTS
+                        .iter()
+                        .find(|(n, count, _)| *n == name.as_str() && args.len() == *count)
+                        .map(|(_, _, hint)| *hint)
+                });
                 a.diagnostics.push(diag(
                     ctx,
                     "MIX-E1201",
@@ -2171,7 +2176,7 @@ fn check_expr(
                         args.len(),
                         info.signature()
                     ),
-                    reflex.map(|(_, _, hint)| (*hint).to_string()),
+                    reflex.map(str::to_string),
                 ));
             }
             // E1202: user-function arity when uniquely defined and not
@@ -2597,7 +2602,7 @@ fn check_literal_type_contradictions(stmts: &[Stmt], ctx: &FileContext, a: &mut 
                         shape.human(),
                         got
                     ),
-                    None,
+                    builtins::process_list_hint(name, arg_info.name, got).map(str::to_string),
                 ));
             }
         });
@@ -5915,6 +5920,7 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
 }
 
 const INT_CAVEAT: &str = " (then trunc() or floor() for a whole number: to_number(\"3.7\") is 3.7)";
+pub(crate) const ARGUMENTS_HINT: &str = "did you mean `args()` or `$1`? (see: mix man from-bash)";
 
 /// Foreign-language function names → the Mix builtin that does that job.
 ///
@@ -5940,9 +5946,13 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     ("json_dumps", "json_encode", ""),
     ("json_dump", "json_encode", ""),
     ("json_stringify", "json_encode", ""),
-    ("str", "to_string", ""),
+    ("str", "to_string", " (see: mix man from-bash)"),
     ("tostring", "to_string", ""),
-    ("int", "to_number", INT_CAVEAT),
+    (
+        "int",
+        "to_number",
+        " (use trunc() to drop the fraction; see: mix man from-bash)",
+    ),
     ("parse_int", "to_number", INT_CAVEAT),
     ("float", "to_number", ""),
     ("parse_float", "to_number", ""),
@@ -6033,6 +6043,17 @@ pub(crate) fn function_suggestion<'a>(
     if let Some((_, suggestion)) = COLLECTION_FORM_SUGGESTIONS.iter().find(|(n, _)| *n == name) {
         return Some((*suggestion).to_string());
     }
+    let foreign_form = match name {
+        "argv" | "sys.argv" => return Some(ARGUMENTS_HINT.to_string()),
+        "awk" => "use `split` and `for each` for fields, or `run_argv([\"awk\", …])`",
+        "sed" => "use `replace` or `re_replace` for substitutions, or `run_argv([\"sed\", …])`",
+        "readFile" | "open" => "did you mean `read_file(path)` or `write_file(path, text)`?",
+        "os.listdir" => "did you mean `ls(path)`?",
+        _ => "",
+    };
+    if !foreign_form.is_empty() {
+        return Some(format!("{foreign_form} (see: mix man from-bash)"));
+    }
     if let Some((_, target, caveat)) = FOREIGN_FUNCTION_SYNONYMS
         .iter()
         .find(|(n, _, _)| *n == name)
@@ -6082,6 +6103,9 @@ pub(crate) fn undefined_function_hint(name: &str, user_fns: &HashSet<String>) ->
 /// the same tightening edit distance as [`undefined_function_hint`]. `$` is
 /// re-added in the suggestion since the name arrives sigil-stripped.
 pub(crate) fn undefined_variable_hint(name: &str, in_scope: &[String]) -> Option<String> {
+    if let Some(hint) = foreign_variable_suggestion(name) {
+        return Some(format!(" — {hint}"));
+    }
     let threshold = if name.chars().count() <= 4 { 1 } else { 2 };
     let mut best: Option<(usize, &str)> = None;
     for cand in in_scope {
@@ -6094,6 +6118,10 @@ pub(crate) fn undefined_variable_hint(name: &str, in_scope: &[String]) -> Option
         }
     }
     best.map(|(_, cand)| format!(" — did you mean '${cand}'?"))
+}
+
+fn foreign_variable_suggestion(name: &str) -> Option<&'static str> {
+    (name == "argv").then_some(ARGUMENTS_HINT)
 }
 
 /// Defence-in-depth for embedders using the public AST + `analyze()` API.

@@ -11584,10 +11584,17 @@ impl Evaluator {
             // fallthrough — `cannot index <T> with <U>` rather than a
             // silent Nil. Without this, sync paths diverged from the
             // canonical error semantics for non-indexable values.
-            _ => Err(MixError::RuntimeError {
-                span: None,
-                msg: format!("cannot index {} with {}", obj.type_name(), idx.type_name()),
-            }),
+            _ => {
+                let mut msg = format!("cannot index {} with {}", obj.type_name(), idx.type_name());
+                if matches!((obj, idx), (Value::String(_), Value::String(_))) {
+                    msg.push_str(
+                        " — use a numeric index for text or a map for named keys. \
+                        `run()` returns text; use `run_argv([...]).exit_code` for status \
+                        (see: mix man from-bash)",
+                    );
+                }
+                Err(MixError::RuntimeError { span: None, msg })
+            }
         }
     }
 
@@ -15844,10 +15851,17 @@ impl Evaluator {
                         // `$a?.b`: only nil is forgiven. A string or a list on the
                         // left still raises, so a wrong shape is never silent.
                         Value::Nil if *optional => Ok(Value::Nil),
-                        _ => Err(MixError::RuntimeError {
-                            span: None,
-                            msg: format!("cannot access field '{}' on {}", field, obj.type_name()),
-                        }),
+                        _ => {
+                            let mut msg =
+                                format!("cannot access field '{}' on {}", field, obj.type_name());
+                            if field == "argv"
+                                && matches!(&**object, Expr::StringLiteral(name) if name == "sys")
+                            {
+                                msg.push_str(" — Python's `sys.argv`: ");
+                                msg.push_str(crate::analyzer::ARGUMENTS_HINT);
+                            }
+                            Err(MixError::RuntimeError { span: None, msg })
+                        }
                     }
                 }
 
@@ -16058,15 +16072,21 @@ impl Evaluator {
                     // 5. Enriched undefined error — with a nearest-name
                     // suggestion, same as the plain call sites (a method typo
                     // `$obj.lenght()` is exactly the case this helps).
-                    let hint =
-                        crate::analyzer::undefined_function_hint(field, &self.function_names())
-                            .unwrap_or_default();
+                    let name = if field == "listdir"
+                        && matches!(&**object, Expr::StringLiteral(name) if name == "os")
+                    {
+                        "os.listdir"
+                    } else {
+                        field
+                    };
+                    let hint = crate::analyzer::undefined_function_hint(name, &self.function_names())
+                        .unwrap_or_default();
                     Err(MixError::structured(
                         "FUNCTION_UNDEFINED",
                         format!(
                             "undefined function '{}' (and the object has no \
                              function-valued member '{}'){}",
-                            field, field, hint
+                            name, field, hint
                         ),
                     ))
                 }
@@ -17045,18 +17065,15 @@ impl Evaluator {
         if let Some(info) = builtins::builtin_info_of(name)
             && !info.contract.accepts_arity(n)
         {
-            return Err(self.snapshot_builtin_error(
-                name,
-                self.coded_err(
-                    "ARITY_MISMATCH",
-                    format!(
-                        "{}: {} argument(s) not accepted (contract: {})",
-                        name,
-                        n,
-                        info.signature()
-                    ),
-                ),
-            ));
+            let mut msg = format!(
+                "{name}: {n} argument(s) not accepted (contract: {})",
+                info.signature()
+            );
+            if let Some(hint) = builtins::range_arity_hint(name, n) {
+                msg.push_str(" — ");
+                msg.push_str(hint);
+            }
+            return Err(self.snapshot_builtin_error(name, self.coded_err("ARITY_MISMATCH", msg)));
         }
         Ok(())
     }
@@ -17138,6 +17155,10 @@ impl Evaluator {
                     msg.push(')');
                 }
                 if let Some(hint) = info.contract.arg_hint(arg_info.name) {
+                    msg.push_str(" — ");
+                    msg.push_str(hint);
+                }
+                if let Some(hint) = builtins::process_list_hint(name, arg_info.name, value.type_name()) {
                     msg.push_str(" — ");
                     msg.push_str(hint);
                 }
