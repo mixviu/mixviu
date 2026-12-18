@@ -137,7 +137,8 @@ pub(super) fn open_scene(
     route: &view::Route,
     entries: Vec<Entry>,
 ) {
-    let mut target = json!({"scene":route.scene,"node":route.node,"kind":"context","output":output});
+    let mut target =
+        json!({"scene":route.scene,"node":route.node,"kind":"context","output":output});
     if let Some(item) = &route.item {
         target["item"] = item.clone();
     }
@@ -146,7 +147,10 @@ pub(super) fn open_scene(
         anchor,
         requested_ms: 0.0,
         target,
-        menu: Menu { title: String::new(), entries },
+        menu: Menu {
+            title: String::new(),
+            entries,
+        },
         actions: Vec::new(),
         citizen: Some(route.citizen.clone()),
     }));
@@ -182,7 +186,12 @@ pub(super) fn delivery(
     match popup {
         Ok(popup) => {
             let mut shared = state.lock().unwrap();
-            if popup.is_none() && shared.window_menu.as_ref().is_some_and(|current| current.citizen.is_some()) {
+            if popup.is_none()
+                && shared
+                    .window_menu
+                    .as_ref()
+                    .is_some_and(|current| current.citizen.is_some())
+            {
                 return true;
             }
             shared.window_menu = popup;
@@ -251,7 +260,11 @@ impl LayerProgram for Program {
         if visible {
             let output = info.output.as_deref().unwrap_or("default");
             // This overlay ignores layer-shell reservations, including a docked bar.
-            paint.top_inset = if shared.window_menu.as_ref().is_some_and(|popup| popup.citizen.is_some()) {
+            paint.top_inset = if shared
+                .window_menu
+                .as_ref()
+                .is_some_and(|popup| popup.citizen.is_some())
+            {
                 0
             } else {
                 shared.bar_inset(output, edges::Edge::Top, false)
@@ -301,12 +314,12 @@ impl LayerProgram for Program {
                     let action = if let Some(citizen) = &popup.citizen {
                         Some((citizen.clone(), id.to_owned(), popup.target.clone()))
                     } else {
-                        popup.action(id).map(|(command, body)| (self.comp.clone(), command, body))
+                        popup
+                            .action(id)
+                            .map(|(command, body)| (self.comp.clone(), command, body))
                     };
                     if let Some((citizen, command, body)) = action {
-                    let _ = self
-                        .send
-                        .send(Outgoing::Fire(citizen, command, body));
+                        let _ = self.send.send(Outgoing::Fire(citizen, command, body));
                     }
                 }
             }

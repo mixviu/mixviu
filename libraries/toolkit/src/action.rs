@@ -705,7 +705,9 @@ impl<S> Registry<S> {
         let mut ui = egui::Ui::new(
             ctx.clone(),
             response.id.with("context-ui"),
-            egui::UiBuilder::new().layer_id(response.layer_id).max_rect(ctx.content_rect()),
+            egui::UiBuilder::new()
+                .layer_id(response.layer_id)
+                .max_rect(ctx.content_rect()),
         );
         let entries = self.context_model(&ctx, menu, state, strings)?;
         Self::context_pick(menu::context(&mut ui, response, &entries))
@@ -724,13 +726,21 @@ impl<S> Registry<S> {
     ) -> Option<&'static str> {
         let layer = ui.layer_id();
         let ctx = ui.ctx().clone();
-        let at = ui.input(|i| i.pointer.secondary_clicked().then(|| i.pointer.interact_pos()).flatten());
+        let at = ui.input(|i| {
+            i.pointer
+                .secondary_clicked()
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
         let at = at.filter(|at| rect.contains(*at) && ctx.layer_id_at(*at) == Some(layer));
         let entries = self.context_model(&ctx, menu, state, strings)?;
         let mut popup = egui::Ui::new(
             ctx,
             id.with("context-ui"),
-            egui::UiBuilder::new().layer_id(layer).max_rect(rect).style(ui.style().clone()),
+            egui::UiBuilder::new()
+                .layer_id(layer)
+                .max_rect(rect)
+                .style(ui.style().clone()),
         );
         Self::context_pick(menu::context_over(&mut popup, id, at, &entries))
     }
@@ -743,7 +753,10 @@ impl<S> Registry<S> {
         strings: &Strings,
     ) -> Option<Vec<Entry>> {
         let title = label_text(strings, menu);
-        self.model(ctx, state, strings).into_iter().find(|menu| menu.title == title).map(|menu| menu.entries)
+        self.model(ctx, state, strings)
+            .into_iter()
+            .find(|menu| menu.title == title)
+            .map(|menu| menu.entries)
     }
 
     fn context_pick(picked: Option<std::borrow::Cow<'static, str>>) -> Option<&'static str> {

@@ -170,14 +170,12 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
         egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, 1.0)),
         key.with("focus"),
         Sense::focusable_noninteractive(),
-    ).request_focus();
+    )
+    .request_focus();
     let (frame, clicked) = crate::menu::window_commands(ui, labels, &mut state.selected);
     picked = picked.or(clicked);
     let outside = ctx.input(|i| {
-        i.pointer.any_pressed()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|p| !frame.contains(p))
+        i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !frame.contains(p))
     });
     if picked.is_some() || outside {
         restore(&ctx, &mut state);

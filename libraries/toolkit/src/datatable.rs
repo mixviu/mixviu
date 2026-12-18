@@ -647,15 +647,20 @@ impl<'a> DataTable<'a> {
                         });
                     }
                     if let Some(menu) = context.as_mut()
-                        && (response.secondary_clicked() || crate::menu::context_is_open(&response.ctx, response.id))
+                        && (response.secondary_clicked()
+                            || crate::menu::context_is_open(&response.ctx, response.id))
                     {
                         let ctx = response.ctx.clone();
                         let mut menu_ui = Ui::new(
                             ctx.clone(),
                             response.id.with("context-ui"),
-                            egui::UiBuilder::new().layer_id(response.layer_id).max_rect(ctx.content_rect()),
+                            egui::UiBuilder::new()
+                                .layer_id(response.layer_id)
+                                .max_rect(ctx.content_rect()),
                         );
-                        if let Some(command) = crate::menu::context(&mut menu_ui, &response, &(menu.entries)(index)) {
+                        if let Some(command) =
+                            crate::menu::context(&mut menu_ui, &response, &(menu.entries)(index))
+                        {
                             (menu.picked)(index, &command);
                         }
                     }

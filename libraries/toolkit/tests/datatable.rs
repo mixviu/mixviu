@@ -198,7 +198,11 @@ fn harness(sample: Sample, scheme: Scheme, mode: Mode) -> Harness<'static, Sampl
                 let label = |n: usize| format!("{n} messages");
                 let mut picked = None;
                 let menu = toolkit::datatable::ContextMenu {
-                    entries: &|_| vec![toolkit::menu::Entry::Row(toolkit::menu::Row::command("archive", "Archive", None, true))],
+                    entries: &|_| {
+                        vec![toolkit::menu::Entry::Row(toolkit::menu::Row::command(
+                            "archive", "Archive", None, true,
+                        ))]
+                    },
                     picked: &mut |row, _| picked = Some(row),
                 };
                 let events = DataTable::new("messages", &s.columns, &s.state)

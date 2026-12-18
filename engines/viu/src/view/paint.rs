@@ -152,11 +152,12 @@ fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
             let list_node = tree.nodes.get(list).unwrap_or(node);
             // A control inside a row owns its explicit actions. Only the
             // row's passive content inherits the list's activation route.
-            let mut route = if node.ports.contains_key("on_click") || node.ports.contains_key("context_menu") {
-                Route::new(tree, &placed.id, node)
-            } else {
-                Route::new(tree, list, list_node)
-            };
+            let mut route =
+                if node.ports.contains_key("on_click") || node.ports.contains_key("context_menu") {
+                    Route::new(tree, &placed.id, node)
+                } else {
+                    Route::new(tree, list, list_node)
+                };
             route.item = crate::templates::rows(list_node)
                 .iter()
                 .find(|row| row["id"].as_str() == Some(item.as_str()))
@@ -166,19 +167,32 @@ fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
     }
 }
 
-fn secondary(scene: &SceneUi, item: &Placed, node: &Node, response: &egui::Response) -> Option<SceneMessage> {
+fn secondary(
+    scene: &SceneUi,
+    item: &Placed,
+    node: &Node,
+    response: &egui::Response,
+) -> Option<SceneMessage> {
     if !response.secondary_clicked() {
         return None;
     }
     let route = route_of(scene, item, node);
-    let ports = &scene.content.tree.nodes.get(&route.node).unwrap_or(node).ports;
+    let ports = &scene
+        .content
+        .tree
+        .nodes
+        .get(&route.node)
+        .unwrap_or(node)
+        .ports;
     if let Some(rows) = ports.get("context_menu") {
         let point = response.interact_pointer_pos()?;
         let entries = viu::native_menu::context_entries(rows, route.context.as_deref());
-        return (!entries.is_empty())
-            .then_some(SceneMessage::Menu(route, point, entries));
+        return (!entries.is_empty()).then_some(SceneMessage::Menu(route, point, entries));
     }
-    route.context.is_some().then_some(SceneMessage::Context(route))
+    route
+        .context
+        .is_some()
+        .then_some(SceneMessage::Context(route))
 }
 
 /// Keep the start of a line and end it with an ellipsis within its layout box.

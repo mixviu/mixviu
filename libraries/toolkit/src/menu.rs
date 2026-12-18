@@ -605,7 +605,8 @@ pub fn is_open(ctx: &Context) -> bool {
             .data(|d| d.get_temp::<State>(state_key))
             .is_some_and(|s| {
                 s.nav.open.is_some()
-                    && s.context.is_none_or(|(_, _, seen)| frame.saturating_sub(seen) <= 1)
+                    && s.context
+                        .is_none_or(|(_, _, seen)| frame.saturating_sub(seen) <= 1)
             })
 }
 
@@ -1390,8 +1391,15 @@ pub fn compact_picked(
 }
 
 /// Draw a context menu for a widget. The opening click never activates a row.
-pub fn context(ui: &mut Ui, response: &egui::Response, entries: &[Entry]) -> Option<Cow<'static, str>> {
-    let opening = response.secondary_clicked().then(|| response.interact_pointer_pos()).flatten();
+pub fn context(
+    ui: &mut Ui,
+    response: &egui::Response,
+    entries: &[Entry],
+) -> Option<Cow<'static, str>> {
+    let opening = response
+        .secondary_clicked()
+        .then(|| response.interact_pointer_pos())
+        .flatten();
     context_over(ui, response.id, opening, entries)
 }
 
@@ -1415,7 +1423,10 @@ pub fn context_over(
         }
         point
     };
-    let menu = Menu { title: String::new(), entries: entries.to_vec() };
+    let menu = Menu {
+        title: String::new(),
+        entries: entries.to_vec(),
+    };
     let picked = context_at(ui, &menu, anchor, opening.is_some());
     ctx.data_mut(|d| {
         if let Some(mut state) = d.get_temp::<State>(state_key) {
@@ -1443,7 +1454,12 @@ pub fn context_is_open(ctx: &Context, owner: Id) -> bool {
 }
 
 /// Draw an externally triggered context menu in viewport coordinates.
-pub fn context_at(ui: &mut Ui, menu: &Menu, anchor: Pos2, opening: bool) -> Option<Cow<'static, str>> {
+pub fn context_at(
+    ui: &mut Ui,
+    menu: &Menu,
+    anchor: Pos2,
+    opening: bool,
+) -> Option<Cow<'static, str>> {
     let ctx = ui.ctx().clone();
     let state_key = state_id(&ctx);
     if opening {
@@ -1461,8 +1477,7 @@ pub fn context_at(ui: &mut Ui, menu: &Menu, anchor: Pos2, opening: bool) -> Opti
         });
         ctx.input_mut(|input| input.events.splice(..0, events).for_each(drop));
     }
-    render_picked(ui, std::slice::from_ref(menu), None, None, Some(anchor))
-        .map(|(id, _)| id)
+    render_picked(ui, std::slice::from_ref(menu), None, None, Some(anchor)).map(|(id, _)| id)
 }
 
 /// Keep context-menu navigation ahead of an editor or field drawn before it.
@@ -1472,22 +1487,28 @@ pub(crate) fn context_keyboard(ctx: &Context) {
     let Some(mut state) = ctx.data(|data| data.get_temp::<State>(key)) else {
         return;
     };
-    if state.context.is_none_or(|(_, _, seen)| frame.saturating_sub(seen) > 1) {
+    if state
+        .context
+        .is_none_or(|(_, _, seen)| frame.saturating_sub(seen) > 1)
+    {
         return;
     }
-    ctx.input_mut(|input| input.events.retain(|event| {
-        let owned = match event {
-            egui::Event::Text(_) => true,
-            egui::Event::Key { key, modifiers, .. } => {
-                modifiers.matches_logically(Modifiers::NONE) && KEYS.iter().any(|(k, _)| k == key)
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            let owned = match event {
+                egui::Event::Text(_) => true,
+                egui::Event::Key { key, modifiers, .. } => {
+                    modifiers.matches_logically(Modifiers::NONE)
+                        && KEYS.iter().any(|(k, _)| k == key)
+                }
+                _ => false,
+            };
+            if owned {
+                state.deferred.push(event.clone());
             }
-            _ => false,
-        };
-        if owned {
-            state.deferred.push(event.clone());
-        }
-        !owned
-    }));
+            !owned
+        })
+    });
     ctx.data_mut(|data| data.insert_temp(key, state));
 }
 
@@ -1496,7 +1517,11 @@ pub(crate) fn context_keyboard(ctx: &Context) {
 fn context_origin(point: Pos2, size: Vec2, bounds: Rect) -> Pos2 {
     fn axis(point: f32, size: f32, min: f32, max: f32) -> f32 {
         let opposite = point - size;
-        let start = if point + size <= max || opposite < min { point } else { opposite };
+        let start = if point + size <= max || opposite < min {
+            point
+        } else {
+            opposite
+        };
         start.clamp(min, (max - size).max(min))
     }
     pos2(
@@ -1509,9 +1534,18 @@ fn context_origin(point: Pos2, size: Vec2, bounds: Rect) -> Pos2 {
 fn pointer_menu_starts_at_click_or_flips_across_it() {
     let screen = Rect::from_min_size(pos2(10.0, 20.0), vec2(300.0, 240.0));
     let size = vec2(120.0, 80.0);
-    assert_eq!(context_origin(pos2(50.0, 40.0), size, screen), pos2(50.0, 40.0));
-    assert_eq!(context_origin(pos2(300.0, 250.0), size, screen), pos2(180.0, 170.0));
-    assert_eq!(context_origin(pos2(150.0, 130.0), screen.size(), screen), screen.min);
+    assert_eq!(
+        context_origin(pos2(50.0, 40.0), size, screen),
+        pos2(50.0, 40.0)
+    );
+    assert_eq!(
+        context_origin(pos2(300.0, 250.0), size, screen),
+        pos2(180.0, 170.0)
+    );
+    assert_eq!(
+        context_origin(pos2(150.0, 130.0), screen.size(), screen),
+        screen.min
+    );
 }
 
 pub(crate) fn window_commands(
@@ -1523,26 +1557,53 @@ pub(crate) fn window_commands(
     let chrome = Chrome::of(ctx);
     let menus = [Menu {
         title: String::new(),
-        entries: labels.into_iter().map(|label| Entry::Row(Row::command("window", label, None, true))).collect(),
+        entries: labels
+            .into_iter()
+            .map(|label| Entry::Row(Row::command("window", label, None, true)))
+            .collect(),
     }];
     let mut nav = Nav::default();
     nav.open(0);
     nav.just_opened[0] = false;
     nav.highlight[0] = Some(*selected);
-    let layout = Layout::new(ui, &chrome, &menus[0].entries, chrome.metrics.menu_min_width);
-    let origin = ctx.content_rect().left_top() + vec2(chrome.metrics.menu_title_padding.x, chrome.metrics.title_bar_height);
+    let layout = Layout::new(
+        ui,
+        &chrome,
+        &menus[0].entries,
+        chrome.metrics.menu_min_width,
+    );
+    let origin = ctx.content_rect().left_top()
+        + vec2(
+            chrome.metrics.menu_title_padding.x,
+            chrome.metrics.title_bar_height,
+        );
     let rect = anchored_content_rect(ui, Rect::from_min_size(origin, Vec2::ZERO), layout.size);
     let content = (rect.size() - Frame::menu(ui.style()).total_margin().sum()).max(Vec2::ZERO);
-    let shown = show_level(ctx, &chrome, 0, &menus[0].entries, &layout, rect, &mut nav, &menus, View {
-        scroll_strips: true,
-        max_height: content.y,
-        max_width: Some(content.x),
-        moved: ctx.input(|i| i.pointer.delta() != Vec2::ZERO),
-        keyed: true,
-        deeper: None,
-    }, None);
+    let shown = show_level(
+        ctx,
+        &chrome,
+        0,
+        &menus[0].entries,
+        &layout,
+        rect,
+        &mut nav,
+        &menus,
+        View {
+            scroll_strips: true,
+            max_height: content.y,
+            max_width: Some(content.x),
+            moved: ctx.input(|i| i.pointer.delta() != Vec2::ZERO),
+            keyed: true,
+            deeper: None,
+        },
+        None,
+    );
     *selected = nav.highlight[0].unwrap_or(*selected);
-    let picked = shown.activated.or_else(|| shown.under.filter(|_| ctx.input(|i| i.pointer.primary_clicked())));
+    let picked = shown.activated.or_else(|| {
+        shown
+            .under
+            .filter(|_| ctx.input(|i| i.pointer.primary_clicked()))
+    });
     (shown.frame, picked)
 }
 
@@ -1579,7 +1640,8 @@ fn render_picked(
     // It looks exactly like an idle bar (same colour, rounding and
     // accessibility labels), so covering it changes no pixel.
     let context_active = standalone.is_none()
-        && ctx.data(|d| d.get_temp::<State>(state_key).and_then(|s| s.context))
+        && ctx
+            .data(|d| d.get_temp::<State>(state_key).and_then(|s| s.context))
             .is_some_and(|(_, _, seen)| ctx.cumulative_frame_nr().saturating_sub(seen) <= 1);
     if context_active || !ui.is_enabled() || !ctx.memory(|m| m.allows_interaction(ui.layer_id())) {
         ctx.data_mut(|d| {
@@ -2018,11 +2080,19 @@ fn render_picked(
         let margin = frame.total_margin();
         let anchor = titles[open].0;
         let screen = ctx.content_rect();
-        let bar_bottom = if standalone.is_some() { screen.top() } else { anchor.bottom() };
+        let bar_bottom = if standalone.is_some() {
+            screen.top()
+        } else {
+            anchor.bottom()
+        };
         // The frame hangs from the title's bottom edge (measured: its border
         // starts where the title's hover fill ends).
         let mut origin = pos2(anchor.left(), anchor.bottom());
-        let bottom = if standalone.is_some() { screen.bottom() } else { screen.bottom() - metrics.edge_gap };
+        let bottom = if standalone.is_some() {
+            screen.bottom()
+        } else {
+            screen.bottom() - metrics.edge_gap
+        };
         // A level taller than the window below the bar scrolls.
         let tallest = (bottom - bar_bottom).max(metrics.menu_row_height + margin.sum().y);
         // Reserve adjacent columns for the opt-in narrow cascade so a child
@@ -2054,7 +2124,11 @@ fn render_picked(
             let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
             let layout = Layout::new(ui, &chrome, entries, min_width);
             let scroll_strips = !vertical && max_width.is_some_and(|width| layout.size.x <= width);
-            let room = if level == 0 && standalone.is_some() { screen.height() } else { level_bottom - origin.y };
+            let room = if level == 0 && standalone.is_some() {
+                screen.height()
+            } else {
+                level_bottom - origin.y
+            };
             let gutter = if layout.size.y + margin.sum().y > room {
                 ui.spacing().scroll.allocated_width()
             } else {
@@ -2233,9 +2307,12 @@ fn render_picked(
 
     let inside = |pos: Pos2| frames.iter().any(|f| f.contains(pos));
     if standalone.is_some()
-        && (lost_focus || ui.input(|i| i.pointer.any_pressed()
-            && !i.pointer.secondary_clicked()
-            && !i.pointer.interact_pos().is_some_and(inside)))
+        && (lost_focus
+            || ui.input(|i| {
+                i.pointer.any_pressed()
+                    && !i.pointer.secondary_clicked()
+                    && !i.pointer.interact_pos().is_some_and(inside)
+            }))
     {
         st.nav.close();
     }

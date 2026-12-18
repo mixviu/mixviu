@@ -642,7 +642,12 @@ impl LayerProgram for Program {
             state.wake();
         }
         if let Some((size, margin)) = popup {
-            ctx.data_mut(|data| data.insert_temp(menu_origin_id(), egui::vec2(margin.3 as f32, margin.0 as f32)));
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    menu_origin_id(),
+                    egui::vec2(margin.3 as f32, margin.0 as f32),
+                )
+            });
             return LayerPresentation {
                 visible: has_content && snap.mapped,
                 exclusive_zone: Some(-1),
@@ -654,7 +659,8 @@ impl LayerProgram for Program {
             };
         }
         if let Some(size) = state.output_geometry(output) {
-            let reserved = |edge| state.bar_inset(output, edge, false) - state.bar_inset(output, edge, true);
+            let reserved =
+                |edge| state.bar_inset(output, edge, false) - state.bar_inset(output, edge, true);
             let (top, right, bottom, left) = layout.margin;
             let origin = egui::vec2(
                 if self.edge == "right" {
@@ -665,7 +671,12 @@ impl LayerProgram for Program {
                 if self.edge == "bottom" {
                     size.height() - bottom as f32 - info.height as f32
                 } else {
-                    top as f32 + if side { reserved(edges::Edge::Top) as f32 } else { 0.0 }
+                    top as f32
+                        + if side {
+                            reserved(edges::Edge::Top) as f32
+                        } else {
+                            0.0
+                        }
                 },
             );
             ctx.data_mut(|data| data.insert_temp(menu_origin_id(), origin));
@@ -763,7 +774,9 @@ impl LayerProgram for Program {
             if let SceneMessage::Menu(route, point, entries) = message {
                 let mut state = self.state.lock().unwrap();
                 if let Some(key) = state.resolve_output(Some(&output))
-                    && let Some(origin) = ui.ctx().data(|data| data.get_temp::<egui::Vec2>(menu_origin_id()))
+                    && let Some(origin) = ui
+                        .ctx()
+                        .data(|data| data.get_temp::<egui::Vec2>(menu_origin_id()))
                 {
                     let anchor = (point.to_vec2() * ui.ctx().zoom_factor() + origin).to_pos2();
                     window_menu::open_scene(&mut state, key, anchor, &route, entries);

@@ -74,7 +74,12 @@ pub(crate) fn menu(
     let open = p["enabled"] == true && p["save_only"] != true;
     let entries = [
         Entry::Row(Row::command("open", text(v, "open"), None, open)),
-        Entry::Row(Row::command("save", text(v, "save"), None, p["enabled"] == true)),
+        Entry::Row(Row::command(
+            "save",
+            text(v, "save"),
+            None,
+            p["enabled"] == true,
+        )),
     ];
     if let Some(action) = menu::context(ui, response, &entries) {
         emit(events, id, &action, p["key"].clone());

@@ -65,8 +65,14 @@ fn right_click_uses_the_shared_rows_and_escape_dismisses_them() {
         .with_size(egui::vec2(440.0, 300.0))
         .build_ui_state(
             |ui, picked: &mut Option<String>| {
-                let (_, target) = ui.allocate_exact_size(egui::vec2(380.0, 260.0), egui::Sense::click());
-                let entries = [Entry::Row(Row::command("copy", "Copy result", Some("Ctrl+C".into()), true))];
+                let (_, target) =
+                    ui.allocate_exact_size(egui::vec2(380.0, 260.0), egui::Sense::click());
+                let entries = [Entry::Row(Row::command(
+                    "copy",
+                    "Copy result",
+                    Some("Ctrl+C".into()),
+                    true,
+                ))];
                 if let Some(command) = menu::context(ui, &target, &entries) {
                     *picked = Some(command.into_owned());
                 }
@@ -78,11 +84,19 @@ fn right_click_uses_the_shared_rows_and_escape_dismisses_them() {
     for at in [Pos2::new(50.0, 50.0), Pos2::new(380.0, 251.0)] {
         h.event(Event::PointerMoved(at));
         for pressed in [true, false] {
-            h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+            h.event(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
             h.run();
         }
         assert!(menu::is_open(&h.ctx));
-        assert!(h.state().is_none(), "the opening release must never run a row");
+        assert!(
+            h.state().is_none(),
+            "the opening release must never run a row"
+        );
         let row = h.get_by_label("Copy result").rect();
         if at.x < 100.0 {
             assert!(row.left() >= at.x && row.top() >= at.y);

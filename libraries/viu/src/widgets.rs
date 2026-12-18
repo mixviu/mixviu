@@ -2283,7 +2283,8 @@ impl Widgets {
                                 let label = widget.text("context_action");
                                 if !label.is_empty() {
                                     use toolkit::menu::{self, Entry, Row};
-                                    let entries = [Entry::Row(Row::command("choose", label, None, true))];
+                                    let entries =
+                                        [Entry::Row(Row::command("choose", label, None, true))];
                                     if menu::context(ui, &r, &entries).is_some() {
                                         changed = Some(json!(row));
                                     }

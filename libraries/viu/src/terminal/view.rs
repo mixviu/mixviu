@@ -1825,8 +1825,16 @@ impl Views {
         for placed in &self.placements {
             use toolkit::menu::{self, Entry, Row};
             let id = placed.id.with("context");
-            let at = ui.input(|i| i.pointer.secondary_clicked().then(|| i.pointer.interact_pos()).flatten())
-                .filter(|at| placed.area.contains(*at) && ui.ctx().layer_id_at(*at) == Some(ui.layer_id()));
+            let at = ui
+                .input(|i| {
+                    i.pointer
+                        .secondary_clicked()
+                        .then(|| i.pointer.interact_pos())
+                        .flatten()
+                })
+                .filter(|at| {
+                    placed.area.contains(*at) && ui.ctx().layer_id_at(*at) == Some(ui.layer_id())
+                });
             if at.is_none() && !menu::context_is_open(ui.ctx(), id) {
                 continue;
             }
@@ -1834,12 +1842,23 @@ impl Views {
                 continue;
             };
             let terminal = terminal.lock().unwrap();
-            let opening = at.filter(|_| ui.input(|i| i.modifiers.shift) || !terminal.mouse_reporting());
+            let opening =
+                at.filter(|_| ui.input(|i| i.modifiers.shift) || !terminal.mouse_reporting());
             let can_copy = terminal.selection_text().is_some();
             drop(terminal);
             let entries = [
-                Entry::Row(Row::command("copy", "Copy", Some("Ctrl+Shift+C".into()), can_copy)),
-                Entry::Row(Row::command("paste", "Paste", Some("Ctrl+Shift+V".into()), true)),
+                Entry::Row(Row::command(
+                    "copy",
+                    "Copy",
+                    Some("Ctrl+Shift+C".into()),
+                    can_copy,
+                )),
+                Entry::Row(Row::command(
+                    "paste",
+                    "Paste",
+                    Some("Ctrl+Shift+V".into()),
+                    true,
+                )),
             ];
             match menu::context_over(ui, id, opening, &entries).as_deref() {
                 Some("copy") => events.push(Intent {
