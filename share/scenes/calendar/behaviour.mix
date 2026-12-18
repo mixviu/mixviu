@@ -9,7 +9,7 @@ $state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, model: $
 
 fn marker_size($width)
   -- Leave room around the circle and cap it at the fixed week-row height.
-  return min(48, max(28, round(($width - 60) / 8)))
+  return min(48, max(28, round(($width - 20) / 10)))
 end
 
 fn sync_marker($hint = nil)

@@ -2027,7 +2027,7 @@ fn a_right_click_on_a_button_emits_its_context_event() {
 #[test]
 fn calendar_columns_fill_the_inner_width_at_each_panel_size() {
     let source = include_str!("../../../../share/scenes/calendar/scene.mix");
-    for (width, marker_size) in [(338, 35), (480, 48)] {
+    for (width, marker_size) in [(338, 32), (480, 46)] {
         let mut model: serde_json::Value = serde_json::from_str(include_str!(
             "../../../viud/tests/fixtures/scenes/calendar-leap.model.json"
         ))
