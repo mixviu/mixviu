@@ -595,8 +595,15 @@ impl FileChooser {
                         );
                         let selected =
                             self.selection.files.contains(&at) || self.selection.cursor == Some(at);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                ui.is_enabled(),
+                                selected,
+                                &entry.name,
+                            )
+                        });
                         let response = response
-                            .accessible_name(&entry.name)
                             .with_tooltip(entry.path.display().to_string());
                         collection::row_surface(ui, rect, selected, response.hovered());
                         let secondary = collection::row_ink(ui, selected, true);
@@ -1374,6 +1381,23 @@ mod tests {
         chooser.name = "message.md".into();
         chooser.entries = vec![entry("Reports", true), entry("notes.md", false)];
         chooser
+    }
+
+    #[test]
+    fn collection_review_file_rows_report_selected_state() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::Queryable;
+
+        let mut chooser = save_fixture();
+        chooser.selection.files.insert(1);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(|ui, chooser| { chooser.show(ui.ctx()); }, chooser);
+        h.run_steps(4);
+        for (label, selected) in [("Reports", Toggled::False), ("notes.md", Toggled::True)] {
+            let row = h.get_by_role_and_label(Role::Button, label);
+            assert_eq!(row.accesskit_node().toggled(), Some(selected), "{label}");
+        }
     }
 
     #[test]

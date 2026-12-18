@@ -2202,36 +2202,38 @@ impl Widgets {
                     .collect::<std::collections::HashSet<_>>();
                 if widget.kind == "table" {
                     let reversed = model["sorted"][id].as_bool().unwrap_or(false);
-                    let (rect, header) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), row_height),
-                        Sense::click(),
-                    );
+                    let (header_id, rect) =
+                        ui.allocate_space(Vec2::new(ui.available_width(), row_height));
                     let split = rect.right() - rect.width() / 3.0;
-                    let mut name = header.clone();
-                    name.rect.max.x = split;
-                    let mut size = header.clone();
-                    size.rect.min.x = split;
-                    let label = widget.properties["columns"][0].as_str().unwrap_or("");
-                    collection::header(ui, &name, label, false, Some(reversed), metrics, true);
-                    collection::header(
-                        ui,
-                        &size,
-                        widget.properties["columns"][1].as_str().unwrap_or(""),
-                        true,
-                        None,
-                        metrics,
-                        false,
-                    );
-                    header.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
-                    });
-                    self.remember(ui, &format!("{id}.sort"), &header);
-                    if header.clicked() {
-                        events.push(Intent {
-                            id: id.clone(),
-                            action: "sort".into(),
-                            value: json!(!reversed),
+                    let mut left = rect;
+                    left.max.x = split;
+                    let mut right = rect;
+                    right.min.x = split;
+                    for (column, (cell, key)) in
+                        [(left, "sort"), (right, "sort.size")].into_iter().enumerate()
+                    {
+                        let label = widget.properties["columns"][column].as_str().unwrap_or("");
+                        let header = ui.interact(cell, header_id.with(column), Sense::click());
+                        header.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
                         });
+                        self.remember(ui, &format!("{id}.{key}"), &header);
+                        collection::header(
+                            ui,
+                            &header,
+                            label,
+                            column == 1,
+                            (column == 0).then_some(reversed),
+                            metrics,
+                            column == 0,
+                        );
+                        if header.clicked() {
+                            events.push(Intent {
+                                id: id.clone(),
+                                action: "sort".into(),
+                                value: json!(!reversed),
+                            });
+                        }
                     }
                 }
                 let expanded = model["expanded"][id].as_bool().unwrap_or(true);
