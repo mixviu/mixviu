@@ -197,10 +197,9 @@ fn harness(sample: Sample, scheme: Scheme, mode: Mode) -> Harness<'static, Sampl
                 let rows = s.rows();
                 let label = |n: usize| format!("{n} messages");
                 let mut picked = None;
-                let mut menu = |ui: &mut egui::Ui, row: usize| {
-                    if ui.button("Archive").clicked() {
-                        picked = Some(row);
-                    }
+                let menu = toolkit::datatable::ContextMenu {
+                    entries: &|_| vec![toolkit::menu::Entry::Row(toolkit::menu::Row::command("archive", "Archive", None, true))],
+                    picked: &mut |row, _| picked = Some(row),
                 };
                 let events = DataTable::new("messages", &s.columns, &s.state)
                     .total(Total::Known(MESSAGES.len() as u64))
@@ -208,7 +207,7 @@ fn harness(sample: Sample, scheme: Scheme, mode: Mode) -> Harness<'static, Sampl
                     .page_sizes(&[5, 10, 25])
                     .pager(s.pages)
                     .empty_text("Nothing here")
-                    .context_menu(&mut menu)
+                    .context_menu(menu)
                     .draggable(&label)
                     .show(ui, &rows);
                 if let Some(row) = picked {

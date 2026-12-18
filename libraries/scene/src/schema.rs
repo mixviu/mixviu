@@ -204,7 +204,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
     ];
-    static BUTTON: [Port; 8] = [
+    static BUTTON: [Port; 9] = [
         pn("height", false, Some(0.0)),
         p("label", "string", true, None),
         p("icon", "string", false, None),
@@ -221,13 +221,14 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("on_click", "string", false, None),
         // A secondary (right) click: the `context` event kind.
         p("on_context", "string", false, None),
+        p("context_menu", "list", false, None),
     ];
     static TOGGLE: [Port; 3] = [
         p("value", "bool", true, None),
         p("label", "string", true, None),
         p("on_change", "string", false, None),
     ];
-    static LIST: [Port; 15] = [
+    static LIST: [Port; 16] = [
         p("rows", "list", true, None),
         p("row", "string", true, None),
         pn("row_height", true, Some(0.0)),
@@ -240,6 +241,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("on_click", "string", false, None),
         // A secondary (right) click: the `context` event kind.
         p("on_context", "string", false, None),
+        p("context_menu", "list", false, None),
         // No default: absence keeps the historical resolved document and the
         // renderer's vertical list.
         p("flow", "string", false, None),
@@ -432,6 +434,9 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
     // an object is accepted, bound or literal.
     if matches!(f, "row" | "column" | "button") {
         ports.push(p("tooltip", "object", false, None));
+    }
+    if matches!(f, "row" | "column") {
+        ports.push(p("context_menu", "list", false, None));
     }
     if matches!(f, "row" | "column") {
         ports.push(p("background_inset", "list", false, None));

@@ -23,6 +23,7 @@ The image integration uses the same revision and licence for `craft-cms`,
 
 ## Code imports
 
+- `crates/ui-contract/src/contract/overlay/placement.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/menu.rs`: point-anchored placement with viewport flipping, using the measured MixViu menu frame.
 - `crates/ui-widgets/src/controls/disclosure.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/geometry.rs`: submenu triangle proportions, stored in width and height order.
 - `crates/ui-contract/src/primitives/scroll_bar.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/geometry.rs`: scroll strip triangle proportions.
 

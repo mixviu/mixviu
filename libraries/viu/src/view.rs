@@ -1896,6 +1896,20 @@ impl SceneView {
         {
             response.rect.max.x = response.rect.min.x + constrained_width(node, width);
         }
+        if let Some(items) = node.ports.get("context_menu") {
+            let entries = crate::native_menu::context_entries(items, None);
+            let hit = ui.interact(
+                response.rect.intersect(ui.clip_rect()),
+                response.id.with("context-menu"),
+                Sense::click(),
+            );
+            if let Some(command) = toolkit::menu::context(ui, &hit, &entries) {
+                events.push(Event {
+                    command: command.into_owned(),
+                    body: json!({}),
+                });
+            }
+        }
         if node.family != "dock" {
             paint_outline(ui, node, response.rect);
         }

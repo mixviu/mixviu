@@ -1434,6 +1434,14 @@ pub fn context_rows(ctx: &Context, owner: Id) -> Vec<(Cow<'static, str>, Rect)> 
         .map_or_else(Vec::new, |state| state.context_rows)
 }
 
+pub fn context_is_open(ctx: &Context, owner: Id) -> bool {
+    let key = state_id(ctx);
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data(|d| d.get_temp::<State>(key))
+        .and_then(|state| state.context)
+        .is_some_and(|(id, _, seen)| id == owner && frame.saturating_sub(seen) <= 1)
+}
+
 /// Draw an externally triggered context menu in viewport coordinates.
 pub fn context_at(ui: &mut Ui, menu: &Menu, anchor: Pos2, opening: bool) -> Option<Cow<'static, str>> {
     if opening {
@@ -1450,6 +1458,8 @@ pub fn context_at(ui: &mut Ui, menu: &Menu, anchor: Pos2, opening: bool) -> Opti
         .map(|(id, _)| id)
 }
 
+// Adapted from craft-libs crates/ui-contract/src/contract/overlay/placement.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
 fn context_origin(point: Pos2, size: Vec2, bounds: Rect) -> Pos2 {
     fn axis(point: f32, size: f32, min: f32, max: f32) -> f32 {
         let opposite = point - size;
@@ -1462,9 +1472,51 @@ fn context_origin(point: Pos2, size: Vec2, bounds: Rect) -> Pos2 {
     )
 }
 
+#[test]
+fn pointer_menu_starts_at_click_or_flips_across_it() {
+    let screen = Rect::from_min_size(pos2(10.0, 20.0), vec2(300.0, 240.0));
+    let size = vec2(120.0, 80.0);
+    assert_eq!(context_origin(pos2(50.0, 40.0), size, screen), pos2(50.0, 40.0));
+    assert_eq!(context_origin(pos2(300.0, 250.0), size, screen), pos2(180.0, 170.0));
+    assert_eq!(context_origin(pos2(150.0, 130.0), screen.size(), screen), screen.min);
+}
+
+pub(crate) fn window_commands(
+    ui: &Ui,
+    labels: Vec<String>,
+    selected: &mut usize,
+) -> (Rect, Option<usize>) {
+    let ctx = ui.ctx();
+    let chrome = Chrome::of(ctx);
+    let menus = [Menu {
+        title: String::new(),
+        entries: labels.into_iter().map(|label| Entry::Row(Row::command("window", label, None, true))).collect(),
+    }];
+    let mut nav = Nav::default();
+    nav.open(0);
+    nav.just_opened[0] = false;
+    nav.highlight[0] = Some(*selected);
+    let layout = Layout::new(ui, &chrome, &menus[0].entries, chrome.metrics.menu_min_width);
+    let origin = ctx.content_rect().left_top() + vec2(chrome.metrics.menu_title_padding.x, chrome.metrics.title_bar_height);
+    let rect = anchored_content_rect(ui, Rect::from_min_size(origin, Vec2::ZERO), layout.size);
+    let content = (rect.size() - Frame::menu(ui.style()).total_margin().sum()).max(Vec2::ZERO);
+    let shown = show_level(ctx, &chrome, 0, &menus[0].entries, &layout, rect, &mut nav, &menus, View {
+        scroll_strips: true,
+        max_height: content.y,
+        max_width: Some(content.x),
+        moved: ctx.input(|i| i.pointer.delta() != Vec2::ZERO),
+        keyed: true,
+        deeper: None,
+    }, None);
+    *selected = nav.highlight[0].unwrap_or(*selected);
+    let picked = shown.activated.or_else(|| shown.under.filter(|_| ctx.input(|i| i.pointer.primary_clicked())));
+    (shown.frame, picked)
+}
+
 /// Number of menu levels painted in the last pass.
 pub fn painted_levels(ctx: &Context) -> usize {
-    ctx.data(|data| data.get_temp::<State>(state_id(ctx)))
+    let key = state_id(ctx);
+    ctx.data(|data| data.get_temp::<State>(key))
         .map_or(0, |state| state.frames.len())
 }
 

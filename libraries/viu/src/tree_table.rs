@@ -942,7 +942,10 @@ fn context(
     geometry: &mut BTreeMap<String, Rect>,
     events: &mut Vec<Intent>,
 ) {
-    let entries = context_entries(items);
+    if !response.secondary_clicked() && !toolkit::menu::context_is_open(ui.ctx(), response.id) {
+        return;
+    }
+    let entries = crate::native_menu::context_entries(items, None);
     let picked = toolkit::menu::context(ui, response, &entries);
     for (command, rect) in toolkit::menu::context_rows(ui.ctx(), response.id) {
         geometry.insert(format!("{id}.context.{command}"), rect);
@@ -950,24 +953,6 @@ fn context(
     if let Some(command) = picked {
         emit(events, id, "command", json!({"command":command,"key":key}));
     }
-}
-
-fn context_entries(items: &Value) -> Vec<toolkit::menu::Entry> {
-    use toolkit::menu::{Entry, Row};
-    items.as_array().into_iter().flatten().map(|item| {
-        if item["separator"] == true {
-            Entry::Separator
-        } else {
-            Entry::Row(Row {
-                id: item["id"].as_str().map(|id| id.to_owned().into()),
-                label: text(item, "label").into(),
-                shortcut: item["shortcut"].as_str().map(str::to_owned),
-                enabled: item["enabled"] == true,
-                checked: item["checked"].as_bool(),
-                children: context_entries(&item["children"]),
-            })
-        }
-    }).collect()
 }
 
 pub(crate) fn draw(

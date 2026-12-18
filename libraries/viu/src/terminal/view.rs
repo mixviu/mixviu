@@ -1824,33 +1824,29 @@ impl Views {
         let response = self.draw_leaf(ui, widget, value, sessions, events);
         for placed in &self.placements {
             use toolkit::menu::{self, Entry, Row};
+            let id = placed.id.with("context");
+            let at = ui.input(|i| i.pointer.secondary_clicked().then(|| i.pointer.interact_pos()).flatten())
+                .filter(|at| placed.area.contains(*at) && ui.ctx().layer_id_at(*at) == Some(ui.layer_id()));
+            if at.is_none() && !menu::context_is_open(ui.ctx(), id) {
+                continue;
+            }
             let Ok(terminal) = sessions.get(&placed.handle) else {
                 continue;
             };
             let terminal = terminal.lock().unwrap();
-            let opening = ui.input(|i| {
-                (i.pointer.secondary_clicked() && (i.modifiers.shift || !terminal.mouse_reporting()))
-                    .then(|| i.pointer.interact_pos())
-                    .flatten()
-            }).filter(|at| {
-                placed.area.contains(*at) && ui.ctx().layer_id_at(*at) == Some(ui.layer_id())
-            });
-            let selection = terminal.selection_text();
+            let opening = at.filter(|_| ui.input(|i| i.modifiers.shift) || !terminal.mouse_reporting());
+            let can_copy = terminal.selection_text().is_some();
             drop(terminal);
             let entries = [
-                Entry::Row(Row::command("copy", "Copy", Some("Ctrl+Shift+C".into()), selection.is_some())),
+                Entry::Row(Row::command("copy", "Copy", Some("Ctrl+Shift+C".into()), can_copy)),
                 Entry::Row(Row::command("paste", "Paste", Some("Ctrl+Shift+V".into()), true)),
             ];
-            match menu::context_over(ui, placed.id.with("context"), opening, &entries).as_deref() {
-                Some("copy") => {
-                    if let Some(text) = selection {
-                        events.push(Intent {
-                            id: widget.id.clone(),
-                            action: "selection".into(),
-                            value: json!({"text":text,"primary":false}),
-                        });
-                    }
-                }
+            match menu::context_over(ui, id, opening, &entries).as_deref() {
+                Some("copy") => events.push(Intent {
+                    id: widget.id.clone(),
+                    action: "clipboard".into(),
+                    value: json!({"kind":"copy","handle":placed.handle}),
+                }),
                 Some("paste") => events.push(Intent {
                     id: widget.id.clone(),
                     action: "clipboard".into(),

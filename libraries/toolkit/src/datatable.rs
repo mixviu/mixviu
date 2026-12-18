@@ -267,7 +267,10 @@ pub struct Everything {
 }
 
 /// Draws a row's context menu: given the menu's `Ui` and the row's index.
-pub type ContextMenu<'a> = &'a mut dyn FnMut(&mut Ui, usize);
+pub struct ContextMenu<'a> {
+    pub entries: &'a dyn Fn(usize) -> Vec<crate::menu::Entry>,
+    pub picked: &'a mut dyn FnMut(usize, &str),
+}
 
 impl<'a> DataTable<'a> {
     /// The table with target id `id` (its egui id, focus target and
@@ -643,8 +646,18 @@ impl<'a> DataTable<'a> {
                             key: key.clone(),
                         });
                     }
-                    if let Some(menu) = context.as_mut() {
-                        response.context_menu(|ui| (*menu)(ui, index));
+                    if let Some(menu) = context.as_mut()
+                        && (response.secondary_clicked() || crate::menu::context_is_open(&response.ctx, response.id))
+                    {
+                        let ctx = response.ctx.clone();
+                        let mut menu_ui = Ui::new(
+                            ctx.clone(),
+                            response.id.with("context-ui"),
+                            egui::UiBuilder::new().layer_id(response.layer_id).max_rect(ctx.content_rect()),
+                        );
+                        if let Some(command) = crate::menu::context(&mut menu_ui, &response, &(menu.entries)(index)) {
+                            (menu.picked)(index, &command);
+                        }
                     }
                     if self.drag.is_some() && response.drag_started() {
                         let keys = self.state.drag_keys(key, keys);

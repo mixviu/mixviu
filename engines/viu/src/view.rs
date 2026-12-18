@@ -224,6 +224,7 @@ pub enum SceneMessage {
     Event(String, String, Value),
     /// A secondary (right) click on a node with `on_context`.
     Context(Arc<Route>),
+    Menu(Arc<Route>, egui::Pos2, Vec<toolkit::menu::Entry>),
     Toggle(Arc<Route>, String, bool),
     Input(Arc<Route>, String, String),
     Submit(Arc<Route>, String),
@@ -703,6 +704,7 @@ impl SceneUi {
             SceneMessage::Event(..)
             | SceneMessage::Click(_)
             | SceneMessage::Context(_)
+            | SceneMessage::Menu(..)
             | SceneMessage::Submit(..)
             | SceneMessage::Close
             | SceneMessage::EscapeEdge
@@ -727,6 +729,7 @@ pub fn event_of(message: &SceneMessage) -> Option<(&str, &str, Value)> {
         | SceneMessage::Appearance(_)
         | SceneMessage::Close
         | SceneMessage::EscapeEdge
+        | SceneMessage::Menu(..)
         | SceneMessage::EdgeFocus(_)
         | SceneMessage::Tooltip(_)
         | SceneMessage::ForgetTip => None,
