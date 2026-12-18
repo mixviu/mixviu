@@ -155,16 +155,14 @@ fn icon_path($name)
   return $state.icons[$name]
 end
 
--- The launcher mark, by the panel's lookup (models.mix LAUNCHER_ICONS).
+-- The launcher mark, as the panel resolves it (panel/behaviour.mix
+-- resolve_icons): the optional system-theme start-here-kde, else the embedded
+-- Alien Cyclops brand. The theme's dev.mix entry is not consulted, so the top
+-- bar shows the same mark as the bottom panel's launcher (Mark, 2026-12-18).
 fn launcher_themed()
-  for each $l in $models.LAUNCHER_ICONS
-    if not has_key($state.themed, $l.key) then
-      $path = ""
-      for each $name in $l.names
-        if $path == "" then $path = apps_icon($name, $models.LAUNCHER_ICON_SIZE) end
-      end
-      $state.themed[$l.key] = $path
-    end
+  if not has_key($state.themed, "start-here") then
+    $state.themed["start-here"] = "brand:cyclops"
+    $state.themed["start-here-kde"] = apps_icon("start-here-kde", $models.LAUNCHER_ICON_SIZE)
   end
   return $state.themed
 end
