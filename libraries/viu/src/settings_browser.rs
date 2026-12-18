@@ -3566,7 +3566,10 @@ mod choice_control_tests {
                 let output = ctx.run_ui(egui::RawInput::default(), |ui| {
                     ui.visuals_mut().disabled_alpha = 1.0;
                     ui.add_enabled_ui(enabled, |ui| {
-                        assert_eq!(cosmic_switch(ui, on, &look, "Automatic time").enabled(), enabled);
+                        assert_eq!(
+                            cosmic_switch(ui, on, &look, "Automatic time").enabled(),
+                            enabled
+                        );
                     });
                 });
                 assert!(output.shapes.iter().any(|shape| matches!(
@@ -3597,13 +3600,23 @@ mod choice_control_tests {
         let side = toolkit::toggle::box_of(&ctx);
         let frame = |input| {
             let mut events = Vec::new();
-            let output = ctx.run_ui(egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
-                events: input,
-                ..Default::default()
-            }, |ui| {
-                draw_row(ui, "browser", &row, &look, &mut BTreeMap::new(), &mut events);
-            });
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+                    events: input,
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_row(
+                        ui,
+                        "browser",
+                        &row,
+                        &look,
+                        &mut BTreeMap::new(),
+                        &mut events,
+                    );
+                },
+            );
             let mark = output.shapes.iter().find_map(|shape| match &shape.shape {
                 egui::Shape::Rect(rect) if rect.rect.width() == side && rect.fill == look.field => {
                     Some(rect.rect.center())
@@ -3626,19 +3639,26 @@ mod choice_control_tests {
             assert_eq!(events[0].value, json!({"row":"numlock","value":"off"}));
         };
         let (_, mark, label) = frame(Vec::new());
-        let key = |key| [true, false].map(|pressed| egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }).to_vec();
+        let key = |key| {
+            [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec()
+        };
         for _ in 0..2 {
             assert!(frame(key(egui::Key::Tab)).0.is_empty());
         }
         assert_edit(frame(key(egui::Key::Space)).0);
 
-        for pos in [mark.expect("unselected mark painted"), label.expect("choice label painted")] {
+        for pos in [
+            mark.expect("unselected mark painted"),
+            label.expect("choice label painted"),
+        ] {
             let button = |pressed| egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,

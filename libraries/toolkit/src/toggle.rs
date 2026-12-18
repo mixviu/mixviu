@@ -93,8 +93,7 @@ fn paint_label(
 ) {
     if let Some(galley) = galley {
         let at = pos2(
-            control.right()
-                + Chrome::of(painter.ctx()).style.toggle_label_gap as f32,
+            control.right() + Chrome::of(painter.ctx()).style.toggle_label_gap as f32,
             control.center().y - galley.size().y / 2.0,
         );
         painter.galley(at.round_to_pixels(painter.pixels_per_point()), galley, ink);
@@ -192,7 +191,12 @@ pub fn radio(ui: &mut Ui, selected: bool, label: &str) -> Response {
     let (mark, response, galley) = row(ui, Vec2::splat(side), label, selected, Role::RadioButton);
     paint_radio(ui, mark, &response, selected, None);
     let chrome = Chrome::of(ui.ctx());
-    paint_label(&choice_painter(ui, &response, &chrome), mark, galley, chrome.palette.text);
+    paint_label(
+        &choice_painter(ui, &response, &chrome),
+        mark,
+        galley,
+        chrome.palette.text,
+    );
     response
 }
 
@@ -224,7 +228,11 @@ pub fn paint_radio(
         dot: crate::style::token_colour(chrome.style.toggle_mark),
     });
     let radius = mark.height() / 2.0;
-    let fill = if selected { appearance.selected } else { appearance.well };
+    let fill = if selected {
+        appearance.selected
+    } else {
+        appearance.well
+    };
     let outline = if response.hovered() {
         appearance.hover
     } else {
@@ -509,9 +517,16 @@ mod tests {
                 radio(ui, true, "");
             });
         });
-        assert_eq!(output.shapes.iter().filter(|shape| matches!(
-            &shape.shape, egui::Shape::Rect(rect) if rect.fill == fill
-        )).count(), 2);
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .filter(|shape| matches!(
+                    &shape.shape, egui::Shape::Rect(rect) if rect.fill == fill
+                ))
+                .count(),
+            2
+        );
         assert!(output.shapes.iter().any(|shape| matches!(
             &shape.shape, egui::Shape::Path(path)
                 if matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(colour) if *colour == ink)
