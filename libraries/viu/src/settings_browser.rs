@@ -3242,13 +3242,15 @@ fn cosmic_slider(
         slider.step(span / 20.0)
     };
     let response = ui.add(slider);
-    if response.dragged() {
+    // The slider follows the pointer on press, before egui classifies the
+    // gesture as a click or drag. Keep that preview local until release.
+    if response.dragged() || response.is_pointer_button_down_on() {
         ui.data_mut(|d| d.insert_temp(id, next));
-    } else if response.drag_stopped() || response.changed() {
+    } else {
         ui.data_mut(|d| d.remove::<f64>(id));
-        out = Some(next);
-    } else if !response.enabled() {
-        ui.data_mut(|d| d.remove::<f64>(id));
+        if response.drag_stopped() || response.clicked() || response.changed() {
+            out = Some(next);
+        }
     }
     if rtl {
         if let Some(start) = start {
@@ -3531,6 +3533,53 @@ fn cosmic_icon_button(
     focus_ring(ui, &response, rect, look.r_xl, look);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     response
+}
+
+#[cfg(test)]
+#[test]
+fn settings_slider_commits_on_release() {
+    let ctx = egui::Context::default();
+    let theme = toolkit::Theme::embedded();
+    crate::appearance::install_theme(&ctx, &theme).unwrap();
+    let look = Look::of(&theme, &Value::Null);
+    let mut target = egui::Pos2::ZERO;
+    let mut frame = |events| {
+        let mut change = None;
+        let raw = egui::RawInput {
+            events,
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            target = ui.cursor().min + vec2(ui.available_width() * 0.75, 12.0);
+            change = cosmic_slider(
+                ui,
+                ("browser", "repeat-delay"),
+                25.0,
+                (0.0, 100.0),
+                1.0,
+                false,
+                None,
+                None,
+                "Repeat delay",
+                &look,
+            );
+        });
+        output.drop_without_applying_deltas();
+        (target, change)
+    };
+    let (target, _) = frame(Vec::new());
+    frame(vec![egui::Event::PointerMoved(target)]);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: target,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert_eq!(frame(vec![button(true)]).1, None);
+    let (_, committed) = frame(vec![button(false)]);
+    assert!(committed.is_some_and(|value| value > 25.0));
+    assert_eq!(frame(Vec::new()).1, None);
 }
 
 #[cfg(test)]
