@@ -134,11 +134,12 @@ fn topbar_apps($themed)
 end
 
 fn topbar_bus_activity($activity)
-  $levels = {idle: {label: "idle", color: "panel.muted"},
-    low: {label: "active", color: "panel.accent-fill"},
-    busy: {label: "busy", color: "panel.accent"}}
+  $levels = {idle: {label: "idle", color: "panel.muted", opacity: 0.55, pulse_hz: 0},
+    low: {label: "active", color: "panel.accent", opacity: 1, pulse_hz: 0.75},
+    busy: {label: "busy", color: "panel.danger", opacity: 1, pulse_hz: 3}}
   $level = $levels[$activity.level ?? "idle"] ?? $levels.idle
-  return {color: $level.color, tip: {title: "Bus: " .. $level.label .. " (" .. to_string($activity.rate ?? 0) .. " msg/s)"}}
+  return {color: $level.color, opacity: $level.opacity, pulse_hz: $level.pulse_hz,
+    tip: {title: "Bus: " .. $level.label .. " (" .. to_string($activity.rate ?? 0) .. " msg/s)"}}
 end
 
 -- A top bar power button. $p: {label, icon (a path or ""), desk, vt, left
