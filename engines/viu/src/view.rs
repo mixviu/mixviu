@@ -597,14 +597,9 @@ impl SceneUi {
     /// pass applies it. Whether the field was there.
     pub fn focus_field(&self, ctx: &egui::Context, id: &str) -> bool {
         let drawn = self.layout.nodes.contains_key(id)
-            && self
-                .content
-                .tree
-                .nodes
-                .get(id)
-                .is_some_and(|node| {
-                    node.family == "field" && node.ports.get("enabled") != Some(&Value::Bool(false))
-                });
+            && self.content.tree.nodes.get(id).is_some_and(|node| {
+                node.family == "field" && node.ports.get("enabled") != Some(&Value::Bool(false))
+            });
         if drawn {
             ctx.memory_mut(|memory| memory.request_focus(field_id(id)));
         }

@@ -330,14 +330,18 @@ next: {widget:\"text\", text:\"Next row\"}\n```\n";
         for (id, height, next) in [("single", single, "multi"), ("multi", multi, "next")] {
             let reserved = scene.layout.nodes[id];
             assert_eq!(reserved.height(), height, "{id} at {scale}");
-            let painted = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect)
-                    if rect.rect.min == reserved.min && rect.stroke.width > 0.0 =>
-                {
-                    Some(rect.rect)
-                }
-                _ => None,
-            }).expect("field border was painted");
+            let painted = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect)
+                        if rect.rect.min == reserved.min && rect.stroke.width > 0.0 =>
+                    {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .expect("field border was painted");
             assert_eq!(painted, reserved, "{id} at {scale}");
             assert!(painted.bottom() <= scene.layout.nodes[next].top());
         }
@@ -358,17 +362,34 @@ enabled: {widget:\"field\", value:\"On\", on_change:\"change\"}\n```\n";
         native.setup(&ctx);
         let mut draw = |events| {
             let mut edited = false;
-            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-                if library {
-                    edited = view.show(ui).iter().any(|event| event.command == "change");
-                } else {
-                    let mut events = Vec::new();
-                    native.show(ui, &mut events);
-                    edited = events.iter().any(|event| matches!(event, SceneMessage::Input(..)));
-                }
-            }).drop_without_applying_deltas();
-            let rects = if library { &view.geometry } else { &native.layout.nodes };
-            (edited, rects["disabled"].center(), rects["enabled"].center())
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if library {
+                        edited = view.show(ui).iter().any(|event| event.command == "change");
+                    } else {
+                        let mut events = Vec::new();
+                        native.show(ui, &mut events);
+                        edited = events
+                            .iter()
+                            .any(|event| matches!(event, SceneMessage::Input(..)));
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+            let rects = if library {
+                &view.geometry
+            } else {
+                &native.layout.nodes
+            };
+            (
+                edited,
+                rects["disabled"].center(),
+                rects["enabled"].center(),
+            )
         };
         let (_, disabled, enabled) = draw(vec![]);
         for (pos, can_edit) in [(disabled, false), (enabled, true)] {

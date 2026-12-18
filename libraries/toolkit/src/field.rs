@@ -574,7 +574,11 @@ impl TextField<'_> {
         ui.spacing_mut().extra_text_line_spacing = line_height - row_height;
         ui.visuals_mut().text_cursor.stroke.width = tokens::CARET_WIDTH;
         let mut output = edit
-            .hint_text(egui::RichText::new(&self.hint).font(font.clone()).line_height(Some(line_height)))
+            .hint_text(
+                egui::RichText::new(&self.hint)
+                    .font(font.clone())
+                    .line_height(Some(line_height)),
+            )
             .font(font)
             .desired_width(self.width)
             .password(self.password)
