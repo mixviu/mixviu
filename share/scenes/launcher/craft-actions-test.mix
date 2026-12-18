@@ -19,19 +19,21 @@ check(contains(model().status,"exit 127"),"loader failure after spawn stays visi
 check($calls.rows[len($calls.rows)-1].command=="notify.send","post-spawn failure surfaces a toast when panel is closed")
 $calls.rows=[]
 ui_details({args:{item:{id:"craft:photocraft"}}})
-check(len($calls.rows)==0 and not model().sel.hidden,"Details selects without launching")
-check(model().sel.update=="Update to 2.0" and not model().sel.remove_hidden and not model().sel.libs_hidden,"moved update, remove and missing-library details")
+$row = model().rows[0]
+check(len($calls.rows)==0 and $row.open and $row.remove,"selection reveals only the selected row actions")
+check($row.update=="Update to 2.0" and contains($row.tip,"libExample.so"),"update and missing-library tooltips")
+check(not model().rows[1].open and not model().rows[1].remove,"unselected row has no extra actions")
 ui_row_action({args:{item:{id:"craft:photocraft"}}})
 check(deep_eq($calls.rows[0],{target:"fixture-releases",command:"releases.update",args:{apps:["photocraft"]}}),"update routed to releasesd")
 $calls.rows=[]
-ui_remove({args:{}})
+ui_remove({args:{item:{id:"craft:photocraft"}}})
 check($calls.rows[0].command=="releases.remove" and $calls.rows[0].args.app=="photocraft","remove routed to releasesd")
 $calls.rows=[]
 ui_pick({args:{item:{id:"craft:vectorcraft"}}})
-check(len($calls.rows)==0 and model().sel.primary_hidden,"available row does not install until icon click")
+check(len($calls.rows)==0 and not model().rows[1].open and not model().rows[1].remove,"available row does not install until icon click")
 $state.selected=""
 ui_row_action({args:{item:{id:"craft:vectorcraft"}}})
-check(model().sel.hidden,"icon installation keeps Details closed")
+check(not model().rows[1].open and not model().rows[1].remove,"icon installation adds no selected actions")
 check(deep_eq($calls.rows[0],{target:"fixture-releases",command:"releases.install",args:{app:"vectorcraft"}}),"install routed to releases.install")
 check(any($calls.models,fn($m)=any($m.rows,fn($row)=$row.cells[8]=="extracting…")),"release progress rendered during install")
 check(model().status=="Installed vectorcraft","completion survives refresh")
@@ -55,5 +57,5 @@ ui_pick({args:{item:{id:"craft:vectorcraft"}}})
 check(not $calls.last.ok and len($calls.rows)==0,"stale filtered row cannot launch or install")
 ui_launch_first({args:{}})
 check(not $calls.last.ok and len($calls.rows)==0,"Enter cannot use the previous query result")
-print("PASS row launch, separate details, releases install/update/remove, progress, failure and stale search")
+print("PASS row actions, releases install/update/remove, progress, failure and stale search")
 ')

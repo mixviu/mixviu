@@ -41,6 +41,9 @@ impl Lengths {
             ("options_height", style.options_bar),
             ("tools_width", style.tool_bar),
             ("bar_inset", style.bars_bar_inset),
+            // Edge panels keep the Notifications card spacing at every density.
+            ("panel_card_inset", 16.0),
+            ("panel_card_gap", 6.0),
         ] {
             values.insert(name.into(), value);
         }
