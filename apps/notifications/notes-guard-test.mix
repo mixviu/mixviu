@@ -71,7 +71,7 @@ check($model.rows[0].cells[1] == "Question" and $model.rows[0].cells[2] == "one\
 check($model.rows[0].shown[3] and $model.rows[0].labels[3] == "Confirm: D", "four buttons and own confirm label")
 $question.outcome = {kind: "dismissed"}
 $model = $m.notes([$question])
-check($model.history[0].cells[2] == "one\ntwo & three" and not $model.history[0].shown[0], "history keeps body without buttons")
+check($model.rows[0].cells[2] == "one\ntwo & three" and not $model.rows[0].shown[0], "a settled note keeps its body without buttons")
 $question.outcome = nil
 $listing = [$question]
 $state = {ready: true, sequence: 0, notes: [], snapshot: "", rendered: "", armed: nil, arm_token: 0, live: false, panel_visible: false, settle_until: 0, offset: 0}
