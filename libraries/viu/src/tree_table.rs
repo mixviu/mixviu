@@ -300,26 +300,39 @@ mod numeric_state_tests {
 
     #[test]
     fn collection_review_busy_table_does_not_paint_empty_text() {
+        let ctx = egui::Context::default();
         let widget = Widget::new("files", "tree-table", "", json!({}));
         for busy in [true, false] {
             let value = json!({"columns":[{"id":"name","label":"Name"}],
                 "rows":[],"empty":"Test empty message","busy":busy});
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+            });
             let painted = out.shapes.iter().any(|shape| {
                 matches!(&shape.shape,
                 egui::Shape::Text(text) if text.galley.job.text == "Test empty message")
+            });
             assert_eq!(painted, !busy);
             out.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn collection_review_drop_outline_uses_menu_highlight_ink() {
+        let ctx = egui::Context::default();
         toolkit::install(&ctx, &toolkit::Theme::embedded());
         let chrome = toolkit::chrome::Chrome::of(&ctx);
         let expected = chrome.palette.menu_highlight_text;
+        let widget = Widget::new("files", "tree-table", "", json!({}));
         let value = json!({
             "columns":[{"id":"name","label":"Name"}],
             "rows":[{"key":"folder","cells":["Folder"],"branch":true}]
+        });
         let mut geometry = BTreeMap::new();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             draw(ui, &widget, &value, &mut geometry, &mut Vec::new());
+        })
+        .drop_without_applying_deltas();
         let row = geometry["files.key.folder"];
         let input = egui::RawInput {
             events: vec![egui::Event::PointerMoved(row.center())],
@@ -333,10 +346,18 @@ mod numeric_state_tests {
                     keys: vec!["file".into()],
                     label: "File".into(),
                 },
+            );
+            draw(ui, &widget, &value, &mut geometry, &mut Vec::new());
+        });
         assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Rect(shape) if shape.rect == row.shrink(1.0)
                 && shape.stroke.color == expected)));
+        out.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn collection_review_column_cache_remeasures_after_density_change() {
+        let ctx = egui::Context::default();
         let value = json!({"columns":[{"label":"Name"},{"label":"Metadata column"}],
             "rows":[{"cells":["Name","Sample metadata"]}]});
         let mut compact = 0.0;
@@ -348,6 +369,8 @@ mod numeric_state_tests {
                         density,
                         ..Default::default()
                     }),
+                );
+            }
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 WIDTH_LAYOUTS.set(0);
                 let width = widths(ui, "files", &value, 1.0)[1];
@@ -359,8 +382,14 @@ mod numeric_state_tests {
                 }
             })
             .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn tree_table_context_requires_explicit_enablement() {
         use egui_kittest::kittest::{NodeT, Queryable};
+
+        let value = json!({
             "columns": [{"id": "name", "label": "Name"}],
             "rows": [{"key": "file", "cells": ["File row"]}],
             "context": [
@@ -369,6 +398,7 @@ mod numeric_state_tests {
                 {"id": "invalid", "label": "String enabled", "enabled": "true"},
                 {"id": "enabled", "label": "Explicitly enabled", "enabled": true}
             ]
+        });
         let widget = Widget::new("file-table", "tree-table", "", json!({}));
         let mut harness = egui_kittest::Harness::builder()
             .with_size(vec2(500.0, 300.0))
@@ -377,7 +407,9 @@ mod numeric_state_tests {
                     if *ready {
                         draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
                     }
+                },
                 false,
+            );
         toolkit::install(&harness.ctx, &toolkit::Theme::embedded());
         *harness.state_mut() = true;
         harness.run_steps(3);
@@ -389,9 +421,15 @@ mod numeric_state_tests {
                 button: egui::PointerButton::Secondary,
                 pressed,
                 modifiers: egui::Modifiers::NONE,
+            });
             harness.run();
+        }
         for label in ["Missing enabled", "Explicitly disabled", "String enabled"] {
+            assert!(
                 harness.get_by_label(label).accesskit_node().is_disabled(),
+                "{label}"
+            );
+        }
         assert!(
             !harness
                 .get_by_label("Explicitly enabled")
