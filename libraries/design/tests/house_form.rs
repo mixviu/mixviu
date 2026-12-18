@@ -88,7 +88,8 @@ fn house_form_dump_is_byte_equal_to_main_tokens() {
                 old_style.scroll_track_alpha_hot = new_style.scroll_track_alpha_hot;
                 old_style.scroll_track_alpha_active = new_style.scroll_track_alpha_active;
                 // Retired styles get this token from compatibility; the house form authors it.
-                old.defaulted.retain(|path, _| !path.ends_with(".menu_radius"));
+                old.defaulted
+                    .retain(|path, _| !path.ends_with(".menu_radius"));
                 let old_dump = format!("{old:#?}\n{old_tables}").into_bytes();
                 let new_dump = format!("{new:#?}\n{new_tables}").into_bytes();
                 assert_eq!(old_dump, new_dump, "{scheme:?}/{mode:?}/{contrast:?}");
