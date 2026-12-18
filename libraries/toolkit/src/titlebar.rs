@@ -739,12 +739,17 @@ fn menus<S>(
 }
 
 fn menu_button_at(ui: &mut Ui, rect: Rect) -> Option<Rect> {
+    let size = Chrome::of(ui.ctx()).style.icon_button as f32;
     let mut cell = ui.new_child(
         UiBuilder::new()
             .max_rect(rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let response = cell.add(IconButton::new(Icon::Menu).tooltip(label("window-menu")));
+    let response = cell.add(
+        IconButton::new(Icon::Menu)
+            .size(size)
+            .tooltip(label("window-menu")),
+    );
     if (response.hovered() && ui.input(|i| i.pointer.primary_pressed()))
         || (response.clicked() && !response.clicked_by(egui::PointerButton::Primary))
     {

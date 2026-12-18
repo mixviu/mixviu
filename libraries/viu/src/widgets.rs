@@ -258,6 +258,37 @@ impl Widget {
             .fold(0.0, f32::max);
         minimum.max(longest + ui.spacing().icon_spacing + ui.spacing().icon_width)
     }
+
+    fn push_button(&self) -> toolkit::button::PushButton {
+        use toolkit::button::PushButton;
+
+        let button = if self.properties["style"] == "primary" {
+            PushButton::primary(self.text("text"))
+        } else {
+            PushButton::secondary(self.text("text"))
+        }
+        .control_size(self.button_size());
+        match crate::icons::Icon::from_name(self.text("icon")) {
+            Some(icon) => button.icon(icon),
+            None => button,
+        }
+    }
+
+    fn button_size(&self) -> design::ButtonSize {
+        design::ButtonSize::ALL
+            .into_iter()
+            .find(|size| size.name() == self.text("button_size"))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn button_width(&self, ui: &egui::Ui) -> f32 {
+        if self.text("style") == "icon" {
+            design::family::button::ButtonGeometry::for_size(self.button_size()).height
+        } else {
+            self.push_button().width(ui)
+        }
+    }
+
     /// Untruncated native label width, using exactly the same typography as
     /// drawing. Containers choose whether and how this preferred size shrinks.
     pub fn intrinsic_width(&self, ui: &egui::Ui, model: &Value) -> Result<f32, String> {
@@ -419,21 +450,8 @@ impl Widget {
             return Ok(n as f32 * chrome.style.icon_button as f32
                 + n.saturating_sub(1) as f32 * chrome.style.title_control_spacing as f32);
         }
-        if self.kind == "button" && self.text("style") == "icon" {
-            return Ok(toolkit::button::icon_button_of(ui.ctx()));
-        }
-        if self.kind == "button" && ["primary", "secondary"].contains(&self.text("style")) {
-            let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-            let font = toolkit::fonts::bound(
-                ui.ctx(),
-                toolkit::fonts::medium(chrome.style.push_label_size as f32),
-            );
-            return Ok(ui
-                .painter()
-                .layout_no_wrap(self.text("text").into(), font, Color32::PLACEHOLDER)
-                .size()
-                .x
-                + chrome.style.button_push_padding as f32);
+        if self.kind == "button" {
+            return Ok(self.button_width(ui));
         }
         if self.kind != "label" {
             return Err("intrinsic text width requires a label".into());
@@ -1689,39 +1707,19 @@ impl Widgets {
                 }
             }
             "button" => {
-                let start = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
+                use toolkit::button::IconButton;
                 let r = if widget.properties["style"] == "icon" {
                     ui.add(
-                        toolkit::button::IconButton::new(
+                        IconButton::new(
                             crate::icons::Icon::from_name(widget.text("icon"))
                                 .expect("validated icon"),
                         )
+                        .control_size(widget.button_size())
                         .tooltip(&widget.label),
                     )
-                } else if widget.properties["style"] == "primary" {
-                    ui.add(toolkit::button::PushButton::primary(widget.text("text")))
-                } else if widget.properties["style"] == "secondary" {
-                    ui.add(toolkit::button::PushButton::secondary(widget.text("text")))
                 } else {
-                    icon_button(ui, widget.text("icon"), widget.text("text"), false)
+                    ui.add(widget.push_button())
                 };
-                // PushButton already paints its own 90 ms travel; avoid applying it twice.
-                if widget.properties["style"] != "primary"
-                    && widget.properties["style"] != "secondary"
-                {
-                    let travel = toolkit::scene_motion::scalar(
-                        ui.ctx(),
-                        r.id.with("press"),
-                        if r.is_pointer_button_down_on() {
-                            1.0
-                        } else {
-                            0.0
-                        },
-                        90.,
-                        ui.style().animation_time != 0.0,
-                    );
-                    toolkit::scene_motion::visual(ui, start, r.rect, 1., [0., f64::from(travel)]);
-                }
                 let r = if let Some(tip) = widget.properties["tooltip"].as_str() {
                     let shortcut = widget.properties["shortcut"]
                         .as_str()

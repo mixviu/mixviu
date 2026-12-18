@@ -48,7 +48,7 @@ w_hs_t: {"color":"= $model.edit.handshake_color","size":12,"text":"= $model.edit
 w_pub_l: {"color":"panel.muted","hidden":"= not $model.edit.has_pubkey","size":11,"text":"= $model.edit.wg_pubkey_label","widget":"text"}
 w_pub: {"color":"panel.foreground","hidden":"= not $model.edit.has_pubkey","size":11,"text":"= $model.edit.wg_pubkey","widget":"text"}
 e_wifi: {"children":["f_scan","f_none","f_list","f_pass_l","f_pass"],"gap":6,"hidden":"= not $model.edit.is_wifi","widget":"column"}
-f_scan: {"label":"= $model.edit.scan_label","on_click":"net_wifi_scan","widget":"button"}
+f_scan: {"button_style":"panel","label":"= $model.edit.scan_label","on_click":"net_wifi_scan","widget":"button"}
 f_none: {"color":"panel.muted","hidden":"= not $model.edit.has_no_networks","size":12,"text":"= $model.edit.no_networks","widget":"text"}
 f_list: {"gap":"design.panel_card_gap","hidden":"= not $model.edit.has_networks","on_click":"net_wifi_pick","row":"f_row","row_height":44,"rows":"= $model.edit.networks","scroll":false,"widget":"list"}
 f_row: {"align":"center","background":"= $item.background","children":["f_col"],"height":44,"hover":"panel.hover","padding":8,"radius":6,"widget":"row"}
@@ -69,10 +69,10 @@ e_gw: {"hidden":"= not $model.edit.is_static","on_change":"net_edit_gw","on_subm
 e_dns_l: {"color":"panel.muted","size":11,"text":"= $model.edit.dns_label","widget":"text"}
 e_dns: {"on_change":"net_edit_dns","on_submit":"net_apply","placeholder":"= $model.edit.dns_hint","value":"= $model.edit.dns","widget":"field","width":344}
 e_btns: {"children":["e_apply","e_undo","e_btn_fill","e_close"],"gap":6,"widget":"row"}
-e_apply: {"label":"= $model.edit.apply_label","on_click":"net_apply","tone":"primary","widget":"button"}
-e_undo: {"hidden":"= not $model.edit.has_undo","label":"= $model.edit.undo_label","on_click":"net_undo","widget":"button"}
+e_apply: {"button_style":"panel","label":"= $model.edit.apply_label","on_click":"net_apply","tone":"primary","widget":"button"}
+e_undo: {"button_style":"panel","hidden":"= not $model.edit.has_undo","label":"= $model.edit.undo_label","on_click":"net_undo","widget":"button"}
 e_btn_fill: {"widget":"spacer"}
-e_close: {"label":"= $model.edit.close_label","on_click":"net_close","widget":"button"}
+e_close: {"button_style":"panel","label":"= $model.edit.close_label","on_click":"net_close","widget":"button"}
 e_note: {"color":"panel.foreground","hidden":"= not $model.edit.has_note","size":12,"text":"= $model.edit.note","widget":"text"}
 n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":13,"text":"= $model.empty_text","widget":"text"}
 n_list: {"fill":true,"gap":"design.panel_card_gap","hidden":"= $model.empty","on_click":"net_row","row":"n_row","row_height":"= $model.row_height ?? 84","rows":"= $model.rows","scroll":false,"widget":"list"}

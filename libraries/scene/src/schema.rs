@@ -204,11 +204,14 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
     ];
-    static BUTTON: [Port; 8] = [
+    static BUTTON: [Port; 11] = [
         pn("height", false, Some(0.0)),
         p("label", "string", true, None),
         p("icon", "string", false, None),
         pn("icon_size", false, Some(0.0)),
+        p("icon_with_label", "bool", false, None),
+        pe("button_size", "\"md\"", &["sm", "md", "lg"]),
+        pe("button_style", "\"standard\"", &["standard", "panel"]),
         Port {
             name: "tone",
             ty: "string",
