@@ -40,17 +40,56 @@ fn s8_deletion_preserves_every_house_token_in_twelve_contexts() {
                 .dictionary()
                 .style
                 .unwrap();
-            // Apply the quiet solid bars from #610 and their wider defaults.
+            // Apply the quiet solid bars with the Craft geometry.
             expected.scroll_bars = design::family::style::ScrollBars::Solid;
-            expected.scroll_width *= 2.0;
-            expected.scroll_width_hot *= 2.0;
-            expected.scroll_allocated *= 2.0;
+            expected.scroll_width = 2.0;
+            expected.scroll_width_hot = 6.0;
+            expected.scroll_allocated = 6.0;
+            expected.scroll_handle_min = 16.0;
+            expected.scroll_margin = 0.0;
             expected.scroll_handle_alpha_rest = 0.12;
             expected.scroll_handle_alpha_hot = 0.22;
             expected.scroll_handle_alpha_active = 0.28;
             expected.scroll_track_alpha_rest = 0.03;
             expected.scroll_track_alpha_hot = 0.06;
             expected.scroll_track_alpha_active = 0.08;
+            // The Craft app menu pass updates these lengths in the house form.
+            expected.menu_row_padding_x = 8.0;
+            expected.menu_separator_height = 9.2;
+            expected.menu_title_padding_x = 8.0;
+            expected.menu_radius = 4;
+            expected.menu_highlight_radius = 0;
+            // Compact Craft control geometry adopted after the frozen fixture.
+            expected.checkbox_box = 16.0;
+            expected.toggle_box_radius = 3.0;
+            expected.rail = 50.0;
+            expected.rail_button = 36.0;
+            expected.switch_track_w = 32.0;
+            expected.switch_track_h = 16.0;
+            expected.toggle_knob = 6.0;
+            expected.toggle_knob_inset = 8.0;
+            expected.toggle_label_gap = 4.0;
+            expected.toggle_tick = 1.5;
+            expected.slider_knob_studio = 6.0;
+            expected.slider_inset = 6.0;
+            expected.slider_width = 128.0;
+            expected.slider_height = 24.0;
+            expected.value_width = 72.0;
+            expected.dialog_title_size = 15.0;
+            expected.dialog_below_rule = 12.0;
+            // The Craft dialog and document tab tokens have their own defaults.
+            expected.tabs_pro_close = 16.0;
+            expected.tabs_pro_close_from_right = 20.0;
+            expected.tabs_pro_close_icon = 12.0;
+            expected.tabs_pro_pad = 44.0;
+            expected.tabs_pro_size = 11.5;
+            expected.tabs_pro_title_left = 12.0;
+            expected.tabs_studio_close_from_right = 20.0;
+            expected.tabs_studio_close_icon = 12.0;
+            expected.tabs_studio_meta_gap = 4.0;
+            expected.tabs_studio_meta_size = 10.5;
+            expected.tabs_studio_name_left = 12.0;
+            expected.tabs_studio_name_size = 11.5;
             assert_eq!(
                 compile(&after, context.clone()).dictionary().style.unwrap(),
                 expected,

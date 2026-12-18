@@ -5,6 +5,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, Id, Rect, Sense, Vec2};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use toolkit::tooltip::TooltipResponse;
 
 pub(crate) fn multiline_page_keys(
     ui: &mut egui::Ui,
@@ -258,6 +259,64 @@ impl Widget {
             .fold(0.0, f32::max);
         minimum.max(longest + ui.spacing().icon_spacing + ui.spacing().icon_width)
     }
+
+    fn push_button(&self) -> toolkit::button::PushButton {
+        use toolkit::button::PushButton;
+
+        let button = if self.properties["style"] == "primary" {
+            PushButton::primary(self.text("text"))
+        } else {
+            PushButton::secondary(self.text("text"))
+        }
+        .control_size(self.button_size());
+        match crate::icons::Icon::from_name(self.text("icon")) {
+            Some(icon) => button.icon(icon),
+            None => button,
+        }
+    }
+
+    fn button_size(&self) -> design::ButtonSize {
+        design::ButtonSize::ALL
+            .into_iter()
+            .find(|size| size.name() == self.text("button_size"))
+            .unwrap_or_default()
+    }
+
+    fn scene_button(&self) -> Option<toolkit::button::SceneButton<'_>> {
+        let style = self.properties["button_style"].as_str()?;
+        Some(toolkit::button::SceneButton {
+            name: &self.label,
+            label: if self.text("style") == "icon" {
+                ""
+            } else {
+                self.text("text")
+            },
+            icon: crate::icons::Icon::from_name(self.text("icon")),
+            icon_size: self.properties["icon_size"]
+                .as_f64()
+                .map(|size| size as f32),
+            size: self.button_size(),
+            variant: match self.text("tone") {
+                "primary" => design::ButtonVariant::Primary,
+                "danger" => design::ButtonVariant::Destructive,
+                _ => design::ButtonVariant::Default,
+            },
+            panel: style == "panel",
+            motion: self.properties["motion"] != false,
+        })
+    }
+
+    pub(crate) fn button_width(&self, ui: &egui::Ui) -> f32 {
+        if let Some(button) = self.scene_button() {
+            button.width(ui)
+        } else if self.text("style") == "icon" {
+            design::family::button::ButtonGeometry::for_size(self.button_size()).height
+                * toolkit::ui_scale::of(ui.ctx()).density as f32
+        } else {
+            self.push_button().width(ui)
+        }
+    }
+
     /// Untruncated native label width, using exactly the same typography as
     /// drawing. Containers choose whether and how this preferred size shrinks.
     pub fn intrinsic_width(&self, ui: &egui::Ui, model: &Value) -> Result<f32, String> {
@@ -419,21 +478,8 @@ impl Widget {
             return Ok(n as f32 * chrome.style.icon_button as f32
                 + n.saturating_sub(1) as f32 * chrome.style.title_control_spacing as f32);
         }
-        if self.kind == "button" && self.text("style") == "icon" {
-            return Ok(toolkit::button::icon_button_of(ui.ctx()));
-        }
-        if self.kind == "button" && ["primary", "secondary"].contains(&self.text("style")) {
-            let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-            let font = toolkit::fonts::bound(
-                ui.ctx(),
-                toolkit::fonts::medium(chrome.style.push_label_size as f32),
-            );
-            return Ok(ui
-                .painter()
-                .layout_no_wrap(self.text("text").into(), font, Color32::PLACEHOLDER)
-                .size()
-                .x
-                + chrome.style.button_push_padding as f32);
+        if self.kind == "button" {
+            return Ok(self.button_width(ui));
         }
         if self.kind != "label" {
             return Err("intrinsic text width requires a label".into());
@@ -1689,46 +1735,33 @@ impl Widgets {
                 }
             }
             "button" => {
-                let start = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
-                let r = if widget.properties["style"] == "icon" {
+                use toolkit::button::IconButton;
+                let r = if let Some(button) = widget.scene_button() {
+                    let response = ui.add(button);
+                    if widget.properties["style"] == "icon" {
+                        response.on_hover_text(&widget.label)
+                    } else {
+                        response
+                    }
+                } else if widget.properties["style"] == "icon" {
                     ui.add(
-                        toolkit::button::IconButton::new(
+                        IconButton::new(
                             crate::icons::Icon::from_name(widget.text("icon"))
                                 .expect("validated icon"),
                         )
+                        .control_size(widget.button_size())
                         .tooltip(&widget.label),
                     )
-                } else if widget.properties["style"] == "primary" {
-                    ui.add(toolkit::button::PushButton::primary(widget.text("text")))
-                } else if widget.properties["style"] == "secondary" {
-                    ui.add(toolkit::button::PushButton::secondary(widget.text("text")))
                 } else {
-                    icon_button(ui, widget.text("icon"), widget.text("text"), false)
+                    ui.add(widget.push_button())
                 };
-                // PushButton already paints its own 90 ms travel; avoid applying it twice.
-                if widget.properties["style"] != "primary"
-                    && widget.properties["style"] != "secondary"
-                {
-                    let travel = toolkit::scene_motion::scalar(
-                        ui.ctx(),
-                        r.id.with("press"),
-                        if r.is_pointer_button_down_on() {
-                            1.0
-                        } else {
-                            0.0
-                        },
-                        90.,
-                        ui.style().animation_time != 0.0,
-                    );
-                    toolkit::scene_motion::visual(ui, start, r.rect, 1., [0., f64::from(travel)]);
-                }
                 let r = if let Some(tip) = widget.properties["tooltip"].as_str() {
                     let shortcut = widget.properties["shortcut"]
                         .as_str()
                         .and_then(toolkit::keymap::parse_chord)
                         .map(|key| ui.ctx().format_shortcut(&key));
                     let tip = toolkit::tooltip::text(tip, shortcut.as_deref());
-                    r.on_hover_text(tip.clone()).on_disabled_hover_text(tip)
+                    r.with_tooltip(tip)
                 } else {
                     r
                 };
@@ -1817,50 +1850,59 @@ impl Widgets {
                     range[1] = range[1].min(len);
                 }
                 let rows = whole(&widget.properties["rows"]).unwrap_or(24) as usize;
-                let r = if widget.kind == "field" && widget.properties["search"] == true {
-                    let width = widget.properties["width"]
-                        .as_f64()
-                        .unwrap_or(ui.available_width() as f64)
-                        as f32;
-                    toolkit::field::search(ui, &mut text, widget.text("placeholder"), width)
-                } else if widget.kind == "field" && widget.properties["native"] == true {
-                    let width = ui.available_width();
-                    toolkit::field::text(ui, &mut text, widget.text("placeholder"), width)
-                } else {
-                    let edit = if widget.kind == "field" {
-                        let edit = egui::TextEdit::singleline(&mut text);
-                        if widget.properties["weak"] == true {
-                            edit.text_color(ui.visuals().weak_text_color())
-                        } else {
-                            edit
-                        }
-                    } else if widget.kind == "editor" {
-                        let edit = egui::TextEdit::multiline(&mut text)
-                            .desired_rows(rows)
-                            .char_limit(65536);
-                        if widget.properties["plain"] == true {
-                            edit
-                        } else {
-                            edit.code_editor()
-                        }
-                    } else {
-                        egui::TextEdit::multiline(&mut text).desired_rows(1)
-                    };
-                    let edit = edit
-                        .desired_width(
-                            widget.properties["width"]
-                                .as_f64()
-                                .map_or(ui.available_width(), |w| w as f32),
-                        )
-                        .hint_text(widget.text("placeholder"))
-                        .interactive(widget.properties["interactive"] != false)
-                        .password(widget.properties["password"] == true)
+                let width = widget.properties["width"]
+                    .as_f64()
+                    .map_or(ui.available_width(), |w| w as f32);
+                let hint = widget.text("placeholder");
+                let interactive = widget.properties["interactive"] != false
+                    && (widget.kind == "editor" || ui.is_enabled());
+                let password = widget.properties["password"] == true;
+                let weak = widget.properties["weak"] == true;
+                let r = if widget.kind == "editor" {
+                    let edit = egui::TextEdit::multiline(&mut text)
+                        .desired_rows(rows)
+                        .char_limit(65536)
+                        .desired_width(width)
+                        .hint_text(hint)
+                        .interactive(interactive)
+                        .password(password)
                         .id_salt(id);
-                    if widget.kind == "field" {
-                        ui.add(edit)
+                    let edit = if widget.properties["plain"] == true {
+                        edit
                     } else {
-                        let output = edit.show(ui);
+                        edit.code_editor()
+                    };
+                    let output = edit.show(ui);
+                    multiline_page_keys(ui, output, &text)
+                } else if widget.properties["field_style"] == "legacy" {
+                    // An approved legacy field keeps its plain face even if search is set.
+                    let edit = egui::TextEdit::singleline(&mut text)
+                        .desired_width(width)
+                        .hint_text(hint)
+                        .interactive(interactive)
+                        .password(password)
+                        .id_salt(id);
+                    ui.add(if weak {
+                        edit.text_color(ui.visuals().weak_text_color())
+                    } else {
+                        edit
+                    })
+                } else {
+                    let field = toolkit::field::text_edit(&mut text, hint, width)
+                        .id_salt(id)
+                        .password(password)
+                        .interactive(interactive)
+                        .weak(weak)
+                        .search(widget.properties["search"] == true)
+                        .invalid(widget.properties["invalid"] == true);
+                    let requested_rows = whole(&widget.properties["rows"]);
+                    if widget.kind == "multiline" || requested_rows.is_some() {
+                        let output = field
+                            .multiline(requested_rows.unwrap_or(1).clamp(1, 32) as usize)
+                            .show(ui);
                         multiline_page_keys(ui, output, &text)
+                    } else {
+                        ui.add(field)
                     }
                 };
                 // The key which ends editing belongs to the field this frame.
@@ -1919,7 +1961,10 @@ impl Widgets {
             "checkbox" | "toggle" => {
                 let mut checked = value.as_bool().unwrap_or(false);
                 let r = if widget.kind == "checkbox" {
-                    ui.checkbox(&mut checked, widget.text("text"))
+                    ui.add(toolkit::toggle::Checkbox::new(
+                        &mut checked,
+                        widget.text("text"),
+                    ))
                 } else {
                     if widget.properties["style"] == "gold" {
                         ui.add_enabled(
@@ -1949,9 +1994,10 @@ impl Widgets {
                     .horizontal(|ui| {
                         for option in widget.choices() {
                             let r = if widget.kind == "radio" {
-                                ui.radio(value == option, option)
+                                toolkit::toggle::radio(ui, value == option, option)
                             } else {
-                                ui.selectable_label(
+                                toolkit::tabs::page_tab(
+                                    ui,
                                     value == option,
                                     widget.properties["labels"][option]
                                         .as_str()
@@ -1983,11 +2029,8 @@ impl Widgets {
             "slider" | "number" | "split" => {
                 let mut number = value.as_f64().unwrap_or(50.0);
                 let r = if widget.kind == "number" {
-                    ui.add(
-                        egui::DragValue::new(&mut number)
-                            .range(0.0..=100.0)
-                            .speed(1.0),
-                    )
+                    ui.add(toolkit::field::ValueField::new(&mut number, 0.0..=100.0))
+                        .accessible_name(&widget.label)
                 } else if widget.kind == "split" {
                     let (rect, r) = ui
                         .allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::drag());
@@ -2011,25 +2054,39 @@ impl Widgets {
                 } else {
                     let range = widget.slider_range().expect("validated slider bounds");
                     let percentage = range == (0.0..=100.0);
-                    let mut slider = egui::Slider::new(&mut number, range);
-                    let step = widget.properties["step"].as_f64().unwrap_or(0.0);
-                    if step > 0.0 {
-                        slider = slider.step_by(step);
-                    }
-                    if percentage {
-                        slider = slider.suffix(" %");
-                    }
-                    ui.add(slider)
+                    ui.horizontal(|ui| {
+                        let mut slider = toolkit::slider::Slider::new(&mut number, range.clone())
+                            .width(ui.spacing().slider_width)
+                            .label(&widget.label);
+                        let step = widget.properties["step"].as_f64().unwrap_or(0.0);
+                        if step > 0.0 {
+                            slider = slider.snap(step);
+                        }
+                        let mut response = ui.add(slider);
+                        let field = toolkit::field::ValueField::new(&mut number, range.clone());
+                        let field = ui.add(if percentage { field.unit("%") } else { field });
+                        if field.changed() {
+                            if step > 0.0 && number > *range.start() && number < *range.end() {
+                                number = (*range.start()
+                                    + ((number - range.start()) / step).round() * step)
+                                    .clamp(*range.start(), *range.end());
+                            }
+                            response.mark_changed();
+                        }
+                        response
+                    })
+                    .inner
                 };
                 if r.changed() || r.dragged() {
                     changed = Some(json!(number));
                 }
                 r
             }
-            "progress" => ui.add(
-                egui::ProgressBar::new(value.as_f64().unwrap_or(50.0) as f32 / 100.0)
-                    .show_percentage()
-                    .desired_width(ui.available_width()),
+            "progress" => toolkit::progress::show(
+                ui,
+                value.as_f64().unwrap_or(50.0) as f32 / 100.0,
+                None,
+                true,
             ),
             "combo" if widget.properties["native"] == true => {
                 let ids = widget.choices();
@@ -2093,7 +2150,7 @@ impl Widgets {
                             .rect_stroke(rect, 3.0, outline, egui::StrokeKind::Inside);
                         self.geometry
                             .insert(format!("{id}.{}", item["id"].as_str().unwrap()), rect);
-                        if response.on_hover_text(name).clicked()
+                        if response.with_tooltip(name).clicked()
                             && widget.properties["read_only"] != true
                         {
                             events.push(Intent {
@@ -2123,6 +2180,9 @@ impl Widgets {
                 r
             }
             "list" | "table" | "tree" => {
+                use toolkit::collection;
+                let metrics = collection::metrics(ui);
+                let row_height = collection::height(ui, metrics);
                 let source = widget.text("dataset");
                 let row_motion =
                     toolkit::scene_motion::state(ui.ctx(), egui::Id::unique((id, "row-motion")));
@@ -2142,29 +2202,81 @@ impl Widgets {
                     .collect::<std::collections::HashSet<_>>();
                 if widget.kind == "table" {
                     let reversed = model["sorted"][id].as_bool().unwrap_or(false);
-                    let header = ui.button(format!(
-                        "{} {}                         {}",
-                        widget.properties["columns"][0].as_str().unwrap_or(""),
-                        if reversed { "v" } else { "^" },
-                        widget.properties["columns"][1].as_str().unwrap_or("")
-                    ));
-                    self.remember(ui, &format!("{id}.sort"), &header);
-                    if header.clicked() {
-                        events.push(Intent {
-                            id: id.clone(),
-                            action: "sort".into(),
-                            value: json!(!reversed),
+                    let (header_id, rect) =
+                        ui.allocate_space(Vec2::new(ui.available_width(), row_height));
+                    let split = rect.right() - rect.width() / 3.0;
+                    let mut left = rect;
+                    left.max.x = split;
+                    let mut right = rect;
+                    right.min.x = split;
+                    let headers = [
+                        ui.interact(left, header_id.with(0), Sense::click()),
+                        ui.interact(right, header_id.with(1), Sense::click()),
+                    ];
+                    // Resolve focus transfers before either cell paints.
+                    for (header, key) in headers.iter().zip(["sort", "sort.size"]) {
+                        self.remember(ui, &format!("{id}.{key}"), header);
+                    }
+                    for (column, header) in headers.into_iter().enumerate() {
+                        let label = widget.properties["columns"][column].as_str().unwrap_or("");
+                        header.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
                         });
+                        collection::header(
+                            ui,
+                            &header,
+                            label,
+                            column == 1,
+                            (column == 0).then_some(reversed),
+                            metrics,
+                            column == 0,
+                        );
+                        if header.clicked() {
+                            events.push(Intent {
+                                id: id.clone(),
+                                action: "sort".into(),
+                                value: json!(!reversed),
+                            });
+                        }
                     }
                 }
                 let expanded = model["expanded"][id].as_bool().unwrap_or(true);
                 if widget.kind == "tree" {
-                    let caption = format!(
-                        "{} {}",
-                        if expanded { "v" } else { ">" },
-                        widget.text("parent")
+                    let (rect, header) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), row_height),
+                        Sense::click(),
                     );
-                    let header = icon_button(ui, widget.text("parent_icon"), &caption, false);
+                    let label = widget.text("parent");
+                    header.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+                    });
+                    collection::row_surface(ui, rect, false, header.hovered());
+                    let ink = collection::row_ink(ui, false, false);
+                    let mut content = rect.shrink2(Vec2::new(metrics.pad, 0.0));
+                    let disclosure = egui::Rect::from_center_size(
+                        content.left_center() + Vec2::new(metrics.icon / 2.0, 0.0),
+                        Vec2::splat(metrics.icon),
+                    );
+                    collection::disclosure(ui, disclosure, expanded, ink);
+                    content.min.x = disclosure.right().min(content.right());
+                    let content = collection::leading_icon(
+                        ui,
+                        content,
+                        widget.text("parent_icon"),
+                        metrics,
+                        ink,
+                    );
+                    collection::label(
+                        ui,
+                        content,
+                        label,
+                        collection::font(ui, metrics.body),
+                        ink,
+                        false,
+                    );
+                    if header.has_focus() {
+                        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                    }
                     self.remember(ui, &format!("{id}.expand"), &header);
                     if header.clicked() {
                         events.push(Intent {
@@ -2174,13 +2286,15 @@ impl Widgets {
                         });
                     }
                 }
+                let spacing = ui.spacing().item_spacing.y;
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let area = egui::ScrollArea::vertical()
                     .id_salt(id)
-                    .max_height(54.0)
+                    .max_height(2.0 * row_height)
                     .auto_shrink([false, false])
                     .show_rows(
                         ui,
-                        ui.spacing().interact_size.y,
+                        row_height,
                         if widget.kind == "tree" && !expanded {
                             0
                         } else {
@@ -2203,71 +2317,62 @@ impl Widgets {
                                     Some(&json!("fade")),
                                     widget.kind == "list" && ui.style().animation_time != 0.0,
                                 );
-                                let r = if widget.kind == "table" {
-                                    let (rect, response) = ui.allocate_exact_size(
-                                        Vec2::new(
-                                            ui.available_width(),
-                                            ui.spacing().interact_size.y,
-                                        ),
-                                        Sense::click(),
-                                    );
-                                    let selected = whole(value) == Some(row as u64);
-                                    let visuals =
-                                        ui.style().interact_selectable(&response, selected);
-                                    ui.painter().rect_filled(rect, 2.0, visuals.bg_fill);
-                                    let font = egui::FontId::proportional(13.0);
-                                    if let Some(icon) =
-                                        crate::icons::Icon::from_name(widget.text("row_icon"))
-                                    {
-                                        crate::icons::image_of(
-                                            ui.ctx(),
-                                            icon,
-                                            16.0,
-                                            visuals.text_color(),
-                                        )
-                                        .paint_at(
-                                            ui,
-                                            Rect::from_center_size(
-                                                rect.left_center() + Vec2::new(12.0, 0.0),
-                                                Vec2::splat(16.0),
-                                            ),
-                                        );
-                                    }
-                                    ui.painter().text(
-                                        rect.left_center()
-                                            + Vec2::new(
-                                                if widget.text("row_icon").is_empty() {
-                                                    6.0
-                                                } else {
-                                                    24.0
-                                                },
-                                                0.0,
-                                            ),
-                                        egui::Align2::LEFT_CENTER,
+                                let (rect, r) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), row_height),
+                                    Sense::click(),
+                                );
+                                let selected = whole(value) == Some(row as u64);
+                                r.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::Role::Button,
+                                        ui.is_enabled(),
+                                        selected,
                                         name,
-                                        font.clone(),
-                                        visuals.text_color(),
-                                    );
-                                    ui.painter().text(
-                                        rect.right_center() - Vec2::new(6.0, 0.0),
-                                        egui::Align2::RIGHT_CENTER,
-                                        cells[1].as_str().unwrap_or(""),
-                                        font,
-                                        visuals.text_color(),
-                                    );
-                                    response
-                                } else {
-                                    icon_button(
-                                        ui,
-                                        widget.text("row_icon"),
-                                        &if widget.kind == "tree" {
-                                            format!("    · {name}")
-                                        } else {
-                                            name.to_owned()
-                                        },
-                                        whole(value) == Some(row as u64),
                                     )
+                                });
+                                collection::row_surface(ui, rect, selected, r.hovered());
+                                let ink = collection::row_ink(ui, selected, false);
+                                let mut content = rect.shrink2(Vec2::new(metrics.pad, 0.0));
+                                if widget.kind == "tree" {
+                                    content.min.x =
+                                        (content.left() + metrics.icon).min(content.right());
+                                }
+                                let name_end = if widget.kind == "table" {
+                                    (rect.right() - rect.width() / 3.0).max(content.left())
+                                } else {
+                                    content.right()
                                 };
+                                let mut label = content;
+                                label.max.x = name_end;
+                                let label = collection::leading_icon(
+                                    ui,
+                                    label,
+                                    widget.text("row_icon"),
+                                    metrics,
+                                    ink,
+                                );
+                                collection::label(
+                                    ui,
+                                    label,
+                                    name,
+                                    collection::font(ui, metrics.body),
+                                    ink,
+                                    false,
+                                );
+                                if widget.kind == "table" {
+                                    content.min.x = (name_end + metrics.gap).min(content.right());
+                                    collection::label(
+                                        ui,
+                                        content,
+                                        cells[1].as_str().unwrap_or(""),
+                                        collection::font(ui, metrics.caption),
+                                        collection::row_ink(ui, selected, true),
+                                        true,
+                                    );
+                                }
+                                if r.has_focus() {
+                                    collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                                }
                                 row_motion.painted(ui, capture, r.rect);
                                 self.remember(ui, &format!("{id}.{row}"), &r);
                                 if r.clicked() {
@@ -2280,22 +2385,25 @@ impl Widgets {
                                         value: json!(row),
                                     });
                                 }
-                                r.context_menu(|ui| {
-                                    let choice = icon_button(
-                                        ui,
-                                        widget.text("context_icon"),
-                                        widget.text("context_action"),
-                                        false,
-                                    );
-                                    self.remember(ui, &format!("{id}.{row}.choose"), &choice);
-                                    if choice.clicked() {
+                                let label = widget.text("context_action");
+                                if !label.is_empty() {
+                                    use toolkit::menu::{self, Entry, Row};
+                                    let entries =
+                                        [Entry::Row(Row::command("choose", label, None, true))];
+                                    if menu::context(ui, &r, &entries).is_some() {
                                         changed = Some(json!(row));
-                                        ui.close();
                                     }
-                                });
+                                    for (_, rect) in menu::context_rows(ui.ctx(), r.id) {
+                                        self.geometry.insert(format!("{id}.{row}.choose"), rect);
+                                    }
+                                }
                             }
                         },
                     );
+                if data.is_empty() {
+                    collection::empty(ui, area.inner_rect, "No items", metrics);
+                }
+                ui.spacing_mut().item_spacing.y = spacing;
                 row_motion.keep_unseen(|key| present_keys.contains(key));
                 row_motion.end(ui);
                 ui.interact(area.inner_rect, ui.scope_id().with(id), Sense::hover())
@@ -2316,7 +2424,8 @@ impl Widgets {
                 r
             }
             "menu" => {
-                ui.menu_button(
+                toolkit::menu::button(
+                    ui,
                     format!("{} · {}", widget.text("text"), value.as_str().unwrap_or("")),
                     |ui| {
                         for option in widget.choices() {
@@ -2427,7 +2536,7 @@ impl Widgets {
             }
             "tooltip" => ui
                 .label(value.as_str().unwrap_or("Hover for help"))
-                .on_hover_text(widget.text("body")),
+                .with_tooltip(widget.text("body")),
             "separator" => {
                 let r = if widget.properties["style"] == "hairline" {
                     let rect = toolkit::bars::hairline(ui);
@@ -2465,7 +2574,7 @@ impl Widgets {
                             value: value["name"].clone(),
                         });
                     }
-                    r.on_hover_text(value["name"].as_str().unwrap_or(""))
+                    r.with_tooltip(value["name"].as_str().unwrap_or(""))
                 } else {
                     ui.colored_label(Color32::RED, "Unknown icon")
                 }
@@ -2540,17 +2649,20 @@ fn label_text(ui: &egui::Ui, widget: &Widget, value: &Value) -> egui::RichText {
             egui::FontId::proportional(crate::window_frame::Metrics::of(ui.ctx()).title_size),
         ));
     }
-    if let Some(size) = widget.properties["size"].as_f64() {
-        text = text.size(size as f32);
+    // An authored size is in points at text scale 1. The installed text
+    // scale (the app's override, else the desktop's) applies to it exactly as
+    // it does to the role sizes, or fixed-size text ignores accessibility.
+    let authored_size = widget.properties["size"]
+        .as_f64()
+        .map(|s| s as f32 * toolkit::ui_scale::of(ui.ctx()).text_scale as f32);
+    if let Some(size) = authored_size {
+        text = text.size(size);
     }
     if widget.properties["bold"] == true && widget.properties["mono"] == true {
         // Monospace keeps its family; the heading face is proportional.
         text = text.strong();
     } else if widget.properties["bold"] == true {
-        let size = widget.properties["size"]
-            .as_f64()
-            .map(|s| s as f32)
-            .unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()).size);
+        let size = authored_size.unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()).size);
         text = text
             .font(toolkit::fonts::bound(
                 ui.ctx(),

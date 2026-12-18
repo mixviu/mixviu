@@ -422,10 +422,15 @@ fn modal_tab_keeps_keyboard_focus_on_the_chosen_button() {
     let button = ctx.memory(|m| m.focused()).expect("button focus");
     assert_ne!(field, button);
     let submitted = draw(&ctx, &mut view, key(Key::Enter));
+    let first = if ctx.os() == egui::os::OperatingSystem::Windows {
+        "ok"
+    } else {
+        "cancel"
+    };
     assert!(
         submitted
             .iter()
-            .any(|e| e.body["action"] == "answer" && e.body["value"]["choice"] == "ok"),
+            .any(|e| e.body["action"] == "answer" && e.body["value"]["choice"] == first),
         "{submitted:?}"
     );
 }

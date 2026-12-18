@@ -355,13 +355,14 @@
     {name:"toolsd.wake", owner:"toolsd", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"notify.send", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"notify.get", owner:"notifyd", version:"0.1.0", status:"draft", class:"query", schema:"pending"},
-    {name:"notify.list", owner:"notifyd", version:"0.1.0", status:"draft", class:"query", schema:"pending", args:"all?:bool, settled_limit?:integer 0..200 (newest settled only; open records never capped); oldest first"},
+    {name:"notify.list", owner:"notifyd", version:"0.1.0", status:"draft", class:"query", schema:"pending", args:"all?:bool, settled_limit?:integer 0..200 (newest settled only; open records never capped); oldest first. Use offset?:nonnegative integer or limit?:integer 1..200 instead for newest-first pages."},
     {name:"notify.forget", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending", args:"ids?:[integer]; omitted clears settled history; open/unknown ids skipped", result:"{forgotten:[integer]}; publishes notification.forgotten {ids} on <name>.changed after atomic save"},
     {name:"notify.action", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
+    {name:"notify.read", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending", args:"id:integer"},
     {name:"notify.present", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"notify.dismiss", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"notify.close", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
-    {name:"notify.close_all", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
+    {name:"notify.close_all", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending", args:"forget?:bool"},
     {name:"notify.expire", owner:"notifyd", version:"0.1.0", status:"draft", class:"system", schema:"none"},
     {name:"prefs.ping", owner:"prefs", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"prefs.info", owner:"prefs", version:"0.5.0", status:"accepted", class:"query", schema:"pending"},
@@ -1271,8 +1272,8 @@
     "source": "engines/viud/scripts/lib/scenes.mix:2083"
   },
   "scenes.upgrade": {
-    "params": {},
-    "reply": "{scenes:list,editor:map,state_ok:bool}",
+    "params": {"name?":"string"},
+    "reply": "Without name: {scenes:list,editor:map,state_ok:bool}; with name: rc0 {name:string,accepted:true,revision:number,recovery?:string} or rc10 {error_code:string,message:string,context:object,recovery?:string}",
     "source": "engines/viud/scripts/lib/scenes.mix"
   },
   "scenes.open": {

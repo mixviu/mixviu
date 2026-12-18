@@ -719,7 +719,14 @@ struct KnowledgeDigestParams {
     domain: Option<String>,
 }
 
-// --- Mix execution params ---
+// --- Mix tools ---
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MixManualParams {
+    /// Manual topic such as gotchas, syntax, overview or builtins. Omit to list topics.
+    page: Option<String>,
+}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1710,9 +1717,18 @@ impl MixMcp {
             .to_string()
     }
 
-    // ---- Mix execution tool ----
+    // ---- Mix tools ----
 
-    /// Execute a Mix script inline and return its output.
+    /// Read an embedded Mix manual page. An omitted or unknown page lists the available topics.
+    #[tool]
+    async fn mix_manual(&self, Parameters(p): Parameters<MixManualParams>) -> String {
+        p.page
+            .and_then(|page| mix::manual::page(&format!("{page}.md")))
+            .map(str::to_owned)
+            .unwrap_or_else(|| mix::manual::topics().join("\n"))
+    }
+
+    /// Execute a Mix script inline and return its output and any lint findings.
     /// Trusted-agent tool: runs as the adapter's user with that user's permissions. It is not a sandbox.
     /// Mix has ~300 builtins including JSON, YAML, regex (subject-first re_*), TOML, datetime, crypto, URL parsing.
     /// The script runs with Bus connectivity — `send`/`emit`/`port_exists` route to the broker.
@@ -2118,12 +2134,16 @@ impl ServerHandler for MixMcp {
         )
         .with_server_info(rmcp::model::Implementation::new("mix-mcp", env!("CARGO_PKG_VERSION")))
         .with_instructions(
-            "MixViu Bus (MixViu Agent Bus) bridge with semantic context search and workspace indexing.\n\n\
+            "Mix is MixViu's own language. Mix is not Bash, Python or JavaScript.\n\
+             Before writing any Mix, call mix_manual for gotchas, syntax and overview.\n\
+             Variables carry a $ sigil and there is no let. If unsure about a builtin, use mix_manual for its page. \
+             The builtins page links to the relevant topics.\n\n\
+             MixViu Bus (MixViu Agent Bus) bridge with semantic context search and workspace indexing.\n\n\
              Bus tools: bus_call, bus_list_services, bus_node_info, bus_list_peers, noded_ping, await_op.\n\
              Log tools: log_tail, log_search.\n\
              Knowledge tools: context_search, index_workspace, knowledge_digest.\n\
              Feedback tools: docs_feedback, journal_feedback, memory_feedback, journal_supersede.\n\
-             Script tools: mix_execute.\n\
+             Script tools: mix_manual, mix_execute.\n\
              Status tools: mcp_status (uptime, broker state, per-tool call counts, recent calls).\n\n\
              OBSERVABILITY: every tool call is logged (name + redacted arg summary + duration + ok/err) \
              to stderr, the paths var root under log/mix-mcp.log, and journald \

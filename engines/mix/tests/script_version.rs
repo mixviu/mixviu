@@ -490,22 +490,25 @@ fn symlink_reports_the_link_name_and_the_target_bytes() {
 fn lint_gates_serve_citizens_and_script_directories() {
     let d = tempfile::tempdir().unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    // A versioned serve citizen and the real shipped site builder carry
-    // headers: silent even under --require-version.
+    // A version header satisfies the gate for a serve citizen and for a real
+    // script in build/, even without a shebang.
     let versioned = write(
         d.path(),
         "real/desktop-session.mix",
         "-- version: 0.1.0\non ping\n  reply(0, \"pong\")\nend\n",
     );
-    let site = root.join("docs/_build/gen-site.mix");
-    for p in [&versioned, &site] {
+    let builtins_script = root.join("docs/_build/gen-builtins-md.mix");
+    let builtins_source = std::fs::read_to_string(&builtins_script).unwrap();
+    let (shebang, builtins_source) = builtins_source.split_once('\n').unwrap();
+    assert!(shebang.starts_with("#!"));
+    let builtins = write(d.path(), "build/gen-builtins-md.mix", builtins_source);
+    for p in [&versioned, &builtins, &builtins_script] {
         let (code, out) = lint(&["--require-version", "--deny-warnings", p.to_str().unwrap()]);
         assert_eq!(code, 0, "{}: {out}", p.display());
         assert!(!out.contains("MIX-D3016"), "{}: {out}", p.display());
     }
-    // The same files with the header stripped are gated: desktop-session by
-    // its top-level `on` handler (no shebang, no script directory in this path),
-    // gen-doc-pages by its `build/` directory.
+    // With only the version headers removed, desktop-session is gated
+    // by its top-level `on` handler and gen-builtins-md by its `build/` directory.
     let strip = |path: &std::path::Path| {
         let src = std::fs::read_to_string(path).unwrap();
         src.lines()
@@ -518,8 +521,12 @@ fn lint_gates_serve_citizens_and_script_directories() {
         "flat/desktop-session.mix",
         &strip(versioned.as_path()),
     );
-    let pages = write(d.path(), "build/gen-doc-pages.mix", &strip(site.as_path()));
-    for p in [&session, &pages] {
+    let builtins_unversioned = write(
+        d.path(),
+        "build/gen-builtins-md.mix",
+        &strip(builtins.as_path()),
+    );
+    for p in [&session, &builtins_unversioned] {
         let (code, out) = lint(&["--require-version", "--deny-warnings", p.to_str().unwrap()]);
         assert_eq!(code, 1, "{out}");
         assert!(out.contains("MIX-D3016 warning:"), "{out}");

@@ -23,6 +23,27 @@ The image integration uses the same revision and licence for `craft-cms`,
 
 ## Code imports
 
+- `crates/theme/tests/dumps/tokens/artcraft-dark-standard-comfortable.txt@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/family/button.rs`: size, spacing, shape and typography tokens for comfortable buttons.
+- `crates/ui-widgets/src/buttons/face.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/family/button.rs`: inline button padding derived from the capsule radius and icon gap.
+- `crates/ui-panels/src/sections/footer.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/dialog.rs`: platform footer order adapted to the available MixViu choice roles.
+- `crates/ui-contract/src/contract/overlay/placement.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/menu.rs`: point-anchored placement with viewport flipping, using the measured MixViu menu frame.
+- `crates/ui-widgets/src/controls/disclosure.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/geometry.rs`: submenu triangle proportions, stored in width and height order.
+- `crates/ui-contract/src/primitives/scroll_bar.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/geometry.rs`: scroll strip triangle proportions.
+- `crates/ui-contract/src/primitives/scroll_bar.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/scrollbar.rs`: outer-edge thumb and rounded track/thumb geometry adapted to MixViu's vertical viewports and existing style roles.
+- `crates/ui-contract/src/contract/tooltip.rs@60f7753d93f0093503759d4dd3900073106fa601` and `crates/ui-contract/src/contract/overlay/props.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/tooltip.rs` and `libraries/design/src/tooltip.rs`: shared dwell, neighbour grace, placement and viewport width cap. Compact label and popup metrics from `crates/theme/tests/dumps/tokens/artcraft-dark-standard-compact.txt@60f7753d93f0093503759d4dd3900073106fa601`. MixViu retains its own colours, rich copy and window previews.
+- `crates/theme/tests/dumps/tokens/pro-dark-standard-compact.txt@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/text_field.rs`: Pro Compact text field geometry and typography, using MixViu palette roles.
+- `crates/theme/sizes/compact.json@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/forms/mixviu.form.conf.mix` and `libraries/design/src/defaults/legacy-styles.conf.mix`: compact choice and slider geometry and ruled dialog title metrics mapped to existing tokens.
+- `crates/ui-contract/src/primitives/glyph.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/toggle.rs`: proportional tick and radio dot drawn with the existing MixViu palette.
+- `crates/ui-widgets/src/choice/switch.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/toggle.rs`: compact switch proportions through the existing geometry tokens.
+- `crates/ui-widgets/src/display/progress.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/progress.rs`: determinate groove sized from the slider groove, with the MixViu progress readout and accessibility value.
+- `crates/ui-widgets/src/choice/segmented.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/tabs.rs`: segment sizing composed from the active MixViu control and spacing tokens.
+- `crates/ui-contract/src/style/cx.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/chrome.rs`: focus ring at the control outline, using the active MixViu focus width and palette.
+- `crates/theme/sizes/compact.json@60f7753d93f0093503759d4dd3900073106fa601` and `crates/theme/sizes/comfortable.json@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/collection.rs`: collection sizing and type metrics.
+- `crates/ui-widgets/src/controls/disclosure.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/design/src/collection.rs`, `libraries/toolkit/src/collection.rs`: triangle proportions, drawn in the existing tree hit box.
+- `crates/ui-contract/src/contract/items/header.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/collection.rs`: header label and adjacent sort mark using MixViu fonts, icons and scheme roles.
+- `crates/ui-panels/src/dialog/frame.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/dialog.rs`: flat title strip and corner close action, using the active MixViu palette and existing modal dismissal.
+- `crates/ui-widgets/src/tabs/tab.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/panel.rs`: panel tab label geometry and rectangular selection mark, adapted to the shared MixViu overflow menu and scheme accent.
+
 - `crates/testkit/src/hostile.rs@2d21b372f` → `libraries/media/test_support/hammer.rs`: mutation iterator; local channel-based deadline runner, no environment knobs or runtime dependencies.
 
 - `crates/cms/src/builtin.rs@1076f1a27` → `services/av/src/still/rgb_profiles.rs`: construct av's CICP and sRGB display profiles through the matrix/TRC API without linking the press-profile catalogue.

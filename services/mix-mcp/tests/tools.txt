@@ -21,6 +21,7 @@ log_tail
 mcp_status
 memory_feedback
 mix_execute
+mix_manual
 noded_ping
 term_list
 term_pane

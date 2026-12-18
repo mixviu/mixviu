@@ -238,7 +238,7 @@ calloop = { path = "vendor/calloop" }
 input = { path = "vendor/input" }
 # dirs-sys without option-ext (MixViu vendor/README.md).
 dirs-sys = { path = "vendor/dirs-sys" }
-# maild's parser nesting safeguard (MixViu vendor/mail-parser/PATCHES.md).
+# maild's MIME depth and part-count limits (MixViu vendor/mail-parser/PATCHES.md).
 mail-parser = { path = "vendor/mail-parser" }
 
 [patch."https://github.com/raphamorim/rio"]

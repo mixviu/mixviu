@@ -426,7 +426,7 @@ fn double_clicking_the_free_bar_maximizes() {
 }
 
 #[test]
-fn only_primary_mark_click_requests_the_wayland_window_menu() {
+fn titlebar_menu_uses_the_wayland_pointer_position() {
     for wayland in [false, true] {
         design::decorations::with_resolver(
             std::sync::Arc::new(design::decorations::Resolver::new(
@@ -439,9 +439,11 @@ fn only_primary_mark_click_requests_the_wayland_window_menu() {
                 |_| {},
             )),
             || {
-                for (button, mark) in [
-                    (egui::PointerButton::Primary, true),
-                    (egui::PointerButton::Secondary, false),
+                for (button, mark, opens) in [
+                    (egui::PointerButton::Primary, true, true),
+                    (egui::PointerButton::Secondary, false, true),
+                    (egui::PointerButton::Secondary, true, false),
+                    (egui::PointerButton::Primary, false, false),
                 ] {
                     let mut h = harness();
                     toolkit::install(
@@ -473,7 +475,7 @@ fn only_primary_mark_click_requests_the_wayland_window_menu() {
                     let key = egui::Id::unique(("eframe.window-menu", ViewportId::ROOT));
                     assert_eq!(
                         h.ctx.data(|d| d.get_temp::<egui::Pos2>(key)),
-                        (wayland && mark).then_some(at)
+                        (wayland && opens).then_some(at)
                     );
                     assert_eq!(
                         h.ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique((

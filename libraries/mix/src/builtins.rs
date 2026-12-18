@@ -1156,6 +1156,7 @@ pub fn compiled_features() -> Vec<&'static str> {
     feat!("http");
     feat!("sqlite");
     feat!("archive");
+    feat!("manual");
     feat!("dns");
     feat!("dkim");
     feat!("datastar");
@@ -41928,7 +41929,7 @@ mod compiled_features_tests {
         // real optional feature name and each appears at most once.
         const KNOWN: &[&str] = &[
             "json", "regex", "markdown", "toml", "serde", "datetime", "url", "crypto", "http",
-            "sqlite", "dkim", "datastar", "xml", "yaml", "ws", "mime", "archive", "dns",
+            "sqlite", "dkim", "datastar", "xml", "yaml", "ws", "mime", "archive", "dns", "manual",
         ];
         let f = compiled_features();
         for name in &f {
@@ -41949,7 +41950,7 @@ mod compiled_features_tests {
     fn every_cargo_feature_is_reported_or_deliberately_skipped() {
         const KNOWN: &[&str] = &[
             "json", "regex", "markdown", "toml", "serde", "datetime", "url", "crypto", "http",
-            "sqlite", "dkim", "datastar", "xml", "yaml", "ws", "mime", "archive", "dns",
+            "sqlite", "dkim", "datastar", "xml", "yaml", "ws", "mime", "archive", "dns", "manual",
         ];
         const SKIP: &[&str] = &["default", "tokio-sleep"];
         let manifest = include_str!("../Cargo.toml");

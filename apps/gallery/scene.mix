@@ -112,9 +112,9 @@ citizen: gallery
 "motion-dialog": {"definition":"= {id: 'motion-dialog', kind: $model.widgets[17].kind, label: $model.widgets[17].label, initial: $model.widgets[17].initial, properties: $model.widgets[17].properties}","on_intent":"gallery.motion","widget":"control"}
 "motion-tabs": {"definition":"= {id: 'motion-tabs', kind: $model.widgets[7].kind, label: $model.widgets[7].label, initial: $model.widgets[7].initial, properties: $model.widgets[7].properties}","on_intent":"gallery.motion","widget":"control"}
 "motion-row-toggle": {"label":"Insert / remove a list row","on_click":"gallery.motion","widget":"button"}
-"motion-list": {"row":"motion-list-item","row_height":24,"rows":"= $model.motion_rows ?? [{id:'a', cells:['First row']}, {id:'b', cells:['Second row']}]","widget":"list"}
-"motion-list-item": {"children":["motion-list-label"],"widget":"row"}
-"motion-list-label": {"text":"{cells[0]}","widget":"text"}
+"motion-list": {"row":"motion-list-item","row_height":"design.collection_row","rows":"= $model.motion_rows ?? [{id:'a', cells:['First row']}, {id:'b', cells:['Second row']}]","widget":"list"}
+"motion-list-item": {"children":["motion-list-label"],"height":"design.collection_row","hover":"panel.hover","padding_x":"design.collection_padding","radius":"design.collection_radius","widget":"row"}
+"motion-list-label": {"size":"design.collection_text","text":"{cells[0]}","widget":"text"}
 
 -- Colours
 "colours-page": {"children":["colours-heading","colours-status","colours-tint-note","colours-tint-controls","colours-write-status","colours-list"],"fill":true,"gap":8,"hidden":"= ($model.values['motion-pages'] ?? 'Widgets') != 'Colours'","widget":"column"}

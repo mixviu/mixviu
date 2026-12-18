@@ -21,6 +21,18 @@ use egui::{
     TextStyle, Vec2, Visuals, vec2,
 };
 
+// Adapted from craft-libs crates/ui-contract/src/style/cx.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+/// Draw the shared control focus ring at the edge of the control.
+pub fn control_focus_ring(ui: &egui::Ui, rect: Rect, radius: f32, chrome: &Chrome) {
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        Stroke::new(chrome.style.focus_ring as f32, chrome.palette.accent),
+        egui::StrokeKind::Middle,
+    );
+}
+
 /// Whether egui's dark base palette underlies `theme` (§1.5): for pair
 /// widgets the theme's mode; for chrome widgets the palette's own, read from
 /// its `chrome` role, so a palette's lightness and not its style decides
@@ -542,9 +554,11 @@ impl Chrome {
         chrome
     }
 
-    /// The menu-bar and menu text: egui's Button style.
+    /// Menus use the regular UI face at the menu text scale.
     pub fn menu_font(style: &Style) -> FontId {
-        TextStyle::Button.resolve(style)
+        let mut font = TextStyle::Button.resolve(style);
+        font.size *= design::geometry::MENU_TEXT_SCALE;
+        font
     }
 }
 
@@ -586,7 +600,7 @@ pub fn style(theme: &Theme) -> Style {
     spacing.menu_width = m.menu_min_width;
     // Thin floating bars, or solid ones (Classic, §3.19). egui's presets
     // carry exactly the specified widths, margins and opacities.
-    spacing.scroll = crate::style::scroll_style(&tokens);
+    spacing.scroll = crate::style::egui_scroll_style(&tokens);
 
     let interaction = &mut style.interaction;
     interaction.tooltip_delay = tokens.tooltip_delay as f32;

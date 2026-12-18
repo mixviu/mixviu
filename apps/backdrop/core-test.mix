@@ -12,4 +12,15 @@ end
 $d=$c.settings_document({"wallpaper.image":"/tmp/default.png","wallpaper.same_on_all":false,"wallpaper.outputs.HEADLESS-2.image":"/tmp/other.png","wallpaper.fit":"stretch"})
 if $d.outputs["HEADLESS-2"].image!="/tmp/other.png" then raise("OUTPUT","Settings connector mapping") end
 if $c.document_model($d).surfaces["HEADLESS-2"].values.root.fit!="stretch" then raise("FIT","Output projection") end
-print("backdrop: RGB, gradient, six refusals and per-output settings projection pass")
+-- prefs writes these keys; backdrop follows them (slideshow wins over image).
+$sl=$c.settings_document({"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.folder":"/usr/share/wallpapers","wallpaper.slideshow.interval_s":600,"wallpaper.slideshow.shuffle":false,"wallpaper.image":"/tmp/one.png","wallpaper.fit":"fill"})
+if $sl.default.slideshow.folder!="/usr/share/wallpapers" or $sl.default.slideshow.interval_s!=600 or $sl.default.image!=nil then raise("SLIDESHOW","Settings slideshow mapping: "..json_encode($sl)) end
+require("document.mix").document($sl)
+$off=$c.settings_document({"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.folder":nil,"wallpaper.image":"/tmp/one.png"})
+if $off.default.image!="/tmp/one.png" then raise("SLIDESHOW_NO_FOLDER","A slideshow without a folder falls back to the image") end
+-- settings.get values carry nulls for unset keys: nothing chosen is empty,
+-- and a null per-output image is not an output.
+$none=$c.settings_document({"wallpaper.image":nil,"wallpaper.color":nil,"wallpaper.slideshow.enabled":false,"wallpaper.same_on_all":false,"wallpaper.outputs.HDMI-A-1.image":nil})
+if not $c.settings_empty($none) then raise("EMPTY","Unset wallpaper settings must be empty: "..json_encode($none)) end
+if $c.settings_empty($d) then raise("NOT_EMPTY","A chosen image is not empty") end
+print("backdrop: RGB, gradient, six refusals, per-output, slideshow and empty settings projection pass")

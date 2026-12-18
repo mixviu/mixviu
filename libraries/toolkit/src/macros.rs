@@ -3,6 +3,7 @@
 mod notifications;
 use crate::menu::{self, Entry as MenuEntry, Menu, Row};
 use crate::strings::{own, own_with};
+use crate::tooltip::TooltipResponse;
 #[cfg(test)]
 use ::macros::Runner;
 use ::macros::{Catalogue, Entry, Roots, Status, Tier};
@@ -594,7 +595,7 @@ impl State {
                                 .constrain(false)
                                 .fade_in(false)
                                 .show(ctx, |ui| {
-                                    egui::Frame::menu(ui.style()).show(ui, |ui| {
+                                    menu::frame(ui).show(ui, |ui| {
                                         ui.set_width(width);
                                         // Areas cache their last size. Grow the content
                                         // before allocating a newly wrapped error strip.
@@ -831,7 +832,7 @@ impl State {
                     if self.engine.runner_status() != Status::Running
                         && let Some(last) = &self.retained
                     {
-                        ui.label(&last.status).on_hover_text(&last.title);
+                        ui.label(&last.status).with_tooltip(&last.title);
                     }
                     if self.engine.status()["origin"].as_str()
                         == Some(format!("gui:{}", self.window).as_str())

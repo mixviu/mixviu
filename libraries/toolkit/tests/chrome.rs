@@ -42,7 +42,7 @@ fn caption_hover(scheme: Scheme, mode: Mode, caption: &str, name: &str) {
     let mut h = window(scheme, mode);
     let at = h.get_by_label(caption).rect().center();
     h.hover_at(at);
-    h.run();
+    h.run_steps(40);
     h.snapshot(name);
 }
 

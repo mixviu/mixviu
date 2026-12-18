@@ -240,6 +240,12 @@ impl State {
         self.holds.get(&(output.into(), edge.into()))?.anchor
     }
 
+    fn held_scene(&self, output: &str, edge: &str, hold: &PanelHold) -> Option<String> {
+        let page = hold.page.as_ref()?;
+        let (name, content) = self.content(output, edge)?;
+        (mount::page_id(&content.tree) == *page).then_some(name)
+    }
+
     fn output_geometry(&self, output: &str) -> Option<edges::LogicalSize> {
         let row = self
             .outputs
@@ -483,8 +489,8 @@ impl State {
         };
         let snap = panel.snapshot();
         if !snap.mapped
-            || (respect_reservation && snap.exclusive_zone_px > 0.0)
             || self.effective_page(output, name).is_none()
+            || (respect_reservation && self.bar_reservation(output, edge) > 0.0)
         {
             return 0;
         }
@@ -494,6 +500,75 @@ impl State {
             .map_or(0, |r| r.preference.gap().min(i32::MAX as u32) as i32);
         // Keep popups clear of the full bar while it opens or closes.
         (snap.thickness_px as i32).saturating_add(gap)
+    }
+
+    /// The compositor adds this inset before applying a side panel's margin.
+    fn bar_reservation(&self, output: &str, edge: edges::Edge) -> f32 {
+        let name = edge.as_str();
+        let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
+            return 0.0;
+        };
+        let gap = self
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap());
+        let active = self.effective_page(output, name).is_some();
+        edges::panel_layout(edge, &panel.snapshot(), gap, active).reserved_px
+    }
+
+    fn panel_layout(
+        &self,
+        output: &str,
+        edge: edges::Edge,
+        snap: &edges::PanelSnapshot,
+        active: bool,
+    ) -> edges::PanelLayout {
+        let gap = self
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap());
+        let mut layout = edges::panel_layout(edge, snap, gap, active);
+        if matches!(edge, edges::Edge::Left | edges::Edge::Right)
+            && self
+                .holds
+                .get(&(output.into(), edge.as_str().into()))
+                .is_some_and(|hold| hold.page.is_some())
+        {
+            // Clear bars that sit over the usable area. A reserving bar's
+            // inset already comes from the compositor, outside these margins.
+            layout.margin.0 =
+                layout
+                    .margin
+                    .0
+                    .saturating_add(self.bar_inset(output, edges::Edge::Top, true));
+            layout.margin.2 =
+                layout
+                    .margin
+                    .2
+                    .saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
+        }
+        layout
+    }
+
+    fn panel_tip_origin(&self, output: &str, name: &str, size: (f32, f32)) -> egui::Vec2 {
+        if let Some((x, y)) = self.panel_anchor(output, name) {
+            return egui::vec2(x.round() as f32, y.round() as f32);
+        }
+        let edge = shell_edge(name).expect("panel edge");
+        let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
+            return egui::Vec2::ZERO;
+        };
+        let snap = panel.snapshot();
+        let (top, right, bottom, left) = self.panel_layout(output, edge, &snap, true).margin;
+        let side_top = || top as f32 + self.bar_reservation(output, edges::Edge::Top);
+        match edge {
+            edges::Edge::Top => egui::vec2(left as f32, top as f32),
+            edges::Edge::Bottom => {
+                egui::vec2(left as f32, size.1 - snap.thickness_px - bottom as f32)
+            }
+            edges::Edge::Left => egui::vec2(left as f32, side_top()),
+            edges::Edge::Right => egui::vec2(size.0 - snap.thickness_px - right as f32, side_top()),
+        }
     }
 }
 enum Outgoing {
@@ -513,6 +588,10 @@ struct Program {
     last: BTreeMap<String, (String, u64)>,
     cold: bool,
     cold_frame: bool,
+}
+
+fn menu_origin_id() -> egui::Id {
+    egui::Id::unique("viu.panel-menu-origin")
 }
 impl LayerProgram for Program {
     fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -600,28 +679,8 @@ impl LayerProgram for Program {
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        let gap = state
-            .preferences
-            .record(edge)
-            .map_or(0, |r| r.preference.gap());
-        let mut layout = edges::panel_layout(edge, &snap, gap, has_content);
-        if side
-            && state
-                .holds
-                .get(&(output.into(), self.edge.clone()))
-                .is_some_and(|hold| hold.page.is_some())
-        {
-            layout.margin.0 =
-                layout
-                    .margin
-                    .0
-                    .saturating_add(state.bar_inset(output, edges::Edge::Top, true));
-            layout.margin.2 =
-                layout
-                    .margin
-                    .2
-                    .saturating_add(state.bar_inset(output, edges::Edge::Bottom, true));
-        } else if !side && before_inset != state.bar_inset(output, edge, false) {
+        let layout = state.panel_layout(output, edge, &snap, has_content);
+        if !side && before_inset != state.bar_inset(output, edge, false) {
             state.wake();
         }
         state.observe_panels();
@@ -638,6 +697,12 @@ impl LayerProgram for Program {
             state.wake();
         }
         if let Some((size, margin)) = popup {
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    menu_origin_id(),
+                    egui::vec2(margin.3 as f32, margin.0 as f32),
+                )
+            });
             return LayerPresentation {
                 visible: has_content && snap.mapped,
                 exclusive_zone: Some(-1),
@@ -647,6 +712,31 @@ impl LayerProgram for Program {
                 margin: Some(margin),
                 ..Default::default()
             };
+        }
+        if let Some(size) = state.output_geometry(output) {
+            let reserved =
+                |edge| state.bar_inset(output, edge, false) - state.bar_inset(output, edge, true);
+            let (top, right, bottom, left) = layout.margin;
+            let origin = egui::vec2(
+                if self.edge == "right" {
+                    size.width() - right as f32 - info.width as f32
+                } else {
+                    left as f32
+                },
+                if self.edge == "bottom" {
+                    size.height() - bottom as f32 - info.height as f32
+                } else {
+                    top as f32
+                        + if side {
+                            reserved(edges::Edge::Top) as f32
+                        } else {
+                            0.0
+                        }
+                },
+            );
+            ctx.data_mut(|data| data.insert_temp(menu_origin_id(), origin));
+        } else {
+            ctx.data_mut(|data| data.remove::<egui::Vec2>(menu_origin_id()));
         }
         LayerPresentation {
             keyboard_request: None,
@@ -667,7 +757,7 @@ impl LayerProgram for Program {
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision, fully_visible, anchored) = {
+        let (content, look, look_revision, fully_visible, held_page) = {
             let state = self.state.lock().unwrap();
             (
                 state.content(&output, &self.edge),
@@ -680,7 +770,10 @@ impl LayerProgram for Program {
                         let snap = panel.snapshot();
                         snap.mapped && snap.visible_fraction == 1.0
                     }),
-                state.panel_anchor(&output, &self.edge).is_some(),
+                state
+                    .holds
+                    .get(&(output.clone(), self.edge.clone()))
+                    .and_then(|hold| hold.page.clone()),
             )
         };
         let Some((name, content)) = content else {
@@ -723,6 +816,8 @@ impl LayerProgram for Program {
             0.0,
             egui::Color32::from_rgba_unmultiplied(r, g, b, a),
         );
+        let held = held_page.is_some_and(|page| page == mount::page_id(&content.tree));
+        let mut close = false;
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
         entry.1.show(&mut content_ui, &mut messages);
@@ -736,6 +831,18 @@ impl LayerProgram for Program {
             ));
         }
         for message in messages {
+            if let SceneMessage::Menu(route, point, entries) = message {
+                let mut state = self.state.lock().unwrap();
+                if let Some(key) = state.resolve_output(Some(&output))
+                    && let Some(origin) = ui
+                        .ctx()
+                        .data(|data| data.get_temp::<egui::Vec2>(menu_origin_id()))
+                {
+                    let anchor = (point.to_vec2() * ui.ctx().zoom_factor() + origin).to_pos2();
+                    window_menu::open_scene(&mut state, key, anchor, &route, entries);
+                }
+                continue;
+            }
             if let Some((service, command, mut body)) = view::event_of(&message) {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
                 let _ = self
@@ -743,16 +850,15 @@ impl LayerProgram for Program {
                     .send(Outgoing::Fire(service.into(), command.into(), body));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
-                let action = if anchored {
-                    Outgoing::Fire(
-                        crate::dev_loop::scenes_service(),
-                        "scenes.close".into(),
-                        json!({"name":name}),
-                    )
+                if held {
+                    close = true;
                 } else {
-                    Outgoing::Mode(output.clone(), self.edge.clone(), "hidden".into())
-                };
-                let _ = self.send.send(action);
+                    let _ = self.send.send(Outgoing::Mode(
+                        output.clone(),
+                        self.edge.clone(),
+                        "hidden".into(),
+                    ));
+                }
             }
             if let SceneMessage::Tooltip(tip) = &message {
                 let mut state = self.state.lock().unwrap();
@@ -760,12 +866,24 @@ impl LayerProgram for Program {
                     state
                         .tips
                         .insert(output.clone(), (self.edge.clone(), tip.clone()));
-                } else {
+                } else if state
+                    .tips
+                    .get(&output)
+                    .is_some_and(|(edge, _)| edge == &self.edge)
+                {
                     state.tips.remove(&output);
                 }
                 state.wake();
             }
             entry.1.update(message);
+        }
+        if close {
+            let (command, body) = popup_close(&name);
+            let _ = self.send.send(Outgoing::Fire(
+                crate::dev_loop::scenes_service(),
+                command.into(),
+                body,
+            ));
         }
         self.last.insert(output, (name, content.revision));
     }
@@ -843,6 +961,7 @@ impl LayerProgram for TooltipProgram {
             toolkit::install(&metrics, &toolkit::Theme::embedded());
             let mut view = crate::tooltip::TooltipUi {
                 tip: Tip::default(),
+                viewport_width: 0.0,
                 look: shared.look.clone(),
                 installed: None,
                 previews: shared.thumbnails.clone(),
@@ -890,25 +1009,10 @@ impl LayerProgram for TooltipProgram {
                 ..Tip::default()
             },
         });
-        let metrics = &card.metrics;
-        let ui_size = shared
-            .look
-            .as_ref()
-            .map_or(13.0, |l| appearance::ui_size(&l.theme, l.text_scale));
-        let measure = |tip: &Tip| {
-            tip::card(tip, ui_size, &|text, font| {
-                let size = metrics.fonts_mut(|f| {
-                    f.layout_no_wrap(text.into(), font.clone(), egui::Color32::WHITE)
-                        .size()
-                });
-                (size.x, size.y)
-            })
-        };
         match card.hover.pass(
-            Instant::now(),
+            shared.started.elapsed().as_secs_f64(),
             candidate,
             active && hover["pressed"] == true,
-            &measure,
         ) {
             Outcome::Show(at) => card.shown = Some(at),
             Outcome::Hide => card.shown = None,
@@ -929,44 +1033,33 @@ impl LayerProgram for TooltipProgram {
                     values[1].as_f64().unwrap_or(0.0) as f32,
                 );
             }
-            let (x, y, w, h) = at.anchor;
-            let mut at = at.clone();
-            at.anchor = (0.0, 0.0, w, h);
-            Some(((x, y, w, h), at))
+            Some((at.anchor, at.tip.clone()))
         } else {
             shared.tips.get(output).map(|(edge, at)| {
-                let mut at = at.clone();
-                if !shared.window_previews && at.tip.thumbnail.take().is_some() {
-                    at.tip.lines.push("Window previews unavailable".into());
-                    let laid = measure(&at.tip);
-                    at.size = laid.size;
-                    at.thumb = None;
+                let mut tip = at.tip.clone();
+                if !shared.window_previews && tip.thumbnail.take().is_some() {
+                    tip.lines.push("Window previews unavailable".into());
                 }
-                let thickness = shared
-                    .panels
-                    .get(&(output.into(), edge.clone()))
-                    .map_or(40.0, |p| p.snapshot().thickness_px);
-                let scene = match edge.as_str() {
-                    "left" => (0.0, 0.0, thickness, size.1),
-                    "right" => (size.0 - thickness, 0.0, thickness, size.1),
-                    "top" => (0.0, 0.0, size.0, thickness),
-                    _ => (0.0, size.1 - thickness, size.0, thickness),
-                };
-                (scene, at)
+                let origin = shared.panel_tip_origin(output, edge, size);
+                (at.anchor.translate(origin), tip)
             })
         };
-        let Some((scene, at)) = want.filter(|_| size.0 > 0.0 && size.1 > 0.0) else {
+        let Some((anchor, tip)) = want.filter(|_| size.0 > 0.0 && size.1 > 0.0) else {
             return LayerPresentation {
                 visible: false,
                 input_passthrough: true,
                 ..Default::default()
             };
         };
-        let (x, y, w, h) = crate::tooltip::place(scene, &at, size);
-        if card.view.tip != at.tip {
-            card.view.update(crate::tooltip::Message::Replace(at.tip));
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1));
+        let layout = tip.layout(&card.metrics, size.0, card.view.scale());
+        let rect = toolkit::tooltip::place(bounds, anchor, layout.size, None);
+        if card.view.viewport_width != size.0 || card.view.tip != tip {
+            card.view.viewport_width = size.0;
+            card.view.update(crate::tooltip::Message::Replace(tip));
             ctx.request_repaint();
         }
+        let (x, y, w, h) = (rect.left(), rect.top(), rect.width(), rect.height());
         let margin = crate::tooltip::MARGIN;
         LayerPresentation {
             visible: true,
@@ -1965,6 +2058,14 @@ fn stamp_output(body: &mut Value, state: &State, output: &str) {
     }
 }
 
+fn popup_close(name: &str) -> (&'static str, Value) {
+    if name == "editor" {
+        ("scenes.editor.close", json!({}))
+    } else {
+        ("scenes.close", json!({"name":name}))
+    }
+}
+
 fn dispatch_inner(
     shared: &mut State,
     service: &str,
@@ -2074,6 +2175,7 @@ fn dispatch_inner(
             if page.is_some_and(|p| p.as_str().is_none()) {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             }
+            let mut dismiss = false;
             if held {
                 if let Some(page) = page.and_then(Value::as_str)
                     && !shared.page_order(&output, edge).iter().any(|p| p == page)
@@ -2095,9 +2197,31 @@ fn dispatch_inner(
                     },
                 );
             } else {
-                shared.holds.remove(&key);
+                let hold = shared.holds.remove(&key);
+                if hold.is_some_and(|hold| hold.page.is_some()) {
+                    let now = shared.started.elapsed();
+                    let panel = shared.panel(&output, edge);
+                    // A popup only borrows visibility. Dismiss the panel live,
+                    // even under the pointer, unless it already has a dock.
+                    let mode = panel.snapshot().mode;
+                    dismiss = mode != PanelMode::Docked;
+                    if mode == PanelMode::Pinned {
+                        let _ = panel.apply(now, PanelInput::SetMode(PanelMode::Hidden));
+                    }
+                    if dismiss {
+                        let _ = panel.apply(now, PanelInput::Hold(false));
+                    }
+                }
             }
-            shared.input(&output, edge, PanelInput::Hold(held));
+            shared.input(
+                &output,
+                edge,
+                if dismiss {
+                    PanelInput::Escape
+                } else {
+                    PanelInput::Hold(held)
+                },
+            );
             let id = resolved.as_deref().unwrap();
             let mut snapshot = shared.panel_snapshot(id);
             let row = snapshot["panels"][edge].as_object().unwrap().clone();
@@ -2163,9 +2287,35 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
+            if kind == SceneCommand::PanelMode
+                && let Some(hold) = shared.holds.get(&(output.clone(), edge.into()))
+            {
+                let hint = if let Some(scene) = shared.held_scene(&output, edge, hold) {
+                    let (command, _) = popup_close(&scene);
+                    if scene == "editor" {
+                        format!("{command} {{}}")
+                    } else {
+                        format!("{command} {{name: {}}}", json!(scene))
+                    }
+                } else {
+                    format!(
+                        "shell.panel.hold {{edge: {}, output: {}, owner: {}, held: false}}",
+                        json!(edge),
+                        json!(resolved),
+                        json!(hold.owner)
+                    )
+                };
+                return (
+                    10,
+                    json!({
+                        "error_code":"PANEL_HELD", "edge":edge, "hold_owner":hold.owner,
+                        "message":"The hold takes precedence over mode changes. Release it to change the mode.",
+                        "hint":hint
+                    }),
+                );
+            }
             // A disabled record leaves its edge to Quoin's own model: the mode
-            // applies live and is not persisted, as on top. Refusing it broke
-            // the scenes loader, which pins an edge to open a popup scene.
+            // applies live and is not persisted, as on top.
             let unmanaged = edge != "top"
                 && shell_edge(edge)
                     .and_then(|e| shared.preferences.record(e))

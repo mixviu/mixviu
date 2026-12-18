@@ -2,11 +2,11 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Sliders (chrome specification §3.18).
 //!
-//! A slider is an 18 pt row, the full width it is given (at least 60). Its
-//! track is inset 7 pt each side: 3 pt high in `field_border` at radius 2
+//! A slider is a 24 pt row, the full width it is given (at least 60). Its
+//! track is inset 6 pt each side: 3 pt high in `field_border` at radius 2
 //! with the part left of the knob in `text_dim` (Classic: `accent`), or
 //! 5 pt high for a gradient track. The knob is a 6 pt `#ECECEC` disc with
-//! a 1 pt `#282828` ring in Pro, a 7 pt white disc in Studio, and a 10 x 16
+//! a 1 pt `#282828` ring in Pro, a 6 pt white disc in Studio, and a 10 x 16
 //! raised `card` block in Classic; round knobs cast a black shadow (90/255,
 //! half a point larger, 1 pt down). Hovered or dragged, a 2 pt `accent_soft`
 //! halo of radius 9.5 rings the knob.
@@ -43,6 +43,9 @@ pub struct Slider<'a> {
     reset: Option<f64>,
     wheel_step: Option<f64>,
     step: Option<f64>,
+    snap: bool,
+    width: Option<f32>,
+    vertical_arrows: bool,
     unmodified_arrows: bool,
     label: String,
 }
@@ -56,6 +59,9 @@ impl<'a> Slider<'a> {
             reset: None,
             wheel_step: None,
             step: None,
+            snap: false,
+            width: None,
+            vertical_arrows: false,
             unmodified_arrows: false,
             label: String::new(),
         }
@@ -65,6 +71,25 @@ impl<'a> Slider<'a> {
     /// (default a hundredth of the range).
     pub fn step(mut self, step: f64) -> Self {
         self.step = Some(step);
+        self
+    }
+
+    /// Snap pointer and accessibility values to steps from the lower bound.
+    pub fn snap(mut self, step: f64) -> Self {
+        self.step = Some(step);
+        self.snap = step.is_finite() && step > 0.0;
+        self
+    }
+
+    /// Set the allocated width instead of filling the available space.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// Also accept Up and Down in a horizontal form row.
+    pub fn vertical_arrows(mut self) -> Self {
+        self.vertical_arrows = true;
         self
     }
 
@@ -282,11 +307,14 @@ impl Widget for Slider<'_> {
             reset,
             wheel_step,
             step,
+            snap,
+            width,
+            vertical_arrows,
             unmodified_arrows,
             label,
         } = self;
-        let width = ui
-            .available_width()
+        let width = width
+            .unwrap_or_else(|| ui.available_width())
             .max(crate::chrome::Chrome::of(ui.ctx()).style.slider_min_width as f32);
         let (rect, mut response) = ui.allocate_exact_size(
             vec2(
@@ -308,12 +336,20 @@ impl Widget for Slider<'_> {
                     .style
                     .slider_key_step_share
         });
+        let value_on_step = |v: f64| {
+            if snap && v > *range.start() && v < *range.end() {
+                clamp(*range.start() + ((v - range.start()) / step).round() * step)
+            } else {
+                v
+            }
+        };
         let id = response.id;
         let enabled = ui.is_enabled();
         let focused = enabled && response.has_focus();
         if focused {
             let lock = EventFilter {
                 horizontal_arrows: true,
+                vertical_arrows,
                 ..EventFilter::default()
             };
             ui.memory_mut(|m| m.set_focus_lock_filter(id, lock));
@@ -365,7 +401,7 @@ impl Widget for Slider<'_> {
                         effects,
                         &Chrome::of(ui.ctx()).style,
                     );
-                    *value = clamp(*value + amount);
+                    *value = value_on_step(clamp(*value + amount));
                 };
             match event {
                 Event::PointerMoved(to) => gesture.feed_with_tokens(
@@ -425,17 +461,24 @@ impl Widget for Slider<'_> {
                     );
                 }
                 Event::Key {
-                    key: key @ (Key::ArrowLeft | Key::ArrowRight),
+                    key: key @ (Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown),
                     pressed: true,
                     modifiers,
                     ..
-                } if focused && (!unmodified_arrows || modifiers.is_none()) => {
+                } if focused
+                    && (vertical_arrows || matches!(key, Key::ArrowLeft | Key::ArrowRight))
+                    && (!unmodified_arrows || modifiers.is_none()) =>
+                {
                     let size = if modifiers.shift {
                         crate::chrome::Chrome::of(ui.ctx()).style.slider_big_step
                     } else {
                         1.0
                     };
-                    let sign = if *key == Key::ArrowRight { 1.0 } else { -1.0 };
+                    let sign = if matches!(key, Key::ArrowRight | Key::ArrowUp) {
+                        1.0
+                    } else {
+                        -1.0
+                    };
                     adjust(sign * size * step, &mut effects, &mut gesture, value);
                 }
                 Event::AccessKitActionRequest(request)
@@ -454,7 +497,7 @@ impl Widget for Slider<'_> {
                                     &mut effects,
                                     &Chrome::of(ui.ctx()).style,
                                 );
-                                *value = clamp(target);
+                                *value = value_on_step(clamp(target));
                             }
                         }
                         _ => {}
@@ -465,10 +508,10 @@ impl Widget for Slider<'_> {
             // This event's effects, now, before the next event's.
             for effect in effects.drain(..) {
                 match effect {
-                    Effect::Follow(x) => *value = value_at(span, x, &range),
+                    Effect::Follow(x) => *value = value_on_step(value_at(span, x, &range)),
                     Effect::Reset => {
                         if let Some(reset) = reset {
-                            *value = clamp(reset);
+                            *value = value_on_step(clamp(reset));
                         }
                     }
                 }
@@ -576,6 +619,14 @@ impl Widget for Slider<'_> {
                 }
             }
             let centre = pos2(knob_x, cy);
+            if focused {
+                crate::chrome::control_focus_ring(
+                    ui,
+                    rect,
+                    chrome.style.field_radius as f32,
+                    &chrome,
+                );
+            }
             if chrome.style.knob == Knob::Block {
                 let knob = Rect::from_center_size(
                     centre,
