@@ -87,7 +87,7 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
     }
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.as_ref().is_none_or(|(key, _, _)| key != theme) {
+        if cache.as_ref().is_none_or(|(key, _)| key != theme) {
             *cache = Some((
                 theme.clone(),
                 roles(theme, design::scale::DEFAULT_STRENGTH).ok()?,
