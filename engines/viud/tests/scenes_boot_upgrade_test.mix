@@ -217,6 +217,14 @@ end
   check(contains(read_file($user .. "/scene.mix"), "'new'") and $invalid.generation == $after["upgrade-a"].generation and process_alive($running.pid),
     "invalid template retains the live last-good copy")
 
+  write_file($catalogue .. "/scene.mix", fixture_source("upgrade-a", "new"))
+  for $i = 1 to 2
+    $r = call("scenes", "scenes.upgrade", {name:"upgrade-a"})
+    $revision = rows()["upgrade-a"].revision
+    check($r.rc == 0 and type($revision) == "number" and deep_eq($r.value, {name:"upgrade-a", accepted:true, revision:$revision}),
+      "current scene upgrade returns the documented reply on call " .. to_string($i) .. ": " .. json_encode($r))
+  end
+
   $edited = fixture_source("upgrade-a", "edited")
   write_file($user .. "/scene.mix", $edited)
   write_file($catalogue .. "/scene.mix", fixture_source("upgrade-a", "newer"))
@@ -230,7 +238,15 @@ end
     "edited copy stays in place without a recovery swap")
   check($after["upgrade-b"].generation == $before["upgrade-b"].generation and json_parse(read_file($marker_b)).pid == $b.pid and process_alive($b.pid),
     "B retains its behaviour generation and live process")
-  print("PASS named scene upgrade: new files and behaviour, recovery, last-good, edited copy, independent generation and PID")
+
+  $fork = call("scenes", "scenes.fork", {name:"upgrade-b", as:"upgrade-fork", enable:false})
+  check($fork.rc == 0 and rows()["upgrade-fork"].forked_from == "upgrade-b", "install a real fork: " .. json_encode($fork))
+  for $case in [{name:"absent", code:"SCENES_NOT_FOUND"}, {name:7, code:"SCENES_ARGUMENT"}, {name:"upgrade-fork", code:"SCENES_NO_ORIGIN"}]
+    $r = call("scenes", "scenes.upgrade", {name:$case.name})
+    check($r.rc == 10 and $r.value.error_code == $case.code and type($r.value.message) == "string" and type($r.value.context) == "map",
+      "named upgrade refuses with " .. $case.code .. ": " .. json_encode($r))
+  end
+  print("PASS named scene upgrade: replacement, current replies, last-good, edited copy, isolation and refusals")
 end
 
 try

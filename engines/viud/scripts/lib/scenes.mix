@@ -2999,7 +2999,7 @@ fn upgrade($s, $retry = false, $only = nil)
   try
     return upgrade_inner($s, $retry, $only)
   finally
-    eprint("<6>SCENES_SPAN " .. json_encode({phase:"upgrade", retry:$retry, start:$began, end:monotonic(), elapsed_ms:round((monotonic() - $began) * 1000)}))
+    eprint("<6>SCENES_SPAN " .. json_encode({phase:"upgrade", retry:$retry, name:$only, start:$began, end:monotonic(), elapsed_ms:round((monotonic() - $began) * 1000)}))
   end
 end
 
@@ -3084,6 +3084,7 @@ fn upgrade_inner($s, $retry, $only)
       if ($only == nil or $resetting) and $s.scenes[$name] != nil then $s = reconcile_safe($s, $name, true) end
     end
   end
+  $s = cap_recovery($s, nil)
   if $only != nil then
     $notice = ($s.upgrades ?? {})[$only]
     if $notice != nil then
@@ -3096,11 +3097,12 @@ fn upgrade_inner($s, $retry, $only)
     -- Reset already reconciled the replacement. Only force a reload when
     -- the comparison left the installation in place.
     $recovery = $s.response.recovery
-    if $recovery == nil then return request($s, "reload", {name:$only}) end
-    $s.response = {name:$only, accepted:true, revision:$s.scenes[$only].revision, recovery:$recovery}
+    if $recovery == nil then $s = request($s, "reload", {name:$only}) end
+    if $s.rc != 0 then return $s end
+    $s.response = {name:$only, accepted:true, revision:$s.scenes[$only].revision}
+    if $recovery != nil then $s.response.recovery = $recovery end
     return $s
   end
-  $s = cap_recovery($s, nil)
   $s.response = inventory($s)
   return $s
 end
