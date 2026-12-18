@@ -1452,6 +1452,30 @@ async fn rejected_mail_preserves_accepted_transaction_in_both_protocols() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn smtp_data_refuses_excess_mime_parts_with_resend_hint() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, _) = fixture(&tmp, None).await?;
+    let alice = account(&built, "alice@example.com").await?;
+    let mut io = BufReader::new(TcpStream::connect(built.smtp_handle.inbound_addrs[0]).await?);
+    reply(&mut io).await?;
+    command(&mut io, "EHLO client.example.org", "250").await?;
+    command(&mut io, "MAIL FROM:<sender@example.org>", "250").await?;
+    command(&mut io, "RCPT TO:<alice@example.com>", "250").await?;
+    command(&mut io, "DATA", "354").await?;
+    let parts = "--wide\r\nContent-Type: text/plain\r\n\r\nhello\r\n"
+        .repeat(mail_parser::parsers::message::MAX_MIME_PARTS);
+    let raw = format!(
+        "From: sender@example.org\r\nSubject: Too many parts\r\n\
+         Content-Type: multipart/mixed; boundary=wide\r\n\r\n{parts}--wide--\r\n."
+    );
+    let refusal = command(&mut io, &raw, "554 5.6.0 ").await?;
+    assert!(refusal.contains("nests too deeply or has too many MIME parts"));
+    assert!(refusal.contains("Resend") && refusal.contains("single archive attachment"));
+    assert_eq!(inbox_count(&built, alice)?, 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn address_literals_reach_delivery_policy_after_syntax_validation() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let (built, tls) = fixture(&tmp, None).await?;

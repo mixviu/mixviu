@@ -203,12 +203,7 @@ pub async fn deliver(
     }
 
     // --- Parse the message ---
-    let message = crate::attachments::parse_mime(&augmented_data).map_err(|error| match error {
-        crate::attachments::Error::TooLarge(reason) => {
-            anyhow::Error::new(crate::sieve::delivery::Rejected(reason.into()))
-        }
-        error => anyhow::Error::new(error),
-    })?;
+    let message = crate::attachments::parse_mime(&augmented_data)?;
 
     // Extract headers used by routing (subject feeds the Mix filter)
     // and the verdict event (message_id). The RFC 5322 origination
