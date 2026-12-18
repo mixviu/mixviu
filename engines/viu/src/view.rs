@@ -671,7 +671,7 @@ impl SceneUi {
         };
         self.layout = flex::layout(
             &self.content,
-            ui.max_rect().size(),
+            ui.max_rect(),
             styles,
             &self.images,
             scroll.bar_width + scroll.bar_outer_margin,

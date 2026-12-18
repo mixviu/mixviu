@@ -1025,10 +1025,10 @@ pub(super) fn wrap_text(
     lines
 }
 
-/// Lay `content` out on a surface of `size` points.
+/// Lay the scene out in the UI's content rectangle, including its origin.
 pub(crate) fn layout(
     content: &Content,
-    size: Vec2,
+    bounds: Rect,
     styles: TextStyles,
     images: &crate::images::Prepared,
     scroll_gutter: f32,
@@ -1039,10 +1039,16 @@ pub(crate) fn layout(
     } else {
         0.0
     };
-    let body = Rect::from_min_size(pos2(0.0, top), vec2(size.x, (size.y - top).max(0.0)));
+    let body = Rect::from_min_max(
+        pos2(bounds.left(), (bounds.top() + top).min(bounds.bottom())),
+        bounds.max,
+    );
     // The close button: 28 x 24, 11 in from the right of the title bar.
     let close = content.frame.is_some().then(|| {
-        Rect::from_center_size(pos2(size.x - 11.0 - 14.0, TITLEBAR / 2.0), vec2(28.0, 24.0))
+        Rect::from_center_size(
+            pos2(bounds.right() - 11.0 - 14.0, bounds.top() + TITLEBAR / 2.0),
+            vec2(28.0, 24.0),
+        )
     });
     let mut builder = Builder {
         content,

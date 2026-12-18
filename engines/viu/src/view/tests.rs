@@ -1223,6 +1223,77 @@ fn launcher_fixture() -> String {
     )
 }
 
+#[test]
+fn desktop_card_panels_share_spacing_and_lay_out_in_the_inset_viewport() {
+    let launcher_rows = ["first", "second"].map(|id| {
+        json!({
+            "id": id, "open": false, "remove": false, "tip": "", "update": "",
+            "cells": [id, "Application", "", "", "craft", "panel.foreground", "",
+                      "panel.raised", "", ""],
+        })
+    });
+    let notes_rows = ["first", "second"].map(|id| {
+        json!({
+            "id": id, "cells": ["App", id, "Message"],
+            "shown": [false, false, false, false], "labels": ["", "", "", ""],
+        })
+    });
+    let viewport =
+        egui::Rect::from_min_max(egui::pos2(1.0, 24.0), egui::pos2(400.0, 195.0));
+    for (source, rows, list, scroll, header, header_children) in [
+        (
+            include_str!("../../../../share/scenes/launcher/scene.mix"),
+            json!(launcher_rows),
+            "list",
+            "list_box",
+            "head",
+            ["head_t", "head_n"],
+        ),
+        (
+            include_str!("../../../../share/scenes/notes/scene.mix"),
+            json!(notes_rows),
+            "n_list",
+            "root",
+            "nh",
+            ["nh_t", "nh_clear"],
+        ),
+    ] {
+        let source = source
+            .replace("\"empty\":true", "\"empty\":false")
+            .replace("\"rows\":[]", &format!("\"rows\":{rows}"));
+        let mut scene = SceneUi::new(content(&source, None, false));
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
+            inner.set_clip_rect(viewport);
+            scene.show(&mut inner, &mut Vec::new());
+        })
+        .drop_without_applying_deltas();
+
+        let inset = 16.0;
+        let heading = scene.layout.nodes[header];
+        assert_eq!(heading.top(), viewport.top() + inset);
+        assert_eq!(heading.left(), viewport.left() + inset);
+        for id in header_children {
+            assert!(viewport.contains_rect(scene.layout.nodes[id]), "{id}");
+        }
+        let first = scene.layout.instances[list]["first"];
+        let second = scene.layout.instances[list]["second"];
+        let area = &scene.layout.lists[scroll];
+        let style = toolkit::style::scroll_style(&scene.theme().style());
+        assert!(area.max_scroll() > 0.0);
+        assert_eq!(first.left(), viewport.left() + inset);
+        assert_eq!(second.top() - first.bottom(), 6.0);
+        assert_eq!(area.viewport.right() - first.right(), inset);
+        assert_eq!(
+            area.rect.right() - area.viewport.right(),
+            style.bar_width + style.bar_outer_margin
+        );
+        assert_eq!(area.rect.right(), viewport.right());
+    }
+}
+
 fn editor_fixture() -> String {
     include_str!("../../../../share/scenes/editor/scene.mix").replace(
         "\"templates\":[]",
