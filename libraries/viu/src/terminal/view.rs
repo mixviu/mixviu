@@ -6,7 +6,7 @@ use super::{
     sessions::Sessions,
 };
 use crate::widgets::{Intent, Widget};
-use egui::{Color32, Rect, Response, Sense, Ui};
+use egui::{Color32, PointerButton, Rect, Response, Sense, Ui};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -1822,7 +1822,10 @@ impl Views {
         self.placements.clear();
         self.layout_origin = ui.available_rect_before_wrap().min;
         let response = self.draw_leaf(ui, widget, value, sessions, events);
-        let grabbed = self.mice.get(&widget.id).is_some_and(|mouse| mouse.grabbed());
+        let grabbed = self
+            .mice
+            .get(&widget.id)
+            .is_some_and(|mouse| mouse.grabbed());
         let secondary = ui.input(|i| {
             (!grabbed
                 && (i.pointer.button_pressed(PointerButton::Secondary)
@@ -1844,7 +1847,8 @@ impl Views {
                 continue;
             };
             let terminal = terminal.lock().unwrap();
-            let local = at.filter(|_| ui.input(|i| i.modifiers.shift) || !terminal.mouse_reporting());
+            let local =
+                at.filter(|_| ui.input(|i| i.modifiers.shift) || !terminal.mouse_reporting());
             menu_gesture |= local.is_some();
             let opening = local.filter(|_| ui.input(|i| i.pointer.secondary_clicked()));
             if opening.is_none() && !menu::context_is_open(ui.ctx(), id) {
@@ -1905,7 +1909,13 @@ impl Views {
                 // A local context gesture belongs to the menu. A reported
                 // secondary button still follows the terminal's PTY path.
                 if menu_gesture
-                    && matches!(event, egui::Event::PointerButton { button: PointerButton::Secondary, .. })
+                    && matches!(
+                        event,
+                        egui::Event::PointerButton {
+                            button: PointerButton::Secondary,
+                            ..
+                        }
+                    )
                 {
                     continue;
                 }

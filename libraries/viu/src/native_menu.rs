@@ -23,7 +23,9 @@ pub fn context_entries(items: &Value, default_command: Option<&str>) -> Vec<Entr
                 return None;
             }
             Some(Entry::Row(Row {
-                id: command.map(|id| id.to_owned().into()),
+                id: command
+                    .filter(|_| children.is_empty())
+                    .map(|id| id.to_owned().into()),
                 label: item["label"].as_str()?.to_owned(),
                 shortcut: item["shortcut"].as_str().map(str::to_owned),
                 enabled: item["enabled"] != false,
