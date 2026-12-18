@@ -1271,8 +1271,8 @@
     "source": "engines/viud/scripts/lib/scenes.mix:2083"
   },
   "scenes.upgrade": {
-    "params": {},
-    "reply": "{scenes:list,editor:map,state_ok:bool}",
+    "params": {"name?":"string"},
+    "reply": "Without name: {scenes:list,editor:map,state_ok:bool}; with name: rc0 {name:string,accepted:true,revision:number,recovery?:string} or rc10 {error_code:string,message:string,context:object,recovery?:string}",
     "source": "engines/viud/scripts/lib/scenes.mix"
   },
   "scenes.open": {
