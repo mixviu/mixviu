@@ -945,21 +945,49 @@ async fn email_get_caps_multipart_body_structure_and_values_depth() {
             );
         }
         raw.insert_str(0, "Subject: Nested message\r\nMIME-Version: 1.0\r\n");
-        let blob = f.upload_message(raw).await;
+        let blob = f.upload_message(&raw).await;
         let imported = f
             .call(
                 "Email/import",
                 json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
             )
             .await;
-        let id = imported["created"]["a"]["id"]
-            .as_str()
-            .expect("message imported");
+        let id = if depth == MAX_DEPTH {
+            imported["created"]["a"]["id"]
+                .as_str()
+                .expect("message imported")
+                .to_owned()
+        } else {
+            let refusal = &imported["notCreated"]["a"];
+            assert_eq!(refusal["type"], "invalidEmail", "{imported}");
+            assert!(refusal["description"].as_str().unwrap().contains("MIME parser limit"));
+            assert_eq!(imported["oldState"], imported["newState"]);
+
+            // Seed a message stored before this parser limit was introduced.
+            let store = &f.built.app_state.mailstore;
+            let hash = store.put_blob(raw.as_bytes()).unwrap();
+            let (id, _) = store.create_email(
+                1,
+                mds::ContainerId(f.inbox.parse().unwrap()),
+                hash,
+                maild::mailstore::EmailEnvelope {
+                    from: String::new(),
+                    to: vec![],
+                    cc: vec![],
+                    bcc: vec![],
+                    reply_to: vec![],
+                    subject: "Nested message".into(),
+                    date: 0,
+                    message_id: None,
+                },
+                &[],
+                mds::Flags(0),
+                Default::default(),
+                0,
+            ).unwrap();
+            id.0.to_string()
+        };
         for property in ["bodyStructure", "bodyValues"] {
-            // Body values are flat and skip descendants of undecodable parts.
-            if undecodable_outer && property == "bodyValues" {
-                continue;
-            }
             let response = f
                 .request(json!([["Email/get",{
                     "accountId":"1", "ids":[id], "properties":[property], "fetchTextBodyValues":true
@@ -982,12 +1010,9 @@ async fn email_get_caps_multipart_body_structure_and_values_depth() {
             } else {
                 assert_eq!(result[0], "error", "{response}");
                 assert_eq!(result[1]["type"], "requestTooLarge");
-                assert!(
-                    result[1]["description"]
-                        .as_str()
-                        .unwrap()
-                        .contains("depth 32")
-                );
+                let description = result[1]["description"].as_str().unwrap();
+                assert!(description.contains("MIME parser limit (depth 32, parts 1000)"));
+                assert!(description.contains("Download the raw message"));
             }
         }
         let envelope = f

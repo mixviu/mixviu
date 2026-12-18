@@ -10,6 +10,9 @@ The core workspace uses `[patch.crates-io]` and excludes `vendor` from its
 members, following the separate desktop workspace's convention. Desktop has
 no mail-parser dependency and its lockfile is unchanged.
 
+See PATCHES.md for the current limits. The rest of this note records the
+original 64-level patch for provenance.
+
 Only `src/parsers/message.rs` differs from upstream code. Upstream limits
 encoded recursion to three but allows unbounded plain message nesting,
 including inside decoded bodies. Recursive ownership and drop can overflow

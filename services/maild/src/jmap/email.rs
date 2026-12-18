@@ -890,12 +890,16 @@ pub async fn get(
                 }
                 Err(crate::attachments::Error::TooLarge(
                     reason @ (crate::attachments::MIME_STRUCTURE_LIMIT
-                    | crate::attachments::MIME_PREFLIGHT_STRUCTURE_LIMIT),
-                )) if include_structure || include_body_values => {
+                    | crate::attachments::MIME_PREFLIGHT_STRUCTURE_LIMIT
+                    | crate::attachments::MIME_PARSER_LIMIT),
+                )) if reason == crate::attachments::MIME_PARSER_LIMIT
+                    || include_structure
+                    || include_body_values =>
+                {
                     return Err(JmapMethodError {
                         error_type: "requestTooLarge".into(),
                         description: Some(format!(
-                            "Email/get cannot project the requested body properties: {reason}. Download the raw message through the blob download URL"
+                            "Email/get cannot project the requested MIME properties: {reason}. Download the raw message through the blob download URL"
                         )),
                     }
                     .into());
@@ -2825,8 +2829,6 @@ async fn create_from_blob(
     entry: &serde_json::Value,
     reject_duplicate: bool,
 ) -> Result<ItemId> {
-    use mail_parser::MessageParser;
-
     let blob_id_str = entry.get("blobId").and_then(|v| v.as_str());
     if entry.get("blobId").is_some() {
         known_properties(
@@ -2925,11 +2927,9 @@ async fn create_from_blob(
             };
             crate::attachments::structure_preflight(&blob_data)
                 .map_err(|e| invalid_content(e.to_string()))?;
-            let parser = MessageParser::default();
-            let message =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.parse(&blob_data)))
-                    .map_err(|_| invalid_content("MIME parser rejected the message".into()))?
-                    .ok_or_else(|| invalid_content("Failed to parse MIME message".into()))?;
+            let message = std::panic::catch_unwind(|| crate::attachments::parse_mime(&blob_data))
+                .map_err(|_| invalid_content("MIME parser rejected the message".into()))?
+                .map_err(|error| invalid_content(error.to_string()))?;
             let envelope = build_envelope(&message);
             let in_reply_to = extract_in_reply_to(&message);
 
