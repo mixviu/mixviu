@@ -15,9 +15,7 @@ $PANEL = "scene-panel"
 $ICON_THEME = env("TOPBAR_ICON_THEME", "")
 -- Popup table: node, logical key and configured loader scene.
 $BUTTONS = {apps_btn:{key:"launcher", name:env("TOPBAR_LAUNCHER_SCENE","launcher")},
-  clock:{key:"calendar", name:env("TOPBAR_CALENDAR_SCENE","calendar")},
-  st_notes:{key:"notes", name:env("TOPBAR_NOTES_SCENE","notes")},
-  st_net:{key:"network", name:env("TOPBAR_NETWORK_SCENE","network")}}
+  clock:{key:"calendar", name:env("TOPBAR_CALENDAR_SCENE","calendar")}}
 $POPUPS = {}
 for $row in values($BUTTONS) $POPUPS[$row.key] = $row.name end
 $VISITS = {}
@@ -38,10 +36,10 @@ fn sync_popup_inventory()
   if $out.ok then apply_popup_inventory($out.value) end
 end
 fn popup_selection($model)
-  for $key, $popup in {apps:"launcher", clock:"calendar", notes:"notes", network:"network"}
+  for $key, $popup in {apps:"launcher", clock:"calendar"}
     $selected = $OPEN[$POPUPS[$popup]] == true
     $model[$key].background = $selected ? "panel.selected" : nil
-    $model[$key].color = $selected ? "panel.selected-foreground" : (contains(["notes", "network"], $key) ? "panel.muted" : "panel.foreground")
+    $model[$key].color = $selected ? "panel.selected-foreground" : "panel.foreground"
   end
   return $model
 end
@@ -87,7 +85,7 @@ $CONFIRM_S = 5
 -- How long a refusal, or a sent action, stays on the bar.
 $NOTICE_S = 30
 
-$state = {ready: false, clock_armed: false, ticking: false, themed: {}, status: {}, hosts: {}, armed: nil, armed_at: 0,
+$state = {ready: false, clock_armed: false, ticking: false, themed: {}, hosts: {}, armed: nil, armed_at: 0,
   notice: {}}
 
 -- Topbar lifetime: application policy, not a settingsd top-record revival.
@@ -168,15 +166,6 @@ fn button($label, $icon, $tip)
   return {label: $label, icon: $icon, has_icon: $icon != "", background: nil, tip: {title: $tip}}
 end
 
--- The panel owns the live status glyphs and sends only changes. Read its
--- current model for a topbar that starts or reconnects after the panel.
-fn sync_status()
-  $out = $r.call($PANEL, "panel.state", {})
-  if $out.ok and $out.value.model != nil then
-    $state.status = $models.panel_status_icons($out.value.model)
-  end
-end
-
 -- Whole seconds left to confirm $key; 0 when it is not armed.
 fn armed_left($key)
   if $state.armed != $key then return 0 end
@@ -207,8 +196,6 @@ fn build_model()
     $a = $LAUNCH[$key]
     $m[$key] = button($a.label, $a.icon, $a.label)
   end
-  $m.notes = button("Notes", $state.status.notes ?? "icon:bell", "Notifications")
-  $m.network = button("Network", $state.status.network ?? "icon:ethernet-port", "Network")
   -- The shipped aliases also work on hosts with the older embedded catalogue.
   $actions = "/opt/mix/share/icons/mix/scalable/actions/"
   $m.restart = power_model("restart", "Restart", $actions .. "dev.mix.restart-symbolic.svg")
@@ -314,15 +301,6 @@ on apps.changed
   push_model()
 end
 
-on panel.status.changed
-  if $event.headers.topic != $PANEL .. ".status.changed" then return end
-  $status = $r.event_args($event)
-  if not deep_eq($state.status, $status) then
-    $state.status = $status
-    push_model()
-  end
-end
-
 on scenes.changed
   $before = $OPEN
   if not apply_popup_inventory($r.event_args($event)) then sync_popup_inventory() end
@@ -348,7 +326,6 @@ on bus.connected
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
-  sync_status()
   sync_popup_inventory()
   push_model()
   restore_initial()
@@ -403,7 +380,6 @@ on clock.deadline async
 end
 
 subscribe($APPS .. ".changed")
-subscribe($PANEL .. ".status.changed")
 subscribe("scenes.changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 subscribe($ctx.host .. ".panel.changed")
@@ -411,7 +387,6 @@ $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok
 if $state.ready then
-  sync_status()
   sync_popup_inventory()
   push_model()
   restore_initial()
