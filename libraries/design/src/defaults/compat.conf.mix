@@ -404,22 +404,22 @@
           "all": 11.5
         },
         "tabs_pro_pad": {
-          "all": 42
+          "all": 44
         },
         "tabs_pro_min": {
           "all": 72
         },
         "tabs_pro_title_left": {
-          "all": 16
+          "all": 12
         },
         "tabs_pro_close": {
-          "all": 14
+          "all": 16
         },
         "tabs_pro_close_from_right": {
-          "all": 13
+          "all": 20
         },
         "tabs_pro_close_icon": {
-          "all": 10
+          "all": 12
         },
         "tabs_pro_hover_alpha": {
           "all": 0.35
@@ -428,7 +428,7 @@
           "all": 4
         },
         "tabs_studio_name_size": {
-          "all": 12.5
+          "all": 11.5
         },
         "tabs_studio_meta_size": {
           "all": 10.5
@@ -437,19 +437,19 @@
           "all": 48
         },
         "tabs_studio_name_left": {
-          "all": 10
+          "all": 12
         },
         "tabs_studio_meta_gap": {
-          "all": 6
+          "all": 4
         },
         "tabs_studio_close": {
           "all": 16
         },
         "tabs_studio_close_from_right": {
-          "all": 12
+          "all": 20
         },
         "tabs_studio_close_icon": {
-          "all": 11
+          "all": 12
         },
         "tabs_studio_close_radius": {
           "all": 4

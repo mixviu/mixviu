@@ -416,6 +416,9 @@ fn enter_confirms_and_escape_cancels_a_dialog() {
     h.get_by_label("Cancel").click();
     h.run();
     assert_eq!(h.state().chosen, [0, 1, 1]);
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    assert_eq!(h.state().chosen, [0, 1, 1, 1], "the corner action cancels");
     assert!(!h.state().dismissed);
 }
 
@@ -429,8 +432,10 @@ fn a_dialog_opens_centred_ignores_clicks_outside_and_moves_by_its_title() {
         (first.center() - (screen.center() + vec2(0.0, 1.75))).length() < 4.0,
         "{first:?}"
     );
+    let style = toolkit::chrome::Chrome::of(&h.ctx).style;
+    let frame = 2.0 * (style.space_md + style.hairline_width) as f32;
     assert!(
-        first.width() >= 380.0 && first.width() <= 440.0 + 2.0 * 9.0,
+        first.width() >= 380.0 && first.width() <= 440.0 + frame,
         "{first:?}"
     );
     h.get_by_label("Width and height");

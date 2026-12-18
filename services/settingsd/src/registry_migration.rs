@@ -437,6 +437,19 @@ mod tests {
             tokens.value_width = 72.0;
             tokens.dialog_title_size = 15.0;
             tokens.dialog_below_rule = 12.0;
+            // Account for the authored Craft dialog and document tab defaults.
+            tokens.tabs_pro_close = 16.0;
+            tokens.tabs_pro_close_from_right = 20.0;
+            tokens.tabs_pro_close_icon = 12.0;
+            tokens.tabs_pro_pad = 44.0;
+            tokens.tabs_pro_size = 11.5;
+            tokens.tabs_pro_title_left = 12.0;
+            tokens.tabs_studio_close_from_right = 20.0;
+            tokens.tabs_studio_close_icon = 12.0;
+            tokens.tabs_studio_meta_gap = 4.0;
+            tokens.tabs_studio_meta_size = 10.5;
+            tokens.tabs_studio_name_left = 12.0;
+            tokens.tabs_studio_name_size = 11.5;
             let new = render(
                 settings::EMBEDDED_DEFAULT_SOURCE,
                 design::Scheme::Mono,

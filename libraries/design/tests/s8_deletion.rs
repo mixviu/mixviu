@@ -75,6 +75,19 @@ fn s8_deletion_preserves_every_house_token_in_twelve_contexts() {
             expected.value_width = 72.0;
             expected.dialog_title_size = 15.0;
             expected.dialog_below_rule = 12.0;
+            // The Craft dialog and document tab tokens have their own defaults.
+            expected.tabs_pro_close = 16.0;
+            expected.tabs_pro_close_from_right = 20.0;
+            expected.tabs_pro_close_icon = 12.0;
+            expected.tabs_pro_pad = 44.0;
+            expected.tabs_pro_size = 11.5;
+            expected.tabs_pro_title_left = 12.0;
+            expected.tabs_studio_close_from_right = 20.0;
+            expected.tabs_studio_close_icon = 12.0;
+            expected.tabs_studio_meta_gap = 4.0;
+            expected.tabs_studio_meta_size = 10.5;
+            expected.tabs_studio_name_left = 12.0;
+            expected.tabs_studio_name_size = 11.5;
             assert_eq!(
                 compile(&after, context.clone()).dictionary().style.unwrap(),
                 expected,
