@@ -327,7 +327,7 @@ mod tests {
                 }),
             )
             .unwrap();
-        let command = bus::IncomingCommand {
+        let mut command = bus::IncomingCommand {
             generation: 0,
             from: "loader".into(),
             command: "shell.panel.hold".into(),
@@ -352,19 +352,17 @@ mod tests {
         );
         assert_eq!(refused["error_code"], "PANEL_HELD");
         assert_eq!(refused["hold_owner"], "loader");
-        let mode_command = bus::IncomingCommand {
-            command: "shell.panel.mode".into(),
-            ..command.clone()
-        };
+        command.command = "shell.panel.mode".into();
         let (rc, refused) = dispatch_inner(
             &mut shared,
             "shell",
-            &mode_command,
+            &command,
             &json!({"edge":"left","mode":"docked"}),
         );
         assert_eq!(rc, 10);
         assert_eq!(refused["error_code"], "PANEL_HELD");
         assert_eq!(refused["hint"], r#"scenes.close {name: "actual-popup"}"#);
+        command.command = "shell.panel.hold".into();
         dispatch_inner(
             &mut shared,
             "shell",
