@@ -1117,8 +1117,12 @@ mod caption_stroke_tests {
                     .iter()
                     .filter_map(|shape| match &shape.shape {
                         Shape::Noop => None,
-                        Shape::Rect(rect) if rect.fill == egui::Color32::TRANSPARENT
-                            && rect.stroke.is_empty() => None,
+                        Shape::Rect(rect)
+                            if rect.fill == egui::Color32::TRANSPARENT
+                                && rect.stroke.is_empty() =>
+                        {
+                            None
+                        }
                         shape => Some(shape.clone()),
                     })
                     .collect()

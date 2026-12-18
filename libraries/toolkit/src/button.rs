@@ -107,7 +107,7 @@ impl Face {
         painter.rect_stroke(rect, self.radius, self.border, StrokeKind::Inside);
         painter.rect_stroke(rect, self.radius, self.focus, StrokeKind::Middle);
 
-        let label = label.filter(|text| !text.is_empty());
+        let label = label.filter(|text| !text.job.text.is_empty());
         let text_width = label.as_ref().map_or(0.0, |text| text.size().x);
         let gap = if label.is_some() && icon.is_some() {
             self.icon_gap
