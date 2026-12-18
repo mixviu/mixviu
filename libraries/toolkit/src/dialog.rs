@@ -392,7 +392,7 @@ impl Dialog {
     }
 }
 
-/// The button row, right-aligned and laid out left to right.
+/// Equal-width buttons in reading order, with each line aligned to the end.
 fn button_row(
     ui: &mut Ui,
     choices: &[Choice],
@@ -408,23 +408,29 @@ fn button_row(
         .map(|choice| choice.button().width(ui))
         .fold(tokens::DIALOG_MIN_WIDTH, f32::max);
     let gap = tokens::DIALOG_GAP;
-    let total = width * ordered.len() as f32 + gap * ordered.len().saturating_sub(1) as f32;
     let height = tokens::DIALOG_HEIGHT;
-    let (_, row) = ui.allocate_space(egui::vec2(ui.available_width(), height));
-    // Placed left to right, so focus order is reading order, flush right.
-    let mut x = row.right() - total;
+    let available = ui.available_width();
+    let per_line = (((available + gap) / (width + gap)).floor() as usize).max(1);
+    let line_count = ordered.len().div_ceil(per_line);
+    let total_height = height * line_count as f32 + gap * line_count.saturating_sub(1) as f32;
+    let (_, footer) = ui.allocate_space(egui::vec2(available.max(width), total_height));
     let mut chosen = None;
-    for index in ordered {
-        let choice = &choices[index];
-        let rect = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(width, height));
-        buttons.push((index, rect));
-        let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        let response = choice.show(&mut cell, width);
-        button_ids.push((index, response.id));
-        if choice.activated(&cell, &response) {
-            chosen = Some(index);
+    for (row, line) in ordered.chunks(per_line).enumerate() {
+        let total = width * line.len() as f32 + gap * (line.len() - 1) as f32;
+        let mut x = footer.right() - total;
+        let y = footer.top() + row as f32 * (height + gap);
+        for &index in line {
+            let choice = &choices[index];
+            let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, height));
+            buttons.push((index, rect));
+            let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            let response = choice.show(&mut cell, width);
+            button_ids.push((index, response.id));
+            if choice.activated(&cell, &response) {
+                chosen = Some(index);
+            }
+            x += width + gap;
         }
-        x += width + gap;
     }
     chosen
 }
@@ -458,5 +464,29 @@ mod tests {
             [2, 1, 0],
             "alternates, Cancel, then the default"
         );
+    }
+
+    #[test]
+    fn narrow_footers_keep_equal_buttons_in_reading_order() {
+        use design::family::button as tokens;
+
+        let ctx = Context::default();
+        let mut rects = Vec::new();
+        let mut ids = Vec::new();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(180.0);
+            button_row(ui, &choices(), OperatingSystem::Nix, &mut rects, &mut ids);
+        });
+        assert_eq!(
+            rects.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            [2, 1, 0]
+        );
+        let [(_, other), (_, cancel), (_, default)] = rects.as_slice() else {
+            panic!("expected three button rectangles");
+        };
+        assert_eq!(other.width(), tokens::DIALOG_MIN_WIDTH);
+        assert_eq!(other.size(), default.size());
+        assert_eq!(cancel.right(), default.right());
+        assert_eq!(default.top() - cancel.bottom(), tokens::DIALOG_GAP);
     }
 }
