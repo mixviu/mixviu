@@ -51,6 +51,10 @@ fn s8_deletion_preserves_every_house_token_in_twelve_contexts() {
             expected.scroll_track_alpha_rest = 0.03;
             expected.scroll_track_alpha_hot = 0.06;
             expected.scroll_track_alpha_active = 0.08;
+            // The Craft app menu pass updates these lengths in the house form.
+            expected.menu_row_padding_x = 8.0;
+            expected.menu_separator_height = 9.2;
+            expected.menu_title_padding_x = 8.0;
             assert_eq!(
                 compile(&after, context.clone()).dictionary().style.unwrap(),
                 expected,
