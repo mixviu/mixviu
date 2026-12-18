@@ -8,8 +8,8 @@
 //! own raw buffer and therefore their own offset space.
 
 use crate::mailstore::{MailStore, SqliteMailStore, parse_hash};
-use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders, PartType};
 use mail_parser::parsers::message::{MAX_MIME_DEPTH, MAX_MIME_PARTS, ParseError};
+use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders, PartType};
 use mds::{BlobHash, ItemId, Mds, blob};
 use std::{fmt, io::Read};
 use uuid::Uuid;
@@ -634,10 +634,12 @@ fn inspect_inner<T>(
 }
 
 pub(crate) fn parse_mime(data: &[u8]) -> Result<Message<'_>, Error> {
-    MessageParser::default().parse_checked(data).map_err(|error| match error {
-        ParseError::MimeLimit => Error::TooLarge(MIME_PARSER_LIMIT),
-        ParseError::NoMessage => Error::Unreadable("cannot parse message".into()),
-    })
+    MessageParser::default()
+        .parse_checked(data)
+        .map_err(|error| match error {
+            ParseError::MimeLimit => Error::TooLarge(MIME_PARSER_LIMIT),
+            ParseError::NoMessage => Error::Unreadable("cannot parse message".into()),
+        })
 }
 
 fn message_ids(value: &mail_parser::HeaderValue<'_>) -> Result<Vec<String>, Error> {
@@ -1280,9 +1282,9 @@ mod tests {
     }
 
     #[test]
-    fn five_hundred_message_levels_parse_and_drop_before_walker_refusal() {
+    fn parser_refuses_five_hundred_message_levels_after_preflight() {
         // No shared multipart boundaries: each wrapper is a complete message
-        // with its own headers, ending at EOF. This parses in both profiles.
+        // with its own headers, ending at EOF. The raw preflight accepts this.
         let raw = format!(
             "{}Subject: leaf\r\nContent-Type: text/plain\r\n\r\nx",
             "Subject: wrapper\r\nContent-Type: message/rfc822\r\n\r\n".repeat(500)
@@ -1290,7 +1292,7 @@ mod tests {
         structure_preflight(raw.as_bytes()).unwrap();
         assert_eq!(
             inspect(raw.as_bytes(), None, false).unwrap_err(),
-            Error::TooLarge("MIME structure limit (depth 32, parts 1000, path 64)")
+            Error::TooLarge(MIME_PARSER_LIMIT)
         );
     }
 

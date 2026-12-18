@@ -82,7 +82,10 @@ fn direct_parser_refuses_excess_parts_in_raw_and_decoded_trees() {
     for leaves in [MAX_MIME_PARTS - 1, MAX_MIME_PARTS] {
         let raw = wide(leaves);
         if leaves == MAX_MIME_PARTS - 1 {
-            assert_eq!(parser.parse_checked(&raw).unwrap().parts.len(), MAX_MIME_PARTS);
+            assert_eq!(
+                parser.parse_checked(&raw).unwrap().parts.len(),
+                MAX_MIME_PARTS
+            );
         } else {
             assert_eq!(parser.parse_checked(&raw), Err(ParseError::MimeLimit));
         }
@@ -107,9 +110,8 @@ fn direct_parser_refuses_hundred_thousand_embedded_messages_on_two_mib_stack() {
         .stack_size(2 * 1024 * 1024)
         .spawn(|| {
             let parser = MessageParser::default();
-            let plain = |levels: usize| {
-                "Content-Type: message/rfc822\r\n\r\n".repeat(levels) + LEAF
-            };
+            let plain =
+                |levels: usize| "Content-Type: message/rfc822\r\n\r\n".repeat(levels) + LEAF;
             let raw = plain(100_000);
             assert_eq!(parser.parse_checked(&raw), Err(ParseError::MimeLimit));
             let raw = forward(&raw, "base64");

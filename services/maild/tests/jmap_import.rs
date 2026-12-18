@@ -960,31 +960,38 @@ async fn email_get_caps_multipart_body_structure_and_values_depth() {
         } else {
             let refusal = &imported["notCreated"]["a"];
             assert_eq!(refusal["type"], "invalidEmail", "{imported}");
-            assert!(refusal["description"].as_str().unwrap().contains("MIME parser limit"));
+            assert!(
+                refusal["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("MIME parser limit")
+            );
             assert_eq!(imported["oldState"], imported["newState"]);
 
             // Seed a message stored before this parser limit was introduced.
             let store = &f.built.app_state.mailstore;
             let hash = store.put_blob(raw.as_bytes()).unwrap();
-            let (id, _) = store.create_email(
-                1,
-                mds::ContainerId(f.inbox.parse().unwrap()),
-                hash,
-                maild::mailstore::EmailEnvelope {
-                    from: String::new(),
-                    to: vec![],
-                    cc: vec![],
-                    bcc: vec![],
-                    reply_to: vec![],
-                    subject: "Nested message".into(),
-                    date: 0,
-                    message_id: None,
-                },
-                &[],
-                mds::Flags(0),
-                Default::default(),
-                0,
-            ).unwrap();
+            let (id, _) = store
+                .create_email(
+                    1,
+                    mds::ContainerId(f.inbox.parse().unwrap()),
+                    hash,
+                    maild::mailstore::EmailEnvelope {
+                        from: String::new(),
+                        to: vec![],
+                        cc: vec![],
+                        bcc: vec![],
+                        reply_to: vec![],
+                        subject: "Nested message".into(),
+                        date: 0,
+                        message_id: None,
+                    },
+                    &[],
+                    mds::Flags(0),
+                    Default::default(),
+                    0,
+                )
+                .unwrap();
             id.0.to_string()
         };
         for property in ["bodyStructure", "bodyValues"] {

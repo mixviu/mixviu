@@ -177,7 +177,9 @@ impl MessageParser {
             }
 
             // MixViu: Reserve before allocating any part or indexing it.
-            *remaining_parts = remaining_parts.checked_sub(1).ok_or(ParseError::MimeLimit)?;
+            *remaining_parts = remaining_parts
+                .checked_sub(1)
+                .ok_or(ParseError::MimeLimit)?;
             state.parts += 1;
             state.sub_part_ids.push(message.parts.len() as u32);
 
@@ -396,7 +398,13 @@ impl MessageParser {
                 message.attachments.push(message.parts.len() as u32);
 
                 if depth != 0 {
-                    match self.parse_(bytes.as_ref(), depth - 1, false, part_depth, remaining_parts) {
+                    match self.parse_(
+                        bytes.as_ref(),
+                        depth - 1,
+                        false,
+                        part_depth,
+                        remaining_parts,
+                    ) {
                         Ok(nested_message) => PartType::Message(Message {
                             html_body: nested_message.html_body,
                             text_body: nested_message.text_body,
@@ -597,8 +605,10 @@ impl MessageParser {
             Ok(message)
         } else if !part_headers.is_empty() {
             // Message without a body
-            if !skip_body && *remaining_parts == 0 {
-                return Err(ParseError::MimeLimit);
+            if !skip_body {
+                *remaining_parts = remaining_parts
+                    .checked_sub(1)
+                    .ok_or(ParseError::MimeLimit)?;
             }
             message.parts.push(MessagePart {
                 headers: part_headers,

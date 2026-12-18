@@ -772,7 +772,13 @@ pub async fn handle_with_access(
     let needs_body = req.atoms.iter().any(|a| a.needs_body());
     let needs_mime = req.atoms.iter().any(|atom| {
         atom.needs_body()
-            && !matches!(atom, FetchAtom::Body { section: BodySection::Whole, .. })
+            && !matches!(
+                atom,
+                FetchAtom::Body {
+                    section: BodySection::Whole,
+                    ..
+                }
+            )
     });
     let needs_seen = !read_only && req.atoms.iter().any(|a| a.sets_seen());
 
@@ -826,8 +832,13 @@ pub async fn handle_with_access(
                 Err(mail_parser::parsers::message::ParseError::NoMessage) => None,
                 Err(mail_parser::parsers::message::ParseError::MimeLimit) => {
                     out.extend_from_slice(
-                        tagged(tag, Status::No, Some("LIMIT"), crate::attachments::MIME_PARSER_LIMIT)
-                            .as_bytes(),
+                        tagged(
+                            tag,
+                            Status::No,
+                            Some("LIMIT"),
+                            crate::attachments::MIME_PARSER_LIMIT,
+                        )
+                        .as_bytes(),
                     );
                     return out;
                 }

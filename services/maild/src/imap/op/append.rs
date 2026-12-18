@@ -275,7 +275,12 @@ pub async fn handle_many(
 }
 
 fn mime_limit(tag: &str) -> String {
-    tagged(tag, Status::No, Some("LIMIT"), crate::attachments::MIME_PARSER_LIMIT)
+    tagged(
+        tag,
+        Status::No,
+        Some("LIMIT"),
+        crate::attachments::MIME_PARSER_LIMIT,
+    )
 }
 
 enum BinaryError {
@@ -301,20 +306,26 @@ fn normalise_binary_message_at_depth(raw: &[u8], depth: usize) -> Result<Vec<u8>
     if depth >= crate::attachments::MAX_DEPTH {
         return Err(BinaryError::MimeLimit);
     }
-    let message = MessageParser::default().parse_checked(raw).map_err(|error| match error {
-        ParseError::MimeLimit => BinaryError::MimeLimit,
-        ParseError::NoMessage => BinaryError::CannotEncode,
-    })?;
+    let message = MessageParser::default()
+        .parse_checked(raw)
+        .map_err(|error| match error {
+            ParseError::MimeLimit => BinaryError::MimeLimit,
+            ParseError::NoMessage => BinaryError::CannotEncode,
+        })?;
     let mut replacements: Vec<(usize, usize, Vec<u8>)> = Vec::new();
     for part in &message.parts {
         let header_start = part.offset_header as usize;
         let body_start = part.offset_body as usize;
         let body_end = part.offset_end as usize;
-        let header = raw.get(header_start..body_start).ok_or(BinaryError::CannotEncode)?;
+        let header = raw
+            .get(header_start..body_start)
+            .ok_or(BinaryError::CannotEncode)?;
         if header.contains(&0) {
             return Err(BinaryError::CannotEncode);
         }
-        let data = raw.get(body_start..body_end).ok_or(BinaryError::CannotEncode)?;
+        let data = raw
+            .get(body_start..body_end)
+            .ok_or(BinaryError::CannotEncode)?;
         if !data.contains(&0) {
             continue;
         }
