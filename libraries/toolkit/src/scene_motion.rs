@@ -682,7 +682,9 @@ pub fn pulse_opacity(ctx: &Context, hz: Option<&Value>, enabled: bool) -> f64 {
         return 1.0;
     }
     let phase = ctx.input(|i| i.time) * hz.min(motion::scene::MAX_PULSE_HZ);
-    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    ctx.request_repaint_after(std::time::Duration::from_millis(
+        motion::scene::PULSE_FRAME_MS,
+    ));
     0.7 + 0.3 * (std::f64::consts::TAU * phase).cos()
 }
 
