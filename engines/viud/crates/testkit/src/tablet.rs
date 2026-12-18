@@ -17,6 +17,7 @@ pub struct State {
     pub proximity_serial: u32,
     pub tools: Vec<ZwpTabletToolV2>,
     pub tips: Vec<(u32, bool)>,
+    pub pressure: Option<u32>,
 }
 
 impl TestClient {
@@ -71,6 +72,9 @@ impl Dispatch<ZwpTabletToolV2, ()> for ClientState {
             }
             zwp_tablet_tool_v2::Event::Up => {
                 state.tablet.tips.push((tool.id().protocol_id(), false))
+            }
+            zwp_tablet_tool_v2::Event::Pressure { pressure } => {
+                state.tablet.pressure = Some(pressure);
             }
             _ => {}
         }
