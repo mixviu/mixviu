@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use design::InteractionState;
+use design::{ButtonVariant, InteractionState};
 use design::family::button as button_tokens;
 use egui::{
     Align2, Color32, FontFamily, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
@@ -645,7 +645,13 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     } else {
                         rect.height() / 2.0
                     };
-                    let line = if panel { cell.border_width as f32 } else { button_tokens::BORDER_WIDTH };
+                    let border = if panel {
+                        cell.border.map(|ink| Stroke::new(cell.border_width as f32, linear(ink)))
+                    } else if key.variant == ButtonVariant::Default && !icon_only {
+                        cell.border.map(|ink| Stroke::new(button_tokens::BORDER_WIDTH, linear(ink)))
+                    } else {
+                        None
+                    };
                     let size = if panel { styles.ui.size } else { button_tokens::LABEL_SIZE };
                     let label = (!label.is_empty()).then(|| {
                         painter.layout_no_wrap(label.to_owned(), font(size, false, false), Color32::PLACEHOLDER)
@@ -658,7 +664,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     toolkit::button::Face {
                         radius,
                         fill: Some(linear(cell.pair.surface)),
-                        border: cell.border.map_or(Stroke::NONE, |ink| Stroke::new(line, linear(ink))),
+                        border: border.unwrap_or(Stroke::NONE),
                         focus: cell.ring.map_or(Stroke::NONE, |ink| Stroke::new(button_tokens::FOCUS_WIDTH, linear(ink))),
                         ink: linear(cell.pair.foreground),
                     }

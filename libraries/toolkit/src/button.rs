@@ -21,7 +21,7 @@
 //! Disabled buttons need nothing here: a disabled `Ui` paints at
 //! `disabled_alpha` (50%, §1.4).
 
-use crate::chrome::{self, Chrome};
+use crate::chrome::Chrome;
 use crate::icons::{self, Icon};
 use design::ButtonSize;
 use design::family::{button as tokens, style::SecondaryButton};
@@ -160,8 +160,9 @@ impl Widget for IconButton {
         } = self;
         let chrome = Chrome::of(ui.ctx());
         let geometry = tokens::ButtonGeometry::for_size(control_size);
-        let custom = size.is_some() || titlebar || kind == IconKind::Rail;
-        let size = size.unwrap_or(if custom {
+        let chrome_button = titlebar || kind == IconKind::Rail;
+        let custom_glyph = size.is_some() || chrome_button;
+        let size = size.unwrap_or(if chrome_button {
             chrome.style.icon_button as f32
         } else {
             geometry.height
@@ -180,7 +181,7 @@ impl Widget for IconButton {
                 IconKind::Bar if selected => {
                     (Some(p.accent_soft), Some(p.accent_border), p.accent_text)
                 }
-                IconKind::Bar if !custom && response.is_pointer_button_down_on() => {
+                IconKind::Bar if !chrome_button && response.is_pointer_button_down_on() => {
                     (Some(p.pressed), None, p.text)
                 }
                 IconKind::Bar if hot => (Some(p.hover), None, p.text),
@@ -190,18 +191,23 @@ impl Widget for IconButton {
                 IconKind::Rail => (None, None, p.text_faint),
             };
             let tint = if titlebar { p.text_dim } else { tint };
-            let (radius, line, glyph) = if custom {
+            let glyph = if custom_glyph {
                 let glyph = size / crate::ui_scale::of(ui.ctx()).density as f32
                     * chrome.style.button_icon_share as f32;
-                (f32::from(chrome.metrics.radius_sm), chrome.style.hairline_width as f32, glyph.round())
+                glyph.round()
             } else {
-                (tokens::ICON_RADIUS, tokens::BORDER_WIDTH, geometry.glyph)
+                geometry.glyph
+            };
+            let (radius, line) = if chrome_button {
+                (f32::from(chrome.metrics.radius_sm), chrome.style.hairline_width as f32)
+            } else {
+                (tokens::ICON_RADIUS, tokens::BORDER_WIDTH)
             };
             Face {
                 radius,
                 fill,
                 border: outline.map_or(Stroke::NONE, |ink| Stroke::new(line, ink)),
-                focus: if !custom && response.has_focus() {
+                focus: if !chrome_button && response.has_focus() {
                     Stroke::new(tokens::FOCUS_WIDTH, p.accent)
                 } else {
                     Stroke::NONE
