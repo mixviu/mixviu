@@ -240,6 +240,12 @@ impl State {
         self.holds.get(&(output.into(), edge.into()))?.anchor
     }
 
+    fn held_scene(&self, output: &str, edge: &str, hold: &PanelHold) -> Option<String> {
+        let page = hold.page.as_ref()?;
+        let (name, content) = self.content(output, edge)?;
+        (mount::page_id(&content.tree) == *page).then_some(name)
+    }
+
     fn output_geometry(&self, output: &str) -> Option<edges::LogicalSize> {
         let row = self
             .outputs
@@ -667,7 +673,7 @@ impl LayerProgram for Program {
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision, fully_visible, anchored) = {
+        let (content, look, look_revision, fully_visible, held_page) = {
             let state = self.state.lock().unwrap();
             (
                 state.content(&output, &self.edge),
@@ -680,7 +686,7 @@ impl LayerProgram for Program {
                         let snap = panel.snapshot();
                         snap.mapped && snap.visible_fraction == 1.0
                     }),
-                state.panel_anchor(&output, &self.edge).is_some(),
+                state.holds.get(&(output.clone(), self.edge.clone())).and_then(|hold| hold.page.clone()),
             )
         };
         let Some((name, content)) = content else {
@@ -706,7 +712,7 @@ impl LayerProgram for Program {
             entry.2 = look_revision;
         }
         let mut messages = Vec::new();
-        let (content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
+        let (mut content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
         let theme = entry.1.theme();
         // The strip belongs to the layer surface, so it shares the panel's
         // offset and lifetime. During motion it remains plain panel surface.
@@ -723,6 +729,18 @@ impl LayerProgram for Program {
             0.0,
             egui::Color32::from_rgba_unmultiplied(r, g, b, a),
         );
+        let held = held_page.is_some_and(|page| page == mount::page_id(&content.tree));
+        let mut close = false;
+        if held {
+            let button = egui::Rect::from_min_max(
+                egui::pos2((content_rect.right() - 36.0).max(content_rect.left()), content_rect.top()),
+                egui::pos2(content_rect.right() - 8.0, (content_rect.top() + 24.0).min(content_rect.bottom())),
+            );
+            close = ui.put(button, egui::Button::new("×").frame(false))
+                .on_hover_text("Close popup")
+                .clicked();
+            content_rect.min.y = button.bottom();
+        }
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
         entry.1.show(&mut content_ui, &mut messages);
@@ -743,16 +761,11 @@ impl LayerProgram for Program {
                     .send(Outgoing::Fire(service.into(), command.into(), body));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
-                let action = if anchored {
-                    Outgoing::Fire(
-                        crate::dev_loop::scenes_service(),
-                        "scenes.close".into(),
-                        json!({"name":name}),
-                    )
+                if held {
+                    close = true;
                 } else {
-                    Outgoing::Mode(output.clone(), self.edge.clone(), "hidden".into())
-                };
-                let _ = self.send.send(action);
+                    let _ = self.send.send(Outgoing::Mode(output.clone(), self.edge.clone(), "hidden".into()));
+                }
             }
             if let SceneMessage::Tooltip(tip) = &message {
                 let mut state = self.state.lock().unwrap();
@@ -766,6 +779,10 @@ impl LayerProgram for Program {
                 state.wake();
             }
             entry.1.update(message);
+        }
+        if close {
+            let (command, body) = popup_close(&name);
+            let _ = self.send.send(Outgoing::Fire(crate::dev_loop::scenes_service(), command.into(), body));
         }
         self.last.insert(output, (name, content.revision));
     }
@@ -1965,6 +1982,14 @@ fn stamp_output(body: &mut Value, state: &State, output: &str) {
     }
 }
 
+fn popup_close(name: &str) -> (&'static str, Value) {
+    if name == "editor" {
+        ("scenes.editor.close", json!({}))
+    } else {
+        ("scenes.close", json!({"name":name}))
+    }
+}
+
 fn dispatch_inner(
     shared: &mut State,
     service: &str,
@@ -2074,6 +2099,7 @@ fn dispatch_inner(
             if page.is_some_and(|p| p.as_str().is_none()) {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             }
+            let mut dismiss = false;
             if held {
                 if let Some(page) = page.and_then(Value::as_str)
                     && !shared.page_order(&output, edge).iter().any(|p| p == page)
@@ -2095,9 +2121,23 @@ fn dispatch_inner(
                     },
                 );
             } else {
-                shared.holds.remove(&key);
+                let hold = shared.holds.remove(&key);
+                if hold.is_some_and(|hold| hold.page.is_some()) {
+                    let now = shared.started.elapsed();
+                    let panel = shared.panel(&output, edge);
+                    // A popup only borrows visibility. Dismiss the panel live,
+                    // even under the pointer, unless it already has a dock.
+                    let mode = panel.snapshot().mode;
+                    dismiss = mode != PanelMode::Docked;
+                    if mode == PanelMode::Pinned {
+                        let _ = panel.apply(now, PanelInput::SetMode(PanelMode::Hidden));
+                    }
+                    if dismiss {
+                        let _ = panel.apply(now, PanelInput::Hold(false));
+                    }
+                }
             }
-            shared.input(&output, edge, PanelInput::Hold(held));
+            shared.input(&output, edge, if dismiss { PanelInput::Escape } else { PanelInput::Hold(held) });
             let id = resolved.as_deref().unwrap();
             let mut snapshot = shared.panel_snapshot(id);
             let row = snapshot["panels"][edge].as_object().unwrap().clone();
@@ -2163,9 +2203,27 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
+            if kind == SceneCommand::PanelMode
+                && let Some(hold) = shared.holds.get(&(output.clone(), edge.into()))
+            {
+                let hint = if let Some(scene) = shared.held_scene(&output, edge, hold) {
+                    let (command, _) = popup_close(&scene);
+                    if scene == "editor" {
+                        format!("{command} {{}}")
+                    } else {
+                        format!("{command} {{name: {}}}", json!(scene))
+                    }
+                } else {
+                    format!("shell.panel.hold {{edge: {}, output: {}, owner: {}, held: false}}", json!(edge), json!(resolved), json!(hold.owner))
+                };
+                return (10, json!({
+                    "error_code":"PANEL_HELD", "edge":edge, "hold_owner":hold.owner,
+                    "message":"The hold takes precedence over mode changes. Release it to change the mode.",
+                    "hint":hint
+                }));
+            }
             // A disabled record leaves its edge to Quoin's own model: the mode
-            // applies live and is not persisted, as on top. Refusing it broke
-            // the scenes loader, which pins an edge to open a popup scene.
+            // applies live and is not persisted, as on top.
             let unmanaged = edge != "top"
                 && shell_edge(edge)
                     .and_then(|e| shared.preferences.record(e))
