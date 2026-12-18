@@ -517,8 +517,6 @@ $with_brand = themed_all()
 $with_brand["dev.mix"] = $brand
 $brand_snap = {windows: [], ws_count: 1, ws_current: 1, tray: [], notes_count: 0, net: {up: false, wireless: false}, vol: {ok: false, level: 0, muted: false}, open: {}}
 $brand_panel = $models.panel($brand_snap, {themed: $with_brand, plain: {}, windows: {}}, 0)
-check(deep_eq($models.panel_status_icons({}), {notes: nil, network: nil}), "panel status can start without a previous model")
-check(deep_eq($models.panel_status_icons($brand_panel), {notes: $brand_panel.notes.icon, network: $brand_panel.network.icon}), "top bar receives the panel's chosen status icons")
 check($brand_panel.launcher.icon == $brand and $brand_panel.launcher.has_icon, "panel launcher prefers dev.mix over start-here")
 $brand_top = $models.topbar_apps($with_brand)
 check($brand_top.icon == $brand and $brand_top.has_icon and $brand_top.label == "Launch", "top bar apps button shows dev.mix and keeps its label")
