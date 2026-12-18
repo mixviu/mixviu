@@ -2798,7 +2798,7 @@ pub(crate) struct ProviderWindow {
     requests: std::collections::VecDeque<Request>,
     pub closed: bool,
     fullscreen: Option<bool>,
-    session: Value,
+    pending_session: Option<Value>,
     /// Requests are held until the app is ready, but never past this point.
     hold_until: Instant,
 }
@@ -2822,7 +2822,7 @@ impl ProviderWindow {
             requests: std::collections::VecDeque::new(),
             closed: false,
             fullscreen: None,
-            session: Value::Null,
+            pending_session: None,
             hold_until: Instant::now() + PROVIDER_READY_HOLD,
         }
     }
@@ -2860,11 +2860,16 @@ impl ProviderWindow {
             );
         }
     }
-    pub fn show(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
+    pub fn follow_session(&mut self, snapshot: &Value) {
+        if snapshot["state"]["values"].is_object() {
+            self.pending_session = Some(snapshot.clone());
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.host.pump(&ctx);
-        if snapshot["state"]["values"].is_object()
-            && self.session != *snapshot
+        if let Some(snapshot) = &self.pending_session
             && let Ok(common) = crate::appearance::install_session(
                 &ctx,
                 snapshot,
@@ -2876,7 +2881,7 @@ impl ProviderWindow {
             self.host.last_ui = common;
             self.host.session_window = Some(snapshot["state"]["values"].clone());
             self.host.session_appearance = Some(snapshot["appearance"].clone());
-            self.session = snapshot.clone();
+            self.pending_session = None;
         }
         // A command sent in the same step as `files.view` arrives before the
         // provider's first frame. Hold it until the app is ready instead of
