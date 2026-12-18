@@ -20,7 +20,7 @@ use crate::{
 use edges::{PanelConfig, PanelInput, PanelMode, PanelStateMachine, PanelWake};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -226,6 +226,7 @@ struct State {
     preferences: crate::preferences::Preferences,
     selected: BTreeMap<Key, String>,
     holds: BTreeMap<Key, PanelHold>,
+    closing_notes: BTreeSet<String>,
     errors: BTreeMap<String, String>,
     bus_wake: Arc<tokio::sync::Notify>,
 }
@@ -303,6 +304,7 @@ impl State {
             tips: BTreeMap::new(),
             selected: BTreeMap::new(),
             holds: BTreeMap::new(),
+            closing_notes: BTreeSet::new(),
             errors: BTreeMap::new(),
             bus_wake: Arc::new(tokio::sync::Notify::new()),
             preferences: crate::preferences::Preferences::prepare(&settings::view::Panels::of(
@@ -729,6 +731,9 @@ impl LayerProgram for Program {
         let mode_changed = before != snap.mode;
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        if edge == edges::Edge::Right && (!snap.mapped || snap.target_fraction > 0.0) {
+            state.closing_notes.remove(output);
         }
         let layout = state.panel_layout(output, edge, &snap, has_content);
         if !side && before_inset != state.bar_inset(output, edge, false) {
@@ -2257,7 +2262,7 @@ fn dispatch_inner(
                 );
             } else {
                 let hold = shared.holds.remove(&key);
-                if hold.is_some_and(|hold| hold.page.is_some()) {
+                if let Some(page) = hold.and_then(|hold| hold.page) {
                     let now = shared.started.elapsed();
                     let panel = shared.panel(&output, edge);
                     // A popup only borrows visibility. Dismiss the panel live,
@@ -2269,6 +2274,11 @@ fn dispatch_inner(
                     }
                     if dismiss {
                         let _ = panel.apply(now, PanelInput::Hold(false));
+                        if edge == "right" && page == "scene-notes" {
+                            // Keep painting this page through the close fade
+                            // before exposing the user's previous selection.
+                            shared.closing_notes.insert(output.clone());
+                        }
                     }
                 }
             }

@@ -110,6 +110,19 @@ impl State {
             .filter(|page| pages.contains(page))
             .cloned()
             .or_else(|| {
+                (edge == "right"
+                    && self.closing_notes.contains(output)
+                    && pages.iter().any(|page| page == "scene-notes")
+                    && self
+                        .panels
+                        .get(&(output.into(), edge.into()))
+                        .is_some_and(|panel| {
+                            let snap = panel.snapshot();
+                            snap.mapped && snap.target_fraction == 0.0
+                        }))
+                .then(|| "scene-notes".into())
+            })
+            .or_else(|| {
                 self.selected
                     .get(&(output.into(), edge.into()))
                     .filter(|page| pages.contains(page))
