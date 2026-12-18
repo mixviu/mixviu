@@ -228,7 +228,7 @@ for each $case in $cases
   elif $case.name == "calendar" then
     $model = $models.calendar($case.at, $input.cal_offset)
   else
-    $model = $models.notes($input.notes)
+    $model = $models.notes(reverse($input.notes))
   end
   if $record then
     write_file($fixtures .. "/" .. replace($case.id, "-", "_") .. ".scene.mix", $doc)
@@ -251,9 +251,9 @@ $launcher_source = read_file($root .. "/share/scenes/launcher/scene.mix")
 $launcher_nodes = data_parse(before(after($launcher_source, "```mix\n"), "\n```"))
 check(deep_eq($launcher_nodes.tabs.children, ["tab_mixviu", "tab_craft", "tab_other"]) and $launcher_nodes.tabs.wrap == false, "launcher tabs occupy one row")
 check(not has_key($launcher_nodes, "cats1") and not has_key($launcher_nodes, "cat_pinned"), "launcher category chips removed; shared pinned policy retained")
-$note_model = $models.notes($notes)
-check(length($note_model.rows) == 55 and $note_model.rows[0].id == "55" and $note_model.rows[54].id == "1", "all open notes newest first")
-check($note_model.rows[0].cells[0] == "Notification", "empty application fallback")
+$note_model = $models.notes(reverse($notes))
+check(length($note_model.rows) == 50 and $note_model.rows[0].id == "55" and $note_model.rows[49].id == "6" and $note_model.older, "first page of notes newest first")
+check($note_model.rows[0].cells[0] == "Notification · New", "empty application fallback")
 check($models.notes([]).empty, "notification empty state")
 check($runtime.item_id({args: {item: {id: "app@with:punctuation"}}}) == "app@with:punctuation", "item payload is not parsed from a generated node")
 check($runtime.item_id({item: {id: "wrong"}, args: {node: "fake@id"}}) == nil, "only event.args.item is accepted")
