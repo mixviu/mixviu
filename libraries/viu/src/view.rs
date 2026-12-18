@@ -1775,6 +1775,9 @@ impl SceneView {
                                         let cross=match assignment {
                                             Some(HeightAssignment::Flex(height)) if cross_align(node,text(node,"align"))=="stretch" =>
                                                 unpadded_height(node,height),
+                                            // A row given a column flex height places its children within it.
+                                            Some(HeightAssignment::Flex(height)) if matches!(cross_align(node,text(node,"align")),"center"|"end") =>
+                                                cross.max(unpadded_height(node,height)),
                                             _=>cross,
                                         };
                                         let occupied=widths.iter().sum::<f32>()+ui.spacing().item_spacing.x*active.len().saturating_sub(1) as f32;
@@ -2115,6 +2118,9 @@ impl SceneView {
         }
         if !measured {
             ui.ctx().request_discard("column flex basis");
+            // A discard can be dropped once the frame has used its passes;
+            // an idle window must still get the measured frame.
+            ui.ctx().request_repaint();
         }
         natural += scene_padding(node, "padding_top") + scene_padding(node, "padding_bottom");
         self.natural_heights.insert(parent_id.into(), natural);
