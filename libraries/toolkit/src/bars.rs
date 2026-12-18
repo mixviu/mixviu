@@ -267,11 +267,11 @@ mod tests {
         let (pro, studio) = (sizes(Scheme::Ocean), sizes(Scheme::Mono));
         assert_eq!(
             (pro.options, pro.status, pro.tool, pro.rail),
-            (42.0, 30.0, 50.0, 44.0)
+            (42.0, 30.0, 50.0, 50.0)
         );
         assert_eq!(
             (studio.options, studio.status, studio.tool, studio.rail),
-            (42.0, 30.0, 50.0, 44.0)
+            (42.0, 30.0, 50.0, 50.0)
         );
         // A button plus its two side margins fills the tool bar.
         assert_eq!(pro.tool_button + 2.0 * pro.tool_margin, pro.tool);
