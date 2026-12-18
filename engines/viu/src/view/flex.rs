@@ -938,8 +938,8 @@ fn leaf_size(
         } => {
             let w = measure(label, styles.ui.size, false, false).x;
             Size {
-                width: (w + 20.0).ceil(),
-                height: line(false, styles.ui.size) + 8.0,
+                width: (w + button_tokens::PANEL_PADDING_X).ceil(),
+                height: line(false, styles.ui.size) + button_tokens::PANEL_PADDING_Y,
             }
         }
         Leaf::Button {

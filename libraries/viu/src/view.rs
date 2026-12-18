@@ -3165,9 +3165,82 @@ fn scene_button(node: &Node, key: &str) -> Widget {
         "text": label,
         "icon": icon,
         "style": style,
+        "button_style": text(node, "button_style"),
         "button_size": text(node, "button_size"),
+        "tone": text(node, "tone"),
+        "icon_size": num(node, "icon_size"),
+        "motion": node.ports.get("motion") != Some(&Value::Bool(false)),
         "enabled": node.ports.get("enabled") != Some(&Value::Bool(false)),
     }))
+}
+
+#[cfg(test)]
+mod scene_button_tests {
+    use super::*;
+    use egui::{Event as InputEvent, PointerButton, RawInput, Rect, Shape};
+
+    fn button_view(ports: &str) -> SceneView {
+        SceneView::new(&format!(
+            "---\nscene: 1\nname: button-test\ncitizen: test\n---\n```mix\n{{root:{{widget:\"button\",label:\"Remove\",on_click:\"test.remove\",{ports}}}}}\n```\n"
+        )).unwrap()
+    }
+
+    #[test]
+    fn scene_button_paints_the_panel_face_and_destructive_tone_with_the_authored_icon_size() {
+        let theme = toolkit::Theme::embedded();
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &theme);
+        let mut view = button_view("button_style:\"panel\",tone:\"danger\",icon:\"check\",icon_size:22");
+        let cell = theme.design().tables().button.cell(design::ButtonCellKey {
+            variant: design::ButtonVariant::Destructive,
+            size: design::ButtonSize::Md,
+            interaction: design::InteractionState::Resting,
+            focus_visible: false,
+        });
+        let c = cell.pair.surface;
+        let expected_fill: egui::Color32 = egui::Rgba::from_rgba_unmultiplied(
+            c.red as f32, c.green as f32, c.blue as f32, c.alpha as f32,
+        ).into();
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            assert!(view.show(ui).is_empty());
+        });
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(rect) if rect.fill == expected_fill
+                && rect.corner_radius == egui::CornerRadius::same(cell.radius.round() as u8)
+        )));
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Mesh(mesh) if mesh.calc_bounds().size() == egui::Vec2::splat(22.0)
+        )));
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn disabled_scene_button_cannot_activate_through_widget_inline() {
+        for enabled in [false, true] {
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            let mut view = button_view(&format!("enabled:{enabled}"));
+            let mut hit = Rect::NOTHING;
+            ctx.run_ui(RawInput::default(), |ui| {
+                assert!(view.show(ui).is_empty());
+                hit = *view.widgets.geometry.values().next().expect("button hit target");
+            }).drop_without_applying_deltas();
+            let mut activation = Vec::new();
+            for pressed in [true, false] {
+                let pos = hit.center();
+                ctx.run_ui(RawInput {
+                    events: vec![InputEvent::PointerMoved(pos), InputEvent::PointerButton {
+                        pos, button: PointerButton::Primary, pressed, modifiers: Default::default(),
+                    }],
+                    ..Default::default()
+                }, |ui| activation.extend(view.show(ui))).drop_without_applying_deltas();
+            }
+            assert_eq!(activation.len(), usize::from(enabled));
+            if enabled {
+                assert_eq!(activation[0].command, "test.remove");
+            }
+        }
+    }
 }
 
 fn route_event(

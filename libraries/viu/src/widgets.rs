@@ -281,9 +281,30 @@ impl Widget {
             .unwrap_or_default()
     }
 
+    fn scene_button(&self) -> Option<toolkit::button::SceneButton<'_>> {
+        let style = self.properties["button_style"].as_str()?;
+        Some(toolkit::button::SceneButton {
+            name: &self.label,
+            label: if self.text("style") == "icon" { "" } else { self.text("text") },
+            icon: crate::icons::Icon::from_name(self.text("icon")),
+            icon_size: self.properties["icon_size"].as_f64().map(|size| size as f32),
+            size: self.button_size(),
+            variant: match self.text("tone") {
+                "primary" => design::ButtonVariant::Primary,
+                "danger" => design::ButtonVariant::Destructive,
+                _ => design::ButtonVariant::Default,
+            },
+            panel: style == "panel",
+            motion: self.properties["motion"] != false,
+        })
+    }
+
     pub(crate) fn button_width(&self, ui: &egui::Ui) -> f32 {
-        if self.text("style") == "icon" {
+        if let Some(button) = self.scene_button() {
+            button.width(ui)
+        } else if self.text("style") == "icon" {
             design::family::button::ButtonGeometry::for_size(self.button_size()).height
+                * toolkit::ui_scale::of(ui.ctx()).density as f32
         } else {
             self.push_button().width(ui)
         }
@@ -1708,7 +1729,14 @@ impl Widgets {
             }
             "button" => {
                 use toolkit::button::IconButton;
-                let r = if widget.properties["style"] == "icon" {
+                let r = if let Some(button) = widget.scene_button() {
+                    let response = ui.add(button);
+                    if widget.properties["style"] == "icon" {
+                        response.on_hover_text(&widget.label)
+                    } else {
+                        response
+                    }
+                } else if widget.properties["style"] == "icon" {
                     ui.add(
                         IconButton::new(
                             crate::icons::Icon::from_name(widget.text("icon"))

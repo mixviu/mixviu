@@ -168,6 +168,7 @@ fn pair_visuals(theme: &Theme) -> Visuals {
 /// preference, picks the mode.
 pub fn apply(ctx: &egui::Context, theme: &Theme) {
     crate::ui_scale::install(ctx, theme.ui());
+    crate::button::install_scene_style(ctx, theme);
     ctx.data_mut(|d| {
         d.insert_temp(
             egui::Id::unique("toolkit.editor-palette"),
