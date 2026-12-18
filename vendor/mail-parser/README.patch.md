@@ -16,7 +16,7 @@ Only `src/parsers/message.rs` differs from upstream code.
 Exact upstream-relative patch against the checksum-verified package.
 
 ```diff
---- var/tmp/maild-vendor.4GaFyHJ4/mail-parser-0.11.5/src/parsers/message.rs
+--- a/src/parsers/message.rs
 +++ b/src/parsers/message.rs
 @@ -16,6 +16,16 @@ use super::MessageStream;
 

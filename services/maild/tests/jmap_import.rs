@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+const MIME_LIMITS_CAPABILITY: &str = "https://mixviu.ai/jmap/mime-limits";
+
 #[path = "support/contact_card_contract.rs"]
 mod contact_card_contract;
 
@@ -621,6 +623,8 @@ async fn session_and_download_contract() {
     assert_eq!(s["capabilities"][pim], json!({}));
     assert_eq!(caps[pim]["maxSizeContactCard"], 2 * 1024 * 1024);
     assert_eq!(caps[pim]["maxSizeContactMedia"], 1024 * 1024);
+    assert_eq!(s["capabilities"][MIME_LIMITS_CAPABILITY], json!({}));
+    assert_eq!(caps[MIME_LIMITS_CAPABILITY], json!({}));
     let contacts = "urn:ietf:params:jmap:contacts";
     assert_eq!(s["capabilities"][contacts], json!({}));
     assert_eq!(
@@ -996,9 +1000,12 @@ async fn email_get_caps_multipart_body_structure_and_values_depth() {
         };
         for property in ["bodyStructure", "bodyValues"] {
             let response = f
-                .request(json!([["Email/get",{
-                    "accountId":"1", "ids":[id], "properties":[property], "fetchTextBodyValues":true
-                },"a"]]))
+                .request_with_capability(
+                    json!([["Email/get", {
+                        "accountId":"1", "ids":[id], "properties":[property], "fetchTextBodyValues":true
+                    }, "a"]]),
+                    Some(MIME_LIMITS_CAPABILITY),
+                )
                 .await;
             let result = &response["methodResponses"][0];
             if depth == MAX_DEPTH {
@@ -1016,7 +1023,14 @@ async fn email_get_caps_multipart_body_structure_and_values_depth() {
                 }
             } else {
                 assert_eq!(result[0], "Email/get", "{response}");
-                assert_eq!(result[1]["list"][0], json!({"id":id, (property):null}));
+                let row = &result[1]["list"][0];
+                assert_eq!(row["id"], id);
+                if property == "bodyStructure" {
+                    assert_eq!(row[property]["type"], "message/rfc822");
+                    assert_eq!(row[property]["size"], raw.len());
+                } else {
+                    assert_eq!(row[property], json!({}));
+                }
                 let notice = &result[1]["maildMimeLimits"][&id];
                 let description = notice["description"].as_str().unwrap();
                 assert!(description.contains("MIME parser limit (depth 32, parts 1000)"));
@@ -1080,6 +1094,7 @@ async fn email_get_projects_legacy_over_limit_mail_per_row() {
     ];
     let properties = [
         "blobId",
+        "size",
         "from",
         "to",
         "subject",
@@ -1090,14 +1105,17 @@ async fn email_get_projects_legacy_over_limit_mail_per_row() {
     .into_iter()
     .chain(mime_properties)
     .collect::<Vec<_>>();
-    let got = f
-        .call(
-            "Email/get",
-            json!({
-                "ids":[before, legacy, after], "properties":properties, "fetchTextBodyValues":true
-            }),
+    let response = f
+        .request_with_capability(
+            json!([["Email/get", {
+                "accountId":"1", "ids":[before, legacy, after],
+                "properties":properties, "fetchTextBodyValues":true
+            }, "a"]]),
+            Some(MIME_LIMITS_CAPABILITY),
         )
         .await;
+    assert_eq!(response["methodResponses"][0][0], "Email/get");
+    let got = &response["methodResponses"][0][1];
     assert_eq!(got["notFound"], json!([]));
     let rows = got["list"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
@@ -1126,15 +1144,27 @@ async fn email_get_projects_legacy_over_limit_mail_per_row() {
     assert_eq!(row["header:Subject:asText"], "Legacy");
     assert_eq!(row["sentAt"], "2024-01-01T00:00:00Z");
     assert_eq!(row["messageId"], json!(["legacy@example.com"]));
-    for property in mime_properties {
-        assert_eq!(row.get(property), Some(&Value::Null), "{property}: {row}");
+    assert_eq!(row["preview"], "");
+    assert_eq!(row["hasAttachment"], false);
+    assert_eq!(row["bodyValues"], json!({}));
+    for property in ["textBody", "htmlBody", "attachments"] {
+        assert_eq!(row[property], json!([]), "{property}: {row}");
     }
+    assert_eq!(row["size"], raw.len());
     let notices = got["maildMimeLimits"].as_object().unwrap();
     assert_eq!(notices.len(), 1);
     let notice = &notices[&legacy];
     assert_eq!(notice["type"], "mimeLimit");
     let blob = row["blobId"].as_str().unwrap();
     assert_eq!(notice["blobId"], blob);
+    assert_eq!(
+        row["bodyStructure"],
+        json!({
+            "partId": "1", "blobId": blob, "size": raw.len(), "type": "message/rfc822",
+            "headers": [], "name": null, "charset": null, "disposition": null, "cid": null,
+            "language": null, "location": null, "subParts": null,
+        })
+    );
     let description = notice["description"].as_str().unwrap();
     assert!(
         description.contains("MIME parser limit")
@@ -1153,6 +1183,23 @@ async fn email_get_projects_legacy_over_limit_mail_per_row() {
         .await
         .unwrap();
     assert_eq!(downloaded.as_ref(), raw.as_bytes());
+
+    let default = f.call("Email/get", json!({"ids":[legacy]})).await;
+    assert!(default.get("maildMimeLimits").is_none());
+    let default_row = &default["list"][0];
+    assert!(default_row.get("bodyStructure").is_none());
+    for property in [
+        "preview",
+        "hasAttachment",
+        "bodyValues",
+        "textBody",
+        "htmlBody",
+        "attachments",
+        "blobId",
+        "size",
+    ] {
+        assert_eq!(default_row.get(property), row.get(property), "{property}");
+    }
 }
 
 #[tokio::test]
@@ -1745,10 +1792,20 @@ impl Fixture {
     }
 
     async fn request(&self, calls: Value) -> Value {
+        self.request_with_capability(calls, None).await
+    }
+
+    async fn request_with_capability(&self, calls: Value, capability: Option<&str>) -> Value {
+        let mut using = vec![
+            "urn:ietf:params:jmap:core",
+            "urn:ietf:params:jmap:mail",
+            "urn:ietf:params:jmap:submission",
+        ];
+        using.extend(capability);
         let response = self.client.post(format!("{}/jmap", self.url))
             .basic_auth("alice@example.com", Some("password"))
             .header("Content-Type", "application/json")
-            .body(json!({"using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:submission"], "createdIds": {}, "methodCalls": calls}).to_string())
+            .body(json!({"using": using, "createdIds": {}, "methodCalls": calls}).to_string())
             .send().await.unwrap().error_for_status().unwrap();
         serde_json::from_str(&response.text().await.unwrap()).unwrap()
     }

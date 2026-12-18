@@ -803,12 +803,7 @@ pub async fn handle_with_access(
             .get(&r.item_id)
             .expect("resolver returned ItemId absent from snapshot");
         // Per-row blob load when any requested atom needs it.
-        // Phase 5 IDLE may add a per-mailbox cache, but the per-FETCH
-        // path keeps small. A miss / panic logs and emits NIL
-        // for the body-derived atoms rather than aborting the whole
-        // response — partial FETCH is wire-legal (RFC 9051 §6.4.5
-        // does not require a row per requested message) but
-        // truncating mid-response is not.
+        // An unreadable blob ends the command with NO [UNAVAILABLE].
         let body_bytes: Option<Vec<u8>> = if needs_body {
             let store = store.clone();
             let hash = handle.blob_hash;
@@ -818,7 +813,7 @@ pub async fn handle_with_access(
                     tracing::warn!(
                         error = %e,
                         item_id = %handle.id.0,
-                        "FETCH read_blob failed; emitting NIL body atoms"
+                        "FETCH read_blob failed"
                     );
                     None
                 }
@@ -826,7 +821,7 @@ pub async fn handle_with_access(
                     tracing::warn!(
                         error = %e,
                         item_id = %handle.id.0,
-                        "FETCH read_blob spawn_blocking panicked; emitting NIL body atoms"
+                        "FETCH read_blob spawn_blocking panicked"
                     );
                     None
                 }

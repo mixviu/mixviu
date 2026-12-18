@@ -546,7 +546,7 @@ where
                         ) {
                             (
                                 format!(
-                                    "554 5.6.0 Message nests too deeply or has too many MIME parts ({}). Resend with a flatter structure or package the parts as a single archive attachment.",
+                                    "554 5.6.0 Message nests too deeply or has too many MIME parts. {}. Resend with a flatter structure or package the parts as a single archive attachment.",
                                     crate::attachments::MIME_PARSER_LIMIT
                                 ),
                                 session.rcpt_to.first().map(String::as_str),

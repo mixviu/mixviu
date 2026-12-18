@@ -552,6 +552,8 @@ fn body_structure(
     Ok(value)
 }
 
+pub(super) const MIME_LIMITS_MEMBER: &str = "maildMimeLimits";
+
 /// Email/get — returns email metadata and optionally body values.
 pub async fn get(
     _db: &Db,
@@ -953,8 +955,28 @@ pub async fn get(
                         add_body_parts(&mut val, &record, mime, fetch_text, fetch_html);
                     }
                     if let Some(reason) = limit {
-                        val["hasAttachment"] = serde_json::Value::Null;
-                        val["preview"] = serde_json::Value::Null;
+                        // Keep the base row's empty preview and false attachment flag.
+                        val["bodyValues"] = serde_json::json!({});
+                        val["textBody"] = serde_json::json!([]);
+                        val["htmlBody"] = serde_json::json!([]);
+                        val["attachments"] = serde_json::json!([]);
+                        if include_structure {
+                            // Represent the original as one opaque downloadable message.
+                            val["bodyStructure"] = serde_json::json!({
+                                "partId": "1",
+                                "blobId": val["blobId"],
+                                "size": record.size_bytes,
+                                "type": "message/rfc822",
+                                "headers": [],
+                                "name": null,
+                                "charset": null,
+                                "disposition": null,
+                                "cid": null,
+                                "language": null,
+                                "location": null,
+                                "subParts": null,
+                            });
+                        }
                         mime_limits.insert(
                             record.id.0.to_string(),
                             serde_json::json!({
@@ -985,7 +1007,7 @@ pub async fn get(
         "notFound": not_found,
     });
     if !mime_limits.is_empty() {
-        resp["maildMimeLimits"] = serde_json::Value::Object(mime_limits);
+        resp[MIME_LIMITS_MEMBER] = serde_json::Value::Object(mime_limits);
     }
 
     Ok(resp)
