@@ -24,6 +24,7 @@ The image integration uses the same revision and licence for `craft-cms`,
 ## Code imports
 
 - `crates/ui-panels/src/dialog/frame.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/dialog.rs`: flat title strip and corner close action, using the active MixViu palette and existing modal dismissal.
+- `crates/ui-widgets/src/tabs/tab.rs@60f7753d93f0093503759d4dd3900073106fa601` → `libraries/toolkit/src/panel.rs`: panel tab label geometry and rectangular selection mark, adapted to the shared MixViu overflow menu and scheme accent.
 
 - `crates/testkit/src/hostile.rs@2d21b372f` → `libraries/media/test_support/hammer.rs`: mutation iterator; local channel-based deadline runner, no environment knobs or runtime dependencies.
 

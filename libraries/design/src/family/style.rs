@@ -765,6 +765,8 @@ style! {
 pub const DIALOG_TITLE_HEIGHT: f32 = 30.0;
 /// Regular dialog copy in the compact type scale.
 pub const DIALOG_BODY_SIZE: f32 = 12.0;
+/// Compact height of a dock header containing more than one panel tab.
+pub const PANEL_TAB_HEIGHT: f32 = 28.0;
 
 impl ResolvedStyle {
     /// Maximum interval between clicks for client and server title bars.

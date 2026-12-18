@@ -227,9 +227,17 @@ impl Dialog {
         let title_height = (design::family::style::DIALOG_TITLE_HEIGHT * scale.density as f32)
             .max(tokens.dialog_title_size as f32 + f32::from(pad));
         let frame = egui::Frame::popup(&ctx.global_style())
-            .inner_margin(egui::Margin { left: pad, right: pad, top: 0, bottom: pad })
+            .inner_margin(egui::Margin {
+                left: pad,
+                right: pad,
+                top: 0,
+                bottom: pad,
+            })
             .fill(chrome.palette.card)
-            .stroke(egui::Stroke::new(tokens.hairline_width as f32, chrome.palette.card_border))
+            .stroke(egui::Stroke::new(
+                tokens.hairline_width as f32,
+                chrome.palette.card_border,
+            ))
             .corner_radius(tokens.radius_xs);
         let mut width = width.unwrap_or(Rangef {
             min: tokens.dialog_min_width as f32,
@@ -252,10 +260,7 @@ impl Dialog {
             Some(at) => area.fixed_pos(at),
             None => area.anchor(
                 Align2::CENTER_CENTER,
-                Vec2::new(
-                    0.0,
-                    tokens.dialog_centre_drop as f32,
-                ),
+                Vec2::new(0.0, tokens.dialog_centre_drop as f32),
             ),
         };
         let os = ctx.os();
@@ -271,7 +276,11 @@ impl Dialog {
         let modal = Modal::new(id)
             .area(area)
             .frame(frame)
-            .backdrop_color(if enabled { chrome.palette.scrim } else { Color32::TRANSPARENT })
+            .backdrop_color(if enabled {
+                chrome.palette.scrim
+            } else {
+                Color32::TRANSPARENT
+            })
             .show(ctx, |ui| {
                 if !enabled {
                     ui.disable();
@@ -295,15 +304,16 @@ impl Dialog {
                         region_gap + chrome.metrics.push_height
                     };
                     let vertical = title_height + region_gap + footer + f32::from(pad);
-                    (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0))
-                        .max(Vec2::ZERO)
+                    (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0)).max(Vec2::ZERO)
                 } else {
                     Vec2::INFINITY
                 };
                 let body = |ui: &mut Ui| {
                     let mut font = egui::TextStyle::Body.resolve(ui.style());
                     font.size = design::family::style::DIALOG_BODY_SIZE * scale.text_scale as f32;
-                    ui.style_mut().text_styles.insert(egui::TextStyle::Body, font);
+                    ui.style_mut()
+                        .text_styles
+                        .insert(egui::TextStyle::Body, font);
                     ui.spacing_mut().item_spacing.y = tokens.space_sm as f32;
                     if compact {
                         egui::ScrollArea::both()
@@ -392,7 +402,12 @@ fn title_strip(ui: &mut Ui, id: Id, row: egui::Rect, title: &str, chrome: &Chrom
     let p = &chrome.palette;
     let edge = chrome.style.hairline_width as u8;
     let radius = chrome.style.radius_xs.saturating_sub(edge);
-    let corners = egui::CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 };
+    let corners = egui::CornerRadius {
+        nw: radius,
+        ne: radius,
+        sw: 0,
+        se: 0,
+    };
     ui.painter().rect_filled(row, corners, p.chrome);
     let close_rect = egui::Rect::from_min_max(
         egui::pos2((row.right() - row.height()).max(row.left()), row.top()),
@@ -404,22 +419,42 @@ fn title_strip(ui: &mut Ui, id: Id, row: egui::Rect, title: &str, chrome: &Chrom
     let label = crate::strings::own("window-close");
     close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
 
-    let font = crate::fonts::bound(ui.ctx(), crate::fonts::heading(chrome.style.dialog_title_size as f32));
+    let font = crate::fonts::bound(
+        ui.ctx(),
+        crate::fonts::heading(chrome.style.dialog_title_size as f32),
+    );
     let inset = (chrome.style.space_md as f32).min(drag_rect.width() / 2.0);
     let mut heading = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(drag_rect.shrink2(egui::vec2(inset, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    heading.add(Label::new(RichText::new(title).font(font).color(p.text)).truncate().selectable(false));
+    heading.add(
+        Label::new(RichText::new(title).font(font).color(p.text))
+            .truncate()
+            .selectable(false),
+    );
 
     let ink = if close.hovered() || close.is_pointer_button_down_on() {
-        ui.painter().rect_filled(close_rect, egui::CornerRadius { ne: radius, ..egui::CornerRadius::ZERO }, p.caption_close);
+        ui.painter().rect_filled(
+            close_rect,
+            egui::CornerRadius {
+                ne: radius,
+                ..egui::CornerRadius::ZERO
+            },
+            p.caption_close,
+        );
         p.caption_close_text
     } else {
         p.icon
     };
-    paint_icon(ui, Icon::X, close_rect.center(), chrome.metrics.caption_glyph, ink);
+    paint_icon(
+        ui,
+        Icon::X,
+        close_rect.center(),
+        chrome.metrics.caption_glyph,
+        ink,
+    );
     if close.has_focus() && close.enabled() {
         crate::button::focus_ring(ui, close_rect, f32::from(radius), chrome);
     }
