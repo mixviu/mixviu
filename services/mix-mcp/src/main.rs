@@ -2135,7 +2135,7 @@ impl ServerHandler for MixMcp {
         .with_server_info(rmcp::model::Implementation::new("mix-mcp", env!("CARGO_PKG_VERSION")))
         .with_instructions(
             "Mix is MixViu's own language. Mix is not Bash, Python or JavaScript.\n\
-             Before writing any Mix, call mix_manual for gotchas and syntax. Read overview for the language model.\n\
+             Before writing any Mix, call mix_manual for gotchas, syntax and overview.\n\
              Variables carry a $ sigil and there is no let. If unsure about a builtin, use mix_manual for its page. \
              The builtins page links to the relevant topics.\n\n\
              MixViu Bus (MixViu Agent Bus) bridge with semantic context search and workspace indexing.\n\n\

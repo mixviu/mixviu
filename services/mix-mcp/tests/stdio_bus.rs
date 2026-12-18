@@ -780,6 +780,7 @@ async fn stdio_tool_inventory_status_and_bus_contract() {
     );
     assert_eq!(execution["stdout"], "42\n");
     assert_eq!(execution["exit_code"], 0);
+    assert!(execution.get("lint").is_none());
     service.cancel().await.unwrap();
 }
 
@@ -824,10 +825,11 @@ async fn mix_manual_and_lint_work_without_a_broker() {
         .env_remove("MIX_LINT")
         .current_dir(dir.path());
     let service = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
-    let instructions = service.peer_info().unwrap().instructions.as_deref().unwrap();
+    let info = service.peer_info().unwrap();
+    let instructions = info.instructions.as_deref().unwrap();
     assert!(instructions.starts_with("Mix is MixViu"));
     assert!(instructions.contains("Mix is not Bash"));
-    assert!(instructions.contains("call mix_manual for gotchas and syntax"));
+    assert!(instructions.contains("call mix_manual for gotchas, syntax and overview"));
     assert!(instructions.len() < 2048);
 
     let call = |name, args: Value| {
@@ -847,7 +849,10 @@ async fn mix_manual_and_lint_work_without_a_broker() {
         .await
         .unwrap();
     assert!(cli_page.status.success());
-    assert_eq!(page.content[0].as_text().unwrap().text.as_bytes(), cli_page.stdout);
+    assert_eq!(
+        page.content[0].as_text().unwrap().text.as_bytes(),
+        cli_page.stdout
+    );
     let index = result(
         service
             .call_tool(CallToolRequestParams::new("mix_manual"))
@@ -876,14 +881,22 @@ async fn mix_manual_and_lint_work_without_a_broker() {
     assert_eq!(parsed["lint"], cli_lint(&mix, dir.path(), "$x ="));
 
     let warning_script = "$r = run_argv([\"true\"])\nprint($r[\"code\"])\n";
-    let warning = result(service
-        .call_tool(call("mix_execute", json!({"script":warning_script})))
-        .await
-        .unwrap());
+    let warning = result(
+        service
+            .call_tool(call("mix_execute", json!({"script":warning_script})))
+            .await
+            .unwrap(),
+    );
     assert_eq!(warning["exit_code"], 0);
     assert_eq!(warning["stderr"], "");
+    assert_eq!(warning["lint"].as_array().unwrap().len(), 1);
     assert_eq!(warning["lint"][0]["code"], "MIX-W2304");
-    assert!(warning["lint"][0]["hint"].as_str().unwrap().contains("did you mean 'exit_code'"));
+    assert!(
+        warning["lint"][0]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("did you mean 'exit_code'")
+    );
 
     let runtime_script = format!("{warning_script}raise(\"TEST\", \"runtime failure\")\n");
     let runtime = service
@@ -892,7 +905,12 @@ async fn mix_manual_and_lint_work_without_a_broker() {
         .unwrap();
     assert_eq!(runtime.is_error, Some(true));
     let runtime = runtime.structured_content.unwrap();
-    assert!(runtime["stderr"].as_str().unwrap().contains("runtime failure"));
+    assert!(
+        runtime["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("runtime failure")
+    );
     assert_eq!(runtime["lint"], cli_lint(&mix, dir.path(), &runtime_script));
     service.cancel().await.unwrap();
 }
@@ -909,7 +927,12 @@ fn cli_lint(mix: &std::path::Path, cwd: &std::path::Path, script: &str) -> Value
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
     let output = child.wait_with_output().unwrap();
     serde_json::from_slice::<Value>(&output.stdout).unwrap()["diagnostics"].clone()
 }

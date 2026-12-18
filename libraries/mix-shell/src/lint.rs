@@ -301,7 +301,10 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
 }
 
 fn agent_from_env() -> bool {
-    matches!(std::env::var("MIX_LINT").as_deref(), Ok("agent") | Ok("error"))
+    matches!(
+        std::env::var("MIX_LINT").as_deref(),
+        Ok("agent") | Ok("error")
+    )
 }
 
 /// Lint inline source with the same defaults as `mix lint --json -`.
@@ -315,9 +318,13 @@ pub(crate) fn inline_diagnostics(source: &str) -> Vec<serde_json::Value> {
         ..AnalyzerConfig::default()
     };
     let mut diags = match lint_one(source, Some("-"), &cfg) {
-        Ok(LintOutcome::Script(analysis)) => {
-            script_diagnostics(source, "-", false, analysis.diagnostics, &analysis.service_builtins)
-        }
+        Ok(LintOutcome::Script(analysis)) => script_diagnostics(
+            source,
+            "-",
+            false,
+            analysis.diagnostics,
+            &analysis.service_builtins,
+        ),
         Ok(LintOutcome::StrictData) => Vec::new(),
         Err(diag) => vec![*diag],
     };

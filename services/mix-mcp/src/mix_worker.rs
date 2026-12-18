@@ -105,8 +105,8 @@ async fn lint_diagnostics(input: &[u8], exit_code: i32) -> Result<Vec<serde_json
     if status != 0 {
         return Err(format!("Mix lint worker exited with {status}: {stderr}"));
     }
-    let mut diags: Vec<serde_json::Value> = serde_json::from_str(&stdout)
-        .map_err(|e| format!("invalid Mix lint diagnostics: {e}"))?;
+    let mut diags: Vec<serde_json::Value> =
+        serde_json::from_str(&stdout).map_err(|e| format!("invalid Mix lint diagnostics: {e}"))?;
     if exit_code == 0 {
         diags.retain(|diag| diag["severity"] == "warning");
     }

@@ -35,7 +35,6 @@ mod exec;
 mod job_control;
 mod jobs;
 mod lint;
-use mix::manual;
 mod meta;
 mod native_session;
 mod node_config;
@@ -67,6 +66,7 @@ use std::path::Path;
 use std::process;
 
 use mix::evaluator::Evaluator;
+use mix::manual;
 use mix::stats::{ExecutionMode, StatsContext, UsageStats};
 use mix::value::Value;
 
