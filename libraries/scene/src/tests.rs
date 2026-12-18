@@ -1164,3 +1164,11 @@ fn list_template_allows_a_button() {
     );
     assert!(!lint(&d).iter().any(|x| x.code == "invalid-template"));
 }
+
+#[test]
+fn list_template_root_is_never_a_button() {
+    let d = doc(
+        "root: {widget: \"list\", rows: [], row: \"b\", row_height: 1}\nb: {widget: \"button\", label: \"x\", on_click: \"x.press\"}",
+    );
+    assert!(lint(&d).iter().any(|x| x.code == "invalid-template" && x.message.contains("root")));
+}
