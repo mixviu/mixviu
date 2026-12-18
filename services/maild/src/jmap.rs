@@ -331,7 +331,10 @@ pub async fn api(
     let session_state = session_document(account_id, account.email, &state.base_url).state;
 
     let mut responses = Vec::new();
-    let report_mime_limits = request.using.iter().any(|cap| cap == CAPABILITY_MIME_LIMITS);
+    let report_mime_limits = request
+        .using
+        .iter()
+        .any(|cap| cap == CAPABILITY_MIME_LIMITS);
     let return_created_ids = request.created_ids.is_some();
     let mut created_ids = request.created_ids.clone().unwrap_or_default();
 
