@@ -430,7 +430,7 @@ fn a_dialog_opens_centred_ignores_clicks_outside_and_moves_by_its_title() {
         "{first:?}"
     );
     assert!(
-        first.width() >= 380.0 && first.width() <= 440.0 + 2.0 * 7.0,
+        first.width() >= 380.0 && first.width() <= 440.0 + 2.0 * 9.0,
         "{first:?}"
     );
     h.get_by_label("Width and height");

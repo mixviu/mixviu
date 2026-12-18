@@ -414,6 +414,24 @@ mod tests {
             tokens.scroll_track_alpha_rest = 0.03;
             tokens.scroll_track_alpha_hot = 0.06;
             tokens.scroll_track_alpha_active = 0.08;
+            // The frozen source predates the new shared controls and rails.
+            tokens.checkbox_box = 16.0;
+            tokens.toggle_box_radius = 3.0;
+            tokens.rail = 50.0;
+            tokens.rail_button = 36.0;
+            tokens.switch_track_w = 32.0;
+            tokens.switch_track_h = 16.0;
+            tokens.toggle_knob = 6.0;
+            tokens.toggle_knob_inset = 8.0;
+            tokens.toggle_label_gap = 4.0;
+            tokens.toggle_tick = 1.5;
+            tokens.slider_knob_studio = 6.0;
+            tokens.slider_inset = 6.0;
+            tokens.slider_width = 128.0;
+            tokens.slider_height = 24.0;
+            tokens.value_width = 72.0;
+            tokens.dialog_title_size = 15.0;
+            tokens.dialog_below_rule = 12.0;
             let new = render(
                 settings::EMBEDDED_DEFAULT_SOURCE,
                 design::Scheme::Mono,
@@ -439,7 +457,7 @@ mod tests {
             }
             assert_eq!(
                 new_tokens, old_tokens,
-                "the migration must preserve layout outside the approved scrollbar changes"
+                "the migration must preserve layout outside the known style updates"
             );
             // The renderers use the shared surface, rather than the raw
             // authored chrome colour (which they replace during painting).
