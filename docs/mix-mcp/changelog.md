@@ -1,7 +1,7 @@
 ---
 title: mix-mcp — changelog
 description: Release notes of the mix-mcp component, mirrored from services/mix-mcp/CHANGELOG.md.
-generated: by docs/_build/gen-site.mix from services/mix-mcp/CHANGELOG.md; do not edit
+generated: by tools/changelog_mirror.mix from services/mix-mcp/CHANGELOG.md; do not edit
 ---
 
 # Changelog

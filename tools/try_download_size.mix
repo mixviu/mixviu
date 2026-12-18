@@ -18,14 +18,7 @@ if len(args()) != 0 then
   $line = '(?m)^  print\("  Firefox system libraries .* extra download, measured .*"\)$'
   if len(re_find($source,$line)) != 1 then raise("SIZE","Expected one browser estimate in " .. $script) end
   $source = re_replace($source,$line,"  print(" .. json_encode($display) .. ")")
-  $page = "docs/try/index.html"
-  $open = '<textarea id="script" readonly spellcheck="false" aria-label="Complete Try MixViu script">'
-  $parts = split(read_file($page),$open)
-  if len($parts) != 2 then raise("HTML","Expected one embedded quickstart script") end
-  $after = split($parts[1],"</textarea>")
-  if len($after) != 2 then raise("HTML","Expected one closing textarea") end
   write_file($script,$source)
-  write_file($page,$parts[0] .. $open .. html_escape($source) .. "</textarea>" .. $after[1])
   print(trim($display))
   exit(0)
 end

@@ -5,11 +5,6 @@
 -- match, reword the text or add a fixture line entry.
 {
   fixtures: [
-    {path: "docs/try/index.html", rule: "home-path",
-      reason: "Try MixViu names the nspawn guest's own mix user home once; it exists only inside the guest root, never on the host.",
-      lines: [
-        "c2118f8dbc19c95c1e4d57bb0566d7c3199c5ef72b94845cd4303617a2c6174b"
-      ]},
     {path: "engines/viu/src/dev_loop.rs", rule: "home-path",
       reason: "Dev-loop diagnostic formatting test uses a synthetic home directory.",
       lines: [

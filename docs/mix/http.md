@@ -690,9 +690,7 @@ listener binds, never a truthiness read.
 > **Serving a subdirectory of a larger site?** A page that references
 > root-absolute assets (`/web/style.css`) 404s them when the served root
 > is a subdirectory — the assets are above it. Serve the **site root**, or
-> pre-render a self-contained copy (see `docs/_build/gen-site.mix`
-> for the pattern: each page carries its own inline CSS and needs no
-> external asset, so it works from any root, `curl`, `wget`, or `file://`).
+> use relative asset URLs when the assets travel with the pages.
 
 Traversal is the defended edge: the request path is percent-decoded
 *first*, then the resolved file is canonicalised and must remain under
@@ -714,8 +712,11 @@ page beats a generic fallback):
   every clean URL. A section page (`bus.html`) sitting beside its
   children directory (`bus/`) resolves too: `/bus` serves the page,
   `/bus/props-core` its child, and `/bus/` (trailing slash) stays a
-  directory request. `http_serve("docs", {clean_urls: true})` serves the
-  mixviu.ai docs tree locally, fully styled, as Pages does.
+  directory request. Use `http_serve("dist", {clean_urls: true})` to preview
+  a generated HTML tree locally.
+
+  The [MixViu docs site](https://mixviu.ai/doc/) renders this repository's
+  Markdown at deploy time.
 - **`spa: true`** (or `spa: "shell.html"`) — a would-be 404 on an
   extensionless path serves ONE shell, so a **single-shell SPA**'s
   client-side router boots on every deep URL (`/users/42/settings` →
