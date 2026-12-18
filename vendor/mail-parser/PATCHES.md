@@ -1,12 +1,17 @@
-# mail-parser 0.11.5: nesting safeguard
+# mail-parser 0.11.5: MIME structure limits
 
-This is upstream mail-parser 0.11.5 with the nesting-cap patch described in
-README.patch.md. The upstream licence files and copyright notices are unchanged.
-The workspace selects it through `[patch.crates-io]`.
+The workspace selects this fork through `[patch.crates-io]`. The upstream
+revision and checksum are recorded in README.patch.md. The upstream licence
+files and copyright notices are unchanged.
 
-The patch caps embedded message/rfc822 parsing at 64 levels, sharing the budget
-between encoded and plain messages, so parsing and recursive drop stay bounded.
-Its upstream base and SHA-256 are recorded in README.patch.md.
+`src/parsers/message.rs` caps the MIME tree at depth 32 (root counts as one)
+and 1,000 total parts (containers and leaves). These are maild's projection
+limits. Multipart frames and embedded-message entries consume the same depth
+budget. Decoded message parses inherit the depth and share the part counter with
+their parent and siblings. This replaces the local 64-level embedded-message
+truncation. Upstream's three-decoded-layer policy remains in effect.
 
-Guard: `cargo test -p maild --test parser_nesting` on the build worker. All three
-tests must pass, including 100,000 embedded messages on a 2 MiB stack.
+`parse_checked` reports a limit separately from an unparseable message.
+`parse` returns `None` for either refusal. `parse_headers` stops before the body.
+The direct regression tests in `services/maild/tests/parser_nesting.rs` run with
+`cargo test -p maild --test parser_nesting`.
