@@ -33,6 +33,9 @@
 
 /// The revision-1 strict-data default design embedded into every build.
 pub const EMBEDDED_DEFAULT_SOURCE: &str = include_str!("defaults/revision-1.theme.conf.mix");
+
+/// Text field geometry from the Craft Pro Compact control and body tokens.
+pub mod text_field;
 pub const EMBEDDED_DEFAULT_REVISION: DesignRevision = DesignRevision::FIRST;
 
 mod accent;

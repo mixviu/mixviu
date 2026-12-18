@@ -31,18 +31,18 @@ n_newwg_t: {"color":"panel.accent","size":12,"text":"= $item.label","widget":"te
 e_link: {"children":["e_mode","e_addr_l","e_addr","e_gw_l","e_gw","e_dns_l","e_dns"],"gap":6,"hidden":"= not $model.edit.is_link","widget":"column"}
 e_wg: {"children":["w_addr_l","w_addr","w_port_l","w_port","w_peer_t","w_key_l","w_key","w_ep_l","w_ep","w_allowed_l","w_allowed","w_ka_l","w_ka","w_hs","w_pub_l","w_pub"],"gap":6,"hidden":"= not $model.edit.is_wg","widget":"column"}
 w_addr_l: {"color":"panel.muted","size":11,"text":"= $model.edit.wg_addresses_label","widget":"text"}
-w_addr: {"on_change":"net_wg_addr","on_submit":"net_apply","placeholder":"= $model.edit.addresses_hint","value":"= $model.edit.wg_addresses","widget":"field","width":344}
+w_addr: {"on_change":"net_wg_addr","on_submit":"net_apply","placeholder":"= $model.edit.addresses_hint","value":"= $model.edit.wg_addresses","field_style":"legacy","widget":"field","width":344}
 w_port_l: {"color":"panel.muted","size":11,"text":"= $model.edit.wg_port_label","widget":"text"}
-w_port: {"on_change":"net_wg_port","on_submit":"net_apply","placeholder":"= $model.edit.wg_port_hint","value":"= $model.edit.wg_port","widget":"field","width":344}
+w_port: {"on_change":"net_wg_port","on_submit":"net_apply","placeholder":"= $model.edit.wg_port_hint","value":"= $model.edit.wg_port","field_style":"legacy","widget":"field","width":344}
 w_peer_t: {"bold":true,"color":"panel.foreground","size":12,"text":"= $model.edit.peer_label","widget":"text"}
 w_key_l: {"color":"panel.muted","size":11,"text":"= $model.edit.peer_key_label","widget":"text"}
-w_key: {"on_change":"net_peer_key","on_submit":"net_apply","placeholder":"= $model.edit.peer_key_hint","value":"= $model.edit.peer_key","widget":"field","width":344}
+w_key: {"on_change":"net_peer_key","on_submit":"net_apply","placeholder":"= $model.edit.peer_key_hint","value":"= $model.edit.peer_key","field_style":"legacy","widget":"field","width":344}
 w_ep_l: {"color":"panel.muted","size":11,"text":"= $model.edit.peer_endpoint_label","widget":"text"}
-w_ep: {"on_change":"net_peer_ep","on_submit":"net_apply","placeholder":"= $model.edit.peer_endpoint_hint","value":"= $model.edit.peer_endpoint","widget":"field","width":344}
+w_ep: {"on_change":"net_peer_ep","on_submit":"net_apply","placeholder":"= $model.edit.peer_endpoint_hint","value":"= $model.edit.peer_endpoint","field_style":"legacy","widget":"field","width":344}
 w_allowed_l: {"color":"panel.muted","size":11,"text":"= $model.edit.peer_allowed_label","widget":"text"}
-w_allowed: {"on_change":"net_peer_allowed","on_submit":"net_apply","placeholder":"= $model.edit.peer_allowed_hint","value":"= $model.edit.peer_allowed","widget":"field","width":344}
+w_allowed: {"on_change":"net_peer_allowed","on_submit":"net_apply","placeholder":"= $model.edit.peer_allowed_hint","value":"= $model.edit.peer_allowed","field_style":"legacy","widget":"field","width":344}
 w_ka_l: {"color":"panel.muted","size":11,"text":"= $model.edit.peer_keepalive_label","widget":"text"}
-w_ka: {"on_change":"net_peer_ka","on_submit":"net_apply","placeholder":"= $model.edit.peer_keepalive_hint","value":"= $model.edit.peer_keepalive","widget":"field","width":344}
+w_ka: {"on_change":"net_peer_ka","on_submit":"net_apply","placeholder":"= $model.edit.peer_keepalive_hint","value":"= $model.edit.peer_keepalive","field_style":"legacy","widget":"field","width":344}
 w_hs: {"align":"center","background":"= $model.edit.handshake_bg","children":["w_hs_t"],"height":28,"hover":"panel.hover","on_click":"net_wg_handshake","padding":10,"radius":6,"widget":"row"}
 w_hs_t: {"color":"= $model.edit.handshake_color","size":12,"text":"= $model.edit.handshake_label","widget":"text"}
 w_pub_l: {"color":"panel.muted","hidden":"= not $model.edit.has_pubkey","size":11,"text":"= $model.edit.wg_pubkey_label","widget":"text"}
@@ -56,18 +56,18 @@ f_col: {"children":["f_ssid","f_info"],"fill":true,"gap":2,"widget":"column"}
 f_ssid: {"bold":true,"color":"panel.foreground","elide":true,"size":13,"text":"= $item.ssid","widget":"text"}
 f_info: {"color":"panel.muted","elide":true,"size":11,"text":"= $item.info","widget":"text"}
 f_pass_l: {"color":"panel.muted","hidden":"= not $model.edit.show_pass","size":11,"text":"= $model.edit.pass_label","widget":"text"}
-f_pass: {"hidden":"= not $model.edit.show_pass","on_submit":"net_wifi_connect","password":true,"placeholder":"= $model.edit.pass_hint","value":"= $model.edit.pass_value","widget":"field","width":344}
+f_pass: {"hidden":"= not $model.edit.show_pass","on_submit":"net_wifi_connect","password":true,"placeholder":"= $model.edit.pass_hint","value":"= $model.edit.pass_value","field_style":"legacy","widget":"field","width":344}
 e_mode: {"children":["e_dhcp","e_static"],"gap":6,"widget":"row"}
 e_dhcp: {"align":"center","background":"= $model.edit.dhcp_bg","children":["e_dhcp_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"net_mode_dhcp","padding":10,"radius":6,"widget":"row"}
 e_dhcp_t: {"color":"= $model.edit.dhcp_color","size":12,"text":"= $model.edit.dhcp_label","widget":"text"}
 e_static: {"align":"center","background":"= $model.edit.static_bg","children":["e_static_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"net_mode_static","padding":10,"radius":6,"widget":"row"}
 e_static_t: {"color":"= $model.edit.static_color","size":12,"text":"= $model.edit.static_label","widget":"text"}
 e_addr_l: {"color":"panel.muted","hidden":"= not $model.edit.is_static","size":11,"text":"= $model.edit.addresses_label","widget":"text"}
-e_addr: {"hidden":"= not $model.edit.is_static","on_change":"net_edit_addr","on_submit":"net_apply","placeholder":"= $model.edit.addresses_hint","value":"= $model.edit.addresses","widget":"field","width":344}
+e_addr: {"hidden":"= not $model.edit.is_static","on_change":"net_edit_addr","on_submit":"net_apply","placeholder":"= $model.edit.addresses_hint","value":"= $model.edit.addresses","field_style":"legacy","widget":"field","width":344}
 e_gw_l: {"color":"panel.muted","hidden":"= not $model.edit.is_static","size":11,"text":"= $model.edit.gateway_label","widget":"text"}
-e_gw: {"hidden":"= not $model.edit.is_static","on_change":"net_edit_gw","on_submit":"net_apply","placeholder":"= $model.edit.gateway_hint","value":"= $model.edit.gateway","widget":"field","width":344}
+e_gw: {"hidden":"= not $model.edit.is_static","on_change":"net_edit_gw","on_submit":"net_apply","placeholder":"= $model.edit.gateway_hint","value":"= $model.edit.gateway","field_style":"legacy","widget":"field","width":344}
 e_dns_l: {"color":"panel.muted","size":11,"text":"= $model.edit.dns_label","widget":"text"}
-e_dns: {"on_change":"net_edit_dns","on_submit":"net_apply","placeholder":"= $model.edit.dns_hint","value":"= $model.edit.dns","widget":"field","width":344}
+e_dns: {"on_change":"net_edit_dns","on_submit":"net_apply","placeholder":"= $model.edit.dns_hint","value":"= $model.edit.dns","field_style":"legacy","widget":"field","width":344}
 e_btns: {"children":["e_apply","e_undo","e_btn_fill","e_close"],"gap":6,"widget":"row"}
 e_apply: {"button_style":"panel","label":"= $model.edit.apply_label","on_click":"net_apply","tone":"primary","widget":"button"}
 e_undo: {"button_style":"panel","hidden":"= not $model.edit.has_undo","label":"= $model.edit.undo_label","on_click":"net_undo","widget":"button"}

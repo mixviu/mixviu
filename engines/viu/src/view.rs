@@ -291,6 +291,11 @@ pub(crate) fn flag(node: &Node, port: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn field_rows(node: &Node) -> Option<usize> {
+    (node.ports.get("field_style").and_then(Value::as_str) != Some("legacy"))
+        .then(|| (number(node, "rows").unwrap_or(1.0) as usize).clamp(1, 32))
+}
+
 /// The vertical list's intrinsic viewport: gaps occur only between rows.
 pub fn list_height(node: &Node) -> f32 {
     let count = rows(node).len();
@@ -599,12 +604,9 @@ impl SceneUi {
     /// pass applies it. Whether the field was there.
     pub fn focus_field(&self, ctx: &egui::Context, id: &str) -> bool {
         let drawn = self.layout.nodes.contains_key(id)
-            && self
-                .content
-                .tree
-                .nodes
-                .get(id)
-                .is_some_and(|node| node.family == "field");
+            && self.content.tree.nodes.get(id).is_some_and(|node| {
+                node.family == "field" && node.ports.get("enabled") != Some(&Value::Bool(false))
+            });
         if drawn {
             ctx.memory_mut(|memory| memory.request_focus(field_id(id)));
         }
