@@ -490,7 +490,7 @@ impl State {
         let snap = panel.snapshot();
         if !snap.mapped
             || self.effective_page(output, name).is_none()
-            || (respect_reservation && self.bar_reservation(output, edge) > 0.0)
+            || (respect_reservation && snap.exclusive_zone_px > 0.0)
         {
             return 0;
         }
