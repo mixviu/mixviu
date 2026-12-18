@@ -1070,16 +1070,34 @@ async fn email_get_projects_legacy_over_limit_mail_per_row() {
     let before = &before["created"]["a"]["id"];
     let after = &after["created"]["a"]["id"];
     let mime_properties = [
-        "bodyStructure", "bodyValues", "textBody", "htmlBody", "attachments", "preview",
+        "bodyStructure",
+        "bodyValues",
+        "textBody",
+        "htmlBody",
+        "attachments",
+        "preview",
         "hasAttachment",
     ];
-    let properties = ["blobId", "from", "to", "subject", "sentAt", "messageId", "header:Subject:asText"]
-        .into_iter()
-        .chain(mime_properties)
-        .collect::<Vec<_>>();
-    let got = f.call("Email/get", json!({
-        "ids":[before, legacy, after], "properties":properties, "fetchTextBodyValues":true
-    })).await;
+    let properties = [
+        "blobId",
+        "from",
+        "to",
+        "subject",
+        "sentAt",
+        "messageId",
+        "header:Subject:asText",
+    ]
+    .into_iter()
+    .chain(mime_properties)
+    .collect::<Vec<_>>();
+    let got = f
+        .call(
+            "Email/get",
+            json!({
+                "ids":[before, legacy, after], "properties":properties, "fetchTextBodyValues":true
+            }),
+        )
+        .await;
     assert_eq!(got["notFound"], json!([]));
     let rows = got["list"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
@@ -1090,11 +1108,19 @@ async fn email_get_projects_legacy_over_limit_mail_per_row() {
             assert!(!row[property].is_null(), "{property}: {row}");
         }
         let part = row["textBody"][0]["partId"].as_str().unwrap();
-        assert!(!row["bodyValues"][part]["value"].as_str().unwrap().is_empty());
+        assert!(
+            !row["bodyValues"][part]["value"]
+                .as_str()
+                .unwrap()
+                .is_empty()
+        );
     }
     let row = &rows[1];
     assert_eq!(row["id"], legacy);
-    assert_eq!(row["from"], json!([{"name":"Alice","email":"alice@example.com"}]));
+    assert_eq!(
+        row["from"],
+        json!([{"name":"Alice","email":"alice@example.com"}])
+    );
     assert_eq!(row["to"], json!([{"name":"Bob","email":"bob@example.net"}]));
     assert_eq!(row["subject"], "Legacy");
     assert_eq!(row["header:Subject:asText"], "Legacy");
@@ -1110,10 +1136,22 @@ async fn email_get_projects_legacy_over_limit_mail_per_row() {
     let blob = row["blobId"].as_str().unwrap();
     assert_eq!(notice["blobId"], blob);
     let description = notice["description"].as_str().unwrap();
-    assert!(description.contains("MIME parser limit") && description.contains("download the raw message"));
-    let downloaded = f.client.get(format!("{}/jmap/download/1/{blob}", f.url))
+    assert!(
+        description.contains("MIME parser limit")
+            && description.contains("download the raw message")
+    );
+    let downloaded = f
+        .client
+        .get(format!("{}/jmap/download/1/{blob}", f.url))
         .basic_auth("alice@example.com", Some("password"))
-        .send().await.unwrap().error_for_status().unwrap().bytes().await.unwrap();
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
     assert_eq!(downloaded.as_ref(), raw.as_bytes());
 }
 

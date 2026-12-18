@@ -863,7 +863,9 @@ pub async fn get(
                         Ok(Some((projection, bytes)))
                     },
                 )
-                .and_then(|(mime, projection)| projection.map(|headers| (Some(mime), headers, None)));
+                .and_then(|(mime, projection)| {
+                    projection.map(|headers| (Some(mime), headers, None))
+                });
                 match result {
                     Err(crate::attachments::Error::TooLarge(
                         reason @ (crate::attachments::MIME_STRUCTURE_LIMIT
@@ -885,12 +887,16 @@ pub async fn get(
                                 projection["subject"] = serde_json::json!(message.subject());
                                 projection["messageId"] =
                                     serde_json::json!(message.message_id().map(|id| [id]));
-                                projection["inReplyTo"] = serde_json::json!(
-                                    crate::attachments::projected_message_ids(message.in_reply_to(), "In-Reply-To")
-                                );
-                                projection["references"] = serde_json::json!(
-                                    crate::attachments::projected_message_ids(message.references(), "References")
-                                );
+                                projection["inReplyTo"] =
+                                    serde_json::json!(crate::attachments::projected_message_ids(
+                                        message.in_reply_to(),
+                                        "In-Reply-To"
+                                    ));
+                                projection["references"] =
+                                    serde_json::json!(crate::attachments::projected_message_ids(
+                                        message.references(),
+                                        "References"
+                                    ));
                                 projection
                             },
                         );

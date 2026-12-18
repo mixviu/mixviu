@@ -842,28 +842,26 @@ pub async fn handle_with_access(
         }
 
         let parsed = match body_bytes.as_deref() {
-            Some(bytes) if needs_mime => match mail_parser::MessageParser::default().parse_checked(bytes) {
-                Ok(message) => Some(message),
-                Err(mail_parser::parsers::message::ParseError::NoMessage) => None,
-                Err(mail_parser::parsers::message::ParseError::MimeLimit) => {
-                    out.extend_from_slice(
-                        tagged(
-                            tag,
-                            Status::No,
-                            Some("LIMIT"),
-                            &format!(
-                                "{} for UID {}. Use UID FETCH {} BODY.PEEK[] to retrieve the raw message",
-                                crate::attachments::MIME_PARSER_LIMIT,
-                                handle.uid,
-                                handle.uid,
-                            ),
-                        )
-                        .as_bytes(),
-                    );
-                    return out;
+            Some(bytes) if needs_mime => {
+                match mail_parser::MessageParser::default().parse_checked(bytes) {
+                    Ok(message) => Some(message),
+                    Err(mail_parser::parsers::message::ParseError::NoMessage) => None,
+                    Err(mail_parser::parsers::message::ParseError::MimeLimit) => {
+                        let uid = handle.uid;
+                        let reason = crate::attachments::MIME_PARSER_LIMIT;
+                        let hint = format!(
+                            "{reason} for UID {uid}. Use UID FETCH {uid} BODY.PEEK[] to retrieve the raw message"
+                        );
+                        out.extend_from_slice(
+                            tagged(tag, Status::No, Some("LIMIT"), &hint).as_bytes(),
+                        );
+                        return out;
+                    }
                 }
-            },
-            Some(bytes) if needs_headers => mail_parser::MessageParser::default().parse_headers(bytes),
+            }
+            Some(bytes) if needs_headers => {
+                mail_parser::MessageParser::default().parse_headers(bytes)
+            }
             _ => None,
         };
         // Fail before changing flags or emitting a row when decoding fails.

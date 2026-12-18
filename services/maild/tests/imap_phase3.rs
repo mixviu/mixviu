@@ -498,7 +498,14 @@ async fn fetch_headers_of_legacy_over_limit_mail() -> Result<()> {
         "From: Alice <alice@example.com>\r\nSubject: Legacy\r\n{nested}\
          Subject: Leaf\r\n\r\nBody marker\r\n"
     );
-    insert_email(&ms, &mds, raw.as_bytes(), "Legacy", Flags(0), 1_700_000_000_000)?;
+    insert_email(
+        &ms,
+        &mds,
+        raw.as_bytes(),
+        "Legacy",
+        Flags(0),
+        1_700_000_000_000,
+    )?;
     let (client, _join) = spawn_session(db, ms, ImapConfig::default()).await;
     let (mut reader, mut w) = login(client).await?;
     w.write_all(b"a02 SELECT INBOX\r\n").await?;
@@ -508,14 +515,26 @@ async fn fetch_headers_of_legacy_over_limit_mail() -> Result<()> {
     let lines = read_until_tagged(&mut reader, "a03").await?;
     assert!(lines[0].starts_with("* 1 FETCH (ENVELOPE ("), "{lines:?}");
     assert!(lines[0].contains("\"Legacy\""), "{lines:?}");
-    assert!(lines[0].contains("\"Alice\" NIL \"alice\" \"example.com\""), "{lines:?}");
+    assert!(
+        lines[0].contains("\"Alice\" NIL \"alice\" \"example.com\""),
+        "{lines:?}"
+    );
     assert_eq!(lines[1], "a03 OK FETCH completed");
 
     for section in ["BODY.PEEK[HEADER]", "BODY.PEEK[HEADER.FIELDS (SUBJECT)]"] {
-        w.write_all(format!("a04 FETCH 1 {section}\r\n").as_bytes()).await?;
+        w.write_all(format!("a04 FETCH 1 {section}\r\n").as_bytes())
+            .await?;
         let lines = read_until_tagged(&mut reader, "a04").await?;
-        assert!(lines.iter().any(|line| line == "Subject: Legacy"), "{lines:?}");
-        assert!(!lines.iter().any(|line| line == "Subject: Leaf" || line == "Body marker"), "{lines:?}");
+        assert!(
+            lines.iter().any(|line| line == "Subject: Legacy"),
+            "{lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line == "Subject: Leaf" || line == "Body marker"),
+            "{lines:?}"
+        );
         assert_eq!(lines.last().unwrap(), "a04 OK FETCH completed");
     }
 

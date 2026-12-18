@@ -540,7 +540,9 @@ where
                     Err(e) => {
                         let (reply, recipient) = if matches!(
                             e.downcast_ref::<crate::attachments::Error>(),
-                            Some(crate::attachments::Error::TooLarge(crate::attachments::MIME_PARSER_LIMIT))
+                            Some(crate::attachments::Error::TooLarge(
+                                crate::attachments::MIME_PARSER_LIMIT
+                            ))
                         ) {
                             (
                                 format!(
@@ -549,7 +551,9 @@ where
                                 ),
                                 session.rcpt_to.first().map(String::as_str),
                             )
-                        } else if let Some(reason) = e.downcast_ref::<crate::sieve::delivery::Rejected>() {
+                        } else if let Some(reason) =
+                            e.downcast_ref::<crate::sieve::delivery::Rejected>()
+                        {
                             (
                                 format!("550 5.7.1 {}", reason.0),
                                 session.rcpt_to.first().map(String::as_str),
