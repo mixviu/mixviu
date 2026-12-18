@@ -44,7 +44,22 @@ impl Lengths {
         ] {
             values.insert(name.into(), value);
         }
-        Self(values)
+        let mut lengths = Self(values);
+        lengths.collections(design::collection::COMPACT, design::collection::COMPACT.row);
+        lengths
+    }
+
+    pub fn collections(&mut self, metrics: design::collection::Metrics, height: f32) {
+        for (name, value) in [
+            ("collection_row", height),
+            ("collection_padding", metrics.pad),
+            ("collection_gap", metrics.gap),
+            ("collection_radius", design::collection::ROW_RADIUS),
+            ("collection_text", metrics.body),
+            ("collection_caption", metrics.caption),
+        ] {
+            self.0.insert(name.into(), value.into());
+        }
     }
 
     pub fn token(&self, value: &Value) -> Option<f64> {

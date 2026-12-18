@@ -48,7 +48,7 @@ pub use model::{
 use egui::accesskit::{Role, SortDirection};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    Color32, EventFilter, FontId, Id, Key, Layout, Modifiers, Rect, Sense, StrokeKind,
+    Color32, EventFilter, FontId, Id, Key, Layout, Modifiers, Rect, Sense,
     TextStyle, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use egui_extras::TableBuilder;
@@ -598,11 +598,13 @@ impl<'a> DataTable<'a> {
                     let style = rows.style(index);
                     let mut texts = Vec::new();
                     let mut whole = Rect::NOTHING;
+                    let mut clip = Rect::NOTHING;
                     for column in columns {
                         let cell = rows.cell(index, column.id);
                         let mut elided = false;
                         let (_, response) = row.col(|ui| {
                             whole = whole.union(ui.max_rect());
+                            clip = clip.union(ui.clip_rect());
                             if !rows.custom(ui, index, column.id) {
                                 elided = paint_cell(ui, &cell, column, style, selected, metrics);
                             }
@@ -687,15 +689,9 @@ impl<'a> DataTable<'a> {
                     {
                         response.ctx.memory_mut(|m| m.request_focus(focus));
                     }
-                    // The keyboard's row, where it is not the selection.
-                    if focused && self.state.focus == Some(index) && !selected {
-                        let visuals = &response.ctx.global_style().visuals;
-                        response.ctx.layer_painter(response.layer_id).rect_stroke(
-                            whole,
-                            visuals.widgets.inactive.corner_radius,
-                            visuals.selection.stroke,
-                            StrokeKind::Inside,
-                        );
+                    if focused && self.state.focus == Some(index) {
+                        let painter = response.ctx.layer_painter(response.layer_id).with_clip_rect(clip);
+                        collection::focus_at(&painter, whole, design::collection::ROW_RADIUS, &chrome);
                     }
                 });
             });

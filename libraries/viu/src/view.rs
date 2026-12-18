@@ -652,7 +652,9 @@ impl SceneView {
             .is_none_or(|(revision, ..)| *revision != self.revision)
         {
             let mut nodes: BTreeMap<String, Node> = self.tree.nodes.clone().into_iter().collect();
-            let lengths = crate::lengths::Lengths::new(&length_style);
+            let mut lengths = crate::lengths::Lengths::new(&length_style);
+            let collection = toolkit::collection::metrics(ui);
+            lengths.collections(collection, toolkit::collection::height(ui, collection));
             for (id, node) in &mut nodes {
                 if let Err(error) = lengths.node(id, node) {
                     self.focus_error = Some(error.message);

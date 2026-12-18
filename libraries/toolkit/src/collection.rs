@@ -46,7 +46,11 @@ pub fn row_surface(ui: &Ui, rect: Rect, selected: bool, hovered: bool) {
 
 pub fn focus(ui: &Ui, rect: Rect, radius: f32) {
     let chrome = Chrome::of(ui.ctx());
-    ui.painter().rect_stroke(rect, radius, Stroke::new(crate::button::focus_ring_of(ui.ctx()), chrome.palette.accent), StrokeKind::Middle);
+    focus_at(ui.painter(), rect, radius, &chrome);
+}
+
+pub(crate) fn focus_at(painter: &egui::Painter, rect: Rect, radius: f32, chrome: &Chrome) {
+    painter.rect_stroke(rect, radius, Stroke::new(chrome.style.focus_ring as f32, chrome.palette.accent), StrokeKind::Middle);
 }
 
 pub fn empty(ui: &Ui, rect: Rect, text: &str, metrics: Metrics) {

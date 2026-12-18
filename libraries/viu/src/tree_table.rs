@@ -977,62 +977,34 @@ pub(crate) fn draw(
         return draw_counted_outline(ui, widget, value, geometry, events);
     }
     if widget.properties["style"] == "sides" {
-        return ui
-            .scope(|ui| {
-                if value["busy"] == true {
-                    ui.weak(value["loading"].as_str().unwrap_or("Loading…"));
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt((&widget.id, "sides"))
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        let rows = table_rows(value);
-                        if rows.is_empty() && value["busy"] != true {
-                            ui.weak(value["empty"].as_str().unwrap_or("No items"));
-                        }
-                        for row in rows {
-                            egui::Sides::new().show(
-                                ui,
-                                |ui| {
-                                    if let Some(icon) =
-                                        crate::icons::Icon::from_name(text(row, "icon"))
-                                    {
-                                        ui.add(crate::icons::image_of(
-                                            ui.ctx(),
-                                            icon,
-                                            12.0,
-                                            ui.visuals().weak_text_color(),
-                                        ));
-                                    }
-                                    let chosen = selected(value, row);
-                                    let mut label = egui::RichText::new(
-                                        row["cells"][0].as_str().unwrap_or_default(),
-                                    );
-                                    if chosen {
-                                        label = label.strong();
-                                    }
-                                    let response = toolkit::selectable(ui, chosen, label);
-                                    geometry.insert(
-                                        format!("{}.key.{}", widget.id, text(row, "key")),
-                                        response.rect,
-                                    );
-                                    if response.clicked() {
-                                        emit(
-                                            events,
-                                            &widget.id,
-                                            "select",
-                                            json!({"key":text(row,"key")}),
-                                        );
-                                    }
-                                },
-                                |ui| {
-                                    ui.weak(row["cells"][1].as_str().unwrap_or_default());
-                                },
-                            );
-                        }
-                    });
-            })
-            .response;
+        return ui.scope(|ui| {
+            use toolkit::collection;
+            let id = &widget.id;
+            let metrics = collection::metrics(ui);
+            if value["busy"] == true {
+                ui.weak(value["loading"].as_str().unwrap_or("Loading…"));
+            }
+            egui::ScrollArea::vertical()
+                .id_salt((id, "sides"))
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    let rows = table_rows(value);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for row in rows {
+                        let key = text(row, "key");
+                        ui.push_id(key, |ui| {
+                            let (response, _) = paint_outline_row(ui, row, selected(value, row), OutlineRow::Sides);
+                            geometry.insert(format!("{id}.key.{key}"), response.rect);
+                            if response.clicked() {
+                                emit(events, id, "select", json!({"key":key}));
+                            }
+                        });
+                    }
+                    if value["busy"] != true {
+                        outline_empty(ui, value, rows.is_empty(), "No items");
+                    }
+                });
+        }).response;
     }
 
     if widget.properties["style"] == "grid" {
@@ -1192,14 +1164,21 @@ fn draw_grid(
     events: &mut Vec<Intent>,
 ) -> egui::Response {
     use egui_extras::{Column, TableBuilder};
+    use toolkit::collection;
     let id = &widget.id;
-    let weak = ui.visuals().weak_text_color();
+    let metrics = collection::metrics(ui);
     let rows = table_rows(value);
     let columns = value["columns"].as_array().expect("validated columns");
-    let height = ui.text_style_height(&TextStyle::Body)
-        + number(&widget.properties, "row_padding", 6.0).clamp(0.0, 32.0);
+    let height = widget.properties["row_padding"].as_f64().map_or_else(
+        || collection::height(ui, metrics),
+        |padding| ui.text_style_height(&TextStyle::Body) + (padding as f32).clamp(0.0, 32.0),
+    );
     ui.scope(|ui| {
         let read_only = widget.properties["read_only"] == true;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let palette = toolkit::chrome::Chrome::of(ui.ctx()).palette;
+        ui.visuals_mut().selection.bg_fill = palette.menu_highlight;
+        ui.visuals_mut().selection.stroke.color = palette.menu_highlight_text;
         let room = (ui.available_width()
             - ui.spacing().item_spacing.x * (columns.len().saturating_sub(1) as f32))
             .max(1.0);
@@ -1208,6 +1187,7 @@ fn draw_grid(
             .enumerate()
             .map(|(index, column)| sample_width(ui, id, column, rows, index))
             .collect::<Vec<_>>();
+        let header_height = collection::height(ui, metrics);
         let mut table = TableBuilder::new(ui)
             .id_salt(id)
             .auto_shrink([widget.properties["auto_shrink"] == true; 2])
@@ -1234,34 +1214,27 @@ fn draw_grid(
             table = table.column(width.at_least(number(column, "min_width", 50.0)).clip(true));
         }
         table
-            .header(height, |mut header| {
-                for column in columns {
+            .header(header_height, |mut header| {
+                for (i, column) in columns.iter().enumerate() {
                     header.col(|ui| {
-                        let arrow = if value["sort"] == column["id"] {
-                            if value["reverse"] == true {
-                                " ↑"
-                            } else {
-                                " ↓"
-                            }
-                        } else {
-                            ""
-                        };
-                        let label =
-                            egui::RichText::new(format!("{}{arrow}", text(column, "label")))
-                                .strong();
-                        let response = if read_only || column["sortable"] == false {
-                            ui.label(label)
-                        } else {
-                            ui.add(egui::Button::new(label).frame(false))
-                        };
+                        let rect = ui.max_rect();
+                        let sortable = !read_only && column["sortable"] != false;
+                        let response = ui.interact(rect, ui.id().with("header"),
+                            if sortable { Sense::click() } else { Sense::hover() });
+                        let label = text(column, "label");
+                        response.widget_info(|| egui::WidgetInfo::labeled(
+                            egui::Role::Button, sortable, label,
+                        ));
                         let response = if let Some(tip) = column["tooltip"].as_str() {
                             response.on_hover_text(tip)
                         } else {
                             response
                         };
-                        geometry
-                            .insert(format!("{id}.column.{}", text(column, "id")), response.rect);
-                        if !read_only && response.clicked() && column["sortable"] != false {
+                        let descending = (value["sort"] == column["id"]).then(|| value["reverse"] != true);
+                        collection::header(ui, &response, label, column["align"] == "right",
+                            descending, metrics, i + 1 < columns.len());
+                        geometry.insert(format!("{id}.column.{}", text(column, "id")), rect);
+                        if sortable && response.clicked() {
                             emit(events, id, "sort", json!({"column":column["id"]}));
                         }
                     });
@@ -1271,36 +1244,33 @@ fn draw_grid(
                 body.rows(height, rows.len(), |mut row| {
                     let data = &rows[row.index()];
                     let key = text(data, "key");
-                    row.set_selected(selected(value, data));
+                    let selected = selected(value, data);
+                    row.set_selected(selected);
                     for (i, column) in columns.iter().enumerate() {
-                        row.col(|ui| {
-                            if i == 0 {
-                                ui.add_space(number(data, "depth", 0.0) * 14.0);
-                            }
-                            let label =
-                                egui::RichText::new(data["cells"][i].as_str().unwrap_or(""));
-                            let label = if data["tone"] == "danger" {
-                                label.color(toolkit::chrome::Chrome::of(ui.ctx()).palette.danger)
-                            } else if column["weak"] == true {
-                                label.color(weak)
+                        let (_, response) = row.col(|ui| {
+                            let mut rect = ui.max_rect().shrink2(vec2(metrics.pad, 0.0));
+                            let indent = if i == 0 {
+                                number(data, "depth", 0.0) * metrics.icon
+                            } else if column["leading_gap"] == true {
+                                metrics.gap
                             } else {
-                                label
+                                0.0
                             };
-                            if column["align"] == "right" {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| ui.label(label),
-                                );
+                            rect.min.x = (rect.left() + indent).min(rect.right());
+                            let weak = column["weak"] == true;
+                            let ink = if !selected && data["tone"] == "danger" {
+                                palette.danger
                             } else {
-                                if column["leading_gap"] == true {
-                                    ui.add_space(ui.spacing().item_spacing.x);
-                                }
-                                let response = ui.label(label);
-                                if let Some(tip) = data["tooltips"][i].as_str() {
-                                    response.on_hover_text(tip);
-                                }
-                            }
+                                collection::row_ink(ui, selected, weak)
+                            };
+                            collection::label(ui, rect, data["cells"][i].as_str().unwrap_or(""),
+                                collection::font(ui, if weak { metrics.caption } else { metrics.body }),
+                                ink, column["align"] == "right");
+                            ui.allocate_space(ui.max_rect().size());
                         });
+                        if let Some(tip) = data["tooltips"][i].as_str() {
+                            response.on_hover_text(tip);
+                        }
                     }
                     let response = row.response();
                     geometry.insert(format!("{id}.key.{key}"), response.rect);
@@ -1502,16 +1472,41 @@ fn draw_outline(
         .id_salt((id, "outline"))
         .auto_shrink([false, false]);
     let mut draw = |ui: &mut Ui| {
-        let mut next = 0;
-        outline_rows(
-            ui,
-            widget,
-            table_rows(value),
-            &mut next,
-            0,
-            geometry,
-            events,
-        );
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let rows = table_rows(value);
+        for row in rows {
+            let key = text(row, "key");
+            ui.push_id(key, |ui| {
+                let (response, toggle) = paint_outline_row(ui, row, row["selected"] == true, OutlineRow::Tree);
+                let response = response.on_hover_text(text(row, "tooltip"));
+                geometry.insert(format!("{id}.row.{key}"), response.rect);
+                geometry.insert(format!("{id}.key.{key}"), response.rect);
+                if let Some(toggle) = toggle {
+                    geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
+                    if toggle.clicked() {
+                        emit(events, id, "expand", json!({"key":key,"open":row["expanded"]!=true}));
+                    }
+                }
+                if response.clicked() {
+                    emit(events, id, "select", json!({"key":key}));
+                }
+                if widget.properties["reveal_row"] == key {
+                    let marker = ui.scope_id().with((id, "revealed"));
+                    let serial = widget.properties["reveal_serial"].clone();
+                    let changed = ui.ctx().data_mut(|d| {
+                        if d.get_temp::<Value>(marker).as_ref() == Some(&serial) {
+                            return false;
+                        }
+                        d.insert_temp(marker, serial);
+                        true
+                    });
+                    if changed {
+                        response.scroll_to_me(Some(egui::Align::Center));
+                    }
+                }
+            });
+        }
+        outline_empty(ui, value, rows.is_empty(), "No items");
     };
     let rect = if let Some(name) = widget.properties["saved_scroll"].as_str() {
         toolkit::saved::widgets::scroll(
@@ -1529,115 +1524,100 @@ fn draw_outline(
     ui.interact(rect, ui.scope_id().with((id, "outline")), Sense::hover())
 }
 
-fn outline_rows(
-    ui: &mut Ui,
-    widget: &Widget,
-    rows: &[Value],
-    next: &mut usize,
-    depth: usize,
-    geometry: &mut BTreeMap<String, Rect>,
-    events: &mut Vec<Intent>,
-) {
-    let id = &widget.id;
-    while let Some(row) = rows.get(*next) {
-        let row_depth = number(row, "depth", 0.) as usize;
-        if row_depth < depth {
-            break;
-        }
-        if row_depth > depth {
-            ui.indent((id, "level", *next), |ui| {
-                outline_rows(ui, widget, rows, next, depth + 1, geometry, events)
-            });
-            continue;
-        }
-        *next += 1;
-        let key = text(row, "key");
-        let response = ui.horizontal(|ui| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            let colour = ui.visuals().text_color();
-            if row["branch"] == true {
-                let icon = if row["expanded"] == true {
-                    crate::icons::Icon::ChevronDown
-                } else {
-                    crate::icons::Icon::ChevronRight
-                };
-                let toggle = ui.add(
-                    egui::Button::image(crate::icons::image_of(ui.ctx(), icon, 14., colour))
-                        .frame(false),
-                );
-                toggle.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Button,
-                        ui.is_enabled(),
-                        text(row, "toggle_label"),
-                    )
-                });
-                geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
-                if toggle.clicked() {
-                    emit(
-                        events,
-                        id,
-                        "expand",
-                        json!({"key":key,"open":row["expanded"]!=true}),
-                    );
-                }
-            } else {
-                ui.add_space(14. + ui.spacing().item_spacing.x);
-            }
-            if let Some(icon) = row["icon"].as_str().and_then(crate::icons::Icon::from_name) {
-                ui.add(crate::icons::image_of(
-                    ui.ctx(),
-                    icon,
-                    14.,
-                    ui.visuals().weak_text_color(),
-                ));
-            }
-            let mut label = egui::RichText::new(row["cells"][0].as_str().unwrap_or(""));
-            if row["mono"] == true {
-                label = label.monospace();
-            }
-            if row["bold"] == true {
-                label = label.strong();
-            }
-            if row["weak"] == true {
-                label = label.weak();
-            }
-            if row["error"] == true {
-                label = label.color(ui.visuals().error_fg_color);
-            }
-            let r = toolkit::selectable(ui, row["selected"] == true, label)
-                .on_hover_text(text(row, "tooltip"));
-            if widget.properties["reveal_row"] == key {
-                let marker = ui.scope_id().with((id, "revealed"));
-                let serial = widget.properties["reveal_serial"].clone();
-                let changed = ui.ctx().data_mut(|d| {
-                    if d.get_temp::<Value>(marker).as_ref() != Some(&serial) {
-                        d.insert_temp(marker, serial);
-                        true
-                    } else {
-                        false
-                    }
-                });
-                if changed {
-                    r.scroll_to_me(Some(egui::Align::Center));
-                }
-            }
-            geometry.insert(format!("{id}.key.{key}"), r.rect);
-            if r.clicked() {
-                emit(events, id, "select", json!({"key":key}));
-            }
-        });
-        geometry.insert(format!("{id}.row.{key}"), response.response.rect);
-        if row["expanded"] == true
-            || rows
-                .get(*next)
-                .is_some_and(|row| number(row, "depth", 0.) as usize > depth)
-        {
-            ui.indent((id, key), |ui| {
-                outline_rows(ui, widget, rows, next, depth + 1, geometry, events)
-            });
-        }
+fn outline_empty(ui: &mut Ui, value: &Value, empty: bool, fallback: &str) {
+    if empty {
+        let text = value["empty"].as_str().unwrap_or(fallback);
+        let metrics = toolkit::collection::metrics(ui);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), metrics.row), Sense::hover());
+        toolkit::collection::empty(ui, rect, text, metrics);
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutlineRow {
+    Sides,
+    Tree,
+    Counted,
+}
+
+fn paint_outline_row(
+    ui: &mut Ui,
+    row: &Value,
+    selected: bool,
+    kind: OutlineRow,
+) -> (egui::Response, Option<egui::Response>) {
+    let counted = kind == OutlineRow::Counted;
+    use toolkit::collection;
+    let metrics = collection::metrics(ui);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), collection::height(ui, metrics)), Sense::click(),
+    );
+    let label = row["cells"][0].as_str().unwrap_or("");
+    response.widget_info(|| egui::WidgetInfo::selected(
+        egui::Role::Button, ui.is_enabled(), selected, label,
+    ));
+    let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
+    let indent = (metrics.icon * number(row, "depth", 0.)).min(content.width());
+    content.min.x += indent;
+    let slot = |x| Rect::from_min_size(
+        pos2(x, rect.center().y - metrics.icon / 2.0), Vec2::splat(metrics.icon),
+    );
+    let secondary = collection::row_ink(ui, selected, true);
+    let toggle = (kind != OutlineRow::Sides && row["branch"] == true).then(|| {
+        let disclosure = slot(content.left()).intersect(content);
+        let toggle = ui.interact(disclosure, response.id.with("expand"), Sense::click());
+        let name = if counted { "disclosure_label" } else { "toggle_label" };
+        toggle.accessible_name(text(row, name))
+    });
+    let hovered = response.hovered() || toggle.as_ref().is_some_and(egui::Response::hovered);
+    collection::row_surface(ui, rect, selected, hovered);
+    if let Some(toggle) = &toggle {
+        collection::disclosure(ui, toggle.rect, row["expanded"] == true, secondary);
+    }
+    if kind != OutlineRow::Sides {
+        content.min.x = (content.left() + metrics.icon).min(content.right());
+    }
+    if let Some(glyph) = crate::icons::Icon::from_name(text(row, "icon")) {
+        let icon_rect = slot(content.left()).intersect(content);
+        let ink = if row["error"] == true && counted && !selected {
+            ui.visuals().error_fg_color
+        } else {
+            secondary
+        };
+        crate::icons::image_of(ui.ctx(), glyph, metrics.icon, ink).paint_at(ui, icon_rect);
+        content.min.x = (content.left() + metrics.icon + metrics.gap).min(content.right());
+    }
+    let muted = row["weak"] == true;
+    let size = if muted { metrics.caption } else { metrics.body };
+    let mut font = collection::font(ui, size);
+    if row["mono"] == true {
+        font.family = TextStyle::Monospace.resolve(ui.style()).family;
+    } else if row["bold"] == true || row["strong"] == true {
+        font = toolkit::fonts::bound(ui.ctx(), toolkit::fonts::medium(font.size));
+    }
+    let tail = match kind {
+        OutlineRow::Counted => crate::widgets::whole(&row["count"]).filter(|n| *n > 0).map(|n| n.to_string()),
+        OutlineRow::Sides => row["cells"][1].as_str().map(str::to_owned),
+        OutlineRow::Tree => None,
+    };
+    if let Some(count) = tail {
+        let caption = collection::font(ui, metrics.caption);
+        let width = ui.painter().layout_no_wrap(count.clone(), caption.clone(), secondary).size().x;
+        let mut tail = content;
+        tail.min.x = (tail.right() - width).max(tail.left());
+        collection::label(ui, tail, &count, caption, secondary, true);
+        content.max.x = (tail.left() - metrics.gap).max(content.left());
+    }
+    let ink = if row["error"] == true && !counted && !selected {
+        ui.visuals().error_fg_color
+    } else {
+        collection::row_ink(ui, selected, muted)
+    };
+    collection::label(ui, content, label, font, ink, false);
+    if response.has_focus() || toggle.as_ref().is_some_and(egui::Response::has_focus) {
+        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+    }
+    (response, toggle)
 }
 
 fn draw_counted_outline(
@@ -1695,89 +1675,33 @@ fn draw_counted_outline(
             .id_salt((id, "outline"))
             .auto_shrink(false)
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for row in rows {
                     let key = text(row, "key");
-                    let shown = ui.scope(|ui| {
-                        egui::Sides::new().show(
-                            ui,
-                            |ui| {
-                                ui.add_space(ui.spacing().indent * number(row, "depth", 0.0));
-                                if row["branch"] == true {
-                                    let icon = if row["expanded"] == true {
-                                        crate::icons::Icon::ChevronDown
-                                    } else {
-                                        crate::icons::Icon::ChevronRight
-                                    };
-                                    let mut r = ui.add(
-                                        crate::icons::image_of(
-                                            ui.ctx(),
-                                            icon,
-                                            12.0,
-                                            ui.visuals().weak_text_color(),
-                                        )
-                                        .sense(Sense::click()),
-                                    );
-                                    if let Some(label) = row["disclosure_label"].as_str() {
-                                        r = r.accessible_name(label);
-                                    }
-                                    geometry.insert(format!("{id}.expand.{key}"), r.rect);
-                                    if r.clicked() {
-                                        if keyboard {
-                                            ui.memory_mut(|m| m.request_focus(focus_id));
-                                        }
-                                        emit(events, id, "expand", json!({"key":key}));
-                                    }
-                                } else {
-                                    ui.add_space(12.0 + ui.spacing().item_spacing.x);
+                    ui.push_id(key, |ui| {
+                        let (response, toggle) = paint_outline_row(ui, row, selected(value, row), OutlineRow::Counted);
+                        geometry.insert(format!("{id}.key.{key}"), response.rect);
+                        if let Some(toggle) = toggle {
+                            geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
+                            if toggle.clicked() {
+                                if keyboard {
+                                    ui.memory_mut(|m| m.request_focus(focus_id));
                                 }
-                                if let Some(icon) = crate::icons::Icon::from_name(text(row, "icon"))
-                                {
-                                    ui.add(crate::icons::image_of(
-                                        ui.ctx(),
-                                        icon,
-                                        12.0,
-                                        if row["error"] == true {
-                                            ui.visuals().error_fg_color
-                                        } else {
-                                            ui.visuals().weak_text_color()
-                                        },
-                                    ));
-                                }
-                                let mut label =
-                                    egui::RichText::new(row["cells"][0].as_str().unwrap_or(""));
-                                if row["strong"] == true || selected(value, row) {
-                                    label = label.strong();
-                                }
-                                if row["weak"] == true {
-                                    label = label.weak();
-                                }
-                                let r = toolkit::selectable(ui, selected(value, row), label);
-                                geometry.insert(format!("{id}.key.{key}"), r.rect);
-                                if r.clicked() {
-                                    if keyboard {
-                                        ui.memory_mut(|m| m.request_focus(focus_id));
-                                    }
-                                    emit(events, id, "select", json!({"key":key}));
-                                }
-                            },
-                            |ui| {
-                                if let Some(n) =
-                                    crate::widgets::whole(&row["count"]).filter(|n| *n > 0)
-                                {
-                                    ui.label(egui::RichText::new(n.to_string()).strong());
-                                }
-                            },
-                        );
+                                emit(events, id, "expand", json!({"key":key}));
+                            }
+                        }
+                        if response.clicked() {
+                            if keyboard {
+                                ui.memory_mut(|m| m.request_focus(focus_id));
+                            }
+                            emit(events, id, "select", json!({"key":key}));
+                        }
+                        if focused(value, row) && (!keyboard || ui.memory(|m| m.has_focus(focus_id))) {
+                            toolkit::collection::focus(ui, response.rect, design::collection::ROW_RADIUS);
+                        }
                     });
-                    if focused(value, row) && (!keyboard || ui.memory(|m| m.has_focus(focus_id))) {
-                        ui.painter().rect_stroke(
-                            shown.response.rect,
-                            ui.visuals().widgets.inactive.corner_radius,
-                            ui.visuals().selection.stroke,
-                            egui::StrokeKind::Inside,
-                        );
-                    }
                 }
+                outline_empty(ui, value, rows.is_empty(), "No items");
             });
     })
     .response
