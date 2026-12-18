@@ -6,7 +6,9 @@ window: {"chrome":false,"edge":"right","kind":"edge","title":"Network","w":400}
 model: {"count":"No interfaces","dns":"","dns_label":"DNS","edit":{"addresses":"","addresses_hint":"192.0.2.10/24, …","addresses_label":"Addresses","apply_label":"Apply","busy":false,"close_label":"Close","dhcp_bg":"panel.selected","dhcp_color":"panel.selected-foreground","dhcp_label":"DHCP","dns":"","dns_hint":"optional","dns_label":"DNS servers","gateway":"","gateway_hint":"optional","gateway_label":"Gateway","handshake_bg":"panel.selected","handshake_color":"panel.selected-foreground","handshake_label":"Keep only if the peer answers: on","has_networks":false,"has_no_networks":false,"has_note":false,"has_pubkey":false,"has_undo":false,"is_link":false,"is_static":false,"is_wg":false,"is_wifi":false,"kind":"link","needs_pass":false,"networks":[],"no_networks":"","note":"","pass_hint":"type it and press Enter to connect","pass_label":"Passphrase","pass_value":"held-0","peer_allowed":"","peer_allowed_hint":"192.0.2.10/24, …","peer_allowed_label":"Peer allowed IPs","peer_endpoint":"","peer_endpoint_hint":"host:port, optional","peer_endpoint_label":"Peer endpoint","peer_keepalive":"","peer_keepalive_hint":"optional","peer_keepalive_label":"Keepalive (s)","peer_key":"","peer_key_hint":"leave empty for no peer yet","peer_key_label":"Peer public key","peer_label":"Peer","scan_label":"Scan","show_pass":false,"shown":false,"static_bg":"panel.raised","static_color":"panel.foreground","static_label":"Static","title":"","undo_label":"Undo last change","wg_addresses":"","wg_addresses_label":"Addresses","wg_port":"","wg_port_hint":"optional","wg_port_label":"Listen port","wg_pubkey":"","wg_pubkey_label":"This tunnel's public key (give it to the peer)"},"empty":true,"empty_text":"No interfaces","gateway":"","has_dns":false,"has_gateway":false,"has_hostd_note":false,"has_new_tunnels":false,"has_note":false,"hostd_note":"","new_tunnels":[],"note":"","route_label":"Default route","row_height":84,"rows":[],"summary":"Offline","title":"Network"}
 ---
 ```mix
-root: {"background":"panel.background","enter":"menu","exit":"menu","children":["nh","n_summary","n_route","n_dns","n_note","n_hostd","n_newwg","n_edit","n_empty","n_list"],"fill":true,"gap":10,"padding":16,"widget":"column"}
+root: {"background":"panel.background","enter":"menu","exit":"menu","children":["n_top","n_cards"],"fill":true,"widget":"column"}
+n_top: {"children":["nh","n_summary","n_route","n_dns","n_note","n_hostd","n_newwg"],"gap":"design.panel_section_gap","padding":"design.panel_card_inset","padding_bottom":"design.panel_section_gap","shrink":0,"widget":"column"}
+n_cards: {"children":["n_edit","n_empty","n_list"],"fill":true,"gap":"design.panel_section_gap","padding_x":"design.panel_card_inset","padding_bottom":"design.panel_card_inset","scroll":true,"widget":"column"}
 nh: {"align":"center","children":["nh_t","nh_fill","nh_count"],"gap":8,"widget":"row"}
 nh_t: {"bold":true,"color":"panel.foreground","size":18,"text":"= $model.title","widget":"text"}
 nh_fill: {"widget":"spacer"}
@@ -48,7 +50,7 @@ w_pub: {"color":"panel.foreground","hidden":"= not $model.edit.has_pubkey","size
 e_wifi: {"children":["f_scan","f_none","f_list","f_pass_l","f_pass"],"gap":6,"hidden":"= not $model.edit.is_wifi","widget":"column"}
 f_scan: {"label":"= $model.edit.scan_label","on_click":"net_wifi_scan","widget":"button"}
 f_none: {"color":"panel.muted","hidden":"= not $model.edit.has_no_networks","size":12,"text":"= $model.edit.no_networks","widget":"text"}
-f_list: {"gap":4,"hidden":"= not $model.edit.has_networks","on_click":"net_wifi_pick","row":"f_row","row_height":44,"rows":"= $model.edit.networks","widget":"list"}
+f_list: {"gap":"design.panel_card_gap","hidden":"= not $model.edit.has_networks","on_click":"net_wifi_pick","row":"f_row","row_height":44,"rows":"= $model.edit.networks","scroll":false,"widget":"list"}
 f_row: {"align":"center","background":"= $item.background","children":["f_col"],"height":44,"hover":"panel.hover","padding":8,"radius":6,"widget":"row"}
 f_col: {"children":["f_ssid","f_info"],"fill":true,"gap":2,"widget":"column"}
 f_ssid: {"bold":true,"color":"panel.foreground","elide":true,"size":13,"text":"= $item.ssid","widget":"text"}
@@ -73,7 +75,7 @@ e_btn_fill: {"widget":"spacer"}
 e_close: {"label":"= $model.edit.close_label","on_click":"net_close","widget":"button"}
 e_note: {"color":"panel.foreground","hidden":"= not $model.edit.has_note","size":12,"text":"= $model.edit.note","widget":"text"}
 n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":13,"text":"= $model.empty_text","widget":"text"}
-n_list: {"fill":true,"gap":6,"hidden":"= $model.empty","on_click":"net_row","row":"n_row","row_height":"= $model.row_height ?? 84","rows":"= $model.rows","widget":"list"}
+n_list: {"fill":true,"gap":"design.panel_card_gap","hidden":"= $model.empty","on_click":"net_row","row":"n_row","row_height":"= $model.row_height ?? 84","rows":"= $model.rows","scroll":false,"widget":"list"}
 n_row: {"align":"center","background":"= $item.background","children":["n_dot","n_col","n_cta"],"gap":10,"height":"= $model.row_height ?? 84","hover":"panel.hover","padding":12,"radius":10,"widget":"row"}
 n_dot: {"color":"= $item.dot","size":12,"text":"●","widget":"text"}
 n_col: {"children":["n_name","n_sub","n_addr","n_detail"],"fill":true,"gap":2,"widget":"column"}
