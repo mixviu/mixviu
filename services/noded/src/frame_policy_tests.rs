@@ -280,7 +280,9 @@ async fn activity_counts_client_ingress_and_skips_broker_events() {
     let mesh_loop = tokio::spawn(super::mesh_incoming_loop(incoming, state.clone()));
 
     let root = std::env::temp_dir().join(format!("bus-activity-{:016x}", rand::random::<u64>()));
-    let (listener, guard) = crate::native_ingress::bind(&root.join("bus.sock")).await.unwrap();
+    let (listener, guard) = crate::native_ingress::bind(&root.join("bus.sock"))
+        .await
+        .unwrap();
     let url = format!("unix://{}", guard.endpoint().display());
     let app = axum::Router::new()
         .route("/ws", axum::routing::get(super::unix_ws_handler))
@@ -302,7 +304,12 @@ async fn activity_counts_client_ingress_and_skips_broker_events() {
             .with_header("command", "topic.subscribe")
             .with_header("name", topic)
             .with_header("id", "watch");
-        assert_eq!(raw_call(&mut sink, &mut stream, subscribe, "watch").await.rc(), Some(0));
+        assert_eq!(
+            raw_call(&mut sink, &mut stream, subscribe, "watch")
+                .await
+                .rc(),
+            Some(0)
+        );
     }
 
     let baseline = state.change_bus.routed_count();
@@ -310,25 +317,44 @@ async fn activity_counts_client_ingress_and_skips_broker_events() {
     state.change_bus.seed(&snapshot).await;
     snapshot.log_level = "debug".into();
     state.change_bus.observe(&snapshot, "activity-test").await;
-    for (topic, command) in [(PROPS_CHANGED_TOPIC, "props.changed"), (WORLD_NODED_TOPIC, "noded")] {
+    for (topic, command) in [
+        (PROPS_CHANGED_TOPIC, "props.changed"),
+        (WORLD_NODED_TOPIC, "noded"),
+    ] {
         let frame = tokio::time::timeout(Duration::from_secs(3), stream.next())
-            .await.unwrap().unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         let event = bus_mod::parse(frame.to_text().unwrap()).unwrap();
         assert_eq!(event.get("topic"), Some(topic));
         assert_eq!(event.command_name(), Some(command));
     }
-    assert_eq!(state.change_bus.routed_count(), baseline, "broker publications are egress");
+    assert_eq!(
+        state.change_bus.routed_count(),
+        baseline,
+        "broker publications are egress"
+    );
 
-    let reserved = BusMessage::new().with_header("type", "event")
+    let reserved = BusMessage::new()
+        .with_header("type", "event")
         .with_header("command", "noded.session.lifecycle");
     let refused = raw_call(
         &mut sink,
         &mut stream,
-        reserved.clone().with_header("to", "noded").with_header("id", "reserved"),
+        reserved
+            .clone()
+            .with_header("to", "noded")
+            .with_header("id", "reserved"),
         "reserved",
-    ).await;
+    )
+    .await;
     assert_eq!(refused.body, r#"{"error":"reserved_name"}"#);
-    assert_eq!(state.change_bus.routed_count(), baseline, "reserved Unix ingress");
+    assert_eq!(
+        state.change_bus.routed_count(),
+        baseline,
+        "reserved Unix ingress"
+    );
 
     let publish = BusMessage::new()
         .with_header("to", "noded")
@@ -336,36 +362,67 @@ async fn activity_counts_client_ingress_and_skips_broker_events() {
         .with_header("name", "probe.activity")
         .with_header("retain", "false")
         .with_header("id", "publish")
-        .with_body(&BusMessage::new().with_header("command", "probe.changed").to_wire());
+        .with_body(
+            &BusMessage::new()
+                .with_header("command", "probe.changed")
+                .to_wire(),
+        );
     let reply = raw_call(&mut sink, &mut stream, publish, "publish").await;
     assert_eq!(reply.rc(), Some(0));
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&reply.body).unwrap()["delivered"], 1);
-    assert_eq!(state.change_bus.routed_count(), baseline + 1, "Unix client publish");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&reply.body).unwrap()["delivered"],
+        1
+    );
+    assert_eq!(
+        state.change_bus.routed_count(),
+        baseline + 1,
+        "Unix client publish"
+    );
 
     let (stop, stopped) = oneshot::channel();
     let remote_task = tokio::spawn(async move {
         let (socket, _) = remote.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.send(WsMessage::Ping(Vec::new().into())).await.unwrap();
+        socket
+            .send(WsMessage::Ping(Vec::new().into()))
+            .await
+            .unwrap();
         prove_policy_peer(&mut socket).await;
-        assert_eq!(next_mesh_frame(&mut socket).await.command_name(), Some("noded.register"));
+        assert_eq!(
+            next_mesh_frame(&mut socket).await.command_name(),
+            Some("noded.register")
+        );
         let reserved = reserved
             .with_header("from", "noded.beta.bus")
             .with_header("to", "recipient.alpha.bus");
         let mut ordinary = reserved.clone();
         ordinary.set("command", "probe.mesh");
         for frame in [reserved, ordinary] {
-            socket.send(WsMessage::Text(frame.to_wire().into())).await.unwrap();
+            socket
+                .send(WsMessage::Text(frame.to_wire().into()))
+                .await
+                .unwrap();
         }
         // Keep the connection generation live until both frames have been read.
         let _ = stopped.await;
     });
     state.mesh.send(peer, BusMessage::empty()).await.unwrap();
     let frame = tokio::time::timeout(Duration::from_secs(3), stream.next())
-        .await.unwrap().unwrap().unwrap();
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     let event = bus_mod::parse(frame.to_text().unwrap()).unwrap();
-    assert_eq!(event.command_name(), Some("probe.mesh"), "reserved mesh frame must be skipped");
-    assert_eq!(state.change_bus.routed_count(), baseline + 2, "only the ordinary mesh frame counts");
+    assert_eq!(
+        event.command_name(),
+        Some("probe.mesh"),
+        "reserved mesh frame must be skipped"
+    );
+    assert_eq!(
+        state.change_bus.routed_count(),
+        baseline + 2,
+        "only the ordinary mesh frame counts"
+    );
 
     stop.send(()).unwrap();
     remote_task.await.unwrap();
