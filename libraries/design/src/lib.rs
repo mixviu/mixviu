@@ -58,6 +58,7 @@ pub mod family;
 pub mod form;
 pub mod frame;
 pub mod geometry;
+pub mod collection;
 mod mapping;
 mod mapping_model;
 pub mod palette;

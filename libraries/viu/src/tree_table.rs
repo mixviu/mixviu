@@ -860,12 +860,9 @@ pub fn admit(value: &Value, action: &str, payload: &Value) -> Result<(), String>
 fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
     let columns = value["columns"].as_array().expect("validated columns");
     let rows = table_rows(value);
-    let body = {
-        let mut font = TextStyle::Body.resolve(ui.style());
-        font.size *= metadata_scale;
-        font
-    };
-    let small = TextStyle::Small.resolve(ui.style());
+    let metrics = toolkit::collection::metrics(ui);
+    let body = toolkit::collection::font(ui, metrics.caption * metadata_scale);
+    let small = toolkit::collection::font(ui, metrics.header);
     let generation = font_generation(ui);
     let fonts = [body.clone(), small.clone()];
     let mut widths = Vec::with_capacity(columns.len());
@@ -877,14 +874,14 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
             scale: ui.ctx().pixels_per_point(),
         };
         let cache_id = Id::unique((ui.ctx().viewport_id(), id, i, "column-widths"));
-        let label = format!("{} ▼", text(column, "label"));
+        let label = text(column, "label");
         // The fixed header uses Small; row metadata uses the scaled Body font.
         let width = column_cache(ui, cache_id)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .update(
                 key,
-                std::iter::once(label.as_str()),
+                std::iter::once(label),
                 rows.iter()
                     .filter(|_| i != 0)
                     .map(|row| row["cells"][i].as_str().unwrap_or("")),
@@ -896,10 +893,10 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
                         .layout_no_wrap(text.into(), font.clone(), ui.visuals().text_color())
                         .size()
                         .x
-                        + 12.0
+                        + if header { 2.0 * metrics.gap + metrics.sort_icon + metrics.sort_gap } else { 2.0 * metrics.pad }
                 },
             );
-        widths.push(((width - 12.0).ceil() + 12.0).max(number(column, "min_width", 40.0)));
+        widths.push(width.ceil().max(number(column, "min_width", 40.0)));
     }
     widths
 }
@@ -1067,14 +1064,13 @@ pub(crate) fn draw(
         ui.available_height() - reserve,
     )
     .max(32.0);
-    let row_h = number(
-        &widget.properties,
-        "row_height",
-        (ui.text_style_height(&TextStyle::Body) + 6.0).round(),
-    );
+    use toolkit::collection;
+    let metrics = collection::metrics(ui);
+    let row_h = number(&widget.properties, "row_height", collection::height(ui, metrics));
     let result=ui.allocate_ui(vec2(available,height),|ui| {
         ui.set_min_size(vec2(available,height));
-        let header_h=if compact {0.0} else {ui.text_style_height(&TextStyle::Small)+8.0};
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let header_h=if compact {0.0} else {collection::height(ui, metrics)};
         if !compact {
         let (header,_)=ui.allocate_exact_size(vec2(available,header_h),Sense::hover());
         let mut x=header.left();
@@ -1084,15 +1080,12 @@ pub(crate) fn draw(
             let response=ui.interact(cell,Id::unique((ui.ctx().viewport_id(),id,"column",i)),Sense::click());
             response.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,text(column,"label")));
             geometry.insert(format!("{id}.column.{}",text(column,"id")),cell);
-            if response.hovered(){ui.painter().rect_filled(cell,2.0,ui.visuals().widgets.hovered.weak_bg_fill);}
-            let right=text(column,"align")=="right";
-            let arrow=if value["sort"]==column["id"] {if value["ascending"]==true {" ▲"}else{" ▼"}}else{""};
-            ui.painter().text(pos2(if right{cell.right()-6.0}else{cell.left()+6.0},cell.center().y),if right{Align2::RIGHT_CENTER}else{Align2::LEFT_CENTER},format!("{}{}",text(column,"label"),arrow),TextStyle::Small.resolve(ui.style()),ui.visuals().weak_text_color());
+            let descending = (value["sort"] == column["id"]).then(|| value["ascending"] != true);
+            collection::header(ui, &response, text(column,"label"), text(column,"align")=="right", descending, metrics, i + 1 < visible);
             if response.clicked(){emit(events,id,"sort",json!({"column":column["id"]}));}
         }
-        ui.painter().hline(header.x_range(),header.bottom(),ui.visuals().widgets.noninteractive.bg_stroke);
         }
-        let list_h=(height-header_h-if compact {0.0}else{ui.spacing().item_spacing.y}).max(row_h);
+        let list_h=(height-header_h).max(row_h);
         let body=Rect::from_min_size(ui.cursor().min,vec2(available,list_h));
         let background=ui.interact(body,Id::unique((ui.ctx().viewport_id(),id,"background")),Sense::click());
         geometry.insert(format!("{id}.background"),body);
@@ -1115,43 +1108,45 @@ pub(crate) fn draw(
                 geometry.insert(format!("{id}.key.{key}"),rect);
                 response.widget_info(||egui::WidgetInfo::selected(egui::Role::Button,true,selected(value,row),row["cells"][0].as_str().unwrap_or("")));
                 let is_selected=selected(value,row);
-                let colour=if is_selected{ui.visuals().selection.stroke.color}else{ui.visuals().text_color()};
+                let colour=collection::row_ink(ui, is_selected, false);
+                let secondary=collection::row_ink(ui, is_selected, true);
                 let painter=ui.painter_at(rect);
-                if is_selected||response.hovered(){painter.rect_filled(rect,2.0,if is_selected{ui.visuals().selection.bg_fill}else{ui.visuals().widgets.hovered.weak_bg_fill});}
+                collection::row_surface(ui, rect, is_selected, response.hovered());
                 if row["branch"]==true && response.dnd_hover_payload::<DragRows>().is_some_and(|drag|drag.source!=*id) {
                     painter.rect_stroke(rect.shrink(1.0),2.0,egui::Stroke::new(1.5,ui.visuals().selection.stroke.color),egui::StrokeKind::Inside);
                 }
-                if focused(value,row)&&value["active"]==true{painter.rect_stroke(rect.shrink(0.5),2.0,egui::Stroke::new(1.0,ui.visuals().selection.stroke.color.gamma_multiply(0.6)),egui::StrokeKind::Inside);}
-                let mut tx=rect.left()+4.0+number(row,"depth",0.0)*14.0;
-                let chevron=Rect::from_center_size(pos2(tx+8.0,rect.center().y),vec2(16.0,16.0));
+                if focused(value,row)&&value["active"]==true{
+                    collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                }
+                let mut tx=rect.left()+metrics.pad+number(row,"depth",0.0)*metrics.icon;
+                let chevron=Rect::from_center_size(pos2(tx+metrics.icon/2.0,rect.center().y),Vec2::splat(metrics.icon));
                 let mut toggled=false;
                 if row["branch"]==true {
                     let toggle=ui.interact(chevron,Id::unique((ui.ctx().viewport_id(),id,key,"expand")),Sense::click());
                     toggle.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,format!("{} {}",if row["expanded"]==true{"Collapse"}else{"Expand"},row["cells"][0].as_str().unwrap_or(""))));
                     geometry.insert(format!("{id}.expand.{index}"),chevron);
-                    if let Some(icon) = crate::icons::Icon::from_name(if row["expanded"]==true{"chevron-down"}else{"chevron-right"}) { crate::icons::image_of(ui.ctx(),icon,12.8,ui.visuals().weak_text_color()).paint_at(ui,chevron.shrink(1.0)); }
+                    collection::disclosure(ui, chevron, row["expanded"] == true, secondary);
                     if toggle.clicked(){emit(events,id,"expand",json!({"key":key}));toggled=true;}
                 }
-                tx+=18.0;
-                let icon_rect=Rect::from_center_size(pos2(tx+8.0,rect.center().y),vec2(16.0,16.0));
-                icon(ui,text(row,"icon"),icon_rect,if is_selected{colour}else if row["branch"]==true{ui.visuals().hyperlink_color}else{ui.visuals().weak_text_color()});
-                tx+=22.0;
+                tx+=metrics.icon;
+                let icon_rect=Rect::from_center_size(pos2(tx+metrics.icon/2.0,rect.center().y),Vec2::splat(metrics.icon));
+                icon(ui,text(row,"icon"),icon_rect,secondary);
+                tx+=metrics.icon+metrics.gap;
                 for i in 0..visible {
                     // The scroll area's row may snap its available width.
                     // Anchor metadata to that final rect, as native panels do.
                     let right=rect.right()-measured[i+1..visible].iter().sum::<f32>();
                     let cx=if i==0 {rect.left()} else {right-measured[i]};
                     let cell=Rect::from_min_max(pos2(cx,rect.top()),pos2(right,rect.bottom()));
-                    let mut font=TextStyle::Body.resolve(ui.style());
-                    if i>0 {font.size*=metadata_scale;}
+                    let font=collection::font(ui, if i == 0 { metrics.body } else { metrics.caption * metadata_scale });
                     let text=row["cells"][i].as_str().unwrap_or("");
                     if i==0 {
-                        let width=(right-tx-4.0).max(0.0);
+                        let width=(right-tx-metrics.pad).max(0.0);
                         let text=crate::elide::fit(ui,text,&font,width);
                         painter.with_clip_rect(cell.intersect(ui.clip_rect())).text(pos2(tx,rect.center().y),Align2::LEFT_CENTER,text,font,colour);
                     } else {
                         let right_align=text_value(&columns[i],"align")=="right";
-                        painter.with_clip_rect(cell.intersect(ui.clip_rect())).text(pos2(if right_align{right-6.0}else{cx+6.0},rect.center().y),if right_align{Align2::RIGHT_CENTER}else{Align2::LEFT_CENTER},text,font,if is_selected{colour}else{ui.visuals().weak_text_color()});
+                        painter.with_clip_rect(cell.intersect(ui.clip_rect())).text(pos2(if right_align{right-metrics.pad}else{cx+metrics.pad},rect.center().y),if right_align{Align2::RIGHT_CENTER}else{Align2::LEFT_CENTER},text,font,secondary);
                     }
                 }
                 let modifiers=ui.input(|i|i.modifiers);
@@ -1166,6 +1161,9 @@ pub(crate) fn draw(
                 response.context_menu(|ui|context(ui,&value["context"],&row["key"],id,geometry,events));
             }
         });
+        if rows.is_empty() {
+            collection::empty(ui, body, value["empty"].as_str().unwrap_or("No items"), metrics);
+        }
         drop_target(ui,&background,text(value,"key"),id,events);
     });
     if let Some(payload) = egui::DragAndDrop::payload::<DragRows>(ui.ctx())
