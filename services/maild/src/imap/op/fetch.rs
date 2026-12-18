@@ -200,6 +200,19 @@ impl FetchAtom {
         }
     }
 
+    fn needs_headers(&self) -> bool {
+        matches!(
+            self,
+            Self::Envelope
+                | Self::Body {
+                    section: BodySection::Header
+                        | BodySection::HeaderFields(_)
+                        | BodySection::HeaderFieldsNot(_),
+                    ..
+                }
+        )
+    }
+
     /// True if rendering this atom must mark the message `\Seen` (RFC
     /// 9051 §6.4.5: `BODY[...]` *without* `.PEEK` and the legacy
     /// `RFC822` / `RFC822.TEXT` data items set `\Seen`; `BODY.PEEK[...]`
@@ -770,8 +783,10 @@ pub async fn handle_with_access(
     };
 
     let needs_body = req.atoms.iter().any(|a| a.needs_body());
+    let needs_headers = req.atoms.iter().any(FetchAtom::needs_headers);
     let needs_mime = req.atoms.iter().any(|atom| {
         atom.needs_body()
+            && !atom.needs_headers()
             && !matches!(
                 atom,
                 FetchAtom::Body {
@@ -788,12 +803,7 @@ pub async fn handle_with_access(
             .get(&r.item_id)
             .expect("resolver returned ItemId absent from snapshot");
         // Per-row blob load when any requested atom needs it.
-        // Phase 5 IDLE may add a per-mailbox cache, but the per-FETCH
-        // path keeps small. A miss / panic logs and emits NIL
-        // for the body-derived atoms rather than aborting the whole
-        // response — partial FETCH is wire-legal (RFC 9051 §6.4.5
-        // does not require a row per requested message) but
-        // truncating mid-response is not.
+        // An unreadable blob ends the command with NO [UNAVAILABLE].
         let body_bytes: Option<Vec<u8>> = if needs_body {
             let store = store.clone();
             let hash = handle.blob_hash;
@@ -803,7 +813,7 @@ pub async fn handle_with_access(
                     tracing::warn!(
                         error = %e,
                         item_id = %handle.id.0,
-                        "FETCH read_blob failed; emitting NIL body atoms"
+                        "FETCH read_blob failed"
                     );
                     None
                 }
@@ -811,7 +821,7 @@ pub async fn handle_with_access(
                     tracing::warn!(
                         error = %e,
                         item_id = %handle.id.0,
-                        "FETCH read_blob spawn_blocking panicked; emitting NIL body atoms"
+                        "FETCH read_blob spawn_blocking panicked"
                     );
                     None
                 }
@@ -826,24 +836,28 @@ pub async fn handle_with_access(
             return out;
         }
 
-        let parsed = match body_bytes.as_deref().filter(|_| needs_mime) {
-            Some(bytes) => match mail_parser::MessageParser::default().parse_checked(bytes) {
-                Ok(message) => Some(message),
-                Err(mail_parser::parsers::message::ParseError::NoMessage) => None,
-                Err(mail_parser::parsers::message::ParseError::MimeLimit) => {
-                    out.extend_from_slice(
-                        tagged(
-                            tag,
-                            Status::No,
-                            Some("LIMIT"),
-                            crate::attachments::MIME_PARSER_LIMIT,
-                        )
-                        .as_bytes(),
-                    );
-                    return out;
+        let parsed = match body_bytes.as_deref() {
+            Some(bytes) if needs_mime => {
+                match mail_parser::MessageParser::default().parse_checked(bytes) {
+                    Ok(message) => Some(message),
+                    Err(mail_parser::parsers::message::ParseError::NoMessage) => None,
+                    Err(mail_parser::parsers::message::ParseError::MimeLimit) => {
+                        let uid = handle.uid;
+                        let reason = crate::attachments::MIME_PARSER_LIMIT;
+                        let hint = format!(
+                            "{reason} for UID {uid}. Use UID FETCH {uid} BODY.PEEK[] to retrieve the raw message"
+                        );
+                        out.extend_from_slice(
+                            tagged(tag, Status::No, Some("LIMIT"), &hint).as_bytes(),
+                        );
+                        return out;
+                    }
                 }
-            },
-            None => None,
+            }
+            Some(bytes) if needs_headers => {
+                mail_parser::MessageParser::default().parse_headers(bytes)
+            }
+            _ => None,
         };
         // Fail before changing flags or emitting a row when decoding fails.
         if let (Some(msg), Some(bytes)) = (parsed.as_ref(), body_bytes.as_deref()) {
