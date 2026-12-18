@@ -541,6 +541,20 @@ Caller authority is deferred to the later comp-identity work; this change
 adds no new caller-authorisation policy.
 The existing `scenes.reload {name}` remains available.
 
+`scenes.upgrade {name:"topbar"}` applies the boot upgrade rules to that
+installation and reloads only that scene. It carries user settings forward,
+retains a recovery copy when it replaces files, and preserves edited scene
+code for Reset or Keep. A refused template leaves the last-good scene in
+use. Success returns `{name,accepted:true,revision}` and includes `recovery`
+when it replaces files. Named upgrades apply the same recovery retention
+policy as the boot pass. Refusals return rc 10 with
+`{error_code,message,context,recovery?}` and appear in `scenes.list` when
+they concern the template. An unknown or missing installation returns
+`SCENES_NOT_FOUND`, a non-string name returns `SCENES_ARGUMENT`, a fork
+returns `SCENES_NO_ORIGIN`, and a scene blocked by a failed shared library
+reload returns `SCENES_LIBRARY`. Use `scenes upgrade NAME` from the terminal
+or `quoin.reload {scope:"lib"}` for shared library changes.
+
 `viu --preview DIR [--model FILE]` opens a passive plain window with one
 scene. It checks files, metadata and behaviour using the same Mix loader
 candidate and native SceneStore acceptance. It uses the authored model as a
