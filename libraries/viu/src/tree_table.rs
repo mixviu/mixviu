@@ -270,10 +270,16 @@ mod numeric_state_tests {
         let widget = Widget::new("file-table", "tree-table", "", json!({}));
         let mut harness = egui_kittest::Harness::builder()
             .with_size(vec2(500.0, 300.0))
-            .build_ui(move |ui| {
-                draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
-            });
+            .build_ui_state(
+                move |ui, ready: &mut bool| {
+                    if *ready {
+                        draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+                    }
+                },
+                false,
+            );
         toolkit::install(&harness.ctx, &toolkit::Theme::embedded());
+        *harness.state_mut() = true;
         harness.run_steps(3);
         let pos = harness.get_by_label("File row").rect().center();
         harness.event(egui::Event::PointerMoved(pos));
