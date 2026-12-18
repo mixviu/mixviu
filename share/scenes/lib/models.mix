@@ -67,18 +67,19 @@ fn calendar($now, $offset)
   return {day: date_format($now, "%A"), full: date_format($now, "%-d ") .. $p.month_title($today.year, $today.month) .. "  ·  " .. $p.clock_text($now), title: $p.month_title($shown.year, $shown.month), year: $shown.year, month: $shown.month, cells: $cells}
 end
 
--- Input is the service's oldest-first snapshot, as in the legacy builder.
-fn notes($notes, $armed = nil)
+$NOTES_PAGE_SIZE = 50
+
+-- The service returns one page in creation order, newest first, plus a lookahead.
+fn notes($notes, $armed = nil, $offset = 0)
   $rows = []
-  $history = []
   $count = 0
-  for each $n in reverse($notes)
+  for each $n in slice($notes, 0, $NOTES_PAGE_SIZE)
     $app = $n.app ?? ""
     if $app == "" then $app = "Notification" end
     if $n.outcome == nil then
       $count = $count + 1
-      push($rows, note_row($n, $app, $armed))
-    elif length($history) < 50 then
+      if $n.read != true then $app = $app .. " · New" end
+    else
       $outcome = $n.outcome.kind
       if $outcome == "action" then
         $outcome = $n.outcome.action
@@ -86,10 +87,11 @@ fn notes($notes, $armed = nil)
           if $a.id == $n.outcome.action then $outcome = $a.label end
         end
       end
-      push($history, note_row($n, $app .. " · " .. $outcome, nil))
+      $app = $app .. " · " .. $outcome
     end
+    push($rows, note_row($n, $app, $armed))
   end
-  return {rows: $rows, history: $history, count: $count, empty: length($rows) == 0, history_empty: length($history) == 0}
+  return {rows: $rows, count: $count, empty: length($rows) == 0, older: length($notes) > $NOTES_PAGE_SIZE, newer: $offset > 0}
 end
 
 fn note_row($n, $app, $armed)
@@ -106,7 +108,7 @@ fn note_row($n, $app, $armed)
     end
   end
   return {id: to_string($n.id), cells: [$app, $plain.plain($n.summary ?? ""), $plain.plain($n.body ?? "")],
-    labels: $labels, shown: $shown, question: $n.outcome == nil and length($n.actions ?? []) > 0, history: $n.outcome != nil}
+    labels: $labels, shown: $shown}
 end
 
 -- A path from a name -> path map, trying one fallback name; "" when neither
