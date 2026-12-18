@@ -10,6 +10,7 @@ pub const PAD_X: f32 = 6.0;
 pub const MIN_HEIGHT: f32 = 24.0;
 pub const RADIUS: f32 = 4.0;
 pub const BORDER: f32 = 1.0;
+/// Vertical gap from the pointer, on either side of it.
 pub const POINTER_CLEARANCE: f32 = 8.0;
 pub const RICH_GAP: f32 = 4.0;
 pub const PREVIEW_MAX: (f32, f32) = (240.0, 150.0);
