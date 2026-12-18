@@ -743,7 +743,7 @@ mod tests {
             bus.broker
                 .subscribe_topic(PROPS_CHANGED_TOPIC, "restarted-shell", tx)
                 .await;
-            assert_eq!(*bus.last.lock().await, Some(intermediate.snapshot_value()));
+            assert_eq!(*bus.last.lock().await, Some(intermediate.base_snapshot_value()));
             assert!(late.try_recv().is_err());
 
             // Cover both the timer and an observe that beats its timer after
