@@ -135,6 +135,15 @@ fn topbar_apps($themed)
   return {label: "Launch", icon: $apps.icon, has_icon: $apps.has_icon, background: nil, tip: {title: "Launch an application"}}
 end
 
+fn topbar_bus_activity($activity)
+  $levels = {idle: {label: "idle", color: "panel.muted", opacity: 0.55, pulse_hz: 0},
+    low: {label: "active", color: "panel.accent", opacity: 1, pulse_hz: 0.75},
+    busy: {label: "busy", color: "panel.danger", opacity: 1, pulse_hz: 3}}
+  $level = $levels[$activity.level ?? "idle"] ?? $levels.idle
+  return {color: $level.color, opacity: $level.opacity, pulse_hz: $level.pulse_hz,
+    tip: {title: "Bus: " .. $level.label .. " (" .. to_string($activity.rate ?? 0) .. " msg/s)"}}
+end
+
 -- A top bar power button. $p: {label, icon (a path or ""), desk, vt, left
 -- (whole seconds left to confirm; 0 when not armed), sent (hostd took it),
 -- notice (hostd's refusal, or "")}. At rest the button is its icon. Armed,

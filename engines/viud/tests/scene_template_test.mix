@@ -39,6 +39,8 @@ end
 $topbar_source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
 $lifecycle = "fn restore_default($snapshot, $call)" .. before(after($topbar_source, "fn restore_default($snapshot, $call)"), "fn restore_initial()")
 $button = "fn button($label, $icon, $tip)" .. before(after($topbar_source, "fn button($label, $icon, $tip)"), "-- Whole seconds left to confirm")
+$activity_read = "fn read_bus_activity()" .. before(after($topbar_source, "fn read_bus_activity()"), "-- The countdown")
+$activity_change = "fn activity_changed($event)" .. before(after($topbar_source, "on props.changed"), "on bus.connected")
 $probe = trim(run_argv_must(["mktemp", "/tmp/topbar-lifetime.XXXXXXXX.mix"]))
 try
   write_file($probe, '$state={hosts:{}}
@@ -51,7 +53,12 @@ fn rpc($t,$c,$a)
   $calls.rows=concat($calls.rows,[{target:$t,command:$c,args:$a}])
   return {ok:$calls.ok,value:{}}
 end
-' .. $lifecycle .. $button .. '
+' .. $lifecycle .. $button .. $activity_read .. $activity_change .. '
+$NODED="noded"
+$r={call:fn($t,$c,$a)=rpc($t,$c,$a),event_args:fn($event)=$event.args}
+fn push_model()
+  $state.activity_updates=($state.activity_updates ?? 0)+1
+end
 $rpc=fn($t,$c,$a)=rpc($t,$c,$a)
 $snap={output:"screen",generation:"host1",panels:{top:{page:nil,mode:"hidden"}}}
 restore_default({},$rpc)
@@ -81,6 +88,20 @@ check($term.has_icon and $term.icon=="icon:file-terminal")
 $missing=button("Missing","","Missing")
 check(not $missing.has_icon and $missing.label=="Missing")
 print("PASS topbar host incarnations, manual hide, seating, failed pin and icon fallback")
+
+$state.bus_activity={level:"busy",rate:87}
+$calls.rows=[]
+$calls.ok=false
+read_bus_activity()
+check(deep_eq($calls.rows,[{target:"noded",command:"noded.props.get",args:{path:"bus.activity"}}]))
+check(deep_eq($state.bus_activity,{}))
+$delivery={headers:{topic:"noded.props.changed"},args:{path:"bus.activity",new:{level:"busy",rate:87}}}
+activity_changed($delivery)
+check(deep_eq($state.bus_activity,$delivery.args.new) and $state.activity_updates==1)
+$delivery.args.new="invalid"
+activity_changed($delivery)
+check(deep_eq($state.bus_activity,{level:"busy",rate:87}) and $state.activity_updates==1)
+print("PASS topbar missing activity property and malformed activity event")
 ')
   print(run_argv_must([$test_bins.binary("mix"), $probe], {timeout:4}))
 finally
@@ -546,8 +567,17 @@ check($models.topbar_power($pw).label == "Restarting…", "sent restart says so"
 $off = $models.topbar_power({label: "Shutdown", icon: "", desk: "desk32", vt: "3", left: 0, sent: false, notice: ""})
 check($off.show_label and $off.label == "Shutdown", "power button without an icon shows its label")
 $topbar_scene = read_file($root .. "/share/scenes/topbar/scene.mix")
-check(deep_eq(fence($topbar_scene).right.children, ["pw_restart", "pw_off"]), "top bar right row holds restart and shutdown")
+check(deep_eq(fence($topbar_scene).right.children, ["bus_light", "pw_restart", "pw_off"]), "top bar right row holds the Bus light, restart and shutdown")
 $topbar_model = json_parse(header($topbar_scene, "model"))
+check(deep_eq($models.topbar_bus_activity({}), $topbar_model.bus_activity), "Bus light starts with the idle model")
+check(deep_eq($models.topbar_bus_activity({level: "future", rate: 12}),
+  {color: "panel.muted", opacity: 0.55, pulse_hz: 0, tip: {title: "Bus: idle (12 msg/s)"}}), "Bus light falls back to idle for an unknown level")
+check(deep_eq($models.topbar_bus_activity({level: "idle", rate: 2}),
+  {color: "panel.muted", opacity: 0.55, pulse_hz: 0, tip: {title: "Bus: idle (2 msg/s)"}}), "Bus light stays steady and dim at idle")
+check(deep_eq($models.topbar_bus_activity({level: "low", rate: 13}),
+  {color: "panel.accent", opacity: 1, pulse_hz: 0.75, tip: {title: "Bus: active (13 msg/s)"}}), "Bus light pulses slowly when active")
+check(deep_eq($models.topbar_bus_activity({level: "busy", rate: 87}),
+  {color: "panel.danger", opacity: 1, pulse_hz: 3, tip: {title: "Bus: busy (87 msg/s)"}}), "Bus light pulses quickly with the danger role when busy")
 for each $k in ["apps", "term", "files", "shot", "settings", "restart", "poweroff"]
   check($topbar_model[$k].has_icon and $topbar_model[$k].icon != "", "top bar " .. $k .. " has an icon before behaviour starts")
 end
