@@ -13,6 +13,7 @@
 --   scalable/apps/<alias>.svg, scalable/status/<alias>.svg, scalable/actions/<alias>.svg
 --       one per alias in manifest.conf.mix: its upstream SVG with stroke-width 1.5
 --   scalable/actions/window-*-symbolic.svg   original 16-unit caption glyphs, unchanged
+--   launcher/   launcher-only colour files and their licence notice
 --   LICENSE-lucide.txt   the Lucide licence text, beside the icons it covers
 --   index.theme          the three native directories, then the legacy symbolic/apps
 --
@@ -281,6 +282,18 @@ fn bundle_items($here)
   $index_text = read_file($index)
   check_index($index_text)
   push($items, {rel: "LICENSE-lucide.txt", data: $licence_text})
+  $launcher = load_data($here .. "/launcher.conf.mix")
+  for each $name, $sha in $launcher
+    if not re_match($name, "^([a-z0-9][a-z0-9-]*\\.(png|svg)|LICENSE\\.txt)$") or not re_match($sha, $HEX_RE) then
+      raise("ICON_SOURCE", "invalid launcher artwork entry: " .. $name)
+    end
+    $rel = "launcher/" .. $name
+    $path = $here .. "/" .. $rel
+    if not plain_file($path) or hash_file($path, "sha256") != $sha then
+      raise("ICON_HASH", $rel .. ": missing or differs from its sha256")
+    end
+    push($items, {rel: $rel, data: read_file_bytes($path)})
+  end
   push($items, {rel: "index.theme", data: $index_text})
   return $items
 end
@@ -334,7 +347,7 @@ end
 check_root($root)
 $icons = $root .. "/icons"
 $base = $icons .. "/mix"
-$dirs = [$root, $icons, $base, $base .. "/scalable", $base .. "/scalable/apps", $base .. "/scalable/status", $base .. "/scalable/actions"]
+$dirs = [$root, $icons, $base, $base .. "/scalable", $base .. "/scalable/apps", $base .. "/scalable/status", $base .. "/scalable/actions", $base .. "/launcher"]
 for each $d in $dirs
   plain_dir($d, false)
 end
@@ -351,8 +364,9 @@ if $verify then
       $why = "missing"
     elif not plain_file($path) then
       $why = "not a plain file"
-    elif read_file($path) != $it.data then
-      $why = "differs from the bundle"
+    else
+      $installed = if type($it.data) == "string" then read_file($path) else read_file_bytes($path) end
+      if $installed != $it.data then $why = "differs from the bundle" end
     end
     if $why != nil then push($bad, $path .. ": " .. $why) end
   end
@@ -378,7 +392,8 @@ try
     $n = $n + 1
     $staged = $stage .. "/new-" .. to_string($n)
     write_atomic($staged, $it.data, {mode: 0o644})
-    if read_file($staged) != $it.data then raise("ICON_PUBLISH", "staged copy of " .. $it.rel .. " differs from the bundle") end
+    $written = if type($it.data) == "string" then read_file($staged) else read_file_bytes($staged) end
+    if $written != $it.data then raise("ICON_PUBLISH", "staged copy of " .. $it.rel .. " differs from the bundle") end
     push($pub, {dest: $base .. "/" .. $it.rel, staged: $staged, saved: $stage .. "/old-" .. to_string($n)})
   end
   publish_items($pub, $stage)
