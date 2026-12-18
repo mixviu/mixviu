@@ -54,7 +54,10 @@ async fn invalid_layout_keeps_discovery_and_returns_log_errors() -> anyhow::Resu
                 "{text}"
             );
         }
-        assert_eq!(service.list_all_tools().await?.len(), 29);
+        assert_eq!(
+            service.list_all_tools().await?.len(),
+            include_str!("tools.txt").trim().lines().count()
+        );
         service.cancel().await?;
         let diagnostic = std::fs::read_to_string(stderr)?;
         assert_eq!(
