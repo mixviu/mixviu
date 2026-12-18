@@ -206,7 +206,7 @@ fn section<R>(
             state.collapsed = !state.collapsed;
         }
         let font = if tabbed {
-            FontId::proportional(tokens.tabs_pro_size as f32)
+            crate::fonts::bound(ui.ctx(), FontId::proportional(tokens.tabs_pro_size as f32))
         } else {
             crate::fonts::bound(
                 ui.ctx(),
