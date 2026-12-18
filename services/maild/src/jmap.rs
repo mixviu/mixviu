@@ -204,6 +204,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     capabilities.insert(CAPABILITY_SUBMISSION.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
+    capabilities.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
 
     let mut account_caps = HashMap::new();
     account_caps.insert(
@@ -238,6 +239,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
             "mayCreateAddressBook": true,
         }),
     );
+    account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -329,6 +331,10 @@ pub async fn api(
     let session_state = session_document(account_id, account.email, &state.base_url).state;
 
     let mut responses = Vec::new();
+    let report_mime_limits = request
+        .using
+        .iter()
+        .any(|cap| cap == CAPABILITY_MIME_LIMITS);
     let return_created_ids = request.created_ids.is_some();
     let mut created_ids = request.created_ids.clone().unwrap_or_default();
 
@@ -354,7 +360,13 @@ pub async fn api(
             mutation::call(&state, account_id, method, resolved_args, &mut created_ids).await;
 
         match result {
-            Ok((value, extra)) => {
+            Ok((mut value, extra)) => {
+                if method == "Email/get"
+                    && !report_mime_limits
+                    && let Some(response) = value.as_object_mut()
+                {
+                    response.remove(email::MIME_LIMITS_MEMBER);
+                }
                 if let Some(created) = value.get("created").and_then(serde_json::Value::as_object) {
                     for (creation_id, object) in created {
                         if let Some(id) = object.get("id").and_then(serde_json::Value::as_str) {

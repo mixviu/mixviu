@@ -616,7 +616,12 @@ impl MessageParser {
                 is_encoding_problem: true,
                 body: PartType::Text("".into()),
                 offset_header: 0,
-                offset_body: message.raw_message.len() as u32,
+                // MixViu: Retain the header/body boundary for header-only fetches.
+                offset_body: if skip_body && state.offset_body != 0 {
+                    state.offset_body as u32
+                } else {
+                    message.raw_message.len() as u32
+                },
                 offset_end: message.raw_message.len() as u32,
             });
             Ok(message)

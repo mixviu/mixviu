@@ -12,6 +12,7 @@ their parent and siblings. This replaces the local 64-level embedded-message
 truncation. Upstream's three-decoded-layer policy remains in effect.
 
 `parse_checked` reports a limit separately from an unparseable message.
-`parse` returns `None` for either refusal. `parse_headers` stops before the body.
+`parse` returns `None` for either refusal. `parse_headers` stops before the body
+and preserves its start offset for header-only IMAP fetches.
 The direct regression tests in `services/maild/tests/parser_nesting.rs` run with
 `cargo test -p maild --test parser_nesting`.
