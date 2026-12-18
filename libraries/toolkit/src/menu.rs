@@ -2410,7 +2410,7 @@ fn show_level(
                     let forward = ui
                         .allocate_exact_size(vec2(scroll_width, strip_height), Sense::hover())
                         .0;
-                    let offset = out.state.offset.y;
+                    let offset = out.state.offset().y;
                     let can_scroll_up = offset > 0.5;
                     let can_scroll_down = offset + view.height() < out.content_size.y - 0.5;
                     paint_scroll_arrow(ui, chrome, back, true, can_scroll_up);
@@ -2665,11 +2665,12 @@ fn paint(
                         rect.right() - m.menu_row_padding.x - layout.arrow_side / 2.0,
                         rect.center().y,
                     );
+                    let base = (center.x - half.x).round_to_pixels(ppp);
                     painter.add(egui::Shape::convex_polygon(
                         vec![
-                            center + vec2(-half.x, -half.y),
+                            pos2(base, center.y - half.y),
                             center + vec2(half.x, 0.0),
-                            center + vec2(-half.x, half.y),
+                            pos2(base, center.y + half.y),
                         ],
                         ink,
                         Stroke::NONE,
