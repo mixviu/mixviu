@@ -6,7 +6,7 @@ window: {"chrome":false,"h":240,"kind":"toast","title":"Notification","w":360}
 model: {"app":"","body":"","id":0,"labels":["","","",""],"more":"","shown":[false,false,false,false],"summary":""}
 ---
 ```mix
-root: {"background":"panel.raised","children":["card"],"fill":true,"min_height":"design.spacing_none","align":"stretch","padding":"design.collection_padding","radius":"design.collection_radius","widget":"row"}
+root: {"background":"panel.raised","children":["card"],"fill":true,"min_height":"design.spacing_none","align":"stretch","padding":"design.collection_padding","radius":"design.notification_radius","widget":"row"}
 card: {"children":["head","t_text","t_actions"],"fill":true,"gap":"design.panel_card_gap","widget":"column"}
 head: {"align":"center","children":["t_app","t_more","head_fill","t_close"],"gap":8,"min_height":"design.interact","max_height":"design.interact","shrink":0,"widget":"row"}
 t_app: {"max_width":220,"color":"panel.muted","elide":true,"size":"design.collection_caption","text":"= $model.app","widget":"text"}
