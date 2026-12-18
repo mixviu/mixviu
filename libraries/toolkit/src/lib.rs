@@ -75,6 +75,7 @@ pub mod markdown;
 pub mod menu;
 pub mod panel;
 pub mod saved;
+pub mod progress;
 pub mod scene_motion;
 pub mod search;
 pub mod session_look;

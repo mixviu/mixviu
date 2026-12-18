@@ -193,6 +193,10 @@ pub fn show<T: AsRef<str>>(
     if response.has_focus() {
         // Up and Down are the list's, not focus navigation's.
         lock_arrows(ui, response.id);
+        if response.enabled() {
+            let chrome = crate::chrome::Chrome::of(ui.ctx());
+            crate::button::focus_ring(ui, response.rect, chrome.style.field_radius as f32, &chrome);
+        }
     }
     if changed {
         response.mark_changed();

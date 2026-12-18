@@ -4,15 +4,18 @@
 //! switch, and [`Toggle`], the style's on/off control: the checkbox in Pro
 //! (every Pro on/off toggle is one) and the switch otherwise.
 //!
-//! **Checkbox.** A 14 pt box at radius 2 and its label 6 pt after in
+// Adapted from craft-libs crates/ui-contract/src/primitives/glyph.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+
+//! **Checkbox.** A 16 pt box at radius 2 and its label 4 pt after in
 //! `text_dim`; the label is part of the click target. Off: `field` with a
 //! 1.5 pt outline inside, `text_faint` (`text_dim` on hover). On: `accent`
-//! with a white 1.8 pt tick.
+//! with a white 1.5 pt tick.
 //!
-//! **Switch.** A 30 x 17 fully round track, `accent` on and `field_border`
+//! **Switch.** A 32 x 16 fully round track, `accent` on and `field_border`
 //! off (Classic: a sunken bevel box in `accent` or `field`), and a white
-//! knob of radius 6.5 whose centre travels from 8.5 pt in on the left to
-//! 8.5 pt in on the right over egui's animation time. The label follows,
+//! knob of radius 6 whose centre travels from 8 pt in on the left to
+//! 8 pt in on the right over egui's animation time. The label follows,
 //! `text` on and `text_dim` off.
 
 use crate::chrome::{self, Chrome};
@@ -46,22 +49,21 @@ fn row(
     control: Vec2,
     label: &str,
     checked: bool,
+    role: Role,
 ) -> (Rect, Response, Option<std::sync::Arc<egui::Galley>>) {
     let galley = (!label.is_empty()).then(|| {
         let font = TextStyle::Body.resolve(ui.style());
         ui.painter()
             .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER)
     });
+    let chrome = Chrome::of(ui.ctx());
     let width = control.x
         + galley.as_ref().map_or(0.0, |g| {
-            crate::chrome::Chrome::of(ui.ctx()).style.toggle_label_gap as f32 + g.size().x
+            chrome.style.toggle_label_gap as f32 + g.size().x
         });
-    let height = ui.spacing().interact_size.y.max(control.y);
-    let (rect, mut response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    if response.clicked() {
-        response.mark_changed();
-    }
-    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), checked, label));
+    let height = (chrome.style.interact as f32).max(control.y);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), checked, label));
     let control = Rect::from_min_size(
         pos2(rect.left(), rect.center().y - control.y / 2.0),
         control,
@@ -84,27 +86,24 @@ fn paint_label(ui: &Ui, control: Rect, galley: Option<std::sync::Arc<egui::Galle
     }
 }
 
-/// The tick inside a checkbox `b` (§3.16): from 3 pt right of the
-/// left-middle (0.5 down), to 1 pt left of the bottom-centre (3.5 up), to
-/// 3 pt in from the top-right (3.5 down).
+/// The tick inside a checkbox, expressed as fractions of the mark bounds.
 pub fn tick(b: Rect) -> [egui::Pos2; 3] {
-    [
-        pos2(b.left() + 3.0, b.center().y + 0.5),
-        pos2(b.center().x - 1.0, b.bottom() - 3.5),
-        pos2(b.right() - 3.0, b.top() + 3.5),
-    ]
+    [(0.22, 0.52), (0.42, 0.72), (0.78, 0.30)]
+        .map(|(x, y)| b.min + vec2(x, y) * b.size())
 }
 
 impl Widget for Checkbox<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let (b, response, galley) = row(
+        let (b, mut response, galley) = row(
             ui,
             Vec2::splat(crate::chrome::Chrome::of(ui.ctx()).style.checkbox_box as f32),
             &self.label,
             *self.checked,
+            Role::CheckBox,
         );
         if response.clicked() {
             *self.checked = !*self.checked;
+            response.mark_changed();
         }
         if ui.is_rect_visible(response.rect) {
             let p = Chrome::of(ui.ctx()).palette;
@@ -115,6 +114,10 @@ impl Widget for Checkbox<'_> {
             };
             paint_box(ui.painter(), &p, b, *self.checked, outline);
             paint_label(ui, b, galley, p.text_dim);
+            if response.has_focus() && response.enabled() {
+                let chrome = Chrome::of(ui.ctx());
+                crate::button::focus_ring(ui, b, chrome.style.toggle_box_radius as f32, &chrome);
+            }
         }
         response
     }
@@ -160,11 +163,59 @@ pub fn paint_box(
     }
 }
 
+/// A labelled radio choice.
+pub fn radio(ui: &mut Ui, selected: bool, label: &str) -> Response {
+    let side = box_of(ui.ctx());
+    let (mark, response, galley) = row(ui, Vec2::splat(side), label, selected, Role::RadioButton);
+    paint_radio(ui, mark, &response, selected);
+    paint_label(ui, mark, galley, Chrome::of(ui.ctx()).palette.text);
+    response
+}
+
+/// Paint a radio indicator for a row that owns the response and its label.
+pub fn paint_radio(ui: &Ui, mark: Rect, response: &Response, selected: bool) {
+    let chrome = Chrome::of(ui.ctx());
+    let p = &chrome.palette;
+    let radius = mark.height() / 2.0;
+    let fill = if selected { p.accent } else { p.field };
+    let outline = if response.hovered() { p.text_dim } else { p.text_faint };
+    ui.painter().rect_filled(mark, radius, fill);
+    if !selected || response.hovered() {
+        ui.painter().rect_stroke(
+            mark,
+            radius,
+            Stroke::new(chrome.style.toggle_outline as f32, outline),
+            StrokeKind::Inside,
+        );
+    }
+    if selected {
+        ui.painter().circle_filled(
+            mark.center(),
+            mark.height() * 0.25,
+            crate::style::token_colour(chrome.style.toggle_mark),
+        );
+    }
+    if response.has_focus() && response.enabled() {
+        crate::button::focus_ring(ui, mark, radius, &chrome);
+    }
+}
+
 /// A switch.
 #[must_use = "add it with `ui.add`"]
 pub struct Switch<'a> {
     on: &'a mut bool,
     label: String,
+    appearance: Option<SwitchAppearance>,
+    accessible_label: Option<String>,
+}
+
+/// Palette roles for switches on surfaces with their own palette.
+#[derive(Clone, Copy)]
+pub struct SwitchAppearance {
+    pub on: Color32,
+    pub off: Color32,
+    pub hover: Color32,
+    pub thumb: Color32,
 }
 
 impl<'a> Switch<'a> {
@@ -172,7 +223,19 @@ impl<'a> Switch<'a> {
         Self {
             on,
             label: label.into(),
+            appearance: None,
+            accessible_label: None,
         }
+    }
+
+    pub fn appearance(mut self, appearance: SwitchAppearance) -> Self {
+        self.appearance = Some(appearance);
+        self
+    }
+
+    pub fn accessible_label(mut self, label: impl Into<String>) -> Self {
+        self.accessible_label = Some(label.into());
+        self
     }
 }
 
@@ -191,7 +254,7 @@ fn knob_x_with_inset(track: Rect, t: f32, inset: f32) -> f32 {
 
 impl Widget for Switch<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let (track, response, galley) = row(
+        let (track, mut response, galley) = row(
             ui,
             vec2(
                 crate::chrome::Chrome::of(ui.ctx()).style.switch_track_w as f32,
@@ -199,9 +262,14 @@ impl Widget for Switch<'_> {
             ),
             &self.label,
             *self.on,
+            Role::Switch,
         );
         if response.clicked() {
             *self.on = !*self.on;
+            response.mark_changed();
+        }
+        if let Some(label) = self.accessible_label.as_deref() {
+            response.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), *self.on, label));
         }
         if ui.is_rect_visible(response.rect) {
             let chrome = Chrome::of(ui.ctx());
@@ -239,22 +307,26 @@ impl Widget for Switch<'_> {
                 painter.rect_filled(knob, Chrome::of(ui.ctx()).style.square_radius, p.card);
                 chrome::bevel(painter, knob, true, p);
             } else {
-                painter.rect_filled(
-                    track,
-                    vec2(
-                        crate::chrome::Chrome::of(ui.ctx()).style.switch_track_w as f32,
-                        crate::chrome::Chrome::of(ui.ctx()).style.switch_track_h as f32,
-                    )
-                    .y / 2.0,
-                    if *self.on { p.accent } else { p.field_border },
-                );
-                painter.circle_filled(
-                    centre,
-                    crate::chrome::Chrome::of(ui.ctx()).style.toggle_knob as f32,
-                    crate::style::token_colour(
-                        crate::chrome::Chrome::of(ui.ctx()).style.toggle_mark,
-                    ),
-                );
+                let appearance = self.appearance.unwrap_or_else(|| SwitchAppearance {
+                    on: p.accent,
+                    off: p.field_border,
+                    hover: p.text_faint,
+                    thumb: crate::style::token_colour(chrome.style.toggle_mark),
+                });
+                let radius = track.height() / 2.0;
+                painter.rect_filled(track, radius, if *self.on { appearance.on } else { appearance.off });
+                if response.hovered() {
+                    painter.rect_stroke(
+                        track,
+                        radius,
+                        Stroke::new(chrome.style.hairline_width as f32, appearance.hover),
+                        StrokeKind::Inside,
+                    );
+                }
+                painter.circle_filled(centre, chrome.style.toggle_knob as f32, appearance.thumb);
+            }
+            if response.has_focus() && response.enabled() {
+                crate::button::focus_ring(ui, track, track.height() / 2.0, &chrome);
             }
             paint_label(
                 ui,
@@ -272,6 +344,8 @@ impl Widget for Switch<'_> {
 pub struct Toggle<'a> {
     on: &'a mut bool,
     label: String,
+    appearance: Option<SwitchAppearance>,
+    accessible_label: Option<String>,
 }
 
 impl<'a> Toggle<'a> {
@@ -315,7 +389,7 @@ mod tests {
             pos2(0.0, 0.0),
             Vec2::splat(crate::style::default_tokens().checkbox_box as f32),
         );
-        assert_eq!(tick(b), [pos2(3.0, 7.5), pos2(6.0, 10.5), pos2(11.0, 3.5)]);
+        assert_eq!(tick(b), [(pos2(0.22, 0.52).to_vec2() * 16.0).to_pos2(), (pos2(0.42, 0.72).to_vec2() * 16.0).to_pos2(), (pos2(0.78, 0.30).to_vec2() * 16.0).to_pos2()]);
     }
 
     #[test]
@@ -327,7 +401,7 @@ mod tests {
                 crate::style::default_tokens().switch_track_h as f32,
             ),
         );
-        assert_eq!(knob_x(track, 0.0), 18.5);
-        assert_eq!(knob_x(track, 1.0), 31.5);
+        assert_eq!(knob_x(track, 0.0), 18.0);
+        assert_eq!(knob_x(track, 1.0), 34.0);
     }
 }

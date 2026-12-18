@@ -1284,38 +1284,8 @@ fn radio_rows(
                 ui.set_min_height(32.0);
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
-                        let (rect, response) =
-                            ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-                        if selected {
-                            ui.painter().circle_filled(rect.center(), 8.0, look.accent);
-                            ui.painter()
-                                .circle_filled(rect.center(), 3.0, look.on_accent);
-                        } else {
-                            ui.painter().circle_filled(rect.center(), 8.0, look.field);
-                            ui.painter().circle_stroke(
-                                rect.center(),
-                                7.5,
-                                Stroke::new(1.0, look.swatch_border),
-                            );
-                        }
-                        response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::Role::RadioButton,
-                                ui.is_enabled(),
-                                selected,
-                                text(choice, "label"),
-                            )
-                        });
-                        if response.clicked() && !selected {
-                            emit(
-                                events,
-                                id,
-                                "edit",
-                                json!({"row":key,"value":choice["value"]}),
-                            );
-                        }
-                    });
+                    let side = toolkit::toggle::box_of(ui.ctx());
+                    let (mark, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
                     ui.add_space(look.xs);
                     if text(choice, "description").is_empty() {
                         ui.label(
@@ -1338,14 +1308,19 @@ fn radio_rows(
                             }
                         });
                     }
-                });
-            })
-            .response;
-        let click = ui.interact(
-            response.rect,
-            response.id.with((key, index)),
-            Sense::click(),
-        );
+                    mark
+                }).inner
+            });
+        let mark = response.inner;
+        let response = response.response;
+        let click = ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
+            let click = ui.interact(response.rect, response.id.with((key, index)), Sense::click());
+            click.widget_info(|| egui::WidgetInfo::selected(
+                egui::Role::RadioButton, ui.is_enabled(), selected, text(choice, "label"),
+            ));
+            toolkit::toggle::paint_radio(ui, mark, &click, selected);
+            click
+        }).inner;
         record(geometry, id, &format!("row.{key}.choice.{index}"), &click);
         if selected {
             record(geometry, id, &format!("row.{key}"), &response);
@@ -1984,11 +1959,21 @@ fn draw_control(
                 .find(|c| c["value"] == row["value"])
                 .map(|c| text(c, "label"))
                 .unwrap_or(text(row, "value"));
+            let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+            let pad = chrome.style.field_padding_x as f32;
+            let icon = chrome.style.icon_width as f32;
+            let trailing = pad + icon + pad;
             let width = array(&row["choices"])
                 .map(|c| text_width(ui, text(c, "label"), 14.0))
                 .fold(text_width(ui, current, 14.0), f32::max)
-                + 33.0;
-            let (rect, r) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+                + trailing + pad;
+            let (rect, r) = ui.allocate_exact_size(
+                vec2(width, chrome.style.field_height as f32),
+                Sense::click(),
+            );
+            if r.hovered() {
+                ui.painter().rect_filled(rect, chrome.style.field_radius as f32, look.card_hover);
+            }
             let ink = if ui.is_enabled() {
                 look.value
             } else {
@@ -1997,18 +1982,20 @@ fn draw_control(
             toolkit::button::paint_icon(
                 ui,
                 toolkit::Icon::ChevronDown,
-                pos2(rect.right() - 17.0, rect.center().y),
-                16.0,
+                pos2(rect.right() - pad - icon / 2.0, rect.center().y),
+                icon,
                 ink,
             );
             ui.painter().text(
-                pos2(rect.right() - 33.0, rect.center().y),
+                pos2(rect.right() - trailing, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
                 current,
                 egui::FontId::proportional(14.0),
                 ink,
             );
-            focus_ring(ui, &r, rect, look.r_s, look);
+            if r.has_focus() && r.enabled() {
+                toolkit::button::focus_ring(ui, rect, chrome.style.field_radius as f32, &chrome);
+            }
             r.widget_info(|| {
                 egui::WidgetInfo::selected(
                     egui::Role::ComboBox,
@@ -2278,42 +2265,14 @@ mod colour_grid_tests {
     }
 }
 
-fn cosmic_switch(ui: &mut Ui, on: bool, look: &Look, name: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(48.0, 24.0), Sense::click());
-    let alpha = if ui.is_enabled() { 1.0 } else { 0.5 };
-    ui.painter().rect_filled(
-        rect,
-        Look::radius(look.r_xl),
-        if on { look.accent } else { look.track_off }.gamma_multiply(alpha),
-    );
-    let x = if on {
-        rect.max.x - 12.0
-    } else {
-        rect.min.x + 12.0
-    };
-    ui.painter().circle_filled(
-        pos2(x, rect.center().y),
-        10.0,
-        look.knob.gamma_multiply(alpha),
-    );
-    if response.hovered() && ui.is_enabled() {
-        ui.painter().rect_filled(
-            rect,
-            Look::radius(look.r_xl),
-            Color32::from_white_alpha(if look.dark { 26 } else { 0 }),
-        );
-    }
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.expand(1.0),
-            Look::radius(look.r_xl),
-            Stroke::new(1.0, look.accent),
-            StrokeKind::Outside,
-        );
-    }
-    response
-        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), on, name));
-    response
+fn cosmic_switch(ui: &mut Ui, mut on: bool, look: &Look, name: &str) -> Response {
+    use toolkit::toggle::{Switch, SwitchAppearance};
+    ui.add(Switch::new(&mut on, "").accessible_label(name).appearance(SwitchAppearance {
+        on: look.accent,
+        off: look.track_off,
+        hover: look.swatch_border,
+        thumb: look.knob,
+    }))
 }
 
 /// A compact two-column form, authored by the application. It shares native
@@ -2806,7 +2765,7 @@ fn inline_choices(
             let response = ui
                 .add_enabled_ui(item["enabled"] != false, |ui| {
                     if row["presentation"] == "radio" {
-                        ui.radio(selected, text(item, "label"))
+                        toolkit::toggle::radio(ui, selected, text(item, "label"))
                     } else {
                         ui.add(egui::Button::selectable(selected, text(item, "label")))
                     }
@@ -3248,66 +3207,22 @@ fn cosmic_slider(
         (ui.available_width() - end_width).max(60.0)
     };
 
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
-    let span = (range.1 - range.0).max(f64::EPSILON);
-    let rail = Rect::from_center_size(rect.center(), vec2(rect.width() - 20.0, 4.0));
-    let t = ((shown - range.0) / span).clamp(0.0, 1.0) as f32;
-    let x = rail.min.x + t * rail.width();
-    let alpha = if ui.is_enabled() { 1.0 } else { 0.5 };
-    ui.painter().rect_filled(
-        rail,
-        Look::radius(look.r_xs),
-        look.track_off.gamma_multiply(alpha),
-    );
-    ui.painter().rect_filled(
-        Rect::from_min_max(rail.min, pos2(x, rail.max.y)),
-        Look::radius(look.r_xs),
-        look.accent.gamma_multiply(alpha),
-    );
-    ui.painter().circle_filled(
-        pos2(x, rect.center().y),
-        10.0,
-        look.accent.gamma_multiply(alpha),
-    );
-    focus_ring(ui, &response, rect, look.r_m, look);
-    let at = |pos: egui::Pos2| {
-        let t = ((pos.x - rail.min.x) / rail.width()).clamp(0.0, 1.0) as f64;
-        let v = range.0 + t * span;
-        if step > 0.0 {
-            range.0 + ((v - range.0) / step).round() * step
-        } else {
-            v
-        }
-    };
-    if (response.dragged() || response.drag_started())
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        ui.data_mut(|d| d.insert_temp(id, at(pos)));
+    let span = range.1 - range.0;
+    let mut next = shown;
+    let mut slider = toolkit::slider::Slider::new(&mut next, range.0..=range.1)
+        .width(width)
+        .label(name)
+        .vertical_arrows();
+    slider = if step > 0.0 { slider.snap(step) } else { slider.step(span / 20.0) };
+    let response = ui.add(slider);
+    if response.dragged() {
+        ui.data_mut(|d| d.insert_temp(id, next));
+    } else if response.drag_stopped() || response.changed() {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        out = Some(next);
+    } else if !response.enabled() {
+        ui.data_mut(|d| d.remove::<f64>(id));
     }
-    // Arrow keys step a focused slider (the Role::Slider promise).
-    if response.has_focus() {
-        let unit = if step > 0.0 { step } else { span / 20.0 };
-        let delta = ui.input(|i| {
-            if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp) {
-                unit
-            } else if i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown) {
-                -unit
-            } else {
-                0.0
-            }
-        });
-        if delta != 0.0 {
-            out = Some((value + delta).clamp(range.0, range.1));
-        }
-    }
-    if response.drag_stopped() {
-        out = ui.data_mut(|d| d.remove_temp::<f64>(id));
-    } else if response.clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        out = Some(at(pos));
-    }
-    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), shown, name));
     if rtl {
         if let Some(start) = start {
             text(ui, start.to_owned());
