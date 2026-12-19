@@ -33,6 +33,7 @@ fn refresh()
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
   $visible = $panel.ok and $panel.value.visible == true and $panel.value.page == "scene-notes"
   $offset = $visible ? $state.offset : 0
+  if not $visible then $state.featured = nil end
   while true
     $out = snapshot($offset)
     if not $out.ok then return $out end
@@ -40,12 +41,22 @@ fn refresh()
     if length($out.value) > 0 or $offset == 0 then break end
     $offset = $offset - $m.NOTES_PAGE_SIZE
   end
-  $snapshot = json_encode(filter($out.value, fn($n) = $n.outcome == nil))
+  $page = slice($out.value, 0, $m.NOTES_PAGE_SIZE)
+  if $visible and $offset == 0 and $state.featured != nil then
+    $found = filter($page, fn($n) = $n.id == $state.featured)
+    if len($found) == 0 then
+      $note = $r.call($NOTIFY, "notify.get", {id: $state.featured})
+      if $sequence != $state.sequence then return $r.failure("superseded", "Cards changed during hand-over") end
+      if $note.ok and $note.value.id == $state.featured then $found = [$note.value] end
+    end
+    $page = concat($found, filter($page, fn($n) = $n.id != $state.featured))
+  end
+  $snapshot = json_encode(filter($page, fn($n) = $n.outcome == nil))
   if $snapshot != $state.snapshot or $visible != $state.panel_visible then disarm() end
   $state.panel_visible = $visible
   $state.offset = $offset
-  $state.notes = slice($out.value, 0, $m.NOTES_PAGE_SIZE)
-  $state.model = $m.notes($out.value, $state.armed, $offset)
+  $state.notes = $page
+  $state.model = $m.notes($out.value, $state.armed, $offset, $page)
   $rendered = json_encode($state.model)
   $changed = $snapshot != $state.snapshot or $rendered != $state.rendered
   $state.live = false
@@ -189,6 +200,16 @@ on notes_clear async
 end
 on notes.open
   $r.respond($r.popup($ctx, "open"))
+end
+on notes.feature
+  $id = $r.event_args($event).id
+  if $event.headers.from == "scene-toast" and type($id) == "number" and $id > 0 then
+    $state.featured = $id
+    $state.offset = 0
+    $state.live = false
+    schedule()
+  end
+  reply(0, "{}")
 end
 on notes.close
   $r.respond($r.popup($ctx, "close"))
