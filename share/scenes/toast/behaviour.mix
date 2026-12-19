@@ -31,10 +31,20 @@ fn schedule()
   end
 end
 
--- What to show from the open list: the oldest question, else the passive
--- notification still within its flash. {note, more} or nil.
+-- What to show from the open list: the oldest critical card (a MixViu
+-- question such as a desk restart, `notify --ask`), else the oldest other card
+-- with buttons (an app's new-mail actions), else the passive notification still
+-- within its flash. Cards with buttons from other apps never bury a critical
+-- question under "+N more" (desk4 gold questions timed out three times behind
+-- Thunderbird cards, 2026-12-19). {note, more} or nil.
 fn pick($open, $flash, $now)
   $questions = filter($open, fn($n) = len($n.actions ?? []) > 0 or $n.urgency == "critical")
+  $critical = filter($questions, fn($n) = $n.urgency == "critical")
+  -- An answerable critical card (a notify --ask question) outranks a
+  -- buttonless critical one, which cannot be answered from the toast.
+  $answerable = filter($critical, fn($n) = len($n.actions ?? []) > 0)
+  if len($answerable) > 0 then return {note: $answerable[0], more: len($questions) - 1} end
+  if len($critical) > 0 then return {note: $critical[0], more: len($questions) - 1} end
   if len($questions) > 0 then return {note: $questions[0], more: len($questions) - 1} end
   if $flash != nil and $flash.until > $now then
     for each $n in $open
@@ -42,79 +52,6 @@ fn pick($open, $flash, $now)
     end
   end
   return nil
-end
-
--- The host's text widget draws one line, so the body is broken here: at
--- word boundaries, about LINE_CHARS a line, at most LINES lines, the last
--- ending in "…" when the body is longer. Each line also elides on screen.
-$LINE_CHARS = 48
-$LINES = 6
--- Older hosts only draw single-line text. Keep the title bold, in at most
--- three 38-character lines at 14px; the body remains independent.
-$SUMMARY_LINE_CHARS = 38
-$SUMMARY_LINES = 3
-
-fn wrap_lines($text, $limit, $count)
-  $lines = []
-  $cur = ""
-  for each $word in split(trim($text), " ")
-    if $word == "" then continue end
-    -- Bound unbroken words too, including URLs and wide test fixtures.
-    while len($word) > $limit
-      $room = $limit
-      if $cur != "" then $room = $limit - len($cur) - 1 end
-      if $room > 0 then
-        if $cur != "" then $cur = $cur .. " " end
-        $cur = $cur .. slice($word, 0, $room)
-        $word = slice($word, $room)
-      end
-      push($lines, $cur)
-      $cur = ""
-      if len($lines) > $count then break end
-    end
-    if len($lines) > $count then break end
-    if $cur == "" then
-      $cur = $word
-    elif len($cur) + 1 + len($word) <= $limit then
-      $cur = $cur .. " " .. $word
-    else
-      push($lines, $cur)
-      $cur = $word
-    end
-  end
-  if $cur != "" then push($lines, $cur) end
-  if len($lines) > $count then
-    $kept = slice($lines, 0, $count)
-    $kept[$count - 1] = trim(slice($kept[$count - 1], 0, $limit - 1)) .. "…"
-    return $kept
-  end
-  return $lines
-end
-
--- Notification bodies may carry freedesktop body markup (<b>, <i>, <a>)
--- and entities; mail clients also send one line per message. Strip the tags,
--- decode the common entities, and keep newlines as hard breaks.
-
--- Wrap each paragraph on its own so a newline never lands inside a line.
-fn wrap_paragraphs($text, $limit, $count)
-  $out = []
-  for each $para in split($text, "\n")
-    if trim($para) == "" then continue end
-    for each $l in wrap_lines($para, $limit, $count + 1)
-      push($out, $l)
-    end
-    if len($out) > $count then break end
-  end
-  if len($out) > $count then
-    $kept = slice($out, 0, $count)
-    $kept[$count - 1] = trim(slice($kept[$count - 1], 0, $limit - 1)) .. "…"
-    return $kept
-  end
-  return $out
-end
-
-fn wrap($text)
-  return wrap_paragraphs($text, $LINE_CHARS, $LINES)
 end
 
 fn model_of($note, $more)
@@ -130,40 +67,12 @@ fn model_of($note, $more)
   end
   $body = $p.plain($note.body ?? "")
   $summary = $p.plain($note.summary ?? "")
-  $summary_wrapped = wrap_paragraphs($summary, $SUMMARY_LINE_CHARS, $SUMMARY_LINES)
-  $summary_lines = ["", "", ""]
-  $summary_shown = [false, false, false]
-  $k = 0
-  for each $l in $summary_wrapped
-    $summary_lines[$k] = $l
-    $summary_shown[$k] = true
-    $k = $k + 1
-  end
-  $wrapped = wrap($body)
-  $lines = ["", "", "", "", "", ""]
-  $line_shown = [false, false, false, false, false, false]
-  $j = 0
-  for each $l in $wrapped
-    $lines[$j] = $l
-    $line_shown[$j] = true
-    $j = $j + 1
-  end
-  return {id: $note.id, app: $note.app ?? "", summary: $summary, body: $body,
-    summary_lines: $summary_lines, summary_shown: $summary_shown, summary_count: len($summary_wrapped),
-    has_body: len($wrapped) > 0, lines: $lines, line_shown: $line_shown, line_count: len($wrapped),
+  $app = $note.app ?? ""
+  if $app == "" then $app = "Notification" end
+  if $note.read != true then $app = $app .. " · New" end
+  return {id: $note.id, app: $app, summary: $summary, body: $body,
     labels: $labels, shown: $shown,
     more: if $more > 0 then "+" .. to_string($more) .. " more" else "" end}
-end
-
--- The seat height: each body line and the button row add to the bare toast.
-fn height_of($m)
-  -- Two 14px insets and the 24px header. Each visible section adds one
-  -- 6px card gap; wrapped lines have their own 2px gap (scene.mix).
-  $h = 28 + 24
-  if $m.summary_count > 0 then $h = $h + 6 + 20 * $m.summary_count + 2 * ($m.summary_count - 1) end
-  if $m.has_body then $h = $h + 6 + 18 * $m.line_count + 2 * ($m.line_count - 1) end
-  if $m.shown[0] then $h = $h + 6 + 24 end
-  return $h
 end
 
 fn refresh()
@@ -177,8 +86,9 @@ fn refresh()
   -- Events are hints only; make every decision from authoritative state.
   $panel = $r.call($ctx.host, "shell.panel.state", {edge: "right"})
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
-  $absorbed = $panel.ok and $panel.value.visible == true and $panel.value.page == "scene-notes"
+  $absorbed = $panel.ok and $panel.value.visible == true and $panel.value.target_fraction != 0 and $panel.value.page == "scene-notes"
   if $absorbed then $state.flash = nil end
+  $featured = if $absorbed and not $state.panel_visible then $state.shown_id else 0 end
   if $absorbed != $state.panel_visible then disarm() end
   $state.panel_visible = $absorbed
   $choice = $absorbed ? nil : pick($out.value, $state.flash, time())
@@ -188,6 +98,10 @@ fn refresh()
     $state.rendered = ""
     $state.shown_id = 0
     $state.actions = []
+    if $featured > 0 then
+      $r.call("scene-notes", "notes.feature", {id: $featured})
+      if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during hand-over") end
+    end
     if $state.visible then
       $state.visible = false
       return $r.call($ctx.host, "shell.toast.hide", {scene: $ctx.name})
@@ -207,7 +121,7 @@ fn refresh()
   if $changed then $state.shown_id = 0 end
   $published = $r.publish_model($ctx, $model)
   if not $published.ok then return $published end
-  $shown = $r.call($ctx.host, "shell.toast.show", {scene: $ctx.name, h: height_of($model)})
+  $shown = $r.call($ctx.host, "shell.toast.show", {scene: $ctx.name})
   if $sequence != $state.sequence then
     disarm()
     $state.shown_id = 0

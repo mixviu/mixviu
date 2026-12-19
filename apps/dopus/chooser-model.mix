@@ -1,0 +1,47 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$files=require("core.mix")
+$presentation=require("presentation.mix")
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
+
+fn ch_item($id,$label,$style)
+  return {id:$id,kind:"button",label:$label,initial:"",properties:{text:$label,style:$style}}
+end
+
+fn ch_project($s)
+  $rows=[]
+  for $row in $s.rows
+    $row.path=$row.key;$row.expanded=$s.expanded[$row.key] ?? false
+    push($rows,{key:$row.key,path:$row.key,cells:[$row.name,if $row.dir then $files.dp_count($row.child_count) else $files.dp_size($row.size) end,$files.dp_date($row.modified)],depth:$row.depth,branch:$row.dir,expanded:$row.expanded,selected:contains($s.selected,$row.key),focused:$s.cursor==$row.key,icon:$presentation.dp_icon($row)})
+  end
+  $options=[]
+  if $s.request.mode=="save_files" then push($options,{id:"save-files",type:"label",label:"",value:"Files: "..join(map($s.request.files,fn($name)=viu_files("name",{name:$name})),", "),read_only:true}) end
+  if $s.request.filter_menu then
+    $filters=[]
+    for $i=0 to len($s.request.filters)-1
+      $f=$s.request.filters[$i];push($filters,{id:to_string($i),label:$f.name})
+    end
+    $current=index_of(map($s.request.filters,fn($f)=json_encode($f)),json_encode($s.request.current_filter))
+    if $current<0 then $current=0 end
+    push($options,{id:"filter",type:"select",label:"File type",inline_label:false,value:to_string($current),options:$filters})
+  end
+  for $i=0 to len($s.request.choices)-1
+    $c=$s.request.choices[$i]
+    push($options,{id:"choice:"..to_string($i),type:if len($c.options)==0 then "checkbox" else "select" end,label:$c.label,value:$s.choices[$c.id],options:$c.options})
+  end
+  if $s.error!="" then push($options,{id:"error",type:"label",label:"",value:$s.error,read_only:true}) end
+  $places=[]
+  for $i=0 to len($s.places)-1
+    $p=$s.places[$i];$selected=false
+    try $selected=$s.folder==viu_files("uri",{path:$p.path}) catch $message $selected=false end
+    push($places,{key:to_string($i),path:$p.path,cells:[$p.name],selected:$selected,icon:({Home:"house",Filesystem:"hard-drive",Documents:"file-text",Downloads:"download",Music:"music",Pictures:"image",Videos:"film"})[$p.name] ?? "folder"})
+  end
+  $footer=[ch_item("cancel","Cancel","secondary"),ch_item("accept",$s.request.accept_label,"primary")]
+  $values={form:$s.form,places:{enabled:not $s.form.open,heading:"heading",rows:$places},location:$s.location,name:$s.name,"name-label":"File name",options:$options,summary:$files.dp_summary($s.rows),identity:if $s.caller=="local:portald" then "" else "Requested by "..$s.caller end,claim:if $s.request.on_behalf_of==nil then "" else "For "..$s.request.on_behalf_of..", says "..$s.caller end}
+  $values.files={key:$s.folder,revision:$s.revision,sort:$s.sort,ascending:$s.ascending,columns:[{id:"name",label:"Name",min_width:140},{id:"size",label:"Size",align:"right",min_width:0},{id:"modified",label:"Modified",align:"right",min_width:0}],rows:$rows,active:true,context:[],background_context:[]}
+  $model={values:$values,footer:$footer,focus:$s.focus,save_hidden:$s.request.mode!="save",claim_hidden:$s.request.on_behalf_of==nil,identity_hidden:$s.caller=="local:portald",options_hidden:len($options)==0,form_rows:1+len($options)+if $s.error!="" then 1 else 0 end,effect:$s.effect,ready:true,request:$s.id,folder:$s.folder,selected:$s.selected,choices:$s.choices,current_filter:$s.request.current_filter,name:$s.name,serial:$s.serial,viewport:{size:[820,600],minimum:[360,240],app_id:"mix.dopus.choose."..$s.id}}
+  $model.__viu_metrics={field_height:28,item_spacing_x:8,item_spacing_y:8,height:600,dialog_resize_max_share:0.8,dialog_pad:8,dialog_field_gap:4}
+  $model=$frame.apply($model,{icon:"folder",title:$s.request.title,native_title:$s.request.title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd"}})
+  $model.frame.groups["gold-toolbar"].minimum=0
+  return $model
+end

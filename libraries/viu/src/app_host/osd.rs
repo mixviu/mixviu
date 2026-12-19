@@ -48,6 +48,7 @@ struct Program {
     items: BTreeMap<(String, String), Item>,
     presets: BTreeMap<String, motion::Preset>,
     scene_source: String,
+    painted_layout: Option<serde_json::Map<String, Value>>,
 }
 
 fn output_matches(name: &str, target: &str) -> bool {
@@ -75,6 +76,118 @@ fn pointer_region(rect: egui::Rect) -> (i32, i32, i32, i32) {
         rect.max.x.ceil() as i32 - x,
         rect.max.y.ceil() as i32 - y,
     )
+}
+
+fn wants_output(filter: &Option<String>, output: Option<&str>) -> bool {
+    filter
+        .as_deref()
+        .is_none_or(|target| output.is_some_and(|name| output_matches(name, target)))
+}
+
+fn reply_layout(
+    host: &mut Host,
+    info: Option<&SurfaceInfo>,
+    items: serde_json::Map<String, Value>,
+) {
+    // An unmapped layer can have a provisional configure. Its extent is not
+    // the size of a submitted surface.
+    let surface = info.filter(|_| !items.is_empty()).map(|s| {
+        crate::scene_layout::rect_json(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(s.width as f32, s.height as f32),
+        ))
+    });
+    let reply = json!({
+        "output": info.and_then(|s| s.output.as_deref()),
+        "scale": info.map(|s| s.scale),
+        "surface": surface,
+        "items": if items.is_empty() { json!([]) } else { Value::Object(items) },
+    });
+    for query in host.osd_layout_queries.extract_if(.., |query| {
+        wants_output(&query.filter, info.and_then(|s| s.output.as_deref()))
+    }) {
+        query.answer(reply.clone());
+    }
+}
+
+/// Measure the same transformed shapes sent to the GPU. Separate the scrim
+/// and text so callers can locate the highlight border and the text ink.
+fn paint_bounds(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    scrim_count: usize,
+) -> (egui::Rect, egui::Rect, egui::Rect) {
+    let (mut scrim, mut foreground, mut text) = (Vec::new(), Vec::new(), Vec::new());
+    ctx.graphics(|graphics| {
+        if let Some(list) = graphics.get(layer) {
+            for (i, paint) in list.all_entries().enumerate() {
+                if i < scrim_count {
+                    scrim.push(paint.clone());
+                } else if matches!(paint.shape, egui::Shape::Text(_)) {
+                    text.push(paint.clone());
+                } else {
+                    foreground.push(paint.clone());
+                }
+            }
+        }
+    });
+    let viewport = ctx.viewport_rect();
+    let pixels_per_point = ctx.pixels_per_point();
+    let bounds = |shapes| {
+        ctx.tessellate(shapes, pixels_per_point)
+            .into_iter()
+            .filter_map(|paint| match paint.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => Some(mesh_pixel_bounds(
+                    &mesh,
+                    paint.clip_rect.intersect(viewport),
+                    pixels_per_point,
+                )),
+                egui::epaint::Primitive::Callback(_) => None,
+            })
+            .filter(|rect| rect.is_positive())
+            .fold(egui::Rect::NOTHING, egui::Rect::union)
+    };
+    let text = bounds(text);
+    (bounds(foreground).union(text), text, bounds(scrim))
+}
+
+fn mesh_pixel_bounds(mesh: &egui::Mesh, clip: egui::Rect, pixels_per_point: f32) -> egui::Rect {
+    let to_pixels = |point: egui::Pos2| egui::Pos2::ZERO + point.to_vec2() * pixels_per_point;
+    let clip = egui::Rect::from_min_max(to_pixels(clip.min).round(), to_pixels(clip.max).round());
+    let mut result = egui::Rect::NOTHING;
+    for triangle in mesh.indices.chunks_exact(3) {
+        let vertex = |i: usize| to_pixels(mesh.vertices[triangle[i] as usize].pos);
+        let [a, b, c] = [vertex(0), vertex(1), vertex(2)];
+        let bounds = egui::Rect::from_points(&[a, b, c]).intersect(clip);
+        if !bounds.is_positive() {
+            continue;
+        }
+        // Sample the same pixel centres as the renderer. A subpixel tip or
+        // a clipped diagonal can extend well past its last covered pixel.
+        let start = (bounds.top() - 0.5).ceil() as i32;
+        let end = (bounds.bottom() - 0.5).ceil() as i32;
+        for row in start..end {
+            let y = row as f32 + 0.5;
+            let mut left = f32::INFINITY;
+            let mut right = f32::NEG_INFINITY;
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                if (p.y <= y) != (q.y <= y) {
+                    let x = p.x + (q.x - p.x) * ((y - p.y) / (q.y - p.y));
+                    left = left.min(x);
+                    right = right.max(x);
+                }
+            }
+            let left = (left.max(clip.left()) - 0.5).ceil();
+            let right = (right.min(clip.right()) - 0.5).ceil();
+            if right > left {
+                result = result.union(egui::Rect::from_min_max(
+                    egui::pos2(left, row as f32),
+                    egui::pos2(right, row as f32 + 1.),
+                ));
+            }
+        }
+    }
+    egui::emath::TSTransform::from_scaling(pixels_per_point.recip()).mul_rect(result)
 }
 
 /// Resolve against the same projected window observations the Bus reports.
@@ -257,6 +370,10 @@ impl LayerProgram for Program {
             host.session
                 .as_ref()
                 .and_then(crate::session::Session::deadline),
+            host.osd_layout_queries
+                .iter()
+                .map(layout::Query::deadline)
+                .min(),
         ]
         .into_iter()
         .flatten()
@@ -268,6 +385,13 @@ impl LayerProgram for Program {
             let before = host.model.clone();
             let theme_before = crate::appearance::session_theme(&self.logic);
             host.pump(&self.logic);
+            layout::Query::expire(&mut host.osd_layout_queries);
+            if !host.osd_layout_queries.is_empty()
+                && self.surfaces.is_empty()
+                && host.model["items"].as_array().is_some_and(Vec::is_empty)
+            {
+                reply_layout(host, None, Default::default());
+            }
             let theme = crate::appearance::session_theme(&self.logic);
             if host.model != before || theme != theme_before {
                 for ctx in &self.surfaces {
@@ -285,7 +409,7 @@ impl LayerProgram for Program {
             .expect("OSD output theme");
     }
 
-    fn presentation(&mut self, _ctx: &egui::Context, info: &SurfaceInfo) -> LayerPresentation {
+    fn presentation(&mut self, ctx: &egui::Context, info: &SurfaceInfo) -> LayerPresentation {
         let Some(host) = &self.host else {
             return LayerPresentation {
                 visible: false,
@@ -294,8 +418,9 @@ impl LayerProgram for Program {
         };
         let mut visible = false;
         let mut regions = Vec::new();
-        for item in self.snapshots() {
-            if let Some(rect) = geometry(&item, &host.model, info) {
+        let snapshots = self.snapshots();
+        for item in &snapshots {
+            if let Some(rect) = geometry(item, &host.model, info) {
                 visible = true;
                 if item["backing"] != "none" {
                     let key = (
@@ -307,7 +432,7 @@ impl LayerProgram for Program {
                         .get(&key)
                         .map(|entry| entry.initial_elapsed + entry.origin.elapsed().as_secs_f64())
                         .unwrap_or_else(|| item["elapsed_ms"].as_f64().unwrap_or(0.) / 1000.);
-                    let (values, _) = self.motion(&item, elapsed);
+                    let (values, _) = self.motion(item, elapsed);
                     let rect = egui::Rect::from_center_size(
                         rect.center()
                             + egui::vec2(
@@ -318,6 +443,19 @@ impl LayerProgram for Program {
                     );
                     regions.push(pointer_region(rect));
                 }
+            }
+        }
+        if let Some(host) = &mut self.host
+            && host
+                .osd_layout_queries
+                .iter()
+                .any(|query| wants_output(&query.filter, info.output.as_deref()))
+        {
+            if visible {
+                ctx.request_repaint();
+            } else if snapshots.is_empty() {
+                // An empty overlay is detached and has no frame to submit.
+                reply_layout(host, Some(info), Default::default());
             }
         }
         LayerPresentation {
@@ -333,6 +471,12 @@ impl LayerProgram for Program {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
+        self.painted_layout = self.host.as_ref().and_then(|host| {
+            host.osd_layout_queries
+                .iter()
+                .any(|query| wants_output(&query.filter, info.output.as_deref()))
+                .then(serde_json::Map::new)
+        });
         let colours = Colours::resolve(&crate::appearance::session_theme(ui.ctx()));
         let presses = ui.input(|i| {
             i.events
@@ -403,6 +547,7 @@ impl LayerProgram for Program {
                 values.get(motion::Property::Ty) as f32,
             );
             let scale = values.get(motion::Property::Scale) as f32;
+            let opacity = values.get(motion::Property::Opacity) as f32;
             let draw_rect = rect;
             let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(("osd", &id)));
             let mut child =
@@ -416,11 +561,12 @@ impl LayerProgram for Program {
             } else {
                 draw_rect
             });
-            child.set_opacity(values.get(motion::Property::Opacity) as f32);
+            child.set_opacity(opacity);
             child.visuals_mut().override_text_color = Some(colours.ink);
+            let dim = kind == "highlight" && snapshot["scene"]["dim"] == true;
             if kind == "highlight" {
                 let painter = child.painter();
-                if snapshot["scene"]["dim"] == true {
+                if dim {
                     let screen = ui.clip_rect();
                     let hole = rect.intersect(screen);
                     for r in [
@@ -491,18 +637,52 @@ impl LayerProgram for Program {
                 let backing = (snapshot["backing"] != "none").then_some(colours.fill);
                 show_text_item(&mut child, &mut entry.view, draw_rect, backing);
             }
+            let transform = egui::emath::TSTransform {
+                scaling: scale,
+                translation: rect.center().to_vec2() * (1. - scale) + translate,
+            };
             #[allow(deprecated)]
-            ui.ctx().transform_layer_shapes(
-                layer,
-                egui::emath::TSTransform {
-                    scaling: scale,
-                    translation: rect.center().to_vec2() * (1. - scale) + translate,
-                },
-            );
+            ui.ctx().transform_layer_shapes(layer, transform);
+            if let Some(items) = &mut self.painted_layout {
+                let (foreground, text, scrim) =
+                    paint_bounds(ui.ctx(), layer, if dim { 4 } else { 0 });
+                let zoom = egui::emath::TSTransform::from_scaling(ui.ctx().zoom_factor());
+                let rect_json =
+                    |rect: egui::Rect| crate::scene_layout::rect_json(zoom.mul_rect(rect));
+                let bounds = |rect: egui::Rect| rect.is_positive().then(|| rect_json(rect));
+                let anchor = &snapshot["anchor"];
+                let anchor = if let Some(id) = anchor["window"]["id"].as_u64() {
+                    let window = &model["windows"][id.to_string()];
+                    json!({"window":{"id":id,"generation":window["generation"],
+                        "x":point(window).x,"y":point(window).y}, "offset":anchor["offset"]})
+                } else {
+                    json!({"output":info.output,"edge":anchor["edge"],"margin":anchor["margin"]})
+                };
+                items.insert(
+                    id,
+                    json!({
+                        "kind":kind, "rect":rect_json(transform.mul_rect(rect)),
+                        "drawn_bounds":bounds(foreground.union(scrim)),
+                        "foreground_bounds":bounds(foreground),
+                        "text_rect":bounds(text), "dim_bounds":bounds(scrim),
+                        "opacity":opacity, "scale":scale, "anchor":anchor,
+                    }),
+                );
+            }
             if moving {
                 ui.ctx().request_repaint_after(Duration::from_millis(16));
             }
         }
+    }
+
+    fn presented(&mut self, info: &SurfaceInfo) {
+        if let (Some(host), Some(items)) = (&mut self.host, self.painted_layout.take()) {
+            reply_layout(host, Some(info), items);
+        }
+    }
+
+    fn paint_skipped(&mut self, _info: &SurfaceInfo) {
+        self.painted_layout = None;
     }
 
     fn should_close(&self) -> bool {
@@ -543,6 +723,7 @@ pub(super) fn run(bundle: Bundle) {
             .map(|p| (p.name.clone(), p))
             .collect(),
         scene_source,
+        painted_layout: None,
     };
     if let Err(error) = crate::layer::run(options, program) {
         eprintln!("viu OSD: {error}");
@@ -553,6 +734,20 @@ pub(super) fn run(bundle: Bundle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mesh_bounds_trim_a_clipped_subpixel_tip() {
+        let mut mesh = egui::Mesh::default();
+        for pos in [egui::pos2(0., 0.), egui::pos2(0., 1.), egui::pos2(8., 0.1)] {
+            mesh.colored_vertex(pos, egui::Color32::WHITE);
+        }
+        mesh.add_triangle(0, 1, 2);
+        let clip = egui::Rect::from_min_max(egui::pos2(1., 0.), egui::pos2(10., 2.));
+        assert_eq!(
+            mesh_pixel_bounds(&mesh, clip, 1.),
+            egui::Rect::from_min_max(egui::pos2(1., 0.), egui::pos2(4., 1.))
+        );
+    }
 
     fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
         let luminance = |c: egui::Color32| {
@@ -658,6 +853,7 @@ mod tests {
             surfaces: Vec::new(),
             items: BTreeMap::new(),
             presets: BTreeMap::new(),
+            painted_layout: None,
         };
         program.set_waker(Arc::new(|| {}));
         let until = Instant::now() + Duration::from_secs(10);

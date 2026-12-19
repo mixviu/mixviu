@@ -5,10 +5,11 @@
 on job.run
   try
     $a=$event.args
-    send "settingsd" "settings.get" body={binding:$a.binding,view:"values"} timeout=8
+    -- Only the write fence is needed from the current record.
+    send "settingsd" "settings.get" body={binding:$a.binding,view:"values",keys:[]} timeout=8
     if $rc!=0 and type($reply)=="map" and $reply.status=="wrong_target" and type($reply.binding)=="map" and $reply.binding.profile=="default" then
       $a.binding=$reply.binding
-      send "settingsd" "settings.get" body={binding:$a.binding,view:"values"} timeout=8
+      send "settingsd" "settings.get" body={binding:$a.binding,view:"values",keys:[]} timeout=8
     end
     if $rc!=0 then reply(10,json_encode($reply ?? {message:to_string($result)}));return end
     $a.expected_incarnation=$reply.incarnation;$a.expected_revision=$reply.revision
