@@ -2,7 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Reusable data-authored media tiles, framed preview and native file picker.
 //! Categories, scans, persistence and selection policy belong to the caller.
-use crate::{settings_browser::Look, widgets::Intent};
+use crate::{settings_browser::{Look, text_font, text_height, text_size}, widgets::Intent};
 use egui::{Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, vec2};
 use serde_json::{Value, json};
 use std::{
@@ -234,11 +234,11 @@ pub(crate) fn draw(
                 if row["all"] == true {
                     let galley = ui.painter().layout_no_wrap(
                         text(row, "all_label").into(),
-                        toolkit::fonts::bound(ui.ctx(), toolkit::fonts::heading(14.0)),
+                        toolkit::fonts::bound(ui.ctx(), toolkit::fonts::heading(text_size(ui, 14.0))),
                         look.text,
                     );
                     let (rect, r) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::hover());
+                        ui.allocate_exact_size(vec2(ui.available_width(), 21.0_f32.max(galley.size().y)), Sense::hover());
                     ui.painter()
                         .galley(rect.center() - galley.size() / 2.0, galley, look.text);
                     r.widget_info(|| {
@@ -251,7 +251,7 @@ pub(crate) fn draw(
                             ui.painter()
                                 .layout_no_wrap(
                                     text(c, "label").into(),
-                                    egui::FontId::proportional(14.0),
+                                    text_font(ui, 14.0),
                                     look.text,
                                 )
                                 .size()
@@ -260,12 +260,13 @@ pub(crate) fn draw(
                         })
                         .collect();
                     let total = widths.iter().sum::<f32>() + look.xs * (choices.len() - 1) as f32;
+                    let height = 32.0_f32.max(text_height(ui, 14.0));
                     let (area, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
                     let mut x = area.center().x - total / 2.0;
                     for (index, (choice, width)) in choices.iter().zip(widths).enumerate() {
                         let rect =
-                            Rect::from_min_size(egui::pos2(x, area.top()), vec2(width, 32.0));
+                            Rect::from_min_size(egui::pos2(x, area.top()), vec2(width, height));
                         x += width + look.xs;
                         let r =
                             ui.interact(rect, ui.scope_id().with((id, key, index)), Sense::click());
@@ -278,7 +279,7 @@ pub(crate) fn draw(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
                             text(choice, "label"),
-                            egui::FontId::proportional(14.0),
+                            text_font(ui, 14.0),
                             look.text,
                         );
                         if selected {
@@ -326,12 +327,12 @@ pub(crate) fn draw(
                     let title = text(row, "display_value");
                     let width = ui
                         .painter()
-                        .layout_no_wrap(title.into(), egui::FontId::proportional(14.0), look.text)
+                        .layout_no_wrap(title.into(), text_font(ui, 14.0), look.text)
                         .size()
                         .x
                         + 32.0
                         + if folder { 24.0 } else { 0.0 };
-                    let (rect, r) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+                    let (rect, r) = ui.allocate_exact_size(vec2(width, 32.0_f32.max(text_height(ui, 14.0))), Sense::click());
                     let mut x = rect.left() + 4.0;
                     if folder {
                         toolkit::button::paint_icon(
@@ -347,7 +348,7 @@ pub(crate) fn draw(
                         egui::pos2(x, rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         title,
-                        egui::FontId::proportional(14.0),
+                        text_font(ui, 14.0),
                         look.text,
                     );
                     toolkit::button::paint_icon(
@@ -378,7 +379,7 @@ pub(crate) fn draw(
                                 ui.separator();
                                 ui.label(
                                     egui::RichText::new(text(row, "recent_label"))
-                                        .size(12.0)
+                                        .size(text_size(ui, 12.0))
                                         .color(look.text),
                                 );
                             }
@@ -406,11 +407,11 @@ pub(crate) fn draw(
                         if !text(row, "add_label").is_empty() {
                             let galley = ui.painter().layout_no_wrap(
                                 text(row, "add_label").into(),
-                                egui::FontId::proportional(14.0),
+                                text_font(ui, 14.0),
                                 look.accent,
                             );
                             let (rect, r) = ui.allocate_exact_size(
-                                vec2(galley.size().x + 20.0, 24.0),
+                                vec2(galley.size().x + 20.0, 24.0_f32.max(galley.size().y)),
                                 Sense::click(),
                             );
                             ui.painter().galley(
@@ -458,7 +459,7 @@ pub(crate) fn draw(
                 {
                     ui.label(
                         egui::RichText::new(text(row, "empty_label"))
-                            .size(14.0)
+                            .size(text_size(ui, 14.0))
                             .color(look.text),
                     );
                 } else {
