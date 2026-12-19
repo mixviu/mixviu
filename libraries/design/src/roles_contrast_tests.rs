@@ -56,7 +56,7 @@ fn shipped_roles_golden() {
                                 |colour: LinearRgba| linear_srgb_to_oklch(colour.rendered()).1;
                             let danger = roles.panel("danger").unwrap();
                             assert!(
-                                chroma(mark) >= chroma(danger) + 0.025,
+                                chroma(mark) >= chroma(danger) + 0.025 && chroma(mark) >= 0.15,
                                 "{context}: {mark:?} vs {danger:?}"
                             );
                         }

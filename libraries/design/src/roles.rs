@@ -785,10 +785,14 @@ impl Roles {
             ("link", link),
             ("on.accent", knockout),
             ("focus", primary),
-            // The pair repair walks lightness only if the destructive fill misses 3:1.
             (
                 "danger.mark",
-                fixed(d.colours.pairs["destructive"].rendered_surface),
+                // The pair repair walks lightness only if the fill misses 3:1.
+                fixed(if projected {
+                    d.colours.primitives[crate::desktop_tint::DANGER_MARK_SEED]
+                } else {
+                    d.colours.pairs["destructive"].rendered_surface
+                }),
             ),
             ("selected", selected_fill),
             ("selected.hover", selected.hover),
