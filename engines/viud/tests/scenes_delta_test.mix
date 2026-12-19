@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $loader = require("../scripts/lib/scenes.mix")
+$runtime = require("../../../share/scenes/lib/runtime.mix")
 $root = trim(run_argv_must(["mktemp","-d","/tmp/scenes-delta.XXXXXXXX"]))
 $notices = []
 fn notify_delta($body)
@@ -21,11 +22,13 @@ try
   $state.open = "panel"
   $state = $loader.changed($state)
   check(deep_eq($notices[1].scenes,[{name:"panel",open:true}]),"one changed scene field")
+  check($runtime.popup_open($notices[1],"panel")==true and $runtime.popup_open($notices[1],"other")==nil,"unmentioned popups keep their state")
   $state = $loader.request($state,"list",{names:["panel"],fields:["open"]})
   check($state.rc==0 and deep_eq($state.response.scenes,[{name:"panel",open:true}]),"scoped startup read")
   $state.scenes = delete($state.scenes,"panel")
   $state = $loader.changed($state)
   check(deep_eq($notices[2].removed,["panel"]),"removed scene delta")
+  check($runtime.popup_open($notices[2],"panel")==false,"a removed popup closes")
 finally
   run_argv_must(["rmdir",$root])
 end

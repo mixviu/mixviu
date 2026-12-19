@@ -863,8 +863,12 @@ on bus.connected
 end
 on scenes.changed
   $change=$event.args ?? {}
-  if $event.headers.gap=="true" or $change.delta!=true or contains($change.removed ?? [],"panel") or any($change.scenes ?? [],fn($row)=$row.name=="panel" and (has_key($row,"enabled") or has_key($row,"edge") or has_key($row,"position_supported"))) then
+  if $event.headers.gap=="true" or $change.delta!=true then
     $state=$panel.hint($state)
+  else
+    $before=$state.panel
+    $state=$panel.delta($state,$change)
+    if not deep_eq($before,$state.panel) then publish_prefs($state) end
   end
 end
 on bus.disconnected

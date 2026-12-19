@@ -187,12 +187,13 @@ on props
 end
 ')
   $bus = $pb.start({dir:$tmp .. "/bus",name:"panel-idle-test",noded:$noded})
+  $stub = $case == "legacy-clock" ? "scenes" : "panel-stub"
   $vars = merge($pb.client_env($bus), {PATH:"/usr/bin:/bin",HOME:$tmp .. "/home",MIX_STATS:"off",
-    FIXTURE_DIR:$tmp,SCENE_NAME:"panel",SCENE_GENERATION:"1",SCENE_HOST:"panel-stub",
-    SCENES_SERVICE:"panel-stub",COMP_SERVICE:"panel-stub",APPS_SERVICE:"panel-stub",NOTIFY_SERVICE:"notify-stub",
+    FIXTURE_DIR:$tmp,SCENE_NAME:"panel",SCENE_GENERATION:"1",SCENE_HOST:$stub,
+    SCENES_SERVICE:$stub,COMP_SERVICE:$stub,APPS_SERVICE:$stub,NOTIFY_SERVICE:"notify-stub",
     TRAY_SERVICE:"tray-stub",SCENES_LIB:$tmp .. "/lib",SCENE_DIR:$tmp .. "/home"})
-  start("panel-stub", $tmp .. "/stub.mix")
-  wait_service("panel-stub")
+  start($stub, $tmp .. "/stub.mix")
+  wait_service($stub)
   -- Optional specimen path keeps historical before/after runs out of the
   -- checkout's behaviour file, even if the proof process is killed.
   $behaviour = read_file(args()[1] ?? ($root .. "/share/scenes/panel/behaviour.mix"))

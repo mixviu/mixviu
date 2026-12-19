@@ -29,6 +29,21 @@ fn refreshed($s,$code,$body)
   end
   return $s
 end
+fn delta($s,$change)
+  if contains($change.removed ?? [],"panel") then
+    $s.panel=nil;$s.panel_error=nil
+  end
+  for $row in $change.scenes ?? []
+    if $row.name!="panel" then continue end
+    $fields=filter(["enabled","edge","position_supported"],fn($field)=has_key($row,$field))
+    if len($fields)>0 then
+      $s.panel=$s.panel ?? {}
+      for $field in $fields $s.panel[$field]=$row[$field] end
+      $s.panel_error=nil
+    end
+  end
+  return $s
+end
 fn hint($s)
   -- Fixed trailing deadline: a burst schedules one read, without starvation.
   if ($s.panel_refresh_at ?? nil)==nil then $s.panel_refresh_at=monotonic()+0.15 end

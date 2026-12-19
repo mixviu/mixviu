@@ -53,7 +53,8 @@ end
 
 -- Opening the popup re-reads too, and clears the last error line.
 on scenes.changed
-  $open = $n.popup_open($r.event_args($event), $ctx.name) ?? false
+  $open = $n.popup_open($r.event_args($event), $ctx.name)
+  if $open == nil then return end
   if $open and not $state.open then
     $state.note = ""
     schedule()

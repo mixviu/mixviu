@@ -757,7 +757,7 @@ end
 $TOAST = "toast"
 on toast_ensure async
   if not port_exists($NOTIFY) then return end
-  $list = $r.call($ctx.loader, "scenes.list", {})
+  $list = $r.call($ctx.loader, "scenes.list", {names:[$TOAST],fields:[]})
   $known = false
   if $list.ok and type($list.value) == "map" then
     for each $s in $list.value.scenes ?? []
@@ -783,7 +783,7 @@ $RENAME = "workspace-rename"
 on ws_rename async
   $index = $t.workspace_index($r.event_args($event).item)
   if $index == nil then $r.respond($r.failure("invalid_args", "item.index must be a workspace number")); return end
-  $list = $r.call($ctx.loader, "scenes.list", {})
+  $list = $r.call($ctx.loader, "scenes.list", {names:[$RENAME],fields:["enabled","behaviour","mounted"]})
   $row = nil
   if $list.ok and type($list.value) == "map" then
     for each $s in $list.value.scenes ?? []
