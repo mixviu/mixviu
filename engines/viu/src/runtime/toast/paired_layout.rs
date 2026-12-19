@@ -157,12 +157,13 @@ fn paired_layout(note: &Notification, panel_width: u32, scale: f32) -> (SurfaceL
     let notes_ctx = egui::Context::default();
     notes.setup(&notes_ctx);
     let panel_size = vec2(panel_width as f32, OUTPUT_SIZE.y - (panel_margin.0 + panel_margin.2) as f32);
-    let notes_paint = notes_ctx.run_ui(surface_input(panel_size, scale), |ui| {
+    let mut notes_paint = notes_ctx.run_ui(surface_input(panel_size, scale), |ui| {
         let (content_rect, _) = crate::panels::inner_edge("right", ui.max_rect());
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         child.set_clip_rect(ui.clip_rect().intersect(content_rect));
         notes.show(&mut child, &mut Vec::new());
     });
+    notes_paint.textures_delta.clear();
     let notes_origin = vec2(OUTPUT_SIZE.x - panel_size.x - panel_margin.1 as f32, panel_margin.0 as f32);
 
     let toast_ctx = egui::Context::default();
@@ -180,7 +181,8 @@ fn paired_layout(note: &Notification, panel_width: u32, scale: f32) -> (SurfaceL
     let render = |ui: &mut egui::Ui| program.show(ui, &info);
     // The toast creates its SceneUi and registers fonts on its first frame.
     toast_ctx.run_ui(surface_input(toast_size, scale), render).drop_without_applying_deltas();
-    let toast_paint = toast_ctx.run_ui(surface_input(toast_size, scale), |ui| program.show(ui, &info));
+    let mut toast_paint = toast_ctx.run_ui(surface_input(toast_size, scale), |ui| program.show(ui, &info));
+    toast_paint.textures_delta.clear();
     let toast_origin = vec2(OUTPUT_SIZE.x - toast_size.x - toast_margin.1 as f32, toast_margin.0 as f32);
     assert_eq!(toast_paint.pixels_per_point, scale);
     assert_eq!(notes_paint.pixels_per_point, scale);
