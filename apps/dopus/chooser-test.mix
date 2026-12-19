@@ -9,7 +9,7 @@ end
 
 chooser_check(not has_key($scene,"buttons-pane"),"the separate button pane is gone")
 chooser_check($scene["controls-scroll"].children[0]=="name-row","the name row precedes the options")
-chooser_check($scene["name-row"].hidden==nil and $scene["name-row"].children[3]=="footer","both modes keep the footer in the visible name row")
+chooser_check($scene["name-row"].hidden==nil and deep_eq($scene["name-row"].children,["name-label","name-cell","footer"]),"both modes keep the footer in the visible name row")
 chooser_check($scene["name-label"].hidden=='= $model.save_hidden' and $scene.name.hidden=='= $model.save_hidden',"only the file-name controls hide in Open")
 chooser_check(deep_eq($scene.footer.children,["cancel","accept"]),"the footer contains both button controls")
 chooser_check($scene.cancel.definition=='= $model.footer[0]' and $scene.accept.definition=='= $model.footer[1]',"both buttons use the projected definitions")

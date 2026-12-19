@@ -7,7 +7,6 @@ $s=nil
 $config=require("config.mix")
 $files=require("core.mix")
 $names=require("lib/name.mix")
-$presentation=require("presentation.mix")
 $model=require("chooser-model.mix")
 fn ch_rows($s,$folder,$depth,$remaining)
   if $depth>64 then raise("SCAN_BUDGET","Chooser pane scan depth budget exceeded") end
