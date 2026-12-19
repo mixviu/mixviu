@@ -5,6 +5,7 @@
 mod corner_tests;
 mod mode;
 mod order;
+mod readback;
 mod snapshot;
 #[cfg(test)]
 mod tip_placement_tests;
@@ -20,7 +21,7 @@ use crate::{
 use edges::{PanelConfig, PanelInput, PanelMode, PanelStateMachine, PanelWake};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -213,6 +214,7 @@ struct State {
     panels: BTreeMap<Key, PanelStateMachine>,
     panel_fits: BTreeMap<Key, PanelFit>,
     contexts: BTreeMap<Key, egui::Context>,
+    layouts: readback::Layouts,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
     started: Instant,
     look: Option<Arc<appearance::Look>>,
@@ -226,6 +228,8 @@ struct State {
     preferences: crate::preferences::Preferences,
     selected: BTreeMap<Key, String>,
     holds: BTreeMap<Key, PanelHold>,
+    closing_notes: BTreeSet<String>,
+    notes_reveals: BTreeMap<String, toast::NotesReveal>,
     errors: BTreeMap<String, String>,
     bus_wake: Arc<tokio::sync::Notify>,
 }
@@ -291,6 +295,7 @@ impl State {
             panels: BTreeMap::new(),
             panel_fits: BTreeMap::new(),
             contexts: BTreeMap::new(),
+            layouts: Default::default(),
             wakes: Vec::new(),
             started: Instant::now(),
             look: None,
@@ -303,6 +308,8 @@ impl State {
             tips: BTreeMap::new(),
             selected: BTreeMap::new(),
             holds: BTreeMap::new(),
+            closing_notes: BTreeSet::new(),
+            notes_reveals: BTreeMap::new(),
             errors: BTreeMap::new(),
             bus_wake: Arc::new(tokio::sync::Notify::new()),
             preferences: crate::preferences::Preferences::prepare(&settings::view::Panels::of(
@@ -396,39 +403,60 @@ impl State {
             self.input(&output, &edge, PanelInput::Hold(false));
         }
     }
-    fn fit_panel(&mut self, output: &str, edge: &str, scene: Option<String>, minimum: f32) {
-        let key = (output.into(), edge.into());
+    fn panel_fit(&self, output: &str, edge: &str, scene: Option<String>, minimum: f32) -> PanelFit {
         let preference = shell_edge(edge)
             .and_then(|e| self.preferences.record(e))
             .map(|r| r.preference);
         let requested = Self::requested_thickness(preference, edge, self.output_geometry(output));
-        let has_scene = scene.is_some();
-        let fit = PanelFit {
+        PanelFit {
             scene,
             requested,
             minimum,
-        };
+        }
+    }
+
+    fn fitted_thickness(&self, output: &str, edge: &str, fit: &PanelFit) -> f32 {
+        let key = (output.into(), edge.into());
+        if self.panel_fits.get(&key) == Some(fit)
+            && let Some(panel) = self.panels.get(&key)
+        {
+            return panel.snapshot().thickness_px.max(fit.minimum);
+        }
+        fit.requested.max(fit.minimum)
+    }
+
+    fn fit_panel(&mut self, output: &str, edge: &str, scene: Option<String>, minimum: f32) {
+        let key = (output.into(), edge.into());
+        let has_scene = scene.is_some();
+        let fit = self.panel_fit(output, edge, scene, minimum);
         // Keep live resizes across frames with the same sizing inputs.
         let changed = self
             .panel_fits
             .get(&key)
             .map_or(has_scene, |previous| previous != &fit);
+        let thickness = self.fitted_thickness(output, edge, &fit);
         self.panel_fits.insert(key, fit);
         let model = self.panel(output, edge);
-        if changed {
-            let _ = model.restore_thickness(requested.max(minimum));
-        } else if model.snapshot().thickness_px < minimum {
-            let _ = model.restore_thickness(minimum);
+        if changed || model.snapshot().thickness_px < minimum {
+            let _ = model.restore_thickness(thickness);
         }
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
         self.input_at(output, edge, input, None);
     }
     fn input_at(&mut self, output: &str, edge: &str, input: PanelInput, revision: Option<&Value>) {
-        let before = self.panel(output, edge).snapshot().mode;
+        let before = self.panel(output, edge).snapshot();
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
-        let after = self.panel(output, edge).snapshot().mode;
+        let after = self.panel(output, edge).snapshot();
+        if edge == "right"
+            && before.target_fraction == 0.0
+            && after.target_fraction > 0.0
+            && self.notes_selected(output)
+        {
+            toast::begin_handover(self, output);
+        }
+        let (before, after) = (before.mode, after.mode);
         if before != after {
             self.panel_seats
                 .insert((output.into(), edge.into()), "human".into());
@@ -523,31 +551,69 @@ impl State {
         snap: &edges::PanelSnapshot,
         active: bool,
     ) -> edges::PanelLayout {
+        self.panel_layout_for(
+            output,
+            edge,
+            snap,
+            active,
+            edge == edges::Edge::Right && self.notes_selected(output),
+        )
+    }
+
+    fn panel_layout_for(
+        &self,
+        output: &str,
+        edge: edges::Edge,
+        snap: &edges::PanelSnapshot,
+        active: bool,
+        notes: bool,
+    ) -> edges::PanelLayout {
         let gap = self
             .preferences
             .record(edge)
             .map_or(0, |r| r.preference.gap());
-        let mut layout = edges::panel_layout(edge, snap, gap, active);
+        let mut geometry = *snap;
+        if notes {
+            // Keep the notification card at its destination during the fade.
+            geometry.visible_fraction = 1.0;
+        }
+        let mut layout = edges::panel_layout(edge, &geometry, gap, active);
         if matches!(edge, edges::Edge::Left | edges::Edge::Right)
-            && self
-                .holds
-                .get(&(output.into(), edge.as_str().into()))
-                .is_some_and(|hold| hold.page.is_some())
+            && (notes
+                || self
+                    .holds
+                    .get(&(output.into(), edge.as_str().into()))
+                    .is_some_and(|hold| hold.page.is_some()))
         {
             // Clear bars that sit over the usable area. A reserving bar's
             // inset already comes from the compositor, outside these margins.
-            layout.margin.0 =
-                layout
-                    .margin
-                    .0
-                    .saturating_add(self.bar_inset(output, edges::Edge::Top, true));
-            layout.margin.2 =
-                layout
-                    .margin
-                    .2
-                    .saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
+            self.clear_overlay_bars(output, &mut layout.margin);
         }
         layout
+    }
+
+    fn clear_overlay_bars(&self, output: &str, margin: &mut (i32, i32, i32, i32)) {
+        margin.0 = margin
+            .0
+            .saturating_add(self.bar_inset(output, edges::Edge::Top, true));
+        margin.2 = margin
+            .2
+            .saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
+    }
+
+    fn notes_selected(&self, output: &str) -> bool {
+        self.effective_page(output, "right").as_deref() == Some("scene-notes")
+    }
+
+    fn notes_motion(&self, output: &str) -> Option<edges::PanelSnapshot> {
+        if !self.notes_selected(output) {
+            return None;
+        }
+        let snap = self
+            .panels
+            .get(&(output.into(), "right".into()))?
+            .snapshot();
+        snap.mapped.then_some(snap)
     }
 
     fn panel_tip_origin(&self, output: &str, name: &str, size: (f32, f32)) -> egui::Vec2 {
@@ -610,7 +676,8 @@ impl LayerProgram for Program {
         let output = info.output.as_deref().unwrap_or("default");
         let mut state = self.state.lock().unwrap();
         let key = (output.into(), self.edge.clone());
-        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key.clone())
+        {
             entry.insert(ctx.clone());
             let _ = self
                 .send
@@ -670,14 +737,32 @@ impl LayerProgram for Program {
             state.bar_inset(output, edge, false)
         };
         let now = state.started.elapsed();
-        state.fit_panel(output, &self.edge, content.map(|(name, _)| name), minimum);
+        state.fit_panel(
+            output,
+            &self.edge,
+            content.as_ref().map(|(name, _)| name.clone()),
+            minimum,
+        );
         let model = state.panel(output, &self.edge);
         let before = model.snapshot().mode;
         let _ = model.tick(now);
         let snap = model.snapshot();
-        let mode_changed = before != snap.mode;
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        state.layouts.visibility(
+            &key,
+            content
+                .as_ref()
+                .filter(|_| snap.mapped)
+                .map(|(name, _)| name.as_str()),
+        );
+        let mode_changed = before != snap.mode;
+        if edge == edges::Edge::Right && (!snap.mapped || snap.target_fraction > 0.0) {
+            state.closing_notes.remove(output);
+        }
+        if edge == edges::Edge::Right {
+            toast::advance_handover(&mut state, output, ctx);
         }
         let layout = state.panel_layout(output, edge, &snap, has_content);
         if !side && before_inset != state.bar_inset(output, edge, false) {
@@ -740,7 +825,9 @@ impl LayerProgram for Program {
         }
         LayerPresentation {
             keyboard_request: None,
-            input_passthrough: false,
+            input_passthrough: edge == edges::Edge::Right
+                && state.notes_selected(output)
+                && toast::notes_fraction(&state, output, &snap) < 1.0,
             input_regions: None,
             visible: has_content && snap.mapped,
             exclusive_zone: Some(layout.exclusive_zone),
@@ -757,7 +844,7 @@ impl LayerProgram for Program {
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision, fully_visible, held_page) = {
+        let (content, look, look_revision, fully_visible, held_page, opacity) = {
             let state = self.state.lock().unwrap();
             (
                 state.content(&output, &self.edge),
@@ -774,9 +861,19 @@ impl LayerProgram for Program {
                     .holds
                     .get(&(output.clone(), self.edge.clone()))
                     .and_then(|hold| hold.page.clone()),
+                if self.edge == "right" {
+                    state
+                        .notes_motion(&output)
+                        .map_or(1.0, |snap| {
+                            (toast::notes_fraction(&state, &output, &snap) * 2.0).min(1.0)
+                        })
+                } else {
+                    1.0
+                },
             )
         };
         let Some((name, content)) = content else {
+            self.last.remove(&output);
             return;
         };
         let entry = self.views.entry(output.clone()).or_insert_with(|| {
@@ -800,6 +897,7 @@ impl LayerProgram for Program {
         }
         let mut messages = Vec::new();
         let (content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
+        ui.set_opacity(opacity);
         let theme = entry.1.theme();
         // The strip belongs to the layer surface, so it shares the panel's
         // offset and lifetime. During motion it remains plain panel surface.
@@ -820,7 +918,17 @@ impl LayerProgram for Program {
         let mut close = false;
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
-        entry.1.show(&mut content_ui, &mut messages);
+        readback::paint(
+            &self.state,
+            (output.clone(), self.edge.clone()),
+            &name,
+            &mut entry.1,
+            &mut content_ui,
+            &mut messages,
+            (info, || {
+                ui.ctx().data(|data| data.get_temp(menu_origin_id()))
+            }),
+        );
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
         {
@@ -890,6 +998,11 @@ impl LayerProgram for Program {
     fn presented(&mut self, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
         if let Some((name, revision)) = self.last.get(output) {
+            self.state
+                .lock()
+                .unwrap()
+                .layouts
+                .presented((output.into(), self.edge.clone()), name);
             let _ = self
                 .send
                 .send(Outgoing::Presented(name.clone(), output.into(), *revision));
@@ -903,6 +1016,14 @@ impl LayerProgram for Program {
                 self.cold = true;
             }
         }
+    }
+    fn paint_skipped(&mut self, info: &SurfaceInfo) {
+        let output = info.output.as_deref().unwrap_or("default");
+        self.state
+            .lock()
+            .unwrap()
+            .layouts
+            .skipped(&(output.into(), self.edge.clone()));
     }
     fn frame(&mut self, info: &SurfaceInfo, time_ms: u32) {
         let output = info.output.as_deref().unwrap_or("default");
@@ -921,11 +1042,10 @@ impl LayerProgram for Program {
     }
     fn removed(&mut self, _: &egui::Context, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
-        self.state
-            .lock()
-            .unwrap()
-            .contexts
-            .remove(&(output.into(), self.edge.clone()));
+        let key = (output.into(), self.edge.clone());
+        let mut state = self.state.lock().unwrap();
+        state.contexts.remove(&key);
+        state.layouts.visibility(&key, None);
         self.views.remove(output);
         self.last.remove(output);
     }
@@ -1885,6 +2005,19 @@ async fn worker_connected(
                     continue;
                 }
                 let args=serde_json::from_str::<Value>(&command.body).unwrap_or_else(|_|command.args.clone());
+                if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::Layout)
+                    && command.header("broker_origin") != Some("mesh")
+                {
+                    if command.id.is_some() {
+                        let state = state.clone();
+                        let client = client.clone();
+                        tokio::spawn(async move {
+                            let (rc, body) = readback::query(&state, &args).await;
+                            let _ = client.respond_parts(command.generation, &command.from, &command.command, command.id.as_deref(), rc, &body.to_string()).await;
+                        });
+                    }
+                    continue;
+                }
                 let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
                 } else { dispatch(&state,&service,&command,&args) };
@@ -2023,7 +2156,10 @@ fn dispatch(
         }
         // Presentation can register a context while holding its lock.
         // Release the host lock before reading any context data.
-        let contexts = state.lock().unwrap().contexts.clone();
+        let (contexts, layout_captures) = {
+            let state = state.lock().unwrap();
+            (state.contexts.clone(), state.layouts.captures)
+        };
         let surfaces: Vec<_> = contexts
             .iter()
             .filter(|((output, _), _)| args["output"].as_str().is_none_or(|o| o == output))
@@ -2036,7 +2172,7 @@ fn dispatch(
             .collect();
         return (
             0,
-            json!({"available":!surfaces.is_empty(),"surfaces":surfaces}),
+            json!({"available":!surfaces.is_empty(),"surfaces":surfaces,"layout_captures":layout_captures}),
         );
     }
     let mut shared = state.lock().unwrap();
@@ -2176,6 +2312,7 @@ fn dispatch_inner(
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             }
             let mut dismiss = false;
+            let was_notes = edge == "right" && shared.notes_selected(&output);
             if held {
                 if let Some(page) = page.and_then(Value::as_str)
                     && !shared.page_order(&output, edge).iter().any(|p| p == page)
@@ -2198,7 +2335,7 @@ fn dispatch_inner(
                 );
             } else {
                 let hold = shared.holds.remove(&key);
-                if hold.is_some_and(|hold| hold.page.is_some()) {
+                if let Some(page) = hold.and_then(|hold| hold.page) {
                     let now = shared.started.elapsed();
                     let panel = shared.panel(&output, edge);
                     // A popup only borrows visibility. Dismiss the panel live,
@@ -2210,6 +2347,11 @@ fn dispatch_inner(
                     }
                     if dismiss {
                         let _ = panel.apply(now, PanelInput::Hold(false));
+                        if edge == "right" && page == "scene-notes" {
+                            // Keep painting this page through the close fade
+                            // before exposing the user's previous selection.
+                            shared.closing_notes.insert(output.clone());
+                        }
                     }
                 }
             }
@@ -2222,6 +2364,14 @@ fn dispatch_inner(
                     PanelInput::Hold(held)
                 },
             );
+            if held
+                && !was_notes
+                && edge == "right"
+                && shared.notes_selected(&output)
+                && !shared.notes_reveals.contains_key(&output)
+            {
+                toast::begin_handover(shared, &output);
+            }
             let id = resolved.as_deref().unwrap();
             let mut snapshot = shared.panel_snapshot(id);
             let row = snapshot["panels"][edge].as_object().unwrap().clone();
@@ -2337,12 +2487,7 @@ fn dispatch_inner(
             Ok(()) => json!({"armed":true}),
             Err(error) => return (10, error),
         },
-        SceneCommand::Layout => {
-            return (
-                10,
-                json!({"error_code":"SCENE_NOT_RENDERED","message":"Client layout readback is pending"}),
-            );
-        }
+        SceneCommand::Layout => unreachable!("layout queries are answered after a presented frame"),
         SceneCommand::ToastShow | SceneCommand::ToastHide => {
             let name = args["scene"].as_str().unwrap_or_default();
             let visible = kind == SceneCommand::ToastShow;

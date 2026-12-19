@@ -53,7 +53,15 @@ pub struct Capture {
     outer: egui::emath::TSTransform,
     offset: [f64; 2],
 }
+
+type ExitObserver<'a> = &'a mut dyn FnMut(&str, Rect, f64);
+
 impl SceneMotion {
+    /// Current entrance opacity, including inherited fades.
+    pub fn opacity(&self, key: &str) -> f64 {
+        self.nodes.get(key).map_or(1.0, |node| node.opacity)
+    }
+
     /// A laid-out node outside its paint viewport is still present. Do not
     /// turn scrolling into an exit, or retain a stale visible image for it.
     pub fn keep_unpainted(&mut self, key: &str) {
@@ -348,12 +356,17 @@ impl SceneMotion {
         }
     }
     pub fn end(&mut self, ui: &Ui) {
+        self.end_with_exits(ui, None);
+    }
+
+    /// Observe the boxes of retained exits as they are replayed this pass.
+    pub fn end_with_exits(&mut self, ui: &Ui, mut observe: Option<ExitObserver<'_>>) {
         if self.reduced {
             self.nodes.clear();
             return;
         }
         let now = self.now;
-        self.nodes.retain(|_, n| {
+        self.nodes.retain(|key, n| {
             if n.seen {
                 return true;
             }
@@ -370,6 +383,15 @@ impl SceneMotion {
                 return false;
             }
             let values = p.sample(now);
+            if let Some(observe) = observe.as_deref_mut() {
+                let rect = preset_transform(n.paint_rect, &values).mul_rect(n.paint_rect);
+                let visible = n.shapes.iter().fold(Rect::NOTHING, |bounds, shape| {
+                    bounds.union(rect.intersect(shape.clip_rect).intersect(ui.clip_rect()))
+                });
+                if visible.is_positive() {
+                    observe(key, visible, n.opacity * values.get(Property::Opacity));
+                }
+            }
             for shape in &n.shapes {
                 let mut shape = shape.clone();
                 transform(&mut shape, n.paint_rect, &values);
@@ -585,16 +607,20 @@ pub fn highlight(
         });
     }
 }
-fn transform(shape: &mut ClippedShape, rect: Rect, values: &motion::Values) {
+fn preset_transform(rect: Rect, values: &motion::Values) -> egui::emath::TSTransform {
     let scale = values.get(Property::Scale) as f32;
     let offset = egui::vec2(
         values.get(Property::Tx) as f32,
         values.get(Property::Ty) as f32,
     );
-    shape.shape.transform(egui::emath::TSTransform {
+    egui::emath::TSTransform {
         scaling: scale,
         translation: rect.center().to_vec2() * (1.0 - scale) + offset,
-    });
+    }
+}
+
+fn transform(shape: &mut ClippedShape, rect: Rect, values: &motion::Values) {
+    shape.shape.transform(preset_transform(rect, values));
     let opacity = values.get(Property::Opacity).clamp(0.0, 1.0) as f32;
     if opacity != 1.0 {
         egui::epaint::shape_transform::adjust_colors(&mut shape.shape, move |c| {
