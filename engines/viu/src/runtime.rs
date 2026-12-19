@@ -958,10 +958,8 @@ impl LayerProgram for Program {
             state.wake();
         }
         if let Some((size, margin)) = popup {
-            self.surface_origins.insert(
-                output.into(),
-                egui::vec2(margin.3 as f32, margin.0 as f32),
-            );
+            self.surface_origins
+                .insert(output.into(), egui::vec2(margin.3 as f32, margin.0 as f32));
             return LayerPresentation {
                 visible: has_content && snap.mapped,
                 exclusive_zone: Some(-1),

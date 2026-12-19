@@ -304,7 +304,10 @@ mod tests {
         let placement = frame.placement(&window, &output).unwrap();
         assert_eq!(placement.transform.scaling, 1.0);
         assert_eq!(placement.transform.translation, vec2(40.0, 60.0));
-        assert_eq!(placement.surface, frame.viewport.translate(vec2(40.0, 60.0)));
+        assert_eq!(
+            placement.surface,
+            frame.viewport.translate(vec2(40.0, 60.0))
+        );
         assert_eq!(placement.scale, 2.0);
 
         window["scale"]["factor"] = json!(0.5);
@@ -315,7 +318,10 @@ mod tests {
             placement.surface,
             Rect::from_min_size(egui::pos2(58.0, 65.0), vec2(100.0, 50.0))
         );
-        assert_eq!(placement.transform.mul_rect(frame.viewport), placement.surface);
+        assert_eq!(
+            placement.transform.mul_rect(frame.viewport),
+            placement.surface
+        );
 
         frame.viewport = frame.viewport.translate(vec2(10.0, 20.0));
         frame.zoom = 2.0;
@@ -328,7 +334,10 @@ mod tests {
             placement.surface,
             Rect::from_min_size(egui::pos2(698.0, 35.0), vec2(200.0, 100.0))
         );
-        assert_eq!(placement.transform.mul_rect(frame.viewport), placement.surface);
+        assert_eq!(
+            placement.transform.mul_rect(frame.viewport),
+            placement.surface
+        );
 
         window["fullscreen_pending"] = json!(true);
         assert!(frame.placement(&window, &output).is_none());

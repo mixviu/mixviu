@@ -262,7 +262,11 @@ mod tests {
         let right = ("test".into(), "right".into());
         let toast = ("test".into(), "toast".into());
         let pending: Vec<_> = (0..MAX_PENDING)
-            .map(|index| layouts.enqueue(if index % 2 == 0 { &top } else { &right }).unwrap())
+            .map(|index| {
+                layouts
+                    .enqueue(if index % 2 == 0 { &top } else { &right })
+                    .unwrap()
+            })
             .collect();
         let (rc, reply) = layouts.enqueue(&toast).err().unwrap();
         assert_eq!(rc, 10);

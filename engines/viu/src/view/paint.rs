@@ -978,7 +978,10 @@ pub(crate) fn paint(
         );
     }
     if let Some(readback) = readback {
-        let transform = ui.ctx().layer_transform_to_global(ui.layer_id());
+        let transform = ui
+            .ctx()
+            .layer_transform_to_global(ui.layer_id())
+            .unwrap_or_default();
         motion.end_with_exits(
             ui,
             Some(&mut |key, rect, opacity| {
