@@ -81,6 +81,16 @@ pub fn validate(kind: &str, v: &Value) -> Result<(), String> {
                             && i["dirty"].is_boolean()
                     })
             }) && v["selected"].is_string()
+                && (v["actions"].is_null()
+                    || v["actions"].as_array().is_some_and(|actions| {
+                        actions.len() <= 8
+                            && actions.iter().all(|action| {
+                                action["id"].is_string()
+                                    && action["label"].is_string()
+                                    && action["enabled"].is_boolean()
+                                    && action["icon"].as_str().and_then(crate::icons::Icon::from_name).is_some()
+                            })
+                    }))
         }
         "search-bar" => {
             ["pattern", "replacement"]
@@ -172,10 +182,16 @@ pub fn admit(kind: &str, current: &Value, action: &str, payload: &Value) -> Resu
         };
     }
     let valid = if kind == "document-tabs" {
-        ["select", "close"].contains(&action)
-            && current["items"]
-                .as_array()
-                .is_some_and(|items| items.iter().any(|i| i["id"] == *payload))
+        if action == "command" {
+            current["actions"].as_array().is_some_and(|actions| {
+                actions.iter().any(|i| i["id"] == *payload && i["enabled"] == true)
+            })
+        } else {
+            ["select", "close"].contains(&action)
+                && current["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|i| i["id"] == *payload))
+        }
     } else {
         (action == "edit" && validate(kind, payload).is_ok())
             || (action == "submit"
@@ -455,9 +471,22 @@ pub fn draw(
     }
     if kind == "document-tabs" {
         let items = value["items"].as_array().expect("validated tabs");
-        if items.is_empty() {
+        let actions = value["actions"].as_array().map_or(&[][..], Vec::as_slice);
+        if items.is_empty() && actions.is_empty() {
             return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
         }
+        let tooltips = actions.iter().map(|item| {
+            let label = item["label"].as_str().unwrap();
+            item["shortcut"].as_str()
+                .and_then(toolkit::keymap::parse_chord)
+                .map_or_else(|| label.to_owned(), |key| format!("{label} ({})", ui.ctx().format_shortcut(&key)))
+        }).collect::<Vec<_>>();
+        let buttons = actions.iter().zip(&tooltips).map(|(item, tooltip)| toolkit::tabs::DocAction {
+            icon: crate::icons::Icon::from_name(item["icon"].as_str().unwrap()).expect("validated icon"),
+            tooltip,
+            enabled: item["enabled"] == true,
+            checked: item["checked"] == true,
+        }).collect::<Vec<_>>();
         let tabs = items
             .iter()
             .map(|i| {
@@ -486,12 +515,11 @@ pub fn draw(
             .unwrap_or(0);
         return ui
             .scope(|ui| {
-                let picked = toolkit::tabs::documents_on(
+                let picked = toolkit::tabs::documents_with_actions(
                     ui,
                     Id::unique(id),
                     &tabs,
                     selected,
-                    None,
                     if value["body"] == "canvas" {
                         toolkit::chrome::Chrome::of(ui.ctx()).palette.canvas
                     } else if value["light"] == true {
@@ -503,12 +531,16 @@ pub fn draw(
                             })
                             .map_or(ui.visuals().extreme_bg_color, |p| p.background)
                     },
+                    &buttons,
                 );
                 if let Some(i) = picked.selected {
                     emit(events, "select", items[i]["id"].clone());
                 }
                 if let Some(i) = picked.closed {
                     emit(events, "close", items[i]["id"].clone());
+                }
+                if let Some(i) = picked.action {
+                    emit(events, "command", actions[i]["id"].clone());
                 }
             })
             .response;

@@ -27,7 +27,7 @@
 //! gets a 1.5 pt `accent` outline; a background job shows a progress
 //! underline.
 
-use crate::button::paint_icon;
+use crate::button::{IconButton, paint_icon};
 use crate::chrome::Chrome;
 use crate::icons::Icon;
 use crate::tooltip::TooltipResponse;
@@ -261,6 +261,16 @@ pub struct DocEvents {
     pub selected: Option<usize>,
     /// A tab's close box was clicked.
     pub closed: Option<usize>,
+    /// The index of the trailing action clicked this frame.
+    pub action: Option<usize>,
+}
+
+/// An icon button at the right of a document tab strip.
+pub struct DocAction<'a> {
+    pub icon: Icon,
+    pub tooltip: &'a str,
+    pub enabled: bool,
+    pub checked: bool,
 }
 
 /// The document strip across `ui`'s width: `tabs`, `selected` drawn as the
@@ -272,7 +282,7 @@ pub fn documents(
     selected: usize,
     drop_target: Option<usize>,
 ) -> DocEvents {
-    strip(ui, id, tabs, selected, drop_target, None)
+    strip(ui, id, tabs, selected, drop_target, None, &[])
 }
 
 /// [`documents`] attached to the body below: no bottom margin, and the
@@ -286,7 +296,19 @@ pub fn documents_on(
     drop_target: Option<usize>,
     body: Color32,
 ) -> DocEvents {
-    strip(ui, id, tabs, selected, drop_target, Some(body))
+    strip(ui, id, tabs, selected, drop_target, Some(body), &[])
+}
+
+/// An attached document strip with space reserved for trailing actions.
+pub fn documents_with_actions(
+    ui: &mut Ui,
+    id: Id,
+    tabs: &[DocTab],
+    selected: usize,
+    body: Color32,
+    actions: &[DocAction<'_>],
+) -> DocEvents {
+    strip(ui, id, tabs, selected, None, Some(body), actions)
 }
 
 fn strip(
@@ -296,6 +318,7 @@ fn strip(
     selected: usize,
     drop_target: Option<usize>,
     body: Option<Color32>,
+    actions: &[DocAction<'_>],
 ) -> DocEvents {
     let chrome = Chrome::of(ui.ctx());
     let pro = is_strip(&chrome);
@@ -332,7 +355,31 @@ fn strip(
                 ),
                 Sense::hover(),
             );
-            strip_tabs(ui, id, &chrome, strip, tabs, selected, drop_target, body)
+            let size = strip.height().min(strip.width() / actions.len().max(1) as f32);
+            let mut tabs_rect = strip;
+            tabs_rect.max.x -= size * actions.len() as f32;
+            let clip = ui.clip_rect();
+            if !actions.is_empty() {
+                ui.set_clip_rect(clip.intersect(tabs_rect));
+            }
+            let mut events = strip_tabs(ui, id, &chrome, tabs_rect, tabs, selected, drop_target, body);
+            ui.set_clip_rect(clip);
+            for (index, action) in actions.iter().enumerate() {
+                let center = pos2(tabs_rect.right() + size * (index as f32 + 0.5), strip.center().y);
+                let rect = Rect::from_center_size(center, vec2(size, size));
+                let mut button_ui =
+                    ui.new_child(egui::UiBuilder::new().id_salt((id, index)).max_rect(rect));
+                if button_ui.add_enabled(
+                    action.enabled,
+                    IconButton::new(action.icon)
+                        .size(size)
+                        .selected(action.checked)
+                        .tooltip(action.tooltip),
+                ).clicked() {
+                    events.action = Some(index);
+                }
+            }
+            events
         })
         .inner
 }

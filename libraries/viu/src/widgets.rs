@@ -809,7 +809,7 @@ impl Widget {
             return vec!["command", "close"];
         }
         if self.kind == "document-tabs" {
-            return vec!["select", "close"];
+            return vec!["select", "close", "command"];
         }
         if self.kind == "header-form" {
             return vec![
