@@ -13,6 +13,18 @@ use std::collections::{BTreeMap, BTreeSet};
 /// and of legacy template row expansion. Refuse before changing live state.
 pub const MAX_MODEL_BYTES: usize = 8 * 1024 * 1024;
 
+/// One readable line for a refused model update: the first diagnostic's own
+/// message and how many more there were.
+fn model_refused(diagnostics: &[scene::Diagnostic]) -> String {
+    let Some(first) = diagnostics.first() else {
+        return "Display update refused".into();
+    };
+    match diagnostics.len() - 1 {
+        0 => format!("Display update refused: {}", first.message),
+        more => format!("Display update refused: {} (and {more} more)", first.message),
+    }
+}
+
 fn model_dependency_changed(deps: &BTreeSet<String>, before: &Value, after: &Value) -> bool {
     deps.iter().any(|dep| {
         dep.strip_prefix("model.")
@@ -475,7 +487,11 @@ impl SceneView {
             self.evaluated_last_apply = evaluated.evaluated.len();
         }
         if !evaluated.diagnostics.is_empty() {
-            return Err(format!("{:?}", evaluated.diagnostics));
+            // The detail goes to the log; whoever shows the error (an app's
+            // status bar, a Bus reply) gets one readable line, never a Rust
+            // Debug dump (ced status bar, desk7 2026-12-16).
+            tracing::warn!(diagnostics = ?evaluated.diagnostics, "scene model refused");
+            return Err(model_refused(&evaluated.diagnostics));
         }
         let candidate = evaluated.tree;
         #[cfg(feature = "test-support")]
@@ -3400,6 +3416,35 @@ fn scene_button(node: &Node, key: &str) -> Widget {
         "motion": node.ports.get("motion") != Some(&Value::Bool(false)),
         "enabled": node.ports.get("enabled") != Some(&Value::Bool(false)),
     }))
+}
+
+#[cfg(test)]
+mod model_refused_tests {
+    use super::*;
+
+    fn diagnostic(message: &str) -> scene::Diagnostic {
+        scene::Diagnostic {
+            severity: scene::Severity::Warning,
+            code: "binding-type".into(),
+            line: 7,
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn refused_model_reads_as_one_line_not_a_debug_dump() {
+        let one = model_refused(&[diagnostic(
+            "binding evaluation failed for body.divider: binding-type",
+        )]);
+        assert_eq!(
+            one,
+            "Display update refused: binding evaluation failed for body.divider: binding-type"
+        );
+        assert!(!one.contains("Diagnostic {") && !one.contains("severity"));
+        let three = model_refused(&[diagnostic("a"), diagnostic("b"), diagnostic("c")]);
+        assert_eq!(three, "Display update refused: a (and 2 more)");
+        assert_eq!(model_refused(&[]), "Display update refused");
+    }
 }
 
 #[cfg(test)]
