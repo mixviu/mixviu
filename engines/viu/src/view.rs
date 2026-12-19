@@ -588,6 +588,11 @@ impl SceneUi {
         self.content.revision
     }
 
+    #[cfg(test)]
+    pub(crate) fn resolved_tree(&self) -> &ResolvedScene {
+        &self.content.tree
+    }
+
     /// The latest pass's layout (scroll offsets not applied).
     #[cfg(test)]
     pub(crate) fn layout(&self) -> &SceneLayout {
