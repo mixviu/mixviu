@@ -2,6 +2,9 @@
 //! Native presentation of the existing Mix-authored toast seat.
 use super::*;
 
+#[cfg(test)]
+mod paired_layout;
+
 const MARGIN: i32 = 16;
 const NOTES_FADE: Duration = Duration::from_millis(200);
 
@@ -464,7 +467,7 @@ mod tests {
         SOURCE.replace(old, &format!("model: {model}"))
     }
 
-    fn load(state: &mut State, source: &str) {
+    pub(super) fn load(state: &mut State, source: &str) {
         let result = state.store.dispatch(
             SceneCommand::Load,
             source,
@@ -478,7 +481,7 @@ mod tests {
         assert_eq!(result.rc, 0, "{}", result.body);
     }
 
-    fn program(output_height: u32) -> ToastProgram {
+    pub(super) fn program(output_height: u32) -> ToastProgram {
         let mut state = State::new();
         state.outputs = json!({"o_test":{"name":"test", "width":1280, "height":output_height}});
         let (send, _) = tokio::sync::mpsc::unbounded_channel();
