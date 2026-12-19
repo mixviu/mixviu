@@ -45,17 +45,18 @@ pub async fn run(
     let notifications = notifications::Notifications::new(client.clone());
     let (notify_outcomes, notify_received) = mpsc::channel(1024);
     let (outcomes, chooser_outcomes) = mpsc::channel(64);
+    let incoming = chooser.source(
+        notifications::Source {
+            incoming,
+            outcomes: notify_outcomes,
+        },
+        outcomes,
+    );
     let feed = tokio::spawn(async move {
         if let Err(error) = service::run(
             feed_binding,
             client,
-            filechooser::Source {
-                incoming: notifications::Source {
-                    incoming,
-                    outcomes: notify_outcomes,
-                },
-                outcomes,
-            },
+            incoming,
             projections,
             feed_status,
         )

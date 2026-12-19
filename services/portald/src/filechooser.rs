@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use zbus::Connection;
 use zbus::message::Header;
 use zbus::object_server::ResponseDispatchNotifier;
@@ -32,6 +32,8 @@ const POLL: Duration = Duration::from_secs(5);
 const CANCEL_ATTEMPTS: u8 = 3;
 
 const PROVIDER_GRACE: Duration = Duration::from_secs(30);
+const REGISTRATIONS: &str = "noded.props.changed";
+type ProviderPresence = (u64, Option<bool>);
 
 struct ProviderWarning {
     started: std::time::Instant,
@@ -110,17 +112,27 @@ pub struct Bridge {
     counter: Arc<AtomicU64>,
     cancels: Arc<std::sync::Mutex<HashMap<String, Cancel>>>,
     provider_warning: Arc<std::sync::Mutex<ProviderWarning>>,
+    presence: watch::Sender<ProviderPresence>,
 }
 
 /// Splits the one native incoming lane without introducing another broker
 /// connection or another portald identity. Overflow is recovered by list/result.
 pub struct Source<I> {
-    pub incoming: I,
-    pub outcomes: mpsc::Sender<(u64, Json)>,
+    incoming: I,
+    outcomes: mpsc::Sender<(u64, Json)>,
+    presence: watch::Sender<ProviderPresence>,
 }
 
 impl<I> Source<I> {
     fn forward(&self, event: BoundedIncomingEvent) -> Option<BoundedIncomingEvent> {
+        if let BoundedIncomingEvent::Command(command) = &event
+            && let Some(present) = provider_presence(command)
+        {
+            self.presence.send_replace((command.generation, present));
+        }
+        if matches!(&event, BoundedIncomingEvent::Overflow { .. }) {
+            self.presence.send_modify(|(_, present)| *present = None);
+        }
         if let BoundedIncomingEvent::Command(command) = &event
             && command.headers.get("topic").map(String::as_str) == Some("files.chosen")
         {
@@ -135,6 +147,29 @@ impl<I> Source<I> {
         }
         Some(event)
     }
+}
+
+// Outer None means this delivery says nothing about provider presence.
+// Inner None means the broker reported a gap and we need a scoped snapshot.
+fn provider_presence(command: &bus::IncomingCommand) -> Option<Option<bool>> {
+    if command.topic() != Some(REGISTRATIONS)
+        || command.header("broker_service") != Some("noded")
+        || command.header("broker_origin") != Some("local")
+    {
+        return None;
+    }
+    if command.header("gap") == Some("true") {
+        return Some(None);
+    }
+    let body: Json = serde_json::from_str(&command.body).ok()?;
+    if body["path"] != "services.registered" {
+        return None;
+    }
+    Some(Some(has_provider(&body["new"])?))
+}
+
+fn has_provider(names: &Json) -> Option<bool> {
+    Some(names.as_array()?.iter().any(|name| name == "files"))
 }
 
 impl<I: crate::service::CommandSource> crate::service::CommandSource for Source<I> {
@@ -168,6 +203,43 @@ impl Bridge {
             counter: handle::counter(),
             cancels: Arc::default(),
             provider_warning: Arc::default(),
+            presence: watch::channel((0, None)).0,
+        }
+    }
+
+    pub fn source<I>(&self, incoming: I, outcomes: mpsc::Sender<(u64, Json)>) -> Source<I> {
+        Source {
+            incoming,
+            outcomes,
+            presence: self.presence.clone(),
+        }
+    }
+
+    async fn provider_snapshot(&self) -> Option<bool> {
+        let names = tokio::time::timeout(
+            IO_TIMEOUT,
+            self.client.call(
+                "noded",
+                "noded.props.get",
+                json!({"path":"services.registered"}),
+            ),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        has_provider(&names)
+    }
+
+    fn warn_if_provider_absent(&self, present: Option<bool>) {
+        if let Some(present) = present {
+            let session = paths::env::raw(paths::env::RUN)
+                .and_then(|p| chooser_session(std::path::Path::new(&p)).map(str::to_owned))
+                .unwrap_or_else(|| "<session>".into());
+            self.provider_warning.lock().unwrap().observe(
+                present,
+                &session,
+                std::time::Instant::now(),
+            );
         }
     }
 
@@ -448,21 +520,6 @@ impl Bridge {
     }
 
     async fn poll(&self, connection: &Connection) {
-        // Check even with no pending requests: a missing provider otherwise
-        // remains silent until an application asks for a file. Broker outages
-        // are not evidence of a missing provider.
-        if let Ok(Ok(services)) =
-            tokio::time::timeout(IO_TIMEOUT, self.client.list_services()).await
-        {
-            let session = paths::env::raw(paths::env::RUN)
-                .and_then(|p| chooser_session(std::path::Path::new(&p)).map(str::to_owned))
-                .unwrap_or_else(|| "<session>".into());
-            self.provider_warning.lock().unwrap().observe(
-                services.iter().any(|name| name == "files"),
-                &session,
-                std::time::Instant::now(),
-            );
-        }
         let pending: Vec<_> = self.cancels.lock().unwrap().keys().cloned().collect();
         for request in pending {
             let _ = self.retry_cancel(request);
@@ -477,6 +534,9 @@ impl Bridge {
             .values()
             .map(|e| e.owner.clone())
             .collect();
+        if owners.is_empty() {
+            return;
+        }
         if let Ok(proxy) = zbus::fdo::DBusProxy::new(connection).await {
             for owner in owners {
                 if let Ok(name) = zbus::names::BusName::try_from(owner.clone())
@@ -617,6 +677,8 @@ impl Bridge {
         let proxy = zbus::fdo::DBusProxy::new(&connection).await?;
         let mut owners = proxy.receive_name_owner_changed().await?;
         let mut lifecycle = self.client.subscribe_state();
+        let mut registrations = self.presence.subscribe();
+        let mut present = None;
         let mut timer = tokio::time::interval(POLL);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut exported = false;
@@ -624,6 +686,7 @@ impl Bridge {
             let generation = settings::native::live_generation(&self.client);
             let held = self.registry.lock().await.generation;
             if generation != held {
+                present = None;
                 let mut registry = self.registry.lock().await;
                 self.lost(&connection, &mut registry).await;
                 registry.generation = None;
@@ -633,12 +696,16 @@ impl Bridge {
             if let Some(generation) = generation
                 && needs_subscription
                 && matches!(
-                    tokio::time::timeout(IO_TIMEOUT, self.client.subscribe_topic("files.chosen"))
-                        .await,
+                    tokio::time::timeout(IO_TIMEOUT, async {
+                        self.client.subscribe_topic("files.chosen").await?;
+                        self.client.subscribe_topic(REGISTRATIONS).await
+                    }).await,
                     Ok(Ok(()))
                 )
                 && settings::native::live_generation(&self.client) == Some(generation)
             {
+                present = self.provider_snapshot().await;
+                self.warn_if_provider_absent(present);
                 // Startup and every reconnect clear choosers from the previous
                 // portald. Do this before admitting any new native requests.
                 if let Some(list) = self.call("files.choose.list", json!({})).await {
@@ -698,7 +765,22 @@ impl Bridge {
                     }
                     lifecycle.borrow_and_update();
                 }
-                _ = timer.tick() => { self.poll(&connection).await; }
+                changed = registrations.changed() => {
+                    if changed.is_ok() {
+                        let (seen_generation, observed) = *registrations.borrow_and_update();
+                        if Some(seen_generation) == generation || (observed.is_none() && generation.is_some()) {
+                            present = match observed {
+                                Some(_) => observed,
+                                None => self.provider_snapshot().await,
+                            };
+                            self.warn_if_provider_absent(present);
+                        }
+                    }
+                }
+                _ = timer.tick() => {
+                    self.warn_if_provider_absent(present);
+                    self.poll(&connection).await;
+                }
             }
         }
     }
