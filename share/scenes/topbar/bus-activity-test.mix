@@ -1,10 +1,14 @@
 -- host: viu
 $dir = dirname(realpath(script_path()))
 $models = require($dir .. "/../lib/models.mix")
-$expected = {color: "panel.danger", opacity: 1, pulse_hz: 0, tip: {title: "Bus: unavailable"}}
+$expected = {color: "panel.danger.mark", opacity: 1, pulse_hz: 0, tip: {title: "Bus: unavailable"}}
 $down = $models.topbar_bus_activity({level: "down", rate: 999})
 $header = json_parse(trim(before(after(read_file($dir .. "/scene.mix"), "model: "), "\n")))
 if not deep_eq($down, $expected) or not deep_eq($header.bus_activity_down, $expected) then
-  raise("TEST", "The initial and live Bus outage models must both be solid danger red")
+  raise("TEST", "The initial and live Bus outage models must both use the static danger mark")
+end
+$busy = $models.topbar_bus_activity({level: "busy", rate: 999})
+if $busy.color != "panel.danger" or $busy.pulse_hz != 3 then
+  raise("TEST", "A busy Bus must pulse with the danger ink")
 end
 print("PASS topbar Bus outage model")
