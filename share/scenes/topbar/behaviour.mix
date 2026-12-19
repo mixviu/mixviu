@@ -23,17 +23,16 @@ $OPEN = {}
 -- Selection follows the loader's inventory, including closes from elsewhere.
 fn apply_popup_inventory($inventory)
   global $OPEN
-  if type($inventory) != "map" or type($inventory.scenes) != "list" then return false end
-  $next = {}
-  for $row in $inventory.scenes
-    if type($row) == "map" and $row.open == true and contains(values($POPUPS), $row.name) then $next[$row.name] = true end
+  if type($inventory) != "map" or ($inventory.delta != true and type($inventory.scenes) != "list") then return false end
+  for $name in values($POPUPS)
+    $open = $r.popup_open($inventory, $name)
+    if $open == true then $OPEN[$name] = true end
+    if $open == false then $OPEN = delete($OPEN,$name) end
   end
-  $OPEN = $next
   return true
 end
 fn sync_popup_inventory()
-  $out = $r.call($ctx.loader, "scenes.list", {})
-  if $out.ok then apply_popup_inventory($out.value) end
+  apply_popup_inventory($r.popup_inventory($ctx, values($POPUPS)))
 end
 fn popup_selection($model)
   for $key, $popup in {apps:"launcher", clock:"calendar"}
@@ -66,7 +65,7 @@ fn hover_popup($node,$call)
   $row=$BUTTONS[$node]
   if $row==nil then return $r.failure("popup_button","Unknown popup button") end
   $VISITS[$node]="hover" -- Record BEFORE inventory or open can yield.
-  $inventory=$call($ctx.loader,"scenes.list",{})
+  $inventory=$call($ctx.loader,"scenes.list",{names:values($POPUPS),fields:["open"]})
   if not $inventory.ok then return $inventory end
   if any($inventory.value.scenes,fn($r)=$r.name==$row.name and $r.open==true) then $VISITS[$node]="click"
   elif not any($inventory.value.scenes,fn($r)=$r.open==true and contains(values($POPUPS),$r.name)) then $VISITS[$node]="closed" end
@@ -313,7 +312,7 @@ end
 
 on scenes.changed
   $before = $OPEN
-  if not apply_popup_inventory($r.event_args($event)) then sync_popup_inventory() end
+  if $event.headers.gap == "true" or not apply_popup_inventory($r.event_args($event)) then sync_popup_inventory() end
   if not deep_eq($before, $OPEN) then push_model() end
 end
 
@@ -395,7 +394,7 @@ on clock.deadline async
 end
 
 subscribe($APPS .. ".changed")
-subscribe("scenes.changed")
+subscribe($r.scenes_topic($ctx))
 subscribe($NODED .. ".props.changed")
 subscribe($ctx.host .. ".panel.changed")
 read_bus_activity()
