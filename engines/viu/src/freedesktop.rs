@@ -952,7 +952,12 @@ mod tests {
             "symbolic",
         );
         let lookup = scratch.lookup("hicolor");
-        for id in ["dev.mixos.prefs", "dev.mix.prefs", "mixviu.prefs-mix", "mix.prefs"] {
+        for id in [
+            "dev.mixos.prefs",
+            "dev.mix.prefs",
+            "mixviu.prefs-mix",
+            "mix.prefs",
+        ] {
             assert_eq!(
                 lookup.find(id, 24),
                 Some(

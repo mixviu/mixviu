@@ -2,8 +2,24 @@
 //! App identity and compatibility keys at lookup boundaries.
 
 const APPS: &[&str] = &[
-    "backdrop", "bustap", "calc", "cap", "ced", "chat", "deck", "dopus", "email", "gallery",
-    "media", "monitor", "prefs", "scene-editor", "screenshot", "term", "viewer", "workshop",
+    "backdrop",
+    "bustap",
+    "calc",
+    "cap",
+    "ced",
+    "chat",
+    "deck",
+    "dopus",
+    "email",
+    "gallery",
+    "media",
+    "monitor",
+    "prefs",
+    "scene-editor",
+    "screenshot",
+    "term",
+    "viewer",
+    "workshop",
 ];
 const BRAND_TAILS: &[&str] = &["", "-symbolic", ".svg", ".png", "-symbolic.svg"];
 
@@ -34,7 +50,9 @@ pub fn canonical(id: &str) -> String {
             if let Some(tail) = rest
                 .strip_prefix(app)
                 .and_then(|tail| tail.strip_prefix("-mix"))
-                .filter(|tail| tail.is_empty() || tail.starts_with('.') || tail.starts_with("-symbolic"))
+                .filter(|tail| {
+                    tail.is_empty() || tail.starts_with('.') || tail.starts_with("-symbolic")
+                })
                 .or_else(|| app_tail(rest, app))
             {
                 return format!("mix.{app}{tail}");
@@ -76,7 +94,15 @@ mod tests {
     #[test]
     fn legacy_generations_resolve_in_canonical_order() {
         for app in APPS {
-            for tail in ["", "-symbolic", ".svg", ".png", ".desktop", "-symbolic.svg", "-symbolic.png"] {
+            for tail in [
+                "",
+                "-symbolic",
+                ".svg",
+                ".png",
+                ".desktop",
+                "-symbolic.svg",
+                "-symbolic.png",
+            ] {
                 let expected = [
                     format!("mix.{app}{tail}"),
                     format!("dev.mix.{app}{tail}"),

@@ -431,10 +431,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             thread::sleep(Duration::from_millis(30));
         }
     }
-    assert_eq!(
-        bus.window_for("mix.calc", &mut [])["content_clipped"],
-        true
-    );
+    assert_eq!(bus.window_for("mix.calc", &mut [])["content_clipped"], true);
     thread::sleep(Duration::from_millis(300));
     let (w, _, clipped) = ppm(&bus, &process, "viu-double-mask", None);
     apply(&bus, json!({"window.clip_floating":false}));
