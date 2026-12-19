@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn bundle_sessions_read_only_shared_and_declared_settings() {
         for (app, key, value) in [
-            ("term", "terminal.padding", json!(16)),
+            ("term", "terminal.scrollback.lines", json!(2000)),
             ("ced", "ced.editor.light", json!(true)),
             ("email", "email.reader.font.size", json!(24)),
             ("dopus", "appearance.mono_size", json!(16)),

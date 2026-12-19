@@ -63,7 +63,9 @@
     "settings_keys": [
       "terminal.font.family",
       "terminal.font.weight",
+      "terminal.env.term",
       "terminal.padding",
+      "terminal.scrollback.lines",
       "terminal.border.width",
       "terminal.focus.ring",
       "terminal.focus.strength",
