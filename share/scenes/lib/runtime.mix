@@ -122,10 +122,15 @@ fn popup_open($inventory, $name)
   return false
 end
 
+-- One scoped read after subscribing, replaying subscriptions or recovering a gap.
+fn popup_inventory($ctx, $names, $request = nil)
+  $args = {names: $names, fields: ["open"]}
+  $snapshot = $request == nil ? call($ctx.loader, "scenes.list", $args) : $request($ctx.loader, "scenes.list", $args)
+  return $snapshot.ok ? $snapshot.value : nil
+end
+
 fn popup_snapshot($ctx)
-  $snapshot = call($ctx.loader,"scenes.list",{names:[$ctx.name],fields:["open"]})
-  if not $snapshot.ok then return nil end
-  return popup_open($snapshot.value,$ctx.name)
+  return popup_open(popup_inventory($ctx, [$ctx.name]), $ctx.name)
 end
 
 fn popup_event($ctx, $event)

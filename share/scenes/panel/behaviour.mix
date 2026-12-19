@@ -403,8 +403,7 @@ fn apply_scenes($inventory)
 end
 
 fn sync_popups()
-  $out = $r.call($ctx.loader, "scenes.list", {names:values($POPUPS),fields:["open"]})
-  if $out.ok then apply_scenes($out.value) end
+  apply_scenes($r.popup_inventory($ctx, values($POPUPS)))
 end
 
 -- ── icons (the apps citizen resolves themes; cached per session) ─────────

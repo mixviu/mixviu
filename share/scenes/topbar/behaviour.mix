@@ -32,8 +32,7 @@ fn apply_popup_inventory($inventory)
   return true
 end
 fn sync_popup_inventory()
-  $out = $r.call($ctx.loader, "scenes.list", {names:values($POPUPS),fields:["open"]})
-  if $out.ok then apply_popup_inventory($out.value) end
+  apply_popup_inventory($r.popup_inventory($ctx, values($POPUPS)))
 end
 fn popup_selection($model)
   for $key, $popup in {apps:"launcher", clock:"calendar"}

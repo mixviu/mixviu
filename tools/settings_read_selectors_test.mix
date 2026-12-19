@@ -11,7 +11,7 @@ fn reads($code, $map)
   return map($hits, fn($hit) = $hit.groups[0] ?? $hit.groups[1])
 end
 
-fn check($path, $source, $expected, $map = '\\bvalues', $keys = [], $families = [])
+fn check($path, $source, $expected, $consumer = {})
   $code = code($source)
   $sites = re_split($code, '["\x27]settings\.get["\x27]')
   if len($sites) != $expected + 1 then
@@ -19,6 +19,7 @@ fn check($path, $source, $expected, $map = '\\bvalues', $keys = [], $families = 
   end
   for $i = 1 to $expected
     $site = $sites[$i]
+    $at = $path .. ": settings.get #" .. to_string($i)
     -- Selectors on these requests are the final field of the request map.
     $request = re_find($site, '^[^\n]*?\bview : "values" , (keys|prefix) : (\[ [^\]]*\]|\$keys|"[^"]+") \}')[0]
     if $request == nil then raise("SELECTOR", $path .. ": missing settings.get selector") end
@@ -30,7 +31,17 @@ fn check($path, $source, $expected, $map = '\\bvalues', $keys = [], $families = 
       $selector = $lists[0].groups[0]
     end
     $selector = json_parse($selector)
-    $needed = concat($keys, reads($site, $map))
+    $local = reads($site, $consumer.map ?? '\\bvalues')
+    $needed = concat($local, $consumer.downstream ?? [], $consumer.keys ?? [])
+    $families = $consumer.families ?? []
+    -- Manually listed keys and caller reads cannot cover a downstream extraction miss.
+    if ($consumer.fence_reason ?? "") != "" then
+      if len($needed) != 0 or len($families) != 0 or not ($kind == "keys" and deep_eq($selector, [])) then
+        raise("SELECTOR", $at .. ": fence-only read must use keys: [] and read no values")
+      end
+    elif len($consumer.downstream ?? $local) == 0 then
+      raise("MISSING_READS", $at .. ": no downstream settings reads found")
+    end
     for $key in $needed
       $covered = if $kind == "keys" then contains($selector, $key) else
         $key == $selector or starts_with($key, $selector .. ".")
@@ -42,9 +53,6 @@ fn check($path, $source, $expected, $map = '\\bvalues', $keys = [], $families = 
         raise("UNCOVERED_KEY", $path .. ": settings.get omits " .. $family .. ".*")
       end
     end
-    if len($needed) == 0 and len($families) == 0 and not ($kind == "keys" and deep_eq($selector, [])) then
-      raise("SELECTOR", $path .. ": fence-only read must use keys: []")
-    end
   end
 end
 
@@ -53,42 +61,47 @@ check($accounts, file_text($accounts), 3)
 
 $term = "apps/term/font-job.mix"
 $pane = json_parse(file_text("libraries/design/src/text-pane.json"))
-check($term, file_text($term), 1, '\\bvalues', [$pane.size_key])
+-- The text-pane resolver reads the key named by its shared profile.
+$resolver = code(file_text("libraries/viu/mix/text-pane.mix"))
+$font_reads = if contains($resolver, '$values [ $pane . size_key ]') then [$pane.size_key] else [] end
+check($term, file_text($term), 1, {downstream: $font_reads})
 
 $email = "apps/email/wire-job.mix"
 $mail = before(after(file_text("apps/email/wire.mix"), "fn wire_session("), "\nend")
 -- wire_session also constructs email.{mail,compose,reader,composer} keys.
-check($email, file_text($email), 1, '\\bvalues', reads(code($mail), '\$v'),
-  ["email.mail", "email.compose", "email.reader", "email.composer"])
+check($email, file_text($email), 1, {downstream: reads(code($mail), '\$v'),
+  families: ["email.mail", "email.compose", "email.reader", "email.composer"]})
 
 $backdrop = "apps/backdrop/app.mix"
-check($backdrop, file_text($backdrop), 1, '\$got \. body \. values',
-  reads(code(file_text("apps/backdrop/core.mix")), '\$v'), ["wallpaper.outputs"])
+check($backdrop, file_text($backdrop), 1, {map: '\$got \. body \. values',
+  downstream: reads(code(file_text("apps/backdrop/core.mix")), '\$v'), families: ["wallpaper.outputs"]})
 
 $gallery = "apps/gallery/tint-job.mix"
-check($gallery, file_text($gallery), 2)
+check($gallery, file_text($gallery), 2, {fence_reason: "The original request and its retry only supply the tint write fence"})
 
 $scene = "share/scenes/settings/behaviour.mix"
 $state = code(file_text("share/scenes/settings/state.mix"))
 -- snapshot and changes construct these four keys from their edge loops.
-check($scene, file_text($scene), 2, '\\bvalues', concat(reads($state, '\$v|values'),
-  ["shell.panels.top.thickness", "shell.panels.bottom.thickness",
-    "shell.panels.left.width_pct", "shell.panels.right.width_pct"]))
+check($scene, file_text($scene), 2, {downstream: reads($state, '\$v|values'),
+  keys: ["shell.panels.top.thickness", "shell.panels.bottom.thickness",
+    "shell.panels.left.width_pct", "shell.panels.right.width_pct"]})
 
 $p2 = "tools/p2_rehearsal.mix"
-check($p2, file_text($p2), 1, '\$settings \. values')
+check($p2, file_text($p2), 1, {map: '\$settings \. values',
+  fence_reason: "The rehearsal only uses incarnation and revision for settings.apply"})
 
 $kde = "services/exportd/scripts/kde.mix"
 $mapping = reads(code(file_text("services/exportd/scripts/lib/kde_map.mix")), '\$v')
 -- Reconcile supplies the resolved mode and revision from the record envelope.
 $authored = filter($mapping, fn($key) = not contains(["appearance.mode_resolved", "_revision"], $key))
-check($kde, file_text($kde), 1, '\$got \. values|\$v', concat($authored,
-  ["shell.panels.top.edge", "shell.panels.top.enabled", "shell.panels.top.gap",
-    "shell.panels.bottom.edge", "shell.panels.bottom.enabled", "shell.panels.bottom.gap"]))
+check($kde, file_text($kde), 1, {map: '\$got \. values|\$v', downstream: $authored,
+  keys: ["shell.panels.top.edge", "shell.panels.top.enabled", "shell.panels.top.gap",
+    "shell.panels.bottom.edge", "shell.panels.bottom.enabled", "shell.panels.bottom.gap"]})
 
 $startup = "engines/viud/scripts/startup.mix"
-check($startup, file_text($startup), 1, '\\bvalues',
-  reads(code(file_text("engines/viud/scripts/lib/startup.mix")), '\$values'), ["apps_startup.place"])
+check($startup, file_text($startup), 1, {
+  downstream: reads(code(file_text("engines/viud/scripts/lib/startup.mix")), '\$values'),
+  families: ["apps_startup.place"]})
 
 -- Prove the coverage check rejects both index and member reads.
 for $read in ['$reply.values["missing"]', '$reply.values.missing']
@@ -105,4 +118,18 @@ for $read in ['$reply.values["missing"]', '$reply.values.missing']
   end
   if not $rejected then raise("TEST", "narrowed selector accepted " .. $read) end
 end
+
+-- A renamed downstream alias can hide all extracted reads even when known keys are covered.
+$fixture = 'send "settingsd" "settings.get" body={view:"values",keys:["known"]}'
+$downstream = code('fn consume($record) = $record["hidden"]')
+$rejected = false
+try
+  check("renamed alias fixture", $fixture, 1, {downstream: reads($downstream, '\$v'), keys: ["known"]})
+catch $message, $error
+  if $error.code != "MISSING_READS" or not ends_with($message, "no downstream settings reads found") then
+    raise("TEST", $message)
+  end
+  $rejected = true
+end
+if not $rejected then raise("TEST", "empty downstream extraction accepted after an alias rename") end
 print("Settings selectors cover their reply consumers")
