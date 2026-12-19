@@ -3338,6 +3338,7 @@ fn request($s, $command, $args)
           if type($r) != "map" or type($r.revision) != "number" then fail("SCENES_SNAPSHOT", "missing model receipt", {name:$name}) end
           $s.scenes[$name].model = $args.value
           $s.scenes[$name].revision = $r.revision
+          if type($r.diagnostics) == "list" then $s.scenes[$name].diagnostics = $r.diagnostics end
         end
         $s.scenes[$name].diagnostic = nil
         $s.scenes[$name].converged = true
