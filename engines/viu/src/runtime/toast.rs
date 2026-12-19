@@ -26,6 +26,7 @@ pub(super) struct NotesReveal {
     note_id: u64,
     requested: Instant,
     ready: Option<Instant>,
+    plain_fade: bool,
 }
 
 pub(super) fn begin_handover(state: &mut State, output: &str) {
@@ -46,9 +47,16 @@ pub(super) fn begin_handover(state: &mut State, output: &str) {
                 note_id,
                 requested: Instant::now(),
                 ready: None,
+                plain_fade: false,
             },
         );
     }
+}
+
+fn first_notes_id(store: &SceneStore) -> Option<u64> {
+    store
+        .scene("notes")
+        .and_then(|entry| note_id(&entry.tree().model["rows"][0]["id"]))
 }
 
 pub(super) fn advance_handover(state: &mut State, output: &str, ctx: &egui::Context) {
@@ -60,16 +68,12 @@ pub(super) fn advance_handover(state: &mut State, output: &str, ctx: &egui::Cont
         return;
     };
     if fade.ready.is_none() && snap.target_fraction > 0.0 {
-        let first_id = state
-            .store
-            .scene("notes")
-            .map(|entry| &entry.tree().model["rows"][0]["id"])
-            .and_then(note_id);
+        let matched = first_notes_id(&state.store) == Some(fade.note_id);
         // Give the Mix behaviour time to place the toast's notification at
         // the top. The panel can still open if the notification has vanished.
-        if first_id == Some(fade.note_id) || fade.requested.elapsed() >= Duration::from_millis(300)
-        {
+        if matched || fade.requested.elapsed() >= Duration::from_millis(300) {
             fade.ready = Some(Instant::now());
+            fade.plain_fade = !matched;
         }
     }
     if fade
@@ -317,16 +321,41 @@ impl LayerProgram for ToastProgram {
         });
         let absorbing = notes.is_some_and(|snap| snap.target_fraction > 0.0);
         let fraction = notes.map_or(0.0, |snap| notes_fraction(&state, output, &snap));
+        let has_candidate = candidate.is_some();
+        let mut plain_fade = false;
         if absorbing {
-            // The last painted card stays in place even after Mix releases
-            // its seat. Only this question can return from the panel.
+            let State {
+                notes_reveals,
+                store,
+                ..
+            } = &mut *state;
+            let reveal_id = notes_reveals.get_mut(output).map(|fade| {
+                if fade.ready.is_some() {
+                    fade.plain_fade |= first_notes_id(store) != Some(fade.note_id);
+                    plain_fade = fade.plain_fade;
+                }
+                fade.note_id
+            });
+            // A fresh reveal can capture a newer question during the close.
+            // Only replace the painted card with the question it captured.
+            if let Some(mut card) = candidate
+                && fraction < 1.0
+                && reveal_id.is_some()
+                && card.note_id() == reveal_id
+                && handover.card.as_ref().and_then(Card::note_id) != reveal_id
+            {
+                card.fit_height(ctx, info, &state, handover.card.as_ref());
+                handover.card = Some(card);
+            }
             handover.absorbed_id = handover
                 .card
                 .as_ref()
                 .and_then(Card::note_id)
                 .or(handover.absorbed_id);
             handover.returning = None;
-            if fraction == 1.0 {
+            // With the seat gone during the wait, an opaque toast would
+            // cover Notes even though it can no longer receive events.
+            if fraction == 1.0 || (!has_candidate && fraction == 0.0) {
                 handover.card = None;
             }
         } else if let Some(mut card) = candidate {
@@ -359,15 +388,20 @@ impl LayerProgram for ToastProgram {
         if visibility_changed && notes.is_some() {
             state.wake();
         }
-        // The toast is on the overlay layer. Give its footprint to Notes
-        // once Notes is opaque. Until then the overlay receives those clicks.
-        handover.input_passthrough = fraction >= 0.5;
         // Let the notes surface reach full opacity beneath the toast before
         // fading the toast itself. Closing uses the same curve in reverse.
-        handover.opacity = ((1.0 - fraction) * 2.0).min(1.0);
+        handover.opacity = if plain_fade {
+            1.0 - fraction
+        } else {
+            ((1.0 - fraction) * 2.0).min(1.0)
+        };
+        // Give the overlay's footprint to Notes once Notes is opaque, or
+        // as soon as the fading toast no longer has a seat to receive input.
+        handover.input_passthrough = fraction >= 0.5 || (absorbing && !has_candidate);
         if let Some(start) = handover.returning {
             let progress = (start.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0);
             handover.opacity = handover.opacity.min(progress);
+            handover.input_passthrough |= handover.opacity < 0.5;
             if progress == 1.0 {
                 handover.returning = None;
             }
@@ -589,6 +623,15 @@ pub(super) mod tests {
         }
     }
 
+    pub(in crate::runtime) fn paired_toast(state: Shared) -> impl LayerProgram {
+        ToastProgram {
+            state,
+            send: tokio::sync::mpsc::unbounded_channel().0,
+            views: BTreeMap::new(),
+            handovers: BTreeMap::new(),
+        }
+    }
+
     pub(in crate::runtime) fn load_handover(state: &mut State, row_id: Value) {
         let notes = include_str!("../../../../share/scenes/notes/scene.mix").replace(
             "model: {\"count\":0,\"empty\":true,\"rows\":[],\"older\":false,\"newer\":false}",
@@ -634,6 +677,110 @@ pub(super) mod tests {
             },
         );
         state.input("test", "right", PanelInput::Hold(true));
+    }
+
+    fn close_notes(state: &mut State) {
+        let at = state.started.elapsed() + NOTES_FADE;
+        state.started = Instant::now() - at;
+        state.panel("test", "right").tick(at).unwrap();
+        state.notes_reveals.remove("test");
+        state.closing_notes.insert("test".into());
+        state.holds.clear();
+        state.input("test", "right", PanelInput::Hold(false));
+    }
+
+    #[test]
+    fn handover_released_seat_drops_card_during_pre_ready_wait() {
+        let (mut program, ctx, info) = handover_fixture();
+        assert!(program.presentation(&ctx, &info).visible);
+        {
+            let mut state = program.state.lock().unwrap();
+            open_notes(&mut state);
+            state
+                .store
+                .set_toast_visible("toast", false, "o_test", None)
+                .unwrap();
+        }
+        assert!(
+            !program.presentation(&ctx, &info).visible,
+            "a released toast seat leaves no card blocking Notes during the wait"
+        );
+    }
+
+    #[test]
+    fn handover_mismatched_featured_row_uses_plain_fade() {
+        let (mut program, ctx, info) = handover_fixture();
+        assert!(program.presentation(&ctx, &info).visible);
+        {
+            let mut state = program.state.lock().unwrap();
+            open_notes(&mut state);
+            load_handover(&mut state, json!("8"));
+            show_question(&mut state, 8);
+            let at = state.started.elapsed() + NOTES_FADE;
+            state.panel("test", "right").tick(at).unwrap();
+            state.notes_reveals.get_mut("test").unwrap().requested -= Duration::from_millis(300);
+            advance_handover(&mut state, "test", &ctx);
+            state.notes_reveals.get_mut("test").unwrap().ready =
+                Some(Instant::now() - NOTES_FADE / 4);
+        }
+        let toast = program.presentation(&ctx, &info);
+        assert!(toast.visible);
+        let handover = &program.handovers["test"];
+        assert_eq!(handover.card.as_ref().and_then(Card::note_id), Some(7));
+        assert!(
+            handover.opacity <= 0.75,
+            "a mismatched row fades the old toast from the start of the reveal"
+        );
+    }
+
+    #[test]
+    fn handover_return_passes_input_through_below_half_opacity() {
+        let (mut program, ctx, info) = handover_fixture();
+        program.presentation(&ctx, &info);
+        {
+            let mut state = program.state.lock().unwrap();
+            open_notes(&mut state);
+            let at = state.started.elapsed() + NOTES_FADE;
+            state.panel("test", "right").tick(at).unwrap();
+            state.notes_reveals.remove("test");
+        }
+        assert!(!program.presentation(&ctx, &info).visible);
+        {
+            let mut state = program.state.lock().unwrap();
+            close_notes(&mut state);
+            let at = state.started.elapsed() + NOTES_FADE;
+            state.started = Instant::now() - at;
+            state.panel("test", "right").tick(at).unwrap();
+        }
+        let toast = program.presentation(&ctx, &info);
+        assert!(toast.visible);
+        assert!(program.handovers["test"].opacity < 0.5);
+        assert!(
+            toast.input_passthrough,
+            "the returning toast is still too faint to own input"
+        );
+    }
+
+    #[test]
+    fn handover_reopen_takes_the_current_question_mid_close() {
+        let (mut program, ctx, info) = handover_fixture();
+        program.presentation(&ctx, &info);
+        {
+            let mut state = program.state.lock().unwrap();
+            open_notes(&mut state);
+            close_notes(&mut state);
+            show_question(&mut state, 8);
+            open_notes(&mut state);
+        }
+        assert!(program.presentation(&ctx, &info).visible);
+        assert_eq!(
+            program.handovers["test"]
+                .card
+                .as_ref()
+                .and_then(Card::note_id),
+            Some(8),
+            "reopening paints the current question captured by the fresh reveal"
+        );
     }
 
     #[test]
