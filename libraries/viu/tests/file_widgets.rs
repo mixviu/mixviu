@@ -144,7 +144,14 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
     );
     let mut view = SceneView::new(&source).unwrap();
     let ctx = egui::Context::default();
-    let labels = ["Appearance", "Colours", "Contrast", "Stronger outlines", "Normal", "Advanced"];
+    let labels = [
+        "Appearance",
+        "Colours",
+        "Contrast",
+        "Stronger outlines",
+        "Normal",
+        "Advanced",
+    ];
     let mut heights_at = |text_scale| {
         let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
             text_scale,
@@ -159,13 +166,21 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
                 )),
                 ..Default::default()
             },
-            |ui| { view.show(ui); },
+            |ui| {
+                view.show(ui);
+            },
         );
         let heights = labels.map(|label| {
-            output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.job.text == label => Some(text.galley.size().y),
-                _ => None,
-            }).unwrap_or_else(|| panic!("missing laid-out label {label}"))
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.galley.size().y)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing laid-out label {label}"))
         });
         output.drop_without_applying_deltas();
         heights
@@ -174,7 +189,10 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
     let larger = heights_at(1.25);
     for ((label, baseline), larger) in labels.into_iter().zip(baseline).zip(larger) {
         // egui rounds line heights to the pixel grid.
-        assert!((larger - baseline * 1.25).abs() <= 2.0 && larger > baseline, "{label}: {baseline} -> {larger}");
+        assert!(
+            (larger - baseline * 1.25).abs() <= 2.0 && larger > baseline,
+            "{label}: {baseline} -> {larger}"
+        );
     }
     assert_eq!(heights_at(1.0), baseline);
 }

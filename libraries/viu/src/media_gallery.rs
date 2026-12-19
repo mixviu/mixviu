@@ -2,7 +2,10 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Reusable data-authored media tiles, framed preview and native file picker.
 //! Categories, scans, persistence and selection policy belong to the caller.
-use crate::{settings_browser::{Look, text_font, text_height, text_size}, widgets::Intent};
+use crate::{
+    settings_browser::{Look, text_font, text_height, text_size},
+    widgets::Intent,
+};
 use egui::{Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, vec2};
 use serde_json::{Value, json};
 use std::{
@@ -234,11 +237,16 @@ pub(crate) fn draw(
                 if row["all"] == true {
                     let galley = ui.painter().layout_no_wrap(
                         text(row, "all_label").into(),
-                        toolkit::fonts::bound(ui.ctx(), toolkit::fonts::heading(text_size(ui, 14.0))),
+                        toolkit::fonts::bound(
+                            ui.ctx(),
+                            toolkit::fonts::heading(text_size(ui, 14.0)),
+                        ),
                         look.text,
                     );
-                    let (rect, r) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 21.0_f32.max(galley.size().y)), Sense::hover());
+                    let (rect, r) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), 21.0_f32.max(galley.size().y)),
+                        Sense::hover(),
+                    );
                     ui.painter()
                         .galley(rect.center() - galley.size() / 2.0, galley, look.text);
                     r.widget_info(|| {
@@ -332,7 +340,10 @@ pub(crate) fn draw(
                         .x
                         + 32.0
                         + if folder { 24.0 } else { 0.0 };
-                    let (rect, r) = ui.allocate_exact_size(vec2(width, 32.0_f32.max(text_height(ui, 14.0))), Sense::click());
+                    let (rect, r) = ui.allocate_exact_size(
+                        vec2(width, 32.0_f32.max(text_height(ui, 14.0))),
+                        Sense::click(),
+                    );
                     let mut x = rect.left() + 4.0;
                     if folder {
                         toolkit::button::paint_icon(
