@@ -36,5 +36,6 @@ for $mode in ["save","open"]
   chooser_check($model.filter.kind=="combo" and $model.values.filter=="1" and $model.option_rows==0,"file type takes no extra row")
   chooser_check($model.places_hidden and not $model.places_toggle.properties.selected and $model.places_toggle.properties.icon=="panel-left","hidden Places keeps the DOpus icon available")
   chooser_check($model.frame.title_tooltip=="Requested by local:test\nFor Example, says local:test","the title tooltip keeps the caller and claim")
+  chooser_check($model.frame.accessible_description==$model.frame.title_tooltip,"the window description keeps the same caller and claim")
 end
 print("chooser checks passed")

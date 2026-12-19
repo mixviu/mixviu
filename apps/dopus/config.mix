@@ -66,6 +66,18 @@ fn dp_load_config($path)
   return {value:$config,save_allowed:$save,warning:$warning}
 end
 
+fn dp_load_places_open($path)
+  try
+    $read=viu_read_optional($path,{data_paths:[["schema_version"],["places","open"]]})
+    if $read.found then
+      $config=$read.value
+      if dp_config_has($config,"schema_version") and $config.schema_version!=2 then return true end
+      if type($config.places.open)=="bool" then return $config.places.open end
+    end
+  catch $message end
+  return true
+end
+
 fn dp_config_has($map,$key)
   return contains(keys($map),$key)
 end
