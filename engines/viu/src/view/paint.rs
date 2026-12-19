@@ -978,10 +978,11 @@ pub(crate) fn paint(
         );
     }
     if let Some(readback) = readback {
+        let transform = ui.ctx().layer_transform_to_global(ui.layer_id());
         motion.end_with_exits(
             ui,
             Some(&mut |key, rect, opacity| {
-                readback.record_exit(key, rect, opacity);
+                readback.record_exit(key, transform.mul_rect(rect), opacity);
             }),
         );
     } else {

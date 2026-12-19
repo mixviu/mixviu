@@ -46,7 +46,7 @@ The host takes no keyboard focus, including when pointer input is enabled.
 | `osd.execute` | `{id:"osd.show"|"osd.update"|"osd.hide", params:{...}}` |
 
 `osd.scene.layout` samples the next submitted OSD frame. Supply an output
-connector name or key to select a surface. With no selector, the first
+connector name or key to select a surface. With the selector omitted or null, the first
 submitted OSD surface answers. The reply has `output` (connector name),
 `scale` (physical pixels per logical pixel), `surface` (the output rect) and
 `items` (keyed by item ID). Each rectangle has `x`, `y`, `width` and
@@ -63,6 +63,7 @@ window ID, generation, position used for the frame and item offset.
 An empty OSD returns `items: []` and `surface: null` while its layer is
 detached. With no output, `output` and `scale` are also null. Requests that cannot
 obtain a matching frame within one second return `SCENE_NOT_RENDERED`.
+The query is local-only. Mesh-origin calls return rc 10 `FORBIDDEN`.
 
 The initial literal scene catalogue is
 `{kind:"title"|"caption"|"card"|"highlight"|"arrow"|"step", text?, title?, width?, height?, size?, rect?, dim?, from?, to?}`.

@@ -544,7 +544,7 @@ impl Host {
             if self.osd_layout {
                 layout::Query::enqueue(&mut self.osd_layout_queries, r, |args| {
                     match args.get("output") {
-                        None => Ok(None),
+                        None | Some(Value::Null) => Ok(None),
                         Some(Value::String(name)) if !name.is_empty() => Ok(Some(name.clone())),
                         _ => Err("output must be a nonempty connector name or output key"),
                     }
@@ -2519,7 +2519,9 @@ fn create_with_theme(
         || (!matches!(bundle.manifest.surface.as_str(), "headless" | "background")
             && bundle.launch["headless"] != true))
         .then(|| layout::command(app));
-    commands.extend(layout_command.iter().cloned());
+    if !osd_layout || facilities.surface.is_none() {
+        commands.extend(layout_command.iter().cloned());
+    }
     let layout_app_id = crate::launch::app_id(&bundle);
     if !headless {
         commands.extend(toolkit::drive::COMMANDS.map(|suffix| format!("{app}.{suffix}")));
@@ -2572,7 +2574,7 @@ fn create_with_theme(
             });
         }
         let mut native = vec![crate::widget_rects::descriptor(bundle.manifest.app())];
-        if layout_command.is_some() {
+        if layout_command.is_some() && (!osd_layout || facilities.surface.is_none()) {
             native.push(osd_descriptor.unwrap_or_else(|| layout::descriptor(app)));
         }
         if bundle.manifest.native_drive {

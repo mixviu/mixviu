@@ -69,6 +69,7 @@ mod sizing_tests {
                 views: BTreeMap::new(),
                 last: BTreeMap::new(),
                 cold: false,
+                surface_origins: BTreeMap::new(),
                 cold_frame: false,
             };
             let info = SurfaceInfo {
@@ -144,6 +145,7 @@ mod sizing_tests {
             views: BTreeMap::new(),
             last: BTreeMap::new(),
             cold: false,
+            surface_origins: BTreeMap::new(),
             cold_frame: false,
         };
         let info = SurfaceInfo {
@@ -654,12 +656,9 @@ struct Program {
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
     views: BTreeMap<String, (String, SceneUi, u64)>,
     last: BTreeMap<String, (String, u64)>,
+    surface_origins: BTreeMap<String, egui::Vec2>,
     cold: bool,
     cold_frame: bool,
-}
-
-fn menu_origin_id() -> egui::Id {
-    egui::Id::unique("viu.panel-menu-origin")
 }
 
 #[cfg(test)]
@@ -678,6 +677,7 @@ mod notes_handover_tests {
             views: BTreeMap::new(),
             last: BTreeMap::new(),
             cold: false,
+            surface_origins: BTreeMap::new(),
             cold_frame: false,
         }
     }
@@ -699,6 +699,63 @@ mod notes_handover_tests {
             &json!({"output":"o_test","edge":"right","owner":"loader","held":held,"page":"scene-notes"}),
         );
         assert_eq!(rc, 0, "{reply}");
+    }
+
+    #[tokio::test]
+    async fn edge_layout_uses_the_presented_panel_origin() {
+        let mut panel = right_panel();
+        {
+            let mut state = panel.state.lock().unwrap();
+            state
+                .store
+                .set_toast_visible("toast", false, "o_test", None)
+                .unwrap();
+            hold_notes(&mut state, true);
+        }
+        let ctx = egui::Context::default();
+        panel.setup(&ctx);
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 2.0,
+        };
+        let presentation = panel.presentation(&ctx, &info);
+        assert!(presentation.visible);
+        let (_, right, _, _) = presentation.margin.unwrap();
+        let draw = |panel: &mut Program| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(info.width as f32, info.height as f32),
+                    )),
+                    ..Default::default()
+                },
+                |ui| panel.show(ui, &info),
+            )
+            .drop_without_applying_deltas();
+        };
+        draw(&mut panel);
+        panel.presented(&info);
+        // The frame should still be captured without the legacy menu temporary.
+        ctx.data_mut(|data| {
+            data.remove::<egui::Vec2>(egui::Id::unique("viu.panel-menu-origin"));
+        });
+        let state = panel.state.clone();
+        let pending = tokio::spawn(async move {
+            readback::query(&state, &json!({"scene":"notes","output":"o_test"})).await
+        });
+        tokio::task::yield_now().await;
+        draw(&mut panel);
+        assert!(!pending.is_finished());
+        panel.presented(&info);
+        let (rc, reply) = pending.await.unwrap();
+        assert_eq!(rc, 0, "{reply}");
+        assert_eq!(reply["page"], "scene-notes");
+        assert_eq!(reply["surface"]["x"], 1280.0 - 380.0 - f64::from(right));
+        assert_eq!(reply["surface"]["width"], 380.0);
+        assert_eq!(reply["scale"], 2.0);
     }
 
     #[test]
@@ -901,12 +958,10 @@ impl LayerProgram for Program {
             state.wake();
         }
         if let Some((size, margin)) = popup {
-            ctx.data_mut(|data| {
-                data.insert_temp(
-                    menu_origin_id(),
-                    egui::vec2(margin.3 as f32, margin.0 as f32),
-                )
-            });
+            self.surface_origins.insert(
+                output.into(),
+                egui::vec2(margin.3 as f32, margin.0 as f32),
+            );
             return LayerPresentation {
                 visible: has_content && snap.mapped,
                 exclusive_zone: Some(-1),
@@ -938,9 +993,9 @@ impl LayerProgram for Program {
                         }
                 },
             );
-            ctx.data_mut(|data| data.insert_temp(menu_origin_id(), origin));
+            self.surface_origins.insert(output.into(), origin);
         } else {
-            ctx.data_mut(|data| data.remove::<egui::Vec2>(menu_origin_id()));
+            self.surface_origins.remove(output);
         }
         LayerPresentation {
             keyboard_request: None,
@@ -1038,6 +1093,7 @@ impl LayerProgram for Program {
         let mut close = false;
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
+        let origin = self.surface_origins.get(&output).copied();
         readback::paint(
             &self.state,
             (output.clone(), self.edge.clone()),
@@ -1045,9 +1101,7 @@ impl LayerProgram for Program {
             &mut entry.1,
             &mut content_ui,
             &mut messages,
-            (info, || {
-                ui.ctx().data(|data| data.get_temp(menu_origin_id()))
-            }),
+            (info, || origin),
         );
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
@@ -1062,9 +1116,7 @@ impl LayerProgram for Program {
             if let SceneMessage::Menu(route, point, entries) = message {
                 let mut state = self.state.lock().unwrap();
                 if let Some(key) = state.resolve_output(Some(&output))
-                    && let Some(origin) = ui
-                        .ctx()
-                        .data(|data| data.get_temp::<egui::Vec2>(menu_origin_id()))
+                    && let Some(origin) = origin
                 {
                     let anchor = (point.to_vec2() * ui.ctx().zoom_factor() + origin).to_pos2();
                     window_menu::open_scene(&mut state, key, anchor, &route, entries);
@@ -1172,6 +1224,7 @@ impl LayerProgram for Program {
         }
         self.views.remove(output);
         self.last.remove(output);
+        self.surface_origins.remove(output);
     }
 }
 
@@ -1411,6 +1464,7 @@ pub fn run(service: String, comp: String) -> Result<(), String> {
             views: BTreeMap::new(),
             last: BTreeMap::new(),
             cold: false,
+            surface_origins: BTreeMap::new(),
             cold_frame: false,
         };
         threads.push(std::thread::spawn(move || {
@@ -1797,6 +1851,26 @@ mod baseline_tests {
         let (rc, reply) = dispatch(&state, "shell", &command, &json!({"scene": "toast"}));
         assert_eq!(rc, 10);
         assert_eq!(reply["error_code"], "FORBIDDEN");
+    }
+
+    #[test]
+    fn layout_dispatch_fallback_refuses_without_panicking() {
+        let mut state = State::new();
+        let args = json!({"scene":"notes"});
+        let command = bus::IncomingCommand {
+            generation: 0,
+            from: "local".into(),
+            command: "shell.scene.layout".into(),
+            id: Some("1".into()),
+            args: args.clone(),
+            body: args.to_string(),
+            headers: BTreeMap::new(),
+        };
+        let (rc, reply) = dispatch_inner(&mut state, "shell", &command, &args);
+        assert_eq!(rc, 10);
+        assert_eq!(reply["error_code"], "SCENE_NOT_RENDERED");
+        assert_eq!(reply["scene"], "notes");
+        assert!(reply["hint"].is_string());
     }
 }
 
@@ -2631,7 +2705,12 @@ fn dispatch_inner(
             Ok(()) => json!({"armed":true}),
             Err(error) => return (10, error),
         },
-        SceneCommand::Layout => unreachable!("layout queries are answered after a presented frame"),
+        SceneCommand::Layout => {
+            return readback::refused(
+                args["scene"].as_str().unwrap_or_default(),
+                "Query the local shell service for layout after the scene is visible.",
+            );
+        }
         SceneCommand::ToastShow | SceneCommand::ToastHide => {
             let name = args["scene"].as_str().unwrap_or_default();
             let visible = kind == SceneCommand::ToastShow;

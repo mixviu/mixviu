@@ -5,7 +5,10 @@ use crate::view::readback::Readback;
 use egui::{Pos2, Rect, Vec2, emath::TSTransform};
 use std::collections::BTreeSet;
 use tokio::sync::oneshot;
-use viu::scene_layout::{node_filter, rect_json};
+use viu::scene_layout::{bad_layout_argument, node_filter, rect_json};
+
+const MAX_PENDING: usize = 32;
+const FRAME_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct Layouts {
@@ -111,6 +114,17 @@ impl Layouts {
         }
     }
 
+    fn enqueue(&mut self, key: &Key) -> Result<(u64, oneshot::Receiver<Arc<Frame>>), (u8, Value)> {
+        if self.waiting.values().map(BTreeMap::len).sum::<usize>() >= MAX_PENDING {
+            return Err(viu::scene_layout::layout_busy());
+        }
+        let id = self.next;
+        self.next += 1;
+        let (tx, rx) = oneshot::channel();
+        self.waiting.entry(key.clone()).or_default().insert(id, tx);
+        Ok((id, rx))
+    }
+
     fn cancel(&mut self, key: &Key, id: u64) {
         if let Some(waiters) = self.waiting.get_mut(key) {
             waiters.remove(&id);
@@ -155,7 +169,7 @@ pub(super) fn paint(
     state.lock().unwrap().layouts.stage(key, id, frame);
 }
 
-fn refused(scene: &str, hint: &str) -> (u8, Value) {
+pub(super) fn refused(scene: &str, hint: &str) -> (u8, Value) {
     (
         10,
         json!({
@@ -174,7 +188,7 @@ pub(super) async fn query(state: &Shared, args: &Value) -> (u8, Value) {
         );
     };
     let output = match args.get("output") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(Value::String(output)) => Some(output.as_str()),
         _ => {
             return (
@@ -185,7 +199,7 @@ pub(super) async fn query(state: &Shared, args: &Value) -> (u8, Value) {
     };
     let filter = match node_filter(args) {
         Ok(filter) => filter,
-        Err(message) => return (10, json!({"error_code":"BAD_ARGUMENT","message":message})),
+        Err(message) => return bad_layout_argument(message),
     };
     let (key, context, id, rx, hint) = {
         let mut state = state.lock().unwrap();
@@ -220,26 +234,50 @@ pub(super) async fn query(state: &Shared, args: &Value) -> (u8, Value) {
         else {
             return refused(scene, hint);
         };
-        let id = state.layouts.next;
-        state.layouts.next += 1;
-        let (tx, rx) = oneshot::channel();
-        let waiters = state.layouts.waiting.entry(key.clone()).or_default();
-        if waiters.len() >= 32 {
-            return (
-                10,
-                json!({"error_code":"BUSY","message":"Too many pending layout requests"}),
-            );
-        }
-        waiters.insert(id, tx);
+        let (id, rx) = match state.layouts.enqueue(&key) {
+            Ok(waiter) => waiter,
+            Err(reply) => return reply,
+        };
         (key, context, id, rx, hint)
     };
     // A timed repaint uses egui's one-shot path for this context.
     context.request_repaint_after(Duration::from_millis(1));
-    match tokio::time::timeout(Duration::from_millis(100), rx).await {
+    match tokio::time::timeout(FRAME_TIMEOUT, rx).await {
         Ok(Ok(frame)) => (0, frame.reply(filter.as_ref())),
         _ => {
             state.lock().unwrap().layouts.cancel(&key, id);
             refused(scene, hint)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_capture_limit_is_shared_across_surfaces() {
+        let mut layouts = Layouts::default();
+        let top = ("test".into(), "top".into());
+        let right = ("test".into(), "right".into());
+        let toast = ("test".into(), "toast".into());
+        let pending: Vec<_> = (0..MAX_PENDING)
+            .map(|index| layouts.enqueue(if index % 2 == 0 { &top } else { &right }).unwrap())
+            .collect();
+        let (rc, reply) = layouts.enqueue(&toast).err().unwrap();
+        assert_eq!(rc, 10);
+        assert_eq!(reply["error_code"], "BUSY");
+        assert!(reply["hint"].is_string());
+        layouts.cancel(&top, pending[0].0);
+        assert!(layouts.enqueue(&toast).is_ok());
+    }
+
+    #[tokio::test]
+    async fn null_output_is_equivalent_to_omission() {
+        let state = Arc::new(Mutex::new(State::new()));
+        let omitted = query(&state, &json!({"scene":"notes"})).await;
+        let null = query(&state, &json!({"scene":"notes","output":null})).await;
+        assert_eq!(omitted.1["error_code"], "SCENE_NOT_RENDERED");
+        assert_eq!(null, omitted);
     }
 }
