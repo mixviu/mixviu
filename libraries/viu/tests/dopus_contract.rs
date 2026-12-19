@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Existing Mix chooser/raw-name tests moved off the retired app host.
+use serde::de::{Error, IgnoredAny, MapAccess, Visitor};
 use serde_json::json;
 use std::{
+    collections::HashSet,
+    fmt,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -11,6 +14,34 @@ use viu::{
     runtime::{Program, Runtime},
     view::SceneView,
 };
+
+#[test]
+fn contract_has_unique_top_level_keys() {
+    struct UniqueKeys;
+
+    impl<'de> Visitor<'de> for UniqueKeys {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a contract object with unique top-level keys")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            let mut keys = HashSet::new();
+            while let Some((key, _)) = map.next_entry::<String, IgnoredAny>()? {
+                if !keys.insert(key.clone()) {
+                    return Err(A::Error::custom(format!("duplicate top-level key: {key}")));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut parser =
+        serde_json::Deserializer::from_str(include_str!("../../../apps/dopus/contract.json"));
+    serde::Deserializer::deserialize_map(&mut parser, UniqueKeys).unwrap();
+    parser.end().unwrap();
+}
 fn wait(
     runtime: &Runtime,
     jobs: &mut Jobs,

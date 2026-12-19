@@ -3,6 +3,7 @@
 use serde_json::json;
 use std::{
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, mpsc},
     time::Duration,
 };
@@ -13,6 +14,208 @@ fn done(runtime: &Runtime, wakes: &mpsc::Receiver<()>) -> Completion {
     let result = runtime.try_completion().unwrap();
     assert!(result.error.is_none(), "{:?}", result.error);
     result
+}
+
+struct FileOpsBus {
+    reject_start: bool,
+    publications: mpsc::Sender<serde_json::Value>,
+    refuse_first_publish: std::cell::Cell<bool>,
+}
+
+impl mix::BusHandler for FileOpsBus {
+    fn send<'a>(
+        &'a self,
+        target: &'a str,
+        command: &'a str,
+        args: &'a mix::value::Value,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<(i32, mix::value::Value)>> {
+        Box::pin(async move {
+            match (target, command) {
+                ("viu-local", "jobs.start") => Ok(if self.reject_start {
+                    (
+                        10,
+                        viu::runtime::from_json(json!({"error_code":"INVALID_JOB"}))?,
+                    )
+                } else {
+                    (0, mix::value::Value::Nil)
+                }),
+                ("noded", "topic.publish") => {
+                    let args = viu::runtime::to_json(args)?;
+                    assert_eq!(args["name"], "dopus.job.completed");
+                    let frame = args["body"].as_str().unwrap();
+                    let payload = frame
+                        .strip_prefix("---\ncommand: dopus.job.completed\n---\n")
+                        .unwrap();
+                    self.publications
+                        .send(serde_json::from_str(payload).unwrap())
+                        .unwrap();
+                    Ok((
+                        if self.refuse_first_publish.replace(false) {
+                            10
+                        } else {
+                            0
+                        },
+                        mix::value::Value::Nil,
+                    ))
+                }
+                ("viu-local", "native.executed") => Ok((0, mix::value::Value::Nil)),
+                _ => panic!("unexpected Bus call {target} {command}"),
+            }
+        })
+    }
+
+    fn emit<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a mix::value::Value,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn port_exists<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn next_incoming<'a>(
+        &'a self,
+    ) -> mix::evaluator::BusFuture<'a, Option<mix::evaluator::IncomingEvent>> {
+        Box::pin(async { None })
+    }
+}
+
+#[test]
+fn file_job_refusals_and_completion_use_the_dopus_bus_contract() {
+    let fixture = tempfile::tempdir().unwrap();
+    let left = fixture.path().join("left");
+    let right = fixture.path().join("right");
+    std::fs::create_dir(&left).unwrap();
+    std::fs::create_dir(&right).unwrap();
+    std::fs::write(left.join("selected.txt"), "fixture").unwrap();
+    std::fs::write(
+        fixture.path().join("config.conf.mix"),
+        json!({"left":{"path":left,"previews":false},"right":{"path":right,"previews":false}})
+            .to_string(),
+    )
+    .unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
+    let path = root.join("app.mix");
+    let source = format!(
+        "$app_args=nil\n{}\non test.complete\n  $completion=$event.args\n  $completion.tag.owner=viu_context().generation\n  dp_job_completed($completion)\n  dp_job_completed($completion)\n  reply(0,\"{{}}\")\nend\n",
+        std::fs::read_to_string(&path).unwrap()
+    );
+    for reject_start in [true, false] {
+        let (wake, wakes) = mpsc::channel();
+        let (publications, published) = mpsc::channel();
+        let mut runtime = Runtime::new(
+            8,
+            Arc::new(move || {
+                let _ = wake.send(());
+            }),
+            Some(Box::new(move || {
+                Rc::new(FileOpsBus {
+                    reject_start,
+                    publications,
+                    refuse_first_publish: std::cell::Cell::new(true),
+                })
+            })),
+        );
+        runtime
+            .load(viu::runtime::Program {
+                source: source.clone(),
+                path: path.clone(),
+                scene: "file-ops".into(),
+                citizen: "file-ops".into(),
+            })
+            .unwrap();
+        done(&runtime, &wakes);
+        let mut call = |command: &str, args| {
+            runtime.event(command.into(), args).unwrap();
+            done(&runtime, &wakes).reply.unwrap()
+        };
+        call(
+            "dopus.initialise",
+            json!({"profile":fixture.path(),"app_dir":root,"paths":[left,right]}),
+        );
+        let rename = call(
+            "dopus.execute",
+            json!({"id":"file.rename","params":{"from":"selected.txt","pane":"left"}}),
+        );
+        assert_eq!(rename.rc, 0, "{:?}", rename.body);
+        assert!(rename.body["result"].is_null());
+        let dialog = call("dopus.dialog", json!({}));
+        assert_eq!(dialog.body["dialog"]["name"], "selected.txt");
+        call("dopus.dialog", json!({"answer":"cancel"}));
+        let missing = call(
+            "dopus.execute",
+            json!({"id":"file.rename","params":{"from":"missing","name":"selected.txt","pane":"left"}}),
+        );
+        assert_eq!(missing.body["error_code"], "NOT_FOUND");
+        call(
+            "dopus.execute",
+            json!({"id":"selection.first","params":{"pane":"left"}}),
+        );
+        let copy = json!({"id":"file.copy-other-pane","params":{"pane":"left"}});
+        let queued = call("dopus.execute", copy.clone());
+        if reject_start {
+            assert_eq!(queued.rc, 10);
+            assert_eq!(queued.body["error_code"], "JOB_START_FAILED");
+            assert!(
+                queued.body["hint"]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("local Viu job service")
+            );
+            assert_eq!(
+                call("dopus.execute", copy).body["error_code"],
+                "JOB_START_FAILED"
+            );
+            assert!(published.try_recv().is_err());
+            continue;
+        }
+        assert_eq!(queued.rc, 0, "{:?}", queued.body);
+        assert_eq!(call("dopus.execute", copy).body["error_code"], "BUSY");
+        let id = &queued.body["result"]["job"];
+        let sources: Vec<_> = (0..9).map(|i| format!("/source/{i}")).collect();
+        let items: Vec<_> = sources
+            .iter()
+            .map(|path| json!({"path":path,"ok":true}))
+            .collect();
+        let outcome = json!({"op":"copy","sources":sources,"destination":right,"items":items});
+        call(
+            "test.complete",
+            json!({"tag":{"id":id},"rc":0,"body":{"ok":true,"result":outcome}}),
+        );
+        let first = published.try_recv().unwrap();
+        assert_eq!(first["job"], *id);
+        assert_eq!(first["result"]["truncated"], true);
+        assert_eq!(first["result"]["item_count"], 9);
+        assert_eq!(first["result"]["items"], json!(items[..8]));
+        let fallback = published.try_recv().unwrap();
+        assert_eq!(
+            fallback,
+            json!({
+                "job":id,"ok":false,"error_code":"COMPLETION_PUBLISH_FAILED",
+                "hint":{"reason":"Read dopus.job.receipt with this job ID for the operation outcome."}
+            })
+        );
+        assert!(
+            published.try_recv().is_err(),
+            "duplicate completion republished"
+        );
+        let page = call(
+            "dopus.job.receipt",
+            json!({"job":id,"offset":first["result"]["next_offset"]}),
+        );
+        assert_eq!(page.rc, 0);
+        assert_eq!(page.body["ok"], true);
+        assert_eq!(page.body["result"]["items"], json!(items[8..]));
+        assert_eq!(page.body["result"]["sources"], json!(sources[8..]));
+        assert!(page.body["result"]["next_offset"].is_null());
+    }
 }
 
 #[test]

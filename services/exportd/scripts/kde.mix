@@ -58,9 +58,14 @@ end
 -- One whole reconcile: read the values (and the palette, when the look
 -- moved), plan, write the difference. Returns {report, cache}.
 fn reconcile($binding, $ctx, $dry, $cache)
+  $keys = ["appearance.density", "appearance.export_desktop", "appearance.icon_theme",
+    "accessibility.reduced_motion", "accessibility.text_scale", "window.caption_side",
+    "window.controls.maximize", "window.controls.minimize", "window.hint_colour",
+    "shell.panels.top.edge", "shell.panels.top.enabled", "shell.panels.top.gap",
+    "shell.panels.bottom.edge", "shell.panels.bottom.enabled", "shell.panels.bottom.gap"]
   $record = nil
   for $attempt = 1 to 3
-    $got = settings("settings.get", {binding: $binding, view: "values"})
+    $got = settings("settings.get", {binding: $binding, view: "values", keys: $keys})
     $answer = settings("settings.palette", {binding: $binding})
     if $got.incarnation != nil and $got.revision != nil and $got.incarnation == $answer.incarnation and $got.revision == $answer.revision then
       $record = {values: $got, palette: $answer.palette}

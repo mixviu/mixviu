@@ -258,8 +258,8 @@ end
 if $record then write_file($fixtures .. "/cases.json", json_encode($manifest) .. "\n") end
 check(length($models.launcher($apps, "", "", {}).rows) == 500, "launcher cap")
 $data = require($root .. "/share/scenes/lib/data.mix")
-$kept = $data.pinned([{id: "dev.mix.email"}, {id: "firefox"}, {id: "org.mozilla.Thunderbird"}, {id: "xterm"}, {id: "dev.mixx"}, {}])
-check(deep_eq(map($kept, fn($a) = $a.id), ["dev.mix.email", "firefox", "org.mozilla.Thunderbird"]), "pinned keeps MixViu apps, Firefox and Thunderbird only")
+$kept = $data.pinned([{id: "mix.email"}, {id: "firefox"}, {id: "org.mozilla.Thunderbird"}, {id: "xterm"}, {id: "dev.mixx"}, {}])
+check(deep_eq(map($kept, fn($a) = $a.id), ["mix.email", "firefox", "org.mozilla.Thunderbird"]), "pinned keeps MixViu apps, Firefox and Thunderbird only")
 check($data.category_from_node("cat_pinned") == "Pinned", "pinned chip node")
 -- The legacy model captures above stay as the extraction oracle; the live
 -- launcher now renders three tabs and no freedesktop category chip rows.
@@ -631,7 +631,7 @@ check($taskbar.task_action_at($focused_away, {window: 20, generation: 1}, 2).com
 check($taskbar.task_action($focused_away, {window: 20, generation: 1}).command == "comp.window.minimize" and $taskbar.task_action($fresh, $busy.tasks[0]).workspace == nil, "the two-argument task_action user copies call is unchanged")
 -- Bring here: the lost terminal case (other workspace, off screen).
 $usable = {x: 0, y: 36, width: 1536, height: 776}
-$lost = window_row(79, 110, 2, "Terminal", "dev.mix.term", false, false)
+$lost = window_row(79, 110, 2, "Terminal", "mix.term", false, false)
 $lost.output = "o_x"
 $lost.window_x = -286
 $lost.window_y = 825
@@ -890,7 +890,7 @@ check($net_lib.popup_open({scenes: [{name: "calendar", open: true}, {name: "netw
 check($net_lib.popup_open({scenes: [{name: "network", open: true}]}, "network") == true, "our popup open")
 check($net_lib.popup_open({}, "network") == nil and $net_lib.popup_open("x", "network") == nil, "an unreadable inventory is nil (treated as closed)")
 $net_behaviour = read_file($net_dir .. "/behaviour.mix")
-check(contains($net_behaviour, "subscribe(\"scenes.changed\")") and contains($net_behaviour, "$n.popup_open("), "the behaviour re-reads on open")
+check(contains($net_behaviour, "subscribe($r.scenes_topic($ctx))") and contains($net_behaviour, "$r.popup_event("), "the behaviour re-reads on open")
 
 
 $net_snap = {

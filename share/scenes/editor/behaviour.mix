@@ -317,7 +317,7 @@ on bus.connected
 end
 
 -- ── init: subscribe before the first snapshot ───────────────────────────
-subscribe("scenes.changed")
+subscribe($r.scenes_topic($ctx))
 subscribe($ctx.host .. ".panel.changed")
 subscribe($NODED .. ".props.changed")
 $state.data.services = registered() ?? []
