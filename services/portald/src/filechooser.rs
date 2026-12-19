@@ -172,7 +172,10 @@ fn has_provider(names: &Json) -> Option<bool> {
     Some(names.as_array()?.iter().any(|name| name == "files"))
 }
 
-async fn recover_provider(mut read: impl AsyncFnMut() -> Option<bool>) -> Option<bool> {
+async fn recover_provider<F>(mut read: impl FnMut() -> F) -> Option<bool>
+where
+    F: std::future::Future<Output = Option<bool>>,
+{
     if let Some(present) = read().await {
         return Some(present);
     }

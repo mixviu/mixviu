@@ -56,12 +56,12 @@ async fn provider_snapshot_retries_once_with_backoff() {
         let mut answers = answers.into_iter();
         let started = tokio::time::Instant::now();
         let mut attempts = 0;
-        let result = recover_provider(async || {
+        let result = recover_provider(|| {
             if attempts == 1 {
                 assert!(started.elapsed() >= Duration::from_millis(250));
             }
             attempts += 1;
-            answers.next().expect("at most two reads")
+            std::future::ready(answers.next().expect("at most two reads"))
         })
         .await;
         assert_eq!(result, expected);
