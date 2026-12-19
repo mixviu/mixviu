@@ -293,6 +293,13 @@ mod focus_ring_tests {
         ));
         assert!(!lone_selection(&json!({"selected_keys":["a","b"]}), &rows));
         // Value equality, not JSON text: -0.0 and 0.0 are the same key.
+        // Mixed key types take the exact fallback; a string never matches a
+        // number key.
+        assert!(lone_selection(&json!({"selected_keys":["a",7]}), &rows));
+        assert!(!lone_selection(
+            &json!({"selected_keys":["1"]}),
+            &[json!({"key":1})]
+        ));
         let zero = vec![json!({"key":0.0})];
         assert!(lone_selection(&json!({"selected_keys":[-0.0]}), &zero));
     }
@@ -977,16 +984,22 @@ pub fn validate(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether exactly one row is painted as selected. It uses `selected` itself,
-/// so stale or filtered-out keys never count, and it stops at the second
-/// match. The caller runs it only for a focused selected row in the active
-/// table, so it costs nothing on most frames.
+/// Whether exactly one row in the list would be painted as selected (rows
+/// scrolled out of view count too), with the same equality as `selected`, so
+/// stale or filtered-out keys never count; it stops at the second match. The
+/// caller runs it only for a focused selected row in the active table. When
+/// every selected key is a string, a borrowed set makes each row O(1): a
+/// string `Value` never equals a non-string one, so this is exactly
+/// `selected`. Other keys fall back to `selected` row by row.
 fn lone_selection(value: &Value, rows: &[Value]) -> bool {
-    rows.iter()
-        .filter(|row| selected(value, row))
-        .take(2)
-        .count()
-        == 1
+    let keys = value.get("selected_keys").and_then(Value::as_array);
+    let strings: Option<std::collections::HashSet<&str>> =
+        keys.and_then(|keys| keys.iter().map(Value::as_str).collect());
+    let matches = |row: &&Value| match &strings {
+        Some(set) => row["key"].as_str().is_some_and(|key| set.contains(key)),
+        None => selected(value, row),
+    };
+    rows.iter().filter(matches).take(2).count() == 1
 }
 
 /// Whether the keyboard focus ring is drawn on a row. Only the active table
