@@ -48,7 +48,7 @@ on session.start
 end
 on session.read
   if $state==nil then return end
-  $causes=$event.args.causes
+  $causes=filter($event.args.causes,fn($cause)=$cause!="initial_connection" or len($state.unsubscribed)>0)
   if any($causes,fn($cause)=$cause!="retry") then $state.failures=0 end
   if len($causes)>0 or any(values($event.args.hints),fn($hint)=$session.session_needs_read($state,$hint)) then
     $state=session_read($state)

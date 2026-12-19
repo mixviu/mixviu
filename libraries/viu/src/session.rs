@@ -172,7 +172,10 @@ impl Session {
                 .is_some_and(|services| services.iter().any(|service| service == "settingsd"))
         };
         match topic {
-            "bus.connected" => self.causes.insert("reconnect"),
+            // The native bridge's first connection already unblocks the
+            // bootstrap subscriptions. Only a later generation forces a read.
+            "bus.connected" if body["generation"].is_number() => self.causes.insert("reconnect"),
+            "bus.connected" => self.causes.insert("initial_connection"),
             "theme.changed" => self.causes.insert("theme"),
             "noded.props.changed"
                 if body["path"] == "services.registered"
@@ -367,6 +370,7 @@ mod tests {
                 }
                 assert!(session.deadline().is_none());
             };
+            session.hint("bus.connected", &json!({"service":app}));
             settle(&mut session);
             let snapshot = &session.snapshot["state"]["values"];
             if let Some(refused) = refused {
@@ -416,6 +420,9 @@ mod tests {
             );
             settle(&mut session);
             assert_eq!(requests.lock().unwrap().len(), 2 * count);
+            session.hint("bus.connected", &json!({"service":app,"generation":2}));
+            settle(&mut session);
+            assert_eq!(requests.lock().unwrap().len(), 3 * count);
         }
     }
 
