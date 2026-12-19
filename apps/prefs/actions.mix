@@ -5,8 +5,63 @@ $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $session=require("../../libraries/viu/mix/session.mix")
 $n=require("navigation.mix")
 $email=require("email.mix")
+$io=require("../../libraries/viu/mix/action-io.mix")
 $registry=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $menu_template=json_parse(read_file(path_join(dirname(script_path()),"menus.json")))
+$direct_args={
+  "page.open":{
+    page:$io.arg("string",true,"Page ID from prefs.pages."),
+    row:$io.arg("string",false,"Row ID from prefs.page to bring into view, opening its drawer if needed.")
+  },
+  set:{
+    key:$io.arg("string",true,"Settings key of a control listed by prefs.page."),
+    value:$io.arg("any",true,"New value for the control. Null resets it.")
+  },
+  item:{
+    source:$io.arg("string",true,"Live source from prefs.page."),
+    id:$io.arg("string",true,"ID of the item."),
+    action:$io.arg("string",true,"One of the item's listed actions.")
+  },
+  "appearance.set":{}
+}
+for $axis in keys($look.paths)
+  $type=if contains(["density","text_scale"],$axis) then "number"
+    elif $axis=="reduced_motion" then "boolean"
+    elif contains(["font_family","mono_family"],$axis) then "string or null"
+    else "string" end
+  $meaning=if $axis=="density" then "Density from 0.5 to 2, mapped to the nearest density step."
+    elif $axis=="text_scale" then "Text scale from 0.5 to 3."
+    else "New value for "..$look.paths[$axis].." from settings.describe." end
+  $direct_args["appearance.set"][$axis]=$io.arg($type,false,$meaning)
+end
+$direct_examples={
+  "page.open":{page:"appearance",row:"density"},
+  set:{key:"appearance.mode",value:"dark"},
+  item:{source:"wifi.visible",id:"example-network",action:"connect"},
+  "appearance.set":{mode:"dark"}
+}
+fn execute_hint($s,$id)
+  $direct=type($id)=="string" and has_key($direct_args,$id)
+  if not $direct and not any($registry,fn($a)=$a.id==$id) then
+    return {command:"prefs.actions",body:{},reason:"Choose an action id from prefs.actions"}
+  end
+  $reason=if $direct then "Accepted arguments are "..join(keys($direct_args[$id]),", ") else "This action takes no arguments" end
+  $example={command:"prefs.execute",body:{id:$id}}
+  if $direct then $example.body.params=$direct_examples[$id] end
+  if $s.quitting then
+    return {command:"prefs.actions",body:{},reason:"Reopen Preferences before retrying. "..$reason,example:$example}
+  end
+  if $s.ui.dialog!=nil then
+    return {command:"prefs.dialog",body:{answer:"cancel"},reason:"Close the open dialog before retrying. "..$reason,example:$example}
+  end
+  if $id=="appearance.set" and $s.look.current==nil then
+    return {command:"prefs.refresh",body:{},reason:"Refresh, then check prefs.actions until appearance.set is enabled. "..$reason,example:$example}
+  end
+  if $id=="item" then
+    return {command:"prefs.page",body:{},reason:"Use the page's live item source, id and listed action when available. "..$reason,example:$example}
+  end
+  return merge($example,{reason:$reason})
+end
 fn theme_choice($s)
   return {scheme:$s.ui.theme_scheme,mode:$s.ui.theme_mode,style:$s.ui.theme_style,decorations:$s.ui.theme_decorations,caption_side:$s.ui.theme_captions}
 end
@@ -106,6 +161,21 @@ fn action_list($s)
   return {actions:$out}
 end
 fn binding_defaults() return $registry end
+fn appearance_blocked($s)
+  if $s.look.current==nil then return "The session appearance has not been read yet" end
+  if $s.ui.dialog!=nil or $s.quitting then return "busy" end
+  return nil
+end
+fn bus_actions($s)
+  $rows=action_list($s).actions
+  $blocked=appearance_blocked($s)
+  push($rows,{id:"appearance.set",label:"Set session appearance",enabled:$blocked==nil,reason:$blocked})
+  for $i=0 to len($rows)-1
+    $id=$rows[$i].id
+    if has_key($direct_args,$id) then $rows[$i]=$io.row($rows[$i],$direct_args[$id],{command:"prefs."..$id}) end
+  end
+  return {actions:$rows}
+end
 fn described_surface($s,$surface)
   $commands=[]
   for $command in $surface.commands

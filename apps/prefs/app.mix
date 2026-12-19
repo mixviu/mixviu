@@ -108,6 +108,29 @@ end
 fn execute_prefs($s,$id,$params)
   return execute_origin($s,$id,$params,"bus")
 end
+fn execute_direct($s,$id,$params)
+  try
+    if $id=="appearance.set" then
+      $blocked=$actions.appearance_blocked($s)
+      if $blocked!=nil then
+        if $s.look.current==nil then raise("NOT_READY",$blocked) end
+        raise("BUSY",$nav.text_for("busy"))
+      end
+      $s.look=$look.edit($s.look,$params)
+      $s=pump_look($s);publish_prefs($s)
+      reply(0,json_encode($look.view($s)))
+    else
+      $s=execute_prefs($s,$id,$params)
+      if $id!="item" then publish_prefs($s) end
+      reply(0,json_encode({executed:$id,result:$pages.action_result($s,$id,$params)}))
+    end
+  catch $message,$error
+    $code=$error.code
+    if $id!="appearance.set" and ($code=="FAILED" or ($id=="set" and not contains(["ARGUMENT","DISABLED"],$code))) then $code="REFUSED" end
+    reply(10,json_encode({error_code:$code,message:$message,hint:$actions.execute_hint($s,$id)}))
+  end
+  return $s
+end
 fn execute_origin($s,$id,$params,$origin)
   if not any($actions.registry,fn($a)=$a.id==$id) then raise("UNKNOWN_ACTION",$nav.text_for("unknown-action")) end
   if not $actions.enabled($s,$id) then raise("DISABLED",$nav.text_for("command-disabled")) end
@@ -298,7 +321,7 @@ on viu.tick
   if not $state.subscribed then
     for $prefix in ["wallpaper","appearance","window","shell.panels","workspaces","displays","sound","power","input","keymaps","apps_default","apps_startup","xwayland","agent_seat","time","region","accessibility","terminal","email","ced","apps","tune","state"] subscribe("settingsd.desktop.keys.default."..$prefix) end
     subscribe("settingsd.desktop.look.default")
-    subscribe("scenes.changed")
+    subscribe($panel.topic())
     $state=$panel.refresh($state)
     $state.subscribed=true
   end
@@ -327,18 +350,25 @@ on app.describe
   reply(0,json_encode($actions.described_surface($state,$bus_surface)))
 end
 on prefs.actions
-  reply(0,json_encode($actions.action_list($state)))
+  reply(0,json_encode($actions.bus_actions($state)))
 end
 on prefs.execute
   try
-    $pages.check_params($event.args,["id"],["id"])
+    $pages.check_params($event.args,["id","params"],["id"])
     if type($event.args.id)!="string" then raise("ARGUMENT","id must be a command id string") end
-    if contains(["page.open","set","item"],$event.args.id) then raise("DISABLED",$nav.text_for("command-disabled")) end
-    $state=execute_prefs($state,$event.args.id,$event.args.params ?? {});publish_prefs($state)
-    $body={executed:$event.args.id}
-    if $event.args.params!=nil then $body.result=$pages.action_result($state,$event.args.id,$event.args.params) end
-    reply(0,json_encode($body))
-  catch $message, $error reply(10,json_encode({error_code:$error.code,message:$message})) end
+    $id=$event.args.id
+    $direct=has_key($actions.direct_args,$id)
+    if not $direct and not any($actions.registry,fn($a)=$a.id==$id) then raise("UNKNOWN_ACTION",$nav.text_for("unknown-action")) end
+    $params=$event.args.params ?? {}
+    if type($params)!="map" then raise("ARGUMENT","params must be an object") end
+    if $direct then $state=execute_direct($state,$id,$params);return end
+    if len(keys($params))>0 then raise("ARGUMENT",$id.." takes no parameters; see prefs.actions") end
+    $state=execute_prefs($state,$id,$params);publish_prefs($state)
+    reply(0,json_encode({executed:$id}))
+  catch $message, $error
+    $id=if type($event.args)=="map" then $event.args.id else nil end
+    reply(10,json_encode({error_code:$error.code,message:$message,hint:$actions.execute_hint($state,$id)}))
+  end
 end
 on prefs.show
   try
@@ -430,12 +460,7 @@ on prefs.appearance
   reply(0,json_encode($look.view($state)))
 end
 on prefs.appearance.set
-  try
-    if $state.ui.dialog!=nil or $state.quitting then raise("BUSY",$nav.text_for("busy")) end
-    $state.look=$look.edit($state.look,$event.args)
-    $state=pump_look($state);publish_prefs($state)
-    reply(0,json_encode($look.view($state)))
-  catch $message, $error reply(10,json_encode({error_code:$error.code,message:$message})) end
+  $state=execute_direct($state,"appearance.set",$event.args)
 end
 on prefs.refresh
   $state.dirty=false
@@ -473,25 +498,16 @@ on prefs.page
   catch $message, $error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on prefs.page.open
-  try
-    $state=execute_prefs($state,"page.open",$event.args);publish_prefs($state)
-    reply(0,json_encode({executed:"page.open",result:$pages.action_result($state,"page.open",$event.args)}))
-  catch $message, $error reply(10,json_encode({error_code:if $error.code=="FAILED" then "REFUSED" else $error.code end,message:$message})) end
+  $state=execute_direct($state,"page.open",$event.args)
 end
 on prefs.registry.select
   $state=$core.choose($state,$event.args.key);publish_prefs($state);reply(0,"{}")
 end
 on prefs.set
-  try
-    $state=execute_prefs($state,"set",$event.args);publish_prefs($state)
-    reply(0,json_encode({executed:"set",result:$pages.action_result($state,"set",$event.args)}))
-  catch $message, $error reply(10,json_encode({error_code:if $error.code=="ARGUMENT" or $error.code=="DISABLED" then $error.code else "REFUSED" end,message:$message})) end
+  $state=execute_direct($state,"set",$event.args)
 end
 on prefs.item
-  try
-    $state=execute_prefs($state,"item",$event.args)
-    reply(0,json_encode({executed:"item",result:$pages.action_result($state,"item",$event.args)}))
-  catch $message, $error reply(10,json_encode({error_code:if $error.code=="FAILED" then "REFUSED" else $error.code end,message:$message})) end
+  $state=execute_direct($state,"item",$event.args)
 end
 on prefs.reset
   $state=set_prefs($state,$event.args.key,nil);publish_prefs($state);reply(0,json_encode({accepted:true}))
@@ -862,7 +878,14 @@ on bus.connected
   $state.connected=true;$state=$panel.refresh($state);$state=hint_prefs($state)
 end
 on scenes.changed
-  $state=$panel.hint($state)
+  $change=$event.args ?? {}
+  if $event.headers.gap=="true" or $change.delta!=true then
+    $state=$panel.hint($state)
+  else
+    $before=$state.panel
+    $state=$panel.delta($state,$change)
+    if not deep_eq($before,$state.panel) then publish_prefs($state) end
+  end
 end
 on bus.disconnected
   $state.connected=false;$state.stale=true;$state.needs_read=true;publish_prefs($state)

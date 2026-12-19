@@ -87,7 +87,7 @@ pub fn builder(
         return builder;
     }
     let state = shared(ctx, app);
-    let app_id = format!("dev.mix.{app}.{name}");
+    let app_id = format!("mix.{app}.{name}");
     let mut windows = state.lock().unwrap_or_else(|e| e.into_inner());
     let frame = windows.frames.entry(name.into()).or_default().clone();
     #[cfg(not(test))]

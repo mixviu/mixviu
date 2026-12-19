@@ -3,6 +3,7 @@
 -- Transient Bus citizen: apps@ ExecStartPost runs it once per session.
 -- The readiness subscription exists only until all required ports register.
 $startup = require("lib/startup.mix")
+$apps = require("lib/apps.mix")
 $runtime = env("XDG_RUNTIME_DIR")
 if $runtime == "" then raise("STARTUP", "XDG_RUNTIME_DIR is required") end
 $marker = $runtime .. "/apps-startup.done"
@@ -17,7 +18,13 @@ on noded
   if not all(["comp", "apps", "settingsd"], fn($name) = contains($ports, $name)) then return end
   unsubscribe("world.noded")
   try
-  $read = rpc("settingsd", "settings.get", {binding: {instance: hostname(), profile: "default"}, view: "values"})
+    $migrated = $apps.migrate_mimeapps()
+    if len($migrated) > 0 then print("apps-startup: migrated " .. join($migrated, ", ")) end
+  catch $why
+    eprint("apps-startup: MIME migration: " .. $why)
+  end
+  try
+    $read = rpc("settingsd", "settings.get", {binding: {instance: hostname(), profile: "default"}, view: "values", prefix: "apps_startup"})
   if $read.rc != 0 then eprint("apps-startup: settings unavailable");exit(1) end
   -- viud clears its desktop runtime directory on each new session. Keep the
   -- marker on apps service restarts and scene reloads; never replay a batch.

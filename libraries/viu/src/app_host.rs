@@ -2435,7 +2435,7 @@ fn create_with_theme(
                     .as_ref()
                     .and_then(|s| s["app_id"].as_str())
                     .map(str::to_owned)
-                    .unwrap_or_else(|| format!("mixviu.{service}")),
+                    .unwrap_or_else(|| format!("mix.{service}")),
                 bundle.launch["comp"].as_str().unwrap_or("comp").to_owned(),
             );
         }

@@ -521,7 +521,12 @@ The host stages its store and seats and commits only when every load succeeds.
 Any preflight or batch refusal leaves every dependent on last-good; restarting
 behaviours happens after that commit. Runtime behaviour faults are separate
 from revision acceptance and still use the existing crash/restart path.
-The furniture host consumes `scenes.changed` and draws a marked error strip
+The loader publishes non-retained `scenes.changed` deltas. Each event has
+`instance`, `revision` and `delta: true`. Entries in `scenes` carry a name
+and the changed inventory fields. `removed` contains scene names that left
+the inventory. A render revision alone does not change the inventory.
+`scenes.list {names?, fields?}` returns a scoped snapshot for initialisation
+and recovery. The furniture host consumes the diagnostic changes and draws a marked error strip
 over last-good content. Clicking opens `scenes.editor.open {scene}`. Successful
 reload clears it. The strip does not change the accepted scene layout.
 (`engines/viud/scripts/lib/scenes_io.mix:81`,

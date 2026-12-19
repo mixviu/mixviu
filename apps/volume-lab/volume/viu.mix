@@ -52,8 +52,14 @@ fn refresh()
 end
 
 -- Opening the popup re-reads too, and clears the last error line.
+fn read_open()
+  $snapshot = $r.call($ctx.loader, "scenes.list", {names:[$ctx.name],fields:["open"]})
+  return $snapshot.ok ? $n.popup_open($snapshot.value, $ctx.name) : nil
+end
+
 on scenes.changed
-  $open = $n.popup_open($r.event_args($event), $ctx.name) ?? false
+  $open = $event.headers.gap == "true" ? read_open() : $n.popup_open($r.event_args($event), $ctx.name)
+  if $open == nil then return end
   if $open and not $state.open then
     $state.note = ""
     schedule()
@@ -239,10 +245,12 @@ on bus.connected
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
+  $state.open = read_open() ?? $state.open
   schedule()
 end
 
 $ready = $r.ready($ctx)
 if not $ready.ok then raise("SCENE_READY", json_encode($ready.value)) end
 $state.ready = true
+$state.open = read_open() ?? $state.open
 refresh()

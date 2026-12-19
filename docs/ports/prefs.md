@@ -595,8 +595,9 @@ reported unavailable. Position defaults to the shipped bottom edge.
 Panel moves store edge in the scene settings.conf.mix, alongside task scope;
 enablement remains in the loader state. Position edits leave template code
 and its digest untouched. Reset carries user settings into the new copy.
-Preferences refreshes from inventory on entry, reconnect and scenes.changed,
-including scene-side edits and changes made while the panel is disabled.
+Preferences reads the panel's fields on entry and reconnect. It applies
+`scenes.changed` deltas for scene-side edits and changes made while the panel
+is disabled.
 
 High contrast overrides chrome after scheme and accent resolution. Body
 surfaces and ink use opaque black/white endpoints; action fills retain a

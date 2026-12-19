@@ -48,7 +48,7 @@ end
 try
   chmod($tmp, 0o711)
   mkdir($tmp .. "/data/applications", {parents:true})
-  for $id in ["one", "two", "dev.mix.term", "broken"]
+  for $id in ["one", "two", "mix.term", "broken"]
     $exec = $id == "broken" ? $tmp .. "/no-such-executable" : "/usr/bin/true"
     write_file($tmp .. "/data/applications/" .. $id .. ".desktop",
       "[Desktop Entry]\nType=Application\nName=" .. $id .. "\nExec=" .. $exec .. "\nCategories=Utility;\n")
@@ -70,7 +70,7 @@ try
   check(rpc("apps.launch", {id:"two"}).rc == 0, "LAUNCH succeeds")
   check(json_parse(read_file($path)).two == listed("two").last_used, "LAUNCH uses same recording path")
   check(rpc("apps.start", {id:"mixviu.term"}).rc == 0, "compatibility alias starts")
-  check(listed("dev.mix.term").last_used != nil, "resolved desktop id receives recency")
+  check(listed("mix.term").last_used != nil, "resolved desktop id receives recency")
   $saved = read_file($path)
   for $request in [{id:"missing"}, {id:"broken"}, {id:1}]
     check(rpc("apps.start", $request).rc != 0, "failed launch refused")

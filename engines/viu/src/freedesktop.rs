@@ -952,7 +952,12 @@ mod tests {
             "symbolic",
         );
         let lookup = scratch.lookup("hicolor");
-        for id in ["dev.mixos.prefs", "dev.mix.prefs"] {
+        for id in [
+            "dev.mixos.prefs",
+            "dev.mix.prefs",
+            "mixviu.prefs-mix",
+            "mix.prefs",
+        ] {
             assert_eq!(
                 lookup.find(id, 24),
                 Some(
@@ -980,7 +985,7 @@ mod tests {
             scratch.write(&format!("icons/hicolor/scalable/apps/{id}.svg"), "svg");
         }
         let lookup = scratch.lookup("hicolor");
-        for id in ["dev.mix.ced", "dev.mix.term", "dev.mix.gallery.native"] {
+        for id in ["mix.ced", "mix.term", "mix.gallery.native"] {
             assert!(lookup.application_icon(id).is_none());
             assert!(lookup.find(id, 24).is_none());
         }

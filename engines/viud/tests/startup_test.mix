@@ -8,13 +8,19 @@ $pids=[];$bus=nil
 try
   $bus=$pb.start({dir:$tmp.."/bus",name:"startup-test",noded:$noded})
   $values={"apps_startup.entries":["org.example.Term.desktop","mail.desktop","firefox.desktop","firefox.desktop"],"apps_startup.place.org.example.Term.desktop":{workspace:1,placement:"maximized"},"apps_startup.place.firefox.desktop":{workspace:4,placement:"maximized"}}
-  $client=merge($pb.client_env($bus),{STARTUP_TEST_LOG:$tmp.."/calls",STARTUP_TEST_VALUES:json_encode($values),XDG_RUNTIME_DIR:$tmp})
+  $data = $tmp .. "/share"
+  mkdir($data .. "/applications", {parents:true})
+  write_file($data .. "/applications/mix.dopus.desktop", "[Desktop Entry]\nType=Application\n")
+  $client=merge($pb.client_env($bus),{STARTUP_TEST_LOG:$tmp.."/calls",STARTUP_TEST_VALUES:json_encode($values),XDG_RUNTIME_DIR:$tmp,XDG_CONFIG_HOME:$tmp,XDG_DATA_HOME:$data,XDG_DATA_DIRS:$data})
+  $mime = $tmp .. "/mimeapps.list"
+  write_file($mime, "[Default Applications]\ninode/directory=dev.mix.dopus.desktop;\n")
   for $name in ["apps","comp","settingsd"]
     push($pids,spawn([$mix,"--serve",$root.."/engines/viud/tests/fixtures/startup_ports.mix","--name",$name],{env:$client,stdout:{file:$tmp.."/"..$name..".log"},stderr:"stdout"}))
   end
   $argv=[$mix,"--serve",$root.."/engines/viud/scripts/startup.mix","--name","apps-startup"]
   $r=run_argv($argv,{env:$client,timeout:4})
   if not $r.ok then raise("STARTUP_TEST",json_encode($r)) end
+  if read_file($mime) != "[Default Applications]\ninode/directory=mix.dopus.desktop;\n" then raise("STARTUP_TEST","MIME associations were not migrated") end
   $calls=map(filter(split(read_file($tmp.."/calls"),"\n"),fn($s)=$s!=""),fn($s)=json_parse($s))
   if len($calls)!=3 or $calls[0].command!="windows" then raise("STARTUP_TEST","one window snapshot then two launches") end
   if not deep_eq($calls[1].body,{id:"org.example.Term.desktop",place:{workspace:1,placement:"maximized"}}) or not deep_eq($calls[2].body,{id:"firefox.desktop",place:{workspace:4,placement:"maximized"}}) then raise("STARTUP_TEST","order, placement, running skip or duplicate skip") end

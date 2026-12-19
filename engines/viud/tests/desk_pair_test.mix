@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $pair=require("../scripts/lib/desk_pair.mix")
 $calls=[];$launches=[];$fail=false
-$term={id:1,generation:3,app_id:"mixviu.term",pid:11,focused:true,workspace:2,output:"example-output"}
-$ced={id:2,generation:4,app_id:"mixviu.ced",pid:22,focused:false,workspace:1,output:"example-output"}
+$term={id:1,generation:3,app_id:"mix.term",pid:11,focused:true,workspace:2,output:"example-output"}
+$ced={id:2,generation:4,app_id:"mix.ced",pid:22,focused:false,workspace:1,output:"example-output"}
 $windows=[$term,$ced]
 fn check($ok,$why) if not $ok then raise("TEST",$why) end end
 fn rpc($cmd,$body)
@@ -27,7 +27,7 @@ check($calls[len($calls)-1].command=="comp.window.focus" and $calls[len($calls)-
 check(any($calls,fn($c)=$c.command=="comp.window.send_to_workspace" and $c.body.index==2),"move reused Ced to current workspace")
 $windows=[$term];$calls=[]
 $r=$pair.pair(fn($c,$b)=rpc($c,$b),fn($q)=launch($q))
-check(len($launches)==1 and $launches[0].id=="mixviu.ced","launch only missing Ced")
+check(len($launches)==1 and $launches[0].id=="mix.ced","launch only missing Ced")
 check(any($calls,fn($c)=$c.command=="comp.window.wait" and $c.body.match.pid==22),"await launched instance registration")
 $fail=true;$refused=false
 try $r=$pair.pair(fn($c,$b)=rpc($c,$b),fn($q)=launch($q)) catch $why $refused=true end
