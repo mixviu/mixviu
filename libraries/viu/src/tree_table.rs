@@ -1284,7 +1284,10 @@ pub(crate) fn draw(
                     let ink = toolkit::chrome::Chrome::of(ui.ctx()).palette.menu_highlight_text;
                     painter.rect_stroke(rect.shrink(1.0),2.0,egui::Stroke::new(1.5,ink),egui::StrokeKind::Inside);
                 }
-                if focused(value,row)&&value["active"]==true{
+                // A selected row is already marked by its fill; the focus ring
+                // shows only where focus sits on an unselected row (Mark,
+                // 2026-12-19: the ring on the selected row was overkill).
+                if !is_selected&&focused(value,row)&&value["active"]==true{
                     collection::focus(ui, rect, design::collection::ROW_RADIUS);
                 }
                 let mut tx=rect.left()+metrics.pad+number(row,"depth",0.0)*metrics.icon;
