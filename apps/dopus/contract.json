@@ -36,6 +36,7 @@
     }
   },
   "file_operation_replies": {
+    "enabled": "Action availability for the active pane without parameters. An explicit pane or rename source may change availability.",
     "outcome": "{op, sources: [path], destination?, items: [{path, to?, ok, error?: {error_code, message, hint}}]}",
     "operations": "op is copy, move, delete, rename or mkdir. Paths are absolute and file URI tokens preserve non-UTF-8 names. Destination is the other pane directory for copy and move, the final path for mkdir and rename, and absent for delete. mkdir has no sources. An empty items list on failure means no item outcomes were recorded.",
     "queued": "{job, queued: true}",

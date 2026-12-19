@@ -87,8 +87,7 @@ fn dp_go($s,$index,$path,$activate=true)
 end
 fn dp_start_operation($s,$operation)
   if $s.busy then raise("BUSY","Another file operation is still running") end
-  $s.next_token=$s.next_token+1
-  $id="file-"..to_string($s.next_token)
+  $id="file-"..uuid()
   $path=$s.app_dir.."/operation-job.mix"
   send "viu-local" "jobs.start" id=$id owner=$s.owner path=$path source=read_file($path) command="job.run" args=$operation
   if $rc!=0 then raise("BUSY",to_string($result)) end
