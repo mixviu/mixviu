@@ -733,7 +733,8 @@ pub(crate) fn read_optional() -> mix::evaluator::ExtFn {
                         .map(|path| path.iter().map(String::as_str).collect())
                         .collect();
                     let paths: Vec<&[&str]> = keys.iter().map(Vec::as_slice).collect();
-                    let data = mix::parse_data_paths(&text, &paths)?;
+                    let data = mix::parse_data_paths(&text, &paths)
+                        .map_err(|error| fail(error.to_string()))?;
                     return Ok(Value::map(
                         [("found".into(), Value::Bool(true)), ("value".into(), data)]
                             .into_iter()
