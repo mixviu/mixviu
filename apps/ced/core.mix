@@ -9,6 +9,57 @@ fn current($s)
   if len($s.tabs)==0 then raise("EMPTY","Open a document first") end
   return $s.tabs[$s.active]
 end
+fn remember_launch_focus($s)
+  if $s.restore_selection!=nil then $s.restore_selection=delete($s.restore_selection,$s.last_open) end
+  if not $s.session_loaded or len(keys($s.restore))>0 then $s.launch_focus=$s.last_open end
+  return $s
+end
+fn select_tab($s,$index)
+  $s.active=$index
+  if not $s.session_loaded or len(keys($s.restore))>0 or $s.launch_focus!=nil then
+    -- While set, restored tabs attach in the background. Its keys are
+    -- superseded launch documents that may still attach after restore drains.
+    $s.restore_selection=$s.restore_selection ?? {}
+    if $s.launch_focus!=nil and not any($s.tabs,fn($t)=$t.document==$s.launch_focus) then
+      $s.restore_selection[$s.launch_focus]=true
+    end
+    $s.restore_active=nil;$s.launch_focus=nil
+  end
+  return $s
+end
+fn opened_tab($s,$t)
+  $focus=$t.document
+  $restore_in_background=$s.restore[$t.document]!=nil and ($s.launch_focus!=nil or $s.restore_selection!=nil)
+  $launch_in_background=$s.restore_selection!=nil and $s.restore_selection[$t.document]
+  if ($restore_in_background or $launch_in_background) and $s.launch_focus!=$t.document and len($s.tabs)>0 then
+    $focus=current($s).document
+  end
+  if $launch_in_background then $s.restore_selection=delete($s.restore_selection,$t.document) end
+  $s.tabs=sort_by(concat($s.tabs,[$t]),fn($tab)=to_number($tab.document))
+  for $i=0 to len($s.tabs)-1
+    if $s.tabs[$i].document==$focus then $s.active=$i;break end
+  end
+  return $s
+end
+fn closed_tab($s,$document)
+  $s.tabs=filter($s.tabs,fn($t)=$t.document!=$document);$s.active=0
+  $s.restore=delete($s.restore,$document)
+  if $s.launch_focus==$document then $s.launch_focus=nil end
+  return $s
+end
+fn finish_restore($s)
+  if not $s.session_loaded or len(keys($s.restore))>0 then return $s end
+  if $s.restore_selection!=nil and len(keys($s.restore_selection))==0 then $s.restore_selection=nil end
+  if $s.restore_active!=nil then
+    $s.active=min(max(0,$s.restore_active),max(0,len($s.tabs)-1));$s.restore_active=nil
+  end
+  if $s.launch_focus!=nil then
+    for $i=0 to len($s.tabs)-1
+      if $s.tabs[$i].document==$s.launch_focus then $s.active=$i;$s.launch_focus=nil;break end
+    end
+  end
+  return $s
+end
 fn open_location($raw)
   $path=$raw;$position=nil
   if not exists($path) then
@@ -74,17 +125,7 @@ fn refresh_tabs($s)
       $v=viu_document("restore-view",$t.document,$s.restore[$t.document]);$s.restore=delete($s.restore,$t.document)
     end
   end
-  if len(keys($s.restore))==0 and $s.restore_active!=nil then
-    $s.active=min(max(0,$s.restore_active),max(0,len($s.tabs)-1));$s.restore_active=nil
-  end
-  if $s.launch_focus!=nil and $s.session_loaded and len(keys($s.restore))==0 then
-    -- Compare against a copy: clearing launch_focus mid-loop would make an
-    -- unsaved tab (path nil) match on the next iteration.
-    $focus=$s.launch_focus
-    for $i=0 to len($s.tabs)-1
-      if $s.tabs[$i].path==$focus then $s.active=$i;$s.launch_focus=nil;break end
-    end
-  end
+  $s=finish_restore($s)
   $s.busy=any($s.tabs,fn($t)=$t.phase!="live" or not $t.idle) or len($s.running)>0 or len($s.queue)>0
   return $s
 end
