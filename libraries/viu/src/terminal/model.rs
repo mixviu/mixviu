@@ -2528,9 +2528,11 @@ mod tests {
             };
             let wakes = Arc::new(AtomicUsize::new(0));
             let counter = wakes.clone();
+            // Wake first, then count: a test that sees the count move knows
+            // the frontend wake has already been delivered.
             terminal.set_wake(Arc::new(move || {
-                counter.fetch_add(1, AtomicOrdering::SeqCst);
                 wake();
+                counter.fetch_add(1, AtomicOrdering::SeqCst);
             }));
             Self {
                 terminal,
@@ -2604,13 +2606,20 @@ mod tests {
         let ctx = egui::Context::default();
         let (tx, rx) = mpsc::channel();
         ctx.set_request_repaint_callback(move |request| {
-            tx.send(request.viewport_id).unwrap();
+            let _ = tx.send(request.viewport_id);
         });
         let context = ctx.clone();
         let mut f = GridFixture::with_wake(Arc::new(move || {
             context.request_repaint_of(egui::ViewportId::ROOT);
         }));
         f.feed(b"A", |term| cell(term, 0, 0) == 'A');
+        // Parsing lands before the reader wakes the frontend; wait for that
+        // wake so a late one cannot fall into the idle window below.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while f.wakes.load(AtomicOrdering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "the first output never woke");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let first = f.settled_snapshot();
         assert_eq!(first.screen.cells[0].c, 'A');
 
