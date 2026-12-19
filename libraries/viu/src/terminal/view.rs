@@ -542,8 +542,9 @@ mod tests {
 
     #[test]
     fn rail_is_dropped_when_it_would_hide_the_only_row() {
-        // Reviewers' case: 30 px pane, padding 8, 19 px cells at scale 1.
-        let short = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 30.0));
+        // 40 px pane, padding 8, 19 px cells at scale 1: one row fits
+        // without the rail (24 px), not with it (15 px).
+        let short = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 40.0));
         assert!(!rail_leaves_a_row(short, 17.0, 19, 1.0, 8.0));
         // Without the rail the same pane still fits its one row.
         assert!(rail_leaves_a_row(short, short.top(), 19, 1.0, 8.0));
@@ -554,7 +555,10 @@ mod tests {
             let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, height as f32));
             if rail_leaves_a_row(area, 17.0, 19, 1.0, 8.0) {
                 let (_, grid) = grid_geometry(area, (9, 19), 1.0, 8.0, 17.0);
-                assert!(grid.bottom() <= area.bottom() + 0.01, "height {height}: {grid:?}");
+                assert!(
+                    grid.bottom() <= area.bottom() + 0.01,
+                    "height {height}: {grid:?}"
+                );
             }
         }
     }
