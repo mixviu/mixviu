@@ -186,10 +186,7 @@ fn grid_geometry(
         fit(area.max.y - top + inset, cell.1, 1, 100),
     );
     let grid = Rect::from_min_size(
-        egui::pos2(
-            design::text_pane::snap(area.min.x + inset, scale),
-            top,
-        ),
+        egui::pos2(design::text_pane::snap(area.min.x + inset, scale), top),
         egui::vec2(
             size.0 as f32 * cell.0 as f32 / scale,
             size.1 as f32 * cell.1 as f32 / scale,
@@ -1064,20 +1061,12 @@ mod tests {
             (3.0, 3.0, (8, 16), 1.0, (2, 1)),
             (9000.0, 9000.0, (40, 80), 1.0, (102, 51)),
         ] {
-            assert_eq!(
-                grid_geometry(area(w, h), cell, scale, 8.0, 0.0).0,
-                expected
-            );
+            assert_eq!(grid_geometry(area(w, h), cell, scale, 8.0, 0.0).0, expected);
         }
         for scale in [1.0, 1.25, 1.5, 2.5] {
             for padding in [0, 1, 4, 8, 16] {
-                let (_, rect) = grid_geometry(
-                    area(832.0, 512.0),
-                    (19, 40),
-                    scale,
-                    padding as f32,
-                    0.0,
-                );
+                let (_, rect) =
+                    grid_geometry(area(832.0, 512.0), (19, 40), scale, padding as f32, 0.0);
                 assert!((rect.min.x * scale).fract().abs() < 0.001);
                 assert_eq!(rect.min.x, design::text_pane::snap(padding as f32, scale));
             }
