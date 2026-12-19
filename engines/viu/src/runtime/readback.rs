@@ -316,9 +316,14 @@ mod tests {
         }
         let ok = query(&state, &json!({"scene": "s".repeat(NAME_LIMIT_BYTES)})).await;
         assert_eq!(ok.1["error_code"], "SCENE_NOT_RENDERED");
-        // The refusal itself is bounded for every caller, multibyte included.
-        let (_, reply) = refused(&"é".repeat(NAME_LIMIT_BYTES), "hint");
+        // The refusal itself is bounded for every caller, multibyte included:
+        // 3-byte chars put the cap mid-character (256 = 3 * 85 + 1), so the
+        // boundary walk must step back to byte 255.
+        let name = "€".repeat(NAME_LIMIT_BYTES);
+        assert!(!name.is_char_boundary(NAME_LIMIT_BYTES));
+        let (_, reply) = refused(&name, "hint");
         let echoed = reply["scene"].as_str().unwrap();
-        assert!(echoed.len() <= NAME_LIMIT_BYTES && !echoed.is_empty());
+        assert_eq!(echoed.len(), NAME_LIMIT_BYTES - 1);
+        assert!(name.starts_with(echoed));
     }
 }
