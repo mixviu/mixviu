@@ -66,17 +66,17 @@ fn every_side_page_starts_under_the_top_bar() {
             let snapshot = side.snapshot();
             let plain = state
                 .panel_layout_for("o", edge, &snapshot, true, false)
-                .margin
-                .0;
+                .margin;
             let notes = state
                 .panel_layout_for("o", edge, &snapshot, true, true)
-                .margin
-                .0;
+                .margin;
+            // Same top and bottom for every page: no jump when switching.
             assert_eq!(
-                (plain, notes),
+                (plain.0, notes.0),
                 (top_margin, top_margin),
                 "{mode:?} {edge:?}"
             );
+            assert_eq!(plain.2, notes.2, "{mode:?} {edge:?} bottom");
         }
     }
 }

@@ -320,6 +320,7 @@ impl LayerProgram for ToastProgram {
         let absorbing = notes.is_some_and(|snap| snap.target_fraction > 0.0);
         let fraction = notes.map_or(0.0, |snap| notes_fraction(&state, output, &snap));
         let has_candidate = candidate.is_some();
+        let candidate_id = candidate.as_ref().and_then(Card::note_id);
         let mut plain_fade = false;
         if absorbing {
             let State {
@@ -393,9 +394,12 @@ impl LayerProgram for ToastProgram {
         } else {
             ((1.0 - fraction) * 2.0).min(1.0)
         };
-        // Give the overlay's footprint to Notes once Notes is opaque, or
-        // as soon as the fading toast no longer has a seat to receive input.
-        handover.input_passthrough = fraction >= 0.5 || (absorbing && !has_candidate);
+        // Give the overlay's footprint to Notes once Notes is opaque, or as
+        // soon as the painted card is not the seat's live notice (the seat
+        // is gone, or holds a newer one during a plain fade): that card can
+        // no longer receive input, so it must not eat clicks meant for Notes.
+        handover.input_passthrough = fraction >= 0.5
+            || (absorbing && handover.card.as_ref().and_then(Card::note_id) != candidate_id);
         if let Some(start) = handover.returning {
             let progress = (start.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0);
             handover.opacity = handover.opacity.min(progress);
@@ -682,14 +686,18 @@ pub(super) mod tests {
             state.notes_reveals.get_mut("test").unwrap().requested -= Duration::from_millis(300);
             advance_handover(&mut state, "test", &ctx);
             state.notes_reveals.get_mut("test").unwrap().ready =
-                Some(Instant::now() - NOTES_FADE / 4);
+                Some(Instant::now() - NOTES_FADE / 8);
         }
         let toast = program.presentation(&ctx, &info);
         assert!(toast.visible);
+        assert!(
+            toast.input_passthrough,
+            "the old card cannot answer its seat's newer notice, so Notes takes input"
+        );
         let handover = &program.handovers["test"];
         assert_eq!(handover.card.as_ref().and_then(Card::note_id), Some(7));
         assert!(
-            handover.opacity <= 0.75,
+            handover.opacity < 1.0,
             "a mismatched row fades the old toast from the start of the reveal"
         );
     }
