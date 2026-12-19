@@ -26,6 +26,7 @@ use crate::templates::{children, rows, text as port_text};
 
 mod flex;
 mod paint;
+pub(crate) mod readback;
 pub(crate) mod tip;
 
 pub(crate) use flex::SceneLayout;
@@ -588,6 +589,10 @@ impl SceneUi {
         self.content.revision
     }
 
+    pub(crate) fn content(&self) -> &Arc<Content> {
+        &self.content
+    }
+
     /// The latest pass's layout (scroll offsets not applied).
     #[cfg(test)]
     pub(crate) fn layout(&self) -> &SceneLayout {
@@ -643,6 +648,15 @@ impl SceneUi {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, emit: &mut Vec<SceneMessage>) {
+        self.show_with_readback(ui, emit, None);
+    }
+
+    pub(crate) fn show_with_readback(
+        &mut self,
+        ui: &mut egui::Ui,
+        emit: &mut Vec<SceneMessage>,
+        readback: Option<&mut readback::Readback>,
+    ) {
         let ctx = ui.ctx().clone();
         let identity = self
             .look
@@ -668,7 +682,7 @@ impl SceneUi {
             self.focused = Some(focused);
         }
         self.layout = self.layout_at(&ctx, ui.max_rect());
-        paint::paint(self, ui, emit);
+        paint::paint(self, ui, emit, readback);
     }
 
     pub(crate) fn fit_height(&self, ctx: &egui::Context, width: f32) -> f32 {

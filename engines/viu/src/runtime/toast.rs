@@ -302,9 +302,11 @@ impl LayerProgram for ToastProgram {
     fn presentation(&mut self, ctx: &egui::Context, info: &SurfaceInfo) -> LayerPresentation {
         let output = info.output.as_deref().unwrap_or("default");
         let mut state = self.state.lock().unwrap();
+        let key = (output.into(), "toast".into());
         state
             .contexts
-            .insert((output.into(), "toast".into()), ctx.clone());
+            .entry(key.clone())
+            .or_insert_with(|| ctx.clone());
         let candidate = content(&state, output);
         let handover = self.handovers.entry(output.into()).or_default();
         let notes = state.notes_motion(output).filter(|_| {
@@ -375,6 +377,9 @@ impl LayerProgram for ToastProgram {
         {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
+        state
+            .layouts
+            .visibility(&key, handover.card.as_ref().map(|card| card.name.as_str()));
         LayerPresentation {
             visible: handover.card.is_some(),
             exclusive_zone: Some(-1),
@@ -407,7 +412,12 @@ impl LayerProgram for ToastProgram {
             (state.look.clone(), state.look_revision, interactive)
         };
         let capped = card.is_capped();
-        let Card { name, content, .. } = card.clone();
+        let Card {
+            name,
+            content,
+            margin: (top, right, _, _),
+            ..
+        } = card.clone();
         ui.set_opacity(handover.opacity);
         let entry = self.views.entry(output.clone()).or_insert_with(|| {
             let mut view = SceneUi::new(content.clone());
@@ -430,7 +440,21 @@ impl LayerProgram for ToastProgram {
             entry.2 = look_revision;
         }
         let mut messages = Vec::new();
-        entry.1.show(ui, &mut messages);
+        readback::paint(
+            &self.state,
+            (output.clone(), "toast".into()),
+            &name,
+            &mut entry.1,
+            ui,
+            &mut messages,
+            (info, || {
+                let size = self.state.lock().unwrap().output_geometry(&output)?;
+                Some(egui::vec2(
+                    size.width() - info.width as f32 - right as f32,
+                    top as f32,
+                ))
+            }),
+        );
         if interactive
             && let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
@@ -452,14 +476,27 @@ impl LayerProgram for ToastProgram {
         }
     }
     fn presented(&mut self, info: &SurfaceInfo) {
-        if let Some((name, view, ..)) = self.views.get(info.output.as_deref().unwrap_or("default"))
-        {
+        let output = info.output.as_deref().unwrap_or("default");
+        if let Some((name, view, ..)) = self.views.get(output) {
+            self.state
+                .lock()
+                .unwrap()
+                .layouts
+                .presented((output.into(), "toast".into()), name);
             let _ = self.send.send(Outgoing::Presented(
                 name.clone(),
                 info.output.clone().unwrap_or_default(),
                 view.revision(),
             ));
         }
+    }
+    fn paint_skipped(&mut self, info: &SurfaceInfo) {
+        let output = info.output.as_deref().unwrap_or("default");
+        self.state
+            .lock()
+            .unwrap()
+            .layouts
+            .skipped(&(output.into(), "toast".into()));
     }
     fn frame(&mut self, info: &SurfaceInfo, time: u32) {
         if let Some((name, ..)) = self.views.get(info.output.as_deref().unwrap_or("default")) {
@@ -468,8 +505,10 @@ impl LayerProgram for ToastProgram {
     }
     fn removed(&mut self, _: &egui::Context, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
+        let key = (output.into(), "toast".into());
         let mut state = self.state.lock().unwrap();
-        state.contexts.remove(&(output.into(), "toast".into()));
+        state.contexts.remove(&key);
+        state.layouts.visibility(&key, None);
         state.visible_toast_cards.remove(output);
         self.views.remove(output);
         self.handovers.remove(output);
@@ -861,6 +900,89 @@ pub(super) mod tests {
     }
 
     const LONG_BODY: &str = "First body line\nSecond body line\nThird body line\nFourth body line";
+
+    #[test]
+    fn layout_query_waits_for_a_submitted_toast_frame() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut program = program(768);
+            let args = json!({"scene":"toast", "output":"o_test", "nodes":["head", "b1"]});
+            let (rc, error) = readback::query(&program.state, &args).await;
+            assert_eq!(rc, 10);
+            assert_eq!(error["error_code"], "SCENE_NOT_RENDERED");
+
+            {
+                let mut state = program.state.lock().unwrap();
+                load(
+                    &mut state,
+                    include_str!("../../../../share/scenes/notes/scene.mix"),
+                );
+                load(&mut state, &source(LONG_BODY, true));
+                state
+                    .store
+                    .set_toast_visible("toast", true, "o_test", None)
+                    .unwrap();
+            }
+            let ctx = egui::Context::default();
+            program.setup(&ctx);
+            let mut info = SurfaceInfo {
+                output: Some("test".into()),
+                width: 360,
+                height: 132,
+                scale: 2.5,
+            };
+            let presentation = program.presentation(&ctx, &info);
+            (info.width, info.height) = presentation.size.unwrap();
+            let (top, right, _, _) = presentation.margin.unwrap();
+            let x = 1280. - f64::from(info.width) - f64::from(right);
+            assert_ne!((top, right), (MARGIN, MARGIN));
+            let draw = |program: &mut ToastProgram| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(info.width as f32, info.height as f32),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| program.show(ui, &info),
+                )
+                .drop_without_applying_deltas();
+            };
+            draw(&mut program);
+            program.presented(&info);
+            let state = program.state.clone();
+            let pending = tokio::spawn(async move { readback::query(&state, &args).await });
+            tokio::task::yield_now().await;
+
+            draw(&mut program);
+            program.paint_skipped(&info);
+            assert_eq!(program.state.lock().unwrap().layouts.captures, 0);
+            assert!(!pending.is_finished());
+            program.handovers.get_mut("test").unwrap().opacity = 0.5;
+            draw(&mut program);
+            program.presented(&info);
+            let (rc, reply) = pending.await.unwrap();
+            assert_eq!(rc, 0, "{reply}");
+            assert_eq!(
+                reply["surface"],
+                json!({
+                    "x":x, "y":f64::from(top),
+                    "width":f64::from(info.width), "height":f64::from(info.height)
+                })
+            );
+            assert_eq!(reply["scale"], 2.5);
+            assert_eq!(reply["opacity"], 0.5);
+            assert_eq!(reply["nodes"].as_object().unwrap().len(), 2);
+            assert!(reply["nodes"]["head"]["x"].as_f64().unwrap() > x);
+            draw(&mut program);
+            program.presented(&info);
+            assert_eq!(program.state.lock().unwrap().layouts.captures, 1);
+        });
+    }
 
     #[test]
     fn toast_content_grows_and_shrinks_with_the_layout() {
