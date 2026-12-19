@@ -1135,13 +1135,15 @@ pub(crate) fn layout(
         )
     });
     // The page: a column filling the body, stretching the root across it.
+    // An unbounded height lets an overlay fit to its contents at a known width.
+    let height = body.height().is_finite().then(|| body.height());
     let page_style = Style {
         display: Display::Flex,
         flex_direction: FlexDirection::Column,
         align_items: AlignItems::STRETCH,
         size: Size {
             width: len(body.width()),
-            height: len(body.height()),
+            height: height.map_or(Dimension::auto(), len),
         },
         ..Style::default()
     };
@@ -1157,7 +1159,7 @@ pub(crate) fn layout(
         page,
         Size {
             width: AvailableSpace::Definite(body.width()),
-            height: AvailableSpace::Definite(body.height()),
+            height: height.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
         },
         |inputs: LayoutInput, _id, context: Option<&mut Meta>, style: &Style| -> LayoutOutput {
             let leaf = context.and_then(|meta| meta.leaf.clone());

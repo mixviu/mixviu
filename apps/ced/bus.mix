@@ -149,7 +149,7 @@ fn bus_command($s,$e)
     $s=$ced_session.save_session($ced_session.session_changed($s));return $ced_core.pump(hold_call($s,$e,{kind:"quit",timeout_ms:30000}))
   elif $command=="ced.show" then
     -- Four sequential sends have 15-second bounds; leave time for completion.
-    $s=hold_call($s,$e,{kind:"job",timeout_ms:65000});return $ced_core.pump($ced_core.queue_job($s,"show",{call:$e.headers["viu-call"],app_id:$s.launch.app_id ?? "mixviu.ced",comp:$s.launch.comp}))
+    $s=hold_call($s,$e,{kind:"job",timeout_ms:65000});return $ced_core.pump($ced_core.queue_job($s,"show",{call:$e.headers["viu-call"],app_id:$s.launch.app_id ?? "mix.ced",comp:$s.launch.comp}))
   elif $command=="ced.stats" then
     $v=viu_ui_state();reply(0,json_encode(merge($v.stats,viu_document("stats","*",{}))));return $s
   elif $command=="ced.diagnostics" then

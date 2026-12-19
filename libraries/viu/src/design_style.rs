@@ -68,6 +68,8 @@ mod s7_preflight {
                 for (key, value) in &current.colours {
                     snapshot.insert(format!("palette.{key}"), value.to_array());
                 }
+                // The danger mark seed was added after the frozen S7 inventory.
+                assert!(snapshot.remove("palette.desktop.danger.mark").is_some());
                 assert_house_colours("viu", scheme, mode, snapshot);
             }
         }

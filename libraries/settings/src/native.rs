@@ -79,6 +79,7 @@ pub async fn execute_until(
                     binding: work.binding().clone(),
                     view: View::Snapshot,
                     prefix: None,
+                    prefixes: None,
                     keys: None,
                 })
                 .map_err(|e| fault("invalid_request", e.to_string()))?;

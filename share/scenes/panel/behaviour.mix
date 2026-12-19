@@ -394,20 +394,16 @@ end
 -- Desired popup state is the loader's; applied completion arrives through
 -- scenes.changed. The panel only tints the matching button.
 fn apply_scenes($inventory)
-  if type($inventory) != "map" or type($inventory.scenes) != "list" then return false end
-  $open = {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false}
-  for each $row in $inventory.scenes
-    for each $key, $scene in $POPUPS
-      if type($row) == "map" and $row.name == $scene and $row.open == true then $open[$key] = true end
-    end
+  if type($inventory) != "map" or ($inventory.delta != true and type($inventory.scenes) != "list") then return false end
+  for $key, $scene in $POPUPS
+    $open = $r.popup_open($inventory, $scene)
+    if $open != nil then $state.open[$key] = $open end
   end
-  $state.open = $open
   return true
 end
 
 fn sync_popups()
-  $out = $r.call($ctx.loader, "scenes.list", {})
-  if $out.ok then apply_scenes($out.value) end
+  apply_scenes($r.popup_inventory($ctx, values($POPUPS)))
 end
 
 -- ── icons (the apps citizen resolves themes; cached per session) ─────────
@@ -496,6 +492,7 @@ fn rebuild()
   end
   resolve_icons()
   $model = status_model($m.panel(snapshot(), $state.icons, time()), $state.net, $state.vol)
+  if deep_eq($model, $state.model) then return end
   $out = $r.publish_model($ctx, $model)
   if $out.ok then
     $state.model = $model
@@ -759,7 +756,7 @@ end
 $TOAST = "toast"
 on toast_ensure async
   if not port_exists($NOTIFY) then return end
-  $list = $r.call($ctx.loader, "scenes.list", {})
+  $list = $r.call($ctx.loader, "scenes.list", {names:[$TOAST],fields:[]})
   $known = false
   if $list.ok and type($list.value) == "map" then
     for each $s in $list.value.scenes ?? []
@@ -785,7 +782,7 @@ $RENAME = "workspace-rename"
 on ws_rename async
   $index = $t.workspace_index($r.event_args($event).item)
   if $index == nil then $r.respond($r.failure("invalid_args", "item.index must be a workspace number")); return end
-  $list = $r.call($ctx.loader, "scenes.list", {})
+  $list = $r.call($ctx.loader, "scenes.list", {names:[$RENAME],fields:["enabled","behaviour","mounted"]})
   $row = nil
   if $list.ok and type($list.value) == "map" then
     for each $s in $list.value.scenes ?? []
@@ -1041,14 +1038,16 @@ on apps.changed
 end
 
 on scenes.changed
+  $before = $state.open
   if gap($event) or not apply_scenes($r.event_args($event)) then sync_popups() end
-  schedule()
+  if not deep_eq($before,$state.open) then schedule() end
 end
 
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   start_clock()
   $state.ready = false
+  $state.model = nil
   $state.services = []
   $state.tray_rejected = false
   $state.icons = empty_icons()
@@ -1160,7 +1159,7 @@ subscribe($NOTIFY .. ".changed")
 subscribe($NOTIFY .. ".props.changed")
 subscribe($APPS .. ".changed")
 subscribe($NODED .. ".props.changed")
-subscribe("scenes.changed")
+subscribe($r.scenes_topic($ctx))
 try
   $state.settings_watch = fs_watch(dirname($SETTINGS), {recursive: false, events: ["created", "modified", "deleted", "moved"]})
 catch $message

@@ -7,7 +7,7 @@ fn pair($rpc,$launch)
   $output=nil
   if len($focused)>0 then $workspace=$focused[0].workspace;$output=$focused[0].output end
   $placed=[]
-  for $spec in [{app:"mixviu.term",slot:"left"},{app:"mixviu.ced",slot:"right"}]
+  for $spec in [{app:"mix.term",slot:"left"},{app:"mix.ced",slot:"right"}]
     $matches=filter($windows,fn($w)=$w.app_id==$spec.app)
     $here=filter($matches,fn($w)=$w.workspace==$workspace and ($output==nil or $w.output==$output))
     if len($here)>0 then $matches=$here end

@@ -48,6 +48,7 @@ on ced.intent
   elif contains(["problems-list","close-dialog","disk-dialog","find-bar","save-dialog","goto-dialog","help-dialog","macros-dialog","mail-fields","notice-actions","recovered-dialog"],$a.id) then $state=$ced_ui.ced_ui_intent($state,$a)
   elif $a.id=="tabs" then
     if $a.action=="command" then
+      if len($state.tabs)>0 then $state=$ced_core.select_tab($state,$state.active) end
       $state=$ced_actions.do_action($state,$a.value,{}).state
     else
       $i=to_number($a.value)

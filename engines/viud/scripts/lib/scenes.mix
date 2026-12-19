@@ -214,7 +214,7 @@ fn initial($root, $templates, $host, $me, $io)
     scenes:{editor:editor_entry($templates)}, retiring:{}, panels:{}, panel_revision:0, panel_generation:nil, open:nil,
     dialog:nil, dialog_capable:nil, first_run_enabled:env("SCENES_FIRST_RUN", "1") != "0",
     recovery_attempted:{}, recovery_diagnostics:{}, faults:[], holds:{}, holds_started:false,
-    host_live:false, sync_needed:true, services:nil, legacy:"quoin-panel", connection:nil, revision:0, published:"",
+    host_live:false, sync_needed:true, services:nil, legacy:"quoin-panel", connection:nil, revision:0, instance:uuid(), published:{},
     sequence:$sequence, diagnostic:nil, response:{}, rc:0}
   $s.library_seen = library_signature($s)
   $recovery = $root .. "/.recovery"
@@ -372,15 +372,77 @@ fn inventory($s)
     review_usage:review_usage($s, nil)}
 end
 
+fn field_changes($before, $after)
+  $delta = {}
+  for $key in unique(concat(keys($before), keys($after)))
+    if not deep_eq($before[$key], $after[$key]) then $delta[$key] = $after[$key] end
+  end
+  return $delta
+end
+
+fn inventory_delta($before, $after)
+  $delta = field_changes($before.meta ?? {}, $after.meta)
+  $editor = field_changes($before.editor ?? {}, $after.editor)
+  if len($editor) != 0 then $delta.editor = $editor end
+  $rows = []
+  $removed = []
+  for $name in sort(keys($after.scenes))
+    $fields = field_changes(($before.scenes ?? {})[$name] ?? {}, $after.scenes[$name])
+    if len($fields) != 0 then push($rows, merge($fields, {name:$name})) end
+  end
+  for $name in sort(keys($before.scenes ?? {}))
+    if not has_key($after.scenes, $name) then push($removed, $name) end
+  end
+  if len($rows) != 0 then $delta.scenes = $rows end
+  if len($removed) != 0 then $delta.removed = $removed end
+  return $delta
+end
+
 fn changed($s)
   $view = inventory($s)
-  $digest = hash_sha256(json_encode($view))
-  if $s.published != $digest then
-    $s.revision = $s.revision + 1
-    $view.revision = $s.revision
-    if $s.io.notify($view) then $s.published = $digest end
+  $rows = {}
+  -- A host model receipt advances the render revision. Inventory clients
+  -- care about lifecycle, files and diagnostics, which have their own keys.
+  for $row in $view.scenes
+    $rows[$row.name] = delete($row, "revision")
+  end
+  $current = {scenes:$rows, editor:$view.editor,
+    meta:delete(delete(delete($view,"scenes"),"editor"),"panel_retry_reads")}
+  $delta = inventory_delta($s.published, $current)
+  if len($delta) != 0 then
+    $revision = $s.revision + 1
+    if $s.io.notify(merge($delta, {revision:$revision,instance:$s.instance,delta:true})) then
+      $s.published = $current
+      $s.revision = $revision
+    end
   end
   return $s
+end
+
+fn list_scenes($s, $args)
+  $view = inventory($s)
+  if $args.names == nil and $args.fields == nil then return $view end
+  for $key in ["names", "fields"]
+    if $args[$key] != nil and (type($args[$key]) != "list" or any($args[$key], fn($value) = type($value) != "string")) then
+      fail("SCENES_ARGUMENT", $key .. " must be a list of strings", {hint:{
+        command:"send " .. $s.me .. " scenes.list body={names:[\"panel\"],fields:[\"open\"]}",
+        reason:"Pass lists of scene names and field names, or omit both for the full inventory."
+      }})
+    end
+  end
+  $rows = []
+  for $row in $view.scenes
+    if $args.names != nil and not contains($args.names, $row.name) then continue end
+    if $args.fields != nil then
+      $selected = {name:$row.name}
+      for $field in $args.fields
+        if has_key($row, $field) then $selected[$field] = $row[$field] end
+      end
+      $row = $selected
+    end
+    push($rows, $row)
+  end
+  return {scenes:$rows,revision:$s.revision,instance:$s.instance}
 end
 
 fn state_file($s)
@@ -3211,7 +3273,7 @@ fn request($s, $command, $args)
       return reload_group($s, $args.scope, $args.name)
     end
     if $command == "list" then
-      $s.response = inventory($s)
+      $s.response = list_scenes($s, $args)
       return $s
     end
     if $command == "templates" then
@@ -3338,6 +3400,7 @@ fn request($s, $command, $args)
           if type($r) != "map" or type($r.revision) != "number" then fail("SCENES_SNAPSHOT", "missing model receipt", {name:$name}) end
           $s.scenes[$name].model = $args.value
           $s.scenes[$name].revision = $r.revision
+          if type($r.diagnostics) == "list" then $s.scenes[$name].diagnostics = $r.diagnostics end
         end
         $s.scenes[$name].diagnostic = nil
         $s.scenes[$name].converged = true
