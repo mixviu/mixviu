@@ -183,7 +183,7 @@ fn ced_ui_intent($s,$a)
         $document=if $save then $s.save_document ?? $ced_core.current($s).document else $s.goto_document ?? $ced_core.current($s).document end
         $index=$ced_bus.tab_index($s,{tab:to_number($document)})
         if $index<0 then $s=$ced_session.dialog_cancel($s)
-        else $out=$ced_actions.do_action($s,$action,$args,nil,$index);$out.target=to_number($document);if $out.op_id==nil then $out.result=$out.result ?? $args end;$s=$ced_session.dialog_complete($out.state,$out) end
+        else $out=$ced_actions.do_action($s,$action,$args,nil,$index,$s.dialog_call);$out.target=to_number($document);if $out.op_id==nil then $out.result=$out.result ?? $args end;$s=$ced_session.dialog_complete($out.state,$out) end
       else $s=$ced_session.dialog_cancel($s) end
       $s[if $save then "save_dialog" else "goto_dialog" end]=false
       if $save then $s.chooser_hint=nil end

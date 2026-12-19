@@ -4,6 +4,17 @@
 fn text_light($s)
   return $s.text_light ?? $s.look.values["ced.editor.light"] ?? false
 end
+fn ui_action($s,$id,$origin)
+  if not contains(["file.open","file.save_as"],$id) then return do_action($s,$id,{},nil,nil,nil,$origin).state end
+  try
+    return do_action($s,$id,{},nil,nil,nil,$origin).state
+  catch $message,$error
+    if $error.code!="CONFLICT" then raise($error.code,$message) end
+    $s.status="Failed: "..$message
+    $s.status_failure="choose"
+    return $s
+  end
+end
 fn action_rows($s)
   $ced_core=require("core.mix")
   $rows=$s.actions

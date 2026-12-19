@@ -7,7 +7,7 @@ fn request($s,$mode,$tab,$args,$caller,$call)
   if $s.chooser!=nil then raise("CONFLICT","Finish the open file requester first") end
   $dir=$dialogs.dialog_directory($s)
   $path=$tab?.path
-  $correlation="ced-"..to_string(pid()).."-"..to_string($s.serial+1)
+  $correlation="ced-"..uuid()
   $body={mode:$mode,current_folder:$dir,correlation:$correlation}
   if $mode=="open" then
     $body.title="Open"
@@ -16,7 +16,8 @@ fn request($s,$mode,$tab,$args,$caller,$call)
     $body.title="Save As"
     $body.current_name=if $path!=nil then basename($path) else "untitled-"..$tab.document end
   end
-  $s.chooser={body:$body,path:if $mode=="open" then $dir else $path ?? $dir end,document:$tab?.document,args:$args,caller:$caller,call:$call}
+  $s.chooser={body:$body,path:if $mode=="open" then $dir else $path ?? $dir end,document:$tab?.document,args:$args,caller:$caller,call:$call,deadline:monotonic()+90}
+  viu_timer("file-chooser-deadline",90000,{kind:"file-chooser-deadline",correlation:$correlation})
   return $core.queue_job($s,"choose",$body)
 end
 
@@ -41,7 +42,11 @@ fn finish_error($s,$pending,$message,$reason)
 end
 
 fn fallback($s,$pending,$hint)
-  $s.chooser=nil
+  $session=require("session.mix")
+  $s=clear($s)
+  $s=clear_failure($s)
+  $s=$session.dialog_cancel($s)
+  $s.open_dialog=false;$s.save_dialog=false;$s.goto_dialog=false
   $s.chooser_hint=$hint.." Enter the full path in the dialog."
   $s.dialog_instance=($s.dialog_instance ?? 0)+1
   $s.dialog_call=$pending.call
@@ -57,19 +62,41 @@ fn fallback($s,$pending,$hint)
   return $s
 end
 
-fn chosen($s,$outcome)
+fn clear($s)
+  $s.chooser=nil
+  viu_timer("file-chooser",nil,{})
+  viu_timer("file-chooser-deadline",nil,{})
+  return $s
+end
+
+fn clear_failure($s)
+  if $s.status_failure=="choose" then $s.status="";$s.status_failure=nil end
+  return $s
+end
+
+fn expire($s)
+  return finish_error(clear($s),$s.chooser,"File requester timed out","timeout")
+end
+
+fn matches_outcome($s,$outcome)
   $pending=$s.chooser
-  if $pending==nil or $outcome.correlation!=$pending.body.correlation or ($pending.id!=nil and $pending.id!=$outcome.request) then return $s end
+  return $pending!=nil and type($outcome)=="map" and type($outcome.request)=="string" and $outcome.correlation==$pending.body.correlation and ($pending.id==nil or $pending.id==$outcome.request)
+end
+
+fn chosen($s,$outcome)
+  if not matches_outcome($s,$outcome) then return $s end
+  $pending=$s.chooser
+  if monotonic()>=$pending.deadline then return expire($s) end
   $core=require("core.mix")
   $bus=require("bus.mix")
   $actions=require("actions.mix")
   $session=require("session.mix")
-  $s.chooser=nil
-  viu_timer("file-chooser",nil,{})
-  if $outcome.response==1 then return finish_error($s,$pending,"File selection cancelled","cancelled") end
+  $s=clear($s)
+  if $outcome.response==1 then return finish_error(clear_failure($s),$pending,"File selection cancelled","cancelled") end
   if $outcome.response!=0 then return finish_error($s,$pending,$outcome.message ?? "File selection failed","chooser_failed") end
-  $paths=map($outcome.uris ?? [],fn($uri)=local_path($uri))
+  $paths=if type($outcome.uris)=="list" then map($outcome.uris,fn($uri)=local_path($uri)) else [] end
   if len($paths)==0 or any($paths,fn($path)=$path==nil) then return finish_error($s,$pending,"Choose a local file with a UTF-8 path","invalid_path") end
+  $s=clear_failure($s)
   if $pending.body.mode=="open" then
     $docs=[]
     for $path in $paths
@@ -85,7 +112,6 @@ fn chosen($s,$outcome)
   if $index<0 then return finish_error($s,$pending,"The document to save was closed","closed") end
   try
     $out=$actions.do_action($s,"file.save_as",merge($pending.args,{path:$paths[0]}),$pending.caller,$index,$pending.call)
-    if $out.kind=="mail" then return $out.state end
     $out.target=to_number($pending.document)
     return $session.dialog_complete($out.state,$out,$pending.call)
   catch $message
@@ -96,14 +122,19 @@ end
 fn completed($s,$job,$completion)
   $pending=$s.chooser
   if $pending==nil or $pending.body.correlation!=$job.payload.correlation then return $s end
+  if monotonic()>=$pending.deadline then return expire($s) end
   $body=$completion.body
-  if $body.unavailable!=nil then return fallback($s,$pending,$body.unavailable) end
-  if $completion.rc==0 and ($body.state=="open" or $body.state=="done" or type($body.request)=="string") then
-    if $body.state=="done" then return chosen($s,$body.outcome) end
-    if $job.kind=="choose" then $s.chooser.id=$body.request end
+  if $body?.unavailable!=nil then return fallback($s,$pending,$body.unavailable) end
+  if $completion.rc==0 and $body?.state=="done" then
+    if matches_outcome($s,$body.outcome) then return chosen($s,$body.outcome) end
+    return finish_error(clear($s),$pending,"DOpus returned an invalid file selection","chooser_failed")
+  end
+  if $completion.rc==0 and ($body?.waiting==true or $body?.state=="open" or type($body?.request)=="string") then
+    if $job.kind=="choose" and type($body?.request)=="string" then $s.chooser.id=$body.request end
+    -- Without an acknowledgement, only files.chosen can identify the request.
+    if $s.chooser.id==nil then return $s end
     viu_timer("file-chooser",5000,{kind:"file-chooser",correlation:$pending.body.correlation})
     return $s
   end
-  $s.chooser=nil
-  return finish_error($s,$pending,$body.message ?? "DOpus could not open the file requester","chooser_failed")
+  return finish_error(clear($s),$pending,$body?.message ?? "DOpus could not open the file requester","chooser_failed")
 end
