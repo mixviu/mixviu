@@ -3059,7 +3059,7 @@ fn scroll_overflow_below_one_logical_pixel_fits() {
                 events: wheel_at(pos, 30.0),
                 ..Default::default()
             },
-            |ui| paint::paint(&mut scene, ui, &mut Vec::new()),
+            |ui| paint::paint(&mut scene, ui, &mut Vec::new(), None),
         );
         assert_eq!(
             scene.scrolled(id),
