@@ -29,40 +29,66 @@ pub(super) fn unavailable(message: &str) -> (u8, Value) {
     )
 }
 
-pub(super) struct Query {
-    deadline: Instant,
+pub(super) struct NodeFilters {
     nodes: Option<BTreeSet<String>>,
     lists: Option<BTreeSet<String>>,
+}
+
+pub(super) struct Query<F = NodeFilters> {
+    deadline: Instant,
+    pub(super) filter: F,
     request: Request,
 }
 
 impl Query {
     pub(super) fn queue(queue: &mut Vec<Self>, request: Request, ctx: &egui::Context) {
-        let parsed = id_filter(&request.args, "nodes")
-            .and_then(|nodes| id_filter(&request.args, "lists").map(|lists| (nodes, lists)));
-        let (nodes, lists) = match parsed {
+        if Self::enqueue(queue, request, |args| {
+            Ok(NodeFilters {
+                nodes: id_filter(args, "nodes")?,
+                lists: id_filter(args, "lists")?,
+            })
+        }) {
+            ctx.request_repaint();
+            ctx.request_repaint_after(FRAME_TIMEOUT);
+        }
+    }
+}
+
+impl<F> Query<F> {
+    pub(super) fn enqueue(
+        queue: &mut Vec<Self>,
+        request: Request,
+        parse: impl FnOnce(&Value) -> Result<F, &'static str>,
+    ) -> bool {
+        let filter = match parse(&request.args) {
             Ok(filters) if request.args.is_object() || request.args.is_null() => filters,
             result => {
                 let message = result.err().unwrap_or("arguments must be an object");
                 let _ = request
                     .reply
                     .send((10, json!({"error_code":"BAD_ARGUMENT","message":message})));
-                return;
+                return false;
             }
         };
         Self::expire(queue);
         if queue.len() >= 32 {
             let _ = request.reply.send((10, json!({"error_code":"BUSY"})));
-            return;
+            return false;
         }
         queue.push(Self {
             deadline: Instant::now() + FRAME_TIMEOUT,
-            nodes,
-            lists,
+            filter,
             request,
         });
-        ctx.request_repaint();
-        ctx.request_repaint_after(FRAME_TIMEOUT);
+        true
+    }
+
+    pub(super) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    pub(super) fn answer(self, value: Value) {
+        let _ = self.request.reply.send((0, value));
     }
 
     pub(super) fn expire(queue: &mut Vec<Self>) {
@@ -167,8 +193,8 @@ impl Frame {
                     continue;
                 }
                 let result = if let Some(p) = &placement {
-                    let (nodes, mut rows) = self.geometry.reply(p.transform, q.nodes.as_ref());
-                    if let Some(lists) = &q.lists {
+                    let (nodes, mut rows) = self.geometry.reply(p.transform, q.filter.nodes.as_ref());
+                    if let Some(lists) = &q.filter.lists {
                         rows.retain(|id, _| lists.contains(id));
                     }
                     (0, json!({"scene":self.scene,"revision":self.revision,"output":p.output,

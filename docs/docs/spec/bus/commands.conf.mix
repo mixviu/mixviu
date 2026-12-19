@@ -326,6 +326,7 @@
     {name:"osd.update", owner:"osd", version:"0.1.0", status:"draft", class:"intent", schema:"none"},
     {name:"osd.hide", owner:"osd", version:"0.1.0", status:"draft", class:"intent", schema:"none"},
     {name:"osd.list", owner:"osd", version:"0.1.0", status:"draft", class:"query", schema:"none"},
+    {name:"osd.scene.layout", owner:"osd", version:"0.1.0", status:"draft", class:"query", schema:"none"},
     {name:"osd.actions", owner:"osd", version:"0.1.0", status:"draft", class:"query", schema:"none"},
     {name:"osd.execute", owner:"osd", version:"0.1.0", status:"draft", class:"intent", schema:"action::ExecuteRequest"},
     {name:"backdrop.ping", owner:"backdrop", version:"0.1.1", status:"accepted", class:"query", schema:"none"},
