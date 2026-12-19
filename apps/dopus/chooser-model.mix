@@ -55,6 +55,7 @@ fn ch_project($s)
   end
   $model=$frame.apply($model,{icon:"folder",title:$s.request.title,native_title:$s.request.title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd"}})
   $model.frame.title_tooltip=$identity
+  $model.frame.accessible_description=$identity
   $model.frame.groups["gold-toolbar"].minimum=0
   return $model
 end

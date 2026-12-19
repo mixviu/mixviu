@@ -111,7 +111,7 @@ fn ch_places_default($preference)
   end
   $dopus=viu_app_dirs("dopus").config
   if $dopus!=nil then
-    return $config.dp_load_config(path_join($dopus,"config.conf.mix")).value.places.open ?? true
+    return $config.dp_load_places_open(path_join($dopus,"config.conf.mix"))
   end
   return true
 end
