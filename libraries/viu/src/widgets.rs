@@ -1691,6 +1691,12 @@ impl Widgets {
                             value.as_str().unwrap_or(""),
                         )
                     });
+                    let tooltip = widget.text("tooltip");
+                    let response = if tooltip.is_empty() {
+                        response
+                    } else {
+                        response.with_tooltip(tooltip)
+                    };
                     return self.remember(ui, id, &response);
                 }
                 let mut label = egui::Label::new(text);
@@ -1750,6 +1756,7 @@ impl Widgets {
                                 .expect("validated icon"),
                         )
                         .control_size(widget.button_size())
+                        .selected(widget.properties["selected"] == true)
                         .tooltip(&widget.label),
                     )
                 } else {
@@ -1901,6 +1908,36 @@ impl Widgets {
                             .multiline(requested_rows.unwrap_or(1).clamp(1, 32) as usize)
                             .show(ui);
                         multiline_page_keys(ui, output, &text)
+                    } else if widget.properties["elide"] == "middle" && !password {
+                        let output = field.show(ui);
+                        let response = output.response.response;
+                        if !response.has_focus()
+                            && let Some(section) = output.galley.job.sections.first()
+                        {
+                            let padding = egui::vec2(
+                                design::text_field::PADDING_X.into(),
+                                design::text_field::BORDER_WIDTH,
+                            );
+                            let rect = response.rect.shrink2(padding);
+                            if output.galley.size().x > rect.width() {
+                                let font = &section.format.font_id;
+                                let text = crate::elide::fit(ui, &text, font, rect.width());
+                                let painter = ui.painter_at(rect);
+                                painter.rect_filled(rect, 0.0, ui.visuals().text_edit_bg_color());
+                                painter.text(
+                                    egui::pos2(rect.left(), rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    text,
+                                    font.clone(),
+                                    if weak {
+                                        ui.visuals().weak_text_color()
+                                    } else {
+                                        ui.visuals().text_color()
+                                    },
+                                );
+                            }
+                        }
+                        response
                     } else {
                         ui.add(field)
                     }

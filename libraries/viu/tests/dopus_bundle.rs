@@ -19,6 +19,7 @@ fn done(runtime: &Runtime, wakes: &mpsc::Receiver<()>) -> Completion {
 fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
     let fixture = tempfile::tempdir().unwrap();
     std::fs::write(fixture.path().join("notes.txt"), "fixture").unwrap();
+    std::fs::write(fixture.path().join("places-open.conf.mix"), "true").unwrap();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
     let (tx, rx) = mpsc::channel();
     let mut runtime = Runtime::new(
@@ -48,8 +49,8 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
     assert_eq!(model["focus"], json!({"id":"name","selection":[0,5]}));
     assert_eq!(model["viewport"]["size"], json!([820, 600]));
     assert_eq!(model["frame"]["status_hidden"], true);
-    assert_eq!(model["values"]["identity"], "Requested by local:test");
-    assert_eq!(model["form_rows"], 1);
+    assert_eq!(model["frame"]["title_tooltip"], "Requested by local:test");
+    assert_eq!(model["option_rows"], 0);
     assert_eq!(model["values"]["gold-title"], "Save file");
     assert_eq!(model["window_title"], "Save file");
     let mut doc =
@@ -87,7 +88,22 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
     for id in ["gold-header", "places", "files", "name", "cancel", "accept"] {
         assert!(view.geometry.contains_key(id), "{id}");
     }
+    assert!(view.geometry["places-toggle"].right() <= view.geometry["location"].left());
+    assert!(!view.geometry.contains_key("identity-pane"));
     assert!(!view.geometry.contains_key("gold-status"));
+    runtime
+        .event(
+            "chooser.call".into(),
+            json!({"command":"intent","id":"places-toggle","action":"activate","value":null}),
+        )
+        .unwrap();
+    let toggled = done(&runtime, &rx);
+    assert_eq!(toggled.reply.unwrap().rc, 0);
+    assert_eq!(toggled.model.unwrap()["places_hidden"], true);
+    assert_eq!(
+        std::fs::read_to_string(fixture.path().join("places-open.conf.mix")).unwrap(),
+        "false"
+    );
 }
 
 #[test]
