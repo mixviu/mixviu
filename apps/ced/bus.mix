@@ -165,7 +165,7 @@ fn bus_command($s,$e)
   if $i<0 then return refused($s,"NOT_FOUND","No matching tab") end
   $t=$s.tabs[$i]
   if $command=="ced.focus" then
-    $s.active=$i;reply(0,json_encode({tab:to_number($t.document)}));return $ced_session.session_changed($s)
+    $s=$ced_core.select_tab($s,$i);reply(0,json_encode({tab:to_number($t.document)}));return $ced_session.session_changed($s)
   elif $command=="ced.state" then
     if $a.text!=nil and type($a.text)!="bool" then return refused($s,"INVALID_ARGUMENT","text must be boolean","bad_args") end
     try

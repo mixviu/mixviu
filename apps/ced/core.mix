@@ -10,24 +10,46 @@ fn current($s)
   return $s.tabs[$s.active]
 end
 fn remember_launch_focus($s)
+  if $s.restore_selection!=nil then $s.restore_selection=delete($s.restore_selection,$s.last_open) end
   if not $s.session_loaded or len(keys($s.restore))>0 then $s.launch_focus=$s.last_open end
   return $s
 end
+fn select_tab($s,$index)
+  $s.active=$index
+  if not $s.session_loaded or len(keys($s.restore))>0 or $s.launch_focus!=nil then
+    -- While set, restored tabs attach in the background. Its keys are
+    -- superseded launch documents that may still attach after restore drains.
+    $s.restore_selection=$s.restore_selection ?? {}
+    if $s.launch_focus!=nil and not any($s.tabs,fn($t)=$t.document==$s.launch_focus) then
+      $s.restore_selection[$s.launch_focus]=true
+    end
+    $s.restore_active=nil;$s.launch_focus=nil
+  end
+  return $s
+end
 fn opened_tab($s,$t)
-  -- A restored tab can attach slowly. Keep the current selection while
-  -- restoring around an explicit open, even before its target is ready.
   $focus=$t.document
-  if $s.restore[$t.document]!=nil and $s.launch_focus!=nil and $s.launch_focus!=$t.document and len($s.tabs)>0 then
+  $restore_in_background=$s.restore[$t.document]!=nil and ($s.launch_focus!=nil or $s.restore_selection!=nil)
+  $launch_in_background=$s.restore_selection!=nil and $s.restore_selection[$t.document]
+  if ($restore_in_background or $launch_in_background) and $s.launch_focus!=$t.document and len($s.tabs)>0 then
     $focus=current($s).document
   end
+  if $launch_in_background then $s.restore_selection=delete($s.restore_selection,$t.document) end
   $s.tabs=sort_by(concat($s.tabs,[$t]),fn($tab)=to_number($tab.document))
   for $i=0 to len($s.tabs)-1
     if $s.tabs[$i].document==$focus then $s.active=$i;break end
   end
   return $s
 end
+fn closed_tab($s,$document)
+  $s.tabs=filter($s.tabs,fn($t)=$t.document!=$document);$s.active=0
+  $s.restore=delete($s.restore,$document)
+  if $s.launch_focus==$document then $s.launch_focus=nil end
+  return $s
+end
 fn finish_restore($s)
   if not $s.session_loaded or len(keys($s.restore))>0 then return $s end
+  if $s.restore_selection!=nil and len(keys($s.restore_selection))==0 then $s.restore_selection=nil end
   if $s.restore_active!=nil then
     $s.active=min(max(0,$s.restore_active),max(0,len($s.tabs)-1));$s.restore_active=nil
   end
