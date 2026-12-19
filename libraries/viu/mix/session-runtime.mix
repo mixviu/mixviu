@@ -17,7 +17,7 @@ fn session_fetch($state)
       -- Older settingsd decodes no prefix union. Keep only the shared slice.
       send "settingsd" "settings.get" body=$request
       $error="settingsd is older than this viu (settings selector refused)"
-      if $rc==0 and type($reply.values)=="map" then
+      if $rc==0 and type($reply)=="map" and type($reply.values)=="map" then
         $reply.values=$session.session_shared_values($reply.values,$state.shared.prefixes)
       end
     end

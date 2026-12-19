@@ -297,7 +297,9 @@ mod tests {
                     ));
                 }
                 if let Some(path) = self.refused.filter(|path| {
-                    selection.as_ref().is_some_and(|selector| selector.covers(path))
+                    selection
+                        .as_ref()
+                        .is_some_and(|selector| selector.covers(path))
                 }) {
                     return Ok((
                         10,
@@ -347,7 +349,13 @@ mod tests {
     #[test]
     fn bundle_sessions_read_only_shared_and_declared_settings() {
         for (app, key, value, refused, legacy) in [
-            ("term", "terminal.scrollback.lines", json!(2000), None, false),
+            (
+                "term",
+                "terminal.scrollback.lines",
+                json!(2000),
+                None,
+                false,
+            ),
             ("ced", "ced.editor.light", json!(true), None, false),
             ("email", "email.reader.font.size", json!(24), None, false),
             ("dopus", "appearance.mono_size", json!(16), None, false),
@@ -473,7 +481,9 @@ mod tests {
         let (tx, wakes) = mpsc::channel();
         let recorded = requests.clone();
         let declared = SettingsSelection {
-            registry_error: Some("Settings declaration unknown to this viu: key terminal.future".into()),
+            registry_error: Some(
+                "Settings declaration unknown to this viu: key terminal.future".into(),
+            ),
             ..Default::default()
         };
         for transient in [2, 3] {
@@ -481,16 +491,23 @@ mod tests {
             let recorded = recorded.clone();
             let tx = tx.clone();
             let mut session = Session::embedded_with_settings(
-                "term", "default", &declared,
-                Arc::new(move || { let _ = tx.send(()); }),
-                Box::new(move || Rc::new(SettingsFixture {
-                    requests: recorded,
-                    values: [("appearance.mode".into(), json!("light"))].into(),
-                    refused: None,
-                    legacy: false,
-                    transient,
-                })),
-            ).unwrap();
+                "term",
+                "default",
+                &declared,
+                Arc::new(move || {
+                    let _ = tx.send(());
+                }),
+                Box::new(move || {
+                    Rc::new(SettingsFixture {
+                        requests: recorded,
+                        values: [("appearance.mode".into(), json!("light"))].into(),
+                        refused: None,
+                        legacy: false,
+                        transient,
+                    })
+                }),
+            )
+            .unwrap();
             for delay in [0.25, 3.0] {
                 let started = Instant::now();
                 while session.pending.is_some() {
@@ -522,14 +539,27 @@ mod tests {
     #[test]
     fn read_before_start_returns_without_publishing() {
         let (tx, wakes) = mpsc::channel();
-        let mut runtime = Runtime::new(2, Arc::new(move || { let _ = tx.send(()); }), None);
-        runtime.load(Program {
-            path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("mix/session-runtime.mix"),
-            source: include_str!("../mix/session-runtime.mix").into(),
-            scene: "session".into(),
-            citizen: "session-test".into(),
-        }).unwrap();
-        let seq = runtime.event("session.read".into(), json!({"causes":["reconnect"],"hints":{}})).unwrap();
+        let mut runtime = Runtime::new(
+            2,
+            Arc::new(move || {
+                let _ = tx.send(());
+            }),
+            None,
+        );
+        runtime
+            .load(Program {
+                path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("mix/session-runtime.mix"),
+                source: include_str!("../mix/session-runtime.mix").into(),
+                scene: "session".into(),
+                citizen: "session-test".into(),
+            })
+            .unwrap();
+        let seq = runtime
+            .event(
+                "session.read".into(),
+                json!({"causes":["reconnect"],"hints":{}}),
+            )
+            .unwrap();
         loop {
             for done in runtime.drain() {
                 if done.sequence == seq {
@@ -574,7 +604,9 @@ mod tests {
     }
 
     fn separately_owned(app: &str, file: &std::path::Path, key: &str) -> bool {
-        app == "backdrop" && file == std::path::Path::new("core.mix") && key.starts_with("wallpaper.")
+        app == "backdrop"
+            && file == std::path::Path::new("core.mix")
+            && key.starts_with("wallpaper.")
     }
 
     #[test]
@@ -596,7 +628,9 @@ mod tests {
                 .launch_variants
                 .keys()
                 .map(|arg| {
-                    let manifest = Bundle::load(&root, std::slice::from_ref(arg)).unwrap().manifest;
+                    let manifest = Bundle::load(&root, std::slice::from_ref(arg))
+                        .unwrap()
+                        .manifest;
                     (arg.clone(), manifest)
                 })
                 .collect::<Vec<_>>();
@@ -640,7 +674,11 @@ mod tests {
                                     .chain(uncovered_prefixes(&source, selector, &concatenations))
                                     .filter(|key| {
                                         !(root.ends_with("backdrop")
-                                            && separately_owned(app, path.strip_prefix(&root).unwrap(), key))
+                                            && separately_owned(
+                                                app,
+                                                path.strip_prefix(&root).unwrap(),
+                                                key,
+                                            ))
                                     })
                                     .map(|key| format!("{} ({launch}): {key}", path.display())),
                             );
@@ -669,10 +707,24 @@ mod tests {
             uncovered_settings(&wire, &shared_selection("email"), &literals).map(str::to_owned),
         );
         narrowed.keys.push("email.reader.font.size".into());
-        assert!(uncovered_settings(&wire, &narrowed, &literals).next().is_none());
-        assert!(uncovered_prefixes(&wire, &narrowed, &concatenations).any(|prefix| prefix == "email."));
-        assert!(separately_owned("backdrop", "core.mix".as_ref(), "wallpaper.fit"));
-        assert!(!separately_owned("backdrop", "nested/core.mix".as_ref(), "wallpaper.fit"));
+        assert!(
+            uncovered_settings(&wire, &narrowed, &literals)
+                .next()
+                .is_none()
+        );
+        assert!(
+            uncovered_prefixes(&wire, &narrowed, &concatenations).any(|prefix| prefix == "email.")
+        );
+        assert!(separately_owned(
+            "backdrop",
+            "core.mix".as_ref(),
+            "wallpaper.fit"
+        ));
+        assert!(!separately_owned(
+            "backdrop",
+            "nested/core.mix".as_ref(),
+            "wallpaper.fit"
+        ));
     }
 
     #[test]
