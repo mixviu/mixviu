@@ -245,6 +245,9 @@ pub(crate) fn native_view(ui: &Ui, widget: &Widget) -> editor::View {
 
 pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
     if widget.properties["light"] == true {
+        if widget.kind == "terminal" {
+            return editor::Palette::from_theme(toolkit::content::light_theme());
+        }
         return editor::Palette::from_theme(&crate::appearance::light_text_theme(ui.ctx()));
     }
     if let Some(palette) = ui
