@@ -550,8 +550,8 @@ pub(super) mod tests {
 
     pub(in crate::runtime) fn show_question(state: &mut State, id: u64) {
         load(state, &source("Some details", true));
-        let model = json!({"path":"model.id","value":id});
-        state.store.request_mounted(SceneCommand::Patch, "toast", &model, None).unwrap();
+        let model = json!({"scene":"toast","path":"model.id","value":id});
+        state.store.request(SceneCommand::Patch, "", &model).unwrap();
         state
             .store
             .set_toast_visible("toast", true, "o_test", None)
