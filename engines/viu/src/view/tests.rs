@@ -931,10 +931,19 @@ fn row_of(rt: &UiRuntime<SceneUi>, list: &str, item: &str) -> egui::Rect {
 fn long_toast() -> String {
     let source = include_str!("../../../../share/scenes/toast/scene.mix");
     source
-        .replace("\"summary\":\"\"", &format!("\"summary\":\"{}\"", "W".repeat(120)))
+        .replace(
+            "\"summary\":\"\"",
+            &format!("\"summary\":\"{}\"", "W".repeat(120)),
+        )
         .replace("\"app\":\"\"", &format!("\"app\":\"{}\"", "W".repeat(120)))
-        .replace("\"shown\":[false,false,false,false]", "\"shown\":[true,false,false,false]")
-        .replace("\"labels\":[\"\",\"\",\"\",\"\"]", "\"labels\":[\"Got it\",\"\",\"\",\"\"]")
+        .replace(
+            "\"shown\":[false,false,false,false]",
+            "\"shown\":[true,false,false,false]",
+        )
+        .replace(
+            "\"labels\":[\"\",\"\",\"\",\"\"]",
+            "\"labels\":[\"Got it\",\"\",\"\",\"\"]",
+        )
 }
 
 #[test]
