@@ -496,6 +496,7 @@ fn rebuild()
   end
   resolve_icons()
   $model = status_model($m.panel(snapshot(), $state.icons, time()), $state.net, $state.vol)
+  if deep_eq($model, $state.model) then return end
   $out = $r.publish_model($ctx, $model)
   if $out.ok then
     $state.model = $model
@@ -1049,6 +1050,7 @@ on bus.connected
   if len(keys($event.headers)) != 0 then return end
   start_clock()
   $state.ready = false
+  $state.model = nil
   $state.services = []
   $state.tray_rejected = false
   $state.icons = empty_icons()
