@@ -139,7 +139,9 @@ fn settings_topic(name: &str) -> bool {
     .iter()
     .any(|base| settings_topic_under(name, base))
         || settings_keys_topic(name)
-        || name.strip_prefix("settingsd.desktop.delta.").is_some_and(settings_profile)
+        || name
+            .strip_prefix("settingsd.desktop.delta.")
+            .is_some_and(settings_profile)
 }
 
 /// `settingsd.desktop.keys.<profile>.<prefix>`: a profile as

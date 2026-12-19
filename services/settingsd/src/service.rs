@@ -165,7 +165,10 @@ async fn publish_topic(
     let mut inner = bus::wire::BusMessage::new();
     inner.set("command", &topic);
     inner.body = body;
-    let headers = BTreeMap::from([("name".into(), topic), ("retain".into(), retain.to_string())]);
+    let headers = BTreeMap::from([
+        ("name".into(), topic),
+        ("retain".into(), retain.to_string()),
+    ]);
     tokio::time::timeout(
         Duration::from_secs(3),
         client.call_with_headers("noded", "topic.publish", &headers, &inner.to_wire()),

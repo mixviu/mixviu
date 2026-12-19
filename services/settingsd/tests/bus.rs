@@ -446,7 +446,13 @@ fn scoped_read_and_live_deltas_follow_the_revision_fence() {
         let profile = fixture.profile("alpha");
         let broker = &fixture.brokers[0];
         let _authority = broker.settingsd(
-            &["serve", "--instance", "alpha", "--root", profile.to_str().unwrap()],
+            &[
+                "serve",
+                "--instance",
+                "alpha",
+                "--root",
+                profile.to_str().unwrap(),
+            ],
             &fixture.root.path().join("authority.log"),
         );
         let mut watch = Watch::new(&broker.url(), "delta-observer").await;
@@ -461,27 +467,58 @@ fn scoped_read_and_live_deltas_follow_the_revision_fence() {
         assert!(values.contains_key("time.applet.show_seconds"));
         assert!(values.contains_key("accessibility.invert"));
         assert!(values.keys().all(|key| key.starts_with("appearance.")
-            || key.starts_with("time.applet.") || key == "accessibility.invert"));
+            || key.starts_with("time.applet.")
+            || key == "accessibility.invert"));
         assert_eq!(read["binding"], binding);
         assert!(read.get("changed_at").is_none());
 
         let initial = read["revision"].clone();
-        watch.until("initial retained set", |latest| all_at(latest, &initial)).await;
+        watch
+            .until("initial retained set", |latest| all_at(latest, &initial))
+            .await;
         let golden = watch.latest.clone();
-        let noop = apply("alpha", &read, "already-default", json!({"time.applet.show_seconds": false}));
-        let reply = watch.client.call("settingsd", "settings.apply", noop).await.unwrap();
+        let noop = apply(
+            "alpha",
+            &read,
+            "already-default",
+            json!({"time.applet.show_seconds": false}),
+        );
+        let reply = watch
+            .client
+            .call("settingsd", "settings.apply", noop)
+            .await
+            .unwrap();
         assert_eq!(reply["status"], "unchanged");
         assert_eq!(reply["receipt"]["revision"], initial);
         let mut prev = read;
         for (index, (changes, expected_changed)) in [
-            (json!({"time.applet.show_seconds": true, "accessibility.invert": true}),
-             json!({"time.applet.show_seconds": true, "accessibility.invert": true})),
-            (json!({"appearance.mode": "light"}), json!({"appearance.mode": "light"})),
-            (json!({"time.applet.show_seconds": false}), json!({"time.applet.show_seconds": false})),
-        ].into_iter().enumerate() {
+            (
+                json!({"time.applet.show_seconds": true, "accessibility.invert": true}),
+                json!({"time.applet.show_seconds": true, "accessibility.invert": true}),
+            ),
+            (
+                json!({"appearance.mode": "light"}),
+                json!({"appearance.mode": "light"}),
+            ),
+            (
+                json!({"time.applet.show_seconds": false}),
+                json!({"time.applet.show_seconds": false}),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let request = apply("alpha", &prev, &format!("delta-{index}"), changes);
-            let reply = watch.client.call("settingsd", "settings.apply", request.clone()).await.unwrap();
-            let current = watch.client.call("settingsd", "settings.get", scoped.clone()).await.unwrap();
+            let reply = watch
+                .client
+                .call("settingsd", "settings.apply", request.clone())
+                .await
+                .unwrap();
+            let current = watch
+                .client
+                .call("settingsd", "settings.get", scoped.clone())
+                .await
+                .unwrap();
             assert_eq!(reply["receipt"]["revision"], current["revision"]);
             assert_ne!(current["revision"], prev["revision"], "{reply}");
             watch.settle(Duration::from_millis(250)).await;
@@ -490,9 +527,13 @@ fn scoped_read_and_live_deltas_follow_the_revision_fence() {
                 "prev": prev["revision"], "revision": current["revision"],
                 "changed": expected_changed,
             });
-            let resolved: serde_json::Map<_, _> = current["resolved"].as_object().unwrap()
-                .iter().filter(|(key, value)| prev["resolved"].get(*key) != Some(*value))
-                .map(|(key, value)| (key.clone(), value.clone())).collect();
+            let resolved: serde_json::Map<_, _> = current["resolved"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(key, value)| prev["resolved"].get(*key) != Some(*value))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
             if !resolved.is_empty() {
                 expected["resolved"] = json!(resolved);
             }
@@ -506,9 +547,14 @@ fn scoped_read_and_live_deltas_follow_the_revision_fence() {
 
             // Retained bodies keep the legacy fields and topic stamps.
             if index == 0 {
-                assert_eq!(watch.latest[&settings::topics::look_topic("default")],
-                    golden[&settings::topics::look_topic("default")]);
-                for (prefix, key) in [("time", "time.applet.show_seconds"), ("accessibility", "accessibility.invert")] {
+                assert_eq!(
+                    watch.latest[&settings::topics::look_topic("default")],
+                    golden[&settings::topics::look_topic("default")]
+                );
+                for (prefix, key) in [
+                    ("time", "time.applet.show_seconds"),
+                    ("accessibility", "accessibility.invert"),
+                ] {
                     let name = keys(prefix);
                     let mut body = golden[&name].clone();
                     body["revision"] = current["revision"].clone();
@@ -516,12 +562,23 @@ fn scoped_read_and_live_deltas_follow_the_revision_fence() {
                     body["values"][key] = json!(true);
                     assert_eq!(watch.latest[&name], body);
                 }
-                let snapshot_reply = watch.client.call("settingsd", "settings.get",
-                    json!({"binding": binding, "view": "snapshot"})).await.unwrap();
+                let snapshot_reply = watch
+                    .client
+                    .call(
+                        "settingsd",
+                        "settings.get",
+                        json!({"binding": binding, "view": "snapshot"}),
+                    )
+                    .await
+                    .unwrap();
                 assert_eq!(watch.latest[&snapshot()], snapshot_reply["snapshot"]);
             }
             // An idempotent replay neither moves the fence nor publishes.
-            let replay = watch.client.call("settingsd", "settings.apply", request).await.unwrap();
+            let replay = watch
+                .client
+                .call("settingsd", "settings.apply", request)
+                .await
+                .unwrap();
             assert_eq!(replay["replayed"], true);
             prev = current;
         }
@@ -529,7 +586,10 @@ fn scoped_read_and_live_deltas_follow_the_revision_fence() {
         fresh.subscribe_delta().await;
         fresh.settle(Duration::from_millis(250)).await;
         assert_eq!(fresh.latest, watch.latest);
-        assert!(fresh.deltas.is_empty(), "a late subscriber received a delta");
+        assert!(
+            fresh.deltas.is_empty(),
+            "a late subscriber received a delta"
+        );
         watch.settle(Duration::from_millis(250)).await;
         assert_eq!(watch.deltas.len(), 3);
     });

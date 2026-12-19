@@ -154,7 +154,8 @@ impl Authority {
                     .and_then(topics::prefix_of)
                     .and_then(|p| self.board.changed_at_of(p));
                 let mut answer = json!({"values": values, "resolved": self.resolved()});
-                if request.prefixes.is_some() || (request.keys.is_some() && request.prefix.is_none())
+                if request.prefixes.is_some()
+                    || (request.keys.is_some() && request.prefix.is_none())
                 {
                     answer["resolved"]["source_digest"] = json!(self.snapshot.source_digest);
                 }
@@ -286,7 +287,8 @@ mod tests {
             instance: "fixture".into(),
             profile: "default".into(),
         };
-        let (store, accepted) = Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
+        let (store, accepted) =
+            Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
         let prev = accepted.revision;
         let mut mirror =
             Authority::mirror(&crate::mirror::Cache::of(&accepted, "source").unwrap()).unwrap();
@@ -305,7 +307,9 @@ mod tests {
                 .unwrap();
         }
         let latest = crate::mirror::Cache::of(&authority.accepted, "source").unwrap();
-        mirror.adopt(&latest, &authority.board.changed_at()).unwrap();
+        mirror
+            .adopt(&latest, &authority.board.changed_at())
+            .unwrap();
         assert_eq!(
             json!(mirror.delta.take().unwrap()),
             json!({

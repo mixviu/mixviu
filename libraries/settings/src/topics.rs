@@ -227,7 +227,9 @@ pub fn view_values(
             Err(e) => errors.push(e),
         }
     }
-    for prefix in prefix.into_iter().chain(prefixes.unwrap_or_default().iter().map(String::as_str))
+    for prefix in prefix
+        .into_iter()
+        .chain(prefixes.unwrap_or_default().iter().map(String::as_str))
         .collect::<BTreeSet<_>>()
     {
         match scoped_prefix_values(values, prefix) {
@@ -249,8 +251,13 @@ fn scoped_prefix_values(
     let under = format!("{prefix}.");
     let out: Map<String, Value> = PREFIXES
         .into_iter()
-        .filter(|topic| *topic == prefix || topic.starts_with(&under)
-            || prefix.strip_prefix(topic).is_some_and(|tail| tail.starts_with('.')))
+        .filter(|topic| {
+            *topic == prefix
+                || topic.starts_with(&under)
+                || prefix
+                    .strip_prefix(topic)
+                    .is_some_and(|tail| tail.starts_with('.'))
+        })
         .flat_map(|topic| prefix_values(values, topic))
         .filter(|(k, _)| k == prefix || k.starts_with(&under))
         .collect();
