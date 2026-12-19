@@ -123,6 +123,7 @@ fn browser_actions_are_admitted_through_the_public_widget_boundary() {
 
 #[test]
 fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
+    let long_choice = "A long display name ".repeat(20);
     let browser = Widget::new(
         "browser",
         "settings-browser",
@@ -130,11 +131,31 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
         json!({
             "title": "Appearance",
             "pages": [],
-            "sections": [{"title": "Colours", "rows": [{
-                "id": "contrast", "title": "Contrast", "kind": "choice",
-                "presentation": "dropdown", "description": "Stronger outlines",
-                "value": "normal", "choices": [{"value": "normal", "label": "Normal"}]
-            }]}],
+            "sections": [
+                {"title": "Colours", "rows": [
+                    {
+                        "id": "contrast", "title": "Contrast", "kind": "choice",
+                        "presentation": "dropdown", "description": "Stronger outlines",
+                        "value": "normal", "choices": [{"value": "normal", "label": "Normal"}]
+                    },
+                    {
+                        "id": "mode", "title": "Mode", "kind": "choice",
+                        "presentation": "segmented", "value": "auto",
+                        "choices": [
+                            {"value": "auto", "label": "Auto"},
+                            {"value": "manual", "label": long_choice}
+                        ]
+                    }
+                ]},
+                {"native_plain": true, "rows": [{
+                    "id": "displays", "title": "Displays", "kind": "display-picker",
+                    "value": "built-in",
+                    "choices": [
+                        {"value": "built-in", "label": "Built-in display"},
+                        {"value": "external", "label": long_choice}
+                    ]
+                }]}
+            ],
             "drawer": {"title": "Advanced", "sections": []}
         }),
     );
@@ -150,6 +171,7 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
         "Contrast",
         "Stronger outlines",
         "Normal",
+        "Built-in display",
         "Advanced",
     ];
     let mut heights_at = |text_scale| {
@@ -182,19 +204,39 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
                 })
                 .unwrap_or_else(|| panic!("missing laid-out label {label}"))
         });
+        let long_labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == long_choice => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(long_labels.len(), 2);
+        for (label, id) in long_labels
+            .into_iter()
+            .zip(["browser.row.mode.choice.1", "browser.row.displays.choice.1"])
+        {
+            let slot = view.geometry[id];
+            let bounds = egui::Rect::from_min_size(label.pos, label.galley.size());
+            assert!(label.galley.elided && slot.contains_rect(bounds), "{id}");
+        }
         output.drop_without_applying_deltas();
-        heights
+        (heights, view.geometry["browser.row.contrast"].height())
     };
-    let baseline = heights_at(1.0);
-    let larger = heights_at(1.25);
-    for ((label, baseline), larger) in labels.into_iter().zip(baseline).zip(larger) {
-        // egui rounds line heights to the pixel grid.
-        assert!(
-            (larger - baseline * 1.25).abs() <= 2.0 && larger > baseline,
-            "{label}: {baseline} -> {larger}"
-        );
+    let (baseline, baseline_slot) = heights_at(1.0);
+    for scale in [1.25_f64, 1.5] {
+        let (larger, larger_slot) = heights_at(scale);
+        assert!(larger_slot > baseline_slot, "{baseline_slot} -> {larger_slot}");
+        for ((label, baseline), larger) in labels.into_iter().zip(baseline).zip(larger) {
+            // egui rounds line heights to the pixel grid.
+            assert!(
+                (larger - baseline * scale as f32).abs() <= 2.0 && larger > baseline,
+                "{label} at {scale}: {baseline} -> {larger}"
+            );
+        }
     }
-    assert_eq!(heights_at(1.0), baseline);
+    assert_eq!(heights_at(1.0), (baseline, baseline_slot));
 }
 
 #[test]

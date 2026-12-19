@@ -175,6 +175,23 @@ pub(crate) fn text_height(ui: &Ui, size: f32) -> f32 {
     ui.fonts_mut(|fonts| fonts.row_height(&font))
 }
 
+pub(crate) fn elided_text(
+    ui: &Ui,
+    rect: Rect,
+    align: egui::Align2,
+    text: &str,
+    font: egui::FontId,
+    ink: Color32,
+) {
+    let painter = ui.painter_at(rect);
+    let mut job =
+        egui::text::LayoutJob::single_section(text.into(), egui::TextFormat::simple(font, ink));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(0.0));
+    let galley = painter.layout_job(job);
+    let bounds = align.align_size_within_rect(galley.size(), rect);
+    painter.galley(bounds.min, galley, ink);
+}
+
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -855,16 +872,16 @@ pub(crate) fn draw(
                                 ui.set_min_height(32.0);
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.vertical(|ui| {
-                                    ui.label(
+                                    ui.add(egui::Label::new(
                                         RichText::new(text(&value["pending"], "title"))
                                             .size(text_size(ui, 14.0))
                                             .color(look.text),
-                                    );
-                                    ui.label(
+                                    ).wrap());
+                                    ui.add(egui::Label::new(
                                         RichText::new(text(&value["pending"], "description"))
                                             .size(text_size(ui, 12.0))
                                             .color(look.text),
-                                    );
+                                    ).wrap());
                                 });
                             });
                     }
@@ -898,16 +915,19 @@ pub(crate) fn draw(
                             );
                         }
                         let x = rect.left() + look.m + 40.0;
-                        ui.painter().text(
-                            pos2(x, rect.center().y - 1.0),
+                        let right = (rect.right() - look.m - 36.0).max(x);
+                        elided_text(
+                            ui,
+                            Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.center().y - 1.0)),
                             egui::Align2::LEFT_BOTTOM,
                             text(p, "title"),
                             text_font(ui, 14.0),
                             look.text,
                         );
                         if !text(p, "description").is_empty() {
-                            ui.painter().text(
-                                pos2(x, rect.center().y + 1.0),
+                            elided_text(
+                                ui,
+                                Rect::from_min_max(pos2(x, rect.center().y + 1.0), pos2(right, rect.bottom())),
                                 egui::Align2::LEFT_TOP,
                                 text(p, "description"),
                                 text_font(ui, 12.0),
@@ -1839,10 +1859,11 @@ fn draw_control(
                 } else {
                     text(choice, "label").to_owned()
                 };
-                ui.painter().text(
-                    r.center(),
+                elided_text(
+                    ui,
+                    r.shrink2(vec2(look.xs.min(r.width() * 0.25), 0.0)),
                     egui::Align2::CENTER_CENTER,
-                    title,
+                    &title,
                     text_font(ui, 14.0),
                     look.text,
                 );
@@ -2057,9 +2078,8 @@ fn draw_control(
                 ui.set_min_width(width);
                 for choice in array(&row["choices"]) {
                     let selected = choice["value"] == row["value"];
-                    if toolkit::selectable(ui, selected, text(choice, "label")).clicked()
-                        && !selected
-                    {
+                    let label = RichText::new(text(choice, "label")).font(text_font(ui, 14.0));
+                    if toolkit::selectable(ui, selected, label).clicked() && !selected {
                         edit = Some(choice["value"].clone());
                         ui.close();
                     }
@@ -2089,7 +2109,11 @@ fn draw_control(
                     } else {
                         48.0
                     },
-                    24.0,
+                    if auto {
+                        24.0_f32.max(text_height(ui, 14.0))
+                    } else {
+                        24.0
+                    },
                 ),
                 Sense::click(),
             );
@@ -2394,7 +2418,10 @@ fn draw_inline_row(
                                             ui.add_space(1.0);
                                         }
                                         let (rect, r) = ui.allocate_exact_size(
-                                            vec2(ui.available_width(), 36.0),
+                                            vec2(
+                                                ui.available_width(),
+                                                36.0_f32.max(text_height(ui, 14.0)),
+                                            ),
                                             Sense::click(),
                                         );
                                         let selected = choice["value"] == row["value"];
@@ -2914,8 +2941,10 @@ fn append_list(
                         .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
                     ui.add_space(1.0);
                 }
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(
+                    vec2(ui.available_width(), 40.0_f32.max(text_height(ui, 14.0))),
+                    Sense::hover(),
+                );
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
@@ -3283,9 +3312,9 @@ fn cosmic_slider(
     out.filter(|v| (v - value).abs() > f64::EPSILON)
 }
 
-fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
+fn text_width(ui: &Ui, text: &str, base_size: f32) -> f32 {
     ui.painter()
-        .layout_no_wrap(text.to_owned(), text_font(ui, size), Color32::WHITE)
+        .layout_no_wrap(text.to_owned(), text_font(ui, base_size), Color32::WHITE)
         .size()
         .x
 }

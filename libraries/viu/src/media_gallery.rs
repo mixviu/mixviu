@@ -3,7 +3,7 @@
 //! Reusable data-authored media tiles, framed preview and native file picker.
 //! Categories, scans, persistence and selection policy belong to the caller.
 use crate::{
-    settings_browser::{Look, text_font, text_height, text_size},
+    settings_browser::{Look, elided_text, text_font, text_height, text_size},
     widgets::Intent,
 };
 use egui::{Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, vec2};
@@ -253,13 +253,14 @@ pub(crate) fn draw(
                         egui::WidgetInfo::labeled(egui::Role::Label, true, text(row, "all_label"))
                     });
                 } else if choices.len() > 1 {
-                    let widths: Vec<_> = choices
+                    let font = text_font(ui, 14.0);
+                    let mut widths: Vec<_> = choices
                         .iter()
                         .map(|c| {
                             ui.painter()
                                 .layout_no_wrap(
                                     text(c, "label").into(),
-                                    text_font(ui, 14.0),
+                                    font.clone(),
                                     look.text,
                                 )
                                 .size()
@@ -267,15 +268,22 @@ pub(crate) fn draw(
                                 + 2.0 * look.s
                         })
                         .collect();
-                    let total = widths.iter().sum::<f32>() + look.xs * (choices.len() - 1) as f32;
+                    let available = ui.available_width();
+                    let count = choices.len() as f32;
+                    let gap = look.xs.min(available / (2.0 * count));
+                    let gaps = gap * (count - 1.0);
+                    let mut total = widths.iter().sum::<f32>() + gaps;
+                    if total > available {
+                        widths.fill((available - gaps) / count);
+                        total = available;
+                    }
                     let height = 32.0_f32.max(text_height(ui, 14.0));
-                    let (area, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+                    let (area, _) = ui.allocate_exact_size(vec2(available, height), Sense::hover());
                     let mut x = area.center().x - total / 2.0;
                     for (index, (choice, width)) in choices.iter().zip(widths).enumerate() {
                         let rect =
                             Rect::from_min_size(egui::pos2(x, area.top()), vec2(width, height));
-                        x += width + look.xs;
+                        x += width + gap;
                         let r =
                             ui.interact(rect, ui.scope_id().with((id, key, index)), Sense::click());
                         if r.hovered() {
@@ -283,11 +291,12 @@ pub(crate) fn draw(
                                 .rect_filled(rect, Look::radius(look.r_s), look.card_hover);
                         }
                         let selected = choice["value"] == row["value"];
-                        ui.painter().text(
-                            rect.center(),
+                        elided_text(
+                            ui,
+                            rect.shrink2(vec2(look.s.min(width * 0.25), 0.0)),
                             egui::Align2::CENTER_CENTER,
                             text(choice, "label"),
-                            text_font(ui, 14.0),
+                            font.clone(),
                             look.text,
                         );
                         if selected {
@@ -395,13 +404,17 @@ pub(crate) fn draw(
                                 );
                             }
                             let on = choice["value"] == row["value"];
-                            if toolkit::selectable(ui, on, text(choice, "label")).clicked() && !on {
+                            let label = egui::RichText::new(text(choice, "label"))
+                                .font(text_font(ui, 14.0));
+                            if toolkit::selectable(ui, on, label).clicked() && !on {
                                 send(events, "category", choice["value"].clone());
                                 ui.close();
                             }
                         }
                         ui.separator();
-                        if toolkit::selectable(ui, false, text(row, "folder_label")).clicked() {
+                        let folder_label = egui::RichText::new(text(row, "folder_label"))
+                            .font(text_font(ui, 14.0));
+                        if toolkit::selectable(ui, false, folder_label).clicked() {
                             if let Ok(request) =
                                 toolkit::choose::request(&row["folder_request"].to_string())
                             {
