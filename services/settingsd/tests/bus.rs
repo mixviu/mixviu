@@ -68,16 +68,14 @@ fn snapshot() -> String {
     settings::topics::snapshot_topic("default")
 }
 
-/// A private broker: one node, its own roots, admission off.
+/// A private broker with its own roots and a local Unix endpoint.
 struct Broker {
     root: PathBuf,
-    ip: String,
-    port: u16,
     process: Process,
 }
 impl Broker {
     fn url(&self) -> String {
-        format!("ws://{}:{}/ws", self.ip, self.port)
+        format!("unix://{}", self.root.join("run/bus.sock").display())
     }
     fn start(&mut self) {
         assert!(self.process.0.is_none());
@@ -165,12 +163,18 @@ impl Fixture {
             .collect();
         let signing_key = SigningKey::from_bytes(&[42; 32]);
         let pubkey = B64.encode(signing_key.verifying_key().to_bytes());
+        let node_seeds: Vec<_> = (0..names.len()).map(|i| [7 + i as u8; 32]).collect();
+        // Mirror control commands require the broker to identify the sending
+        // node. The mesh links need D2 credentials for that identity stamp.
         let members: Vec<Value> = names
             .iter()
             .zip(&ips)
             .zip(&ports)
-            .map(|((name, ip), port)| {
-                json!({"name":name, "mesh_ip":ip, "bus":true, "status":"active", "noded_port":port})
+            .zip(&node_seeds)
+            .map(|(((name, ip), port), seed)| {
+                let d2 = B64.encode(SigningKey::from_bytes(seed).verifying_key().to_bytes());
+                json!({"name":name, "mesh_ip":ip, "bus":true, "status":"active", "noded_port":port,
+                    "credentials":[{"kind":"d2", "pubkey":d2, "from_epoch":1, "until_epoch":null}]})
             })
             .collect();
         let payload = InventoryPayload {
@@ -208,6 +212,9 @@ impl Fixture {
                 fs::create_dir_all(broker_root.join(dir)).unwrap();
             }
             fs::write(broker_root.join("etc/noded/genesis.pub"), &pubkey).unwrap();
+            let seed_path = broker_root.join("etc/noded/d2.seed");
+            fs::write(&seed_path, B64.encode(node_seeds[i])).unwrap();
+            fs::set_permissions(seed_path, fs::Permissions::from_mode(0o600)).unwrap();
             fs::write(
                 broker_root.join("var/noded/inventory.signed"),
                 serde_json::to_vec_pretty(&signed).unwrap(),
@@ -217,7 +224,7 @@ impl Fixture {
                 broker_root.join("etc/node.conf.mix"),
                 serde_json::to_vec_pretty(&json!({
                     "node": name, "wg_ip": ips[i],
-                    "noded": {"port": ports[i], "admission": "off",
+                    "noded": {"port": ports[i], "admission": "enforce",
                         "unix_socket": broker_root.join("run/bus.sock")}
                 }))
                 .unwrap(),
@@ -230,8 +237,6 @@ impl Fixture {
             .unwrap();
             let mut broker = Broker {
                 root: broker_root,
-                ip: ips[i].clone(),
-                port: ports[i],
                 process: Process(None),
             };
             broker.start();
