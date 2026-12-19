@@ -18,6 +18,8 @@ $initial=$core.initial("example")
 if $look_action.enabled or $look_action.reason!=$actions.appearance_blocked($initial) then raise("DESCRIPTOR","Unread appearance must use the execution refusal reason") end
 $hint=$actions.execute_hint($initial,"appearance.set")
 if $hint.command!="prefs.refresh" or $hint.example.body.params.mode!="dark" or not contains($hint.reason,"density") then raise("DESCRIPTOR","Unread appearance must name the refresh and an example retry") end
+$bus=json_parse(read_file(path_join(dirname(script_path()),"bus.json")))
+if not any($bus.commands,fn($command)=$command.name==$hint.command) then raise("DESCRIPTOR","Unread appearance must hint a declared Bus command") end
 $hint=$actions.execute_hint($initial,"page.open")
 if $hint.command!="prefs.execute" or $hint.body.params.page!="appearance" or not contains($hint.reason,"row") then raise("DESCRIPTOR","Page-open hint must name arguments and include an example") end
 $hint=$actions.execute_hint($initial,"view.search")

@@ -30,6 +30,7 @@ $specs={
     col:$io.arg("positive integer",false,"One-based column number. Defaults to 1.")
   }
 }
+$values={pattern:"text",replacement:"replacement",line:1}
 fn rows($rows)
   return map($rows,fn($row)=describe($row))
 end
@@ -52,15 +53,12 @@ fn execute_hint($id,$params)
   $spec=$specs[$id] ?? {}
   $given=if type($params.args)=="map" then $params.args else {} end
   $args={}
-  $required_example={}
-  $values={pattern:"text",replacement:"replacement",line:1}
   for $name in keys($spec)
+    $arg=$spec[$name]
     $value=$given[$name] ?? $params[$name]
-    if $value!=nil then $args[$name]=$value end
-    if $spec[$name].required then $required_example[$name]=$values[$name] end
+    if $value!=nil and value_error($name,$arg,$value)==nil then $args[$name]=$value
+    elif $arg.required then $args[$name]=$values[$name] end
   end
-  $args=merge($required_example,$args)
-  if argument_error($id,$args)!=nil then $args=$required_example end
   $body={id:$id}
   $example={}
   for $selector in ["tab","buffer"]
@@ -69,6 +67,16 @@ fn execute_hint($id,$params)
   if len(keys($args))>0 then $example.args=$args end
   if len(keys($example))>0 then $body.params=$example end
   return {command:"ced.execute",body:$body,reason:expected($id)}
+end
+fn value_error($name,$arg,$value)
+  $valid=if $arg.type=="array of strings" then type($value)=="list" and all($value,fn($p)=type($p)=="string")
+    elif $arg.type=="positive integer" then type($value)=="number" and $value>=1 and floor($value)==$value
+    elif $arg.type=="object" then type($value)=="map"
+    elif $arg.type=="boolean" then type($value)=="bool"
+    else type($value)==$arg.type end
+  if not $valid then return $name.." must be "..$arg.type end
+  if $name=="pattern" and $value=="" then return "pattern must not be empty" end
+  return nil
 end
 fn argument_error($id,$args)
   if type($args)!="map" then return "params.args must be an object" end
@@ -85,13 +93,8 @@ fn argument_error($id,$args)
       if $arg.required then return "Missing argument "..$name end
       continue
     end
-    $valid=if $arg.type=="array of strings" then type($value)=="list" and all($value,fn($p)=type($p)=="string")
-      elif $arg.type=="positive integer" then type($value)=="number" and $value>=1 and floor($value)==$value
-      elif $arg.type=="object" then type($value)=="map"
-      elif $arg.type=="boolean" then type($value)=="bool"
-      else type($value)==$arg.type end
-    if not $valid then return $name.." must be "..$arg.type end
+    $error=value_error($name,$arg,$value)
+    if $error!=nil then return $error end
   end
-  if $args.pattern=="" then return "pattern must not be empty" end
   return nil
 end

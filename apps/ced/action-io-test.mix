@@ -9,6 +9,11 @@ for $id in keys($io.specs)
   $row=filter($rows,fn($r)=$r.id==$id)[0]
   check(deep_eq($row.args_path,["params","args"]),$id.." has an argument path")
   check(len(keys($row.args))==len(keys($io.specs[$id])),$id.." exposes its arguments")
+  for $name in keys($io.specs[$id])
+    if $io.specs[$id][$name].required then
+      check(has_key($io.values,$name),$id.." needs a retry example for "..$name)
+    end
+  end
 end
 $replace=filter($rows,fn($r)=$r.id=="search.replace_all")[0]
 check(starts_with($replace.args.pattern,"string"),"pattern is a required string")
@@ -28,3 +33,5 @@ $hint=$io.execute_hint("search.replace_all",{pattern:"one",replacement:"two",tab
 check(deep_eq($hint.body,{id:"search.replace_all",params:{tab:11,args:{pattern:"one",replacement:"two"}}}),"move recognised arguments into params.args")
 $hint=$io.execute_hint("search.replace_all",{args:{pattern:"one"}})
 check($hint.body.params.args.pattern=="one" and $io.argument_error("search.replace_all",$hint.body.params.args)==nil,"missing argument hint includes a valid example")
+$hint=$io.execute_hint("search.replace_all",{args:{pattern:"one",replacement:42}})
+check(deep_eq($hint.body.params.args,{pattern:"one",replacement:"replacement"}),"wrong replacement type hint keeps the valid pattern")

@@ -8,6 +8,9 @@ fn refused($s,$code,$message,$reason=nil,$hint=nil)
   if $hint!=nil then $body.hint=$hint end
   reply(10,json_encode($body));return $s
 end
+fn no_matching_tab($s)
+  return refused($s,"NOT_FOUND","No matching tab",nil,{command:"ced.tabs",body:{},reason:"List open tabs and choose a tab or buffer before retrying"})
+end
 fn tab_index($s,$a)
   if $a.tab!=nil and (type($a.tab)!="number" or floor($a.tab)!=$a.tab or $a.tab<0) then return -1 end
   for $i=0 to len($s.tabs)-1
@@ -150,6 +153,9 @@ fn bus_command($s,$e)
       return refused($s,"INVALID_ARGUMENT","params must be an object. "..$action_io.expected($a.id),"bad_args",$action_io.execute_hint($a.id,{}))
     end
     $params=$a.params ?? {}
+    $index=tab_index($s,$params)
+    -- An args retry must never carry a stale target or fall back to the active tab.
+    if ($params.tab!=nil or $params.buffer!=nil) and $index<0 then return no_matching_tab($s) end
     for $key in keys($params)
       if not contains(["tab","buffer","args"],$key) then
         return refused($s,"INVALID_ARGUMENT","Unknown params key "..$key.."; accepted keys: tab, buffer, args. "..$action_io.expected($a.id),"unknown_param",$action_io.execute_hint($a.id,$params))
@@ -157,8 +163,6 @@ fn bus_command($s,$e)
     end
     $arg_error=$action_io.argument_error($a.id,$params.args ?? {})
     if $arg_error!=nil then return refused($s,"INVALID_ARGUMENT",$arg_error..". "..$action_io.expected($a.id),"bad_args",$action_io.execute_hint($a.id,$params)) end
-    $index=tab_index($s,$params)
-    if ($params.tab!=nil or $params.buffer!=nil) and $index<0 then return refused($s,"NOT_FOUND","No matching tab") end
     if $a.id=="file.exit" then
       if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then return refused($s,"CONFLICT","Save or discard mail document changes before quitting") end
       $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($a.id,"bus",$a.params,nil)})
@@ -177,7 +181,7 @@ fn bus_command($s,$e)
     reply(0,json_encode({id:$a.id,ok:true,result:$out.result}));return $s
   end
   $i=tab_index($s,$a)
-  if $i<0 then return refused($s,"NOT_FOUND","No matching tab") end
+  if $i<0 then return no_matching_tab($s) end
   $t=$s.tabs[$i]
   if $command=="ced.focus" then
     $s.active=$i;reply(0,json_encode({tab:to_number($t.document)}));return $ced_session.session_changed($s)
