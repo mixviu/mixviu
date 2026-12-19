@@ -287,7 +287,10 @@ mod focus_ring_tests {
         assert!(lone_selection(&json!({"selected_keys":["c"]}), &rows));
         assert!(!lone_selection(&json!({"selected_keys":null}), &rows));
         // A key with no current row (filtered out or stale) is not counted.
-        assert!(lone_selection(&json!({"selected_keys":["a","gone"]}), &rows));
+        assert!(lone_selection(
+            &json!({"selected_keys":["a","gone"]}),
+            &rows
+        ));
         assert!(!lone_selection(&json!({"selected_keys":["a","b"]}), &rows));
         // Value equality, not JSON text: -0.0 and 0.0 are the same key.
         let zero = vec![json!({"key":0.0})];
@@ -979,7 +982,11 @@ pub fn validate(value: &Value) -> Result<(), String> {
 /// match. The caller runs it only for a focused selected row in the active
 /// table, so it costs nothing on most frames.
 fn lone_selection(value: &Value, rows: &[Value]) -> bool {
-    rows.iter().filter(|row| selected(value, row)).take(2).count() == 1
+    rows.iter()
+        .filter(|row| selected(value, row))
+        .take(2)
+        .count()
+        == 1
 }
 
 /// Whether the keyboard focus ring is drawn on a row. Only the active table
