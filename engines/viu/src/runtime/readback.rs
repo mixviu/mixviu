@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! One-shot handoff from a surface's paint pass to a local Bus caller.
 use super::*;
-use crate::view::readback::{Readback, rect_json};
+use crate::view::readback::Readback;
+use viu::scene_layout::{node_filter, rect_json};
 use egui::{Pos2, Rect, Vec2, emath::TSTransform};
 use std::collections::BTreeSet;
 use tokio::sync::oneshot;
@@ -31,7 +32,7 @@ impl Frame {
             scaling: self.zoom,
             translation: self.surface.min.to_vec2(),
         };
-        let (nodes, rows) = self.geometry.reply(&self.content, transform, filter);
+        let (nodes, rows) = self.geometry.reply(transform, filter);
         let mut reply = json!({
             "scene": self.scene, "revision": self.content.revision,
             "output": self.output, "scale": self.scale, "surface": rect_json(self.surface),
@@ -138,6 +139,7 @@ pub(super) fn paint(
     };
     let mut geometry = Readback::default();
     view.show_with_readback(ui, messages, Some(&mut geometry));
+    geometry.complete(view.content());
     let frame = Frame {
         geometry,
         scene: scene.to_owned(),
@@ -181,20 +183,9 @@ pub(super) async fn query(state: &Shared, args: &Value) -> (u8, Value) {
             );
         }
     };
-    let filter: Option<BTreeSet<String>> = match args.get("nodes") {
-        None => None,
-        Some(Value::Array(nodes)) if nodes.iter().all(Value::is_string) => Some(
-            nodes
-                .iter()
-                .filter_map(|id| id.as_str().map(str::to_owned))
-                .collect(),
-        ),
-        _ => {
-            return (
-                10,
-                json!({"error_code":"BAD_ARGUMENT","message":"nodes must be an array of node IDs"}),
-            );
-        }
+    let filter = match node_filter(args) {
+        Ok(filter) => filter,
+        Err(message) => return (10, json!({"error_code":"BAD_ARGUMENT","message":message})),
     };
     let (key, context, id, rx, hint) = {
         let mut state = state.lock().unwrap();

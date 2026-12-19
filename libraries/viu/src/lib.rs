@@ -70,6 +70,7 @@ pub mod runtime;
 pub mod session;
 mod shortcuts;
 mod startup;
+pub mod scene_layout;
 pub mod templates;
 pub mod terminal;
 pub mod thumbnail;

@@ -128,6 +128,8 @@
     {name:"blob.props.list", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"blob.props.describe", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"blob.props.watch", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"calc.scene.layout", owner:"calc", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
+    {name:"term.scene.layout", owner:"term", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
     {name:"term.info", owner:"term", version:"0.3.5", status:"accepted", class:"query", schema:"none"},
     {name:"maild.submit", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.sieve.list", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"maild::bus::sieve::Request"},
@@ -989,6 +991,14 @@
     },
     "reply": "{scene:string,revision:number,digest:string,applied_revision:number,diagnostics:Diagnostic[]}",
     "source": "engines/viu/src/store.rs:483"
+  },
+  "<app>.scene.layout": {
+    "params": {
+      "nodes?": "string[]",
+      "lists?": "string[]"
+    },
+    "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,window:{app_id:string,id:number,generation:number},nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>}. Rect uses the same output-local logical pixels as shell.scene.layout. Multiply by scale for physical pixels. nodes filters both node maps and lists selects rows by list ID. Root app windows only. rc10 SCENE_NOT_RENDERED if the host cannot paint or resolve the window.",
+    "source": "libraries/viu/src/app_host/layout.rs"
   },
   "shell.scene.layout": {
     "params": {

@@ -60,6 +60,7 @@ pub struct SceneView {
     painted: PaintedGalleys,
     frame_palette: u64,
     collect_widget_rects: bool,
+    layout: Option<crate::scene_layout::Geometry>,
     widget_rects: Vec<crate::widget_rects::WidgetRect>,
     frame: Option<Box<SceneView>>,
     regions: BTreeMap<String, egui::Rect>,
@@ -186,6 +187,7 @@ impl SceneView {
             geometry: BTreeMap::new(),
             widget_rects: Vec::new(),
             collect_widget_rects: false,
+            layout: None,
             widgets: Widgets::default(),
             focus_error: None,
             shown_revision: None,
@@ -557,6 +559,19 @@ impl SceneView {
 
     pub(crate) fn app_key_focus(&self) -> bool {
         self.tree.key_focus == scene::KeyFocus::App
+    }
+
+    pub(crate) fn request_scene_layout(&mut self) {
+        self.layout = Some(Default::default());
+    }
+
+    pub(crate) fn take_scene_layout(&mut self) -> Option<(String, u64, crate::scene_layout::Geometry)> {
+        let mut geometry = self.layout.take()?;
+        if !self.current_revision_drawn() {
+            return None;
+        }
+        geometry.complete(&self.tree, &self.lists);
+        Some((self.tree.name.clone(), self.revision, geometry))
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
@@ -1995,15 +2010,35 @@ impl SceneView {
                 });
             });
         }
+        let bounds = if node.family == "dock" { allocated } else { response.rect };
         if node.family != "control" {
-            self.geometry.insert(
-                key,
-                if node.family == "dock" {
-                    allocated
-                } else {
-                    response.rect
-                },
-            );
+            self.geometry.insert(key, bounds);
+        }
+        if let Some(layout) = &mut self.layout
+            && !ui.is_sizing_pass()
+        {
+            let bounds = if node.family == "control" {
+                node.ports.get("definition")
+                    .and_then(|definition| definition["id"].as_str())
+                    .and_then(|id| self.widgets.geometry.get(id))
+                    .copied().unwrap_or(bounds)
+            } else {
+                bounds
+            };
+            let rect = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default()
+                .mul_rect(bounds.intersect(ui.clip_rect()));
+            if let Some((list_id, list, item)) = route {
+                if let Some(item) = item["id"].as_str() {
+                    // Include the template root in the row node map and use
+                    // its painted box as the enclosing row.
+                    if text(list, "row") == id {
+                        layout.row_node(list_id, item, id, true, rect);
+                    }
+                    layout.row_node(list_id, item, id, false, rect);
+                }
+            } else {
+                layout.node(id, rect);
+            }
         }
         // Template instances do not have a unique scene id. Internal control
         // children likewise have no scene node and are deliberately omitted.
