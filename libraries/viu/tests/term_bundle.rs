@@ -242,6 +242,7 @@ fn term_bundle_child() {
     let split_model = split.model.unwrap();
     assert_eq!(split_model["terminal"]["initial"]["first"], "vt-1");
     assert_eq!(split_model["terminal"]["initial"]["second"], "vt-2");
+    assert_eq!(split_model["tabs"]["initial"]["add"], true);
     viu::gold_frame::mount(&scene, split_model).expect("split and tab model validate");
     let replay = invoke(
         &mut runtime,
@@ -304,8 +305,14 @@ fn term_bundle_child() {
     // The real document-tabs widget emits term.intent, not a Bus command
     // envelope. Its translated id must reach the reducer; strict wire parsing
     // of the original UI body rejects action/value and silently loses clicks.
-    let new_tab = invoke(&mut runtime, &rx, "term.tab.new", json!({"title":"UI tab"}));
+    let new_tab = invoke(
+        &mut runtime,
+        &rx,
+        "term.intent",
+        json!({"id":"tabs","action":"add","value":null}),
+    );
     assert_eq!(new_tab.reply.unwrap().rc, 0);
+    assert_eq!(new_tab.model.unwrap()["tabs"]["initial"]["selected"], "3");
     let selected = invoke(
         &mut runtime,
         &rx,
