@@ -97,6 +97,7 @@ fn term_bundle_child() {
         }),
         None,
         viu::runtime::Services {
+            timers: Some(viu::timers::Timers::default()),
             terminals: Some(sessions.clone()),
             ..Default::default()
         },
