@@ -2489,7 +2489,21 @@ fn create_with_theme(
             v
         })
         .unwrap_or_else(|| json!({}));
-    let facilities = crate::app_facilities::Facilities::new(&bundle.manifest, wake.clone());
+    let mut facilities = crate::app_facilities::Facilities::new(&bundle.manifest, wake.clone());
+    let app = bundle.manifest.app();
+    let osd_layout = bundle.manifest.surface == "osd";
+    let osd_descriptor = osd_layout.then(|| {
+        json!({"name":layout::command(app),"args":{"output":"string?"},
+            "description":"Painted OSD layout in output-local logical pixels","read_only":true})
+    });
+    if let Some(descriptor) = &osd_descriptor
+        && let Some(commands) = facilities
+            .surface
+            .as_mut()
+            .and_then(|s| s["commands"].as_array_mut())
+    {
+        commands.push(descriptor.clone());
+    }
     let mut commands = bundle.manifest.commands.clone();
     if let Some(surface) = &facilities.surface {
         commands.extend(
@@ -2500,16 +2514,12 @@ fn create_with_theme(
                 .filter_map(|c| c["name"].as_str().map(str::to_owned)),
         );
     }
-    let app = bundle.manifest.app();
     commands.push(format!("{app}.widgets"));
-    let osd_layout = bundle.manifest.surface == "osd";
     let layout_command = (osd_layout
         || (!matches!(bundle.manifest.surface.as_str(), "headless" | "background")
             && bundle.launch["headless"] != true))
         .then(|| layout::command(app));
-    if let Some(command) = &layout_command {
-        commands.push(command.clone());
-    }
+    commands.extend(layout_command.iter().cloned());
     let layout_app_id = crate::launch::app_id(&bundle);
     if !headless {
         commands.extend(toolkit::drive::COMMANDS.map(|suffix| format!("{app}.{suffix}")));
@@ -2562,13 +2572,8 @@ fn create_with_theme(
             });
         }
         let mut native = vec![crate::widget_rects::descriptor(bundle.manifest.app())];
-        if let Some(command) = &layout_command {
-            native.push(if osd_layout {
-                json!({"name":command,"args":{"output":"string?"},
-                    "description":"Painted OSD layout in output-local logical pixels","read_only":true})
-            } else {
-                layout::descriptor(app)
-            });
+        if layout_command.is_some() {
+            native.push(osd_descriptor.unwrap_or_else(|| layout::descriptor(app)));
         }
         if bundle.manifest.native_drive {
             native.extend(toolkit::drive::describe(&bundle.manifest.service));
