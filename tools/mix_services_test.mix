@@ -84,6 +84,8 @@ for $case in [
   "engines/viud/tests/apps_last_used_bus_test.mix",
   "engines/viud/tests/apps_bus_test.mix",
   "engines/viud/tests/apps_open_test.mix",
+  "engines/viud/tests/mimeapps_migration_test.mix",
+  "engines/viud/tests/viewer_chooser_test.mix",
   "engines/viud/tests/editor_app_test.mix",
   "engines/viud/tests/scene_editor_fixtures_test.mix",
   "engines/viud/tests/scene_editor_test.mix",

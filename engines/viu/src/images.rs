@@ -774,9 +774,9 @@ mod tests {
 
         let apps = Path::new("/opt/mix/share/icons/mix/scalable/apps");
         for (alias, icon) in [
-            ("dev.mix.ced-symbolic.svg", Icon::NotebookPen),
-            ("mixviu.calc-symbolic.svg", Icon::Calculator),
-            ("mixviu.bustap-symbolic.svg", Icon::Activity),
+            ("mix.ced-symbolic.svg", Icon::NotebookPen),
+            ("mix.calc-symbolic.svg", Icon::Calculator),
+            ("mix.bustap-symbolic.svg", Icon::Activity),
         ] {
             assert_eq!(owned_icon(&apps.join(alias)), Some(icon), "{alias}");
         }
@@ -942,7 +942,7 @@ citizen: test
 ```mix
 root: {widget: "column", children: ["apps"]}
 apps: {widget: "list", row: "app", row_height: 31, rows: [
-  {id: "dev.mix.media.desktop", cells: []},
+  {id: "mix.media.desktop", cells: []},
   {id: "bssh.desktop", cells: []},
   {id: "bvnc.desktop", cells: []},
   {id: "avahi-discover.desktop", cells: []}
@@ -973,7 +973,7 @@ icon: {widget: "image", src: "", w: 31, h: 31}
             "empty sources must not bypass recovery"
         );
         for id in [
-            "dev.mix.media.desktop",
+            "mix.media.desktop",
             "bssh.desktop",
             "bvnc.desktop",
             "avahi-discover.desktop",

@@ -271,7 +271,7 @@ pub fn app_id(bundle: &Bundle) -> String {
         .map(str::to_owned)
         .unwrap_or_else(|| {
             format!(
-                "mixviu.{}",
+                "mix.{}",
                 if bundle.manifest.command_namespace.is_some() {
                     &bundle.manifest.service
                 } else {
@@ -380,7 +380,7 @@ mod tests {
                 "--service",
                 "term",
                 "--app-id",
-                "mixviu.term",
+                "mix.term",
                 "--title",
                 "Terminal",
                 "--headless",
@@ -390,9 +390,9 @@ mod tests {
         .unwrap();
         assert_eq!(bundle.manifest.service, "term");
         assert_eq!(bundle.manifest.app(), "term");
-        assert_eq!(super::app_id(&bundle), "mixviu.term");
+        assert_eq!(super::app_id(&bundle), "mix.term");
         assert_eq!(bundle.manifest.title, "Terminal");
-        assert!(bundle.program.source.contains("mixviu.term"));
+        assert!(bundle.program.source.contains("mix.term"));
         assert!(!bundle.startup.unwrap().source.contains("--service"));
     }
     #[test]
@@ -510,22 +510,22 @@ mod tests {
         assert_eq!(bundle.manifest.app(), "monitor");
         assert_eq!(bundle.manifest.service, "monitor.test");
         assert!(bundle.program.source.contains("comp-test"));
-        assert_eq!(super::app_id(&bundle), "dev.mix.monitor");
-        assert!(bundle.program.source.contains("dev.mix.monitor"));
+        assert_eq!(super::app_id(&bundle), "mix.monitor");
+        assert!(bundle.program.source.contains("mix.monitor"));
         assert!(bundle.program.source.contains("peer"));
         assert!(!bundle.program.source.contains("\\\"--service\\\""));
         let mut plain = bundle;
         plain.manifest.bus_surface = None;
-        assert_eq!(super::app_id(&plain), "mixviu.monitor");
+        assert_eq!(super::app_id(&plain), "mix.monitor");
     }
     #[test]
     fn explicit_window_app_id_survives_service_override() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/term");
         let mut bundle = super::load(&root, &["--service".into(), "term.other".into()]).unwrap();
-        assert_eq!(super::app_id(&bundle), "mixviu.term");
-        assert!(bundle.program.source.contains("mixviu.term"));
+        assert_eq!(super::app_id(&bundle), "mix.term");
+        assert!(bundle.program.source.contains("mix.term"));
         bundle.manifest.window_app_id = None;
-        assert_eq!(super::app_id(&bundle), "mixviu.term.other");
+        assert_eq!(super::app_id(&bundle), "mix.term.other");
         bundle.manifest.bus_surface = Some(serde_json::json!({"app_id":"example.terminal"}));
         assert_eq!(super::app_id(&bundle), "example.terminal");
         bundle.manifest.service = "term.third".into();
