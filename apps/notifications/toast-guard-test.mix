@@ -49,9 +49,13 @@ $r = {ensure_ready: fn($ctx, $ready) = true, call: fn($to, $cmd, $body) = rpc($t
 fn answers() = filter($calls, fn($c) = $c.command == "notify.action")
 '
 $checks = '
+$text = "Click the bell: this card should sink into the top of the panel."
+$card = model_of({id: 5, summary: "<b>A &amp; B</b>", body: $text .. "\nNext paragraph."}, 0)
+check($card.summary == "A & B" and $card.body == $text .. "\nNext paragraph.", "the layout receives the same plain text as Notes")
 $state.ready = true
 $state.queued = true
 refresh()
+check($calls[len($calls)-1].command == "shell.toast.show" and $calls[len($calls)-1].body.h == nil, "the toast seat sizes the card")
 press(0, 100.999)
 check(len(answers()) == 0 and $state.armed == nil, "settle ignores press")
 $now = 101
