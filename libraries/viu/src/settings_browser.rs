@@ -872,16 +872,22 @@ pub(crate) fn draw(
                                 ui.set_min_height(32.0);
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.vertical(|ui| {
-                                    ui.add(egui::Label::new(
-                                        RichText::new(text(&value["pending"], "title"))
-                                            .size(text_size(ui, 14.0))
-                                            .color(look.text),
-                                    ).wrap());
-                                    ui.add(egui::Label::new(
-                                        RichText::new(text(&value["pending"], "description"))
-                                            .size(text_size(ui, 12.0))
-                                            .color(look.text),
-                                    ).wrap());
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(text(&value["pending"], "title"))
+                                                .size(text_size(ui, 14.0))
+                                                .color(look.text),
+                                        )
+                                        .wrap(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(text(&value["pending"], "description"))
+                                                .size(text_size(ui, 12.0))
+                                                .color(look.text),
+                                        )
+                                        .wrap(),
+                                    );
                                 });
                             });
                     }
@@ -918,7 +924,10 @@ pub(crate) fn draw(
                         let right = (rect.right() - look.m - 36.0).max(x);
                         elided_text(
                             ui,
-                            Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.center().y - 1.0)),
+                            Rect::from_min_max(
+                                pos2(x, rect.top()),
+                                pos2(right, rect.center().y - 1.0),
+                            ),
                             egui::Align2::LEFT_BOTTOM,
                             text(p, "title"),
                             text_font(ui, 14.0),
@@ -927,7 +936,10 @@ pub(crate) fn draw(
                         if !text(p, "description").is_empty() {
                             elided_text(
                                 ui,
-                                Rect::from_min_max(pos2(x, rect.center().y + 1.0), pos2(right, rect.bottom())),
+                                Rect::from_min_max(
+                                    pos2(x, rect.center().y + 1.0),
+                                    pos2(right, rect.bottom()),
+                                ),
                                 egui::Align2::LEFT_TOP,
                                 text(p, "description"),
                                 text_font(ui, 12.0),

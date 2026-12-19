@@ -258,11 +258,7 @@ pub(crate) fn draw(
                         .iter()
                         .map(|c| {
                             ui.painter()
-                                .layout_no_wrap(
-                                    text(c, "label").into(),
-                                    font.clone(),
-                                    look.text,
-                                )
+                                .layout_no_wrap(text(c, "label").into(), font.clone(), look.text)
                                 .size()
                                 .x
                                 + 2.0 * look.s

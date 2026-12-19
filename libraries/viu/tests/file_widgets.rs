@@ -227,7 +227,10 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
     let (baseline, baseline_slot) = heights_at(1.0);
     for scale in [1.25_f64, 1.5] {
         let (larger, larger_slot) = heights_at(scale);
-        assert!(larger_slot > baseline_slot, "{baseline_slot} -> {larger_slot}");
+        assert!(
+            larger_slot > baseline_slot,
+            "{baseline_slot} -> {larger_slot}"
+        );
         for ((label, baseline), larger) in labels.into_iter().zip(baseline).zip(larger) {
             // egui rounds line heights to the pixel grid.
             assert!(
