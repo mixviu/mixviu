@@ -234,12 +234,13 @@ async fn serve(
         build.build_time,
         buildinfo::now_rfc3339(),
     );
-    let client =
+    let client = Arc::new(
         SupervisedClient::connect_options(SERVICE, &bus::client_helpers::resolve_noded_url())
             .fatal_on_registration_rejection(true)
             .with_commands(service::command_manifest())
             .with_provenance(provenance)
-            .start();
+            .start(),
+    );
     let mut incoming = client
         .incoming()
         .ok_or_else(|| anyhow::anyhow!("incoming stream already taken"))?;
@@ -270,7 +271,7 @@ async fn serve(
             }
             fired = fire_rx.recv() => {
                 let Some(fired) = fired else { break };
-                fire_command(&client, &fired).await;
+                fire_command(&client, &fired);
             }
         }
     }
@@ -288,12 +289,16 @@ fn fire_target(fired: &reader::FiredCommand) -> Option<(&str, &str)> {
     (!service.is_empty()).then_some((service, fired.command.as_str()))
 }
 
-/// Send a fired command, fire-and-forget, with its args as the body. A command
-/// nobody answers simply does not route.
-async fn fire_command(client: &SupervisedClient, fired: &reader::FiredCommand) {
+/// Send a fired command as a request, with its args as the body, on its own
+/// task: the key loop never waits, and the answer is only logged. A request
+/// (not a bare send) because app handlers answer with `reply()`, which faults
+/// on a delivery with no caller, so a bound key silently did nothing
+/// (Right Shift+arrows in Term, 2026-12-19).
+fn fire_command(client: &Arc<SupervisedClient>, fired: &reader::FiredCommand) {
     let Some((service, command)) = fire_target(fired) else {
         return;
     };
+    let (service, command) = (service.to_owned(), command.to_owned());
     // Whatever admitted the row, a non-map never reaches the wire.
     let body = match fired.args.clone() {
         Some(args) if args.is_object() => args,
@@ -303,9 +308,12 @@ async fn fire_command(client: &SupervisedClient, fired: &reader::FiredCommand) {
         }
         None => serde_json::json!({}),
     };
-    if let Err(error) = client.send(service, command, body).await {
-        tracing::warn!(%error, command, service, "fire failed");
-    }
+    let client = Arc::clone(client);
+    tokio::spawn(async move {
+        if let Err(error) = client.call(&service, &command, body).await {
+            tracing::debug!(%error, command, service, "fired command not answered");
+        }
+    });
 }
 
 #[cfg(test)]
