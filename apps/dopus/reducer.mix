@@ -294,6 +294,7 @@ fn dp_intent($s,$contract,$a)
   $id=$a.id;$value=$a.value;$action=$a.action
   if $id=="open-viewer" then return dp_action($s,$contract,"file.open",{})
   elif $id=="menu" or $id=="toolbar" then return dp_action($s,$contract,$value.command,{})
+  elif ($contract.pane_toggles ?? {})[$id]!=nil then return dp_action($s,$contract,$contract.pane_toggles[$id].id,{})
   elif $id=="form" then
     if $action=="edit" then
       $s.form.field=$value

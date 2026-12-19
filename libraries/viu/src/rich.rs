@@ -963,6 +963,7 @@ pub(crate) fn draw(
                                 ui.add_enabled(
                                     item["enabled"] == true,
                                     toolkit::button::IconButton::new(icon)
+                                        .size(toolkit::button::icon_button_of(ui.ctx()))
                                         .selected(item["checked"] == true)
                                         .tooltip(
                                             item["shortcut"]
@@ -1087,9 +1088,26 @@ pub(crate) fn draw(
                             );
                             ui.add_space(8.0);
                         }
+                        let metrics = toolkit::collection::metrics(ui);
+                        let font = toolkit::collection::font(ui, metrics.body);
                         for field in value.as_array().into_iter().flatten() {
                             ui.label(egui::RichText::new(text(field, "label")).small().weak());
-                            ui.add(egui::Label::new(text(field, "value")).wrap());
+                            let value = text(field, "value");
+                            if field["elide"] == "middle" {
+                                let shown =
+                                    crate::elide::fit(ui, value, &font, ui.available_width());
+                                let elided = shown != value;
+                                let label =
+                                    egui::Label::new(egui::RichText::new(shown).font(font.clone()));
+                                let response = ui.add(label.extend());
+                                if elided {
+                                    response.with_tooltip(value);
+                                }
+                            } else {
+                                let label =
+                                    egui::Label::new(egui::RichText::new(value).font(font.clone()));
+                                ui.add(label.wrap());
+                            }
                             ui.add_space(4.0);
                         }
                     });
