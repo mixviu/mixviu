@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix")
+$session=require("session.mix")
+$named="/tmp/ced-focus.md"
+$saved={active:11,recent:[],tabs:[]}
+for $i=1 to 11
+  $saved.tabs=push($saved.tabs,{path:"/tmp/ced-restored-"..to_string($i)..".md"})
+end
+$saved.tabs=push($saved.tabs,{path:nil})
+
+fn request_open($s)
+  $s.next_tab=$s.next_tab+1
+  $s.last_open=to_string($s.next_tab)
+  return $core.remember_launch_focus($s)
+end
+fn complete_open($s)
+  return $core.opened_tab($s,{document:$s.last_open,path:$named})
+end
+fn assert_focused($s,$stage)
+  if $core.current($s).path!=$named then raise("FOCUS",$stage) end
+end
+
+for $order in ["before","during","during with late completion","after"]
+  $s={tabs:[],active:0,session_loaded:false,restore:{},next_tab:0,queue:[],running:{},serial:0,mail:{}}
+  if $order=="before" then $s=complete_open(request_open($s)) end
+  $s=$session.restore_session($s,{value:$saved})
+  $jobs=$s.queue
+  for $i=0 to len($jobs)-1
+    if $order=="during" and $i==3 then $s=complete_open(request_open($s)) end
+    if $order=="during with late completion" and $i==3 then $s=request_open($s) end
+    $job=$jobs[$i]
+    $key=$job.payload.document
+    $s=$core.opened_tab($s,{document:$key,path:$job.payload.args.path})
+    if contains(["before","during"],$order) and $s.last_open!=nil then assert_focused($s,$order.." while restore is pending") end
+    -- The untitled tab attaches last, after its open completion.
+    if $i<len($jobs)-1 then $s.restore=delete($s.restore,$key) end
+    $s=$core.finish_restore($s)
+  end
+  $s.restore={}
+  $s=$core.finish_restore($s)
+  if $order=="after" then
+    if $core.current($s).path!=nil then raise("FOCUS","Restore must select the saved untitled tab") end
+    $s=complete_open(request_open($s))
+  end
+  if $order=="during with late completion" then $s=$core.finish_restore(complete_open($s)) end
+  assert_focused($s,$order.." after restore")
+end
+print("Ced cold-start focus before, during and after session restore: PASS")

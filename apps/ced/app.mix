@@ -106,11 +106,7 @@ on viu.job.completed
       elif $job.kind=="open" then
         if $completion.body.mail_missing then $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document) end
         $t=viu_document("state",$job.payload.document,{})
-        $state.tabs=push($state.tabs,$t);$state.active=len($state.tabs)-1
-        $state.tabs=sort_by($state.tabs,fn($t)=to_number($t.document))
-        for $i=0 to len($state.tabs)-1
-          if $state.tabs[$i].document==$t.document then $state.active=$i;break end
-        end
+        $state=$ced_core.opened_tab($state,$t)
         if $t.path!=nil and $state.diagnostics[$t.path]!=nil then
           for $source in keys($state.diagnostics[$t.path]) $state=$ced_core.queue_job($state,"diagnostics",{request:$state.diagnostics[$t.path][$source],documents:[$t.document]}) end
         end
@@ -127,7 +123,10 @@ on viu.job.completed
         $state.status="Failed: "..if type($message)=="string" then $message else "The operation failed." end;$state.status_failure=$job.kind
       end
       if $job.kind=="preview" then $state.preview_requested=delete($state.preview_requested,$job.payload.document) end
-      if $job.kind=="open" then $state.restore=delete($state.restore,$job.payload.document);$state.open_errors[$job.payload.document]=$completion.body end
+      if $job.kind=="open" then
+        $state.restore=delete($state.restore,$job.payload.document);$state.open_errors[$job.payload.document]=$completion.body
+        if $state.launch_focus==$job.payload.document then $state.launch_focus=nil end
+      end
       if $job.kind=="close" then
         $dirty=$completion.body.reason=="dirty"
         if $dirty and ($job.payload.prompt ?? false) then $state.close_dialog=$job.payload.document end
