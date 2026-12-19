@@ -1,7 +1,14 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Gold window-dialog wire contract, independent of native input geometry.
+fn dialog_busy($s)
+  return $s.chooser!=nil or dialog_view($s)!=nil or ($s.macros_open ?? false)
+end
 fn require_available($s)
-  if $s.chooser!=nil or dialog_view($s)!=nil or $s.macros_open then raise("CONFLICT","Finish the open dialog first") end
+  if dialog_busy($s) then raise("CONFLICT","Finish the open dialog first",{reason:"dialog_busy"}) end
+end
+fn clear_busy($s)
+  if $s.status_failure=="dialog_busy" and not dialog_busy($s) then $s.status="";$s.status_failure=nil end
+  return $s
 end
 
 fn dialog_directory($s)
@@ -47,8 +54,7 @@ fn dialog_apply($s,$a)
       if contains(keys($a),$field) and (type($a[$field])!="string" or not contains(["open","save_as","goto"],$d.kind)) then raise("ARGUMENT",$bad) end
     end
     if contains(["keys","about"],$d.kind) then
-      $chooser=require("chooser.mix")
-      $s.help=nil;$s=$chooser.clear_failure($s)
+      $s.help=nil;$s=clear_busy($s)
     elif $d.kind=="recovered" then
       $choice="close"
       if $a.answer!="done" then
@@ -67,7 +73,6 @@ end
 fn ced_ui_intent_open($s,$choice,$path)
   $ced_core=require("core.mix")
   $ced_session=require("session.mix")
-  $chooser=require("chooser.mix")
   $s.path=$path
   if $choice=="open" then
     if trim($path)=="" or ends_with(trim($path),"/") then return $s end
@@ -79,5 +84,5 @@ fn ced_ui_intent_open($s,$choice,$path)
       $s.dialog_call=nil
     end
   else $s=$ced_session.dialog_cancel($s,"open_dialog") end
-  $s.open_dialog=false;$s.chooser_hint=nil;return $chooser.clear_failure($s)
+  $s.open_dialog=false;$s.chooser_hint=nil;return clear_busy($s)
 end

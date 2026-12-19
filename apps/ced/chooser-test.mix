@@ -89,7 +89,7 @@ end
   $refused=$bus.bus_command($save_fallback,$save_call)
   verify(deep_eq($refused,$save_fallback) and json_parse(read_file($reply_file)).body.error_code=="CONFLICT","Bus Save As preserves a UI Save As dialog")
   $ui_busy=$actions.ui_action($fallback,"file.open","shortcut")
-  verify($ui_busy.open_dialog and $ui_busy.chooser==nil and $ui_busy.status_failure=="choose","A shortcut also leaves the existing dialog in place")
+  verify($ui_busy.open_dialog and $ui_busy.chooser==nil and $ui_busy.status_failure=="dialog_busy","A shortcut also leaves the existing dialog in place")
   $refusal=$chooser.completed($r.state,$job,{rc:10,body:{message:"Requester busy"}})
   verify(not $refusal.open_dialog and $refusal.status=="Failed: Requester busy","An application refusal stays visible without opening the fallback")
   $busy=$actions.ui_action($ready,"file.open","shortcut")
@@ -98,8 +98,11 @@ end
   $waiting=$chooser.completed($busy,$poll,{rc:0,body:{waiting:true}})
   $retry=json_parse(read_file(path_join($dir,"timer.json")))
   verify(deep_eq($waiting,$busy) and $retry.id=="file-chooser" and $retry.delay==5000 and $retry.value.correlation==$event.correlation,"A poll timeout re-arms polling without opening the fallback")
-  $recovered=$chooser.chosen($waiting,merge($event,{response:0,uris:["file:///tmp/recovered"]}))
-  verify($recovered.status_failure==nil and $recovered.status=="" and deep_eq($recovered.opened,["/tmp/recovered"]),"A later result is accepted and clears the chooser failure")
+  $disk_prompt=merge($waiting,{disk_dialog:"1"})
+  $closed=$ui.ced_ui_intent($disk_prompt,{id:"disk-dialog",action:"answer",value:{choice:"cancel"}})
+  verify($closed.disk_dialog==nil and $closed.status_failure=="dialog_busy","Closing the disk prompt preserves the conflict while the requester is open")
+  $recovered=$chooser.chosen($closed,merge($event,{response:0,uris:["file:///tmp/recovered"]}))
+  verify($recovered.status_failure==nil and $recovered.status=="" and deep_eq($recovered.opened,["/tmp/recovered"]),"A later result is accepted and clears the dialog conflict")
   $cold=$chooser.completed($r.state,$job,{rc:0,body:{waiting:true}})
   verify($cold.chooser!=nil and not $cold.open_dialog,"An acknowledgement timeout leaves the event subscription active")
   $cold_pick=$chooser.chosen($cold,merge($event,{response:0,uris:["file:///tmp/cold"]}))
@@ -108,6 +111,12 @@ end
   $expired.chooser.call="expired";$expired.waits.expired={kind:"chooser"}
   $expired=$chooser.completed($expired,$poll,{rc:0,body:{state:"open"}})
   verify($expired.chooser==nil and $expired.status=="Failed: File requester timed out" and $expired.waits.expired==nil and json_parse(read_file($receipt)).body.reason=="timeout","The overall deadline clears the requester and finishes a held call")
+  $help_answer={id:"help-dialog",action:"answer",value:{choice:"ok"}}
+  $help=$key.key_event($expired,{args:{id:"help.keys"}})
+  verify($help.help=="keys","Help opens after a requester timeout")
+  for $closed in [$ui.ced_ui_intent($help,$help_answer),$dialogs.dialog_apply($help,{answer:"done"})]
+    verify($closed.help==nil and $closed.status_failure=="choose" and $closed.status==$expired.status,"Closing Help preserves the requester timeout")
+  end
   verify($actions.do_action($expired,"file.open",{}).kind=="chooser","Open can start again after the deadline")
   for $outcome in [nil,merge($event,{request:"foreign",response:0})]
     $bad=$chooser.completed($ready,$poll,{rc:0,body:{state:"done",outcome:$outcome}})
@@ -156,7 +165,7 @@ end
   $blocked=$held_dialog
   for $id in ["file.save","search.goto_line"]
     $blocked=$key.key_event($blocked,{args:{id:$id}})
-    verify($blocked.status_failure=="choose" and $blocked.status=="Failed: Finish the open dialog first","ced.key "..$id.." reports the dialog conflict")
+    verify($blocked.status_failure=="dialog_busy" and $blocked.status=="Failed: Finish the open dialog first","ced.key "..$id.." reports the dialog conflict")
     verify(deep_eq($blocked.dialog_call,$held_dialog.dialog_call) and deep_eq($dialogs.dialog_view($blocked),$dialog) and not $blocked.goto_dialog,"ced.key "..$id.." preserves the held Save As dialog")
     verify(deep_eq($blocked.waits,$held_dialog.waits) and read_file($receipt)==$hold_receipt,"ced.key "..$id.." leaves the agent's call pending")
   end
@@ -176,13 +185,19 @@ end
     {id:"disk-dialog",state:{disk_dialog:"1"},choice:"cancel"}
   ]
     $blocked=$key.key_event(merge($s,$modal.state),{args:{id:"file.open"}})
-    verify($blocked.status_failure=="choose",$modal.id.." blocks the requester")
+    verify($blocked.status_failure=="dialog_busy",$modal.id.." blocks the requester")
     $closed=$ui.ced_ui_intent($blocked,{id:$modal.id,action:"answer",value:{choice:$modal.choice}})
     verify($closed.status_failure==nil and $closed.status=="",$modal.id.." clears the conflict on close")
   end
   $blocked=$key.key_event(merge($s,{help:"about"}),{args:{id:"file.open"}})
   $closed=$dialogs.dialog_apply($blocked,{answer:"done"})
   verify($closed.help==nil and $closed.status_failure==nil and $closed.status=="","Bus Help close clears the conflict")
+  $mail_busy=$s;$mail_busy.mail["1"]={saving:true,path:$s.tabs[0].path,headers:{}}
+  $mail_busy=$key.key_event($mail_busy,{args:{id:"file.save"}})
+  verify($mail_busy.status_failure=="conflict" and $mail_busy.status=="Failed: A mail save or Send is already in flight","An in-flight mail save reports its own conflict")
+  $help=$key.key_event($mail_busy,{args:{id:"help.keys"}})
+  $closed=$ui.ced_ui_intent($help,$help_answer)
+  verify($closed.help==nil and $closed.mail["1"].saving and $closed.status_failure=="conflict" and $closed.status==$mail_busy.status,"Closing Help preserves the in-flight mail save conflict")
   $held_dialog.goto_dialog=true;$held_dialog.goto_text=$goto.goto_text
   write_file($clock,"200")
   $timed_out=$bus.call_timer($held_dialog,"untitled-save")

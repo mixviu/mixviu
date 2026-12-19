@@ -5,7 +5,7 @@ $source=$status.."fn ced_ui_intent("..after($source,"fn ced_ui_intent(")
 for $name in ["core","session","bus","actions","mail"]
   $source=replace($source,"require("..json_encode($name..".mix")..")",if $name=="session" then '{dialog_cancel:fn($s,$field)=$s}' elif $name=="core" then '{pump:fn($s)=$s}' else "{}" end)
 end
-$source=replace_must($source,'require("chooser.mix")','{clear_failure:fn($s)=$s}')
+$source=replace_must($source,'require("dialogs.mix")','{clear_busy:fn($s)=$s}')
 $tmp=path_join(env("TMPDIR","/tmp"),"ced-dialog-"..uuid()..".mix")
 write_file($tmp,$source)
 try

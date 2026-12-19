@@ -68,10 +68,11 @@ fn fallback($s,$pending,$hint)
 end
 
 fn clear($s)
+  $dialogs=require("dialogs.mix")
   $s.chooser=nil
   viu_timer("file-chooser",nil,{})
   viu_timer("file-chooser-deadline",nil,{})
-  return $s
+  return $dialogs.clear_busy($s)
 end
 
 fn clear_failure($s)

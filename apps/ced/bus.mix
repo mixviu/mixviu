@@ -50,8 +50,8 @@ fn close_call_dialog($s,$token)
   $s.dialog_call=nil
   $s[$dialog.field]=false
   if $dialog.fallback then $s.chooser_hint=nil end
-  $chooser=require("chooser.mix")
-  return $chooser.clear_failure($s)
+  $dialogs=require("dialogs.mix")
+  return $dialogs.clear_busy($s)
 end
 fn call_timer($s,$token)
   $w=$s.waits[$token]
