@@ -1197,6 +1197,10 @@ impl Terminal {
         writes.launch_size = 0;
     }
 
+    /// What the pane would have said about its Bus session. Term draws no
+    /// Bus message in the pane (Mark, 2026-12-19: the top bar's Bus light is
+    /// the indicator); tests use this to read the launch state.
+    #[cfg(test)]
     pub(crate) fn launch_label(&self, now: Instant) -> Option<&str> {
         if self.launching() {
             self.launch_created
