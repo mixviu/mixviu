@@ -772,7 +772,14 @@ pub(crate) fn draw(
         "command-bar" => {
             let state = presentation(ui.ctx());
             let gold = widget.properties["style"] == "gold";
-            if gold && widget.properties["hostable"] != false {
+            let hostable = widget.properties["hostable"] != false;
+            let gold_icon_bar = gold
+                && value.as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .all(|item| item["icon"].is_string() && item.get("children").is_none())
+                });
+            if gold && hostable {
                 let items = value
                     .as_array()
                     .into_iter()
@@ -801,19 +808,11 @@ pub(crate) fn draw(
                     .collect::<Vec<_>>();
                 toolkit::titlebar::hosting::publish(ui.ctx(), &items);
             }
-            let response = if widget.properties["hostable"] != false
+            let response = if hostable
                 && (state.hosted_actions || (gold && toolkit::titlebar::hosting::hosted(ui.ctx())))
             {
                 ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())
-            } else if gold
-                && widget.properties["reverse"].is_null()
-                && widget.properties["vertical"] != true
-                && value
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|item| item["icon"].is_string() && item.get("children").is_none())
-            {
+            } else if hostable && gold_icon_bar {
                 // Match the native title bar's fixed cells. Repeated automatic
                 // layout quantises every advance and accumulates fractional
                 // drift under compact density and text scaling.
@@ -893,9 +892,7 @@ pub(crate) fn draw(
                 ui.allocate_rect(bounds, egui::Sense::hover())
             } else {
                 ui.allocate_ui_with_layout(
-                    if widget.properties["hostable"] == false
-                        && widget.properties["vertical"] != true
-                    {
+                    if !hostable && widget.properties["vertical"] != true {
                         egui::vec2(0.0, ui.available_height())
                     } else {
                         ui.available_size_before_wrap()
@@ -904,16 +901,14 @@ pub(crate) fn draw(
                         egui::Layout::top_down(egui::Align::Center)
                     } else if widget.properties["reverse"]
                         .as_bool()
-                        .unwrap_or(gold && widget.properties["hostable"] != false)
+                        .unwrap_or(gold && hostable)
                     {
                         egui::Layout::right_to_left(egui::Align::Center)
                     } else {
                         egui::Layout::left_to_right(egui::Align::Center)
                     },
                     |ui| {
-                        if widget.properties["style"] == "gold"
-                            && widget.properties["hostable"] != false
-                        {
+                        if gold && hostable {
                             let chrome = toolkit::chrome::Chrome::of(ui.ctx());
                             if chrome.band.actions.alignment()
                                 == design::title_band::Alignment::Right
@@ -936,7 +931,7 @@ pub(crate) fn draw(
                                 as f32;
                         }
                         let mut items = value.as_array().into_iter().flatten().collect::<Vec<_>>();
-                        if gold && widget.properties["hostable"] != false {
+                        if gold && hostable {
                             items.reverse();
                         }
                         for item in items {
@@ -956,16 +951,19 @@ pub(crate) fn draw(
                                     item["enabled"] == true,
                                     toolkit::button::PushButton::primary(text(item, "label")),
                                 )
-                            } else if widget.properties["style"] == "gold"
-                                && item["icon"].as_str().is_some()
-                            {
+                            } else if gold && item["icon"].as_str().is_some() {
                                 let icon =
                                     crate::icons::Icon::from_name(item["icon"].as_str().unwrap())
                                         .expect("validated icon");
+                                let button = toolkit::button::IconButton::new(icon);
+                                let button = if gold_icon_bar && !hostable {
+                                    button.size(toolkit::button::icon_button_of(ui.ctx()))
+                                } else {
+                                    button
+                                };
                                 ui.add_enabled(
                                     item["enabled"] == true,
-                                    toolkit::button::IconButton::new(icon)
-                                        .size(toolkit::button::icon_button_of(ui.ctx()))
+                                    button
                                         .selected(item["checked"] == true)
                                         .tooltip(
                                             item["shortcut"]
@@ -1090,25 +1088,23 @@ pub(crate) fn draw(
                             );
                             ui.add_space(8.0);
                         }
-                        let metrics = toolkit::collection::metrics(ui);
-                        let font = toolkit::collection::font(ui, metrics.body);
                         for field in value.as_array().into_iter().flatten() {
                             ui.label(egui::RichText::new(text(field, "label")).small().weak());
                             let value = text(field, "value");
                             if field["elide"] == "middle" {
+                                let metrics = toolkit::collection::metrics(ui);
+                                let font = toolkit::collection::font(ui, metrics.body);
                                 let shown =
                                     crate::elide::fit(ui, value, &font, ui.available_width());
                                 let elided = shown != value;
                                 let label =
-                                    egui::Label::new(egui::RichText::new(shown).font(font.clone()));
+                                    egui::Label::new(egui::RichText::new(shown).font(font));
                                 let response = ui.add(label.extend());
                                 if elided {
                                     response.with_tooltip(value);
                                 }
                             } else {
-                                let label =
-                                    egui::Label::new(egui::RichText::new(value).font(font.clone()));
-                                ui.add(label.wrap());
+                                ui.add(egui::Label::new(value).wrap());
                             }
                             ui.add_space(4.0);
                         }
@@ -1172,7 +1168,7 @@ mod tests {
                     {"id":"theme", "label":"Theme", "icon":"sun", "enabled":true}
                 ]),
             );
-            widget.properties = json!({"style":"gold", "hostable":false});
+            widget.properties = json!({"style":"gold"});
             widget.validate_model(&json!({})).unwrap();
             let mut widgets = crate::widgets::Widgets::default();
             for state in 0..4 {

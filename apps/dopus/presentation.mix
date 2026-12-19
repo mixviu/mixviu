@@ -179,7 +179,7 @@ fn dp_project($state,$contract,$cache)
   $context=map($contract.context,fn($id)=dp_command($state,$contract,$id))
   $background=map($contract.background_context,fn($id)=dp_command($state,$contract,$id))
   $values={"caption-title":"MixViu DOpus",menu:dp_menus($state,$contract),toolbar:dp_toolbar($state,$contract),status:$info,properties:dp_properties($state.panes[$state.active]),form:$state.form}
-  for $id in keys($contract.pane_toggles)
+  for $id in keys($contract.pane_toggles ?? {})
     $values[$id]=[dp_toolbar_item($state,$contract,$contract.pane_toggles[$id])]
   end
   $values.window={side:$caption_side,enabled:true}
