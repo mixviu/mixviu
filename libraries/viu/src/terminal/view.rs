@@ -548,6 +548,53 @@ mod tests {
     }
 
     #[test]
+    fn fallback_mark_stays_clear_of_the_first_text_row_at_each_scale() {
+        let mut overlaps = Vec::new();
+        for scale in [1.0, 2.5] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            crate::fonts::install(&ctx, 400, 600);
+            let sessions = Sessions::fixture();
+            sessions
+                .get("vt-1")
+                .unwrap()
+                .lock()
+                .unwrap()
+                .launch_notice = Some("mint floor".into());
+            let mut views = Views::default();
+            let widget = Widget::new("term", "terminal", "Term", json!("vt-1"));
+            let output = ctx.run_ui(Default::default(), |ui| {
+                assert_eq!(ui.ctx().pixels_per_point(), scale);
+                views.draw(ui, &widget, &json!("vt-1"), &sessions, &mut Vec::new());
+            });
+            let placed = &views.placements[0];
+            let mark = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == "no Bus session" => {
+                        let rect = Rect::from_min_size(text.pos, text.galley.size());
+                        assert!(shape.clip_rect.contains_rect(rect), "{scale}x: clipped mark");
+                        Some(rect)
+                    }
+                    _ => None,
+                })
+                .expect("fallback mark drawn");
+            for col in 0..placed.dimensions.0 {
+                let cell = Rect::from_min_size(
+                    placed.grid.min + egui::vec2(col as f32 * placed.cell.0, 0.0),
+                    egui::vec2(placed.cell.0, placed.cell.1),
+                );
+                if mark.intersects(cell) {
+                    overlaps.push((scale, col));
+                }
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert!(overlaps.is_empty(), "mark intersects row 1: {overlaps:?}");
+    }
+
+    #[test]
     fn drawn_terminal_follows_the_intended_editor_tint_and_light_override() {
         for scheme in design::Scheme::ALL {
             for mode in [design::Mode::Light, design::Mode::Dark] {
