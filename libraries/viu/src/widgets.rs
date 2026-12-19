@@ -857,6 +857,9 @@ impl Widget {
         if self.kind == "dashboard" {
             return vec!["choose"];
         }
+        if self.kind == "navigation-list" {
+            return vec!["select"];
+        }
         if self.kind == "mark" || self.kind == "status-line" || self.kind == "time-series" {
             return vec![];
         }
@@ -995,6 +998,9 @@ impl Widget {
             return crate::dashboard::admit(self.value(model), action, value);
         }
         self.validate_action(action, value)?;
+        if self.kind == "navigation-list" {
+            return crate::navigation_list::admit(self.value(model), value);
+        }
         if self.kind == "network-map" {
             return crate::network_map::admit(self.value(model), action, value);
         }
