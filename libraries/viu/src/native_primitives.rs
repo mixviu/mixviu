@@ -650,17 +650,29 @@ pub(crate) fn private_directory() -> mix::evaluator::ExtFn {
     })
 }
 
-/// Bounded, nonblocking optional text read through the existing held-directory
+/// Bounded, nonblocking optional text or data read through the existing held-directory
 /// primitive. Only NotFound means absent; unreadable/linked/special files fail.
 pub(crate) fn read_optional() -> mix::evaluator::ExtFn {
     mix::sync_ext(move |args| {
         let fail = |msg: String| MixError::RuntimeError { msg, span: None };
         let [Value::String(path), options @ ..] = args.as_slice() else {
             return Err(fail(
-                "viu_read_optional expects absolute path and optional tail_lines bound".into(),
+                "viu_read_optional expects an absolute path and optional limit, tail_lines or data_paths".into(),
             ));
         };
         let budget = options.first().map(crate::runtime::to_json).transpose()?;
+        let paths = budget
+            .as_ref()
+            .and_then(|option| option.get("data_paths"))
+            .map(|paths| {
+                serde_json::from_value::<Vec<Vec<String>>>(paths.clone())
+                    .ok()
+                    .filter(|paths| !paths.is_empty() && paths.iter().all(|path| !path.is_empty()))
+                    .ok_or_else(|| {
+                        fail("data_paths must be a nonempty list of nonempty key lists".into())
+                    })
+            })
+            .transpose()?;
         let limit = if let Some(value) = budget.as_ref().filter(|v| v.is_number()) {
             crate::widgets::whole(value)
                 .filter(|n| *n > 0 && *n <= 32 * 1024 * 1024)
@@ -668,7 +680,10 @@ pub(crate) fn read_optional() -> mix::evaluator::ExtFn {
         } else {
             1024 * 1024
         };
-        let tail = if options.is_empty() || budget.as_ref().is_some_and(|v| v.is_number()) {
+        let tail = if options.is_empty()
+            || budget.as_ref().is_some_and(|v| v.is_number())
+            || (options.len() == 1 && paths.is_some())
+        {
             None
         } else if options.len() == 1 {
             let option = crate::runtime::to_json(&options[0])?;
@@ -711,7 +726,22 @@ pub(crate) fn read_optional() -> mix::evaluator::ExtFn {
         };
         let value = match read() {
             Ok(bytes) => {
-                serde_json::json!({"found":true,"text":String::from_utf8(bytes).map_err(|e|fail(e.to_string()))?})
+                let text = String::from_utf8(bytes).map_err(|e| fail(e.to_string()))?;
+                if let Some(paths) = paths {
+                    let keys: Vec<Vec<&str>> = paths
+                        .iter()
+                        .map(|path| path.iter().map(String::as_str).collect())
+                        .collect();
+                    let paths: Vec<&[&str]> = keys.iter().map(Vec::as_slice).collect();
+                    let data = mix::parse_data_paths(&text, &paths)
+                        .map_err(|error| fail(error.to_string()))?;
+                    return Ok(Value::map(
+                        [("found".into(), Value::Bool(true)), ("value".into(), data)]
+                            .into_iter()
+                            .collect(),
+                    ));
+                }
+                serde_json::json!({"found":true,"text":text})
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 serde_json::json!({"found":false})

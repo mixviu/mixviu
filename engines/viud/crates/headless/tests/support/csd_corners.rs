@@ -197,7 +197,7 @@ fn session_csd_outline_matches_panel_edge_pixels() {
             .spawn()
             .unwrap(),
     );
-    let row = bus.window_for("mixviu.term", &mut []);
+    let row = bus.window_for("mix.term", &mut []);
     bus.call(
         "comp.window.place",
         place_args(&row, json!({"x":100,"y":100,"width":800,"height":500})),
@@ -205,13 +205,13 @@ fn session_csd_outline_matches_panel_edge_pixels() {
     bus.call("comp.window.focus", target(&row));
     thread::sleep(Duration::from_millis(1500));
     assert!(viu.0.try_wait().unwrap().is_none());
-    let row = bus.window_for("mixviu.term", &mut []);
+    let row = bus.window_for("mix.term", &mut []);
     let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
     let surface = surfaces
         .as_object()
         .unwrap()
         .values()
-        .find(|s| s["app_id"] == "mixviu.term")
+        .find(|s| s["app_id"] == "mix.term")
         .expect("Term surface");
     assert_eq!(
         surface["decoration"], "client",
@@ -408,7 +408,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             .spawn()
             .unwrap(),
     );
-    let row = bus.window_for("mixviu.calc", &mut []);
+    let row = bus.window_for("mix.calc", &mut []);
     eprintln!("CSD_VIU_INITIAL {row}");
     assert!(viu.0.try_wait().unwrap().is_none());
     let x = row["window_x"].as_u64().unwrap() as usize;
@@ -431,16 +431,13 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             thread::sleep(Duration::from_millis(30));
         }
     }
-    assert_eq!(
-        bus.window_for("mixviu.calc", &mut [])["content_clipped"],
-        true
-    );
+    assert_eq!(bus.window_for("mix.calc", &mut [])["content_clipped"], true);
     thread::sleep(Duration::from_millis(300));
     let (w, _, clipped) = ppm(&bus, &process, "viu-double-mask", None);
     apply(&bus, json!({"window.clip_floating":false}));
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        if bus.window_for("mixviu.calc", &mut [])["content_clipped"] == false {
+        if bus.window_for("mix.calc", &mut [])["content_clipped"] == false {
             break;
         }
         assert!(
@@ -452,7 +449,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     // Allow the already-running native toolkit follower to paint its own mask.
     thread::sleep(Duration::from_millis(500));
     let (_, _, single) = ppm(&bus, &process, "viu-single-mask", None);
-    eprintln!("CSD_VIU_FINAL {}", bus.window_for("mixviu.calc", &mut []));
+    eprintln!("CSD_VIU_FINAL {}", bus.window_for("mix.calc", &mut []));
     bus.call("comp.capture.frame", json!({"path":process.root.join("viu-single-mask.png"),"format":"png","output":"headless-0","cursor":false}));
     let width = row["width"].as_u64().unwrap() as usize;
     let height = row["height"].as_u64().unwrap() as usize;

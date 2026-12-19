@@ -2,13 +2,13 @@
 
 `apps/term` is the Mix terminal, named `term`. Its Bus service and authored
 commands both use `term` / `term.*`; HELP descriptions name the actual service.
-Its app id is `mixviu.term` and its window title is `Term`. The numeric
+Its app id is `mix.term` and its window title is `Term`. The numeric
 `instance` in replies remains a fresh process token used to reject stale input.
 Schemas and that token contract are unchanged.
 
 ```text
 /opt/mix/bin/term
-/opt/mix/bin/viu run /opt/mix/share/mixviu/apps/term --service term --app-id mixviu.term --title Term
+/opt/mix/bin/viu run /opt/mix/share/mixviu/apps/term --service term --app-id mix.term --title Term
 ```
 
 The launcher forwards arguments, including `--comp NAME`, `--noded-url URL`
@@ -21,7 +21,7 @@ and `--headless`. Put application arguments after the host options.
 | Source | Installed destination | Mode |
 | --- | --- | --- |
 | `apps/term/term.mix` | `/opt/mix/bin/term` | 0755 |
-| `apps/term/mixviu.term.desktop` | `/opt/mix/share/applications/mixviu.term.desktop` | 0644 |
+| `apps/term/mix.term.desktop` | `/opt/mix/share/applications/mix.term.desktop` | 0644 |
 | `apps/term/` | `/opt/mix/share/mixviu/apps/term/` | files 0644 |
 | `libraries/viu/mix/` | `/opt/mix/share/mixviu/libraries/viu/mix/` | files 0644 |
 
@@ -32,7 +32,7 @@ pair: `bin/<app>` is a copy of `tools/app_launcher.mix` that runs
 the entry installs as `share/applications/<app-id>.desktop`. A launcher may
 not take a release-set binary's name (`av` is the engine).
 
-Keep the relative-import layout. The topbar selects `mixviu.term`; the app
+Keep the relative-import layout. The topbar selects `mix.term`; the app
 registry and `mix --gui` already select the prefix's `bin/term`.
 No compatibility alias or migration shim is shipped. At upgrade, remove the
 previous comparison launcher and desktop entry, and update private launcher

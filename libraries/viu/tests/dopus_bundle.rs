@@ -3,75 +3,23 @@
 use serde_json::json;
 use std::{
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, mpsc},
     time::Duration,
 };
 use viu::runtime::{Completion, Runtime};
 
-fn done(runtime: &Runtime, wakes: &mpsc::Receiver<()>) -> Completion {
-    wakes.recv_timeout(Duration::from_secs(30)).unwrap();
-    let result = runtime.try_completion().unwrap();
-    assert!(result.error.is_none(), "{:?}", result.error);
-    result
-}
-
-#[test]
-fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
-    let fixture = tempfile::tempdir().unwrap();
-    std::fs::write(fixture.path().join("notes.txt"), "fixture").unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
-    let (tx, rx) = mpsc::channel();
-    let mut runtime = Runtime::new(
-        8,
-        Arc::new(move || {
-            let _ = tx.send(());
-        }),
-        None,
-    );
-    runtime
-        .load(viu::runtime::Program {
-            source: std::fs::read_to_string(root.join("chooser.mix")).unwrap(),
-            path: root.join("chooser.mix"),
-            scene: "chooser".into(),
-            citizen: "files-window".into(),
-        })
-        .unwrap();
-    done(&runtime, &rx);
-    runtime.event("chooser.open".into(),json!({"id":"request-test","caller":"local:test","home":fixture.path(),"profile":fixture.path(),"request":{"mode":"save","title":"Save file","accept_label":"Save","current_folder":fixture.path(),"current_name":"draft.txt","choices":[]}})).unwrap();
-    let completion = done(&runtime, &rx);
-    assert_eq!(completion.reply.unwrap().rc, 0);
-    let model = completion.model.unwrap();
-    assert_eq!(
-        model["values"]["files"]["rows"].as_array().unwrap().len(),
-        1
-    );
-    assert_eq!(model["focus"], json!({"id":"name","selection":[0,5]}));
-    assert_eq!(model["viewport"]["size"], json!([820, 600]));
-    assert_eq!(model["frame"]["status_hidden"], true);
-    assert_eq!(model["values"]["identity"], "Requested by local:test");
-    assert_eq!(model["form_rows"], 1);
-    assert_eq!(model["values"]["gold-title"], "Save file");
-    assert_eq!(model["window_title"], "Save file");
-    let mut doc =
-        scene::parse(&std::fs::read_to_string(root.join("chooser.scene.mix")).unwrap()).unwrap();
-    doc.model = Some(model.clone());
-    let resolved = scene::resolve(&doc).unwrap();
-    assert!(
-        resolved.nodes["root"]
-            .ports
-            .get("placements")
-            .is_some_and(|v| v.is_object()),
-        "{:?}",
-        resolved
-    );
-    let mut view = viu::gold_frame::mount(
-        &std::fs::read_to_string(root.join("chooser.scene.mix")).unwrap(),
-        model,
-    )
-    .unwrap();
+fn chooser_frame(
+    source: &str,
+    model: serde_json::Value,
+    description: &str,
+) -> viu::view::SceneView {
+    assert_eq!(model["frame"]["title_tooltip"], description);
+    let mut view = viu::gold_frame::mount(source, model).unwrap();
     let ctx = egui::Context::default();
+    ctx.enable_accesskit();
     viu::appearance::install(&ctx);
-    ctx.run_ui(
+    let output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -82,18 +30,343 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
         |ui| {
             view.show(ui);
         },
+    );
+    let update = output.platform_output.accesskit_update.as_ref().unwrap();
+    let root = update.tree.as_ref().unwrap().root;
+    let (_, window) = update.nodes.iter().find(|(id, _)| *id == root).unwrap();
+    assert_eq!(window.role(), egui::accesskit::Role::Window);
+    assert_eq!(window.description(), Some(description));
+    output.drop_without_applying_deltas();
+    view
+}
+
+fn done(runtime: &Runtime, wakes: &mpsc::Receiver<()>) -> Completion {
+    wakes.recv_timeout(Duration::from_secs(30)).unwrap();
+    let result = runtime.try_completion().unwrap();
+    assert!(result.error.is_none(), "{:?}", result.error);
+    result
+}
+
+struct FileOpsBus {
+    reject_start: bool,
+    publications: mpsc::Sender<serde_json::Value>,
+    refuse_first_publish: std::cell::Cell<bool>,
+}
+
+impl mix::BusHandler for FileOpsBus {
+    fn send<'a>(
+        &'a self,
+        target: &'a str,
+        command: &'a str,
+        args: &'a mix::value::Value,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<(i32, mix::value::Value)>> {
+        Box::pin(async move {
+            match (target, command) {
+                ("viu-local", "jobs.start") => Ok(if self.reject_start {
+                    (
+                        10,
+                        viu::runtime::from_json(json!({"error_code":"INVALID_JOB"}))?,
+                    )
+                } else {
+                    (0, mix::value::Value::Nil)
+                }),
+                ("noded", "topic.publish") => {
+                    let args = viu::runtime::to_json(args)?;
+                    assert_eq!(args["name"], "dopus.job.completed");
+                    let frame = args["body"].as_str().unwrap();
+                    let payload = frame
+                        .strip_prefix("---\ncommand: dopus.job.completed\n---\n")
+                        .unwrap();
+                    self.publications
+                        .send(serde_json::from_str(payload).unwrap())
+                        .unwrap();
+                    Ok((
+                        if self.refuse_first_publish.replace(false) {
+                            10
+                        } else {
+                            0
+                        },
+                        mix::value::Value::Nil,
+                    ))
+                }
+                ("viu-local", "native.executed") => Ok((0, mix::value::Value::Nil)),
+                _ => panic!("unexpected Bus call {target} {command}"),
+            }
+        })
+    }
+
+    fn emit<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a mix::value::Value,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn port_exists<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn next_incoming<'a>(
+        &'a self,
+    ) -> mix::evaluator::BusFuture<'a, Option<mix::evaluator::IncomingEvent>> {
+        Box::pin(async { None })
+    }
+}
+
+#[test]
+fn file_job_refusals_and_completion_use_the_dopus_bus_contract() {
+    let fixture = tempfile::tempdir().unwrap();
+    let left = fixture.path().join("left");
+    let right = fixture.path().join("right");
+    std::fs::create_dir(&left).unwrap();
+    std::fs::create_dir(&right).unwrap();
+    std::fs::write(left.join("selected.txt"), "fixture").unwrap();
+    std::fs::write(
+        fixture.path().join("config.conf.mix"),
+        json!({"left":{"path":left,"previews":false},"right":{"path":right,"previews":false}})
+            .to_string(),
     )
-    .drop_without_applying_deltas();
-    for id in [
-        "gold-header",
-        "places",
-        "files",
-        "name",
-        "footer.command.accept",
-    ] {
+    .unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
+    let path = root.join("app.mix");
+    let source = format!(
+        "$app_args=nil\n{}\non test.complete\n  $completion=$event.args\n  $completion.tag.owner=viu_context().generation\n  dp_job_completed($completion)\n  dp_job_completed($completion)\n  reply(0,\"{{}}\")\nend\n",
+        std::fs::read_to_string(&path).unwrap()
+    );
+    for reject_start in [true, false] {
+        let (wake, wakes) = mpsc::channel();
+        let (publications, published) = mpsc::channel();
+        let mut runtime = Runtime::new(
+            8,
+            Arc::new(move || {
+                let _ = wake.send(());
+            }),
+            Some(Box::new(move || {
+                Rc::new(FileOpsBus {
+                    reject_start,
+                    publications,
+                    refuse_first_publish: std::cell::Cell::new(true),
+                })
+            })),
+        );
+        runtime
+            .load(viu::runtime::Program {
+                source: source.clone(),
+                path: path.clone(),
+                scene: "file-ops".into(),
+                citizen: "file-ops".into(),
+            })
+            .unwrap();
+        done(&runtime, &wakes);
+        let mut call = |command: &str, args| {
+            runtime.event(command.into(), args).unwrap();
+            done(&runtime, &wakes).reply.unwrap()
+        };
+        call(
+            "dopus.initialise",
+            json!({"profile":fixture.path(),"app_dir":root,"paths":[left,right]}),
+        );
+        let rename = call(
+            "dopus.execute",
+            json!({"id":"file.rename","params":{"from":"selected.txt","pane":"left"}}),
+        );
+        assert_eq!(rename.rc, 0, "{:?}", rename.body);
+        assert!(rename.body["result"].is_null());
+        let dialog = call("dopus.dialog", json!({}));
+        assert_eq!(dialog.body["dialog"]["name"], "selected.txt");
+        call("dopus.dialog", json!({"answer":"cancel"}));
+        let missing = call(
+            "dopus.execute",
+            json!({"id":"file.rename","params":{"from":"missing","name":"selected.txt","pane":"left"}}),
+        );
+        assert_eq!(missing.body["error_code"], "NOT_FOUND");
+        call(
+            "dopus.execute",
+            json!({"id":"selection.first","params":{"pane":"left"}}),
+        );
+        let copy = json!({"id":"file.copy-other-pane","params":{"pane":"left"}});
+        let queued = call("dopus.execute", copy.clone());
+        if reject_start {
+            assert_eq!(queued.rc, 10);
+            assert_eq!(queued.body["error_code"], "JOB_START_FAILED");
+            assert!(
+                queued.body["hint"]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("local Viu job service")
+            );
+            assert_eq!(
+                call("dopus.execute", copy).body["error_code"],
+                "JOB_START_FAILED"
+            );
+            assert!(published.try_recv().is_err());
+            continue;
+        }
+        assert_eq!(queued.rc, 0, "{:?}", queued.body);
+        assert_eq!(call("dopus.execute", copy).body["error_code"], "BUSY");
+        let id = &queued.body["result"]["job"];
+        let sources: Vec<_> = (0..9).map(|i| format!("/source/{i}")).collect();
+        let items: Vec<_> = sources
+            .iter()
+            .map(|path| json!({"path":path,"ok":true}))
+            .collect();
+        let outcome = json!({"op":"copy","sources":sources,"destination":right,"items":items});
+        call(
+            "test.complete",
+            json!({"tag":{"id":id},"rc":0,"body":{"ok":true,"result":outcome}}),
+        );
+        let first = published.try_recv().unwrap();
+        assert_eq!(first["job"], *id);
+        assert_eq!(first["result"]["truncated"], true);
+        assert_eq!(first["result"]["item_count"], 9);
+        assert_eq!(first["result"]["items"], json!(items[..8]));
+        let fallback = published.try_recv().unwrap();
+        assert_eq!(
+            fallback,
+            json!({
+                "job":id,"ok":false,"error_code":"COMPLETION_PUBLISH_FAILED",
+                "hint":{"reason":"Read dopus.job.receipt with this job ID for the operation outcome."}
+            })
+        );
+        assert!(
+            published.try_recv().is_err(),
+            "duplicate completion republished"
+        );
+        let page = call(
+            "dopus.job.receipt",
+            json!({"job":id,"offset":first["result"]["next_offset"]}),
+        );
+        assert_eq!(page.rc, 0);
+        assert_eq!(page.body["ok"], true);
+        assert_eq!(page.body["result"]["items"], json!(items[8..]));
+        assert_eq!(page.body["result"]["sources"], json!(sources[8..]));
+        assert!(page.body["result"]["next_offset"].is_null());
+    }
+}
+
+#[test]
+fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
+    let fixture = tempfile::tempdir().unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(fixture.path().join("notes.txt"), "fixture").unwrap();
+    let preference = profile.path().join("places-open.conf.mix");
+    std::fs::write(&preference, "true").unwrap();
+    let apps = tempfile::tempdir().unwrap();
+    let dopus = config::AppDirs::resolve_with("dopus", |key| {
+        (key == "MIX_APPS_HOME").then(|| apps.path().to_path_buf())
+    })
+    .unwrap();
+    std::fs::create_dir_all(dopus.config()).unwrap();
+    let dopus_config = dopus.config().join("config.conf.mix");
+    std::fs::write(
+        &dopus_config,
+        r#"left: {places: {open: true}}
+bookmarks: [{name: "places: {open: true}"}]
+places: {width: 0.2, open: false}"#,
+    )
+    .unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::with_services(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+        viu::runtime::Services {
+            application_roots: Some(apps.path().to_path_buf()),
+            ..Default::default()
+        },
+    );
+    runtime
+        .load(viu::runtime::Program {
+            source: std::fs::read_to_string(root.join("chooser.mix")).unwrap(),
+            path: root.join("chooser.mix"),
+            scene: "chooser".into(),
+            citizen: "files-window".into(),
+        })
+        .unwrap();
+    done(&runtime, &rx);
+    let save = json!({"id":"request-test","caller":"local:test","home":fixture.path(),"profile":profile.path(),"request":{"mode":"save","title":"Save file","accept_label":"Save","current_folder":fixture.path(),"current_name":"draft.txt","on_behalf_of":"Example","choices":[]}});
+    runtime.event("chooser.open".into(), save.clone()).unwrap();
+    let completion = done(&runtime, &rx);
+    assert_eq!(completion.reply.unwrap().rc, 0);
+    let model = completion.model.unwrap();
+    assert_eq!(
+        model["values"]["files"]["rows"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(model["focus"], json!({"id":"name","selection":[0,5]}));
+    assert_eq!(model["viewport"]["size"], json!([820, 600]));
+    assert_eq!(model["frame"]["status_hidden"], true);
+    assert_eq!(model["places_hidden"], false);
+    assert_eq!(model["option_rows"], 0);
+    assert_eq!(model["values"]["gold-title"], "Save file");
+    assert_eq!(model["window_title"], "Save file");
+    let source = std::fs::read_to_string(root.join("chooser.scene.mix")).unwrap();
+    let mut doc = scene::parse(&source).unwrap();
+    doc.model = Some(model.clone());
+    let resolved = scene::resolve(&doc).unwrap();
+    assert!(
+        resolved.nodes["root"]
+            .ports
+            .get("placements")
+            .is_some_and(|v| v.is_object()),
+        "{:?}",
+        resolved
+    );
+    let description = "Requested by local:test\nFor Example, says local:test";
+    let view = chooser_frame(&source, model, description);
+    for id in ["gold-header", "places", "files", "name", "cancel", "accept"] {
         assert!(view.geometry.contains_key(id), "{id}");
     }
+    assert!(view.geometry["places-toggle"].right() <= view.geometry["location"].left());
+    assert!(!view.geometry.contains_key("identity-pane"));
     assert!(!view.geometry.contains_key("gold-status"));
+    runtime
+        .event(
+            "chooser.call".into(),
+            json!({"command":"intent","id":"places-toggle","action":"activate","value":null}),
+        )
+        .unwrap();
+    let toggled = done(&runtime, &rx);
+    assert_eq!(toggled.reply.unwrap().rc, 0);
+    assert_eq!(toggled.model.unwrap()["places_hidden"], true);
+    assert_eq!(std::fs::read_to_string(&preference).unwrap(), "false");
+    std::fs::write(&dopus_config, "{places:{open:true}}").unwrap();
+    runtime.event("chooser.open".into(), save.clone()).unwrap();
+    assert_eq!(done(&runtime, &rx).model.unwrap()["places_hidden"], true);
+
+    std::fs::remove_file(preference).unwrap();
+    let mut open = save;
+    open["request"]["mode"] = json!("open");
+    open["request"]["title"] = json!("Open file");
+    open["request"]["accept_label"] = json!("Open");
+    open["request"]["current_name"] = serde_json::Value::Null;
+    for (config, hidden) in [
+        (
+            "places: {open: false}\nbookmarks: [{name: 'ignored'}]",
+            true,
+        ),
+        ("{schema_version:1,places:{open:false}}", false),
+        ("{schema_version:2,places:{open:'false'}}", false),
+        ("{places:{open:false},places:{open:true}}", false),
+    ] {
+        std::fs::write(&dopus_config, config).unwrap();
+        runtime.event("chooser.open".into(), open.clone()).unwrap();
+        let completion = done(&runtime, &rx);
+        assert_eq!(completion.reply.unwrap().rc, 0);
+        let model = completion.model.unwrap();
+        assert_eq!(model["places_hidden"], hidden, "{config}");
+        if hidden {
+            chooser_frame(&source, model, description);
+        }
+    }
 }
 
 #[test]

@@ -504,7 +504,7 @@ impl Shell {
             let window = window.clone();
             ctx.show_viewport_deferred(
                 viewport(id),
-                toolkit::titlebar::viewport("dev.mix.dopus.viewer", "Image — Dopus")
+                toolkit::titlebar::viewport("mix.viewer", "Image — Dopus")
                     .with_inner_size([1040., 720.]),
                 move |ui, _| window.lock().unwrap().show(ui),
             );
