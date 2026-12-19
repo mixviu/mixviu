@@ -352,7 +352,7 @@ try
     "[symbolic]\nSize=22\nType=Scalable\nMinSize=1\nMaxSize=512\n\n" ..
     "[symbolic/apps]\nSize=22\nType=Scalable\nMinSize=1\nMaxSize=512\n")
   fixture("data/icons/late-theme/symbolic/late-symbolic.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M0 0h24v24H0z\"/></svg>")
-  fixture("data/icons/late-theme/symbolic/apps/dev.mix.term-symbolic.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">" ..
+  fixture("data/icons/late-theme/symbolic/apps/mix.term-symbolic.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">" ..
     "<!-- late-theme deliberate artwork --><rect x=\"2\" y=\"2\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/></svg>")
   check(call("apps", "apps.get", json_encode({id: "late"})).rc == 14, "stale index served an app that does not exist yet")
   fixture("data/applications/late.desktop", "[Desktop Entry]\n" ..
@@ -419,13 +419,13 @@ try
   -- An explicit selection wins: the late theme is chosen natively, and the
   -- chosen path must survive another install and a reload.
   check(call("apps", "apps.props.set", json_encode({path: "apps.icon_theme", value: "late-theme"})).rc == 0, "select late-theme through native property")
-  $late_term = icon_call("dev.mix.term-symbolic", 24, "")
-  check($late_term.rc == 0 and ends_with($late_term.result.path, "/late-theme/symbolic/apps/dev.mix.term-symbolic.svg"),
+  $late_term = icon_call("mix.term-symbolic", 24, "")
+  check($late_term.rc == 0 and ends_with($late_term.result.path, "/late-theme/symbolic/apps/mix.term-symbolic.svg"),
     "explicit late-theme selection did not win over mix")
   check(contains(read_file($late_term.result.path), "late-theme deliberate artwork"), "late-theme path does not serve its deliberate artwork")
   install_icons()
   check(call("apps", "apps.reload", "{}").rc == 0, "reload after the second install")
-  $late_again = icon_call("dev.mix.term-symbolic", 24, "")
+  $late_again = icon_call("mix.term-symbolic", 24, "")
   check($late_again.rc == 0 and $late_again.result.path == $late_term.result.path, "the explicit theme path changed after another install and reload")
   $watch = call("apps", "apps.props.watch", json_encode({path: "apps.icon_theme"}))
   check($watch.rc == 0 and $watch.result.value == "late-theme", "the explicit theme preference was not kept")

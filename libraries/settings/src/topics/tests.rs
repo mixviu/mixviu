@@ -86,12 +86,12 @@ fn a_trailing_placeholder_keeps_dotted_members_whole() {
     // Desktop ids contain dots; the startup placement of one must come back
     // under its full key, or apps-startup and Prefs never see it.
     let values = authored(json!({
-        "apps_startup.entries": ["mixviu.term.desktop"],
-        "apps_startup.place.mixviu.term.desktop": {"workspace": 1, "placement": "maximized"},
+        "apps_startup.entries": ["mix.term.desktop"],
+        "apps_startup.place.mix.term.desktop": {"workspace": 1, "placement": "maximized"},
     }));
     let startup = prefix_values(&values, "apps_startup");
     assert_eq!(
-        startup["apps_startup.place.mixviu.term.desktop"],
+        startup["apps_startup.place.mix.term.desktop"],
         json!({"workspace": 1, "placement": "maximized"}),
         "{startup:?}"
     );
@@ -100,7 +100,7 @@ fn a_trailing_placeholder_keeps_dotted_members_whole() {
         "{startup:?}"
     );
     let all = view_values(&values, None, None).unwrap();
-    assert!(all.contains_key("apps_startup.place.mixviu.term.desktop"));
+    assert!(all.contains_key("apps_startup.place.mix.term.desktop"));
 }
 
 #[test]

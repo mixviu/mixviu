@@ -473,26 +473,30 @@ fn menu_visible($entry, $hidden)
   return not $entry.no_display and not contains($hidden, $entry.id)
 end
 
--- Keep in step with config::app_id: identity aliases, never launch policy.
--- The old dev.mixos generation is an alias only: never rename it to dev.mix
--- here, or the alias maps a name onto itself with the wrong offset.
+-- Keep in step with config::app_id. Scene data also runs standalone.
+$LEGACY_APPS = ["backdrop", "bustap", "calc", "cap", "ced", "chat", "deck", "dopus", "email", "gallery",
+  "media", "monitor", "prefs", "scene-editor", "screenshot", "term", "viewer", "workshop"]
 $BRAND_TAILS = ["", "-symbolic", ".svg", ".png", "-symbolic.svg"]
+
+fn app_id_tail($rest, $app)
+  if not starts_with($rest, $app) then return nil end
+  $tail = substr($rest, len($app))
+  if $tail == "" or starts_with($tail, ".") or starts_with($tail, "-symbolic") then return $tail end
+  return nil
+end
+
 fn canonical_app_id($id)
-  -- The brand mark: dev.mixos[tail] -> dev.mix[tail].
   if starts_with($id, "dev.mixos") and contains($BRAND_TAILS, substr($id, 9)) then return "dev.mix" .. substr($id, 9) end
-  -- The reference gallery's mixviu.gallery.<mode> is a different application.
+  -- Gallery Reference owns mixviu.gallery.<mode>.
   if starts_with($id, "mixviu.gallery.") and not contains(["desktop", "svg", "png"], substr($id, 15)) then return $id end
-  if starts_with($id, "dev.mixos.") then return "dev.mix." .. substr($id, 10) end
+  for $prefix in ["dev.mix.", "dev.mixos."]
+    if starts_with($id, $prefix) then return "mix." .. substr($id, len($prefix)) end
+  end
   if starts_with($id, "mixviu.") then
     $rest = substr($id, 7)
-    for $app in ["term-mix", "gallery-mix", "ced", "term", "deck", "bustap", "gallery"]
-      if starts_with($rest, $app) then
-        $tail = substr($rest, len($app))
-        if $tail == "" or starts_with($tail, ".") or starts_with($tail, "-symbolic") then
-          $service = ends_with($app, "-mix") ? substr($app, 0, len($app)-4) : $app
-          return "dev.mix." .. $service .. $tail
-        end
-      end
+    for $app in $LEGACY_APPS
+      $tail = app_id_tail($rest, $app .. "-mix") ?? app_id_tail($rest, $app)
+      if $tail != nil then return "mix." .. $app .. $tail end
     end
   end
   return $id
@@ -502,19 +506,26 @@ fn app_id_candidates($id)
   $key = canonical_app_id($id)
   $out = [$key]
   if starts_with($key, "dev.mix") and contains($BRAND_TAILS, substr($key, 7)) then push($out, "dev.mixos" .. substr($key, 7)) end
-  if starts_with($key, "dev.mix.") then
-    $rest = substr($key, 8)
+  if starts_with($key, "mix.") then
+    $rest = substr($key, 4)
+    push($out, "dev.mix." .. $rest)
     push($out, "dev.mixos." .. $rest)
     $mixed = "mixviu." .. $rest
     if canonical_app_id($mixed) == $key then push($out, $mixed) end
-    for $app in ["term", "gallery"]
-      if starts_with($rest, $app) then
-        $tail = substr($rest, len($app))
-        if $tail == "" or starts_with($tail, ".") or starts_with($tail, "-symbolic") then push($out, "mixviu." .. $app .. "-mix" .. $tail) end
-      end
+    for $app in $LEGACY_APPS
+      $tail = app_id_tail($rest, $app)
+      if $tail != nil then push($out, "mixviu." .. $app .. "-mix" .. $tail) end
     end
   end
   return $out
+end
+
+fn app_id_value($values, $id, $prefix = "")
+  for $candidate in app_id_candidates($id)
+    $value = $values[$prefix .. $candidate]
+    if $value != nil then return $value end
+  end
+  return nil
 end
 
 fn mimeapps_paths()
@@ -565,7 +576,8 @@ fn resolve_handler($apps, $mime, $paths)
         $ini = {}
       end
     end
-    $defaults = concat($defaults, split_semis(($ini["Default Applications"] ?? {})[$mime] ?? ""))
+    $ids = split_semis(($ini["Default Applications"] ?? {})[$mime] ?? "")
+    $defaults = concat($defaults, map($ids, fn($id) = canonical_app_id($id)))
     -- Association edits come only from the plain mimeapps.list; a
     -- desktop-prefixed file supplies defaults. Within one file Added is
     -- processed before Removed, so the user's own addition beats their own
@@ -573,15 +585,15 @@ fn resolve_handler($apps, $mime, $paths)
     if basename($path) == "mimeapps.list" then
       for $value in split_semis(($ini["Added Associations"] ?? {})[$mime] ?? "")
         $entry = ends_with($value, ".desktop") ? find_app($apps, strip_suffix($value, ".desktop")) : nil
-        if $entry != nil and not contains($removed, $value) and association_applies($entry, dirname($path), $directories) then push($associated, $value) end
+        if $entry != nil and not contains($removed, canonical_app_id($value)) and association_applies($entry, dirname($path), $directories) then push($associated, canonical_app_id($value)) end
       end
       for $value in split_semis(($ini["Removed Associations"] ?? {})[$mime] ?? "")
         $entry = find_app($apps, strip_suffix($value, ".desktop"))
-        if $entry != nil and association_applies($entry, dirname($path), $directories) then push($removed, $value) end
+        if $entry != nil and association_applies($entry, dirname($path), $directories) then push($removed, canonical_app_id($value)) end
       end
       -- Declarations join at their data directory, after its association edits.
       for $entry in $apps
-        $value = $entry.id .. ".desktop"
+        $value = canonical_app_id($entry.id .. ".desktop")
         if starts_with($entry.path, dirname($path) .. "/") and contains($entry.mime_types ?? [], $mime) and not contains($removed, $value) then push($associated, $value) end
       end
     end
@@ -589,7 +601,7 @@ fn resolve_handler($apps, $mime, $paths)
   -- Also support an explicitly supplied registry whose data directories were
   -- omitted by a caller (the citizen always passes the full search path).
   for $entry in $apps
-    if contains($entry.mime_types ?? [], $mime) and not contains($removed, $entry.id .. ".desktop") then push($associated, $entry.id .. ".desktop") end
+    if contains($entry.mime_types ?? [], $mime) and not contains($removed, canonical_app_id($entry.id .. ".desktop")) then push($associated, canonical_app_id($entry.id .. ".desktop")) end
   end
   for $value in concat($defaults, $associated)
     if not contains($associated, $value) then continue end
@@ -626,6 +638,7 @@ fn last_used_load($path)
 end
 
 fn last_used_record($path, $history, $id, $now)
+  $id = canonical_app_id($id)
   $history[$id] = $now
   $history = last_used_trim($history, $id)
   try

@@ -417,7 +417,7 @@ impl Fixture {
         );
         let deadline = Instant::now() + Duration::from_secs(15);
         let row = loop {
-            if let Some(row) = self.app_row("mixviu.calc") {
+            if let Some(row) = self.app_row("mix.calc") {
                 let reply = self.bus.request("calc", "calc.read", json!({}));
                 if reply["rc"] == 0 {
                     break row;

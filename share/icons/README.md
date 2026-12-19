@@ -104,7 +104,7 @@ through the apps citizen (`engines/viud/scripts/lib/apps.mix`):
   appended, except `start-here-kde`, which is the KDE launcher and not a bundle name.
 - `application-x-executable-symbolic`, the window fallback.
 - MixViu application aliases (`mixviu.<app>-symbolic` and
-  `dev.mix.<app>-symbolic`). Each `apps/*/*.desktop` entry uses its own
+  `mix.<app>-symbolic`). Each `apps/*/*.desktop` entry uses its own
   Lucide artwork. The M mark belongs to the launcher. The read-only data test
   `engines/viud/tests/app_icons_test.mix` checks resolution and uniqueness,
   and runs through the existing outline-alias CI test. New source provenance

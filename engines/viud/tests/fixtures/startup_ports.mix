@@ -11,7 +11,7 @@ on comp.windows.list
 end
 on apps.get
   $id=$event.args.id
-  reply(0,json_encode({startup_wm_class:if $id=="org.example.Term.desktop" then "mixviu.term" elif $id=="mail.desktop" then "thunderbird" else "" end}))
+  reply(0,json_encode({startup_wm_class:if $id=="org.example.Term.desktop" then "mix.term" elif $id=="mail.desktop" then "thunderbird" else "" end}))
 end
 on apps.launch
   trace("launch",$event.args)

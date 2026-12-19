@@ -1,6 +1,6 @@
 {
   "host": {
-    "app_id": "mixviu.calc",
+    "app_id": "mix.calc",
     "bus_surface": {
       "arguments_any": true,
       "commands": [

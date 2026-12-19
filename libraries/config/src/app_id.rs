@@ -1,61 +1,67 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Compatibility keys at lookup boundaries; live window IDs stay authored.
+//! App identity and compatibility keys at lookup boundaries.
+
+const APPS: &[&str] = &[
+    "backdrop", "bustap", "calc", "cap", "ced", "chat", "deck", "dopus", "email", "gallery",
+    "media", "monitor", "prefs", "scene-editor", "screenshot", "term", "viewer", "workshop",
+];
+const BRAND_TAILS: &[&str] = &["", "-symbolic", ".svg", ".png", "-symbolic.svg"];
+
+fn app_tail<'a>(rest: &'a str, app: &str) -> Option<&'a str> {
+    rest.strip_prefix(app)
+        .filter(|tail| tail.is_empty() || tail.starts_with('.') || tail.starts_with("-symbolic"))
+}
 
 pub fn canonical(id: &str) -> String {
     if let Some(tail) = id.strip_prefix("dev.mixos")
-        && matches!(tail, "" | "-symbolic" | ".svg" | ".png" | "-symbolic.svg")
+        && BRAND_TAILS.contains(&tail)
     {
         return format!("dev.mix{tail}");
     }
-    // gallery-reference owns mixviu.gallery.<mode>; it is not the Mix gallery.
-    // Only desktop/icon filename extensions belong to the base gallery alias.
+    // Gallery Reference owns mixviu.gallery.<mode>.
     if let Some(tail) = id.strip_prefix("mixviu.gallery.")
         && !matches!(tail, "desktop" | "svg" | "png")
     {
         return id.into();
     }
-    if let Some(rest) = id.strip_prefix("dev.mixos.") {
-        return format!("dev.mix.{rest}");
+    for prefix in ["dev.mix.", "dev.mixos."] {
+        if let Some(rest) = id.strip_prefix(prefix) {
+            return format!("mix.{rest}");
+        }
     }
     if let Some(rest) = id.strip_prefix("mixviu.") {
-        for app in [
-            "term-mix",
-            "gallery-mix",
-            "ced",
-            "term",
-            "deck",
-            "bustap",
-            "gallery",
-        ] {
-            if let Some(tail) = rest.strip_prefix(app)
-                && (tail.is_empty() || tail.starts_with('.') || tail.starts_with("-symbolic"))
+        for app in APPS {
+            if let Some(tail) = rest
+                .strip_prefix(app)
+                .and_then(|tail| tail.strip_prefix("-mix"))
+                .filter(|tail| tail.is_empty() || tail.starts_with('.') || tail.starts_with("-symbolic"))
+                .or_else(|| app_tail(rest, app))
             {
-                return format!("dev.mix.{}{tail}", app.strip_suffix("-mix").unwrap_or(app));
+                return format!("mix.{app}{tail}");
             }
         }
     }
     id.into()
 }
 
-/// Canonical wins if both generations exist; old references remain readable.
+/// Canonical wins if multiple generations exist.
 pub fn candidates(id: &str) -> Vec<String> {
     let key = canonical(id);
     let mut out = vec![key.clone()];
     if let Some(tail) = key.strip_prefix("dev.mix")
-        && matches!(tail, "" | "-symbolic" | ".svg" | ".png" | "-symbolic.svg")
+        && BRAND_TAILS.contains(&tail)
     {
         out.push(format!("dev.mixos{tail}"));
     }
-    if let Some(rest) = key.strip_prefix("dev.mix.") {
+    if let Some(rest) = key.strip_prefix("mix.") {
+        out.push(format!("dev.mix.{rest}"));
         out.push(format!("dev.mixos.{rest}"));
         let mixed = format!("mixviu.{rest}");
         if canonical(&mixed) == key {
             out.push(mixed);
         }
-        for app in ["term", "gallery"] {
-            if let Some(tail) = rest.strip_prefix(app)
-                && (tail.is_empty() || tail.starts_with('.') || tail.starts_with("-symbolic"))
-            {
+        for app in APPS {
+            if let Some(tail) = app_tail(rest, app) {
                 out.push(format!("mixviu.{app}-mix{tail}"));
             }
         }
@@ -66,13 +72,23 @@ pub fn candidates(id: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn canonical_keys_preserve_secondary_windows_and_vendor_ids() {
-        for tail in ["", "-symbolic", ".svg", ".png", "-symbolic.svg"] {
-            let old = format!("dev.mixos{tail}");
-            let current = format!("dev.mix{tail}");
-            assert_eq!(canonical(&old), current);
-            assert!(candidates(&current).contains(&old));
+    fn legacy_generations_resolve_in_canonical_order() {
+        for app in APPS {
+            for tail in ["", "-symbolic", ".svg", ".png", ".desktop", "-symbolic.svg", "-symbolic.png"] {
+                let expected = [
+                    format!("mix.{app}{tail}"),
+                    format!("dev.mix.{app}{tail}"),
+                    format!("dev.mixos.{app}{tail}"),
+                    format!("mixviu.{app}{tail}"),
+                    format!("mixviu.{app}-mix{tail}"),
+                ];
+                for id in &expected {
+                    assert_eq!(canonical(id), expected[0]);
+                    assert_eq!(candidates(id), expected);
+                }
+            }
         }
         let cases: Vec<serde_json::Value> = strict::from_str(include_str!(
             "../../../engines/viud/tests/fixtures/apps/legacy-ids.conf.mix"
@@ -84,18 +100,16 @@ mod tests {
             assert_eq!(canonical(old), current);
             assert!(candidates(current).contains(&old.to_owned()));
         }
-        for app in ["ced", "term", "deck", "bustap", "gallery"] {
-            let new = format!("dev.mix.{app}");
-            assert_eq!(canonical(&format!("dev.mixos.{app}")), new);
-            assert_eq!(canonical(&format!("mixviu.{app}")), new);
-            assert_eq!(candidates(&new)[0], new);
+    }
+
+    #[test]
+    fn brand_and_reference_gallery_keep_their_namespaces() {
+        for tail in BRAND_TAILS {
+            let old = format!("dev.mixos{tail}");
+            let current = format!("dev.mix{tail}");
+            assert_eq!(canonical(&old), current);
+            assert_eq!(candidates(&old), [current, old]);
         }
-        assert_eq!(canonical("mixviu.term-mix"), "dev.mix.term");
-        assert_eq!(
-            canonical("dev.mixos.email.compose-2"),
-            "dev.mix.email.compose-2"
-        );
-        assert_eq!(canonical("mixviu.ced-symbolic"), "dev.mix.ced-symbolic");
         for id in [
             "org.example.app",
             "mixviu.terminal",

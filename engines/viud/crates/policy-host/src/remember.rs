@@ -56,11 +56,12 @@ pub fn capture_windows(
         if is_agent(&window) {
             continue;
         }
-        if !apps.contains_key(app_id.as_ref()) && apps.len() >= 64 {
+        let app_id = config::app_id::canonical(app_id);
+        if !apps.contains_key(&app_id) && apps.len() >= 64 {
             continue;
         }
         let rows = apps
-            .entry(app_id.to_string())
+            .entry(app_id.clone())
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .unwrap();
