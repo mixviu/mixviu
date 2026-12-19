@@ -2503,10 +2503,9 @@ fn create_with_theme(
     let app = bundle.manifest.app();
     commands.push(format!("{app}.widgets"));
     let osd_layout = bundle.manifest.surface == "osd";
-    let layout_command = (osd_layout || (!matches!(
-        bundle.manifest.surface.as_str(),
-        "headless" | "background"
-    ) && bundle.launch["headless"] != true))
+    let layout_command = (osd_layout
+        || (!matches!(bundle.manifest.surface.as_str(), "headless" | "background")
+            && bundle.launch["headless"] != true))
         .then(|| layout::command(app));
     if let Some(command) = &layout_command {
         commands.push(command.clone());

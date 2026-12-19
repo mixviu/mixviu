@@ -84,7 +84,11 @@ fn wants_output(filter: &Option<String>, output: Option<&str>) -> bool {
         .is_none_or(|target| output.is_some_and(|name| output_matches(name, target)))
 }
 
-fn reply_layout(host: &mut Host, info: Option<&SurfaceInfo>, items: serde_json::Map<String, Value>) {
+fn reply_layout(
+    host: &mut Host,
+    info: Option<&SurfaceInfo>,
+    items: serde_json::Map<String, Value>,
+) {
     // An unmapped layer can have a provisional configure. Its extent is not
     // the size of a submitted surface.
     let surface = info.filter(|_| !items.is_empty()).map(|s| {
@@ -128,13 +132,15 @@ fn paint_bounds(
         }
     });
     let viewport = ctx.viewport_rect();
+    let pixels_per_point = ctx.pixels_per_point();
     let bounds = |shapes| {
-        ctx.tessellate(shapes, ctx.pixels_per_point())
+        ctx.tessellate(shapes, pixels_per_point)
             .into_iter()
             .filter_map(|paint| match paint.primitive {
-                egui::epaint::Primitive::Mesh(mesh) => Some(clipped_mesh_bounds(
+                egui::epaint::Primitive::Mesh(mesh) => Some(mesh_pixel_bounds(
                     &mesh,
                     paint.clip_rect.intersect(viewport),
+                    pixels_per_point,
                 )),
                 egui::epaint::Primitive::Callback(_) => None,
             })
@@ -145,51 +151,43 @@ fn paint_bounds(
     (bounds(foreground).union(text), text, bounds(scrim))
 }
 
-fn clipped_mesh_bounds(mesh: &egui::Mesh, clip: egui::Rect) -> egui::Rect {
-    let bounds = mesh.calc_bounds();
-    if clip.contains_rect(bounds) {
-        return bounds;
-    }
-    if !bounds.intersect(clip).is_positive() {
-        return egui::Rect::NOTHING;
-    }
-
-    // Intersect triangles with the scissor. Intersecting just the mesh's
-    // bounding box can include undrawn space beside a diagonal arrow.
+fn mesh_pixel_bounds(mesh: &egui::Mesh, clip: egui::Rect, pixels_per_point: f32) -> egui::Rect {
+    let to_pixels = |point: egui::Pos2| egui::Pos2::ZERO + point.to_vec2() * pixels_per_point;
+    let clip = egui::Rect::from_min_max(to_pixels(clip.min).round(), to_pixels(clip.max).round());
     let mut result = egui::Rect::NOTHING;
-    let mut polygon = Vec::with_capacity(7);
-    let mut next = Vec::with_capacity(7);
     for triangle in mesh.indices.chunks_exact(3) {
-        polygon.clear();
-        polygon.extend(triangle.iter().map(|&i| mesh.vertices[i as usize].pos));
-        for (axis, edge, sign) in [
-            (0, clip.left(), 1.),
-            (0, clip.right(), -1.),
-            (1, clip.top(), 1.),
-            (1, clip.bottom(), -1.),
-        ] {
-            let Some(mut previous) = polygon.last().copied() else {
-                break;
-            };
-            next.clear();
-            for &current in &polygon {
-                let a = (previous[axis] - edge) * sign;
-                let b = (current[axis] - edge) * sign;
-                if (a >= 0.) != (b >= 0.) {
-                    next.push(previous + (current - previous) * (a / (a - b)));
-                }
-                if b >= 0. {
-                    next.push(current);
-                }
-                previous = current;
-            }
-            std::mem::swap(&mut polygon, &mut next);
+        let vertex = |i: usize| to_pixels(mesh.vertices[triangle[i] as usize].pos);
+        let [a, b, c] = [vertex(0), vertex(1), vertex(2)];
+        let bounds = egui::Rect::from_points(&[a, b, c]).intersect(clip);
+        if !bounds.is_positive() {
+            continue;
         }
-        if polygon.len() >= 3 {
-            result = result.union(egui::Rect::from_points(&polygon));
+        // Sample the same pixel centres as the renderer. A subpixel tip or
+        // a clipped diagonal can extend well past its last covered pixel.
+        let start = (bounds.top() - 0.5).ceil() as i32;
+        let end = (bounds.bottom() - 0.5).ceil() as i32;
+        for row in start..end {
+            let y = row as f32 + 0.5;
+            let mut left = f32::INFINITY;
+            let mut right = f32::NEG_INFINITY;
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                if (p.y <= y) != (q.y <= y) {
+                    let x = p.x + (q.x - p.x) * ((y - p.y) / (q.y - p.y));
+                    left = left.min(x);
+                    right = right.max(x);
+                }
+            }
+            let left = (left.max(clip.left()) - 0.5).ceil();
+            let right = (right.min(clip.right()) - 0.5).ceil();
+            if right > left {
+                result = result.union(egui::Rect::from_min_max(
+                    egui::pos2(left, row as f32),
+                    egui::pos2(right, row as f32 + 1.),
+                ));
+            }
         }
     }
-    result
+    egui::emath::TSTransform::from_scaling(pixels_per_point.recip()).mul_rect(result)
 }
 
 /// Resolve against the same projected window observations the Bus reports.
@@ -372,7 +370,10 @@ impl LayerProgram for Program {
             host.session
                 .as_ref()
                 .and_then(crate::session::Session::deadline),
-            host.osd_layout_queries.iter().map(layout::Query::deadline).min(),
+            host.osd_layout_queries
+                .iter()
+                .map(layout::Query::deadline)
+                .min(),
         ]
         .into_iter()
         .flatten()
@@ -445,9 +446,10 @@ impl LayerProgram for Program {
             }
         }
         if let Some(host) = &mut self.host
-            && host.osd_layout_queries.iter().any(|query| {
-                wants_output(&query.filter, info.output.as_deref())
-            })
+            && host
+                .osd_layout_queries
+                .iter()
+                .any(|query| wants_output(&query.filter, info.output.as_deref()))
         {
             if visible {
                 ctx.request_repaint();
@@ -645,7 +647,8 @@ impl LayerProgram for Program {
                 let (foreground, text, scrim) =
                     paint_bounds(ui.ctx(), layer, if dim { 4 } else { 0 });
                 let zoom = egui::emath::TSTransform::from_scaling(ui.ctx().zoom_factor());
-                let rect_json = |rect: egui::Rect| crate::scene_layout::rect_json(zoom.mul_rect(rect));
+                let rect_json =
+                    |rect: egui::Rect| crate::scene_layout::rect_json(zoom.mul_rect(rect));
                 let bounds = |rect: egui::Rect| rect.is_positive().then(|| rect_json(rect));
                 let anchor = &snapshot["anchor"];
                 let anchor = if let Some(id) = anchor["window"]["id"].as_u64() {
@@ -655,13 +658,16 @@ impl LayerProgram for Program {
                 } else {
                     json!({"output":info.output,"edge":anchor["edge"],"margin":anchor["margin"]})
                 };
-                items.insert(id, json!({
-                    "kind":kind, "rect":rect_json(transform.mul_rect(rect)),
-                    "drawn_bounds":bounds(foreground.union(scrim)),
-                    "foreground_bounds":bounds(foreground),
-                    "text_rect":bounds(text), "dim_bounds":bounds(scrim),
-                    "opacity":opacity, "scale":scale, "anchor":anchor,
-                }));
+                items.insert(
+                    id,
+                    json!({
+                        "kind":kind, "rect":rect_json(transform.mul_rect(rect)),
+                        "drawn_bounds":bounds(foreground.union(scrim)),
+                        "foreground_bounds":bounds(foreground),
+                        "text_rect":bounds(text), "dim_bounds":bounds(scrim),
+                        "opacity":opacity, "scale":scale, "anchor":anchor,
+                    }),
+                );
             }
             if moving {
                 ui.ctx().request_repaint_after(Duration::from_millis(16));
@@ -728,6 +734,20 @@ pub(super) fn run(bundle: Bundle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mesh_bounds_trim_a_clipped_subpixel_tip() {
+        let mut mesh = egui::Mesh::default();
+        for pos in [egui::pos2(0., 0.), egui::pos2(0., 1.), egui::pos2(8., 0.1)] {
+            mesh.colored_vertex(pos, egui::Color32::WHITE);
+        }
+        mesh.add_triangle(0, 1, 2);
+        let clip = egui::Rect::from_min_max(egui::pos2(1., 0.), egui::pos2(10., 2.));
+        assert_eq!(
+            mesh_pixel_bounds(&mesh, clip, 1.),
+            egui::Rect::from_min_max(egui::pos2(1., 0.), egui::pos2(4., 1.))
+        );
+    }
 
     fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
         let luminance = |c: egui::Color32| {
