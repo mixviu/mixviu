@@ -302,7 +302,6 @@ on bus.connected
   if $state.connection != $event.args.generation then
     $reconnect = $state.connection != nil
     $state.connection = $event.args.generation
-    $state.published = ""
     try
       -- Explicit initial snapshot: do not depend on our own registration
       -- notice being delivered. Upgrade validation remains deferred below.
@@ -476,7 +475,7 @@ on scenes.handover
 end
 
 -- Registration precedes enumeration/snapshots, closing startup observation gaps.
-on scenes.list desc "Installed/enabled/mounted state, revisions, diagnostics and needs_setup"
+on scenes.list desc "Scene inventory, optionally scoped by {names?,fields?}"
   $state = $loader.request($state, "list", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)

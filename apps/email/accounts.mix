@@ -1,3 +1,4 @@
+-- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Gold email.* authority and private, poison-pill-protected secrets.
 $identity=require("identity.mix")
@@ -53,11 +54,11 @@ fn update_once($command,$a,$binding,$new_id)
     if type($a.id)!="string" or type($a.password)!="string" then raise("INVALID_ARGUMENT","id and password must be strings") end
     if not re_match($a.id,"^[a-z0-9-]{1,64}$") then raise("INVALID_ARGUMENT","id is not an account id") end
     if $a.password=="" then return {forgotten:save_password($a.id,"")} end
-    $view=settings_call("settings.get",{binding:$binding,view:"values"})
+    $view=settings_call("settings.get",{binding:$binding,view:"values",keys:["email.accounts"]})
     if not any($view.values["email.accounts"] ?? [],fn($e)=$e.id==$a.id) then raise("UNKNOWN_ACCOUNT","No account "..$a.id) end
     save_password($a.id,$a.password);return {id:$a.id}
   end
-  $view=settings_call("settings.get",{binding:$binding,view:"values"})
+  $view=settings_call("settings.get",{binding:$binding,view:"values",keys:["email.accounts","email.default_account"]})
   $entries=$view.values["email.accounts"] ?? [];$default=$view.values["email.default_account"]
   if $command=="email.account.migrate" then
     $legacy=$a.entry;validate_entry($legacy)
@@ -69,7 +70,7 @@ fn update_once($command,$a,$binding,$new_id)
     end
     if $default==nil then $changes["email.default_account"]=$id end
     if len(keys($changes))>0 then settings_call("settings.apply",{binding:$binding,expected_incarnation:$view.incarnation,expected_revision:$view.revision,operation_id:$identity.mint(),changes:$changes}) end
-    $fresh=settings_call("settings.get",{binding:$binding,view:"values"})
+    $fresh=settings_call("settings.get",{binding:$binding,view:"values",keys:["email.accounts"]})
     $held=filter($fresh.values["email.accounts"] ?? [],fn($e)=$e.id==$id)[0]
     if $held==nil or $held.url!=$legacy.url or lower($held.email)!=lower($legacy.email) then raise("CONFLICT","The migration account changed; try again") end
     if $id!=$legacy.id and password($id)=="" then save_password($id,password($legacy.id)) end

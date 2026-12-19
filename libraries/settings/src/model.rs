@@ -279,13 +279,17 @@ pub struct ReadRequest {
     /// `shell.panels.top`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+    /// Additional whole-segment prefixes, unioned with `prefix` and `keys`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefixes: Option<Vec<String>>,
     /// The `values` view's keys, by path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<Vec<String>>,
 }
 
 /// `settings.get`'s answer (contract 1.0.0): `values` (identity and every
-/// key with defaults filled, or those under `prefix` or in `keys`), `look`
+/// key with defaults filled, or the union selected by `prefix`, `prefixes`
+/// and `keys`), `look`
 /// (the follower view, as its topic carries it) and `snapshot` (schema 3,
 /// [`crate::compact::ValuesSnapshot`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

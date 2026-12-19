@@ -572,7 +572,7 @@ impl Sessions {
             if let Some(native) = native {
                 // Reserve before returning. The actor's single look-ahead
                 // slot stays on the oldest live reservation until resolved.
-                use super::session_actor::{BROKER_UNAVAILABLE, LaunchSource};
+                use super::session_actor::{BROKER_UNAVAILABLE, LaunchSource, NO_LAUNCH_PRESENCE};
                 let source = match a["source"].as_str() {
                     Some("startup") => LaunchSource::Startup,
                     Some("user") => LaunchSource::User,
@@ -640,8 +640,7 @@ impl Sessions {
                                 let reason = terminal.launch_notice.as_deref();
                                 let broker_unavailable = reason == Some(BROKER_UNAVAILABLE);
                                 if terminal.rebind_attempted
-                                    || (!broker_unavailable
-                                        && reason != Some("no user presence at launch"))
+                                    || (!broker_unavailable && reason != Some(NO_LAUNCH_PRESENCE))
                                     || !native.never_minted(pane_id)
                                 {
                                     native.unwatch_broker_rebind(pane_id);

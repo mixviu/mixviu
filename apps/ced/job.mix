@@ -94,7 +94,7 @@ on job.run
     end
     reply(0,json_encode({text:$text,hash:viu_digest("blake3",viu_maildoc("parse",$text).body),message:"Saved"}));return
   elif $job.kind=="mail-send" then
-    $answer=$app_call.viu_app_call("dev.mix.email","email.send",{document:$a.path},10,120)
+    $answer=$app_call.viu_app_call("mix.email","email.send",{document:$a.path},10,120)
     if $answer.body.error_code=="OUTCOME_UNKNOWN" then $answer.rc=10;$answer.body={error_code:"INTERNAL",message:"The mail may have been sent; "..to_string($answer.message),reason:nil} end
     if $answer.rc==0 then $answer.body={message:$answer.body.message ?? "Sent"} end
     reply($answer.rc,json_encode($answer.body));return
@@ -107,7 +107,7 @@ on job.run
     reply(0,json_encode({path:$a.request.path,tabs:map($a.documents,fn($d)=to_number($d)),shown:$shown,stale:$stale}));return
   elif $job.kind=="show" then
     $service=$a.comp ?? env("MIX_COMP_SERVICE","comp")
-    $out=$show.perform($a.app_id ?? "mixviu.ced",pid(),fn($command,$body)=compositor($service,$command,$body),port_exists($service))
+    $out=$show.perform($a.app_id ?? "mix.ced",pid(),fn($command,$body)=compositor($service,$command,$body),port_exists($service))
     reply($out.rc,json_encode($out.body));return
   elif $job.kind=="find" then
     $v=viu_document("find",$a.document,$a.query)

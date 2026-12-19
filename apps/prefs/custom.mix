@@ -181,10 +181,11 @@ fn sections($s,$page)
   return nil
 end
 
+$startup_data = require("../../share/scenes/lib/data.mix")
 fn startup($s)
   $rows=[]
   for $id in $s.values["apps_startup.entries"] ?? []
-    $place=$s.values["apps_startup.place."..$id] ?? {}
+    $place=$startup_data.app_id_value($s.values,$id,"apps_startup.place.") ?? {}
     $workspace=if $place.workspace==nil then $n.text_for("startup-default") else to_string($place.workspace) end
     $placement=$place.placement ?? "floating"
     push($rows,{id:"startup."..$id,title:$id,kind:"info",inline:true,shown:true,blocked:nil,value:$n.text_for("startup-workspace")..": "..$workspace.." · "..$n.text_for("startup-placement-"..$placement)})

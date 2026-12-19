@@ -234,18 +234,20 @@ async fn serve(
         build.build_time,
         buildinfo::now_rfc3339(),
     );
-    let client =
+    let client = Arc::new(
         SupervisedClient::connect_options(SERVICE, &bus::client_helpers::resolve_noded_url())
             .fatal_on_registration_rejection(true)
             .with_commands(service::command_manifest())
             .with_provenance(provenance)
-            .start();
+            .start(),
+    );
     let mut incoming = client
         .incoming()
         .ok_or_else(|| anyhow::anyhow!("incoming stream already taken"))?;
     let mut state = client.subscribe_state();
     // The injector outlives broker reconnects.
     let mut injector = inject::Injector::default();
+    let mut fire_queues = FireQueues::new();
     loop {
         tokio::select! {
             changed = state.changed() => {
@@ -270,7 +272,7 @@ async fn serve(
             }
             fired = fire_rx.recv() => {
                 let Some(fired) = fired else { break };
-                fire_command(&client, &fired).await;
+                fire_command(&mut fire_queues, &client, &fired);
             }
         }
     }
@@ -288,12 +290,93 @@ fn fire_target(fired: &reader::FiredCommand) -> Option<(&str, &str)> {
     (!service.is_empty()).then_some((service, fired.command.as_str()))
 }
 
-/// Send a fired command, fire-and-forget, with its args as the body. A command
-/// nobody answers simply does not route.
-async fn fire_command(client: &SupervisedClient, fired: &reader::FiredCommand) {
+/// How long one fired command may wait for its answer before the next queued
+/// key for the same service goes. A fired key is a user action, so a target
+/// that cannot answer in this time is reported, not waited on for the Bus's
+/// default 60 s. A late answer only logs; the key was still delivered.
+const FIRE_ANSWER_LIMIT: Duration = Duration::from_secs(2);
+/// Keys queued per target service. Auto-repeat into a hung app fills this and
+/// further presses are dropped instead of piling up requests.
+const FIRE_QUEUE_DEPTH: usize = 16;
+/// A queued key older than this is skipped rather than sent: once a hung app
+/// recovers it must not receive a burst of presses released long ago.
+const FIRE_STALE_AFTER: Duration = Duration::from_millis(1500);
+
+type FireItem = (String, serde_json::Value, std::time::Instant);
+
+/// One service's ordered queue, plus how many presses were dropped since it
+/// last accepted one (so a held key into a hung app warns once, not 30/s).
+struct FireQueue {
+    tx: tokio::sync::mpsc::Sender<FireItem>,
+    dropped: u64,
+}
+
+/// One ordered queue per target service: `tab.next` then `tab.prev` reach the
+/// app in the order they were pressed, and a hung app only holds its own keys.
+type FireQueues = std::collections::HashMap<String, FireQueue>;
+
+/// Whether a key queued at `queued` is too old to send at `now`.
+fn fire_is_stale(queued: std::time::Instant, now: std::time::Instant) -> bool {
+    now.saturating_duration_since(queued) > FIRE_STALE_AFTER
+}
+
+/// Count a dropped press. True only for the first drop since the queue last
+/// accepted a key, which is the one worth a warning.
+fn fire_note_drop(queue: &mut FireQueue) -> bool {
+    queue.dropped += 1;
+    queue.dropped == 1
+}
+
+/// The worker for one service: send each queued command as a request and wait
+/// for its answer (bounded by [`FIRE_ANSWER_LIMIT`]) before the next, so the
+/// order of presses is kept. Keys older than [`FIRE_STALE_AFTER`] are skipped.
+fn fire_worker(client: Arc<SupervisedClient>, service: String) -> FireQueue {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<FireItem>(FIRE_QUEUE_DEPTH);
+    tokio::spawn(async move {
+        let headers = std::collections::BTreeMap::new();
+        while let Some((command, body, queued)) = rx.recv().await {
+            if fire_is_stale(queued, std::time::Instant::now()) {
+                tracing::debug!(command, service, "stale fired command skipped");
+                continue;
+            }
+            match client
+                .call_with_headers_raw_within(
+                    &service,
+                    &command,
+                    &headers,
+                    &body.to_string(),
+                    FIRE_ANSWER_LIMIT,
+                )
+                .await
+            {
+                Ok((0, _, _)) => {}
+                Ok((rc, _, error)) => {
+                    let error = error.unwrap_or_default();
+                    tracing::warn!(rc, error, command, service, "fired command refused");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, command, service, "fired command not delivered or not answered");
+                }
+            }
+        }
+    });
+    FireQueue { tx, dropped: 0 }
+}
+
+/// Queue a fired command as a request, with its args as the body, on its
+/// service's ordered worker: the key loop never waits. A request (not a bare
+/// send) because app handlers answer with `reply()`, which faults on a
+/// delivery with no caller, so a bound key silently did nothing (Right
+/// Shift+arrows in Term, 2026-12-19).
+fn fire_command(
+    queues: &mut FireQueues,
+    client: &Arc<SupervisedClient>,
+    fired: &reader::FiredCommand,
+) {
     let Some((service, command)) = fire_target(fired) else {
         return;
     };
+    let (service, command) = (service.to_owned(), command.to_owned());
     // Whatever admitted the row, a non-map never reaches the wire.
     let body = match fired.args.clone() {
         Some(args) if args.is_object() => args,
@@ -303,8 +386,71 @@ async fn fire_command(client: &SupervisedClient, fired: &reader::FiredCommand) {
         }
         None => serde_json::json!({}),
     };
-    if let Err(error) = client.send(service, command, body).await {
-        tracing::warn!(%error, command, service, "fire failed");
+    use tokio::sync::mpsc::error::TrySendError;
+    let item = (command, body, std::time::Instant::now());
+    let queue = queues
+        .entry(service.clone())
+        .or_insert_with(|| fire_worker(Arc::clone(client), service.clone()));
+    match queue.tx.try_send(item) {
+        Ok(()) => {
+            if queue.dropped > 0 {
+                tracing::warn!(
+                    dropped = queue.dropped,
+                    service,
+                    "fired commands were dropped while the service was not answering"
+                );
+                queue.dropped = 0;
+            }
+        }
+        Err(TrySendError::Full((command, _, _))) => {
+            if fire_note_drop(queue) {
+                tracing::warn!(
+                    command,
+                    service,
+                    "fired command dropped: {FIRE_QUEUE_DEPTH} keys already waiting for this service; further drops are counted"
+                );
+            } else {
+                tracing::debug!(command, service, "fired command dropped");
+            }
+        }
+        Err(TrySendError::Closed(item)) => {
+            // A worker only ends if its task died; start a fresh one.
+            let fresh = fire_worker(Arc::clone(client), service.clone());
+            if let Err(error) = fresh.tx.try_send(item) {
+                tracing::warn!(%error, service, "fired command dropped: fresh worker refused it");
+            }
+            queues.insert(service, fresh);
+        }
+    }
+}
+
+#[cfg(test)]
+mod fire_queue_tests {
+    use super::*;
+
+    #[test]
+    fn a_held_key_warns_once_per_stall() {
+        let (tx, _rx) = tokio::sync::mpsc::channel::<FireItem>(1);
+        let mut queue = FireQueue { tx, dropped: 0 };
+        assert!(fire_note_drop(&mut queue));
+        assert!(!fire_note_drop(&mut queue));
+        assert!(!fire_note_drop(&mut queue));
+        assert_eq!(queue.dropped, 3);
+        queue.dropped = 0;
+        assert!(fire_note_drop(&mut queue), "a new stall warns again");
+    }
+
+    #[test]
+    fn keys_older_than_the_limit_are_stale() {
+        let now = std::time::Instant::now();
+        let fresh = now - Duration::from_millis(200);
+        let old = now - Duration::from_secs(3);
+        assert!(!fire_is_stale(fresh, now));
+        assert!(fire_is_stale(old, now));
+        assert!(
+            !fire_is_stale(now, fresh),
+            "a clock step backwards is not stale"
+        );
     }
 }
 
