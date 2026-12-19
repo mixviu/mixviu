@@ -228,6 +228,7 @@ struct State {
     holds: BTreeMap<Key, PanelHold>,
     closing_notes: BTreeSet<String>,
     notes_reveals: BTreeMap<String, toast::NotesReveal>,
+    visible_toast_cards: BTreeSet<String>,
     errors: BTreeMap<String, String>,
     bus_wake: Arc<tokio::sync::Notify>,
 }
@@ -307,6 +308,7 @@ impl State {
             holds: BTreeMap::new(),
             closing_notes: BTreeSet::new(),
             notes_reveals: BTreeMap::new(),
+            visible_toast_cards: BTreeSet::new(),
             errors: BTreeMap::new(),
             bus_wake: Arc::new(tokio::sync::Notify::new()),
             preferences: crate::preferences::Preferences::prepare(&settings::view::Panels::of(
@@ -737,6 +739,28 @@ mod notes_handover_tests {
         assert_eq!(opening.target_fraction, 1.0);
         assert_eq!(toast::notes_fraction(&state, "test", &opening), 0.0);
     }
+
+    #[test]
+    fn handover_panel_release_prunes_output_state() {
+        let mut panel = right_panel();
+        {
+            let mut state = panel.state.lock().unwrap();
+            hold_notes(&mut state, true);
+            assert!(state.notes_reveals.contains_key("test"));
+            hold_notes(&mut state, false);
+            assert!(state.closing_notes.contains("test"));
+        }
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        panel.removed(&egui::Context::default(), &info);
+        let state = panel.state.lock().unwrap();
+        assert!(!state.closing_notes.contains("test"), "output release drops the close pin");
+        assert!(!state.notes_reveals.contains_key("test"), "output release drops the reveal");
+    }
 }
 
 impl LayerProgram for Program {
@@ -892,9 +916,12 @@ impl LayerProgram for Program {
         }
         LayerPresentation {
             keyboard_request: None,
+            // While the toast covers its card, the panel's exposed controls
+            // still need input as soon as the panel starts to show.
             input_passthrough: edge == edges::Edge::Right
                 && state.notes_selected(output)
-                && toast::notes_fraction(&state, output, &snap) < 1.0,
+                && state.visible_toast_cards.contains(output)
+                && toast::notes_fraction(&state, output, &snap) == 0.0,
             input_regions: None,
             visible: has_content && snap.mapped,
             exclusive_zone: Some(layout.exclusive_zone),
@@ -1085,11 +1112,12 @@ impl LayerProgram for Program {
     }
     fn removed(&mut self, _: &egui::Context, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
-        self.state
-            .lock()
-            .unwrap()
-            .contexts
-            .remove(&(output.into(), self.edge.clone()));
+        let mut state = self.state.lock().unwrap();
+        state.contexts.remove(&(output.into(), self.edge.clone()));
+        if self.edge == "right" {
+            state.closing_notes.remove(output);
+            state.notes_reveals.remove(output);
+        }
         self.views.remove(output);
         self.last.remove(output);
     }
