@@ -449,7 +449,7 @@ pub(super) fn start(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const SOURCE: &str = include_str!("../../../../share/scenes/toast/scene.mix");
@@ -491,6 +491,106 @@ mod tests {
             views: BTreeMap::new(),
             handovers: BTreeMap::new(),
         }
+    }
+
+    pub(in crate::runtime) fn load_handover(state: &mut State, row_id: Value) {
+        let notes = include_str!("../../../../share/scenes/notes/scene.mix").replace(
+            "model: {\"count\":0,\"empty\":true,\"rows\":[],\"older\":false,\"newer\":false}",
+            &format!("model: {}", json!({"rows":[{"id":row_id}]})),
+        );
+        load(state, &notes);
+        show_question(state, 7);
+    }
+
+    pub(in crate::runtime) fn show_question(state: &mut State, id: u64) {
+        let source = source("Some details", true).replace(
+            "\"summary\":\"Restart?\"",
+            &format!("\"id\":{id},\"summary\":\"Restart?\""),
+        );
+        load(state, &source);
+        state
+            .store
+            .set_toast_visible("toast", true, "o_test", None)
+            .unwrap();
+    }
+
+    fn handover_fixture() -> (ToastProgram, egui::Context, SurfaceInfo) {
+        let program = program(864);
+        load_handover(&mut program.state.lock().unwrap(), json!("7"));
+        let ctx = egui::Context::default();
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 360,
+            height: 132,
+            scale: 1.0,
+        };
+        (program, ctx, info)
+    }
+
+    fn open_notes(state: &mut State) {
+        state.holds.insert(
+            ("test".into(), "right".into()),
+            PanelHold {
+                owner: "loader".into(),
+                page: Some("scene-notes".into()),
+                anchor: None,
+            },
+        );
+        state.input("test", "right", PanelInput::Hold(true));
+    }
+
+    #[test]
+    fn handover_toast_owns_input_until_notes_is_opaque() {
+        let (mut program, ctx, info) = handover_fixture();
+        assert!(program.presentation(&ctx, &info).visible);
+        open_notes(&mut program.state.lock().unwrap());
+        let toast = program.presentation(&ctx, &info);
+        assert!(toast.visible);
+        assert!(!toast.input_passthrough, "opaque toast owns input during the pre-ready wait");
+        {
+            let mut state = program.state.lock().unwrap();
+            let at = state.started.elapsed() + NOTES_FADE;
+            state.panel("test", "right").tick(at).unwrap();
+            state.notes_reveals.get_mut("test").unwrap().ready =
+                Some(Instant::now() - NOTES_FADE / 2);
+        }
+        assert!(program.presentation(&ctx, &info).input_passthrough);
+    }
+
+    #[test]
+    fn handover_unrelated_toast_does_not_return() {
+        let (mut program, ctx, info) = handover_fixture();
+        program.presentation(&ctx, &info);
+        {
+            let mut state = program.state.lock().unwrap();
+            open_notes(&mut state);
+            let at = state.started.elapsed() + NOTES_FADE;
+            state.panel("test", "right").tick(at).unwrap();
+            state.notes_reveals.remove("test");
+            state.store.set_toast_visible("toast", false, "o_test", None).unwrap();
+        }
+        assert!(!program.presentation(&ctx, &info).visible);
+        {
+            let mut state = program.state.lock().unwrap();
+            let at = state.started.elapsed() + Duration::from_secs(1);
+            state.panel("test", "right").apply(at, PanelInput::Hold(false)).unwrap();
+            state.panel("test", "right").tick(at + Duration::from_secs(1)).unwrap();
+            state.holds.clear();
+        }
+        assert!(!program.presentation(&ctx, &info).visible);
+        show_question(&mut program.state.lock().unwrap(), 8);
+        assert!(program.presentation(&ctx, &info).visible);
+        assert_eq!(program.handovers["test"].opacity, 1.0, "an unrelated toast appears immediately");
+    }
+
+    #[test]
+    fn handover_featured_row_accepts_numeric_id_before_timeout() {
+        let (program, ctx, _) = handover_fixture();
+        let mut state = program.state.lock().unwrap();
+        load_handover(&mut state, json!(7));
+        open_notes(&mut state);
+        advance_handover(&mut state, "test", &ctx);
+        assert!(state.notes_reveals["test"].ready.is_some(), "numeric featured row starts reveal immediately");
     }
 
     #[test]
