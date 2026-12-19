@@ -49,6 +49,7 @@ const STOP_BUDGET: Duration = Duration::from_secs(8);
 const STARTUP_BUDGET: Duration = Duration::from_millis(900);
 const PRESENCE_MS: u64 = 5 * 60 * 1000;
 pub(crate) const BROKER_UNAVAILABLE: &str = "no connection";
+pub(crate) const NO_LAUNCH_PRESENCE: &str = "no user presence at launch";
 const MINT_FLOOR: Duration = Duration::from_secs(60);
 // Five two-second budgets (connect/hello/challenge/list/prove), plus spawn slack.
 const LAUNCH_MARGIN_MS: u64 = 12_000;
@@ -178,6 +179,16 @@ impl Shared {
     fn wake_broker_rebinds(&self) {
         for worker in self.broker_rebinds.values() {
             worker.unpark();
+        }
+    }
+
+    fn launch_deadline_reason(&self, activity: &AtomicU64) -> &'static str {
+        if !self.connected {
+            BROKER_UNAVAILABLE
+        } else if clock_ms().is_none_or(|now| !present(activity, now)) {
+            NO_LAUNCH_PRESENCE
+        } else {
+            "3 s launch deadline elapsed"
         }
     }
 }
@@ -359,23 +370,15 @@ impl NativeSession {
                 .and_then(|status| status.strip_prefix("no Bus session: "))
                 .map(|reason| Err(reason.to_owned()));
         };
-        let absent = clock_ms().is_none_or(|clock| !present(&self.2, clock));
-        let reason = if !shared.connected && (!shared.connecting || now >= deadline) {
+        let reason = if now >= deadline {
+            Some(shared.launch_deadline_reason(&self.2).to_owned())
+        } else if !shared.connected && !shared.connecting {
             Some(BROKER_UNAVAILABLE.to_owned())
-        } else if now >= deadline {
-            Some(
-                if absent {
-                    "no user presence at launch"
-                } else {
-                    "3 s launch deadline elapsed"
-                }
-                .to_owned(),
-            )
-        } else if absent {
+        } else if clock_ms().is_none_or(|clock| !present(&self.2, clock)) {
             // An existing look-ahead cannot authorise a late Bus create.
             // Startup without a slot still allows physical input to wake it.
             if shared.sources.get(&id) == Some(&LaunchSource::Bus) {
-                Some("no user presence at launch".to_owned())
+                Some(NO_LAUNCH_PRESENCE.to_owned())
             } else {
                 return None;
             }
@@ -1037,11 +1040,7 @@ impl Actor {
                 *pane == id && now.max(Instant::now()) >= *deadline
             });
             if expired {
-                let reason = if self.connection.is_none() {
-                    BROKER_UNAVAILABLE
-                } else {
-                    "3 s launch deadline elapsed"
-                };
+                let reason = shared.launch_deadline_reason(&self.activity);
                 NativeSession::advance(&mut shared, id);
                 shared
                     .status
@@ -1520,10 +1519,11 @@ impl Actor {
                 if let Some(child) = self.children.get(&id) {
                     child.pane.live.store(false, Ordering::Release);
                 }
+                let reason = shared.launch_deadline_reason(&self.activity);
                 NativeSession::advance(&mut shared, id);
                 shared
                     .status
-                    .insert(id, "no Bus session: 3 s launch deadline elapsed".into());
+                    .insert(id, format!("no Bus session: {reason}"));
             }
             expired
         };
