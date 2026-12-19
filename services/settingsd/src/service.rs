@@ -113,7 +113,17 @@ pub fn dispatch(authority: &mut Authority, command_name: &str, body: &str) -> Re
     match command_name {
         "HELP" => Ok(json!(manifest())),
         "settings.describe" => describe(body),
-        "settings.get" => authority.read(decode(body)?),
+        "settings.get" => {
+            let request: ReadRequest = decode(body)?;
+            if request.view == View::Values
+                && request.prefix.is_none()
+                && request.keys.is_none()
+                && request.prefixes.is_none()
+            {
+                tracing::debug!(profile = %request.binding.profile, "unselected settings.get");
+            }
+            authority.read(request)
+        }
         "settings.source" => authority.source(&decode(body)?),
         "settings.palette" => authority.palette(&decode(body)?),
         "settings.status" => {

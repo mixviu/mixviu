@@ -136,10 +136,6 @@ impl Authority {
         });
         let mut answer = match request.view {
             View::Values => {
-                if request.prefix.is_none() && request.keys.is_none() && request.prefixes.is_none()
-                {
-                    tracing::debug!(profile = %self.accepted.binding.profile, "unselected settings.get");
-                }
                 let values = topics::view_values(
                     &self.accepted.values,
                     request.prefix.as_deref(),
@@ -279,6 +275,31 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn legacy_topic_wire_golden() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = settings::Binding {
+            instance: "fixture".into(),
+            profile: "default".into(),
+        };
+        let (store, mut accepted) = Store::create(dir.path(), binding, Default::default()).unwrap();
+        accepted.incarnation = "01890a2e-9af9-7abc-8abc-123456789012".into();
+        accepted.seal().unwrap();
+        let authority = Authority::new(store, accepted).unwrap();
+        let bodies: BTreeMap<_, _> = authority
+            .board
+            .pending()
+            .iter()
+            .map(|key| authority.topic(key).unwrap())
+            .collect();
+        assert_eq!(bodies.len(), 26);
+        // The exact topic names and JSON strings emitted at 473a79207.
+        assert_eq!(
+            settings::digest(&bodies).unwrap(),
+            "aaaf841ef4e054027c09e8e9f341da787f680b6e29e5062d232bcb0acd33366c"
+        );
+    }
 
     #[test]
     fn mirror_jump_with_equal_values_stages_a_fence_only_delta() {
