@@ -853,6 +853,9 @@ impl Widget {
         if self.kind == "dashboard" {
             return vec!["choose"];
         }
+        if self.kind == "navigation-list" {
+            return vec!["select"];
+        }
         if self.kind == "mark" || self.kind == "status-line" || self.kind == "time-series" {
             return vec![];
         }
@@ -988,6 +991,9 @@ impl Widget {
             return crate::dashboard::admit(self.value(model), action, value);
         }
         self.validate_action(action, value)?;
+        if self.kind == "navigation-list" {
+            return crate::navigation_list::admit(self.value(model), value);
+        }
         if self.kind == "network-map" {
             return crate::network_map::admit(self.value(model), action, value);
         }
@@ -1676,13 +1682,22 @@ impl Widgets {
                     let (rect, response) =
                         ui.allocate_exact_size(ui.available_size_before_wrap(), Sense::hover());
                     let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-                    toolkit::titlebar::window_title(
-                        ui,
-                        &chrome,
-                        value.as_str().unwrap_or(""),
-                        rect,
-                        rect.left() + chrome.metrics.title_gap,
-                        rect.right() - chrome.metrics.title_gap,
+                    let left = rect.left() + chrome.metrics.title_gap;
+                    let right = rect.right() - chrome.metrics.title_gap;
+                    let cue = &widget.properties["title_cue"];
+                    let cue = cue["caller"]
+                        .as_str()
+                        .map(|caller| toolkit::titlebar::TitleCue {
+                            claim: cue["claim"].as_str().unwrap_or_default(),
+                            caller,
+                        });
+                    let title = if cue.is_some() {
+                        widget.text("title_prefix")
+                    } else {
+                        value.as_str().unwrap_or_default()
+                    };
+                    toolkit::titlebar::window_title_with_cue(
+                        ui, &chrome, title, cue, rect, left, right,
                     );
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(
@@ -1691,6 +1706,12 @@ impl Widgets {
                             value.as_str().unwrap_or(""),
                         )
                     });
+                    let tooltip = widget.text("tooltip");
+                    let response = if tooltip.is_empty() {
+                        response
+                    } else {
+                        response.with_tooltip(tooltip)
+                    };
                     return self.remember(ui, id, &response);
                 }
                 let mut label = egui::Label::new(text);
@@ -1750,6 +1771,7 @@ impl Widgets {
                                 .expect("validated icon"),
                         )
                         .control_size(widget.button_size())
+                        .selected(widget.properties["selected"] == true)
                         .tooltip(&widget.label),
                     )
                 } else {
@@ -1901,6 +1923,42 @@ impl Widgets {
                             .multiline(requested_rows.unwrap_or(1).clamp(1, 32) as usize)
                             .show(ui);
                         multiline_page_keys(ui, output, &text)
+                    } else if widget.properties["elide"] == "middle" && !password {
+                        let output = field.show(ui);
+                        let response = output.response.response;
+                        if !response.has_focus()
+                            && let Some(section) = output.galley.job.sections.first()
+                        {
+                            let padding = egui::vec2(
+                                design::text_field::PADDING_X.into(),
+                                design::text_field::BORDER_WIDTH,
+                            );
+                            let rect = response.rect.shrink2(padding);
+                            if output.galley.size().x > rect.width() {
+                                let font = &section.format.font_id;
+                                let text = crate::elide::fit(ui, &text, font, rect.width());
+                                let painter = ui.painter_at(rect);
+                                // Clear the native run across the entire field interior.
+                                // Its editor clip can extend beyond the display padding.
+                                ui.painter().rect_filled(
+                                    response.rect.shrink(design::text_field::BORDER_WIDTH),
+                                    design::text_field::CONTROL_RADIUS,
+                                    ui.visuals().text_edit_bg_color(),
+                                );
+                                painter.text(
+                                    egui::pos2(rect.left(), rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    text,
+                                    font.clone(),
+                                    if weak {
+                                        ui.visuals().weak_text_color()
+                                    } else {
+                                        ui.visuals().text_color()
+                                    },
+                                );
+                            }
+                        }
+                        response
                     } else {
                         ui.add(field)
                     }

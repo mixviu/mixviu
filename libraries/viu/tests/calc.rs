@@ -665,7 +665,7 @@ mod native_bus {
 fn calculator_real_handlers_scene_and_keyboard() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
     let bundle = Bundle::load(&root, &[]).unwrap();
-    assert_eq!(bundle.manifest.app_id.as_deref(), Some("mixviu.calc"));
+    assert_eq!(bundle.manifest.app_id.as_deref(), Some("mix.calc"));
     let (tx, ready) = mpsc::channel();
     let mut runtime = Runtime::with_services(
         8,

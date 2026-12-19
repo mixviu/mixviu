@@ -333,6 +333,7 @@ struct Watch {
     log: Vec<String>,
     /// Every delivery's topic and revision, retained replays included.
     history: Vec<(String, Value)>,
+    deltas: Vec<Value>,
 }
 impl Watch {
     async fn new(url: &str, name: &str) -> Self {
@@ -355,13 +356,29 @@ impl Watch {
             latest: BTreeMap::new(),
             log: Vec::new(),
             history: Vec::new(),
+            deltas: Vec::new(),
         }
+    }
+    async fn subscribe_delta(&self) {
+        self.client
+            .call_with_headers(
+                "noded",
+                "topic.subscribe",
+                &BTreeMap::from([("name".into(), settings::topics::delta_topic("default"))]),
+                "",
+            )
+            .await
+            .unwrap();
     }
     fn take(&mut self, event: IncomingCommand) {
         let Some(topic) = event.topic().map(str::to_owned) else {
             return;
         };
         let body: Value = serde_json::from_str(&event.body).unwrap();
+        if topic == settings::topics::delta_topic("default") {
+            self.deltas.push(body);
+            return;
+        }
         assert_eq!(body["schema"], 3, "{topic}");
         self.log.push(topic.clone());
         self.history.push((topic.clone(), body["revision"].clone()));
@@ -419,6 +436,163 @@ fn runtime() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .unwrap()
+}
+
+#[test]
+#[ignore = "requires exact-revision noded (MIX_TEST_NODED_EXE)"]
+fn scoped_read_and_live_deltas_follow_the_revision_fence() {
+    runtime().block_on(async {
+        let fixture = Fixture::new(&["alpha"]);
+        let profile = fixture.profile("alpha");
+        let broker = &fixture.brokers[0];
+        let _authority = broker.settingsd(
+            &[
+                "serve",
+                "--instance",
+                "alpha",
+                "--root",
+                profile.to_str().unwrap(),
+            ],
+            &fixture.root.path().join("authority.log"),
+        );
+        let mut watch = Watch::new(&broker.url(), "delta-observer").await;
+        watch.subscribe_delta().await;
+        let binding = binding("alpha");
+        let scoped = json!({
+            "binding": binding, "prefixes": ["appearance", "time.applet"],
+            "keys": ["appearance.mode", "accessibility.invert"]
+        });
+        let read = ready(&watch.client, "settingsd", "settings.get", scoped.clone()).await;
+        let values = read["values"].as_object().unwrap();
+        assert!(values.contains_key("time.applet.show_seconds"));
+        assert!(values.contains_key("accessibility.invert"));
+        assert!(values.keys().all(|key| key.starts_with("appearance.")
+            || key.starts_with("time.applet.")
+            || key == "accessibility.invert"));
+        assert_eq!(read["binding"], binding);
+        assert!(read.get("changed_at").is_none());
+
+        let initial = read["revision"].clone();
+        watch
+            .until("initial retained set", |latest| all_at(latest, &initial))
+            .await;
+        let golden = watch.latest.clone();
+        let noop = apply(
+            "alpha",
+            &read,
+            "already-default",
+            json!({"time.applet.show_seconds": false}),
+        );
+        let reply = watch
+            .client
+            .call("settingsd", "settings.apply", noop)
+            .await
+            .unwrap();
+        assert_eq!(reply["status"], "unchanged");
+        assert_eq!(reply["receipt"]["revision"], initial);
+        let mut prev = read;
+        for (index, (changes, expected_changed)) in [
+            (
+                json!({"time.applet.show_seconds": true, "accessibility.invert": true}),
+                json!({"time.applet.show_seconds": true, "accessibility.invert": true}),
+            ),
+            (
+                json!({"appearance.mode": "light"}),
+                json!({"appearance.mode": "light"}),
+            ),
+            (
+                json!({"time.applet.show_seconds": false}),
+                json!({"time.applet.show_seconds": false}),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let request = apply("alpha", &prev, &format!("delta-{index}"), changes);
+            let reply = watch
+                .client
+                .call("settingsd", "settings.apply", request.clone())
+                .await
+                .unwrap();
+            let current = watch
+                .client
+                .call("settingsd", "settings.get", scoped.clone())
+                .await
+                .unwrap();
+            assert_eq!(reply["receipt"]["revision"], current["revision"]);
+            assert_ne!(current["revision"], prev["revision"], "{reply}");
+            watch.settle(Duration::from_millis(250)).await;
+            let mut expected = json!({
+                "schema": 1, "binding": binding, "incarnation": current["incarnation"],
+                "prev": prev["revision"], "revision": current["revision"],
+                "changed": expected_changed,
+            });
+            let resolved: serde_json::Map<_, _> = current["resolved"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(key, value)| prev["resolved"].get(*key) != Some(*value))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            if !resolved.is_empty() {
+                expected["resolved"] = json!(resolved);
+            }
+            assert_eq!(watch.deltas.len(), index + 1);
+            assert_eq!(watch.deltas[index], expected);
+            if index == 1 {
+                assert_eq!(expected["resolved"]["mode"], "light");
+            } else {
+                assert!(expected.get("resolved").is_none());
+            }
+
+            // Retained bodies keep the legacy fields and topic stamps.
+            if index == 0 {
+                assert_eq!(
+                    watch.latest[&settings::topics::look_topic("default")],
+                    golden[&settings::topics::look_topic("default")]
+                );
+                for (prefix, key) in [
+                    ("time", "time.applet.show_seconds"),
+                    ("accessibility", "accessibility.invert"),
+                ] {
+                    let name = keys(prefix);
+                    let mut body = golden[&name].clone();
+                    body["revision"] = current["revision"].clone();
+                    body["changed_at"] = current["revision"].clone();
+                    body["values"][key] = json!(true);
+                    assert_eq!(watch.latest[&name], body);
+                }
+                let snapshot_reply = watch
+                    .client
+                    .call(
+                        "settingsd",
+                        "settings.get",
+                        json!({"binding": binding, "view": "snapshot"}),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(watch.latest[&snapshot()], snapshot_reply["snapshot"]);
+            }
+            // An idempotent replay neither moves the fence nor publishes.
+            let replay = watch
+                .client
+                .call("settingsd", "settings.apply", request)
+                .await
+                .unwrap();
+            assert_eq!(replay["replayed"], true);
+            prev = current;
+        }
+        let mut fresh = Watch::new(&broker.url(), "delta-after-writes").await;
+        fresh.subscribe_delta().await;
+        fresh.settle(Duration::from_millis(250)).await;
+        assert_eq!(fresh.latest, watch.latest);
+        assert!(
+            fresh.deltas.is_empty(),
+            "a late subscriber received a delta"
+        );
+        watch.settle(Duration::from_millis(250)).await;
+        assert_eq!(watch.deltas.len(), 3);
+    });
 }
 
 #[test]
@@ -619,6 +793,8 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
             &mirror_log,
         );
         let mut b = Watch::new(&beta_url, "observer-beta").await;
+        a.subscribe_delta().await;
+        b.subscribe_delta().await;
         let status = status_until(&b.client, "settingsd", "alpha", "an attached mirror", |s| {
             s["role"] == "mirror" && s["stale"] == false
         })
@@ -746,6 +922,10 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
             "the mirror republishes only what moved"
         );
         assert_eq!(a.latest, b.latest);
+        assert_eq!(a.deltas.len(), 1);
+        assert_eq!(a.deltas, b.deltas);
+        assert_eq!(b.deltas[0]["prev"], first);
+        assert_eq!(b.deltas[0]["revision"], second);
 
         // A write through the mirror gets the authority's receipt, and its
         // replay by operation_id returns the same one.

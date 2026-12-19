@@ -241,7 +241,7 @@ $catalogue = {
     }
   ],
   "describe": {
-    "app_id": "mixviu.term",
+    "app_id": "mix.term",
     "commands": [
       {
         "description": "List every command",

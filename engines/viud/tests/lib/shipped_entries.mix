@@ -61,7 +61,7 @@ fn verify($root, $tmp, $parser)
     $host = load_data($root .. "/" .. $contract).host
     $bus_id = get_or($host.bus_surface ?? {}, "app_id", nil)
     $fallback = if $host.command_namespace != nil then $host.service else $host.app ?? $host.service end
-    $expected_id = $host.app_id ?? $host.window_app_id ?? $bus_id ?? ("mixviu." .. $fallback)
+    $expected_id = $host.app_id ?? $host.window_app_id ?? $bus_id ?? ("mix." .. $fallback)
     check($id == $expected_id, $f .. ": id does not match app launch identity: " .. $expected_id)
     $keys = ini_parse(read_file($root .. "/" .. $f))["Desktop Entry"]
     check(has_key($keys, "Icon"), $f .. ": desktop entry must contain Icon")

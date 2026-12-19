@@ -32,7 +32,7 @@ try
     if $st.busy then $st.again=true;return $st end
     $st.serial=$st.serial+1
     $path=path_join(dirname(script_path()),"read-job.mix");$id="backdrop-settings-"..to_string($st.serial)
-    send "viu-local" "jobs.start" id=$id owner={kind:"settings",serial:$st.serial} path=$path source=read_file($path) command="job.run" args={requests:[{key:"settings",target:"settingsd",command:"settings.get",body:{binding:$st.binding,view:"values"}}]}
+    send "viu-local" "jobs.start" id=$id owner={kind:"settings",serial:$st.serial} path=$path source=read_file($path) command="job.run" args={requests:[{key:"settings",target:"settingsd",command:"settings.get",body:{binding:$st.binding,view:"values",prefix:"wallpaper"}}]}
     if $rc==0 then $st.busy=true;$st.again=false else $st.error="settings read could not start" end
     return $st
   end

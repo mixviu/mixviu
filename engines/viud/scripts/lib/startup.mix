@@ -1,9 +1,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- One snapshot, ordered launches, no watches or retry loop.
+$app_ids = require("apps.mix")
 fn launch_entries($values, $rpc)
   $snapshot = $rpc("comp", "comp.windows.list", {})
   if $snapshot.rc != 0 then raise("STARTUP", "Cannot read windows") end
-  $seen = map($snapshot.body.windows, fn($w) = $w.app_id)
+  $seen = map($snapshot.body.windows, fn($w) = $app_ids.canonical_app_id($w.app_id ?? ""))
   $remembered = {}
   $workspace_count = 0
   $outputs = []
@@ -26,10 +27,11 @@ fn launch_entries($values, $rpc)
     if $entry.rc != 0 then push($results, {id: $id, status: "not_found"});continue end
     $app_id = $entry.body.startup_wm_class ?? ""
     if $app_id == "" then $app_id = re_replace($id, "\\.desktop$", "") end
-    if contains($seen, $app_id) then push($results, {id: $id, status: "running"});continue end
+    $key = $app_ids.canonical_app_id($app_id)
+    if contains($seen, $key) then push($results, {id: $id, status: "running"});continue end
     $request = {id: $id}
-    $place = $values["apps_startup.place." .. $id]
-    $records = $remembered[$app_id] ?? []
+    $place = $app_ids.app_id_value($values, $id, "apps_startup.place.")
+    $records = $app_ids.app_id_value($remembered, $key) ?? []
     if len($records) > 0 then
       if $place == nil then $place = restore_place($records[0], 1, $workspace_count, $outputs) end
       -- Arm extra windows before spawn: they may map before apps.launch replies.
@@ -43,7 +45,7 @@ fn launch_entries($values, $rpc)
     if $place != nil then $request.place = $place end
     $launch = $rpc("apps", "apps.launch", $request)
     push($results, {id: $id, status: $launch.rc == 0 ? "launched" : "failed", rc: $launch.rc})
-    if $launch.rc == 0 then push($seen, $app_id) end
+    if $launch.rc == 0 then push($seen, $key) end
   end
   return $results
 end

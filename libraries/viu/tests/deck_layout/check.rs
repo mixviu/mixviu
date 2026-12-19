@@ -778,7 +778,7 @@ fn default_rows_keep_main_cross_alignment_with_and_without_height() {
 
 #[test]
 fn real_workshop_and_dopus_rows_match_main_centred_cross_positions() {
-    let model = json!({"macro_confirm":true,"mesh_ping":{"id":"mesh-ping","kind":"button","label":"Ping","initial":"","properties":{"text":"Ping"}},"location_controls":{"left":{"id":"left-location","kind":"field","label":"","initial":"","properties":{"accessible_name":"Path","fill":true}},"right":{"id":"right-location","kind":"field","label":"","initial":"","properties":{"accessible_name":"Path","fill":true}}},"__viu_metrics":{"height":600,"control_row_height":60,"item_spacing_x":8}});
+    let model = json!({"macro_confirm":true,"mesh_ping":{"id":"mesh-ping","kind":"button","label":"Ping","initial":"","properties":{"text":"Ping"}},"location_controls":{"left":{"id":"left-location","kind":"field","label":"","initial":"","properties":{"accessible_name":"Path","fill":true}},"right":{"id":"right-location","kind":"field","label":"","initial":"","properties":{"accessible_name":"Path","fill":true}}},"places_toggle":{"id":"places-toggle","kind":"button","label":"Show or hide Places","initial":"","properties":{"style":"icon","icon":"panel-left"}},"__viu_metrics":{"height":600,"control_row_height":60,"item_spacing_x":8,"dialog_field_gap":4}});
     for (source, ids) in [
         (
             include_str!("../../../../apps/workshop/scene.mix"),
@@ -795,7 +795,7 @@ fn real_workshop_and_dopus_rows_match_main_centred_cross_positions() {
         ),
         (
             include_str!("../../../../apps/dopus/chooser.scene.mix"),
-            vec!["location-row", "summary-row"],
+            vec!["location-row"],
         ),
     ] {
         let doc = scene::parse(source).unwrap();
@@ -811,9 +811,13 @@ fn real_workshop_and_dopus_rows_match_main_centred_cross_positions() {
                 let children = row.ports["children"].as_array().unwrap();
                 let mut nodes = serde_json::Map::new();
                 nodes.insert("root".into(), serde_json::to_value(ports).unwrap());
-                for c in children {
-                    let name = c.as_str().unwrap();
+                let mut descendants: Vec<_> = children.iter().collect();
+                while let Some(child) = descendants.pop() {
+                    let name = child.as_str().unwrap();
                     let raw = &doc.nodes[name];
+                    if let Some(children) = raw.ports.get("children").and_then(Value::as_array) {
+                        descendants.extend(children);
+                    }
                     let mut p = raw.ports.clone();
                     p.insert("widget".into(), json!(raw.widget));
                     nodes.insert(name.into(), serde_json::to_value(p).unwrap());

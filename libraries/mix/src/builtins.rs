@@ -43043,7 +43043,7 @@ mod spawn_journal_tests {
         let dir = TestDir::new();
         let path = dir.0.join("journal");
         let listener = UnixListener::bind(&path).unwrap();
-        let fd = super::spawn_journal_at("mixviu.term", path.to_str().unwrap()).unwrap();
+        let fd = super::spawn_journal_at("mix.term", path.to_str().unwrap()).unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child.args([
             "--exact",
@@ -43057,7 +43057,7 @@ mod spawn_journal_tests {
         let (mut stream, _) = listener.accept().unwrap();
         let mut text = String::new();
         stream.read_to_string(&mut text).unwrap();
-        assert_eq!(text, "mixviu.term\n\n4\n0\n0\n0\n0\nchild-fd-two-marker\n");
+        assert_eq!(text, "mix.term\n\n4\n0\n0\n0\n0\nchild-fd-two-marker\n");
         assert!(super::spawn_journal_at("term", dir.0.join("absent").to_str().unwrap()).is_err());
     }
 }

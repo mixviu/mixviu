@@ -1,0 +1,19 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$dp=require("core.mix")
+$places_background="design.dock"
+$places_columns=[{id:"name",label:"Places"}]
+$places_control={id:"places",kind:"navigation-list",label:$places_columns[0].label,initial:{key:"places",columns:$places_columns,rows:[]}}
+$place_icons={Home:"house",Filesystem:"hard-drive",Documents:"file-text",Downloads:"download",Music:"music",Pictures:"image",Videos:"film"}
+
+fn dp_place_key($index)
+  return "place."..to_string($index)
+end
+
+fn dp_places_value($places,$selected_paths)
+  $rows=[]
+  for $i=0 to len($places)-1
+    $p=$places[$i]
+    push($rows,{key:dp_place_key($i),path:$p.path,cells:[$dp.dp_display($p.name)],depth:0,branch:false,expanded:false,selected:contains($selected_paths,$p.path),focused:false,icon:$place_icons[$p.name] ?? "folder"})
+  end
+  return {key:"places",revision:0,active:false,columns:$places_columns,rows:$rows,context:[],background_context:[]}
+end

@@ -3,7 +3,7 @@
 on font.request
   try
     if $event.args.kind=="read" then
-      send "settingsd" "settings.get" body={binding:$event.args.binding,view:"values"}
+      send "settingsd" "settings.get" body={binding:$event.args.binding,view:"values",keys:["appearance.mono_size"]}
     else
       send "settingsd" "settings.apply" body=$event.args.body
     end

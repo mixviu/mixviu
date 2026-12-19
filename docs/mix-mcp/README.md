@@ -162,23 +162,23 @@ their `structuredContent`.
    `edit`, `files`, ...) with its binary, version and git SHA.
 
 2. Start Calc through the `apps` citizen. `apps.list` gives the ids;
-   Calc's is `mixviu.calc`.
+   Calc's is `mix.calc`.
 
    ```json
    {"name": "bus_call", "arguments": {"to": "apps", "command": "apps.launch",
-     "args": "{\"id\": \"mixviu.calc\"}"}}
+     "args": "{\"id\": \"mix.calc\"}"}}
    ```
 
    ```json
    {"rc": 0, "result": {"argv": ["<prefix>/bin/calc"], "handle": "682286b0218a-1",
-     "id": "mixviu.calc", "pid": 25507, "started_utc": "2026-12-13T10:21:17Z"}}
+     "id": "mix.calc", "pid": 25507, "started_utc": "2026-12-13T10:21:17Z"}}
    ```
 
    The handle belongs to this MCP session. Only the same session can pass it
    to `apps.stop`; a fresh bridge process gets `not_found` (rc 14).
 
 3. Ask Calc what it can do. The `app_*` tools take the Bus service name
-   (`calc`), not the launcher id (`mixviu.calc`):
+   (`calc`), not the launcher id (`mix.calc`):
    `{"name": "app_actions", "arguments": {"service": "calc"}}`.
    Each row carries a JSON Schema for its parameters, so the agent needs no
    other documentation. The reply, with eight of its ten rows left out:

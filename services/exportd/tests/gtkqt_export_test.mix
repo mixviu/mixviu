@@ -60,7 +60,7 @@ try
     MIX_SETTINGS_INSTANCE: "toolkit-test", PATH: "/nonexistent"})
   push($pids, spawn([$mix, "--serve", $here .. "/fixtures/gtkqt_settingsd.mix", "--name", "settingsd"],
     {detach: true, env: $base, stdout: {file: $tmp .. "/settingsd.log"}, stderr: "stdout"}))
-  check("stand-in settingsd ready", eventually(fn() = call("settingsd", "settings.get", {binding: {}}).rc == 0))
+  check("stand-in settingsd ready", eventually(fn() = call("settingsd", "settings.get", {binding: {}, keys: []}).rc == 0))
   push($pids, spawn([$mix, "--serve", $script, "--name", "exportd-gtkqt"],
     {detach: true, env: $base, stdout: {file: $tmp .. "/export.log"}, stderr: "stdout"}))
   check("first reconcile writes", eventually(fn() = status().outcome == "written"))

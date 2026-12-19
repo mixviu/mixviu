@@ -148,7 +148,9 @@ end
 
 fn notify($body)
   try
-    return publish("scenes.changed", json_encode($body), {command:"scenes.changed"}) == 0
+    $owner = serve_name()
+    $topic = $owner == "scenes" ? "scenes.changed" : $owner .. ".scenes.changed"
+    return publish($topic, json_encode($body), {command:"scenes.changed",retain:false}) == 0
   catch $ignored
     return false
   end

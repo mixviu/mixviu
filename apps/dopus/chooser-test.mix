@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Standalone fixture for the file operations used by Places.
+$file_op=fn($op,$a)
+  if $op=="uri" then return "file://"..$a.path end
+  if $op=="display-path" then return slice($a.path,len("file://")) end
+  if $op=="scan" then return {rows:[],work:0} end
+  raise("TEST_BINDING","Unexpected file operation: "..$op)
+end
+$nav=require("chooser-nav.mix")
+$chooser=require("chooser-model.mix")
+$source=read_file(path_join(dirname(script_path()),"chooser.scene.mix"))
+$scene=data_parse(before(after($source,"```mix\n"),"\n```"))
+
+fn chooser_check($ok,$message)
+  if not $ok then raise("CHECK_FAILED",$message) end
+end
+
+$state={id:"test",folder:"file:///home/user",places:[{name:"Home",path:"/home/user"},{name:"Filesystem",path:"/"}],rows:[],selected:[],expanded:{},sort:"name",ascending:true,error:"",caller:"local:portald",form:{open:false},request:{mode:"open",accept_label:"Open",title:"Open",choices:[]}}
+$model=$chooser.ch_project($file_op,$state)
+chooser_check($model.values.places.rows[0].selected and not $model.values.places.rows[1].selected,"Places highlights the current folder")
+-- navigation-list emits a select intent whose value carries the row key.
+$state=$nav.ch_place_intent($file_op,$state,{id:"places",action:"select",value:{key:"place.1"}})
+chooser_check($state.folder=="file:///" and $state.location=="/","a Places click changes the folder and Path")
+$model=$chooser.ch_project($file_op,$state)
+chooser_check(not $model.values.places.rows[0].selected and $model.values.places.rows[1].selected,"Places highlight follows navigation")
+
+chooser_check(not has_key($scene,"buttons-pane"),"the separate button pane is gone")
+chooser_check($scene["controls-scroll"].children[0]=="name-row","the name row precedes the options")
+chooser_check($scene["name-row"].hidden==nil and deep_eq($scene["name-row"].children,["name-cell","filter","footer"]),"both modes put file type between the name cell and footer")
+chooser_check($scene["name-label"]==nil and $scene["name-cell"].hidden==nil and $scene.name.definition.properties.accessible_name=="File name" and $scene.name.hidden=='= $model.save_hidden',"no visible File name label; the field keeps its accessible name and hides in Open")
+chooser_check(deep_eq($scene.footer.children,["cancel","accept"]),"the footer contains both button controls")
+chooser_check($scene.cancel.definition=='= $model.footer[0]' and $scene.accept.definition=='= $model.footer[1]',"both buttons use the projected definitions")
+chooser_check(deep_eq($scene["location-row"].children,["places-toggle","location-cell"]) and deep_eq($scene["location-cell"].children,["location"]),"the Places toggle starts the path row")
+chooser_check($scene["places-pane"].hidden=='= $model.places_hidden',"the Places panel follows the toggle")
+chooser_check($scene["identity-pane"]==nil and $scene["summary-row"]==nil,"the identity and summary rows are gone")
+chooser_check($scene.name.definition.properties.elide=="middle" and $scene.location.definition.properties.elide=="middle","name and path fields use shared middle elision")
+
+for $mode in ["save","open"]
+  $label=if $mode=="save" then "Save" else "Open" end
+  $state={id:"test",rows:[],places:[],selected:[],error:"",caller:"local:portald",form:{open:false},request:{mode:$mode,accept_label:$label,title:$label,choices:[]}}
+  $model=$chooser.ch_project($file_op,$state)
+  chooser_check($model.values["gold-title"]==$label,"portald gets no visible caller cue")
+  chooser_check($model.option_rows==0 and $model.filter==nil and $model.save_hidden==($mode=="open"),"both modes allocate only the footer row when there are no options")
+  for $item in $model.footer
+    chooser_check($item.kind=="button" and not has_key($item.properties,"tooltip"),"footer button has no tooltip")
+  end
+  chooser_check($model.footer[1].label==$label and $model.footer[1].properties.style=="primary","the accept button keeps its mode label and primary style")
+  $state.request.filters=[{name:"Text",patterns:["*.txt"]},{name:"All files",patterns:["*"]}]
+  $state.request.current_filter=$state.request.filters[1]
+  $state.places_open=false
+  $state.caller="local:test"
+  $model=$chooser.ch_project($file_op,$state)
+  chooser_check($model.values["gold-title"]==$label.." — local:test","an agent gets a visible caller cue")
+  $state.request.on_behalf_of="Ex\nam\tple"
+  $model=$chooser.ch_project($file_op,$state)
+  chooser_check($model.values["gold-title"]==$label.." — for Example (says local:test)","the title shows the cleaned claim as the caller's statement")
+  chooser_check(deep_eq($model.frame.title_cue,{claim:"for Example ",caller:"(says local:test)"}),"the title keeps the caller separate from the claim during elision")
+  chooser_check($model.filter.kind=="combo" and $model.values.filter=="1" and $model.option_rows==0,"file type takes no extra row")
+  chooser_check($model.places_hidden and not $model.places_toggle.properties.selected and $model.places_toggle.properties.icon=="panel-left","hidden Places keeps the DOpus icon available")
+  chooser_check($model.frame.title_tooltip=="Requested by local:test\nFor Example, says local:test","the title tooltip keeps the caller and claim")
+  chooser_check($model.frame.accessible_description==$model.frame.title_tooltip,"the window description keeps the same caller and claim")
+end
+$claim=join(map(range(1,128),fn($i)="é"),"")
+$state.request.on_behalf_of=$claim.." extra"
+$model=$chooser.ch_project($file_op,$state)
+chooser_check($model.frame.title_cue.claim=="for "..$claim.." ","the claim is capped at 128 characters")
+$state.caller="local:portald"
+$model=$chooser.ch_project($file_op,$state)
+chooser_check($model.values["gold-title"]==$state.request.title and $model.frame.title_tooltip=="For "..$claim..", says local:portald","portald keeps the claim in the tooltip only")
+
+$state.request.title="  Open\nfile\u{202E}  "
+$state.request.on_behalf_of="Ex\u{202E}am\u{2066}ple"
+$model=$chooser.ch_project($file_op,$state)
+chooser_check($model.values["gold-title"]=="Openfile" and $model.window_title=="Openfile","portald's visible and native titles strip newlines and bidi controls")
+chooser_check($model.frame.title_tooltip=="For Example, says local:portald" and $model.frame.accessible_description==$model.frame.title_tooltip,"portald's claim is cleaned in the tooltip and description")
+$state.caller="local:test"
+$state.request.title="\n\u{202E}"
+$model=$chooser.ch_project($file_op,$state)
+chooser_check($model.values["gold-title"]=="for Example (says local:test)" and $model.window_title=="","an empty cleaned title leads with the cleaned cue")
+$state.request.title=42
+$state.request.on_behalf_of={name:"Example"}
+$model=$chooser.ch_project($file_op,$state)
+chooser_check($model.values["gold-title"]=="local:test" and $model.window_title=="" and $model.frame.title_tooltip=="Requested by local:test","non-string titles and claims are treated as empty")
+$state.request.title=repeat("é",257)
+$state.request.on_behalf_of=repeat("\u{2066}",256).."outside the raw limit"
+$model=$chooser.ch_project($file_op,$state)
+chooser_check($model.window_title==repeat("é",256) and $model.frame.title_cue.claim=="","title length and raw sanitiser input are capped")
+print("chooser checks passed")
