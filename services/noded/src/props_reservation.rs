@@ -350,7 +350,10 @@ mod tests {
     #[test]
     fn scene_inventory_topics_are_owned_by_their_single_label_loader() {
         assert_eq!(publisher_owner("scenes.changed"), Some("scenes"));
-        assert_eq!(publisher_owner("scenes-test.scenes.changed"), Some("scenes-test"));
+        assert_eq!(
+            publisher_owner("scenes-test.scenes.changed"),
+            Some("scenes-test")
+        );
         assert!(may_publish("scenes-test.scenes.changed", "scenes-test"));
         assert!(!may_publish("scenes-test.scenes.changed", "operator"));
         // A settings key prefix that ends in `scenes.changed` stays settingsd's.
