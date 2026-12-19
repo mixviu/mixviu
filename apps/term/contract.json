@@ -60,7 +60,7 @@
     "term.window.state"
   ],
   "host": {
-    "settings_keys": [
+    "settings": {"keys": [
       "terminal.font.family",
       "terminal.font.weight",
       "terminal.env.term",
@@ -74,7 +74,7 @@
       "terminal.scroll.speed",
       "terminal.mouse.copy_on_select",
       "terminal.clipboard.osc52_read"
-    ],
+    ]},
     "authored_discovery": true,
     "command_descriptors": [
       {

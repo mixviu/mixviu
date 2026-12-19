@@ -17,12 +17,24 @@ Mix publishes through the existing `viu-local scenes.model` protocol.
 Callbacks, model publication and Bus replies use the existing bounded worker.
 
 **Session settings.** A bundle using the shared frame or `host.follow_settings`
-can add an optional `host.settings_keys` array to the session's appearance,
-framing and shortcut selector. Entries are exact settings paths such as
-`terminal.padding`, or dotted prefixes such as `email.reader.`. Each segment
-uses letters, digits, underscores or hyphens. A trailing dot selects descendants.
-The session supplies these values in `viu.session` under `state.values`. An
-omitted or empty array requests only the shared session settings.
+can add an optional declaration such as
+`"settings":{"keys":["terminal.padding"],"prefixes":["terminal.cursor"]}` to
+`contract.json.host`. Prefixes use whole segments without a trailing dot and
+cover every stored setting in that namespace. Declare a prefix when Mix
+constructs setting paths at runtime, as Email does with `email`. Omitting the
+field requests only the shared settings. A supplied declaration must select
+at least one entry. The bundle loader checks both lists against the settings
+registry, including for launch variants.
+
+The session requests the declaration alongside the shared appearance, framing
+and per-app shortcuts in one S2 read. The app receives a whole snapshot under
+`viu.session.state.values`. If settingsd refuses a declared path, the session
+reads the shared settings and names the refused entry in `state.error`. The
+declaration is a traffic selector. Read authorisation remains with the Bus and
+service.
+
+Install the compatible viu binary before installing these manifests. Older
+hosts reject the `settings` field.
 
 **Opening files from the command line.** A bundle that opens files names its
 open command as `host.open` (it must take `{paths:[...]}`) and usually its

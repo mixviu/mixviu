@@ -4,13 +4,18 @@
 $session=require("session.mix")
 $state=nil
 fn session_fetch($state)
-  $snapshot=nil
-  for $selection in $session.session_requests($state.selector)
-    send "settingsd" "settings.get" body=merge({binding:$state.binding,view:"values"},$selection)
-    if $rc!=0 then return $session.session_answer($state,$rc,$reply,if type($result)=="string" then $result else nil end) end
-    $snapshot=$session.session_collect($snapshot,$reply,$selection.prefix)
+  $request={binding:$state.binding,view:"values"}
+  send "settingsd" "settings.get" body=merge($request,$state.selector)
+  $error=if $rc!=0 and type($result)=="string" then $result else nil end
+  if $rc!=0 and type($reply)=="map" then
+    $declaration_error=$session.session_declaration_error($state.declared,$reply)
+    if $declaration_error!=nil then
+      -- A refused union carries no values. Publish the shared reply whole.
+      send "settingsd" "settings.get" body=merge($request,$state.shared)
+      $error=$declaration_error
+    end
   end
-  return $session.session_answer($state,0,$snapshot,nil)
+  return $session.session_answer($state,$rc,$reply,$error)
 end
 fn session_read($state)
   try
@@ -23,7 +28,7 @@ fn session_read($state)
   catch $message,$error
     $state.changed=false;$state.error=$message
     if starts_with($error.code,"SESSION_") then $state.retry=nil
-    else $state.failures=$state.failures+1;$state.retry=min(30,0.25*pow(2,min(16,$state.failures-1))) end
+    else $state=$session.session_retry($state) end
   end
   $appearance=if $state.lost then $state.last_ui ?? {} else $session.session_appearance($state.values,$state.app) end
   if not $state.lost then $state.last_ui={text_scale:$appearance.text_scale,density:$appearance.density,reduced_motion:$appearance.reduced_motion ?? false} end
@@ -35,12 +40,17 @@ end
 on session.start
   $state=$session.session_new($event.args.instance)
   $state.app=$event.args.app
-  $state.selector=$session.session_selector($event.args.app_scope,$event.args.shared_keys,$event.args.settings_keys)
-  $state.unsubscribed=$session.session_topics($state.selector,$event.args.topic_prefixes)
+  $state.selector=$event.args.selector
+  $state.shared=$event.args.shared
+  $state.declared=$event.args.declared
+  $state.unsubscribed=$event.args.topics
   $state=session_read($state)
 end
 on session.read
-  if $state!=nil and ($event.args.force or any($event.args.hints,fn($hint)=$session.session_needs_read($state,$hint))) then
+  if $state==nil then return end
+  $causes=$event.args.causes
+  if any($causes,fn($cause)=$cause!="retry") then $state.failures=0 end
+  if len($causes)>0 or any(values($event.args.hints),fn($hint)=$session.session_needs_read($state,$hint)) then
     $state=session_read($state)
   end
 end

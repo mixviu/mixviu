@@ -21,9 +21,9 @@ pub struct Manifest {
     pub surface: String,
     pub frame: Option<String>,
     pub follow_settings: bool,
-    /// Extra settings paths for the session follower. A trailing dot selects a prefix.
-    #[serde(deserialize_with = "settings_keys")]
-    pub settings_keys: Vec<String>,
+    /// Extra stored settings read by the session follower.
+    #[serde(deserialize_with = "settings_selection")]
+    pub settings: SettingsSelection,
     pub macros: bool,
     pub native_drive: bool,
     pub native_selection: bool,
@@ -92,24 +92,80 @@ pub struct Manifest {
     /// Close after a successful native quit reply when the bundle opts in.
     pub quit_reply_closes: bool,
 }
-fn settings_keys<'de, D: serde::Deserializer<'de>>(
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SettingsSelection {
+    pub keys: Vec<String>,
+    pub prefixes: Vec<String>,
+}
+
+pub(crate) fn under_prefix(path: &str, prefix: &str) -> bool {
+    path == prefix || path.strip_prefix(prefix).is_some_and(|tail| tail.starts_with('.'))
+}
+
+impl SettingsSelection {
+    pub(crate) fn covers(&self, key: &str) -> bool {
+        self.keys.iter().any(|path| path == key)
+            || self.prefixes.iter().any(|prefix| under_prefix(key, prefix))
+    }
+
+    pub(crate) fn overlaps(&self, topic: &str) -> bool {
+        self.covers(topic)
+            || self.keys.iter().chain(&self.prefixes).any(|path| under_prefix(path, topic))
+    }
+
+    pub(crate) fn normalise(&mut self) {
+        self.prefixes.sort_unstable();
+        self.prefixes.dedup();
+        let prefixes = self.prefixes.clone();
+        self.prefixes.retain(|prefix| {
+            !prefixes.iter().any(|parent| prefix != parent && under_prefix(prefix, parent))
+        });
+        self.keys.sort_unstable();
+        self.keys.dedup();
+        self.keys.retain(|key| !self.prefixes.iter().any(|prefix| under_prefix(key, prefix)));
+    }
+}
+
+fn settings_selection<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Vec<String>, D::Error> {
-    let paths = Vec::<String>::deserialize(deserializer)?;
-    for path in &paths {
-        let stem = path.strip_suffix('.').unwrap_or(path);
-        if stem.split('.').any(|part| {
-            part.is_empty()
-                || !part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        }) {
-            return Err(serde::de::Error::custom(format!(
-                "invalid settings_keys path {path:?}"
-            )));
+) -> Result<SettingsSelection, D::Error> {
+    use serde::de::Error;
+    use settings::{registry, topics};
+
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let mut selection: SettingsSelection =
+        serde_json::from_value(value.clone()).map_err(|error| {
+            D::Error::custom(format!("invalid settings declaration {value}: {error}"))
+        })?;
+    if selection.keys.is_empty() && selection.prefixes.is_empty() {
+        return Err(D::Error::custom("settings needs at least one key or prefix"));
+    }
+    for (field, paths) in [("keys", &selection.keys), ("prefixes", &selection.prefixes)] {
+        if paths.len() > 64 {
+            return Err(D::Error::custom(format!("settings.{field} exceeds 64 entries")));
+        }
+        for path in paths {
+            let invalid = |why: &str| D::Error::custom(format!("settings.{field} entry {path:?}: {why}"));
+            if path.len() > 256 || path.split('.').any(|part| !registry::scoped_id(part)) {
+                return Err(invalid("expected a dotted path of at most 256 bytes"));
+            }
+            if field == "keys" {
+                let matched = registry::lookup(path).map_err(|error| invalid(&error.message))?;
+                if matched.def.is_live() {
+                    return Err(invalid("live keys have their own owner"));
+                }
+            } else {
+                if !registry::is_prefix(path) {
+                    return Err(invalid("unknown settings prefix"));
+                }
+                topics::view_values(&Default::default(), Some(path), None, None)
+                    .map_err(|errors| invalid(&errors[0].code))?;
+            }
         }
     }
-    Ok(paths)
+    selection.normalise();
+    Ok(selection)
 }
 
 impl Default for Manifest {
@@ -129,7 +185,7 @@ impl Default for Manifest {
             surface: "window".into(),
             frame: None,
             follow_settings: false,
-            settings_keys: Vec::new(),
+            settings: SettingsSelection::default(),
             macros: false,
             native_drive: false,
             native_selection: false,
@@ -449,11 +505,19 @@ mod tests {
             serde_json::json!({"size":[0,100]}),
             serde_json::json!({"reply_timeout_secs":0}),
             serde_json::json!({"reply_timeout_secs":181}),
-            serde_json::json!({"settings_keys":"email."}),
-            serde_json::json!({"settings_keys":[42]}),
-            serde_json::json!({"settings_keys":["terminal.*"]}),
-            serde_json::json!({"settings_keys":["."]}),
-            serde_json::json!({"settings_keys":["email..reader."]}),
+            serde_json::json!({"settings":null}),
+            serde_json::json!({"settings":{}}),
+            serde_json::json!({"settings":{"keys":"email.accounts"}}),
+            serde_json::json!({"settings":{"keys":[42]}}),
+            serde_json::json!({"settings":{"keys":[""]}}),
+            serde_json::json!({"settings":{"keys":["terminal.unknown"]}}),
+            serde_json::json!({"settings":{"keys":["system.uptime"]}}),
+            serde_json::json!({"settings":{"keys":vec!["email.accounts"; 65]}}),
+            serde_json::json!({"settings":{"prefixes":["terminal.*"]}}),
+            serde_json::json!({"settings":{"prefixes":["."]}}),
+            serde_json::json!({"settings":{"prefixes":["email.reader."]}}),
+            serde_json::json!({"settings":{"prefixes":["email.unknown"]}}),
+            serde_json::json!({"settings":{"prefixes":["system"]}}),
         ] {
             std::fs::write(
                 dir.path().join("contract.json"),
@@ -465,15 +529,27 @@ mod tests {
     }
 
     #[test]
-    fn manifest_accepts_exact_settings_keys_and_dotted_prefixes() {
-        let manifest: Manifest = serde_json::from_value(serde_json::json!({
-            "settings_keys":["terminal.padding","email.reader."]
-        }))
-        .unwrap();
-        assert_eq!(
-            manifest.settings_keys,
-            ["terminal.padding", "email.reader."]
-        );
-        assert!(Manifest::default().settings_keys.is_empty());
+    fn manifest_validates_and_normalises_settings_in_launch_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("scene.mix"), "{}").unwrap();
+        std::fs::write(dir.path().join("app.mix"), "").unwrap();
+        std::fs::write(
+            dir.path().join("contract.json"),
+            r#"{"host":{"launch_variants":{"--variant":"variant.json"}}}"#,
+        ).unwrap();
+        let variant = dir.path().join("variant.json");
+        let args = ["--variant".into()];
+        std::fs::write(&variant, r#"{"host":{"settings":{"prefixes":["email.nope"]}}}"#).unwrap();
+        let error = Bundle::load(dir.path(), &args).err().unwrap();
+        assert!(error.contains("email.nope"), "{error}");
+        std::fs::write(
+            &variant,
+            r#"{"host":{"settings":{"keys":["terminal.padding","terminal.padding","email.accounts"],"prefixes":["email.reader","email"]}}}"#,
+        ).unwrap();
+        let selection = Bundle::load(dir.path(), &args).unwrap().manifest.settings;
+        assert_eq!(selection.keys, ["terminal.padding"]);
+        assert_eq!(selection.prefixes, ["email"]);
+        let default = Bundle::load(dir.path(), &[]).unwrap().manifest.settings;
+        assert!(default.keys.is_empty() && default.prefixes.is_empty());
     }
 }

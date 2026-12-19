@@ -2717,13 +2717,13 @@ fn create_with_theme(
         session_dirty: false,
         session_key: Value::Null,
         session: (bundle.manifest.frame.is_some() || bundle.manifest.follow_settings).then(|| {
-            crate::session::Session::embedded_with_keys(
+            crate::session::Session::embedded_with_settings(
                 bundle.manifest.app(),
                 &settings::session::app_instance().unwrap_or_else(|error| {
                     tracing::warn!(message = %error.message, "settings instance unresolved; binding \"default\"");
                     "default".into()
                 }),
-                &bundle.manifest.settings_keys,
+                &bundle.manifest.settings,
                 wake.clone(),
                 bus.backend(),
             )

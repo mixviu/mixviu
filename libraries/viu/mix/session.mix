@@ -2,46 +2,19 @@
 -- version: 0.1.0
 -- Read-only native settings follower. Hints request reads; they carry no state.
 -- Revision strings stay decimal text, including values beyond f64 precision.
-fn session_matches_key($entry,$key)
-  return $entry==$key or (ends_with($entry,".") and starts_with($key,$entry))
-end
-fn session_selector($app,$shared,$declared)
-  $app_keys=[]
-  if $app!=nil then
-    $app_keys=map(["scheme","mode","contrast","text_scale"],fn($key)="apps."..$app.."."..$key)
-    push($app_keys,"keymaps."..$app..".")
-  end
-  $entries=unique(concat(concat($shared,$app_keys),concat(["tune."],$declared)))
-  return filter($entries,fn($entry)=not any($entries,fn($other)=$other!=$entry and session_matches_key($other,$entry)))
-end
-fn session_matches_prefix($selector,$prefix)
-  $stem=$prefix.."."
-  return any($selector,fn($entry)=starts_with($entry,$stem) or session_matches_key($entry,$stem) or $entry==$prefix)
-end
-fn session_topics($selector,$prefixes)
-  $selected=filter($prefixes,fn($prefix)=session_matches_prefix($selector,$prefix))
-  return concat(["noded.props.changed","theme.changed"],map($selected,fn($prefix)="settingsd.desktop.keys.default."..$prefix))
-end
 fn session_needs_read($state,$hint)
-  if not session_matches_prefix($state.selector,$hint.prefix) then return false end
-  return $state.lost or $state.error!=nil or $state.revision==nil or $state.incarnation!=$hint.incarnation or type($hint.changed_at)!="string" or session_older($state.revision,$hint.changed_at)
+  return $state.lost or $state.revision==nil or $state.incarnation!=$hint.incarnation or type($hint.changed_at)!="string" or session_older($state.revision,$hint.changed_at)
 end
-fn session_requests($selector)
-  $exact=filter($selector,fn($entry)=not ends_with($entry,"."))
-  $prefixes=filter($selector,fn($entry)=ends_with($entry,"."))
-  $requests=if len($exact)>0 then [{keys:$exact}] else [] end
-  return concat($requests,map($prefixes,fn($entry)={prefix:slice($entry,0,len($entry)-1)}))
+fn session_declaration_error($declared,$body)
+  if $body.status!="validation_failed" or type($body.diagnostics)!="list" or len($body.diagnostics)==0 then return nil end
+  $paths=map($body.diagnostics,fn($d)=$d.path)
+  if not all($paths,fn($path)=contains($declared.keys,$path) or contains($declared.prefixes,$path)) then return nil end
+  return "Settings declaration refused: "..join(unique($paths),", ")
 end
-fn session_collect($snapshot,$body,$prefix)
-  if type($body)!="map" or type($body.incarnation)!="string" or type($body.values)!="map" then raise("SESSION_REPLY","Malformed settings values reply") end
-  if $snapshot!=nil and (not deep_eq($snapshot.binding,$body.binding) or $snapshot.incarnation!=$body.incarnation or $snapshot.revision!=$body.revision) then
-    raise("SETTINGS_MOVED","Settings changed during the scoped read")
-  end
-  $out=$snapshot ?? {binding:$body.binding,incarnation:$body.incarnation,revision:$body.revision,values:{}}
-  for $key in keys($body.values)
-    if $prefix==nil or starts_with($key,$prefix..".") then $out.values[$key]=$body.values[$key] end
-  end
-  return $out
+fn session_retry($state)
+  $state.failures=$state.failures+1
+  $state.retry=if $state.failures==1 then 0.25 else nil end
+  return $state
 end
 fn session_new($instance)
   return {binding:{instance:$instance,profile:"default"},retargeted:false,incarnation:nil,revision:nil,lost:false,values:{},accepted_values:{},changed:false,failures:0,retry:nil,error:nil}
@@ -53,7 +26,7 @@ end
 fn session_appearance_values($values)
   $out={}
   for $key in keys($values)
-    if any(["appearance.","state.appearance.","accessibility.","apps.","tune.","window."],fn($prefix)=starts_with($key,$prefix)) then $out[$key]=$values[$key] end
+    if any(["appearance.","state.","accessibility.","apps.","tune.","window.","menu."],fn($prefix)=starts_with($key,$prefix)) then $out[$key]=$values[$key] end
   end
   return $out
 end
@@ -66,7 +39,8 @@ fn session_older($a,$b)
   return false
 end
 fn session_answer($state,$rc,$body,$error)
-  $state.changed=false;$state.retry=nil;$state.error=nil
+  $previous_error=$state.error
+  $state.changed=false;$state.retry=nil;$state.error=$error
   if $rc==10 and ($body==nil or $body=="") and ($error==nil or contains(lower($error),"not found")) then
     $state.changed=not $state.lost;$state.lost=true;$state.values={};$state.failures=0
     return $state
@@ -75,14 +49,22 @@ fn session_answer($state,$rc,$body,$error)
     if type($body)=="map" and $body.status=="wrong_target" and not $state.retargeted and type($body.binding)=="map" and type($body.binding.instance)=="string" and $body.binding.instance!="" and $body.binding.profile==$state.binding.profile then
       $state.binding.instance=$body.binding.instance;$state.retargeted=true;$state.retry=0
     elif $rc>=20 or $rc<0 or $body==nil or $body=="" then
-      $state.failures=$state.failures+1;$state.retry=min(30,0.25*pow(2,min(16,$state.failures-1)))
+      $state=session_retry($state)
       $state.error="Transient settings read failure"
-    else $state.error="Settings read refused" end
+    else $state.error=$error ?? "Settings read refused" end
     return $state
   end
   if type($body)!="map" or type($body.incarnation)!="string" or type($body.values)!="map" then raise("SESSION_REPLY","Malformed settings values reply") end
   $revision=session_revision($body.revision)
-  if $state.incarnation==$body.incarnation and $state.revision!=nil and (session_older($revision,$state.revision) or ($revision==$state.revision and not $state.lost)) then return $state end
+  if not deep_eq($state.binding,$body.binding) then raise("SESSION_REPLY","Settings reply has the wrong binding") end
+  $state.failures=0
+  if $state.incarnation==$body.incarnation and $state.revision!=nil then
+    if session_older($revision,$state.revision) then
+      $state.error=$previous_error
+      return $state
+    end
+    if $revision==$state.revision and not $state.lost and $previous_error==$state.error and deep_eq($state.values,$body.values) then return $state end
+  end
   $state.incarnation=$body.incarnation;$state.revision=$revision;$state.values=$body.values
   $state.accepted_values=session_appearance_values($body.values)
   $state.changed=true;$state.lost=false;$state.failures=0
