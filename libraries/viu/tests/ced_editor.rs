@@ -119,7 +119,7 @@ $ced_core.publish_ced($state)
         )
     };
     let baseline = frame(&mut view);
-    let event = |action, value| {
+    let mut event = |action, value| {
         runtime
             .event(
                 "ced.intent".into(),
