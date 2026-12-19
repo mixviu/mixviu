@@ -1,0 +1,50 @@
+-- host: viu
+$dir = dirname(realpath(script_path()))
+$models = require($dir .. "/../lib/models.mix")
+$expected = {color: "panel.danger.mark", opacity: 1, pulse_hz: 0, tip: {title: "Bus: unavailable"}}
+$down = $models.topbar_bus_activity({level: "down", rate: 999})
+$header = json_parse(trim(before(after(read_file($dir .. "/scene.mix"), "model: "), "\n")))
+if not deep_eq($down, $expected) or not deep_eq($header.bus_activity_down, $expected) then
+  raise("TEST", "The initial and live Bus outage models must both use the static danger mark")
+end
+$busy = $models.topbar_bus_activity({level: "busy", rate: 999})
+if $busy.color != "panel.danger" or $busy.pulse_hz != 3 then
+  raise("TEST", "A busy Bus must pulse with the danger ink")
+end
+print("PASS topbar Bus outage model")
+
+-- Run the shipped model builder and publisher with a recorded loader boundary.
+$source = read_file($dir .. "/behaviour.mix")
+$publish = "fn build_model()" .. before(after($source, "fn build_model()"), "\nfn launch(")
+$setup = '$models = require($1 .. "/../lib/models.mix")
+$p = require($1 .. "/../lib/data.mix")
+$ctx = {}
+$state = {ready: true, bus_activity: {level: "busy", rate: 999}}
+$LAUNCH = {term: {}, files: {}, shot: {}, settings: {}}
+$r = {
+  ensure_ready: fn($ctx, $ready) = $ready,
+  publish_model: fn($ctx, $model) = record_model($model)
+}
+fn record_model($model)
+  print(json_encode($model))
+  return {ok: true}
+end
+fn launcher_themed() = {}
+fn button($label, $icon, $tip) = {}
+fn power_model($key, $label, $icon) = {}
+fn popup_selection($model) = $model
+'
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-bus-model.XXXXXXXX"]))
+try
+  $probe = $tmp .. "/publish.mix"
+  write_file($probe, $setup .. $publish .. "\npush_model()\n")
+  $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $probe, $dir], {timeout: 4})
+  if not $out.ok then raise("TEST", $out.stderr) end
+  $published = json_parse($out.stdout)
+  if not deep_eq($published.bus_activity_down, $expected) or not deep_eq($published.bus_activity, $busy) then
+    raise("TEST", "Published topbar model must include the busy activity and the static outage variant")
+  end
+finally
+  remove_dir($tmp)
+end
+print("PASS topbar Bus behaviour publication")

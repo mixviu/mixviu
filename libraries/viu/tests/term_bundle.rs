@@ -90,6 +90,7 @@ fn term_bundle_child() {
     let scene = std::fs::read_to_string(root.join("scene.mix")).unwrap();
     let (tx, rx) = mpsc::channel();
     let sessions = viu::terminal::sessions::Sessions::default();
+    let timers = viu::timers::Timers::default();
     let mut runtime = viu::runtime::Runtime::with_services(
         4,
         Arc::new(move || {
@@ -97,6 +98,7 @@ fn term_bundle_child() {
         }),
         None,
         viu::runtime::Services {
+            timers: Some(timers.clone()),
             terminals: Some(sessions.clone()),
             ..Default::default()
         },
@@ -242,6 +244,7 @@ fn term_bundle_child() {
     let split_model = split.model.unwrap();
     assert_eq!(split_model["terminal"]["initial"]["first"], "vt-1");
     assert_eq!(split_model["terminal"]["initial"]["second"], "vt-2");
+    assert_eq!(split_model["tabs"]["initial"]["add"], true);
     viu::gold_frame::mount(&scene, split_model).expect("split and tab model validate");
     let replay = invoke(
         &mut runtime,
@@ -304,8 +307,14 @@ fn term_bundle_child() {
     // The real document-tabs widget emits term.intent, not a Bus command
     // envelope. Its translated id must reach the reducer; strict wire parsing
     // of the original UI body rejects action/value and silently loses clicks.
-    let new_tab = invoke(&mut runtime, &rx, "term.tab.new", json!({"title":"UI tab"}));
+    let new_tab = invoke(
+        &mut runtime,
+        &rx,
+        "term.intent",
+        json!({"id":"tabs","action":"add","value":null}),
+    );
     assert_eq!(new_tab.reply.unwrap().rc, 0);
+    assert_eq!(new_tab.model.unwrap()["tabs"]["initial"]["selected"], "3");
     let selected = invoke(
         &mut runtime,
         &rx,
@@ -452,7 +461,24 @@ fn term_bundle_child() {
     assert_eq!(panes.body.as_str().unwrap().lines().count(), 30);
     let quit = invoke(&mut runtime, &rx, "app.quit", json!({}));
     assert_eq!(quit.reply.unwrap().rc, 0);
-    assert!(quit.model.unwrap()["window_close"] == true);
+    assert_eq!(quit.model.unwrap()["layout_hidden"], true);
+    // The embedded runtime has no job host to publish the pending events.
+    // Deliver the native timers so Term can finish its bounded close.
+    let limit = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (due, next) = timers.poll();
+        let mut closed = false;
+        for timer in due {
+            let completion = invoke(&mut runtime, &rx, "viu.timer", timer);
+            closed |= completion.model.is_some_and(|m| m["window_close"] == true);
+        }
+        if closed {
+            break;
+        }
+        let deadline = next.expect("Term must arm a timer for its pending close");
+        assert!(deadline <= limit, "Term did not finish its pending close");
+        std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+    }
     assert!(sessions.call("state", "vt-3", json!({})).is_err());
     assert!(sessions.call("state", "vt-35", json!({})).is_err());
     println!("TERM_BUNDLE_LOADED");

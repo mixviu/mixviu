@@ -193,6 +193,7 @@ fn build_model()
     tip: {title: date_format($now, "%A %-d %B %Y")}}
   $m.apps = $models.topbar_apps(launcher_themed())
   $m.bus_activity = $models.topbar_bus_activity($state.bus_activity)
+  $m.bus_activity_down = $models.topbar_bus_activity({level: "down"})
   for each $key in ["term", "files", "shot", "settings"]
     $a = $LAUNCH[$key]
     $m[$key] = button($a.label, $a.icon, $a.label)

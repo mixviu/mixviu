@@ -48,7 +48,7 @@ fn restore_session($s,$body)
   $ced_mail=require("mail.mix")
   $s.session_loaded=true;$s.session_path=$body.path
   $value=$body.value ?? empty_session();$s.recent=slice($value.recent,0,20)
-  $s.restore_active=$value.active
+  if $s.restore_selection==nil then $s.restore_active=$value.active end
   for $i=0 to len($value.tabs)-1
     $tab=$value.tabs[$i]
     -- An explicit Open may arrive while the startup read is in flight.
