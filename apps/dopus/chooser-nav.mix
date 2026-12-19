@@ -45,5 +45,5 @@ fn ch_place_intent($file_op,$s,$intent)
       if $intent.value.key==$places.dp_place_key($i) then return ch_go($file_op,$s,$s.places[$i].path) end
     end
   end
-  raise("INVALID_ARGUMENT","Unknown place selection")
+  raise("INVALID_ARGUMENT","Unknown place selection. Use a Places row key of the form place.N.")
 end

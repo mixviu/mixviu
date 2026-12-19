@@ -13,31 +13,39 @@ fn chooser_frame(
     source: &str,
     model: serde_json::Value,
     description: &str,
-) -> viu::view::SceneView {
+) -> (viu::view::SceneView, egui::Context, egui::accesskit::NodeId) {
     assert_eq!(model["frame"]["title_tooltip"], description);
     let mut view = viu::gold_frame::mount(source, model).unwrap();
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     viu::appearance::install(&ctx);
-    let output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(820., 600.),
-            )),
-            ..Default::default()
-        },
-        |ui| {
-            view.show(ui);
-        },
-    );
+    let output = show_chooser_frame(&ctx, &mut view, 820.0);
     let update = output.platform_output.accesskit_update.as_ref().unwrap();
     let root = update.tree.as_ref().unwrap().root;
     let (_, window) = update.nodes.iter().find(|(id, _)| *id == root).unwrap();
     assert_eq!(window.role(), egui::accesskit::Role::Window);
     assert_eq!(window.description(), Some(description));
     output.drop_without_applying_deltas();
-    view
+    (view, ctx, root)
+}
+
+fn show_chooser_frame(
+    ctx: &egui::Context,
+    view: &mut viu::view::SceneView,
+    width: f32,
+) -> egui::FullOutput {
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 600.),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            view.show(ui);
+        },
+    )
 }
 
 fn done(runtime: &Runtime, wakes: &mpsc::Receiver<()>) -> Completion {
@@ -306,7 +314,10 @@ places: {width: 0.2, open: false}"#,
     assert_eq!(model["frame"]["status_hidden"], true);
     assert_eq!(model["places_hidden"], false);
     assert_eq!(model["option_rows"], 0);
-    assert_eq!(model["values"]["gold-title"], "Save file");
+    assert_eq!(
+        model["values"]["gold-title"],
+        "Save file — for Example (says local:test)"
+    );
     assert_eq!(model["window_title"], "Save file");
     let source = std::fs::read_to_string(root.join("chooser.scene.mix")).unwrap();
     let mut doc = scene::parse(&source).unwrap();
@@ -321,13 +332,51 @@ places: {width: 0.2, open: false}"#,
         resolved
     );
     let description = "Requested by local:test\nFor Example, says local:test";
-    let view = chooser_frame(&source, model, description);
+    let (mut view, ctx, window_id) = chooser_frame(&source, model, description);
     for id in ["gold-header", "places", "files", "name", "cancel", "accept"] {
         assert!(view.geometry.contains_key(id), "{id}");
     }
     assert!(view.geometry["places-toggle"].right() <= view.geometry["location"].left());
     assert!(!view.geometry.contains_key("identity-pane"));
     assert!(!view.geometry.contains_key("gold-status"));
+
+    let mut narrow_model = view.model().clone();
+    let prefix = "The caller's long title ".repeat(8);
+    let cue = " — for Example (says local:test)";
+    narrow_model["values"]["gold-title"] = json!(format!("{prefix}{cue}"));
+    view.apply_model(narrow_model).unwrap();
+    let output = show_chooser_frame(&ctx, &mut view, 360.0);
+    assert!(output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(text)
+            if text.galley.text() == &prefix && text.galley.elided)
+    }));
+    assert!(output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(text)
+            if text.galley.text() == cue && !text.galley.elided
+                && text.pos.x + text.galley.size().x <= shape.clip_rect.right() + 1.0)
+    }));
+    output.drop_without_applying_deltas();
+
+    let mut without_identity = save.clone();
+    without_identity["id"] = json!("request-no-identity");
+    without_identity["caller"] = json!("local:portald");
+    without_identity["request"]
+        .as_object_mut()
+        .unwrap()
+        .remove("on_behalf_of");
+    runtime
+        .event("chooser.open".into(), without_identity)
+        .unwrap();
+    let model = done(&runtime, &rx).model.unwrap();
+    assert_eq!(model["frame"]["accessible_description"], "");
+    view.apply_model(model).unwrap();
+    let output = show_chooser_frame(&ctx, &mut view, 820.0);
+    let update = output.platform_output.accesskit_update.as_ref().unwrap();
+    let (_, window) = update.nodes.iter().find(|(id, _)| *id == window_id).unwrap();
+    assert_eq!(window.role(), egui::accesskit::Role::Window);
+    assert_eq!(window.description(), None);
+    output.drop_without_applying_deltas();
+
     runtime
         .event(
             "chooser.call".into(),

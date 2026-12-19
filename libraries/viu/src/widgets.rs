@@ -1682,10 +1682,11 @@ impl Widgets {
                     let (rect, response) =
                         ui.allocate_exact_size(ui.available_size_before_wrap(), Sense::hover());
                     let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-                    toolkit::titlebar::window_title(
+                    toolkit::titlebar::window_title_with_suffix(
                         ui,
                         &chrome,
                         value.as_str().unwrap_or(""),
+                        widget.text("title_suffix"),
                         rect,
                         rect.left() + chrome.metrics.title_gap,
                         rect.right() - chrome.metrics.title_gap,

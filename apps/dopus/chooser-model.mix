@@ -54,11 +54,17 @@ fn ch_project($file_op,$s)
   $model.places_background=$places.places_background
   $model.__viu_metrics={control_row_height:28,field_height:28,height:$model.viewport.size[1],dialog_resize_max_share:0.8,dialog_field_gap:4}
   $identity=if $s.caller=="local:portald" then "" else "Requested by "..$s.caller end
-  if $s.request.on_behalf_of!=nil then
-    $claim="For "..$s.request.on_behalf_of..", says "..$s.caller
-    $identity=if $identity=="" then $claim else $identity.."\n"..$claim end
+  $claim=trim(slice(re_replace($s.request.on_behalf_of ?? "", '[\p{Cc}\p{Zl}\p{Zp}]', ""),0,128))
+  $cue=""
+  if $identity!="" then
+    $cue=" — "..(if $claim=="" then $s.caller else "for "..$claim.." (says "..$s.caller..")" end)
   end
-  $model=$frame.apply($model,{icon:"folder",title:$s.request.title,native_title:$s.request.title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd"}})
+  if $claim!="" then
+    $claim_line="For "..$claim..", says "..$s.caller
+    $identity=if $identity=="" then $claim_line else $identity.."\n"..$claim_line end
+  end
+  $model=$frame.apply($model,{icon:"folder",title:$s.request.title..$cue,native_title:$s.request.title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd"}})
+  $model.frame.title_suffix=$cue
   $model.frame.title_tooltip=$identity
   $model.frame.accessible_description=$identity
   $model.frame.groups["gold-toolbar"].minimum=0

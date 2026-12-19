@@ -144,7 +144,7 @@ on chooser.call
         end
       elif $id=="filter" and $action=="set" then
         $filter=$candidate.request.filters[to_number($v)]
-        if $filter==nil then raise("INVALID_ARGUMENT","Unknown file type") end
+        if $filter==nil then raise("INVALID_ARGUMENT","Unknown file type. Use a choice id from the File type combo.") end
         $candidate.request.current_filter=$filter;$candidate=$nav.ch_scan($file_op,$candidate)
       elif $id=="options" and $action=="edit" then
         for $field in $v
