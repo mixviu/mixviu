@@ -3,8 +3,10 @@
 -- Gold ced.v1 application protocol. All policy and deferred conditions are Mix.
 $ctx=viu_context()
 $action_io=require("action-io.mix")
-fn refused($s,$code,$message,$reason=nil)
-  reply(10,json_encode({error_code:$code,message:$message,reason:$reason}));return $s
+fn refused($s,$code,$message,$reason=nil,$hint=nil)
+  $body={error_code:$code,message:$message,reason:$reason}
+  if $hint!=nil then $body.hint=$hint end
+  reply(10,json_encode($body));return $s
 end
 fn tab_index($s,$a)
   if $a.tab!=nil and (type($a.tab)!="number" or floor($a.tab)!=$a.tab or $a.tab<0) then return -1 end
@@ -141,17 +143,20 @@ fn bus_command($s,$e)
     $s=hold_call($s,$e,{kind:"job",timeout_ms:30000})
     return $ced_core.pump($ced_core.queue_job($s,"diagnostics",{call:$e.headers["viu-call"],request:$a,documents:$docs}))
   elif $command=="ced.execute" then
-    if type($a.id)!="string" or ($a.params!=nil and type($a.params)!="map") then return refused($s,"INVALID_ARGUMENT","id and object params required","bad_args") end
+    $discover={command:"ced.actions",body:{},reason:"Choose an action id from ced.actions"}
+    if type($a.id)!="string" then return refused($s,"INVALID_ARGUMENT","id must be an action id string","bad_args",$discover) end
+    if not any($s.actions,fn($row)=$row.id==$a.id) then return refused($s,"UNKNOWN_ACTION","Unknown action "..$a.id,"unknown_action",$discover) end
+    if $a.params!=nil and type($a.params)!="map" then
+      return refused($s,"INVALID_ARGUMENT","params must be an object. "..$action_io.expected($a.id),"bad_args",$action_io.execute_hint($a.id,{}))
+    end
     $params=$a.params ?? {}
     for $key in keys($params)
       if not contains(["tab","buffer","args"],$key) then
-        $hint=if $action_io.specs[$a.id]==nil then "; put action arguments in params.args" else ". "..$action_io.expected($a.id) end
-        return refused($s,"INVALID_ARGUMENT","Unknown params key "..$key.."; accepted keys: tab, buffer, args"..$hint,"unknown_param")
+        return refused($s,"INVALID_ARGUMENT","Unknown params key "..$key.."; accepted keys: tab, buffer, args. "..$action_io.expected($a.id),"unknown_param",$action_io.execute_hint($a.id,$params))
       end
     end
-    if not any($s.actions,fn($row)=$row.id==$a.id) then return refused($s,"UNKNOWN_ACTION","Unknown action "..$a.id,"unknown_action") end
     $arg_error=$action_io.argument_error($a.id,$params.args ?? {})
-    if $arg_error!=nil then return refused($s,"INVALID_ARGUMENT",$arg_error..". "..$action_io.expected($a.id),"bad_args") end
+    if $arg_error!=nil then return refused($s,"INVALID_ARGUMENT",$arg_error..". "..$action_io.expected($a.id),"bad_args",$action_io.execute_hint($a.id,$params)) end
     $index=tab_index($s,$params)
     if ($params.tab!=nil or $params.buffer!=nil) and $index<0 then return refused($s,"NOT_FOUND","No matching tab") end
     if $a.id=="file.exit" then

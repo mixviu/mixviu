@@ -16,7 +16,11 @@ $specs={
   "file.save":{path:$path,force:$force},
   "file.save_as":{path:$path,force:$force},
   "file.reload":{force:$force},
-  "file.close":{save:$io.arg("boolean",false,"Save before closing. Defaults to false."),path:$path,force:$force},
+  "file.close":{
+    save:$io.arg("boolean",false,"Save before closing. Defaults to false."),
+    path:$io.arg("string",false,"Path to save to when save is true."),
+    force:$io.arg("boolean",false,"Proceed despite a conflict. Mail save-and-close still checks for conflicts.")
+  },
   "file.send":{path:$io.arg("string",false,"Path to save the mail document to before sending.")},
   "mail.headers":{headers:$io.arg("object",false,"Replacement mail headers with from, to, cc, bcc, reply_to, subject and attachments. Preserve in_reply_to and references. Omit to open the header form.")},
   "search.find":$find,"search.find_next":$find,"search.find_prev":$find,
@@ -33,13 +37,38 @@ fn describe($row)
   $args=$specs[$row.id]
   if $args==nil then return $row end
   $route={args_path:["params","args"]}
-  if starts_with($row.id,"search.") then $route.description="Omit args to open the corresponding search controls." end
+  if starts_with($row.id,"search.") then
+    $usage="Omit args to open the corresponding search controls."
+    $route.description=if ($row.description ?? "")=="" then $usage else $row.description.." "..$usage end
+  end
   return $io.row($row,$args,$route)
 end
 fn expected($id)
   $names=keys($specs[$id] ?? {})
   if len($names)==0 then return "This action takes no arguments" end
   return "Expected params.args keys: "..join($names,", ")
+end
+fn execute_hint($id,$params)
+  $spec=$specs[$id] ?? {}
+  $given=if type($params.args)=="map" then $params.args else {} end
+  $args={}
+  $required_example={}
+  $values={pattern:"text",replacement:"replacement",line:1}
+  for $name in keys($spec)
+    $value=$given[$name] ?? $params[$name]
+    if $value!=nil then $args[$name]=$value end
+    if $spec[$name].required then $required_example[$name]=$values[$name] end
+  end
+  $args=merge($required_example,$args)
+  if argument_error($id,$args)!=nil then $args=$required_example end
+  $body={id:$id}
+  $example={}
+  for $selector in ["tab","buffer"]
+    if $params[$selector]!=nil then $example[$selector]=$params[$selector] end
+  end
+  if len(keys($args))>0 then $example.args=$args end
+  if len(keys($example))>0 then $body.params=$example end
+  return {command:"ced.execute",body:$body,reason:expected($id)}
 end
 fn argument_error($id,$args)
   if type($args)!="map" then return "params.args must be an object" end
