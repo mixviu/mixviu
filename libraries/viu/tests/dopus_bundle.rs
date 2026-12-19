@@ -348,7 +348,7 @@ places: {width: 0.2, open: false}"#,
     let output = show_chooser_frame(&ctx, &mut view, 360.0);
     assert!(output.shapes.iter().any(|shape| {
         matches!(&shape.shape, egui::Shape::Text(text)
-            if text.galley.text() == &prefix && text.galley.elided)
+            if text.galley.text() == prefix && text.galley.elided)
     }));
     assert!(output.shapes.iter().any(|shape| {
         matches!(&shape.shape, egui::Shape::Text(text)
@@ -372,7 +372,11 @@ places: {width: 0.2, open: false}"#,
     view.apply_model(model).unwrap();
     let output = show_chooser_frame(&ctx, &mut view, 820.0);
     let update = output.platform_output.accesskit_update.as_ref().unwrap();
-    let (_, window) = update.nodes.iter().find(|(id, _)| *id == window_id).unwrap();
+    let (_, window) = update
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == window_id)
+        .unwrap();
     assert_eq!(window.role(), egui::accesskit::Role::Window);
     assert_eq!(window.description(), None);
     output.drop_without_applying_deltas();
