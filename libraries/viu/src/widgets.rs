@@ -1923,7 +1923,13 @@ impl Widgets {
                                 let font = &section.format.font_id;
                                 let text = crate::elide::fit(ui, &text, font, rect.width());
                                 let painter = ui.painter_at(rect);
-                                painter.rect_filled(rect, 0.0, ui.visuals().text_edit_bg_color());
+                                // Clear the native run across the entire field interior.
+                                // Its editor clip can extend beyond the display padding.
+                                ui.painter().rect_filled(
+                                    response.rect.shrink(design::text_field::BORDER_WIDTH),
+                                    design::text_field::CONTROL_RADIUS,
+                                    ui.visuals().text_edit_bg_color(),
+                                );
                                 painter.text(
                                     egui::pos2(rect.left(), rect.center().y),
                                     egui::Align2::LEFT_CENTER,
