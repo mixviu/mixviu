@@ -87,11 +87,11 @@ fn dialog_cancel($s)
   end
   $s.dialog_call=nil;return $s
 end
-fn dialog_complete($s,$out)
+fn dialog_complete($s,$out,$token=$s.dialog_call)
   $ced_core=require("core.mix")
   $ced_bus=require("bus.mix")
-  if $s.dialog_call==nil or $s.waits[$s.dialog_call]==nil then return $s end
-  $token=$s.dialog_call;$s.dialog_call=nil
+  if $token==nil or $s.waits[$token]==nil then return $s end
+  if $s.dialog_call==$token then $s.dialog_call=nil end
   if $out.op_id!=nil then
     $s.waits[$token]=merge($s.waits[$token],{kind:"outcome",op_id:$out.op_id,tab:$out.target ?? to_number($ced_core.current($s).document)})
     return $ced_bus.check_calls($s)

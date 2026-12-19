@@ -308,6 +308,24 @@ $ced_core.publish_ced($state)
         .unwrap();
     assert_eq!(
         done(&runtime, &rx).model.unwrap()["values"]["open-dialog"]["open"],
+        false
+    );
+    runtime.event("ced.specimen".into(), json!({})).unwrap();
+    let state = done(&runtime, &rx).reply.unwrap().body;
+    let chooser = state["running"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|job| job["kind"] == "choose")
+        .unwrap();
+    runtime
+        .event(
+            "viu.job.completed".into(),
+            json!({"tag":{"owner":chooser},"rc":0,"body":{"unavailable":"The DOpus requester service is unavailable."}}),
+        )
+        .unwrap();
+    assert_eq!(
+        done(&runtime, &rx).model.unwrap()["values"]["open-dialog"]["open"],
         true
     );
     runtime

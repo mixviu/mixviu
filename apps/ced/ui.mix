@@ -64,7 +64,7 @@ fn ced_status($s,$t)
     if $t.pending>0 then push($right,to_string($t.pending).." pending") end
     push($right,"Ln "..to_string($t.selection.head.line)..", Col "..to_string($t.selection.head.col))
   end
-  return {left:if starts_with($s.status,"Failed:") or monotonic()<($s.status_until ?? 0) then $s.status else "" end,right:$right,icon:if $s.edit.epoch!=nil then "plug" else "unplug" end,error:$s.edit.epoch==nil}
+  return {left:if $s.chooser_hint!=nil then $s.chooser_hint elif starts_with($s.status,"Failed:") or monotonic()<($s.status_until ?? 0) then $s.status else "" end,right:$right,icon:if $s.edit.epoch!=nil then "plug" else "unplug" end,error:$s.edit.epoch==nil}
 end
 fn ced_ui_model($s,$model)
   $ced_core=require("core.mix")
@@ -87,7 +87,9 @@ fn ced_ui_model($s,$model)
   $model.values["close-dialog"]={open:$s.close_dialog!=nil,title:"Unsaved changes",body:$close_name.." has changes that are not saved anywhere else. Save them before closing?",choices:[{id:"save",label:"Save",enabled:true,default:true},{id:"discard",label:"Don't Save",enabled:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
   $model.values["disk-dialog"]={open:$s.disk_dialog!=nil,title:"The file changed on disk",body:$disk_name.." was changed on disk since it was opened. Save over it anyway?",choices:[{id:"save",label:"Save Anyway",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
   $model.values["open-dialog"].title="Open";$model.values["open-dialog"].body="Path to a file, optionally :line[:col]"
+  $model.values["open-dialog"].quick_entrance=true
   $model.values["save-dialog"]=ui_form($s.save_dialog,"Save As","Path to save to",$s.save_path ?? ($t.path ?? ""),$s.dialog_instance ?? 0)
+  $model.values["save-dialog"].quick_entrance=$s.chooser_hint!=nil
   $model.values["goto-dialog"]=ui_form($s.goto_dialog,"Go to Line","line or line:col",$s.goto_text ?? "",$s.dialog_instance ?? 0)
   $body=if $s.help=="keys" then "" elif $s.help=="about" then "The MixViu Editor edits buffers shared through the edit service: other people and agents can edit the same document at the same time." else "" end
   $model.values["help-dialog"]=ui_form(contains(["keys","about"],$s.help),if $s.help=="keys" then "Keyboard Shortcuts" else "About MixViu Editor" end,$body)
@@ -184,6 +186,7 @@ fn ced_ui_intent($s,$a)
         else $out=$ced_actions.do_action($s,$action,$args,nil,$index);$out.target=to_number($document);if $out.op_id==nil then $out.result=$out.result ?? $args end;$s=$ced_session.dialog_complete($out.state,$out) end
       else $s=$ced_session.dialog_cancel($s) end
       $s[if $save then "save_dialog" else "goto_dialog" end]=false
+      if $save then $s.chooser_hint=nil end
     end
   elif $a.id=="help-dialog" then $s.help=nil
   elif $a.id=="recovered-dialog" then

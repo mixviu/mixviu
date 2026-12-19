@@ -10,6 +10,7 @@ $app_mode=require("../../libraries/viu/mix/app-mode.mix")
   $ced_mail=require("mail.mix")
   $ced_ui=require("ui.mix")
   $ced_dialogs=require("dialogs.mix")
+  $chooser=require("chooser.mix")
 $ctx=viu_context();$frame=require("../../libraries/viu/mix/gold-frame.mix")
 $state={tabs:[],active:0,busy:false,serial:0,next_tab:0,queue:[],running:{},timers:{},outcomes:{},last_op:nil,status:"Open a UTF-8 document",path:"",wrap:false,line_numbers:true,window_close:false,open_dialog:false,event_seq:nil,look:{appearance:{scheme:"mono",mode:"dark"},values:{},revision:nil}}
 $state.reattach_wait={};$state.recent=[];$state.session_path=nil;$state.session_loaded=false;$state.session_dirty=false;$state.session_seen=nil;$state.restore={};$state.restore_active=nil;$state.exit_after_save=false;$state.edit={epoch:nil,version:nil,volatile:nil}
@@ -64,7 +65,7 @@ on ced.intent
 end
 on viu.frame.intent
   $op=$event.args.value.command
-  if $op=="open" then $state.open_dialog=true
+  if $op=="open" then $state=$ced_actions.do_action($state,"file.open",{}).state
   elif contains(["wrap","line_numbers"],$op) then $state[$op]=not $state[$op]
   elif contains(["save","undo","redo","refresh","close"],$op) then $state=$ced_core.operation($state,$op,{})
   else $state=$ced_actions.do_action($state,$op,{},nil,nil,nil,if $event.args.id=="gold-menu" then "menu" else "ui" end).state end
@@ -93,7 +94,9 @@ on viu.job.completed
         $completion.rc=10
       end
     end
-    if $completion.rc==0 then
+    if contains(["choose","choose-result"],$job.kind) then
+      $state=$chooser.completed($state,$job,$completion)
+    elif $completion.rc==0 then
       if $state.status_failure==$job.kind then $state.status="";$state.status_failure=nil end
       if $state.status_failure==nil and $job.kind=="notify" and $completion.body.fallback then $state.status=$completion.body.text;$state.status_until=monotonic()+6 end
       if $job.kind=="io" and $completion.body.deadline_after_ms!=nil then
@@ -145,6 +148,10 @@ on viu.job.completed
     if $state.exit_after_save and not any(concat($state.queue,values($state.running)),fn($j)=contains(["session-save","action-publish"],$j.kind)) then $state.window_close=true;$ced_core.publish_ced($state) end
   end
 end
+on files.chosen
+  $state=$chooser.chosen($state,$event.args)
+  $ced_core.publish_ced($state)
+end
 on edit.changed
   $e=$event.args
   if $state.event_seq!=nil and $e.event_seq>$state.event_seq+1 then
@@ -158,6 +165,7 @@ on bus.connected
   if not $state.recovery_checked then viu_timer("recovery-survey",500,{kind:"recovery-survey"}) end
   if not $state.session_loaded and not any(concat($state.queue,values($state.running)),fn($j)=$j.kind=="session-load") then $state=$ced_core.queue_job($state,"session-load",{}) end
   subscribe("edit.changed")
+  subscribe("files.chosen")
   subscribe("noded.props.changed")
   $state=$ced_session.request_probe($state)
   for $t in $state.tabs $v=viu_document("suspect",$t.document,{}) end
@@ -172,6 +180,10 @@ on viu.timer
   if $t.kind=="recovery-survey" then
     if not $state.session_loaded or len(keys($state.restore))>0 or any(concat($state.queue,values($state.running)),fn($j)=contains(["session-load","open"],$j.kind)) then viu_timer("recovery-survey",250,{kind:"recovery-survey"})
     elif not $state.recovery_checked then $state=$ced_core.queue_job($state,"recovered-list",{}) end
+  elif $t.kind=="file-chooser" then
+    if $state.chooser!=nil and $state.chooser.body.correlation==$t.correlation then
+      $state=$ced_core.queue_job($state,"choose-result",{correlation:$t.correlation,request:$state.chooser.id})
+    end
   elif $t.kind=="call" then
     if $state.waits[$t.token]!=nil then
       $w=$state.waits[$t.token];$left=$w.timeout_ms-(monotonic()-$w.started)*1000

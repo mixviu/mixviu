@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run ced's Mix action and completion handlers with a fake job queue and editor.
+fn verify($ok,$message)
+  if not $ok then raise("CHOOSER_TEST",$message) end
+end
+$dir=path_join(env("TMPDIR","/tmp"),"ced-chooser-"..uuid())
+$app=dirname(script_path())
+mkdir($dir)
+try
+  write_file(path_join($dir,"core.mix"),"
+fn current($s) = $s.tabs[$s.active]
+fn queue_job($s,$kind,$payload)
+  $s.serial=$s.serial+1
+  $s.queue=push($s.queue,{kind:$kind,payload:$payload})
+  return $s
+end
+fn operation($s,$op,$a)
+  $s.opened=push($s.opened,$a.path)
+  $s.last_open=to_string(len($s.opened))
+  return $s
+end
+fn pump($s) = $s
+")
+  write_file(path_join($dir,"bus.mix"),'fn check_calls($s) = $s')
+  for $f in ["mail","session"] write_file(path_join($dir,$f..".mix"),"") end
+  for $f in ["actions","chooser","dialogs"]
+    $source=read_file(path_join($app,$f..".mix"))
+    $source=replace(replace($source,"viu_action_event(","record_action("),"viu_timer(","record_timer(")
+    $source=$source.."
+fn record_action($id,$origin,$params,$result) = {id:$id}
+fn record_timer($id,$delay,$value) = nil
+"
+    write_file(path_join($dir,$f..".mix"),$source)
+  end
+  $actions=require(path_join($dir,"actions.mix"))
+  $chooser=require(path_join($dir,"chooser.mix"))
+  $s={serial:0,queue:[],opened:[],tabs:[{document:"1",path:"/tmp/ced active/note.txt"}],active:0,mail:{}}
+  $r=$actions.do_action($s,"file.open",{})
+  $job=$r.state.queue[0]
+  verify($r.kind=="chooser" and $job.kind=="choose" and not $r.state.open_dialog,"Open queues a shared request")
+  verify($job.payload.mode=="open" and $job.payload.multiple and $job.payload.current_folder=="/tmp/ced active/","Open allows multiple files from the active directory")
+  $save=$actions.do_action($s,"file.save_as",{}).state.queue[0].payload
+  verify($save.mode=="save" and $save.current_name=="note.txt" and $save.current_folder=="/tmp/ced active/","Save As sends the active directory and name")
+  $event={request:"1a-1",correlation:$job.payload.correlation}
+  $ready=$chooser.completed($r.state,$job,{rc:0,body:{request:$event.request}})
+  $accepted=$chooser.chosen($ready,merge($event,{response:0,uris:["file:///tmp/a%20b.txt","file:///tmp/a+b-%C3%A9.txt"]}))
+  verify(deep_eq($accepted.opened,["/tmp/a b.txt","/tmp/a+b-é.txt"]) and $accepted.chooser==nil,"Open applies all the chosen paths once")
+  $after=$chooser.chosen($accepted,merge($event,{response:0,uris:["file:///tmp/duplicate.txt"]}))
+  verify(deep_eq($accepted,$after),"Duplicate outcome is ignored")
+  $cancelled=$chooser.chosen($ready,merge($event,{response:1}))
+  $expected=$ready;$expected.chooser=nil
+  verify(deep_eq($cancelled,$expected),"Cancel leaves editor state untouched")
+  $fallback=$chooser.completed($r.state,$job,{rc:0,body:{unavailable:"The DOpus requester service is unavailable."}})
+  verify($fallback.open_dialog and $fallback.path==$job.payload.current_folder and contains($fallback.chooser_hint,"Enter the full path"),"Unreachable files service opens the simple dialog with a hint")
+  $refusal=$chooser.completed($r.state,$job,{rc:10,body:{message:"Requester busy"}})
+  verify(not $refusal.open_dialog and $refusal.status=="Failed: Requester busy","An application refusal stays visible without opening the fallback")
+finally
+  run_argv_must(["rm","-r","--",$dir])
+end
+print("Ced file chooser: PASS")
