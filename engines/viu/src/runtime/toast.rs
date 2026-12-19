@@ -72,7 +72,10 @@ pub(super) fn advance_handover(state: &mut State, output: &str, ctx: &egui::Cont
             fade.ready = Some(Instant::now());
         }
     }
-    if fade.ready.is_some_and(|start| start.elapsed() >= NOTES_FADE) {
+    if fade
+        .ready
+        .is_some_and(|start| start.elapsed() >= NOTES_FADE)
+    {
         state.notes_reveals.remove(output);
     } else {
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -162,7 +165,10 @@ impl Card {
         self.fit = Some(fit);
         self.natural_height = height;
         if self.is_capped()
-            && let Some(text) = Arc::make_mut(&mut self.content).tree.nodes.get_mut("t_text")
+            && let Some(text) = Arc::make_mut(&mut self.content)
+                .tree
+                .nodes
+                .get_mut("t_text")
         {
             // Keep the controls visible when the output or authored cap
             // cannot fit the whole card. Only then reserve a scroll gutter.
@@ -339,7 +345,10 @@ impl LayerProgram for ToastProgram {
         if !absorbing && (notes.is_none() || handover.card.is_some()) {
             handover.absorbed_id = None;
         }
-        let has_toast = handover.card.as_ref().is_some_and(|card| card.name == "toast");
+        let has_toast = handover
+            .card
+            .as_ref()
+            .is_some_and(|card| card.name == "toast");
         let visibility_changed = if has_toast {
             state.visible_toast_cards.insert(output.into())
         } else {
@@ -391,9 +400,10 @@ impl LayerProgram for ToastProgram {
                         && (seat.output == output
                             || seat.output == comp_model::snapshot::output_key(&output))
                 })
-                && state.store.scene(&card.name).is_some_and(|entry| {
-                    entry.revision() == card.content.revision
-                });
+                && state
+                    .store
+                    .scene(&card.name)
+                    .is_some_and(|entry| entry.revision() == card.content.revision);
             (state.look.clone(), state.look_revision, interactive)
         };
         let capped = card.is_capped();
@@ -442,7 +452,8 @@ impl LayerProgram for ToastProgram {
         }
     }
     fn presented(&mut self, info: &SurfaceInfo) {
-        if let Some((name, view, ..)) = self.views.get(info.output.as_deref().unwrap_or("default")) {
+        if let Some((name, view, ..)) = self.views.get(info.output.as_deref().unwrap_or("default"))
+        {
             let _ = self.send.send(Outgoing::Presented(
                 name.clone(),
                 info.output.clone().unwrap_or_default(),
@@ -551,7 +562,10 @@ pub(super) mod tests {
     pub(in crate::runtime) fn show_question(state: &mut State, id: u64) {
         load(state, &source("Some details", true));
         let model = json!({"scene":"toast","path":"model.id","value":id});
-        state.store.request(SceneCommand::Patch, "", &model).unwrap();
+        state
+            .store
+            .request(SceneCommand::Patch, "", &model)
+            .unwrap();
         state
             .store
             .set_toast_visible("toast", true, "o_test", None)
@@ -590,7 +604,10 @@ pub(super) mod tests {
         open_notes(&mut program.state.lock().unwrap());
         let toast = program.presentation(&ctx, &info);
         assert!(toast.visible);
-        assert!(!toast.input_passthrough, "opaque toast owns input during the pre-ready wait");
+        assert!(
+            !toast.input_passthrough,
+            "opaque toast owns input during the pre-ready wait"
+        );
         {
             let mut state = program.state.lock().unwrap();
             let at = state.started.elapsed() + NOTES_FADE;
@@ -611,20 +628,32 @@ pub(super) mod tests {
             let at = state.started.elapsed() + NOTES_FADE;
             state.panel("test", "right").tick(at).unwrap();
             state.notes_reveals.remove("test");
-            state.store.set_toast_visible("toast", false, "o_test", None).unwrap();
+            state
+                .store
+                .set_toast_visible("toast", false, "o_test", None)
+                .unwrap();
         }
         assert!(!program.presentation(&ctx, &info).visible);
         {
             let mut state = program.state.lock().unwrap();
             let at = state.started.elapsed() + Duration::from_secs(1);
-            state.panel("test", "right").apply(at, PanelInput::Hold(false)).unwrap();
-            state.panel("test", "right").tick(at + Duration::from_secs(1)).unwrap();
+            state
+                .panel("test", "right")
+                .apply(at, PanelInput::Hold(false))
+                .unwrap();
+            state
+                .panel("test", "right")
+                .tick(at + Duration::from_secs(1))
+                .unwrap();
             state.holds.clear();
         }
         assert!(!program.presentation(&ctx, &info).visible);
         show_question(&mut program.state.lock().unwrap(), 8);
         assert!(program.presentation(&ctx, &info).visible);
-        assert_eq!(program.handovers["test"].opacity, 1.0, "an unrelated toast appears immediately");
+        assert_eq!(
+            program.handovers["test"].opacity, 1.0,
+            "an unrelated toast appears immediately"
+        );
     }
 
     #[test]
@@ -634,7 +663,10 @@ pub(super) mod tests {
         load_handover(&mut state, json!(7));
         open_notes(&mut state);
         advance_handover(&mut state, "test", &ctx);
-        assert!(state.notes_reveals["test"].ready.is_some(), "numeric featured row starts reveal immediately");
+        assert!(
+            state.notes_reveals["test"].ready.is_some(),
+            "numeric featured row starts reveal immediately"
+        );
     }
 
     #[test]

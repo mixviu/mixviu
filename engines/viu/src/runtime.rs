@@ -703,7 +703,10 @@ mod notes_handover_tests {
         let mut panel = right_panel();
         {
             let mut state = panel.state.lock().unwrap();
-            state.store.set_toast_visible("toast", false, "o_test", None).unwrap();
+            state
+                .store
+                .set_toast_visible("toast", false, "o_test", None)
+                .unwrap();
             hold_notes(&mut state, true);
         }
         let info = SurfaceInfo {
@@ -714,7 +717,10 @@ mod notes_handover_tests {
         };
         let presentation = panel.presentation(&egui::Context::default(), &info);
         assert!(presentation.visible);
-        assert!(!presentation.input_passthrough, "Notes owns input while opening without a toast");
+        assert!(
+            !presentation.input_passthrough,
+            "Notes owns input while opening without a toast"
+        );
     }
 
     #[test]
@@ -758,8 +764,14 @@ mod notes_handover_tests {
         };
         panel.removed(&egui::Context::default(), &info);
         let state = panel.state.lock().unwrap();
-        assert!(!state.closing_notes.contains("test"), "output release drops the close pin");
-        assert!(!state.notes_reveals.contains_key("test"), "output release drops the reveal");
+        assert!(
+            !state.closing_notes.contains("test"),
+            "output release drops the close pin"
+        );
+        assert!(
+            !state.notes_reveals.contains_key("test"),
+            "output release drops the reveal"
+        );
     }
 }
 
@@ -956,11 +968,9 @@ impl LayerProgram for Program {
                     .get(&(output.clone(), self.edge.clone()))
                     .and_then(|hold| hold.page.clone()),
                 if self.edge == "right" {
-                    state
-                        .notes_motion(&output)
-                        .map_or(1.0, |snap| {
-                            (toast::notes_fraction(&state, &output, &snap) * 2.0).min(1.0)
-                        })
+                    state.notes_motion(&output).map_or(1.0, |snap| {
+                        (toast::notes_fraction(&state, &output, &snap) * 2.0).min(1.0)
+                    })
                 } else {
                     1.0
                 },
