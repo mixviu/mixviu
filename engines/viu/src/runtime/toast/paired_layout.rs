@@ -325,73 +325,81 @@ impl PairFixture {
     }
 }
 
-fn for_each_pair(check: impl Fn(&Notification, &str, SurfaceLayout, SurfaceLayout)) {
+fn check_pairs(scale: f32) {
     let mut fixture = PairFixture::new();
-    for scale in [1.0, 2.0, 2.5] {
-        for note in &NOTIFICATIONS {
-            fixture.show_notification(note);
-            for width in [380, 512] {
-                let (toast, notes) = fixture.paired_layout(width, scale);
-                let case = format!("{}, panel width {width}, scale {scale}", note.name);
-                check(note, &case, toast, notes);
-            }
+    for note in &NOTIFICATIONS {
+        fixture.show_notification(note);
+        for width in [380, 512] {
+            let (toast, notes) = fixture.paired_layout(width, scale);
+            let case = format!("{}, panel width {width}, scale {scale}", note.name);
+            check_geometry(note, &case, &toast, &notes);
+            check_lines(note, &case, &toast, &notes);
         }
     }
 }
 
-#[test]
-fn toast_and_notes_match_card_edges_corners_and_node_origins() {
-    for_each_pair(|note, case, toast, notes| {
+fn check_geometry(note: &Notification, case: &str, toast: &SurfaceLayout, notes: &SurfaceLayout) {
+    assert_eq!(
+        toast.rects["card"], notes.rects["card"],
+        "{case}: card edges in output pixels"
+    );
+    assert_eq!(
+        toast.radius, notes.radius,
+        "{case}: painted card corner radius"
+    );
+    for (index, role) in ROLES.into_iter().enumerate().skip(1) {
+        let expected = match role {
+            "body" => !note.body.is_empty(),
+            _ if index >= 5 => index - 5 < note.actions,
+            _ => true,
+        };
+        let point = |layout: &SurfaceLayout| layout.rects.get(role).map(|rect| rect.min);
         assert_eq!(
-            toast.rects["card"], notes.rects["card"],
-            "{case}: card edges in output pixels"
+            point(notes).is_some(),
+            expected,
+            "{case}: Notes {role} presence"
         );
         assert_eq!(
-            toast.radius, notes.radius,
-            "{case}: painted card corner radius"
+            point(toast),
+            point(notes),
+            "{case}: {role} origin in output pixels"
         );
-        for (index, role) in ROLES.into_iter().enumerate().skip(1) {
-            let expected = match role {
-                "body" => !note.body.is_empty(),
-                _ if index >= 5 => index - 5 < note.actions,
-                _ => true,
-            };
-            let point = |layout: &SurfaceLayout| layout.rects.get(role).map(|rect| rect.min);
-            assert_eq!(
-                point(&notes).is_some(),
-                expected,
-                "{case}: Notes {role} presence"
-            );
-            assert_eq!(
-                point(&toast),
-                point(&notes),
-                "{case}: {role} origin in output pixels"
-            );
-        }
-    });
+    }
+}
+
+fn check_lines(note: &Notification, case: &str, toast: &SurfaceLayout, notes: &SurfaceLayout) {
+    for role in ["summary", "body"] {
+        assert_eq!(
+            toast.lines[role], notes.lines[role],
+            "{case}: painted {role} lines"
+        );
+    }
+    assert_eq!(
+        notes.lines["summary"].len(),
+        1,
+        "{case}: summary line count"
+    );
+    let body = &notes.lines["body"];
+    assert_eq!(body.len(), note.body_lines, "{case}: body line count");
+    if note.body_lines == 3 {
+        assert!(
+            body[2].ends_with('…'),
+            "{case}: third body line must end in an ellipsis"
+        );
+    }
 }
 
 #[test]
-fn toast_and_notes_paint_the_same_summary_and_body_lines() {
-    for_each_pair(|note, case, toast, notes| {
-        for role in ["summary", "body"] {
-            assert_eq!(
-                toast.lines[role], notes.lines[role],
-                "{case}: painted {role} lines"
-            );
-        }
-        assert_eq!(
-            notes.lines["summary"].len(),
-            1,
-            "{case}: summary line count"
-        );
-        let body = &notes.lines["body"];
-        assert_eq!(body.len(), note.body_lines, "{case}: body line count");
-        if note.body_lines == 3 {
-            assert!(
-                body[2].ends_with('…'),
-                "{case}: third body line must end in an ellipsis"
-            );
-        }
-    });
+fn toast_and_notes_layout_match_at_1x() {
+    check_pairs(1.0);
+}
+
+#[test]
+fn toast_and_notes_layout_match_at_2x() {
+    check_pairs(2.0);
+}
+
+#[test]
+fn toast_and_notes_layout_match_at_2_5x() {
+    check_pairs(2.5);
 }
