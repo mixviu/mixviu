@@ -83,12 +83,15 @@ save:{widget:"control",definition:{id:"save",kind:"command-bar",label:"",initial
 fn ordinary_vertical_and_reversed_bars_preserve_authored_item_order() {
     for direction in ["ordinary", "vertical", "reverse"] {
         let mut properties = serde_json::json!({"style":"gold","hostable":false});
-        if direction != "ordinary" {
+        if direction == "ordinary" {
+            properties["reverse"] = false.into();
+        } else {
             properties[direction] = true.into();
         }
         let scene = serde_json::json!({"root":{"widget":"control","definition":{
             "id":"root","kind":"command-bar","label":"","properties":properties,
-            "initial":[{"id":"first","label":"First","enabled":true},{"id":"second","label":"Second","enabled":true}]
+            "initial":[{"id":"first","label":"First","enabled":true,"icon":"panel-left"},
+                       {"id":"second","label":"Second","enabled":true,"icon":"panel-right"}]
         }}});
         let mut view = viu::view::SceneView::new(&format!(
             "---\nscene: 1\nname: order\ncitizen: order\n---\n```mix\n{scene}\n```\n"

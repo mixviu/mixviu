@@ -127,14 +127,14 @@ fn dp_kind($path,$st)
   return if $ext=="" then "File" else upper($ext).." file" end.." ("..($types[$ext] ?? "application/octet-stream")..", guessed)"
 end
 fn dp_properties($pane)
-  if $pane.selected==nil then return [{label:"Folder",value:$dp.dp_display($pane.path)},{label:"Contents",value:$pane.summary}] end
+  if $pane.selected==nil then return [{label:"Folder",value:$dp.dp_display($pane.path),elide:"middle"},{label:"Contents",value:$pane.summary}] end
   $path=$pane.selected
   $st=$dp.dp_lstat($path)
   if $st==nil then return [{label:"Unavailable",value:"Entry no longer exists"}] end
   $row=filter($pane.entries,fn($r)=$r.path==$path)[0]
   $fields=[{label:"Name",value:$dp.dp_leaf_text($path)},{label:"Kind",value:dp_kind($path,$st)},{label:"Size",value:if $st.is_dir then $dp.dp_count($row.child_count) else $dp.dp_size($st.size) end},{label:"Modified",value:$dp.dp_date($st.mtime)},{label:"Created",value:$dp.dp_date($st.btime)},{label:"Accessed",value:$dp.dp_date($st.atime)},{label:"Permissions",value:$dp.dp_permissions($st.perm)},{label:"Owner and group",value:$dp.dp_identity("/etc/passwd",$st.uid,2)..":"..$dp.dp_identity("/etc/group",$st.gid,2)}]
-  if $st.is_symlink then push($fields,{label:"Link target",value:$dp.dp_display(viu_files("display-link",{path:$path}))}) end
-  push($fields,{label:"Path",value:$dp.dp_display($path)})
+  if $st.is_symlink then push($fields,{label:"Link target",value:$dp.dp_display(viu_files("display-link",{path:$path})),elide:"middle"}) end
+  push($fields,{label:"Path",value:$dp.dp_display($path),elide:"middle"})
   return $fields
 end
 -- Original typed dialog envelope. Rendering and native automation continue
@@ -179,6 +179,9 @@ fn dp_project($state,$contract,$cache)
   $context=map($contract.context,fn($id)=dp_command($state,$contract,$id))
   $background=map($contract.background_context,fn($id)=dp_command($state,$contract,$id))
   $values={"caption-title":"MixViu DOpus",menu:dp_menus($state,$contract),toolbar:dp_toolbar($state,$contract),status:$info,properties:dp_properties($state.panes[$state.active]),form:$state.form}
+  for $id in keys($contract.pane_toggles)
+    $values[$id]=[dp_toolbar_item($state,$contract,$contract.pane_toggles[$id])]
+  end
   $values.window={side:$caption_side,enabled:true}
   $values.form.dialog=dp_legacy_view($state)
   $panes=[]
