@@ -60,6 +60,10 @@
 -- read_only is true exactly for registry queries (and protocol discovery).
 -- app.describe returns the same list, unless the service documents a richer
 -- describe object. Capability discovery does not grant invocation authority.
+-- settings.get values accepts {binding, keys?:string[], prefixes?:string[],
+-- prefix?:string}. It returns the union with binding, incarnation, revision,
+-- values and resolved. The singular prefix still supplies its changed_at.
+-- See settings.md for the settingsd.desktop.delta.<profile> topic contract.
 {
   schema: 5,
   commands: [
