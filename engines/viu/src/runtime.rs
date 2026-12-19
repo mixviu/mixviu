@@ -2959,6 +2959,7 @@ mod idle_tests {
             last: BTreeMap::new(),
             cold: false,
             cold_frame: false,
+            surface_origins: BTreeMap::new(),
         };
         let ctx = egui::Context::default();
         program.setup(&ctx);
