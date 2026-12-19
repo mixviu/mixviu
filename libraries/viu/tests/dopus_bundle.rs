@@ -18,8 +18,9 @@ fn done(runtime: &Runtime, wakes: &mpsc::Receiver<()>) -> Completion {
 #[test]
 fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
     let fixture = tempfile::tempdir().unwrap();
+    let profile = tempfile::tempdir().unwrap();
     std::fs::write(fixture.path().join("notes.txt"), "fixture").unwrap();
-    std::fs::write(fixture.path().join("places-open.conf.mix"), "true").unwrap();
+    std::fs::write(profile.path().join("places-open.conf.mix"), "true").unwrap();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
     let (tx, rx) = mpsc::channel();
     let mut runtime = Runtime::new(
@@ -38,7 +39,7 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
         })
         .unwrap();
     done(&runtime, &rx);
-    let open = json!({"id":"request-test","caller":"local:test","home":fixture.path(),"profile":fixture.path(),"request":{"mode":"save","title":"Save file","accept_label":"Save","current_folder":fixture.path(),"current_name":"draft.txt","choices":[]}});
+    let open = json!({"id":"request-test","caller":"local:test","home":fixture.path(),"profile":profile.path(),"request":{"mode":"save","title":"Save file","accept_label":"Save","current_folder":fixture.path(),"current_name":"draft.txt","choices":[]}});
     runtime.event("chooser.open".into(), open.clone()).unwrap();
     let completion = done(&runtime, &rx);
     assert_eq!(completion.reply.unwrap().rc, 0);
@@ -102,7 +103,7 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
     assert_eq!(toggled.reply.unwrap().rc, 0);
     assert_eq!(toggled.model.unwrap()["places_hidden"], true);
     assert_eq!(
-        std::fs::read_to_string(fixture.path().join("places-open.conf.mix")).unwrap(),
+        std::fs::read_to_string(profile.path().join("places-open.conf.mix")).unwrap(),
         "false"
     );
     runtime.event("chooser.open".into(), open).unwrap();
