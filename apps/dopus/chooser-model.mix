@@ -10,6 +10,13 @@ fn ch_item($id,$label,$style)
   return {id:$id,kind:"button",label:$label,initial:"",properties:{text:$label,style:$style}}
 end
 
+fn ch_display_text($value,$limit)
+  if type($value)!="string" then return "" end
+  -- Leave room for characters stripped during cleanup, with a bounded scan.
+  $raw=left($value,2*$limit)
+  return left(trim(re_replace($raw,'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]',"")),$limit)
+end
+
 fn ch_project($file_op,$s)
   $rows=[]
   for $row in $s.rows
@@ -54,17 +61,20 @@ fn ch_project($file_op,$s)
   $model.places_background=$places.places_background
   $model.__viu_metrics={control_row_height:28,field_height:28,height:$model.viewport.size[1],dialog_resize_max_share:0.8,dialog_field_gap:4}
   $identity=if $s.caller=="local:portald" then "" else "Requested by "..$s.caller end
-  $claim=trim(slice(re_replace($s.request.on_behalf_of ?? "", '[\p{Cc}\p{Zl}\p{Zp}]', ""),0,128))
-  $cue=""
+  $title=ch_display_text($s.request.title,256)
+  $claim=ch_display_text($s.request.on_behalf_of,128)
+  $display_title=$title
+  $cue=nil
   if $identity!="" then
-    $cue=" — "..(if $claim=="" then $s.caller else "for "..$claim.." (says "..$s.caller..")" end)
+    $cue={claim:if $claim=="" then "" else "for "..$claim.." " end,caller:if $claim=="" then $s.caller else "(says "..$s.caller..")" end}
+    $display_title=$title..(if $title=="" then "" else " — " end)..$cue.claim..$cue.caller
   end
   if $claim!="" then
     $claim_line="For "..$claim..", says "..$s.caller
     $identity=if $identity=="" then $claim_line else $identity.."\n"..$claim_line end
   end
-  $model=$frame.apply($model,{icon:"folder",title:$s.request.title..$cue,native_title:$s.request.title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd"}})
-  $model.frame.title_suffix=$cue
+  $model=$frame.apply($model,{icon:"folder",title:$display_title,native_title:$title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd"}})
+  $model.frame.title_cue=$cue
   $model.frame.title_tooltip=$identity
   $model.frame.accessible_description=$identity
   $model.frame.groups["gold-toolbar"].minimum=0

@@ -908,39 +908,42 @@ fn right_group<S>(
         .title_control_spacing as f32
 }
 
-/// The window title in Inter Medium, `text_dim`: centred on the bar, slid
-/// sideways to stay within `left..right`, elided with "…" from `left` when
-/// it cannot fit but the gap is wider than [`MIN_TITLE_ROOM`], else omitted.
 /// Paint a title in an embedding frame's allocated native title region.
 pub fn window_title(ui: &Ui, chrome: &Chrome, title: &str, bar: Rect, left: f32, right: f32) {
-    window_title_with_suffix(ui, chrome, title, "", bar, left, right);
+    window_title_with_cue(ui, chrome, title, None, bar, left, right);
 }
 
-/// Paint a title with an optional suffix that takes priority over the title text.
-pub fn window_title_with_suffix(
+/// The elidable claim and the caller label that must stay whole.
+pub struct TitleCue<'a> {
+    /// Display text including any space before the caller label.
+    pub claim: &'a str,
+    pub caller: &'a str,
+}
+
+/// Paint a title with an optional cue that takes priority over the title text.
+pub fn window_title_with_cue(
     ui: &Ui,
     chrome: &Chrome,
     title: &str,
-    suffix: &str,
+    cue: Option<TitleCue<'_>>,
     bar: Rect,
     left: f32,
     right: f32,
 ) {
     let room = right - left;
-    if title.is_empty() || room <= 0.0 {
+    if (title.is_empty() && cue.is_none()) || room <= 0.0 {
         return;
     }
     let font = crate::fonts::bound(ui.ctx(), crate::fonts::medium(chrome.metrics.title_size));
     let painter = ui.painter();
     let color = chrome.palette.text_dim;
-    let prefix = if suffix.is_empty() {
-        None
-    } else {
-        title.strip_suffix(suffix)
-    };
-    let mut galley = if prefix.is_some() {
+    let suffix = cue.as_ref().map(|cue| {
+        let separator = if title.is_empty() { "" } else { " — " };
+        format!("{separator}{}{}", cue.claim, cue.caller)
+    });
+    let mut galley = if let Some(suffix) = &suffix {
         painter.layout_job(LayoutJob::simple_singleline(
-            title.to_owned(),
+            format!("{title}{suffix}"),
             font.clone(),
             color,
         ))
@@ -956,33 +959,61 @@ pub fn window_title_with_suffix(
         };
         let centre = (bar.left() + margin + bar.right()) / 2.0;
         (centre - width / 2.0).clamp(left, right - width)
-    } else if let Some(prefix) = prefix {
-        let cue = painter.layout_no_wrap(suffix.to_owned(), font.clone(), color);
-        let cue_width = cue.size().x;
-        let prefix_room = room - cue_width;
+    } else if let (Some(cue), Some(suffix)) = (cue, suffix) {
+        let full_cue = painter.layout_no_wrap(suffix, font.clone(), color);
+        let prefix_room = room - full_cue.size().x;
         let ellipsis_width = painter
             .layout_no_wrap("…".into(), font.clone(), color)
             .size()
             .x;
-        if prefix_room >= ellipsis_width {
-            let mut job = LayoutJob::simple_singleline(prefix.to_owned(), font, color);
+        if !title.is_empty() && prefix_room >= ellipsis_width {
+            let mut job = LayoutJob::simple_singleline(title.to_owned(), font, color);
             job.wrap = TextWrapping::truncate_at_width(prefix_room);
             let prefix = painter.layout_job(job);
             let at = Pos2::new(left, bar.center().y - prefix.size().y / 2.0);
             let x = left + prefix.size().x;
             painter.galley(at.round_to_pixels(ui.pixels_per_point()), prefix, color);
-            galley = cue;
+            galley = full_cue;
             x
         } else {
-            // Fit the whole suffix in the slot once the title is gone.
-            let cue = suffix.trim_start();
-            galley = painter.layout_no_wrap(cue.to_owned(), font.clone(), color);
+            let cue_text = format!("{}{}", cue.claim, cue.caller);
+            galley = painter.layout_no_wrap(cue_text.clone(), font.clone(), color);
             let mut font = font;
             if galley.size().x > room {
-                font.size *= room / galley.size().x;
-                galley = painter.layout_no_wrap(cue.to_owned(), font, color);
+                font.size = chrome.metrics.body_size.min(font.size);
+                galley = painter.layout_no_wrap(cue_text, font.clone(), color);
             }
-            left
+            if galley.size().x <= room {
+                left
+            } else {
+                let caller = painter.layout_no_wrap(cue.caller.to_owned(), font.clone(), color);
+                // Reserve the caller and a space before eliding the claim.
+                let gap = painter
+                    .layout_no_wrap(" ".into(), font.clone(), color)
+                    .size()
+                    .x;
+                let claim_room = room - caller.size().x - gap;
+                let ellipsis_width = painter
+                    .layout_no_wrap("…".into(), font.clone(), color)
+                    .size()
+                    .x;
+                let mut x = left;
+                if !cue.claim.is_empty() && claim_room >= ellipsis_width {
+                    let mut job =
+                        LayoutJob::simple_singleline(cue.claim.trim_end().to_owned(), font, color);
+                    job.wrap = TextWrapping::truncate_at_width(claim_room);
+                    let claim = painter.layout_job(job);
+                    let at = Pos2::new(left, bar.center().y - claim.size().y / 2.0);
+                    x += claim.size().x + gap;
+                    painter.galley(at.round_to_pixels(ui.pixels_per_point()), claim, color);
+                }
+                let at = Pos2::new(x, bar.center().y - caller.size().y / 2.0);
+                let clip = Rect::from_min_max(pos2(left, bar.top()), pos2(right, bar.bottom()));
+                painter
+                    .with_clip_rect(clip)
+                    .galley(at.round_to_pixels(ui.pixels_per_point()), caller, color);
+                return;
+            }
         }
     } else if room > crate::chrome::Chrome::of(ui.ctx()).style.title_min_room as f32 {
         let mut job = LayoutJob::simple_singleline(title.to_owned(), font, chrome.palette.text_dim);

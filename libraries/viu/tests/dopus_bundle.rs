@@ -344,6 +344,7 @@ places: {width: 0.2, open: false}"#,
     let prefix = "The caller's long title ".repeat(8);
     let cue = " — for Example (says local:test)";
     narrow_model["values"]["gold-title"] = json!(format!("{prefix}{cue}"));
+    narrow_model["window_title"] = json!(prefix);
     view.apply_model(narrow_model).unwrap();
     let output = show_chooser_frame(&ctx, &mut view, 360.0);
     assert!(output.shapes.iter().any(|shape| {
@@ -353,6 +354,28 @@ places: {width: 0.2, open: false}"#,
     assert!(output.shapes.iter().any(|shape| {
         matches!(&shape.shape, egui::Shape::Text(text)
             if text.galley.text() == cue && !text.galley.elided
+                && text.pos.x + text.galley.size().x <= shape.clip_rect.right() + 1.0)
+    }));
+    output.drop_without_applying_deltas();
+
+    let mut long_claim = save.clone();
+    long_claim["id"] = json!("request-long-claim");
+    long_claim["request"]["on_behalf_of"] = json!("W".repeat(128));
+    runtime.event("chooser.open".into(), long_claim).unwrap();
+    view.apply_model(done(&runtime, &rx).model.unwrap())
+        .unwrap();
+    let output = show_chooser_frame(&ctx, &mut view, 360.0);
+    let metrics = toolkit::chrome::Chrome::of(&ctx).metrics;
+    let floor = metrics.body_size.min(metrics.title_size);
+    assert!(output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(text)
+            if text.galley.text().starts_with("for W") && text.galley.elided
+                && text.galley.rows[0].glyphs.last().is_some_and(|glyph| glyph.chr == '…'))
+    }));
+    assert!(output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(text)
+            if text.galley.text() == "(says local:test)" && !text.galley.elided
+                && text.galley.job.sections[0].format.font_id.size >= floor
                 && text.pos.x + text.galley.size().x <= shape.clip_rect.right() + 1.0)
     }));
     output.drop_without_applying_deltas();
