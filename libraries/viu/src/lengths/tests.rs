@@ -124,6 +124,8 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.panel_action_size") => json!(28.0),
             Some("design.panel_action_radius") => json!(6.0),
             Some("design.notification_radius") => json!(4.0),
+            Some("design.notification_summary_height") => json!(20.0),
+            Some("design.notes_header_height") => json!(style.menu_row_height.round()),
             Some("design.notes_pager_height") => json!(30.0),
             Some("design.notes_pager_label") => json!(12.0),
             Some("design.calendar_column_min") => json!(38.0),
