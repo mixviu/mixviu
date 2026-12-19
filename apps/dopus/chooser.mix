@@ -102,11 +102,23 @@ fn ch_publish($s)
   send "viu-local" "scenes.model" body={generation:viu_context().generation,value:$model.ch_project($s)}
   if $rc!=0 then raise("MODEL_PUBLISH",to_string($result)) end
 end
+fn ch_places_default($preference)
+  if $preference!=nil and is_file($preference) then
+    try
+      $saved=json_parse(read_file($preference))
+      if type($saved)=="bool" then return $saved end
+    catch $message end
+  end
+  $dopus=viu_app_dirs("dopus").config
+  if $dopus!=nil then
+    return $config.dp_load_config(path_join($dopus,"config.conf.mix")).value.places.open ?? true
+  end
+  return true
+end
 on chooser.open
   try
     $r=$event.args.request;$name=""
     $r.current_folder=$r.current_folder ?? $event.args.home
-    $r.filter_menu=len($r.filters ?? [])>0
     if $r.current_name!=nil then $name=viu_files("name",{name:$r.current_name}) end
     $choices={};for $c in $r.choices $choices[$c.id]=$c.default end
     $s={id:$event.args.id,caller:$event.args.caller ?? "anon",request:$r,folder:$r.current_folder,home:$event.args.home,name:$name,raw_name:$r.current_name,hidden:false,rows:[],selected:[],anchor:nil,choices:$choices,error:"",form:{open:false,title:"",body:"",field:nil,choices:[]},pending:nil,serial:0,effect:nil}
@@ -125,6 +137,8 @@ on chooser.open
     end
     $configuration=if $event.args.profile==nil then $config.dp_defaults() else $config.dp_load_config(path_join($event.args.profile,"config.conf.mix")).value end
     $s.places=$config.dp_places($configuration)
+    $s.places_preference=if $event.args.profile==nil then nil else path_join($event.args.profile,"places-open.conf.mix") end
+    $s.places_open=ch_places_default($s.places_preference)
     $s=ch_scan($s);ch_publish($s);reply(0,json_encode({ready:true}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
@@ -145,7 +159,13 @@ on chooser.call
     elif $a.command=="key" then $candidate=ch_key($candidate,$a)
     elif $a.command=="intent" then
       $id=$a.id;$action=$a.action;$v=$a.value
-      if $id=="places" then
+      if $id=="places-toggle" and $action=="activate" then
+        $candidate.places_open=not $candidate.places_open
+        if $candidate.places_preference!=nil then
+          viu_private_directory(dirname($candidate.places_preference))
+          viu_atomic_replace($candidate.places_preference,json_encode($candidate.places_open))
+        end
+      elif $id=="places" then
         $i=to_number($v.key)
         if $i<0 or $i>=len($candidate.places) then raise("INVALID_ARGUMENT","Unknown place") end
         $candidate=ch_go($candidate,$candidate.places[$i].path)
@@ -160,10 +180,13 @@ on chooser.call
           $candidate.name=$v
           if $action=="submit" then $candidate=ch_accept($candidate,false) end
         end
+      elif $id=="filter" and $action=="set" then
+        $filter=$candidate.request.filters[to_number($v)]
+        if $filter==nil then raise("INVALID_ARGUMENT","Unknown file type") end
+        $candidate.request.current_filter=$filter;$candidate=ch_scan($candidate)
       elif $id=="options" and $action=="edit" then
         for $field in $v
-          if $field.id=="filter" then $candidate.request.current_filter=$candidate.request.filters[to_number($field.value)];$candidate=ch_scan($candidate)
-          elif starts_with($field.id,"choice:") then $candidate.choices[$candidate.request.choices[to_number(slice($field.id,7))].id]=$field.value end
+          if starts_with($field.id,"choice:") then $candidate.choices[$candidate.request.choices[to_number(slice($field.id,7))].id]=$field.value end
         end
       elif $id=="form" then
         if not deep_eq($v.instance,$candidate.form.instance) then raise("STALE_FORM","Replace confirmation has changed") end

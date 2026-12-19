@@ -128,7 +128,12 @@ fn mix_chooser_renders_filters_choices_and_pins_replace_acceptance() {
     let seq=worker.event("chooser.call".into(),json!({"command":"intent","id":"options","action":"command","value":{"command":"option:0:1"}})).unwrap();
     let model = wait(&worker, &mut jobs, seq).0.model.unwrap();
     assert_eq!(model["choices"]["encoding"], "ascii");
-    let seq=worker.event("chooser.call".into(),json!({"command":"intent","id":"accept","action":"activate","value":null})).unwrap();
+    let seq = worker
+        .event(
+            "chooser.call".into(),
+            json!({"command":"intent","id":"accept","action":"activate","value":null}),
+        )
+        .unwrap();
     let model = wait(&worker, &mut jobs, seq).0.model.unwrap();
     let refusal = service.command("accept", &model["effect"]["body"], "test");
     assert_eq!(refusal["body"]["error_code"], "EXISTS");
