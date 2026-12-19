@@ -51,6 +51,7 @@ end
 fn stored($s,$key)
   if $key=="shell.panels.top.enabled" then return ($s.panel ?? {}).enabled end
   if $key=="shell.panels.top.edge" then return ($s.panel ?? {}).edge end
+  if $key=="appearance.mode" then return $look.preview_mode($s) end
   $default=$catalog.definition($s,$key).default
   if contains(keys($s.queue_changes ?? {}),$key) then return $s.queue_changes[$key] ?? $default end
   if contains(keys($s.inflight_changes ?? {}),$key) then return $s.inflight_changes[$key] ?? $default end
@@ -69,14 +70,15 @@ fn store_view($s)
 end
 $writes=require("write-policy.mix")
 fn row_blocked($s,$p,$r)
+  if $p.id=="panel" and contains(["enabled","edge"],$r.id) then
+    if ($s.panel_error ?? nil)!=nil then return $s.panel_error end
+    if ($s.panel ?? nil)==nil or not $s.connected then return $n.text_for("panel-unavailable") end
+    if $r.id=="edge" and not $s.panel.position_supported then return $n.text_for("panel-position-unsupported") end
+    return nil
+  end
   if $r.key!=nil then
     $why=$writes.inactive($s,$r.key)
-    if $why!=nil and not contains(["shell.panels.top.enabled","shell.panels.top.edge"],$r.key) then return $why end
-  end
-  if $p.id=="panel" then
-    if $r.id=="edge" and ($s.panel ?? {}).position_supported==false then return $n.text_for("panel-position-unsupported") end
-    if not contains(["enabled","edge"],$r.id) then return $n.text_for("panel-unsupported") end
-    return if ($s.panel ?? nil)==nil or not $s.connected then $n.text_for("panel-unavailable") else nil end
+    if $why!=nil then return $why end
   end
   if $p.backend!=nil then return backend_reason($p.backend) end
   if $r.backend!=nil then return $r.backend end
