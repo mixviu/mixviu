@@ -737,6 +737,28 @@ mod notes_handover_tests {
         assert_eq!(opening.target_fraction, 1.0);
         assert_eq!(toast::notes_fraction(&state, "test", &opening), 0.0);
     }
+
+    #[test]
+    fn handover_panel_release_prunes_output_state() {
+        let mut panel = right_panel();
+        {
+            let mut state = panel.state.lock().unwrap();
+            hold_notes(&mut state, true);
+            assert!(state.notes_reveals.contains_key("test"));
+            hold_notes(&mut state, false);
+            assert!(state.closing_notes.contains("test"));
+        }
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        panel.removed(&egui::Context::default(), &info);
+        let state = panel.state.lock().unwrap();
+        assert!(!state.closing_notes.contains("test"), "output release drops the close pin");
+        assert!(!state.notes_reveals.contains_key("test"), "output release drops the reveal");
+    }
 }
 
 impl LayerProgram for Program {

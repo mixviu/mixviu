@@ -504,8 +504,8 @@ pub(super) mod tests {
 
     pub(in crate::runtime) fn show_question(state: &mut State, id: u64) {
         load(state, &source("Some details", true));
-        let model = json!({"path":"model.id","value":id});
-        state.store.request_mounted(SceneCommand::Patch, "toast", &model, None).unwrap();
+        let model = json!({"scene":"toast","path":"model.id","value":id});
+        state.store.request(SceneCommand::Patch, "", &model).unwrap();
         state
             .store
             .set_toast_visible("toast", true, "o_test", None)
@@ -589,6 +589,23 @@ pub(super) mod tests {
         open_notes(&mut state);
         advance_handover(&mut state, "test", &ctx);
         assert!(state.notes_reveals["test"].ready.is_some(), "numeric featured row starts reveal immediately");
+    }
+
+    #[test]
+    fn handover_waits_for_the_featured_row_or_the_fallback() {
+        let (program, ctx, _) = handover_fixture();
+        let mut state = program.state.lock().unwrap();
+        load_handover(&mut state, json!("8"));
+        open_notes(&mut state);
+        advance_handover(&mut state, "test", &ctx);
+        assert!(state.notes_reveals["test"].ready.is_none());
+        state.notes_reveals.get_mut("test").unwrap().requested -= Duration::from_millis(300);
+        advance_handover(&mut state, "test", &ctx);
+        let reveal = state.notes_reveals.get_mut("test").unwrap();
+        assert!(reveal.ready.is_some());
+        reveal.ready = Some(Instant::now() - NOTES_FADE);
+        advance_handover(&mut state, "test", &ctx);
+        assert!(!state.notes_reveals.contains_key("test"));
     }
 
     #[test]
