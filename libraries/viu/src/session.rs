@@ -31,13 +31,23 @@ fn appearance_snapshot(mut snapshot: Value, retain: bool) -> Value {
 fn shared_selection(app: &str) -> SettingsSelection {
     // Server-expanded namespaces cover Look (including native menu and frame
     // rendering), the shared text pane, and this app's overrides and bindings.
-    let mut prefixes = ["appearance", "state", "window", "menu", "accessibility", "tune"]
-        .map(str::to_owned)
-        .to_vec();
+    let mut prefixes = [
+        "appearance",
+        "state",
+        "window",
+        "menu",
+        "accessibility",
+        "tune",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     if settings::registry::scoped_id(app) {
         prefixes.extend([format!("apps.{app}"), format!("keymaps.{app}")]);
     }
-    SettingsSelection { keys: Vec::new(), prefixes }
+    SettingsSelection {
+        keys: Vec::new(),
+        prefixes,
+    }
 }
 
 impl Session {
@@ -157,7 +167,9 @@ impl Session {
             return;
         }
         let settings_registered = |value: &Value| {
-            value.as_array().is_some_and(|services| services.iter().any(|service| service == "settingsd"))
+            value
+                .as_array()
+                .is_some_and(|services| services.iter().any(|service| service == "settingsd"))
         };
         match topic {
             "bus.connected" => self.causes.insert("reconnect"),
@@ -248,17 +260,25 @@ mod tests {
                 self.requests.lock().unwrap().push(request.clone());
                 let selection: SettingsSelection = serde_json::from_value(json!({
                     "keys":request["keys"], "prefixes":request["prefixes"]
-                })).unwrap();
+                }))
+                .unwrap();
                 assert!(request.get("prefix").is_none());
                 assert_eq!(request["view"], "values");
                 if let Some(path) = self.refused.filter(|path| selection.covers(path)) {
-                    return Ok((10, crate::runtime::from_json(json!({
-                        "status":"validation_failed", "diagnostics":[{"path":path}]
-                    }))?));
+                    return Ok((
+                        10,
+                        crate::runtime::from_json(json!({
+                            "status":"validation_failed", "diagnostics":[{"path":path}]
+                        }))?,
+                    ));
                 }
                 let values = settings::topics::view_values(
-                    &self.values, None, Some(&selection.keys), Some(&selection.prefixes),
-                ).unwrap_or_else(|errors| panic!("{request}: {errors:?}"));
+                    &self.values,
+                    None,
+                    Some(&selection.keys),
+                    Some(&selection.prefixes),
+                )
+                .unwrap_or_else(|errors| panic!("{request}: {errors:?}"));
                 Ok((
                     0,
                     crate::runtime::from_json(json!({
@@ -298,7 +318,12 @@ mod tests {
             ("email", "email.reader.font.size", json!(24), None),
             ("dopus", "appearance.mono_size", json!(16), None),
             ("prefs", "appearance.mono_size", json!(16), None),
-            ("term", "terminal.scrollback.lines", json!(2000), Some("terminal.scrollback.lines")),
+            (
+                "term",
+                "terminal.scrollback.lines",
+                json!(2000),
+                Some("terminal.scrollback.lines"),
+            ),
         ] {
             let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../apps")
@@ -376,9 +401,12 @@ mod tests {
             session.hint("settingsd.desktop.keys.default.wallpaper", &json!({}));
             settle(&mut session);
             assert_eq!(requests.lock().unwrap().len(), count);
-            session.hint("noded.props.changed", &json!({
-                "path":"services.registered", "old":["settingsd"], "new":["settingsd","other"]
-            }));
+            session.hint(
+                "noded.props.changed",
+                &json!({
+                    "path":"services.registered", "old":["settingsd"], "new":["settingsd","other"]
+                }),
+            );
             settle(&mut session);
             assert_eq!(requests.lock().unwrap().len(), count);
             session.hint("settingsd.desktop.keys.default.keymaps", &json!({}));
@@ -407,7 +435,8 @@ mod tests {
     #[test]
     fn settings_declarations_cover_bundle_mix_literals() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps");
-        let literals = regex::Regex::new(r#"["']([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+)["']"#).unwrap();
+        let literals =
+            regex::Regex::new(r#"["']([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+)["']"#).unwrap();
         let mut missing = Vec::new();
         for app in std::fs::read_dir(root).unwrap() {
             let root = app.unwrap().path();
@@ -415,14 +444,8 @@ mod tests {
                 continue;
             }
             let manifest = crate::bundle::Bundle::load(&root, &[]).unwrap().manifest;
-             // Prefs is the settings editor. Its authored settings.get job
-            // owns its values and it has no viu.session consumer.
-            if manifest.app() == "prefs" {
-                let source = std::fs::read_to_string(root.join("app.mix")).unwrap();
-                assert!(!source.contains("on viu.session"));
-                continue;
-            }
-            let mut selector = shared_selection(manifest.app());
+            let app = manifest.app().to_owned();
+            let mut selector = shared_selection(&app);
             selector.keys.extend(manifest.settings.keys);
             selector.prefixes.extend(manifest.settings.prefixes);
             let mut dirs = vec![root];
@@ -432,21 +455,42 @@ mod tests {
                     let name = path.file_name().unwrap().to_string_lossy();
                     if path.is_dir() && name != "tests" {
                         dirs.push(path);
-                    } else if name.ends_with(".mix") && !name.contains("-test") && !name.starts_with("test-") {
+                    } else if name.ends_with(".mix")
+                        && !name.contains("-test")
+                        && !name.starts_with("test-")
+                    {
                         let source = std::fs::read_to_string(&path).unwrap();
-                        missing.extend(uncovered_settings(&source, &selector, &literals)
-                            .map(|key| format!("{}: {key}", path.display())));
+                        // Prefs owns its full editor snapshot. Backdrop's
+                        // wallpaper reducer consumes its separate settings job.
+                        if app == "prefs" {
+                            assert!(!source.contains("on viu.session"), "{}", path.display());
+                            continue;
+                        }
+                        missing.extend(
+                            uncovered_settings(&source, &selector, &literals)
+                                .filter(|key| {
+                                    !(app == "backdrop"
+                                        && name == "core.mix"
+                                        && key.starts_with("wallpaper."))
+                                })
+                                .map(|key| format!("{}: {key}", path.display())),
+                        );
                     }
                 }
             }
         }
-        assert!(missing.is_empty(), "Declare these settings dependencies:\n{}", missing.join("\n"));
+        assert!(
+            missing.is_empty(),
+            "Declare these settings dependencies:\n{}",
+            missing.join("\n")
+        );
         assert_eq!(
             uncovered_settings(
                 r#"$scroll = $values["terminal.scrollback.lines"]"#,
                 &shared_selection("term"),
                 &literals,
-            ).collect::<Vec<_>>(),
+            )
+            .collect::<Vec<_>>(),
             ["terminal.scrollback.lines"],
         );
     }

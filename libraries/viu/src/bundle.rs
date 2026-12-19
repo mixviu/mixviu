@@ -100,7 +100,10 @@ pub struct SettingsSelection {
 }
 
 pub(crate) fn under_prefix(path: &str, prefix: &str) -> bool {
-    path == prefix || path.strip_prefix(prefix).is_some_and(|tail| tail.starts_with('.'))
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|tail| tail.starts_with('.'))
 }
 
 impl SettingsSelection {
@@ -111,7 +114,11 @@ impl SettingsSelection {
 
     pub(crate) fn overlaps(&self, topic: &str) -> bool {
         self.covers(topic)
-            || self.keys.iter().chain(&self.prefixes).any(|path| under_prefix(path, topic))
+            || self
+                .keys
+                .iter()
+                .chain(&self.prefixes)
+                .any(|path| under_prefix(path, topic))
     }
 
     pub(crate) fn normalise(&mut self) {
@@ -119,11 +126,14 @@ impl SettingsSelection {
         self.prefixes.dedup();
         let prefixes = self.prefixes.clone();
         self.prefixes.retain(|prefix| {
-            !prefixes.iter().any(|parent| prefix != parent && under_prefix(prefix, parent))
+            !prefixes
+                .iter()
+                .any(|parent| prefix != parent && under_prefix(prefix, parent))
         });
         self.keys.sort_unstable();
         self.keys.dedup();
-        self.keys.retain(|key| !self.prefixes.iter().any(|prefix| under_prefix(key, prefix)));
+        self.keys
+            .retain(|key| !self.prefixes.iter().any(|prefix| under_prefix(key, prefix)));
     }
 }
 
@@ -139,14 +149,19 @@ fn settings_selection<'de, D: serde::Deserializer<'de>>(
             D::Error::custom(format!("invalid settings declaration {value}: {error}"))
         })?;
     if selection.keys.is_empty() && selection.prefixes.is_empty() {
-        return Err(D::Error::custom("settings needs at least one key or prefix"));
+        return Err(D::Error::custom(
+            "settings needs at least one key or prefix",
+        ));
     }
     for (field, paths) in [("keys", &selection.keys), ("prefixes", &selection.prefixes)] {
         if paths.len() > 64 {
-            return Err(D::Error::custom(format!("settings.{field} exceeds 64 entries")));
+            return Err(D::Error::custom(format!(
+                "settings.{field} exceeds 64 entries"
+            )));
         }
         for path in paths {
-            let invalid = |why: &str| D::Error::custom(format!("settings.{field} entry {path:?}: {why}"));
+            let invalid =
+                |why: &str| D::Error::custom(format!("settings.{field} entry {path:?}: {why}"));
             if path.len() > 256 || path.split('.').any(|part| !registry::scoped_id(part)) {
                 return Err(invalid("expected a dotted path of at most 256 bytes"));
             }
@@ -536,10 +551,15 @@ mod tests {
         std::fs::write(
             dir.path().join("contract.json"),
             r#"{"host":{"launch_variants":{"--variant":"variant.json"}}}"#,
-        ).unwrap();
+        )
+        .unwrap();
         let variant = dir.path().join("variant.json");
         let args = ["--variant".into()];
-        std::fs::write(&variant, r#"{"host":{"settings":{"prefixes":["email.nope"]}}}"#).unwrap();
+        std::fs::write(
+            &variant,
+            r#"{"host":{"settings":{"prefixes":["email.nope"]}}}"#,
+        )
+        .unwrap();
         let error = Bundle::load(dir.path(), &args).err().unwrap();
         assert!(error.contains("email.nope"), "{error}");
         std::fs::write(
