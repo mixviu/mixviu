@@ -262,32 +262,36 @@ mod focus_ring_tests {
     #[test]
     fn ring_marks_the_cursor_except_on_a_lone_selected_row() {
         // Active table, focused unselected row: the ring is the only cue.
-        assert!(focus_ring_shown(true, true, false, 0));
-        assert!(focus_ring_shown(true, true, false, 3));
+        // The selection check must not run unless it decides the answer.
+        fn unused() -> bool {
+            panic!("selection checked needlessly")
+        }
+        assert!(focus_ring_shown(true, true, false, unused));
         // The focused row is the whole selection: its fill is enough.
-        assert!(!focus_ring_shown(true, true, true, 1));
+        assert!(!focus_ring_shown(true, true, true, || true));
         // Focused row inside a multi-row selection: the ring marks the cursor.
-        assert!(focus_ring_shown(true, true, true, 3));
+        assert!(focus_ring_shown(true, true, true, || false));
         // Inactive tables and unfocused rows never draw it.
-        assert!(!focus_ring_shown(false, true, false, 0));
-        assert!(!focus_ring_shown(true, false, true, 1));
+        assert!(!focus_ring_shown(false, true, true, unused));
+        assert!(!focus_ring_shown(true, false, true, unused));
     }
 
     #[test]
-    fn selection_len_reads_keys_or_row_flags() {
+    fn lone_selection_uses_the_fill_predicate() {
         let rows = vec![
             json!({"key":"a","selected":true}),
             json!({"key":"b","selected":true}),
             json!({"key":"c"}),
         ];
-        assert_eq!(selection_len(&json!({}), &rows), 2);
-        assert_eq!(selection_len(&json!({"selected_keys":["c"]}), &rows), 1);
-        assert_eq!(selection_len(&json!({"selected_keys":null}), &rows), 0);
+        assert!(!lone_selection(&json!({}), &rows));
+        assert!(lone_selection(&json!({"selected_keys":["c"]}), &rows));
+        assert!(!lone_selection(&json!({"selected_keys":null}), &rows));
         // A key with no current row (filtered out or stale) is not counted.
-        assert_eq!(
-            selection_len(&json!({"selected_keys":["a","gone"]}), &rows),
-            1
-        );
+        assert!(lone_selection(&json!({"selected_keys":["a","gone"]}), &rows));
+        assert!(!lone_selection(&json!({"selected_keys":["a","b"]}), &rows));
+        // Value equality, not JSON text: -0.0 and 0.0 are the same key.
+        let zero = vec![json!({"key":0.0})];
+        assert!(lone_selection(&json!({"selected_keys":[-0.0]}), &zero));
     }
 }
 
@@ -970,24 +974,12 @@ pub fn validate(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// The number of rows painted as selected: the same predicate as `selected`,
-/// so keys in `selected_keys` that match no current row (filtered out, stale)
-/// are not counted. Keys go through a set, so a large selection stays linear.
-fn selection_len(value: &Value, rows: &[Value]) -> usize {
-    match value.get("selected_keys") {
-        Some(keys) => {
-            let Some(keys) = keys.as_array() else {
-                return 0;
-            };
-            // JSON text keys the set: Value is not Ord, and equal values
-            // print equally, matching `selected`'s `contains`.
-            let set: BTreeSet<String> = keys.iter().map(Value::to_string).collect();
-            rows.iter()
-                .filter(|row| set.contains(&row["key"].to_string()))
-                .count()
-        }
-        None => rows.iter().filter(|row| row["selected"] == true).count(),
-    }
+/// Whether exactly one row is painted as selected. It uses `selected` itself,
+/// so stale or filtered-out keys never count, and it stops at the second
+/// match. The caller runs it only for a focused selected row in the active
+/// table, so it costs nothing on most frames.
+fn lone_selection(value: &Value, rows: &[Value]) -> bool {
+    rows.iter().filter(|row| selected(value, row)).take(2).count() == 1
 }
 
 /// Whether the keyboard focus ring is drawn on a row. Only the active table
@@ -995,8 +987,13 @@ fn selection_len(value: &Value, rows: &[Value]) -> usize {
 /// (Mark, 2026-12-19: the ring there was overkill), but inside a multi-row
 /// selection the ring is the only cue for the cursor row. Paint only: the row
 /// still reports focus to accessibility.
-fn focus_ring_shown(active: bool, focused: bool, is_selected: bool, selection_len: usize) -> bool {
-    active && focused && !(is_selected && selection_len == 1)
+fn focus_ring_shown(
+    active: bool,
+    focused: bool,
+    is_selected: bool,
+    lone: impl FnOnce() -> bool,
+) -> bool {
+    active && focused && !(is_selected && lone())
 }
 
 fn selected(value: &Value, row: &Value) -> bool {
@@ -1325,7 +1322,6 @@ pub(crate) fn draw(
         if background.clicked(){background.request_focus();emit(events,id,"activate-pane",Value::Null);}
         context(ui,&background,&value["background_context"],&Value::Null,id,geometry,events);
         let active=value["active"]==true;
-        let selection_count=if active{selection_len(value,rows)}else{0};
         egui::ScrollArea::vertical().id_salt((id,"rows")).auto_shrink([false,false]).max_height(list_h).show_rows(ui,row_h,rows.len(),|ui,range|{
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::accesskit::Role::Table);
@@ -1351,7 +1347,7 @@ pub(crate) fn draw(
                     let ink = toolkit::chrome::Chrome::of(ui.ctx()).palette.menu_highlight_text;
                     painter.rect_stroke(rect.shrink(1.0),2.0,egui::Stroke::new(1.5,ink),egui::StrokeKind::Inside);
                 }
-                if focus_ring_shown(active,focused(value,row),is_selected,selection_count){
+                if focus_ring_shown(active,focused(value,row),is_selected,||lone_selection(value,rows)){
                     collection::focus(ui, rect, design::collection::ROW_RADIUS);
                 }
                 let mut tx=rect.left()+metrics.pad+number(row,"depth",0.0)*metrics.icon;
