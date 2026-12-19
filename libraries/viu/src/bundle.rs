@@ -92,7 +92,9 @@ pub struct Manifest {
     /// Close after a successful native quit reply when the bundle opts in.
     pub quit_reply_closes: bool,
 }
-fn settings_keys<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+fn settings_keys<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
     let paths = Vec::<String>::deserialize(deserializer)?;
     for path in &paths {
         let stem = path.strip_suffix('.').unwrap_or(path);
@@ -468,7 +470,10 @@ mod tests {
             "settings_keys":["terminal.padding","email.reader."]
         }))
         .unwrap();
-        assert_eq!(manifest.settings_keys, ["terminal.padding", "email.reader."]);
+        assert_eq!(
+            manifest.settings_keys,
+            ["terminal.padding", "email.reader."]
+        );
         assert!(Manifest::default().settings_keys.is_empty());
     }
 }
