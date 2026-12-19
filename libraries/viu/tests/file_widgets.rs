@@ -161,11 +161,11 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
                 }]},
                 {"plain": true, "rows": [
                     {
-                        "id": "pick", "kind": "pick-list", "value": "external",
+                        "id": "pick", "title": "Pick a display", "kind": "pick-list", "value": "external",
                         "choices": [{"value": "external", "label": long_choice}]
                     },
                     {
-                        "id": "append", "kind": "append-list", "value": [],
+                        "id": "append", "title": "Add a display", "kind": "append-list", "value": [],
                         "primary_count": 1, "add_label": "Add",
                         "choices": [{"value": ["external", "profile"], "label": long_choice}]
                     }
