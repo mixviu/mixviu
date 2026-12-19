@@ -460,7 +460,13 @@ fn scan_apps($dirs, $locale, $desktop_name)
 end
 
 fn find_app($apps, $id)
-  for $candidate in app_id_candidates($id)
+  $candidates = app_id_candidates($id)
+  -- Saved startup entries use desktop filenames. Keep literal registry
+  -- IDs first, including IDs belonging to names ending in .desktop.desktop.
+  if ends_with($id, ".desktop") then
+    $candidates = concat($candidates, app_id_candidates(strip_suffix($id, ".desktop")))
+  end
+  for $candidate in $candidates
     for each $entry in $apps
       if $entry.id == $candidate then return $entry end
     end

@@ -297,6 +297,7 @@ try
     check($bundled.canonical_app_id($ids.old) == $ids.current, "bundled volume lab compatibility agrees with apps")
     check($a.find_app([{id:$ids.old}], $ids.current).id == $ids.old, "new window resolves old desktop entry")
     check($a.find_app([{id:$ids.current}], $ids.old).id == $ids.current, "old pin resolves new desktop entry")
+    check($a.find_app([{id:$ids.current}], $ids.old .. ".desktop").id == $ids.current, "old startup filename resolves new desktop entry")
     check($a.find_app([{id:$ids.old}, {id:$ids.current}], $ids.old).id == $ids.current, "canonical desktop wins")
     -- Keep the canonical entry when both names are present.
     $expected = [{id:$ids.current}]
