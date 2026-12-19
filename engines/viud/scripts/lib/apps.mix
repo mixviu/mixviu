@@ -543,13 +543,14 @@ end
 fn migrate_mimeapps()
   $home = mimeapps_config_home()
   if not is_dir($home) then return [] end
+  $dirs = application_dirs()
   $changed = []
   for $name in ls($home)
     if $name != "mimeapps.list" and not re_match($name, "^[A-Za-z0-9_-]+-mimeapps\\.list$") then continue end
     $path = path_join($home, $name)
     if not is_file($path) then continue end
     $before = read_file($path)
-    $after = migrate_mimeapps_text($before)
+    $after = migrate_mimeapps_text($before, $dirs)
     if $before != $after then
       write_atomic($path, $after, {durability: "full"})
       push($changed, $name)
@@ -558,7 +559,7 @@ fn migrate_mimeapps()
   return $changed
 end
 
-fn migrate_mimeapps_text($source)
+fn migrate_mimeapps_text($source, $dirs)
   $sections = ["[Default Applications]", "[Added Associations]", "[Removed Associations]"]
   $out = []
   $in_section = false
@@ -567,14 +568,14 @@ fn migrate_mimeapps_text($source)
     if starts_with($key, "[") then $in_section = contains($sections, $key) end
     $eq = index_of($line, "=")
     if $in_section and $eq > 0 and not starts_with($key, "#") and not starts_with($key, ";") then
-      $line = substr($line, 0, $eq + 1) .. migrate_mimeapps_ids(substr($line, $eq + 1))
+      $line = substr($line, 0, $eq + 1) .. migrate_mimeapps_ids(substr($line, $eq + 1), $dirs)
     end
     push($out, $line)
   end
   return join($out, "\n")
 end
 
-fn migrate_mimeapps_ids($value)
+fn migrate_mimeapps_ids($value, $dirs)
   $parts = split($value, ";")
   $rewrites = {}
   for $part in $parts
@@ -583,6 +584,7 @@ fn migrate_mimeapps_ids($value)
     $canonical = canonical_app_id($id)
     if $canonical == $id or not starts_with($canonical, "mix.") then continue end
     if not contains($LEGACY_APPS, substr($canonical, 4, len($canonical) - 12)) then continue end
+    if not any($dirs, fn($dir) = is_file(path_join($dir, $canonical))) then continue end
     $rewrites[$id] = $canonical
   end
   if len($rewrites) == 0 then return $value end
