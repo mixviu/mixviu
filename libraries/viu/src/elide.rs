@@ -185,13 +185,22 @@ mod tests {
         let name = "abcdefghijklmnopqrstuvwxyz.txt";
         assert_eq!(middle(name, 12.0, chars), "abcd…xyz.txt");
         assert_eq!(middle(name, 13.0, chars), "abcd…wxyz.txt");
-        assert_eq!(middle("alphabet.123456789012", 18.0, chars), "al…et.123456789012");
+        assert_eq!(
+            middle("alphabet.123456789012", 18.0, chars),
+            "al…et.123456789012"
+        );
     }
 
     #[test]
     fn keeps_distinguishing_ends() {
-        assert_eq!(middle("requester-01234567801.txt", 13.0, chars), "requ…7801.txt");
-        assert_eq!(middle("requester-01234567802.txt", 13.0, chars), "requ…7802.txt");
+        assert_eq!(
+            middle("requester-01234567801.txt", 13.0, chars),
+            "requ…7801.txt"
+        );
+        assert_eq!(
+            middle("requester-01234567802.txt", 13.0, chars),
+            "requ…7802.txt"
+        );
     }
 
     #[test]
