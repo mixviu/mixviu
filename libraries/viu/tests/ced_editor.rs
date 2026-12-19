@@ -105,7 +105,7 @@ $ced_core.publish_ced($state)
     let light_fill = editor::Palette::from_theme(&light_theme).background;
     assert_ne!(light_fill, dark_fill);
     let frame = |view: &mut viu::view::SceneView| {
-        ctx.run_ui(
+        let mut frame = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -116,7 +116,9 @@ $ced_core.publish_ced($state)
             |ui| {
                 view.show(ui);
             },
-        )
+        );
+        frame.textures_delta.clear();
+        frame
     };
     let baseline = frame(&mut view);
     let mut event = |action, value| {
@@ -143,25 +145,27 @@ $ced_core.publish_ced($state)
     };
     assert!(has_fill(&baseline, at, dark_fill));
     assert!(has_fill(&light, at, light_fill));
-    let editor = view.geometry["editor"];
-    let outside_pane = |frame: &egui::FullOutput| {
+    let fills_at = |frame: &egui::FullOutput, pos| {
         frame
             .shapes
             .iter()
-            .filter(|clipped| {
-                let bounds = clipped.shape.visual_bounding_rect();
-                // A checked shortcut can change the tab strip.
-                bounds.bottom() <= view.geometry["tabs"].top() || bounds.top() >= editor.bottom()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill != egui::Color32::TRANSPARENT
+                        && rect.rect.contains(pos)
+                        && clipped.clip_rect.contains(pos) =>
+                {
+                    Some(rect.fill)
+                }
+                _ => None,
             })
-            .cloned()
             .collect::<Vec<_>>()
     };
-    assert_eq!(outside_pane(&baseline), outside_pane(&light));
-    assert!(!has_fill(
-        &light,
-        view.geometry["tabs"].center(),
-        light_fill
-    ));
+    for region in ["gold-header", "tabs", "gold-status"] {
+        let pos = view.geometry[region].center();
+        assert_eq!(fills_at(&baseline, pos), fills_at(&light, pos), "{region}");
+        assert!(!has_fill(&light, pos, light_fill), "{region}");
+    }
 
     let preview = event("command", "view.markdown.preview");
     assert_eq!(preview["preview_mode"], "preview");
