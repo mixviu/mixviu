@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! monitord on the Bus: the read commands, and `monitord.summary` as a
-//! retained topic every few seconds. The broker is optional: monitord keeps
+//! retained topic refreshed while subscribed. The broker is optional: monitord keeps
 //! sampling and recording while noded is down, and joins when it appears.
 use crate::{engine::Engine, sampler, service};
 use bus::native_client::{BoundedIncomingEvent, ConnState, SupervisedClient};
@@ -15,6 +15,23 @@ pub const SUMMARY_EVERY: Duration = Duration::from_secs(5);
 const WORKERS: usize = 8;
 /// A reply the broker doesn't take within this is dropped.
 const REPLY: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+struct SummaryFeed {
+    seeded: bool,
+    active: bool,
+}
+
+impl SummaryFeed {
+    fn wants_sample(&self) -> bool {
+        !self.seeded || self.active
+    }
+
+    fn published(&mut self, eligible: u64) {
+        self.seeded = true;
+        self.active = eligible != 0;
+    }
+}
 
 pub async fn serve(engine: Arc<Engine>, noded_url: String) -> anyhow::Result<()> {
     let build = buildinfo::build_info!();
@@ -42,6 +59,7 @@ pub async fn serve(engine: Arc<Engine>, noded_url: String) -> anyhow::Result<()>
     let mut summary = tokio::time::interval(SUMMARY_EVERY);
     summary.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut connected = false;
+    let mut feed = SummaryFeed::default();
     loop {
         tokio::select! {
             changed = state.changed() => {
@@ -51,12 +69,15 @@ pub async fn serve(engine: Arc<Engine>, noded_url: String) -> anyhow::Result<()>
                     anyhow::bail!("Bus registration rejected; another monitord holds the name");
                 }
                 connected = now == ConnState::Connected;
+                feed = SummaryFeed::default();
             }
-            _ = summary.tick() => {
-                if !connected { continue; }
+            _ = summary.tick(), if connected && feed.wants_sample() => {
                 let Some(snapshot) = engine.latest() else { continue };
-                if let Err(error) = publish_retained(&client, SUMMARY_TOPIC, &sampler::summary(&snapshot)).await {
-                    tracing::debug!(%error, "summary publication failed");
+                // Seed the broker's publisher slot once per connection so it
+                // can send us the first-subscriber and last-subscriber notices.
+                match publish_retained(&client, SUMMARY_TOPIC, &sampler::summary(&snapshot)).await {
+                    Ok(eligible) => feed.published(eligible),
+                    Err(error) => tracing::debug!(%error, "summary publication failed"),
                 }
             }
             event = incoming.recv() => match event {
@@ -65,6 +86,22 @@ pub async fn serve(engine: Arc<Engine>, noded_url: String) -> anyhow::Result<()>
                     tracing::warn!(dropped, "Bus request input overflow");
                 }
                 Some(BoundedIncomingEvent::Command(command)) => {
+                    if command.from == "noded"
+                        && command.header("name") == Some(SUMMARY_TOPIC)
+                    {
+                        match command.command.as_str() {
+                            "topic.active" => {
+                                feed.active = true;
+                                summary.reset_immediately();
+                                continue;
+                            }
+                            "topic.idle" => {
+                                feed.active = false;
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
                     if command.is_topic_delivery() { continue; }
                     // One task per request, at most WORKERS at once, so a slow
                     // process scan never holds up the requests behind it.
@@ -96,7 +133,7 @@ async fn publish_retained(
     client: &SupervisedClient,
     topic: &str,
     body: &Value,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<u64> {
     let mut inner = bus::wire::BusMessage::new();
     inner.set("command", topic);
     inner.body = serde_json::to_string(body)?;
@@ -104,10 +141,29 @@ async fn publish_retained(
         ("name".into(), topic.to_owned()),
         ("retain".into(), "true".into()),
     ]);
-    tokio::time::timeout(
+    let reply = tokio::time::timeout(
         Duration::from_secs(3),
         client.call_with_headers("noded", "topic.publish", &headers, &inner.to_wire()),
     )
     .await??;
-    Ok(())
+    reply["eligible"].as_u64().ok_or_else(|| anyhow::anyhow!("missing eligible subscriber count"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SummaryFeed;
+
+    #[test]
+    fn a_seeded_feed_waits_for_subscriber_interest() {
+        let mut feed = SummaryFeed::default();
+        assert!(feed.wants_sample());
+        feed.published(0);
+        assert!(!feed.wants_sample());
+        feed.active = true;
+        assert!(feed.wants_sample());
+        feed.published(1);
+        assert!(feed.wants_sample());
+        feed.active = false;
+        assert!(!feed.wants_sample());
+    }
 }
