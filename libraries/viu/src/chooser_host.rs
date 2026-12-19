@@ -237,7 +237,8 @@ impl Window {
             }
             crate::rich::configure_menu(&ctx, &settings, None);
             let title = self.model["window_title"].as_str().unwrap_or_default();
-            self.frame.show_with_chrome(ui, title, &settings, true, true);
+            self.frame
+                .show_with_chrome(ui, title, &settings, true, true);
             if let Some(view) = &mut self.view {
                 let slots = self
                     .frame
