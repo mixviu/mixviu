@@ -614,6 +614,19 @@ fn window_actions_wait_for_dialog_acceptance_or_cancellation() {
             pending.try_recv().is_err(),
             "{id} answered before the window"
         );
+        if id != "search.goto_line" {
+            let (_, state) = app.answered("ced.specimen", json!({}));
+            let job = state["running"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|job| job["kind"] == "choose")
+                .unwrap();
+            app.answered(
+                "viu.job.completed",
+                json!({"tag":{"owner":job},"rc":0,"body":{"unavailable":"The DOpus requester service is unavailable."}}),
+            );
+        }
         let control = match id {
             "file.open" => "open-dialog",
             "file.save_as" => "save-dialog",
