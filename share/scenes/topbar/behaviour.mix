@@ -65,7 +65,7 @@ fn hover_popup($node,$call)
   $row=$BUTTONS[$node]
   if $row==nil then return $r.failure("popup_button","Unknown popup button") end
   $VISITS[$node]="hover" -- Record BEFORE inventory or open can yield.
-  $inventory=$call($ctx.loader,"scenes.list",{names:[$row.name],fields:["open"]})
+  $inventory=$call($ctx.loader,"scenes.list",{names:values($POPUPS),fields:["open"]})
   if not $inventory.ok then return $inventory end
   if any($inventory.value.scenes,fn($r)=$r.name==$row.name and $r.open==true) then $VISITS[$node]="click"
   elif not any($inventory.value.scenes,fn($r)=$r.open==true and contains(values($POPUPS),$r.name)) then $VISITS[$node]="closed" end
