@@ -509,13 +509,18 @@ mod tests {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx, 400, 600);
         for (elapsed, fallback, expected) in [
-            (299, false, None),
-            (300, false, Some("Attaching Bus session…")),
-            (60000, true, Some("no Bus session")),
+            (299, None, None),
+            (300, None, Some("Attaching Bus session…")),
+            (60000, Some("mint floor"), Some("no Bus session")),
+            (
+                15000,
+                Some("no user presence at launch"),
+                Some("waiting for first input"),
+            ),
         ] {
-            if fallback {
+            if let Some(reason) = fallback {
                 terminal.failed_launch();
-                terminal.launch_notice = Some("mint floor".into());
+                terminal.launch_notice = Some(reason.into());
             }
             ctx.run_ui(Default::default(), |ui| {
                 let notice = layout_launch_notice(

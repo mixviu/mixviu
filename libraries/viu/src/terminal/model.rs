@@ -1203,7 +1203,10 @@ impl Terminal {
                 .filter(|start| now.saturating_duration_since(*start) >= Duration::from_millis(300))
                 .map(|_| "Attaching Bus session…")
         } else {
-            self.launch_notice.as_deref().map(|_| "no Bus session")
+            self.launch_notice.as_deref().map(|reason| match reason {
+                "no user presence at launch" => "waiting for first input",
+                _ => "no Bus session",
+            })
         }
     }
 
