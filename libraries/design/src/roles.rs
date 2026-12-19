@@ -108,6 +108,7 @@ pub const PAIRS: &[ContrastPair] = &[
     ContrastPair::contrast("selected.ink", "selected", 4.5, 7.0),
     ContrastPair::contrast("danger", "surface", 4.5, 7.0),
     ContrastPair::contrast("danger", "hover", 4.5, 7.0),
+    ContrastPair::contrast("danger.mark", "surface", 3.0, 3.0),
     ContrastPair::contrast("warning", "surface", 4.5, 7.0),
     ContrastPair::contrast("warning", "hover", 4.5, 7.0),
     ContrastPair::contrast("success", "surface", 4.5, 7.0),
@@ -784,6 +785,11 @@ impl Roles {
             ("link", link),
             ("on.accent", knockout),
             ("focus", primary),
+            // The pair repair walks lightness only if the destructive fill misses 3:1.
+            (
+                "danger.mark",
+                fixed(d.colours.pairs["destructive"].rendered_surface),
+            ),
             ("selected", selected_fill),
             ("selected.hover", selected.hover),
             ("selected.ink", selected_ink),

@@ -12,6 +12,7 @@ fn document() -> crate::DesignSourceDocument {
 
 #[test]
 fn shipped_roles_golden() {
+    use crate::colour_model::derivation::linear_srgb_to_oklch;
     use sha2::{Digest, Sha256};
     let doc = document();
     let mut digest = Sha256::new();
@@ -44,7 +45,26 @@ fn shipped_roles_golden() {
                     let accent = crate::resolved_accent_of(d).unwrap().to_linear();
                     for strength in crate::scale::STRENGTHS {
                         let roles = Roles::resolve(d, mode, contrast, strength, accent).unwrap();
+                        let mark = roles.panel("danger.mark").unwrap();
+                        let surface = roles.panel("background").unwrap();
+                        let context = format!(
+                            "{scheme:?}/{mode:?}/{contrast:?} desktop={desktop} strength={strength}"
+                        );
+                        assert!(ratio(mark, surface) >= 3.0, "{context}");
+                        if mode == Mode::Dark {
+                            let chroma =
+                                |colour: LinearRgba| linear_srgb_to_oklch(colour.rendered()).1;
+                            let danger = roles.panel("danger").unwrap();
+                            assert!(
+                                chroma(mark) >= chroma(danger) + 0.025,
+                                "{context}: {mark:?} vs {danger:?}"
+                            );
+                        }
                         for (name, role) in &roles.values {
+                            // Keep the existing role bytes pinned independently of the new mark.
+                            if *name == "danger.mark" {
+                                continue;
+                            }
                             digest.update(name.as_bytes());
                             digest.update(role.colour.to_srgba8());
                         }
@@ -68,7 +88,7 @@ fn shipped_roles_golden() {
         }
     }
     // Mark approved the post-walk repair and its shipped colour changes on
-    // 2026-12-13. Covers every role/ramp/selection byte across both compilation
+    // 2026-12-13. Covers the existing role/ramp/selection bytes across both compilation
     // paths, modes, contrasts and offered strengths for all six schemes.
     assert_eq!(
         format!("{:x}", digest.finalize()),

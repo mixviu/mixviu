@@ -2530,7 +2530,7 @@ mod idle_tests {
         check_light(&state, "panel.muted", 0.55, "Bus: idle (0 msg/s)");
         broker.stop();
         state_ready(&state, "shell disconnected", |state| !state.bus_connected).await;
-        check_light(&state, "panel.danger", 1.0, "Bus: unavailable");
+        check_light(&state, "panel.danger.mark", 1.0, "Bus: unavailable");
         broker.bounce();
         state_ready(&state, "shell reconnected", |state| state.bus_connected).await;
         check_light(&state, "panel.muted", 0.55, "Bus: idle (0 msg/s)");

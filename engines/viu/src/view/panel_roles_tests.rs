@@ -432,6 +432,7 @@ fn every_scheme_keeps_resolvable_panel_aliases() {
                 "link",
                 "focus",
                 "danger",
+                "danger.mark",
                 "warning",
                 "success",
             ] {
