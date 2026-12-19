@@ -23,7 +23,7 @@ fn ced_menus($s)
       if $last_group!=nil and $last_group!=$group then push($children,{separator:true}) end
       $last_group=$group
       $row={id:$a.id,label:$a.label,enabled:$a.enabled,shortcut:$a.keys[0] ?? ""}
-      if starts_with($a.id,"view.mode.") then $row.checked=$a.checked end
+      if $a.checked!=nil then $row.checked=$a.checked end
       if contains(["edit.cut","edit.copy","edit.paste"],$a.id) and len($s.keys[$a.id] ?? [])==0 then $row.shortcut="" end
       if starts_with($a.id,"view.markdown.") then $row.checked=len($s.tabs)>0 and ($s.previews[$ced_core.current($s).document] ?? "source")==split($a.id,".")[2]
       elif $a.id=="edit.overwrite" then $row.checked=len($s.tabs)>0 and $ced_core.current($s).overwrite
@@ -42,6 +42,19 @@ fn ced_toolbar($s)
   $ced_dialogs=require("dialogs.mix")
   $enabled=$ced_dialogs.dialog_view($s)==nil
   return [{id:"help.macros",macro_anchor:true,label:"Macros",icon:"scroll-text",icon_only:true,enabled:$enabled},{id:"view.search",label:"Find",icon:"search",icon_only:true,enabled:$enabled and len($s.tabs)>0},{id:"help.keys",label:"Keyboard Shortcuts",icon:"keyboard",icon_only:true,enabled:$enabled},{id:"view.mode",label:"Toggle light/dark mode",icon:if $s.look.appearance.mode=="dark" then "sun" else "moon" end,icon_only:true,enabled:true}]
+end
+fn tab_actions($rows,$markdown,$preview)
+  $checked=$preview=="preview"
+  $buttons=[["view.text_light","Light text area","sun",nil]]
+  if $markdown then
+    push($buttons,[if $checked then "view.markdown.source" else "view.markdown.preview" end,if $checked then "Markdown source" else "Markdown preview" end,"eye",$checked])
+  end
+  push($buttons,["file.new","New tab","plus",nil])
+  return map($buttons,fn($b)=tab_button($rows,$b))
+end
+fn tab_button($rows,$button)
+  $a=filter($rows,fn($row)=$row.id==$button[0])[0]
+  return {id:$a.id,label:$button[1],icon:$button[2],checked:$button[3] ?? $a.checked ?? false,enabled:$a.enabled,shortcut:$a.keys[0] ?? ""}
 end
 fn ced_status($s,$t)
   $right=[]
@@ -63,8 +76,7 @@ fn ced_ui_model($s,$model)
     $tab=$s.tabs[$i]
     push($items,{id:to_string($i),name:basename($tab.path ?? "untitled-"..$tab.document),title:basename($tab.path ?? "untitled-"..$tab.document),meta:$tab.language,dirty:$tab.dirty,opening:$tab.phase=="bootstrapping"})
   end
-  $model.tabs={id:"tabs",kind:"document-tabs",label:"Documents",initial:{items:$items,selected:to_string($s.active),light:$model.editor.properties.light}}
-  $model.top_background=if $model.editor.properties.light then "design.editor.light-background" else "design.editor.background" end
+  $model.tabs={id:"tabs",kind:"document-tabs",label:"Documents",initial:{items:$items,selected:to_string($s.active),actions:tab_actions($ced_actions.action_rows($s),$t.language=="markdown",$model.preview_mode)}}
   $model.local_mode=$s.local_mode
   $model.local_theme=$s.local_theme ?? {}
   $model.settings_reload=$s.settings_reload ?? 0
