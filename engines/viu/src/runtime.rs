@@ -1778,6 +1778,26 @@ mod baseline_tests {
             assert_eq!(ctx.cumulative_pass_nr(), 0);
         }
     }
+
+    #[test]
+    fn mesh_layout_query_is_refused_not_panicked() {
+        // worker_connected answers local layout queries itself; a mesh-origin
+        // one reaches dispatch, whose mesh guard must refuse it before the
+        // unreachable!() Layout arm.
+        let state = Arc::new(Mutex::new(State::new()));
+        let command = bus::IncomingCommand {
+            generation: 0,
+            from: "peer".into(),
+            command: "shell.scene.layout".into(),
+            id: Some("1".into()),
+            args: json!({"scene": "toast"}),
+            body: r#"{"scene":"toast"}"#.into(),
+            headers: BTreeMap::from([("broker_origin".into(), "mesh".into())]),
+        };
+        let (rc, reply) = dispatch(&state, "shell", &command, &json!({"scene": "toast"}));
+        assert_eq!(rc, 10);
+        assert_eq!(reply["error_code"], "FORBIDDEN");
+    }
 }
 
 async fn scenes_snapshot(client: &bus::SupervisedClient, scenes: &str) -> Option<Value> {
