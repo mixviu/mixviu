@@ -1536,18 +1536,65 @@ mod baseline_tests {
     }
 }
 
-async fn scenes_snapshot(client: &bus::SupervisedClient, scenes: &str) -> Option<Value> {
-    tokio::time::timeout(
-        Duration::from_secs(1),
-        client.call(
-            scenes,
-            "scenes.list",
-            json!({"fields":["load_diagnostic","diagnostic"]}),
-        ),
-    )
-    .await
-    .ok()?
-    .ok()
+async fn scenes_snapshot(
+    client: &bus::SupervisedClient,
+    scenes: &str,
+    floor: Option<(Value, u64)>,
+) -> Option<Value> {
+    for attempt in 0..2 {
+        if attempt != 0 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        if let Ok(Ok(body)) = tokio::time::timeout(
+            Duration::from_secs(1),
+            client.call(
+                scenes,
+                "scenes.list",
+                json!({"fields":["load_diagnostic","diagnostic"]}),
+            ),
+        )
+        .await
+            && body["scenes"].is_array()
+            && floor.as_ref().is_none_or(|(instance, revision)| {
+                // A fresh RPC may see a restarted loader. Revisions only
+                // compare within an instance.
+                !body["instance"].is_null()
+                    && (body["instance"] != *instance
+                        || body["revision"].as_u64().is_some_and(|at| at >= *revision))
+            })
+        {
+            return Some(body);
+        }
+    }
+    None
+}
+
+fn scene_notice(
+    command: &bus::IncomingCommand,
+    scenes: &str,
+    topic: &str,
+    last_seq: &mut Option<u64>,
+) -> Option<(bool, Option<Value>)> {
+    if command.header("broker_origin") != Some("local")
+        || command.header("broker_service") != Some(scenes)
+        || command.topic() != Some(topic)
+    {
+        return None;
+    }
+    let mut gap = command.header("gap") == Some("true");
+    // noded stamps a sequence before fan-out, so a dropped delivery can
+    // leave a sequence hole even when the next event has no gap header.
+    if let Some(seq) = command
+        .header("topic_seq")
+        .and_then(|seq| seq.parse::<u64>().ok())
+    {
+        gap |= last_seq.is_some_and(|last| seq > last.saturating_add(1));
+        *last_seq = Some(seq);
+    }
+    let delta = serde_json::from_str::<Value>(&command.body)
+        .ok()
+        .filter(|body| body["delta"] == true);
+    (gap || delta.is_some()).then_some((gap, delta))
 }
 
 async fn worker_connected(
@@ -1602,7 +1649,10 @@ async fn worker_connected(
     let mut panel_publish = PanelPublish::new();
     // Boot inventory is advisory, just like later refreshes. Poll it beside
     // commands so a silent scenes service cannot delay first validation.
-    let mut scenes_refresh = Some(Box::pin(scenes_snapshot(&client, &scenes)));
+    let mut scenes_refresh = None;
+    let mut scene_floor = None;
+    let mut scenes_stale = true;
+    let mut last_scene_seq = None;
     let mut scene_diagnostics = crate::dev_loop::Diagnostics::default();
     let mut pending_scene_deltas = Vec::new();
     #[cfg(test)]
@@ -1631,10 +1681,11 @@ async fn worker_connected(
         // Compositor work below is gated directly on the live Bus connection.
         if let Some(live) = settings::native::live_generation(&client) {
             if generation != Some(live) {
-                if generation.is_some() {
-                    pending_scene_deltas.clear();
-                    scenes_refresh = Some(Box::pin(scenes_snapshot(&client, &scenes)));
-                }
+                pending_scene_deltas.clear();
+                scene_floor = None;
+                scenes_stale = true;
+                last_scene_seq = None;
+                scenes_refresh = Some(Box::pin(scenes_snapshot(&client, &scenes, None)));
                 generation = Some(live);
                 work = consumer.connected(live);
                 reported.clear();
@@ -1644,6 +1695,7 @@ async fn worker_connected(
             }
         } else {
             generation = None;
+            scenes_refresh = None;
             state.lock().unwrap().window_previews = false;
             consumer.disconnected();
         }
@@ -1834,6 +1886,8 @@ async fn worker_connected(
             }=>{
                 scenes_refresh=None;
                 if let Some(body)=body {
+                    scenes_stale=false;
+                    scene_floor=None;
                     scene_diagnostics.reset();
                     scene_diagnostics.apply(&body);
                     for delta in pending_scene_deltas.drain(..) {
@@ -1885,22 +1939,32 @@ async fn worker_connected(
                             }
                             if arrived || body["gap"] == true || command.header("gap")==Some("true") {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                     }
-                    if command.header("broker_origin")==Some("local")
-                        && command.header("broker_service")==Some(scenes.as_str())
-                        && command.topic()==Some(scenes_topic.as_str())
-                        && let Ok(body)=serde_json::from_str::<Value>(&command.body)
-                        && body["delta"]==true
+                    if generation==Some(command.generation)
+                        && let Some((gap, delta))=scene_notice(&command,&scenes,&scenes_topic,&mut last_scene_seq)
                     {
-                        if command.header("gap")==Some("true") || scene_diagnostics.reset_needed(&body) {
-                            if scenes_refresh.is_none() {
-                                scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));
-                            }
+                        let restarted=delta.as_ref().is_some_and(|body| scene_diagnostics.reset_needed(body));
+                        if gap || restarted {
+                            // Fence off reads already in flight, including
+                            // legacy gaps without an instance or revision.
+                            pending_scene_deltas.clear();
+                            scene_floor=delta.as_ref().and_then(|body| {
+                                body["revision"].as_u64().map(|revision| (body["instance"].clone(),revision))
+                            });
+                            scenes_stale=true;
+                            scenes_refresh=None;
+                        }
+                        if scenes_stale && scenes_refresh.is_none() {
+                            scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes,scene_floor.clone())));
+                        }
+                        if restarted {
                             scene_diagnostics.reset();
                         }
-                        scene_diagnostics.apply(&body);
-                        update_scene_errors(&state, &scene_diagnostics);
-                        if scenes_refresh.is_some() {
-                            pending_scene_deltas.push(body);
+                        if let Some(body)=delta {
+                            scene_diagnostics.apply(&body);
+                            update_scene_errors(&state, &scene_diagnostics);
+                            if scenes_refresh.is_some() {
+                                pending_scene_deltas.push(body);
+                            }
                         }
                     }
                     if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local")
@@ -2598,7 +2662,17 @@ mod idle_tests {
         let (scenes, mut requests, scenes_forward) = idle_bus::native(&broker, "scenes").await;
         let _settings = idle_bus::Service::start(&broker, "settingsd").await;
         let comp = idle_bus::Service::start(&broker, "comp").await;
-        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let (client, mut delivered, forward) = idle_bus::native(&broker, "shell").await;
+        let generation = client.connection_generation();
+        let (deliver, incoming) = tokio::sync::mpsc::unbounded_channel();
+        let relay = deliver.clone();
+        let relay = tokio::spawn(async move {
+            while let Some(command) = delivered.recv().await {
+                if relay.send(command).is_err() {
+                    break;
+                }
+            }
+        });
         let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
         let state = Arc::new(Mutex::new(State::new()));
         let task = tokio::spawn(worker_connected(
@@ -2671,7 +2745,110 @@ mod idle_tests {
             requests.try_recv().is_err(),
             "a scene delta caused an inventory read"
         );
+        let gap_notice = |owner: Option<&str>, body: Value| {
+            let mut headers = BTreeMap::from([
+                ("topic".into(), "scenes.changed".into()),
+                ("broker_origin".into(), "local".into()),
+                ("gap".into(), "true".into()),
+            ]);
+            if let Some(owner) = owner {
+                headers.insert("broker_service".into(), owner.into());
+            }
+            bus::IncomingCommand {
+                generation,
+                from: owner.unwrap_or("test").into(),
+                command: "scenes.changed".into(),
+                id: None,
+                args: Value::Null,
+                body: body.to_string(),
+                headers,
+            }
+        };
+        for owner in [None, Some("comp")] {
+            let forged = gap_notice(owner, json!({"delta":true, "scenes":[]}));
+            assert!(scene_notice(&forged, "scenes", "scenes.changed", &mut None).is_none());
+        }
+        // Skip sequence 2 and deliver a full legacy body without a gap header.
+        let mut legacy = gap_notice(Some("scenes"), json!({"scenes":[]}));
+        legacy.headers.remove("gap");
+        legacy.headers.insert("topic_seq".into(), "3".into());
+        deliver.send(legacy).unwrap();
+        let legacy_read = idle_bus::ready("legacy gap resync", requests.recv())
+            .await
+            .unwrap();
+        assert_eq!(legacy_read.command, "scenes.list");
+
+        // A second gap supersedes that in-flight read. Even a reply to the
+        // replacement request has to cover revision 4 before adoption.
+        deliver
+            .send(gap_notice(
+                Some("scenes"),
+                json!({"delta":true,"instance":"loader","revision":4,"scenes":[]}),
+            ))
+            .unwrap();
+        let stale_read = idle_bus::ready("versioned gap resync", requests.recv())
+            .await
+            .unwrap();
+        let stale = json!({"instance":"loader","revision":3,"scenes":[
+            {"name":"stale","diagnostic":{"message":"pre-gap"}}]});
+        for request in [legacy_read, stale_read] {
+            scenes
+                .respond_parts(
+                    request.generation,
+                    &request.from,
+                    &request.command,
+                    request.id.as_deref(),
+                    0,
+                    &stale.to_string(),
+                )
+                .await
+                .unwrap();
+        }
+        let retry = idle_bus::ready("retry stale snapshot", requests.recv())
+            .await
+            .unwrap();
+        assert!(!state.lock().unwrap().errors.contains_key("stale"));
+        assert!(state.lock().unwrap().errors.contains_key("boot"));
+        scenes
+            .respond_parts(
+                retry.generation,
+                &retry.from,
+                &retry.command,
+                retry.id.as_deref(),
+                0,
+                r#"{"instance":"loader","revision":4,"scenes":[]}"#,
+            )
+            .await
+            .unwrap();
+        state_ready(&state, "gap repaired", |state| state.errors.is_empty()).await;
+
+        deliver
+            .send(gap_notice(Some("scenes"), json!({"scenes":[]})))
+            .unwrap();
+        for _ in 0..2 {
+            let request = idle_bus::ready("failed recovery read", requests.recv())
+                .await
+                .unwrap();
+            scenes
+                .respond_parts(
+                    request.generation,
+                    &request.from,
+                    &request.command,
+                    request.id.as_deref(),
+                    10,
+                    "{}",
+                )
+                .await
+                .unwrap();
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), requests.recv())
+                .await
+                .is_err(),
+            "recovery exceeded one retry without another event"
+        );
         task.abort();
+        relay.abort();
         forward.abort();
         scenes_forward.abort();
         scenes.close().await;

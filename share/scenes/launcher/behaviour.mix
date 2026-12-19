@@ -422,9 +422,11 @@ on props.changed
   schedule()
 end
 on bus.connected
+  if len(keys($event.headers)) != 0 then return end
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
+  $state.open = $r.popup_snapshot($ctx) ?? $state.open
   schedule()
 end
 subscribe($APPS .. ".changed")

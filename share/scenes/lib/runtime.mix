@@ -122,12 +122,14 @@ fn popup_open($inventory, $name)
   return false
 end
 
+fn popup_snapshot($ctx)
+  $snapshot = call($ctx.loader,"scenes.list",{names:[$ctx.name],fields:["open"]})
+  if not $snapshot.ok then return nil end
+  return popup_open($snapshot.value,$ctx.name)
+end
+
 fn popup_event($ctx, $event)
-  if $event.headers.gap == "true" then
-    $snapshot = call($ctx.loader,"scenes.list",{names:[$ctx.name],fields:["open"]})
-    if not $snapshot.ok then return nil end
-    return popup_open($snapshot.value,$ctx.name)
-  end
+  if $event.headers.gap == "true" then return popup_snapshot($ctx) end
   return popup_open(event_args($event),$ctx.name)
 end
 

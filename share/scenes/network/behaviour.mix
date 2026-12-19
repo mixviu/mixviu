@@ -553,6 +553,7 @@ on bus.connected
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
+  $state.open = $r.popup_snapshot($ctx) ?? $state.open
   schedule()
 end
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")

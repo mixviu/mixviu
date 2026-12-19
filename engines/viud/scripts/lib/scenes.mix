@@ -424,7 +424,10 @@ fn list_scenes($s, $args)
   if $args.names == nil and $args.fields == nil then return $view end
   for $key in ["names", "fields"]
     if $args[$key] != nil and (type($args[$key]) != "list" or any($args[$key], fn($value) = type($value) != "string")) then
-      fail("SCENES_ARGUMENT", $key .. " must be a list of strings", {})
+      fail("SCENES_ARGUMENT", $key .. " must be a list of strings", {hint:{
+        command:"send " .. $s.me .. " scenes.list body={names:[\"panel\"],fields:[\"open\"]}",
+        reason:"Pass lists of scene names and field names, or omit both for the full inventory."
+      }})
     end
   end
   $rows = []
