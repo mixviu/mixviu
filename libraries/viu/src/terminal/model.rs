@@ -1090,7 +1090,7 @@ impl Terminal {
     /// reach the replacement shell when the broker is already available.
     pub(crate) fn physical_launch_input(&mut self) {
         match self.launch_notice.as_deref() {
-            Some("no user presence at launch") => {}
+            Some(super::session_actor::NO_LAUNCH_PRESENCE) => {}
             Some(super::session_actor::BROKER_UNAVAILABLE)
                 if self
                     .pending_owner
