@@ -24,7 +24,12 @@ fn model_refused(diagnostics: &[scene::Diagnostic]) -> String {
     else {
         return "Display update refused".into();
     };
-    let message = first.message.lines().next().unwrap_or_default();
+    let message = first
+        .message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
     match diagnostics.len() - 1 {
         0 => format!("Display update refused: {message}"),
         more => format!("Display update refused: {message} (and {more} more)"),
@@ -3472,6 +3477,10 @@ mod model_refused_tests {
         assert_eq!(
             model_refused(&[diagnostic("old binding syntax"), error]),
             "Display update refused: unknown binding (and 1 more)"
+        );
+        assert_eq!(
+            model_refused(&[diagnostic("\n  bad value\nmore")]),
+            "Display update refused: bad value"
         );
     }
 }
