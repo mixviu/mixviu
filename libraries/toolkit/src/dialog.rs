@@ -296,8 +296,8 @@ impl Dialog {
         let mut close_clicked = false;
         // Measure the short entrance in wall time. After a slow frame or a
         // pause between paints, the next frame draws at the current opacity.
-        let duration = f64::from(ctx.global_style().animation_time)
-            .min(motion::scene::MENU_DURATION_S);
+        let duration =
+            f64::from(ctx.global_style().animation_time).min(motion::scene::MENU_DURATION_S);
         let opacity = if quick_entrance && duration > 0.0 {
             let opened_at = place.opened_at.get_or_insert_with(std::time::Instant::now);
             let progress = (opened_at.elapsed().as_secs_f64() / duration).min(1.0) as f32;
