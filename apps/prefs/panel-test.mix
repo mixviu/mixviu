@@ -35,15 +35,27 @@ $edge="shell.panels.top.edge"
 $s={connected:true,nav:{page:"panel"},catalog:[],values:{"shell.panels.top.enabled":true,"shell.panels.top.edge":"top"}}
 $topbar={name:"topbar",enabled:true,edge:"top",position_supported:true}
 for $panel in [{name:"panel",enabled:false,edge:"left",position_supported:true},
-               {name:"panel",enabled:true,edge:"bottom",position_supported:false}]
+               {name:"panel",enabled:true,edge:"bottom",position_supported:false},
+               {name:"panel",enabled:true,edge:"bottom"},
+               {name:"panel",enabled:true}]
   $s=$p.refreshed($s,0,{scenes:[$topbar,$panel]})
   $view=$pages.page_view($s,"panel")
   $rows=$view.sections[0].rows
   check(len($view.sections)==1 and len($rows)==2 and len($view.children)==0,"Only live taskbar controls belong on the Panel page")
   check($rows[0].key==$enabled and $rows[0].value==$panel.enabled and $rows[0].blocked==nil,"Visibility comes from the taskbar scene inventory")
   check($rows[1].key==$edge and $rows[1].value==$panel.edge,"Position comes from the taskbar scene inventory")
-  check(($rows[1].blocked==nil)==$panel.position_supported,"Position admission follows the scene capability")
+  check(($rows[1].blocked==nil)==($panel.position_supported==true),"Position admission requires the explicit scene capability")
 end
+$inventory={scenes:[$topbar,{name:"panel",enabled:true,edge:"left",position_supported:true}]}
+for $failure in [{rc:20,body:nil},{rc:0,body:{}}]
+  $s=$p.refreshed($s,0,$inventory)
+  $s=$p.refreshed($s,$failure.rc,$failure.body)
+  $rows=$pages.page_view($s,"panel").sections[0].rows
+  check($rows[0].value and $rows[1].value=="left","Inventory failure retains the last confirmed values")
+  check($s.panel_error!=nil and all($rows,fn($row)=$row.blocked==$s.panel_error),"Inventory failure blocks both taskbar writes")
+end
+$s=$p.refreshed($s,0,$inventory)
+check(all($pages.page_view($s,"panel").sections[0].rows,fn($row)=$row.blocked==nil),"A fresh inventory re-enables both controls")
 $s=$p.refreshed($s,0,{scenes:[$topbar]})
 $rows=$pages.page_view($s,"panel").sections[0].rows
 check(all($rows,fn($row)=$row.value==nil and $row.blocked!=nil),"A top bar alone cannot supply taskbar settings")

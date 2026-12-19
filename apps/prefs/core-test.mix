@@ -97,6 +97,7 @@ $s.look=$look.observe($s.look,{incarnation:"inc",revision:"1",values:$s.values})
 $dark=mode_frame($s,"dark")
 $s.look=$look.edit($s.look,{mode:"light"})
 $s.look=$look.prepare($s.look,$s.binding,false)
+$pending=$s
 if $s.values["appearance.mode"]!="dark" then raise("MODE","Test must leave the settings readback behind the preview") end
 $light=mode_frame($s,"light")
 if deep_eq($dark,$light) then raise("MODE","The new model must invalidate the old palette") end
@@ -108,4 +109,33 @@ $light=mode_frame($s,"light")
 -- The generic settings write path projects the queued value into both too.
 $s.queue_changes={"appearance.mode":"dark"}
 if deep_eq($light,mode_frame($s,"dark")) then raise("MODE","A queued mode must invalidate the old palette") end
+$queued=$pending
+$queued.look=$look.edit($queued.look,{mode:"auto"})
+$queued.inflight_changes={"appearance.mode":"light"}
+$queued.queue_changes={"appearance.mode":"dark"}
+mode_frame($queued,"dark")
+$queued.queue_changes={}
+mode_frame($queued,"light")
+for $failure in [{rc:10,answer:{status:"invalid",message:"refused"}},
+                 {rc:10,answer:{status:"conflict"}},
+                 {rc:20,answer:{message:"timeout"}}]
+  $failed=$pending
+  $failed.look=$look.finished($failed.look,$failure.rc,$failure.answer)
+  mode_frame($failed,"dark")
+  if $failure.rc==20 then
+    $failed.look=$look.prepare($failed.look,$failed.binding,false)
+    if $failed.look.job.command!="settings.status" then raise("MODE","Timeout must still recover the receipt") end
+    $failed.look=$look.finished($failed.look,0,{status:"unknown_operation"})
+    mode_frame($failed,"dark")
+    $failed.look=$look.observe($failed.look,{incarnation:"inc",revision:"1",values:$failed.values})
+    if $failed.look.sent!=nil then raise("MODE","Unconfirmed write must clear the sent mode") end
+    mode_frame($failed,"dark")
+  elif $failed.look.sent!=nil then raise("MODE","Refused write must clear the sent mode") end
+end
+$s.queue_changes={}
+$s.values["appearance.mode"]="dark"
+mode_frame($s,"dark")
+$unloaded=$c.initial("example")
+$unloaded.values["appearance.mode"]="dark"
+if $c.framed($unloaded).theme_values["appearance.mode"]!="dark" then raise("MODE","Use the snapshot before describe loads") end
 print("prefs appearance: mode selection and palette inputs share every model update")

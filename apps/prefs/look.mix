@@ -90,11 +90,15 @@ end
 fn preview_mode($s)
   $key=$paths.mode
   $l=$s.look ?? {}
-  if has_key($l.edited ?? {},"mode") or has_key(($l.sent ?? {}).axes ?? {},"mode") then return shown($l).mode end
-  $default=definition($s.catalog,"mode").default
-  if has_key($s.queue_changes ?? {},$key) then return $s.queue_changes[$key] ?? $default end
-  if has_key($s.inflight_changes ?? {},$key) then return $s.inflight_changes[$key] ?? $default end
-  return ($l.current ?? {}).mode ?? $s.values[$key] ?? $default
+  if has_key($s.queue_changes ?? {},$key) then return $s.queue_changes[$key] ?? definition($s.catalog,"mode").default end
+  if has_key($s.inflight_changes ?? {},$key) then return $s.inflight_changes[$key] ?? definition($s.catalog,"mode").default end
+  -- Keep unresolved writes for receipt recovery and held drafts for Apply.
+  -- Project the snapshot while either needs a decision or confirmation.
+  if $l.uncertain==nil and not $l.confirm and not $l.hold and len($l.conflicts ?? [])==0 and (not $l.syncing or $l.sent!=nil) then
+    $pending=($l.edited ?? {}).mode ?? (($l.sent ?? {}).axes ?? {}).mode
+    if $pending!=nil then return $pending end
+  end
+  return $s.values[$key] ?? ($l.current ?? {}).mode ?? definition($s.catalog,"mode").default
 end
 fn preview_values($s)
   $values=$s.values
