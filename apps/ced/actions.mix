@@ -5,7 +5,6 @@ fn text_light($s)
   return $s.text_light ?? $s.look.values["ced.editor.light"] ?? false
 end
 fn ui_action($s,$id,$origin)
-  if not contains(["file.open","file.save_as"],$id) then return do_action($s,$id,{},nil,nil,nil,$origin).state end
   try
     return do_action($s,$id,{},nil,nil,nil,$origin).state
   catch $message,$error
@@ -83,10 +82,12 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif contains(["file.save","file.save_as","file.reload","file.close","edit.undo","edit.redo","edit.undo_any","edit.undo_other"],$id) then
     if not $has then raise("NOT_FOUND","No tab is open") end
     if $id=="file.close" and not ($a.save ?? false) then
-      $a.prompt=$who==nil;$s=$ced_core.operation($s,"close",$a);$kind="close"
+      $a.prompt=$who==nil and not ($a.force ?? false)
+      if $a.prompt then $ced_dialogs.require_available($s) end
+      $s=$ced_core.operation($s,"close",$a);$kind="close"
     elif $id=="file.save_as" and $a.path==nil then $s=$chooser.request($s,"save",$t,$a,$who,$call);$kind="chooser"
     elif $a.path==nil and $t.path==nil and contains(["file.save","file.close"],$id) then
-      if $who!=nil then $ced_dialogs.require_available($s) end
+      $ced_dialogs.require_available($s)
       $s.save_path=$ced_dialogs.dialog_directory($s);$s.save_dialog=true;$s.save_action=$id;$s.save_document=$t.document
       $kind="dialog";$dialog="save_dialog"
     else
@@ -122,7 +123,7 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
     if not $has then raise("NOT_FOUND","No tab is open") end
     if $id=="search.goto_line" then
       if $a.line==nil then
-        if $who!=nil then $ced_dialogs.require_available($s) end
+        $ced_dialogs.require_available($s)
         $s.goto_text="";$s.goto_dialog=true;$s.goto_document=$t.document
         $kind="dialog";$dialog="goto_dialog"
       else $p={line:$a.line,col:$a.col ?? 1};$v=viu_document("select",$t.document,{anchor:$p,head:$p}) end
@@ -145,8 +146,8 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif $id=="view.mode" then $s.look.appearance.mode=if $s.look.appearance.mode=="dark" then "light" else "dark" end;$s.local_theme.mode=$s.look.appearance.mode
   elif any(["view.theme.","view.mode.","view.style.","view.decorations.","view.captions."],fn($prefix)=starts_with($id,$prefix)) then
     $parts=split($id,".");$s.local_theme[$parts[1]]=if $parts[2]=="session" then nil else $parts[2] end
-  elif $id=="help.macros" then $s.macros_open=true
-  elif starts_with($id,"help.") then $s.help=split($id,".")[1]
+  elif $id=="help.macros" then $ced_dialogs.require_available($s);$s.macros_open=true
+  elif starts_with($id,"help.") then $ced_dialogs.require_available($s);$s.help=split($id,".")[1]
   else raise("UNKNOWN_ACTION","Unknown action "..$id) end
   if $index!=nil and $index>=0 and not starts_with($id,"tabs.") and (not contains(["file.open","file.new"],$id) or $kind=="chooser") then $s.active=$original_active end
   $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($id,if $who!=nil then "bus" else $origin end,$event_params,$result)})

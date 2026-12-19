@@ -14,6 +14,7 @@ try
   write_file(path_join($dir,"core.mix"),"
 fn current($s) = $s.tabs[$s.active]
 fn refresh_tabs($s) = $s
+fn publish_ced($s) = nil
 fn queue_job($s,$kind,$payload)
   $s.serial=$s.serial+1
   $s.queue=push($s.queue,{kind:$kind,payload:$payload})
@@ -29,7 +30,7 @@ fn pump($s)
   return $mail.mail_pump($s)
 end
 ")
-  for $f in ["actions","bus","chooser","dialogs","mail","session"]
+  for $f in ["actions","bus","chooser","dialogs","mail","session","ui"]
     $source=read_file(path_join($app,$f..".mix"))
     $source=replace(replace($source,"viu_action_event(","record_action("),"viu_timer(","record_timer(")
     $source=replace($source,"monotonic()","test_time()")
@@ -47,9 +48,18 @@ end
     end
     write_file(path_join($dir,$f..".mix"),$source)
   end
+  -- Run the app's ced.key handler with the same fake host as the Bus handler.
+  $key_handler=before(after(read_file(path_join($app,"app.mix")),"on ced.key\n"),"\nend\n")
+  write_file(path_join($dir,"key.mix"),'fn key_event($state,$event)
+  $ced_actions=require("actions.mix")
+  $ced_core=require("core.mix")
+'..$key_handler.."\n  return $state\nend\n")
   $actions=require(path_join($dir,"actions.mix"))
   $bus=require(path_join($dir,"bus.mix"))
   $chooser=require(path_join($dir,"chooser.mix"))
+  $dialogs=require(path_join($dir,"dialogs.mix"))
+  $key=require(path_join($dir,"key.mix"))
+  $ui=require(path_join($dir,"ui.mix"))
   $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},actions:[{id:"file.open"},{id:"file.save_as"},{id:"file.save"}]}
   $r=$actions.do_action($s,"file.open",{})
   $job=$r.state.queue[0]
@@ -140,6 +150,39 @@ end
   verify(deep_eq($refused,$goto) and $refusal_reply.rc==10 and $refusal_reply.body.error_code=="CONFLICT" and $refusal_reply.body.message=="Finish the open dialog first","Bus Save on an untitled tab preserves the user's Go to Line dialog and text")
   $held_dialog=$bus.bus_command($untitled,$untitled_save)
   verify($held_dialog.save_dialog and deep_eq($held_dialog.dialog_call,{token:"untitled-save",field:"save_dialog"}),"Bus Save on an untitled tab holds a Save As dialog")
+  $held_dialog.save_path="/tmp/agent-draft.txt"
+  $hold_receipt=read_file($receipt)
+  $dialog=$dialogs.dialog_view($held_dialog)
+  $blocked=$held_dialog
+  for $id in ["file.save","search.goto_line"]
+    $blocked=$key.key_event($blocked,{args:{id:$id}})
+    verify($blocked.status_failure=="choose" and $blocked.status=="Failed: Finish the open dialog first","ced.key "..$id.." reports the dialog conflict")
+    verify(deep_eq($blocked.dialog_call,$held_dialog.dialog_call) and deep_eq($dialogs.dialog_view($blocked),$dialog) and not $blocked.goto_dialog,"ced.key "..$id.." preserves the held Save As dialog")
+    verify(deep_eq($blocked.waits,$held_dialog.waits) and read_file($receipt)==$hold_receipt,"ced.key "..$id.." leaves the agent's call pending")
+  end
+  $cancel={id:"save-dialog",action:"answer",value:{choice:"cancel"}}
+  $cancelled=$ui.ced_ui_intent($blocked,$cancel)
+  $cancel_receipt=json_parse(read_file($receipt))
+  verify(not $cancelled.save_dialog and $cancelled.dialog_call==nil and $cancelled.waits["untitled-save"]==nil and $cancelled.status_failure==nil,"The held dialog's Cancel closes it and clears the conflict")
+  verify($cancel_receipt.token=="untitled-save" and $cancel_receipt.rc==10 and $cancel_receipt.body.reason=="cancelled","Only the held dialog's own answer finishes the agent's call")
+  write_file($receipt,"answered")
+  $cancelled=$ui.ced_ui_intent($cancelled,$cancel)
+  verify(read_file($receipt)=="answered","A duplicate answer leaves the agent's receipt alone")
+  for $modal in [
+    {id:"macros-dialog",state:{macros_open:true},choice:"close"},
+    {id:"help-dialog",state:{help:"keys"},choice:"ok"},
+    {id:"close-dialog",state:{close_dialog:"1"},choice:"cancel"},
+    {id:"recovered-dialog",state:{recovery_open:true,recovered:[]},choice:"close"},
+    {id:"disk-dialog",state:{disk_dialog:"1"},choice:"cancel"}
+  ]
+    $blocked=$key.key_event(merge($s,$modal.state),{args:{id:"file.open"}})
+    verify($blocked.status_failure=="choose",$modal.id.." blocks the requester")
+    $closed=$ui.ced_ui_intent($blocked,{id:$modal.id,action:"answer",value:{choice:$modal.choice}})
+    verify($closed.status_failure==nil and $closed.status=="",$modal.id.." clears the conflict on close")
+  end
+  $blocked=$key.key_event(merge($s,{help:"about"}),{args:{id:"file.open"}})
+  $closed=$dialogs.dialog_apply($blocked,{answer:"done"})
+  verify($closed.help==nil and $closed.status_failure==nil and $closed.status=="","Bus Help close clears the conflict")
   $held_dialog.goto_dialog=true;$held_dialog.goto_text=$goto.goto_text
   write_file($clock,"200")
   $timed_out=$bus.call_timer($held_dialog,"untitled-save")

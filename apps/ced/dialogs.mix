@@ -34,7 +34,7 @@ fn dialog_apply($s,$a)
   if contains(keys($a),"open") then
     if $a.open!=nil then
       if not contains(["keys","about"],$a.open) then raise("ARGUMENT",$bad) end
-      if $d!=nil then raise("DIALOG_OPEN","close the open dialog first") end
+      if $d!=nil or $s.chooser!=nil or $s.macros_open then raise("DIALOG_OPEN","close the open dialog first") end
       $s.help=$a.open;return $s
     end
     if $d==nil then return $s end
@@ -46,7 +46,9 @@ fn dialog_apply($s,$a)
     for $field in ["path","text"]
       if contains(keys($a),$field) and (type($a[$field])!="string" or not contains(["open","save_as","goto"],$d.kind)) then raise("ARGUMENT",$bad) end
     end
-    if contains(["keys","about"],$d.kind) then $s.help=nil
+    if contains(["keys","about"],$d.kind) then
+      $chooser=require("chooser.mix")
+      $s.help=nil;$s=$chooser.clear_failure($s)
     elif $d.kind=="recovered" then
       $choice="close"
       if $a.answer!="done" then

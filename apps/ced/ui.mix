@@ -158,15 +158,18 @@ fn ced_ui_intent($s,$a)
   $ced_bus=require("bus.mix")
   $ced_actions=require("actions.mix")
   $ced_mail=require("mail.mix")
+  $chooser=require("chooser.mix")
   if $a.id=="problems-list" then $s=$ced_actions.do_action($s,"search.goto_line",{line:$a.value.line,col:$a.value.col ?? 1}).state
   elif $a.id=="close-dialog" then
     $i=$ced_bus.tab_index($s,{tab:to_number($s.close_dialog)});$s.close_dialog=nil
+    $s=$chooser.clear_failure($s)
     if $i>=0 and $a.value.choice!="cancel" then
       $s.active=$i
       $s=$ced_actions.do_action($s,"file.close",if $a.value.choice=="save" then {save:true} else {force:true} end).state
     end
   elif $a.id=="disk-dialog" then
     $i=$ced_bus.tab_index($s,{tab:to_number($s.disk_dialog)});$s.disk_dialog=nil
+    $s=$chooser.clear_failure($s)
     if $i>=0 and $a.value.choice=="save" then $s=$ced_actions.do_action($s,"file.save",{force:true},nil,$i).state end
   elif $a.id=="find-bar" then
     if $a.action=="edit" then $s.find=$a.value
@@ -194,10 +197,9 @@ fn ced_ui_intent($s,$a)
       else $s=$ced_session.dialog_cancel($s,$dialog) end
       $s[$dialog]=false
       if $save then $s.chooser_hint=nil end
-      $chooser=require("chooser.mix")
       $s=$chooser.clear_failure($s)
     end
-  elif $a.id=="help-dialog" then $s.help=nil
+  elif $a.id=="help-dialog" then $s.help=nil;$s=$chooser.clear_failure($s)
   elif $a.id=="recovered-dialog" then
     if $a.value.choice=="close" then $s.recovery_open=false
     else
@@ -211,8 +213,9 @@ fn ced_ui_intent($s,$a)
         $s.recovered=filter($s.recovered,fn($r)=$r.buffer!=$row.buffer);$s.recovery_open=len($s.recovered)>0
       end
     end
+    if not $s.recovery_open then $s=$chooser.clear_failure($s) end
   elif $a.id=="macros-dialog" then
-    $s.macros_open=false
+    $s.macros_open=false;$s=$chooser.clear_failure($s)
   elif $a.id=="mail-fields" then
     $t=$ced_core.current($s);$key=$t.document
     if $a.action=="edit" then $s=$ced_mail.mail_preview($s,$key,$a.value)
