@@ -582,15 +582,11 @@ impl State {
             geometry.visible_fraction = 1.0;
         }
         let mut layout = edges::panel_layout(edge, &geometry, gap, active);
-        if matches!(edge, edges::Edge::Left | edges::Edge::Right)
-            && (notes
-                || self
-                    .holds
-                    .get(&(output.into(), edge.as_str().into()))
-                    .is_some_and(|hold| hold.page.is_some()))
-        {
-            // Clear bars that sit over the usable area. A reserving bar's
-            // inset already comes from the compositor, outside these margins.
+        if matches!(edge, edges::Edge::Left | edges::Edge::Right) {
+            // Every side page starts under the top bar (and ends above the
+            // bottom one), so switching pages never moves the frame. A
+            // reserving bar's inset already comes from the compositor,
+            // outside these margins; this clears bars over the usable area.
             self.clear_overlay_bars(output, &mut layout.margin);
         }
         layout
@@ -781,6 +777,52 @@ mod notes_handover_tests {
             !presentation.input_passthrough,
             "Notes owns input while opening without a toast"
         );
+    }
+
+    #[test]
+    fn handover_panel_tracks_input_while_the_toast_is_visible() {
+        let mut panel = right_panel();
+        let mut toast = toast::tests::paired_toast(panel.state.clone());
+        let panel_ctx = egui::Context::default();
+        let toast_ctx = egui::Context::default();
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        {
+            let mut state = panel.state.lock().unwrap();
+            toast::tests::load_handover(&mut state, json!("6"));
+            assert!(state.visible_toast_cards.is_empty());
+        }
+        assert!(toast.presentation(&toast_ctx, &info).visible);
+        hold_notes(&mut panel.state.lock().unwrap(), true);
+        let presentation = panel.presentation(&panel_ctx, &info);
+        assert!(presentation.visible);
+        assert!(
+            presentation.input_passthrough,
+            "the waiting panel passes input through while the toast owns it"
+        );
+
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wake_count = wakes.clone();
+        panel.set_waker(Arc::new(move || {
+            wake_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
+        panel
+            .state
+            .lock()
+            .unwrap()
+            .store
+            .set_toast_visible("toast", false, "o_test", None)
+            .unwrap();
+        toast.presentation(&toast_ctx, &info);
+        assert!(
+            !panel.presentation(&panel_ctx, &info).input_passthrough,
+            "the waiting panel takes input as soon as the toast card drops"
+        );
+        assert!(wakes.load(std::sync::atomic::Ordering::Relaxed) > 0);
     }
 
     #[test]
