@@ -13,7 +13,7 @@ chooser_check($scene["name-row"].hidden==nil and deep_eq($scene["name-row"].chil
 chooser_check($scene["name-label"]==nil and $scene["name-cell"].hidden==nil and $scene.name.definition.properties.accessible_name=="File name" and $scene.name.hidden=='= $model.save_hidden',"no visible File name label; the field keeps its accessible name and hides in Open")
 chooser_check(deep_eq($scene.footer.children,["cancel","accept"]),"the footer contains both button controls")
 chooser_check($scene.cancel.definition=='= $model.footer[0]' and $scene.accept.definition=='= $model.footer[1]',"both buttons use the projected definitions")
-chooser_check(deep_eq($scene["location-row"].children,["places-toggle","location"]),"the Places toggle starts the path row")
+chooser_check(deep_eq($scene["location-row"].children,["places-toggle","location-cell"]) and deep_eq($scene["location-cell"].children,["location"]),"the Places toggle starts the path row")
 chooser_check($scene["places-pane"].hidden=='= $model.places_hidden',"the Places panel follows the toggle")
 chooser_check($scene["identity-pane"]==nil and $scene["summary-row"]==nil,"the identity and summary rows are gone")
 chooser_check($scene.name.definition.properties.elide=="middle" and $scene.location.definition.properties.elide=="middle","name and path fields use shared middle elision")

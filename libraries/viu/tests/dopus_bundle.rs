@@ -38,7 +38,8 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
         })
         .unwrap();
     done(&runtime, &rx);
-    runtime.event("chooser.open".into(),json!({"id":"request-test","caller":"local:test","home":fixture.path(),"profile":fixture.path(),"request":{"mode":"save","title":"Save file","accept_label":"Save","current_folder":fixture.path(),"current_name":"draft.txt","choices":[]}})).unwrap();
+    let open = json!({"id":"request-test","caller":"local:test","home":fixture.path(),"profile":fixture.path(),"request":{"mode":"save","title":"Save file","accept_label":"Save","current_folder":fixture.path(),"current_name":"draft.txt","choices":[]}});
+    runtime.event("chooser.open".into(), open.clone()).unwrap();
     let completion = done(&runtime, &rx);
     assert_eq!(completion.reply.unwrap().rc, 0);
     let model = completion.model.unwrap();
@@ -104,6 +105,8 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
         std::fs::read_to_string(fixture.path().join("places-open.conf.mix")).unwrap(),
         "false"
     );
+    runtime.event("chooser.open".into(), open).unwrap();
+    assert_eq!(done(&runtime, &rx).model.unwrap()["places_hidden"], true);
 }
 
 #[test]

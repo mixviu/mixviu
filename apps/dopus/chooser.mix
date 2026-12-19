@@ -105,7 +105,7 @@ end
 fn ch_places_default($preference)
   if $preference!=nil and is_file($preference) then
     try
-      $saved=data_parse(read_file($preference))
+      $saved=json_parse(read_file($preference))
       if type($saved)=="bool" then return $saved end
     catch $message end
   end
@@ -163,7 +163,7 @@ on chooser.call
         $candidate.places_open=not $candidate.places_open
         if $candidate.places_preference!=nil then
           viu_private_directory(dirname($candidate.places_preference))
-          viu_atomic_replace($candidate.places_preference,data_encode($candidate.places_open))
+          viu_atomic_replace($candidate.places_preference,json_encode($candidate.places_open))
         end
       elif $id=="places" then
         $i=to_number($v.key)
