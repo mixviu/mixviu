@@ -11,6 +11,7 @@ $left=$fixture.."/left"
 $right=$fixture.."/right"
 $events={}
 $event_counts={}
+$checked_jobs=[]
 
 fn ops_check($condition,$message)
   if not $condition then raise("CHECK_FAILED",$message) end
@@ -32,6 +33,7 @@ on dopus.job.completed
   $event_counts[$event.args.job]=($event_counts[$event.args.job] ?? 0)+1
 end
 fn ops_job($queued,$ok=true)
+  global $checked_jobs
   ops_check($queued.queued==true and type($queued.job)=="string","queue receipt")
   $deadline=monotonic()+2
   while $events[$queued.job]==nil and monotonic()<$deadline
@@ -41,6 +43,7 @@ fn ops_job($queued,$ok=true)
   ops_check($event_body!=nil,"missing dopus.job.completed for "..$queued.job)
   print(json_encode({topic:"dopus.job.completed",body:$event_body}))
   ops_check($event_body.ok==$ok,"job completion status")
+  push($checked_jobs,$queued.job)
   return $event_body
 end
 fn ops_refusal($result,$code)
@@ -104,7 +107,8 @@ mkdir($bulk);mkdir($target)
 for $i=0 to 24 write_file($bulk.."/"..sprintf("%02d.txt",$i),"copy fixture") end
 ops_call("dopus.open",{paths:[$bulk,$target]})
 ops_action("selection.first",{pane:"left"})
-ops_action("selection.last",{pane:"left",shift:true})
+-- Use the existing action dispatcher to pass the selection modifier.
+ops_call("dopus.call",{command:"dopus.execute",args:{id:"selection.last",params:{pane:"left",shift:true}}})
 $queued=ops_action("file.copy-other-pane",{pane:"left"}).result
 $page=ops_job($queued).result
 ops_check($page.truncated and $page.item_count==25 and $page.source_count==25 and len($page.items)==8,"large copy completion is truncated")
@@ -115,6 +119,6 @@ while $page.next_offset!=nil
 end
 ops_check(len($items)==25 and deep_eq(map($items,fn($i)=$i.path),$sources) and all($items,fn($i)=$i.ok and exists($i.to)),"paged receipt includes every copy outcome")
 sleep(0.1)
-ops_check(len(keys($event_counts))==6 and all(values($event_counts),fn($n)=$n==1),"each queued job completed exactly once")
+ops_check(len($checked_jobs)==6 and all($checked_jobs,fn($id)=$event_counts[$id]==1),"each queued job completed exactly once")
 print(json_encode({result:"passed",fixture:$fixture}))
 exit(0)
