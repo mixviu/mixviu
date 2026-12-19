@@ -8,6 +8,7 @@ $config=require("config.mix")
 $files=require("core.mix")
 $names=require("lib/name.mix")
 $model=require("chooser-model.mix")
+$places=require("places.mix")
 fn ch_rows($s,$folder,$depth,$remaining)
   if $depth>64 then raise("SCAN_BUDGET","Chooser pane scan depth budget exceeded") end
   $scan=viu_files("scan",{folder:$folder,hidden:$s.hidden,filter:$s.request.current_filter,directories_only:$s.request.directory or $s.request.mode=="save_files",work_budget:$remaining})
@@ -44,6 +45,14 @@ end
 fn ch_go($s,$folder,$remember=true)
   if $remember and $s.folder!=viu_files("uri",{path:$folder}) then $s.back=concat($s.back ?? [],[$s.folder]);$s.forward=[] end
   $s.folder=viu_files("uri",{path:$folder});$s.location=viu_files("display-path",{path:$s.folder});$s.selected=[];$s.anchor=nil;$s.cursor=nil;return ch_scan($s)
+end
+fn ch_place_intent($s,$intent)
+  if $intent.action=="select" then
+    for $i=0 to len($s.places)-1
+      if $intent.value.key==$places.dp_place_key($i) then return ch_go($s,$s.places[$i].path) end
+    end
+  end
+  raise("INVALID_ARGUMENT","Unknown place selection")
 end
 fn ch_key($s,$a)
   if $a.ctrl and $a.key=="R" then return ch_scan($s) end
@@ -166,9 +175,7 @@ on chooser.call
           viu_atomic_replace($candidate.places_preference,json_encode($candidate.places_open))
         end
       elif $id=="places" then
-        $i=to_number($v.key)
-        if $i<0 or $i>=len($candidate.places) then raise("INVALID_ARGUMENT","Unknown place") end
-        $candidate=ch_go($candidate,$candidate.places[$i].path)
+        $candidate=ch_place_intent($candidate,$a)
       elif $id=="location" then
         if $action=="submit" then $candidate=ch_go($candidate,$v)
         elif $action=="set" then $candidate.location=$v

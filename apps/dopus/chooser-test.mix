@@ -1,4 +1,12 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Standalone fixture for the host file operations used by Place navigation.
+$viu_files=fn($op,$a)
+  if $op=="uri" then return "file://"..$a.path end
+  if $op=="display-path" then return slice($a.path,len("file://")) end
+  if $op=="scan" then return {rows:[],work:0} end
+  raise("TEST_BINDING","Unexpected file operation: "..$op)
+end
+include "chooser.mix"
 $chooser=require("chooser-model.mix")
 $source=read_file(path_join(dirname(script_path()),"chooser.scene.mix"))
 $scene=data_parse(before(after($source,"```mix\n"),"\n```"))
@@ -6,6 +14,15 @@ $scene=data_parse(before(after($source,"```mix\n"),"\n```"))
 fn chooser_check($ok,$message)
   if not $ok then raise("CHECK_FAILED",$message) end
 end
+
+$state={id:"test",folder:"file:///home/user",places:[{name:"Home",path:"/home/user"},{name:"Filesystem",path:"/"}],rows:[],selected:[],expanded:{},sort:"name",ascending:true,error:"",caller:"local:portald",form:{open:false},request:{mode:"open",accept_label:"Open",title:"Open",choices:[]}}
+$model=$chooser.ch_project($state)
+chooser_check($model.values.places.rows[0].selected and not $model.values.places.rows[1].selected,"Places highlights the current folder")
+-- navigation-list emits a select intent whose value carries the row key.
+$state=ch_place_intent($state,{id:"places",action:"select",value:{key:"place.1"}})
+chooser_check($state.folder=="file:///" and $state.location=="/","a Places click changes the folder and Path")
+$model=$chooser.ch_project($state)
+chooser_check(not $model.values.places.rows[0].selected and $model.values.places.rows[1].selected,"Places highlight follows navigation")
 
 chooser_check(not has_key($scene,"buttons-pane"),"the separate button pane is gone")
 chooser_check($scene["controls-scroll"].children[0]=="name-row","the name row precedes the options")
@@ -39,3 +56,4 @@ for $mode in ["save","open"]
   chooser_check($model.frame.accessible_description==$model.frame.title_tooltip,"the window description keeps the same caller and claim")
 end
 print("chooser checks passed")
+exit(0)
