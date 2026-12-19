@@ -136,10 +136,15 @@ impl Authority {
         });
         let mut answer = match request.view {
             View::Values => {
+                if request.prefix.is_none() && request.keys.is_none() && request.prefixes.is_none()
+                {
+                    tracing::debug!(profile = %self.accepted.binding.profile, "unselected settings.get");
+                }
                 let values = topics::view_values(
                     &self.accepted.values,
                     request.prefix.as_deref(),
                     request.keys.as_deref(),
+                    request.prefixes.as_deref(),
                 )
                 .map_err(|d| json!({"status":"validation_failed","diagnostics":d}))?;
                 // A prefix's stamp, for prefs' local conflict check (§5.2).
@@ -149,6 +154,11 @@ impl Authority {
                     .and_then(topics::prefix_of)
                     .and_then(|p| self.board.changed_at_of(p));
                 let mut answer = json!({"values": values, "resolved": self.resolved()});
+                if request.prefixes.is_some()
+                    || (request.keys.is_some() && request.prefix.is_none())
+                {
+                    answer["resolved"]["source_digest"] = json!(self.snapshot.source_digest);
+                }
                 if let Some(at) = changed_at {
                     answer["changed_at"] = json!(at);
                 }
@@ -269,6 +279,45 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn mirror_jump_with_equal_values_stages_a_fence_only_delta() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = settings::Binding {
+            instance: "fixture".into(),
+            profile: "default".into(),
+        };
+        let (store, accepted) =
+            Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
+        let prev = accepted.revision;
+        let mut mirror =
+            Authority::mirror(&crate::mirror::Cache::of(&accepted, "source").unwrap()).unwrap();
+        let mut authority = Authority::new(store, accepted).unwrap();
+        for enabled in [true, false] {
+            authority
+                .apply(settings::ApplyRequest {
+                    binding: binding.clone(),
+                    expected_incarnation: authority.accepted.incarnation.clone(),
+                    expected_revision: authority.accepted.revision,
+                    operation_id: format!("clock-seconds-{enabled}"),
+                    changes: BTreeMap::from([("time.applet.show_seconds".into(), json!(enabled))]),
+                    reset: vec![],
+                    request_digest: None,
+                })
+                .unwrap();
+        }
+        let latest = crate::mirror::Cache::of(&authority.accepted, "source").unwrap();
+        mirror
+            .adopt(&latest, &authority.board.changed_at())
+            .unwrap();
+        assert_eq!(
+            json!(mirror.delta.take().unwrap()),
+            json!({
+                "schema": 1, "binding": binding, "incarnation": latest.incarnation,
+                "prev": prev, "revision": Revision(prev.0 + 2), "changed": {}
+            })
+        );
+    }
 
     #[test]
     fn tint_writes_validate_invalidate_palette_and_reset_exactly() {
