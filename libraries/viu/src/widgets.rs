@@ -809,7 +809,11 @@ impl Widget {
             return vec!["command", "close"];
         }
         if self.kind == "document-tabs" {
-            return vec!["select", "close"];
+            let mut actions = vec!["select", "close", "command"];
+            if self.initial["add"] == true {
+                actions.push("add");
+            }
+            return actions;
         }
         if self.kind == "header-form" {
             return vec![
@@ -922,6 +926,9 @@ impl Widget {
             return Err("unsupported widget action".into());
         }
         if self.kind == "search-bar" && action == "submit" {
+            return crate::editor_controls::admit(&self.kind, &self.initial, action, value);
+        }
+        if self.kind == "document-tabs" && action == "add" {
             return crate::editor_controls::admit(&self.kind, &self.initial, action, value);
         }
         if matches!(self.kind.as_str(), "field" | "multiline" | "editor")
