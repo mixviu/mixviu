@@ -1203,14 +1203,12 @@ impl Terminal {
                 .filter(|start| now.saturating_duration_since(*start) >= Duration::from_millis(300))
                 .map(|_| "Attaching Bus session…")
         } else {
-            self.launch_notice.as_deref().map(|reason| {
-                // Keyed to the actor's own reason, so the two cannot drift.
-                if reason == super::session_actor::NO_LAUNCH_PRESENCE {
-                    "waiting for first input…"
-                } else {
-                    "no Bus session"
-                }
-            })
+            // A pane waiting for its first input is not a fault: no mark
+            // (Mark, 2026-12-19). Keyed to the actor's own reason.
+            self.launch_notice
+                .as_deref()
+                .filter(|reason| *reason != super::session_actor::NO_LAUNCH_PRESENCE)
+                .map(|_| "no Bus session")
         }
     }
 

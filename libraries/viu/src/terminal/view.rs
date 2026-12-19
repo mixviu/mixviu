@@ -523,7 +523,7 @@ mod tests {
             (
                 15000,
                 Some(super::super::session_actor::NO_LAUNCH_PRESENCE),
-                Some("waiting for first input…"),
+                None,
             ),
         ] {
             if let Some(reason) = fallback {
