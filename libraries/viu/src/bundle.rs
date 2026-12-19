@@ -547,7 +547,7 @@ mod tests {
             serde_json::json!({"settings":{"keys":"email.accounts"}}),
             serde_json::json!({"settings":{"keys":[42]}}),
             serde_json::json!({"settings":{"keys":[""]}}),
-            serde_json::json!({"settings":{"keys":["system.uptime"]}}),
+            serde_json::json!({"settings":{"keys":["system.hostname"]}}),
             serde_json::json!({"settings":{"keys":vec!["email.accounts"; 65]}}),
             serde_json::json!({"settings":{"prefixes":["terminal.*"]}}),
             serde_json::json!({"settings":{"prefixes":["."]}}),
@@ -559,7 +559,7 @@ mod tests {
                 serde_json::json!({"host":host}).to_string(),
             )
             .unwrap();
-            assert!(Bundle::load(dir.path(), &[]).is_err());
+            assert!(Bundle::load(dir.path(), &[]).is_err(), "{host}");
         }
     }
 
