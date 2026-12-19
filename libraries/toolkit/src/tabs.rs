@@ -604,12 +604,14 @@ fn doc_tab(
         } else {
             (rect, rect.expand(hairline))
         };
-        painter.with_clip_rect(clip.intersect(painter.clip_rect())).rect_stroke(
-            outline,
-            corner,
-            Stroke::new(hairline, p.accent_border),
-            StrokeKind::Inside,
-        );
+        painter
+            .with_clip_rect(clip.intersect(painter.clip_rect()))
+            .rect_stroke(
+                outline,
+                corner,
+                Stroke::new(hairline, p.accent_border),
+                StrokeKind::Inside,
+            );
     } else if hovered {
         let alpha = if pro {
             crate::chrome::Chrome::of(ui.ctx())
