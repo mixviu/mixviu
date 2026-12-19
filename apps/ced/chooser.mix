@@ -29,11 +29,12 @@ fn local_path($uri)
   return $path
 end
 
-fn finish_error($s,$pending,$message,$reason)
+fn finish_error($s,$pending,$message,$reason,$mail_document=nil)
   $bus=require("bus.mix")
   if $reason!="cancelled" then
     $s.status="Failed: "..$message
-    $s.status_failure=if $reason=="dialog_open" then "dialog_busy" else "choose" end
+    $s.status_failure=if $reason=="dialog_open" then "dialog_busy" elif $mail_document!=nil then "conflict" else "choose" end
+    $s.mail_conflict_document=$mail_document
   end
   if $pending.call!=nil and $s.waits[$pending.call]!=nil then
     $s=$bus.finish_call($s,$pending.call,10,{error_code:"CONFLICT",message:$message,reason:$reason})
@@ -121,8 +122,9 @@ fn chosen($s,$outcome)
     $out=$actions.do_action($s,"file.save_as",merge($pending.args,{path:$paths[0]}),$pending.caller,$index,$pending.call)
     $out.target=to_number($pending.document)
     return $session.dialog_complete($out.state,$out,$pending.call)
-  catch $message
-    return finish_error($s,$pending,$message,"save_failed")
+  catch $message,$error
+    $mail_document=if $error.code=="CONFLICT" then $error.details?.mail_document else nil end
+    return finish_error($s,$pending,$message,"save_failed",$mail_document)
   end
 end
 

@@ -10,8 +10,8 @@ fn ui_action($s,$id,$origin)
   catch $message,$error
     if $error.code!="CONFLICT" then raise($error.code,$message) end
     $s.status="Failed: "..$message
-    $s.status_failure=if $error.details?.reason=="dialog_busy" then "dialog_busy" else "conflict" end
     $s.mail_conflict_document=$error.details?.mail_document
+    $s.status_failure=if $error.details?.reason=="dialog_busy" then "dialog_busy" elif $s.mail_conflict_document!=nil then "conflict" else "action_conflict" end
     return $s
   end
 end

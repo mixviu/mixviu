@@ -231,6 +231,24 @@ end
   $refusal_reply=json_parse(read_file($reply_file))
   verify(deep_eq($refused,$saving) and $refusal_reply.rc==10 and $refusal_reply.body.error_code=="CONFLICT" and $refusal_reply.body.message=="A mail save or Send is already in flight","Bus Save As refuses the request immediately")
   verify(read_file(path_join($dir,"timer.json"))==$timer_before,"Refused Save As leaves the requester timer untouched")
+  $agent_save={command:"ced.execute",args:{id:"file.save"},headers:{"viu-call":"agent-save"}}
+  for $held_pick in [false,true]
+    $request=if $held_pick then $bus.bus_command($draft,$save_call) else $key.key_event($draft,{args:{id:"file.save_as"}}) end
+    $pending_save=$bus.bus_command($request,$agent_save)
+    $mail_job=filter($pending_save.queue,fn($j)=$j.kind=="mail-save")[0]
+    $pick={request:"mail-conflict",correlation:$request.chooser.body.correlation,response:0,uris:["file:///tmp/other-draft.md"]}
+    $blocked=$chooser.chosen($pending_save,$pick)
+    verify($blocked.chooser==nil and $blocked.status_failure=="conflict" and $blocked.mail_conflict_document=="1" and $blocked.status==$mail_busy.status,"Picking a path during a mail save reports the document's conflict")
+    if $held_pick then
+      $pick_reply=json_parse(read_file($receipt))
+      verify($blocked.waits["save-call"]==nil and $pick_reply.token=="save-call" and $pick_reply.rc==10 and $pick_reply.body.error_code=="CONFLICT" and $pick_reply.body.reason=="save_failed","The held Save As keeps its save-failed conflict reply")
+    end
+    $done=$mail.mail_completed($blocked,$mail_job,$save_ok)
+    verify($done.waits["agent-save"]==nil and $done.status_failure==nil and $done.mail_conflict_document==nil and $done.status=="","The agent's mail save clears the conflict from the requester pick")
+  end
+  $reload=$actions.ui_action($saving,"file.reload","menu")
+  $done=$mail.mail_completed($reload,$in_flight,$save_ok)
+  verify($done.status_failure=="action_conflict" and $done.mail_conflict_document==nil and $done.status=="Failed: Close and reopen this mail document to reload it","A mail save preserves the reload instruction")
   $held_dialog.goto_dialog=true;$held_dialog.goto_text=$goto.goto_text
   write_file($clock,"200")
   $timed_out=$bus.call_timer($held_dialog,"untitled-save")
