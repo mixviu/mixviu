@@ -54,6 +54,11 @@ pub struct Capture {
     offset: [f64; 2],
 }
 impl SceneMotion {
+    /// Current entrance opacity, including inherited fades.
+    pub fn opacity(&self, key: &str) -> f64 {
+        self.nodes.get(key).map_or(1.0, |node| node.opacity)
+    }
+
     /// A laid-out node outside its paint viewport is still present. Do not
     /// turn scrolling into an exit, or retain a stale visible image for it.
     pub fn keep_unpainted(&mut self, key: &str) {

@@ -992,10 +992,12 @@
   },
   "shell.scene.layout": {
     "params": {
-      "scene?": "string"
+      "scene": "string",
+      "output?": "string",
+      "nodes?": "string[]"
     },
-    "reply": "rc10 {error_code:SCENE_NOT_RENDERED,message:string}; no successful reply today",
-    "source": "engines/viu/src/runtime.rs:1000"
+    "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>,page?:string,opacity?:number}. Rect is {x,y,width,height,hidden?:true} in output-local logical pixels. Multiply by scale for physical pixels. nodes filters node maps; row boxes remain. Hidden nodes have zero-size boxes. rc10 SCENE_NOT_RENDERED includes scene, message and hint.",
+    "source": "engines/viu/src/runtime/readback.rs"
   },
   "shell.scenes.list": {
     "params": {

@@ -57,10 +57,10 @@ impl LayerProgram for ToastProgram {
     fn presentation(&mut self, ctx: &egui::Context, info: &SurfaceInfo) -> LayerPresentation {
         let output = info.output.as_deref().unwrap_or("default");
         let mut state = self.state.lock().unwrap();
-        state
-            .contexts
-            .insert((output.into(), "toast".into()), ctx.clone());
+        let key = (output.into(), "toast".into());
+        state.contexts.entry(key.clone()).or_insert_with(|| ctx.clone());
         let candidate = content(&state, output);
+        state.layouts.visibility(&key, candidate.as_ref().map(|(name, _, _, _)| name.as_str()));
         LayerPresentation {
             visible: candidate.is_some(),
             exclusive_zone: Some(-1),
@@ -80,6 +80,7 @@ impl LayerProgram for ToastProgram {
             )
         };
         let Some((name, content, _, _)) = candidate else {
+            self.views.remove(&output);
             return;
         };
         let entry = self.views.entry(output.clone()).or_insert_with(|| {
@@ -102,7 +103,18 @@ impl LayerProgram for ToastProgram {
             entry.2 = look_revision;
         }
         let mut messages = Vec::new();
-        entry.1.show(ui, &mut messages);
+        readback::paint(
+            &self.state,
+            (output.clone(), "toast".into()),
+            &name,
+            &mut entry.1,
+            ui,
+            &mut messages,
+            (info, || {
+                let size = self.state.lock().unwrap().output_geometry(&output)?;
+                Some(egui::vec2(size.width() - info.width as f32 - MARGIN as f32, MARGIN as f32))
+            }),
+        );
         if let Some(error) = self.state.lock().unwrap().errors.get(&name) {
             if crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor")) {
                 let _ = self.send.send(Outgoing::Fire(
@@ -123,13 +135,19 @@ impl LayerProgram for ToastProgram {
         }
     }
     fn presented(&mut self, info: &SurfaceInfo) {
-        if let Some((name, view, _)) = self.views.get(info.output.as_deref().unwrap_or("default")) {
+        let output = info.output.as_deref().unwrap_or("default");
+        if let Some((name, view, _)) = self.views.get(output) {
+            self.state.lock().unwrap().layouts.presented((output.into(), "toast".into()), name);
             let _ = self.send.send(Outgoing::Presented(
                 name.clone(),
                 info.output.clone().unwrap_or_default(),
                 view.revision(),
             ));
         }
+    }
+    fn paint_skipped(&mut self, info: &SurfaceInfo) {
+        let output = info.output.as_deref().unwrap_or("default");
+        self.state.lock().unwrap().layouts.skipped(&(output.into(), "toast".into()));
     }
     fn frame(&mut self, info: &SurfaceInfo, time: u32) {
         if let Some((name, _, _)) = self.views.get(info.output.as_deref().unwrap_or("default")) {
@@ -138,11 +156,10 @@ impl LayerProgram for ToastProgram {
     }
     fn removed(&mut self, _: &egui::Context, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
-        self.state
-            .lock()
-            .unwrap()
-            .contexts
-            .remove(&(output.into(), "toast".into()));
+        let key = (output.into(), "toast".into());
+        let mut state = self.state.lock().unwrap();
+        state.contexts.remove(&key);
+        state.layouts.visibility(&key, None);
         self.views.remove(output);
     }
 }

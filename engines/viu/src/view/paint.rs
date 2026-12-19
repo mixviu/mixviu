@@ -247,7 +247,12 @@ fn routed(
     Some(SceneMessage::Event(route.citizen.clone(), command, body))
 }
 /// Paint the whole scene and collect its interactions.
-pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessage>) {
+pub(crate) fn paint(
+    scene: &mut SceneUi,
+    ui: &mut Ui,
+    emit: &mut Vec<SceneMessage>,
+    mut readback: Option<&mut super::readback::Readback>,
+) {
     let mut motion = std::mem::take(&mut scene.motion);
     motion.begin(ui);
     let full = ui.max_rect();
@@ -428,8 +433,13 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 }
             }
             motion.painted(ui, capture, rect);
+            if let Some(readback) = readback.as_deref_mut() {
+                let transform = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+                readback.record(item, rect, clip, transform);
+            }
             continue;
         }
+        let mut draw_rect = rect;
         let start = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
         (|| {
             match node.family.as_str() {
@@ -665,7 +675,8 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             90.0,
                             motion_enabled,
                         );
-                        rect.translate(vec2(0.0, travel))
+                        draw_rect = rect.translate(vec2(0.0, travel));
+                        draw_rect
                     } else {
                         rect
                     };
@@ -860,6 +871,14 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             motion_enabled,
         );
         motion.painted(ui, capture, rect);
+        if let Some(readback) = readback.as_deref_mut() {
+            let transform = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+            readback.record(item, draw_rect, clip, transform);
+            if item.source == Source::Tree && item.id == "root" {
+                let opacity = opacity * motion.opacity(&item.key);
+                readback.opacity = (opacity != 1.0).then_some(opacity);
+            }
+        }
         if item.source == Source::Tree
             && let Some(r) = scene.layout.nodes.get_mut(&item.id)
         {

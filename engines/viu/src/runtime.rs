@@ -5,6 +5,7 @@
 mod corner_tests;
 mod mode;
 mod order;
+mod readback;
 mod snapshot;
 #[cfg(test)]
 mod tip_placement_tests;
@@ -213,6 +214,7 @@ struct State {
     panels: BTreeMap<Key, PanelStateMachine>,
     panel_fits: BTreeMap<Key, PanelFit>,
     contexts: BTreeMap<Key, egui::Context>,
+    layouts: readback::Layouts,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
     started: Instant,
     look: Option<Arc<appearance::Look>>,
@@ -291,6 +293,7 @@ impl State {
             panels: BTreeMap::new(),
             panel_fits: BTreeMap::new(),
             contexts: BTreeMap::new(),
+            layouts: Default::default(),
             wakes: Vec::new(),
             started: Instant::now(),
             look: None,
@@ -610,7 +613,7 @@ impl LayerProgram for Program {
         let output = info.output.as_deref().unwrap_or("default");
         let mut state = self.state.lock().unwrap();
         let key = (output.into(), self.edge.clone());
-        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key.clone()) {
             entry.insert(ctx.clone());
             let _ = self
                 .send
@@ -670,11 +673,15 @@ impl LayerProgram for Program {
             state.bar_inset(output, edge, false)
         };
         let now = state.started.elapsed();
-        state.fit_panel(output, &self.edge, content.map(|(name, _)| name), minimum);
+        state.fit_panel(output, &self.edge, content.as_ref().map(|(name, _)| name.clone()), minimum);
         let model = state.panel(output, &self.edge);
         let before = model.snapshot().mode;
         let _ = model.tick(now);
         let snap = model.snapshot();
+        state.layouts.visibility(
+            &key,
+            content.as_ref().filter(|_| snap.mapped).map(|(name, _)| name.as_str()),
+        );
         let mode_changed = before != snap.mode;
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
@@ -777,6 +784,7 @@ impl LayerProgram for Program {
             )
         };
         let Some((name, content)) = content else {
+            self.last.remove(&output);
             return;
         };
         let entry = self.views.entry(output.clone()).or_insert_with(|| {
@@ -820,7 +828,15 @@ impl LayerProgram for Program {
         let mut close = false;
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
-        entry.1.show(&mut content_ui, &mut messages);
+        readback::paint(
+            &self.state,
+            (output.clone(), self.edge.clone()),
+            &name,
+            &mut entry.1,
+            &mut content_ui,
+            &mut messages,
+            (info, || ui.ctx().data(|data| data.get_temp(menu_origin_id()))),
+        );
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
         {
@@ -890,6 +906,7 @@ impl LayerProgram for Program {
     fn presented(&mut self, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
         if let Some((name, revision)) = self.last.get(output) {
+            self.state.lock().unwrap().layouts.presented((output.into(), self.edge.clone()), name);
             let _ = self
                 .send
                 .send(Outgoing::Presented(name.clone(), output.into(), *revision));
@@ -903,6 +920,10 @@ impl LayerProgram for Program {
                 self.cold = true;
             }
         }
+    }
+    fn paint_skipped(&mut self, info: &SurfaceInfo) {
+        let output = info.output.as_deref().unwrap_or("default");
+        self.state.lock().unwrap().layouts.skipped(&(output.into(), self.edge.clone()));
     }
     fn frame(&mut self, info: &SurfaceInfo, time_ms: u32) {
         let output = info.output.as_deref().unwrap_or("default");
@@ -921,11 +942,10 @@ impl LayerProgram for Program {
     }
     fn removed(&mut self, _: &egui::Context, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
-        self.state
-            .lock()
-            .unwrap()
-            .contexts
-            .remove(&(output.into(), self.edge.clone()));
+        let key = (output.into(), self.edge.clone());
+        let mut state = self.state.lock().unwrap();
+        state.contexts.remove(&key);
+        state.layouts.visibility(&key, None);
         self.views.remove(output);
         self.last.remove(output);
     }
@@ -1885,6 +1905,19 @@ async fn worker_connected(
                     continue;
                 }
                 let args=serde_json::from_str::<Value>(&command.body).unwrap_or_else(|_|command.args.clone());
+                if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::Layout)
+                    && command.header("broker_origin") != Some("mesh")
+                {
+                    if command.id.is_some() {
+                        let state = state.clone();
+                        let client = client.clone();
+                        tokio::spawn(async move {
+                            let (rc, body) = readback::query(&state, &args).await;
+                            let _ = client.respond_parts(command.generation, &command.from, &command.command, command.id.as_deref(), rc, &body.to_string()).await;
+                        });
+                    }
+                    continue;
+                }
                 let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
                 } else { dispatch(&state,&service,&command,&args) };
@@ -2023,7 +2056,10 @@ fn dispatch(
         }
         // Presentation can register a context while holding its lock.
         // Release the host lock before reading any context data.
-        let contexts = state.lock().unwrap().contexts.clone();
+        let (contexts, layout_captures) = {
+            let state = state.lock().unwrap();
+            (state.contexts.clone(), state.layouts.captures)
+        };
         let surfaces: Vec<_> = contexts
             .iter()
             .filter(|((output, _), _)| args["output"].as_str().is_none_or(|o| o == output))
@@ -2036,7 +2072,7 @@ fn dispatch(
             .collect();
         return (
             0,
-            json!({"available":!surfaces.is_empty(),"surfaces":surfaces}),
+            json!({"available":!surfaces.is_empty(),"surfaces":surfaces,"layout_captures":layout_captures}),
         );
     }
     let mut shared = state.lock().unwrap();
@@ -2337,12 +2373,7 @@ fn dispatch_inner(
             Ok(()) => json!({"armed":true}),
             Err(error) => return (10, error),
         },
-        SceneCommand::Layout => {
-            return (
-                10,
-                json!({"error_code":"SCENE_NOT_RENDERED","message":"Client layout readback is pending"}),
-            );
-        }
+        SceneCommand::Layout => unreachable!("layout queries are answered after a presented frame"),
         SceneCommand::ToastShow | SceneCommand::ToastHide => {
             let name = args["scene"].as_str().unwrap_or_default();
             let visible = kind == SceneCommand::ToastShow;
