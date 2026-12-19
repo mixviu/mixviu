@@ -862,7 +862,14 @@ on bus.connected
   $state.connected=true;$state=$panel.refresh($state);$state=hint_prefs($state)
 end
 on scenes.changed
-  $state=$panel.hint($state)
+  $change=$event.args ?? {}
+  if $event.headers.gap=="true" or $change.delta!=true then
+    $state=$panel.hint($state)
+  else
+    $before=$state.panel
+    $state=$panel.delta($state,$change)
+    if not deep_eq($before,$state.panel) then publish_prefs($state) end
+  end
 end
 on bus.disconnected
   $state.connected=false;$state.stale=true;$state.needs_read=true;publish_prefs($state)

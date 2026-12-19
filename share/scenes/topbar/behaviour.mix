@@ -23,16 +23,16 @@ $OPEN = {}
 -- Selection follows the loader's inventory, including closes from elsewhere.
 fn apply_popup_inventory($inventory)
   global $OPEN
-  if type($inventory) != "map" or type($inventory.scenes) != "list" then return false end
-  $next = {}
-  for $row in $inventory.scenes
-    if type($row) == "map" and $row.open == true and contains(values($POPUPS), $row.name) then $next[$row.name] = true end
+  if type($inventory) != "map" or ($inventory.delta != true and type($inventory.scenes) != "list") then return false end
+  for $name in values($POPUPS)
+    $open = $r.popup_open($inventory, $name)
+    if $open == true then $OPEN[$name] = true end
+    if $open == false then $OPEN = delete($OPEN,$name) end
   end
-  $OPEN = $next
   return true
 end
 fn sync_popup_inventory()
-  $out = $r.call($ctx.loader, "scenes.list", {})
+  $out = $r.call($ctx.loader, "scenes.list", {names:values($POPUPS),fields:["open"]})
   if $out.ok then apply_popup_inventory($out.value) end
 end
 fn popup_selection($model)
@@ -313,7 +313,7 @@ end
 
 on scenes.changed
   $before = $OPEN
-  if not apply_popup_inventory($r.event_args($event)) then sync_popup_inventory() end
+  if $event.headers.gap == "true" or not apply_popup_inventory($r.event_args($event)) then sync_popup_inventory() end
   if not deep_eq($before, $OPEN) then push_model() end
 end
 
@@ -395,7 +395,7 @@ on clock.deadline async
 end
 
 subscribe($APPS .. ".changed")
-subscribe("scenes.changed")
+subscribe($r.scenes_topic($ctx))
 subscribe($NODED .. ".props.changed")
 subscribe($ctx.host .. ".panel.changed")
 read_bus_activity()

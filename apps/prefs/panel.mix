@@ -15,7 +15,7 @@ fn from_inventory($inventory)
   return nil
 end
 fn refresh($s)
-  send "scenes" "scenes.list" body={} timeout=5
+  send "scenes" "scenes.list" body={names:["panel"],fields:["enabled","edge","position_supported"]} timeout=5
   return refreshed($s,$rc,$reply)
 end
 fn refreshed($s,$code,$body)
@@ -26,6 +26,21 @@ fn refreshed($s,$code,$body)
       return $s
     end
     $s.panel=from_inventory($body);$s.panel_error=nil
+  end
+  return $s
+end
+fn delta($s,$change)
+  if contains($change.removed ?? [],"panel") then
+    $s.panel=nil;$s.panel_error=nil
+  end
+  for $row in $change.scenes ?? []
+    if $row.name!="panel" then continue end
+    $fields=filter(["enabled","edge","position_supported"],fn($field)=has_key($row,$field))
+    if len($fields)>0 then
+      $s.panel=$s.panel ?? {}
+      for $field in $fields $s.panel[$field]=$row[$field] end
+      $s.panel_error=nil
+    end
   end
   return $s
 end

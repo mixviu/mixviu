@@ -87,10 +87,12 @@ end
 -- Whether the loader's scenes.changed inventory shows scene $name open:
 -- true or false, or nil when the inventory cannot be read.
 fn popup_open($inventory, $name)
-  if type($inventory) != "map" or type($inventory.scenes) != "list" then return nil end
-  for each $row in $inventory.scenes
-    if type($row) == "map" and $row.name == $name and $row.open == true then return true end
+  if type($inventory) != "map" then return nil end
+  if contains($inventory.removed ?? [], $name) then return false end
+  for each $row in $inventory.scenes ?? []
+    if type($row) == "map" and $row.name == $name and has_key($row,"open") then return $row.open == true end
   end
+  if $inventory.delta == true or type($inventory.scenes) != "list" then return nil end
   return false
 end
 
