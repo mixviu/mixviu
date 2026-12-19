@@ -87,7 +87,8 @@ end
 end
 on create
   $notes = json_parse(read_file(env("FIXTURE_DIR") .. "/notes"))
-  $_ = publish("notify-stub.changed", json_encode($notes[0]), {command: "notification.created"})
+  $event_args = {id: $notes[0].id, actions: [{id: "ok", label: "OK"}]}
+  $_ = publish("notify-stub.changed", json_encode($event_args), {command: "notification.created"})
   reply(0, "{}")
 end
 ')
@@ -105,12 +106,11 @@ end
   wait_service("scene-toast")
   check(call("scene-toast", "refresh").rc == 0, "initial readiness")
 
-  -- A malformed upstream summary raises inside the real refresh, rather than
-  -- returning an outcome. The caller must get a failure, and a later event
-  -- must still schedule work after the failed queued refresh.
-  write_file($tmp .. "/notes", json_encode([{id: 900, summary: {}, body: "",
-    actions: [{id: "ok", label: "OK"}]}]))
-  check(call("notify-stub", "create").rc == 0, "publish malformed notification")
+  -- Publish a valid event so the toast queues a refresh. The malformed
+  -- notify.list row raises in pick() when it takes the length of actions.
+  -- The request must get a failure and a later event must still schedule work.
+  write_file($tmp .. "/notes", json_encode([{id: 900, summary: "Invalid actions", body: "", actions: 1}]))
+  check(call("notify-stub", "create").rc == 0, "publish event for malformed list row")
   $failed = call("scene-toast", "refresh")
   check($failed.rc == 10 and $failed.value.error_code == "scene_refresh", "raised refresh must respond")
   write_file($tmp .. "/notes", json_encode([{id: 901, summary: "After raised refresh", body: "",
