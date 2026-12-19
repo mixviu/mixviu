@@ -468,12 +468,16 @@ fn scoped_read_and_live_deltas_follow_the_revision_fence() {
         let initial = read["revision"].clone();
         watch.until("initial retained set", |latest| all_at(latest, &initial)).await;
         let golden = watch.latest.clone();
+        let noop = apply("alpha", &read, "already-default", json!({"time.applet.show_seconds": false}));
+        let reply = watch.client.call("settingsd", "settings.apply", noop).await.unwrap();
+        assert_eq!(reply["status"], "unchanged");
+        assert_eq!(reply["receipt"]["revision"], initial);
         let mut prev = read;
         for (index, (changes, expected_changed)) in [
-            (json!({"time.applet.show_seconds": false}), json!({})),
             (json!({"time.applet.show_seconds": true, "accessibility.invert": true}),
              json!({"time.applet.show_seconds": true, "accessibility.invert": true})),
             (json!({"appearance.mode": "light"}), json!({"appearance.mode": "light"})),
+            (json!({"time.applet.show_seconds": false}), json!({"time.applet.show_seconds": false})),
         ].into_iter().enumerate() {
             let request = apply("alpha", &prev, &format!("delta-{index}"), changes);
             let reply = watch.client.call("settingsd", "settings.apply", request.clone()).await.unwrap();
@@ -494,23 +498,22 @@ fn scoped_read_and_live_deltas_follow_the_revision_fence() {
             }
             assert_eq!(watch.deltas.len(), index + 1);
             assert_eq!(watch.deltas[index], expected);
-            if index == 2 {
+            if index == 1 {
                 assert_eq!(expected["resolved"]["mode"], "light");
+            } else {
+                assert!(expected.get("resolved").is_none());
             }
 
             // Retained bodies keep the legacy fields and topic stamps.
-            if index < 2 {
-                assert!(expected.get("resolved").is_none());
+            if index == 0 {
                 assert_eq!(watch.latest[&settings::topics::look_topic("default")],
                     golden[&settings::topics::look_topic("default")]);
                 for (prefix, key) in [("time", "time.applet.show_seconds"), ("accessibility", "accessibility.invert")] {
                     let name = keys(prefix);
                     let mut body = golden[&name].clone();
-                    if index == 1 {
-                        body["revision"] = current["revision"].clone();
-                        body["changed_at"] = current["revision"].clone();
-                        body["values"][key] = json!(true);
-                    }
+                    body["revision"] = current["revision"].clone();
+                    body["changed_at"] = current["revision"].clone();
+                    body["values"][key] = json!(true);
                     assert_eq!(watch.latest[&name], body);
                 }
                 let snapshot_reply = watch.client.call("settingsd", "settings.get",

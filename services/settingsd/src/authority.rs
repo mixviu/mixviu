@@ -96,7 +96,7 @@ impl Authority {
     }
     /// Stage the event before replacing the accepted state, after the write
     /// or mirror adoption has succeeded. A load or a no-op has no event.
-    pub(crate) fn stage_delta(&mut self, next: &Accepted, snapshot: &Snapshot, accents: &Accents) {
+    fn stage_delta(&mut self, next: &Accepted, snapshot: &Snapshot, accents: &Accents) {
         let prev = self.accepted.revision;
         if next.revision <= prev {
             return;
