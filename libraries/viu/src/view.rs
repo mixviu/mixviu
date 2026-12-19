@@ -13,18 +13,21 @@ use std::collections::{BTreeMap, BTreeSet};
 /// and of legacy template row expansion. Refuse before changing live state.
 pub const MAX_MODEL_BYTES: usize = 8 * 1024 * 1024;
 
-/// One readable line for a refused model update: the first diagnostic's own
-/// message and how many more there were.
+/// One readable line for a refused model update: the first error's own
+/// message (else the first warning's), cut to its first line, and how many
+/// more diagnostics there were.
 fn model_refused(diagnostics: &[scene::Diagnostic]) -> String {
-    let Some(first) = diagnostics.first() else {
+    let Some(first) = diagnostics
+        .iter()
+        .find(|d| d.severity == scene::Severity::Error)
+        .or_else(|| diagnostics.first())
+    else {
         return "Display update refused".into();
     };
+    let message = first.message.lines().next().unwrap_or_default();
     match diagnostics.len() - 1 {
-        0 => format!("Display update refused: {}", first.message),
-        more => format!(
-            "Display update refused: {} (and {more} more)",
-            first.message
-        ),
+        0 => format!("Display update refused: {message}"),
+        more => format!("Display update refused: {message} (and {more} more)"),
     }
 }
 
@@ -95,6 +98,9 @@ pub struct SceneView {
     font_families: Option<BTreeSet<String>>,
     slots: BTreeMap<String, egui::Rect>,
     overlays: BTreeSet<String>,
+    /// The diagnostics of the last refused model, so an identical repeat
+    /// (a feed resending the same bad model) does not flood the log.
+    last_refused: Option<Vec<scene::Diagnostic>>,
     #[cfg(test)]
     evaluated_last_apply: usize,
     #[cfg(test)]
@@ -207,6 +213,7 @@ impl SceneView {
             font_families: None,
             slots: BTreeMap::new(),
             overlays: BTreeSet::new(),
+            last_refused: None,
             #[cfg(test)]
             evaluated_last_apply: 0,
             #[cfg(test)]
@@ -493,9 +500,15 @@ impl SceneView {
             // The detail goes to the log; whoever shows the error (an app's
             // status bar, a Bus reply) gets one readable line, never a Rust
             // Debug dump (ced status bar, desk7 2026-12-16).
-            tracing::warn!(diagnostics = ?evaluated.diagnostics, "scene model refused");
+            if self.last_refused.as_ref() == Some(&evaluated.diagnostics) {
+                tracing::debug!("scene model refused again, same diagnostics");
+            } else {
+                tracing::warn!(diagnostics = ?evaluated.diagnostics, "scene model refused");
+                self.last_refused = Some(evaluated.diagnostics.clone());
+            }
             return Err(model_refused(&evaluated.diagnostics));
         }
+        self.last_refused = None;
         let candidate = evaluated.tree;
         #[cfg(feature = "test-support")]
         let diffed = probe.map(|_| {
@@ -3447,6 +3460,16 @@ mod model_refused_tests {
         let three = model_refused(&[diagnostic("a"), diagnostic("b"), diagnostic("c")]);
         assert_eq!(three, "Display update refused: a (and 2 more)");
         assert_eq!(model_refused(&[]), "Display update refused");
+    }
+
+    #[test]
+    fn refused_model_leads_with_the_error_and_one_line() {
+        let mut error = diagnostic("unknown binding\n  at body.price");
+        error.severity = scene::Severity::Error;
+        assert_eq!(
+            model_refused(&[diagnostic("old binding syntax"), error]),
+            "Display update refused: unknown binding (and 1 more)"
+        );
     }
 }
 
