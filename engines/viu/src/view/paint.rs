@@ -881,7 +881,7 @@ pub(crate) fn paint(
                 .unwrap_or_default();
             readback.record(item, draw_rect, clip, transform);
             if item.source == Source::Tree && item.id == "root" {
-                let opacity = opacity * motion.opacity(&item.key);
+                let opacity = ui.painter().opacity() * opacity * motion.opacity(&item.key);
                 readback.opacity = (opacity != 1.0).then_some(opacity);
             }
         }

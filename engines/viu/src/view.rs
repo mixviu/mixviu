@@ -681,26 +681,37 @@ impl SceneUi {
             }
             self.focused = Some(focused);
         }
+        self.layout = self.layout_at(&ctx, ui.max_rect());
+        paint::paint(self, ui, emit, readback);
+    }
+
+    pub(crate) fn fit_height(&self, ctx: &egui::Context, width: f32) -> f32 {
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, f32::INFINITY));
+        self.layout_at(ctx, bounds)
+            .nodes
+            .get("root")
+            .map_or(0.0, egui::Rect::height)
+    }
+
+    fn layout_at(&self, ctx: &egui::Context, bounds: egui::Rect) -> SceneLayout {
         let styles = self.text_styles();
         let scroll = toolkit::style::scroll_style(&self.theme().style());
-        let measure_ctx = ctx.clone();
-        let measure = move |text: &str, size: f32, mono: bool, bold: bool| -> egui::Vec2 {
+        let measure = |text: &str, size: f32, mono: bool, bold: bool| -> egui::Vec2 {
             let font = paint::font(size, mono, bold);
-            measure_ctx.fonts_mut(|fonts| {
+            ctx.fonts_mut(|fonts| {
                 fonts
                     .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
                     .size()
             })
         };
-        self.layout = flex::layout(
+        flex::layout(
             &self.content,
-            ui.max_rect(),
+            bounds,
             styles,
             &self.images,
             scroll.allocated_width(),
             &measure,
-        );
-        paint::paint(self, ui, emit, readback);
+        )
     }
 
     pub fn update(&mut self, message: SceneMessage) {
