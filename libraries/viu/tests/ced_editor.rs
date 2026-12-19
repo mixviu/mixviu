@@ -222,6 +222,7 @@ $ced_core.publish_ced($state)
         Some(Box::new(|| std::rc::Rc::new(JobsAccepted))),
         viu::runtime::Services {
             documents: Some(docs.clone()),
+            timers: Some(Default::default()),
             ..Default::default()
         },
     );
@@ -306,8 +307,10 @@ $ced_core.publish_ced($state)
             json!({"value":{"command":"open"}}),
         )
         .unwrap();
+    let requested = done(&runtime, &rx);
+    assert!(requested.error.is_none(), "{requested:?}");
     assert_eq!(
-        done(&runtime, &rx).model.unwrap()["values"]["open-dialog"]["open"],
+        requested.model.unwrap()["values"]["open-dialog"]["open"],
         false
     );
     runtime.event("ced.specimen".into(), json!({})).unwrap();
