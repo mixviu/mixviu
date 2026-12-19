@@ -27,18 +27,45 @@ end
 fn tab_row($t,$preview="source")
   return {tab:to_number($t.document),preview:$preview,buffer:$t.buffer,epoch:$t.epoch,path:$t.path,name:if $t.path!=nil then basename($t.path) else "untitled-"..$t.document end,language:$t.language,rev:$t.rev,dirty:$t.dirty,disk:$t.disk,pending:$t.pending,conflicts:$t.conflicts,recovered:$t.recovered,phase:$t.phase}
 end
-fn hold_call($s,$e,$wait)
-  $token=$e.headers["viu-call"]
-  if $token==nil or not viu_reply("hold",$token,{}) then raise("CALL","Native receipt is unavailable") end
+fn start_wait($s,$token,$wait)
   $wait.started=monotonic();$wait.token=$token
   $s.waits[$token]=$wait
   viu_timer("call:"..$token,min(90000,$wait.timeout_ms),{kind:"call",token:$token})
+  return $s
+end
+fn hold_call($s,$e,$wait)
+  $token=$e.headers["viu-call"]
+  if $token==nil or not viu_reply("hold",$token,{}) then raise("CALL","Native receipt is unavailable") end
+  $s=start_wait($s,$token,$wait)
   reply(0,"{}");return $s
 end
 fn finish_call($s,$token,$rc,$body,$close=false)
   $ok=viu_reply("finish",$token,{rc:$rc,body:$body,close:$close})
   viu_timer("call:"..$token,nil,{})
   $s.waits=delete($s.waits,$token);return $s
+end
+fn close_call_dialog($s,$token)
+  if $token==nil or $s.dialog_call?.token!=$token then return $s end
+  $dialog=$s.dialog_call
+  $s.dialog_call=nil
+  $s[$dialog.field]=false
+  if $dialog.fallback then $s.chooser_hint=nil end
+  $dialogs=require("dialogs.mix")
+  return $dialogs.clear_busy($s)
+end
+fn call_timer($s,$token)
+  $w=$s.waits[$token]
+  if $w==nil then return $s end
+  $left=$w.timeout_ms-(monotonic()-$w.started)*1000
+  if $left>1 then
+    viu_timer("call:"..$token,min(90000,$left),{kind:"call",token:$token})
+    return $s
+  end
+  if $s.chooser?.call==$token then
+    $chooser=require("chooser.mix")
+    return $chooser.expire($s)
+  end
+  return finish_call(close_call_dialog($s,$token),$token,10,{error_code:"CONFLICT",message:"Command timed out",reason:"timeout"})
 end
 fn check_calls($s)
   $ced_core=require("core.mix")
@@ -106,11 +133,7 @@ fn bus_command($s,$e)
     if $new then $s=$ced_core.operation($s,"new",{});push($docs,to_string($s.next_tab))
     else
       for $path in $a.paths
-        $s=$ced_core.operation($s,"open",{path:$path})
-        -- An open that lands during the startup session restore (e.g. files
-        -- named on the command line) keeps focus when the restore completes.
-        if not $s.session_loaded or len(keys($s.restore))>0 then $s.launch_focus=$ced_core.open_location($path).path end
-        $known=filter($s.tabs,fn($t)=$t.path==$path)
+        $s=$ced_core.remember_launch_focus($ced_core.operation($s,"open",{path:$path}))
         push($docs,$s.last_open)
       end
     end
@@ -156,9 +179,10 @@ fn bus_command($s,$e)
     try $out=$ced_actions.do_action($s,$a.id,$params.args ?? {},caller($e.headers),$index,$e.headers["viu-call"],"bus",$a.params)
     catch $message,$error return refused($s,if contains(["INVALID_ARGUMENT","NOT_FOUND","UNKNOWN_ACTION"],$error.code) then $error.code else "CONFLICT" end,$message) end
     $s=$out.state
+    if $out.kind=="chooser" then return hold_call($s,$e,{kind:"chooser",action:$a.id,timeout_ms:90000}) end
     if $out.kind=="dialog" then
-      if $s.dialog_call!=nil then $s=$ced_session.dialog_cancel($s) end
-      $s=hold_call($s,$e,{kind:"dialog",action:$a.id,timeout_ms:10000});$s.dialog_call=$e.headers["viu-call"];return $s
+      $s=hold_call($s,$e,{kind:"dialog",action:$a.id,timeout_ms:10000})
+      $s.dialog_call={token:$e.headers["viu-call"],field:$out.dialog};return $s
     end
     if $out.kind=="mail" then return check_calls(hold_call($s,$e,{kind:"job",timeout_ms:150000})) end
     if $out.op_id!=nil then return check_calls(hold_call($s,$e,{kind:"outcome",tab:if $index>=0 then to_number($s.tabs[$index].document) else nil end,op_id:$out.op_id,action:$a.id,close_after:$a.id=="file.close",timeout_ms:60000}))
@@ -169,7 +193,7 @@ fn bus_command($s,$e)
   if $i<0 then return refused($s,"NOT_FOUND","No matching tab") end
   $t=$s.tabs[$i]
   if $command=="ced.focus" then
-    $s.active=$i;reply(0,json_encode({tab:to_number($t.document)}));return $ced_session.session_changed($s)
+    $s=$ced_core.select_tab($s,$i);reply(0,json_encode({tab:to_number($t.document)}));return $ced_session.session_changed($s)
   elif $command=="ced.state" then
     if $a.text!=nil and type($a.text)!="bool" then return refused($s,"INVALID_ARGUMENT","text must be boolean","bad_args") end
     try

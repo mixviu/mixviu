@@ -56,6 +56,24 @@ end
 on job.run
   $job=$event.args;$a=$job.payload
   if $job.kind=="action-publish" then publish("ced.action.executed",json_encode($a.body));reply(0,"{}");return
+  elif contains(["choose","choose-result"],$job.kind) then
+    $command=if $job.kind=="choose" then "files.choose" else "files.choose.result" end
+    $body=if $job.kind=="choose" then $a else {request:$a.request} end
+    try
+      if not port_exists("files") then
+        reply(0,json_encode({unavailable:"The DOpus requester service is unavailable."}));return
+      end
+      send "files" $command body=$body timeout=2
+      if $rc==-2 or contains(["TIMEOUT","OWNER_TIMEOUT"],$reply?.error_code) then
+        reply(0,json_encode({waiting:true}));return
+      end
+      if $reply?.error_code=="OWNER_CLOSED" or ($rc!=0 and not port_exists("files")) then
+        reply(0,json_encode({unavailable:"The DOpus requester service is unavailable."}));return
+      end
+      reply($rc,json_encode($reply));return
+    catch $message
+      reply(10,json_encode({message:$message}));return
+    end
   elif $job.kind=="notify" then
     send "notify" "notify.send" body={summary:"Ced",body:slice($a.text,0,500),app:"ced",level:$a.level,timeout_ms:6000} timeout=3
     reply(0,json_encode({fallback:$rc<0 or $rc>=10,text:$a.text}));return

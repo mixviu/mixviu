@@ -1,0 +1,27 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$actions=require("actions.mix");$ui=require("ui.mix");$session=require("session.mix")
+fn check($ok,$message)
+  if not $ok then raise("CED_TAB_ACTIONS",$message) end
+end
+$s={active:0,tabs:[],recent:[],actions:json_parse(read_file(path_join(dirname(script_path()),"actions.json"))),keys:{},mail:{},local_theme:{},look:{values:{}},open_dialog:false,save_dialog:false,goto_dialog:false}
+$rows=$actions.action_rows($s)
+$buttons=$ui.tab_actions($rows,false,"source")
+check(deep_eq(map($buttons,fn($b)=$b.id),["view.text_light","file.new"]),"Empty and plain text tabs have no preview shortcut")
+check($buttons[1].enabled and $buttons[1].shortcut=="Ctrl+N","New tab stays enabled and shows its shortcut")
+$s.tabs=[{document:"1",phase:"live",language:"markdown"}]
+$rows=$actions.action_rows($s)
+$source=$ui.tab_actions($rows,true,"source")
+$preview=$ui.tab_actions($rows,true,"preview")
+check(deep_eq(map($source,fn($b)=$b.id),["view.text_light","view.markdown.preview","file.new"]),"The Markdown shortcut sits between light text and New")
+check(not $source[1].checked and $preview[1].checked and $preview[1].id=="view.markdown.source","Preview toggles back to Source, with the button pressed only in Preview")
+check(not $ui.tab_actions($rows,true,"split")[1].checked,"Split leaves the Preview shortcut unpressed")
+$s.tabs=[]
+$legacy=$session.restore_session($s,{value:$session.empty_session()})
+check(not $actions.text_light($legacy),"Legacy sessions follow the light text preference")
+for $light in [true,false]
+  $s.text_light=$light
+  $saved=json_parse(json_encode($session.session_value($s)))
+  $restored=$session.restore_session($legacy,{value:$saved})
+  check($restored.text_light==$light and $ui.tab_actions($actions.action_rows($restored),false,"source")[0].checked==$light,"Both window overrides survive session restore")
+end
+print("Ced tab action and session contracts PASS")
