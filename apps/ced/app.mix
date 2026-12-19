@@ -56,9 +56,11 @@ on ced.intent
       if $a.action=="close" then $state=$ced_actions.do_action($state,"file.close",{}).state end
     end
   elif $a.id=="open-dialog" then
-    $state.path=if $a.action=="edit" then $a.value else $a.value.field end
-    if $a.action=="answer" then
-      $state=$ced_dialogs.ced_ui_intent_open($state,$a.value.choice,$state.path)
+    if $state.open_dialog then
+      $state.path=if $a.action=="edit" then $a.value else $a.value.field end
+      if $a.action=="answer" then
+        $state=$ced_dialogs.ced_ui_intent_open($state,$a.value.choice,$state.path)
+      end
     end
   else $state=$ced_core.operation($state,$a.id,$a) end
   $state=$ced_session.session_changed($state);$ced_core.publish_ced($state);reply(0,"{}")
@@ -189,12 +191,7 @@ on viu.timer
       else $state=$ced_core.queue_job($state,"choose-result",{correlation:$t.correlation,request:$state.chooser.id}) end
     end
   elif $t.kind=="call" then
-    if $state.waits[$t.token]!=nil then
-      $w=$state.waits[$t.token];$left=$w.timeout_ms-(monotonic()-$w.started)*1000
-      if $left>1 then viu_timer("call:"..$t.token,min(90000,$left),{kind:"call",token:$t.token})
-      elif $state.chooser?.call==$t.token then $state=$chooser.expire($state)
-      else $state=$ced_bus.finish_call($state,$t.token,10,{error_code:"CONFLICT",message:"Command timed out",reason:"timeout"}) end
-    end
+    $state=$ced_bus.call_timer($state,$t.token)
   elif $t.kind=="caret" then
     if any($state.tabs,fn($tab)=$tab.document==$t.document) then
       $tab=viu_document("state",$t.document,{})
@@ -227,12 +224,21 @@ on viu.session
 end
 
 on viu.call.cancelled
-  if $state.chooser?.call==$event.args.token then $state=$chooser.clear($state) end
-  $state.waits=delete($state.waits,$event.args.token)
+  $token=$event.args.token
+  if $state.waits[$token]!=nil then
+    if $state.chooser?.call==$token then $state=$chooser.clear_failure($chooser.clear($state)) end
+    $state=$ced_bus.close_call_dialog($state,$token)
+    viu_timer("call:"..$token,nil,{})
+    $state.waits=delete($state.waits,$token)
+    $ced_core.publish_ced($state)
+  end
 end
 on bus.disconnected
-  if $state.chooser?.call!=nil then $state=$chooser.clear($state) end
+  if $state.chooser!=nil then $state=$chooser.clear($state) end
+  $state=$chooser.clear_failure($state)
+  $state=$ced_bus.close_call_dialog($state,$state.dialog_call)
   for $token in keys($state.waits) $state=$ced_bus.finish_call($state,$token,10,{error_code:"CONFLICT",message:"Bus disconnected",reason:"cancelled"}) end
+  $ced_core.publish_ced($state)
 end
 on ced.open
   $state=$ced_bus.bus_command($state,$event);$ced_core.publish_ced($state)

@@ -27,18 +27,43 @@ end
 fn tab_row($t,$preview="source")
   return {tab:to_number($t.document),preview:$preview,buffer:$t.buffer,epoch:$t.epoch,path:$t.path,name:if $t.path!=nil then basename($t.path) else "untitled-"..$t.document end,language:$t.language,rev:$t.rev,dirty:$t.dirty,disk:$t.disk,pending:$t.pending,conflicts:$t.conflicts,recovered:$t.recovered,phase:$t.phase}
 end
-fn hold_call($s,$e,$wait)
-  $token=$e.headers["viu-call"]
-  if $token==nil or not viu_reply("hold",$token,{}) then raise("CALL","Native receipt is unavailable") end
+fn start_wait($s,$token,$wait)
   $wait.started=monotonic();$wait.token=$token
   $s.waits[$token]=$wait
   viu_timer("call:"..$token,min(90000,$wait.timeout_ms),{kind:"call",token:$token})
+  return $s
+end
+fn hold_call($s,$e,$wait)
+  $token=$e.headers["viu-call"]
+  if $token==nil or not viu_reply("hold",$token,{}) then raise("CALL","Native receipt is unavailable") end
+  $s=start_wait($s,$token,$wait)
   reply(0,"{}");return $s
 end
 fn finish_call($s,$token,$rc,$body,$close=false)
   $ok=viu_reply("finish",$token,{rc:$rc,body:$body,close:$close})
   viu_timer("call:"..$token,nil,{})
   $s.waits=delete($s.waits,$token);return $s
+end
+fn close_call_dialog($s,$token)
+  if $token==nil or $s.dialog_call!=$token then return $s end
+  $chooser=require("chooser.mix")
+  $s.dialog_call=nil
+  $s.open_dialog=false;$s.save_dialog=false;$s.goto_dialog=false;$s.chooser_hint=nil
+  return $chooser.clear_failure($s)
+end
+fn call_timer($s,$token)
+  $w=$s.waits[$token]
+  if $w==nil then return $s end
+  $left=$w.timeout_ms-(monotonic()-$w.started)*1000
+  if $left>1 then
+    viu_timer("call:"..$token,min(90000,$left),{kind:"call",token:$token})
+    return $s
+  end
+  if $s.chooser?.call==$token then
+    $chooser=require("chooser.mix")
+    return $chooser.expire($s)
+  end
+  return finish_call(close_call_dialog($s,$token),$token,10,{error_code:"CONFLICT",message:"Command timed out",reason:"timeout"})
 end
 fn check_calls($s)
   $ced_core=require("core.mix")
@@ -156,13 +181,7 @@ fn bus_command($s,$e)
     try $out=$ced_actions.do_action($s,$a.id,$params.args ?? {},caller($e.headers),$index,$e.headers["viu-call"],"bus",$a.params)
     catch $message,$error return refused($s,if contains(["INVALID_ARGUMENT","NOT_FOUND","UNKNOWN_ACTION"],$error.code) then $error.code else "CONFLICT" end,$message) end
     $s=$out.state
-    if $out.kind=="chooser" then
-      if $s.dialog_call!=nil then
-        $s=$ced_session.dialog_cancel($s)
-        $s.open_dialog=false;$s.save_dialog=false;$s.goto_dialog=false;$s.chooser_hint=nil
-      end
-      return hold_call($s,$e,{kind:"chooser",action:$a.id,timeout_ms:90000})
-    end
+    if $out.kind=="chooser" then return hold_call($s,$e,{kind:"chooser",action:$a.id,timeout_ms:90000}) end
     if $out.kind=="dialog" then
       if $s.dialog_call!=nil then $s=$ced_session.dialog_cancel($s) end
       $s=hold_call($s,$e,{kind:"dialog",action:$a.id,timeout_ms:10000});$s.dialog_call=$e.headers["viu-call"];return $s

@@ -4,7 +4,7 @@
 fn request($s,$mode,$tab,$args,$caller,$call)
   $core=require("core.mix")
   $dialogs=require("dialogs.mix")
-  if $s.chooser!=nil then raise("CONFLICT","Finish the open file requester first") end
+  if $s.chooser!=nil or $s.open_dialog or $s.save_dialog or $s.goto_dialog then raise("CONFLICT","Finish the open file requester first") end
   $dir=$dialogs.dialog_directory($s)
   $path=$tab?.path
   $correlation="ced-"..uuid()
@@ -86,6 +86,7 @@ end
 fn chosen($s,$outcome)
   if not matches_outcome($s,$outcome) then return $s end
   $pending=$s.chooser
+  -- The deadline is measured when ced handles the outcome.
   if monotonic()>=$pending.deadline then return expire($s) end
   $core=require("core.mix")
   $bus=require("bus.mix")
@@ -104,7 +105,7 @@ fn chosen($s,$outcome)
       push($docs,$s.last_open)
     end
     if $pending.call!=nil and $s.waits[$pending.call]!=nil then
-      $s.waits[$pending.call]=merge($s.waits[$pending.call],{kind:"open",documents:$docs,new:false})
+      $s=$bus.start_wait($s,$pending.call,merge($s.waits[$pending.call],{kind:"open",documents:$docs,new:false,timeout_ms:60000}))
     end
     return $bus.check_calls($s)
   end

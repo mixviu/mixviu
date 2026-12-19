@@ -94,11 +94,10 @@ fn dialog_complete($s,$out,$token=$s.dialog_call)
   if $s.dialog_call==$token then $s.dialog_call=nil end
   if $out.kind=="mail" then
     -- The mail job carries this token and replies with the actual save outcome.
-    $s.waits[$token]=merge($s.waits[$token],{kind:"job",started:monotonic(),timeout_ms:150000})
-    return $s
+    return $ced_bus.start_wait($s,$token,merge($s.waits[$token],{kind:"job",timeout_ms:150000}))
   end
   if $out.op_id!=nil then
-    $s.waits[$token]=merge($s.waits[$token],{kind:"outcome",op_id:$out.op_id,tab:$out.target ?? to_number($ced_core.current($s).document)})
+    $s=$ced_bus.start_wait($s,$token,merge($s.waits[$token],{kind:"outcome",op_id:$out.op_id,tab:$out.target ?? to_number($ced_core.current($s).document),timeout_ms:60000}))
     return $ced_bus.check_calls($s)
   end
   return $ced_bus.finish_call($s,$token,0,{id:$s.waits[$token].action,ok:true,result:$out.result})

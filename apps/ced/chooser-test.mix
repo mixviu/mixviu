@@ -7,8 +7,13 @@ $dir=path_join(env("TMPDIR","/tmp"),"ced-chooser-"..uuid())
 $app=dirname(script_path())
 mkdir($dir)
 try
+  $clock=path_join($dir,"clock")
+  $receipt=path_join($dir,"receipt.json")
+  $reply_file=path_join($dir,"reply.json")
+  write_file($clock,"100")
   write_file(path_join($dir,"core.mix"),"
 fn current($s) = $s.tabs[$s.active]
+fn refresh_tabs($s) = $s
 fn queue_job($s,$kind,$payload)
   $s.serial=$s.serial+1
   $s.queue=push($s.queue,{kind:$kind,payload:$payload})
@@ -16,7 +21,7 @@ fn queue_job($s,$kind,$payload)
 end
 fn operation($s,$op,$a)
   $s.opened=push($s.opened,$a.path)
-  $s.last_open=to_string(len($s.opened))
+  $s.last_open=to_string(len($s.tabs)+len($s.opened))
   return $s
 end
 fn pump($s)
@@ -24,25 +29,28 @@ fn pump($s)
   return $mail.mail_pump($s)
 end
 ")
-  write_file(path_join($dir,"bus.mix"),"
-fn check_calls($s) = $s
-fn tab_index($s,$a) = if $a.tab==1 then 0 else -1 end
-fn finish_call($s,$token,$rc,$body)
-  $s.waits=delete($s.waits,$token)
-  $s.receipt={token:$token,rc:$rc,body:$body}
-  return $s
-end
-")
-  for $f in ["actions","chooser","dialogs","mail","session"]
+  for $f in ["actions","bus","chooser","dialogs","mail","session"]
     $source=read_file(path_join($app,$f..".mix"))
     $source=replace(replace($source,"viu_action_event(","record_action("),"viu_timer(","record_timer(")
+    $source=replace($source,"monotonic()","test_time()")
+    $source=$source.."\nfn test_time() = to_number(read_file("..json_encode($clock).."))\n"
     $source=$source.."\nfn record_action($id,$origin,$params,$result) = {id:$id}\n"
     $source=$source.."fn record_timer($id,$delay,$value) = write_file("..json_encode(path_join($dir,"timer.json"))..",json_encode({id:$id,delay:$delay,value:$value}))\n"
+    if $f=="bus" then
+      $source=replace(replace(replace($source,"viu_reply(","record_receipt("),"reply(","record_reply("),"viu_context()","{}")
+      $source=$source.."fn record_reply($code,$body) = write_file("..json_encode($reply_file)..",json_encode({rc:$code,body:json_parse($body)}))\n"
+      $source=$source.."fn record_receipt($verb,$token,$value)\n"
+      $source=$source.."  write_file("..json_encode($receipt)..",json_encode(merge($value,{verb:$verb,token:$token})))\n  return true\nend\n"
+    elif $f=="actions" then
+      $source=replace($source,"viu_document(","fake_document(")
+      $source=$source.."fn fake_document($op,$doc,$args) = if $op==\"command\" and $args.name==\"save\" then {op_id:\"save-op\"} else {} end\n"
+    end
     write_file(path_join($dir,$f..".mix"),$source)
   end
   $actions=require(path_join($dir,"actions.mix"))
+  $bus=require(path_join($dir,"bus.mix"))
   $chooser=require(path_join($dir,"chooser.mix"))
-  $s={serial:0,queue:[],opened:[],tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{}}
+  $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},actions:[{id:"file.open"},{id:"file.save_as"}]}
   $r=$actions.do_action($s,"file.open",{})
   $job=$r.state.queue[0]
   verify($r.kind=="chooser" and $job.kind=="choose" and not $r.state.open_dialog,"Open queues a shared request")
@@ -62,6 +70,16 @@ end
   verify(deep_eq($cancelled,$expected),"Cancel leaves editor state untouched")
   $fallback=$chooser.completed($r.state,$job,{rc:0,body:{unavailable:"The DOpus requester service is unavailable."}})
   verify($fallback.open_dialog and $fallback.path==$job.payload.current_folder and contains($fallback.chooser_hint,"Enter the full path"),"Unreachable files service opens the simple dialog with a hint")
+  $open_call={command:"ced.execute",args:{id:"file.open"},headers:{"viu-call":"open-call"}}
+  $save_call={command:"ced.execute",args:{id:"file.save_as"},headers:{"viu-call":"save-call"}}
+  $refused=$bus.bus_command($fallback,$open_call)
+  $refusal_reply=json_parse(read_file($reply_file))
+  verify(deep_eq($refused,$fallback) and $refusal_reply.rc==10 and $refusal_reply.body.error_code=="CONFLICT","Bus Open preserves a UI fallback dialog and refuses a second requester")
+  $save_fallback=$fallback;$save_fallback.open_dialog=false;$save_fallback.save_dialog=true
+  $refused=$bus.bus_command($save_fallback,$save_call)
+  verify(deep_eq($refused,$save_fallback) and json_parse(read_file($reply_file)).body.error_code=="CONFLICT","Bus Save As preserves a UI Save As dialog")
+  $ui_busy=$actions.ui_action($fallback,"file.open","shortcut")
+  verify($ui_busy.open_dialog and $ui_busy.chooser==nil and $ui_busy.status_failure=="choose","A shortcut also leaves the existing dialog in place")
   $refusal=$chooser.completed($r.state,$job,{rc:10,body:{message:"Requester busy"}})
   verify(not $refusal.open_dialog and $refusal.status=="Failed: Requester busy","An application refusal stays visible without opening the fallback")
   $busy=$actions.ui_action($ready,"file.open","shortcut")
@@ -76,26 +94,52 @@ end
   verify($cold.chooser!=nil and not $cold.open_dialog,"An acknowledgement timeout leaves the event subscription active")
   $cold_pick=$chooser.chosen($cold,merge($event,{response:0,uris:["file:///tmp/cold"]}))
   verify(deep_eq($cold_pick.opened,["/tmp/cold"]),"A selection received after the acknowledgement timeout is accepted")
-  $expired=$waiting;$expired.chooser.deadline=monotonic()-1
+  $expired=$waiting;$expired.chooser.deadline=99
   $expired.chooser.call="expired";$expired.waits.expired={kind:"chooser"}
   $expired=$chooser.completed($expired,$poll,{rc:0,body:{state:"open"}})
-  verify($expired.chooser==nil and $expired.status=="Failed: File requester timed out" and $expired.waits.expired==nil and $expired.receipt.body.reason=="timeout","The overall deadline clears the requester and finishes a held call")
+  verify($expired.chooser==nil and $expired.status=="Failed: File requester timed out" and $expired.waits.expired==nil and json_parse(read_file($receipt)).body.reason=="timeout","The overall deadline clears the requester and finishes a held call")
   verify($actions.do_action($expired,"file.open",{}).kind=="chooser","Open can start again after the deadline")
   for $outcome in [nil,merge($event,{request:"foreign",response:0})]
     $bad=$chooser.completed($ready,$poll,{rc:0,body:{state:"done",outcome:$outcome}})
     verify($bad.chooser==nil and $bad.status=="Failed: DOpus returned an invalid file selection","A malformed done reply clears the requester")
   end
+  $held=$bus.bus_command($s,$open_call)
+  $fallback_job=$held.queue[0]
+  $held_fallback=$chooser.completed($held,$fallback_job,{rc:0,body:{unavailable:"Files unavailable"}})
+  verify($held_fallback.open_dialog and $held_fallback.dialog_call=="open-call","Fallback keeps the Bus call while the dialog is open")
+  $held_save=$bus.bus_command($s,$save_call)
+  write_file($clock,"189.9")
+  $opening=$chooser.chosen($held,{request:"late-open",correlation:$held.chooser.body.correlation,response:0,uris:["file:///tmp/late.txt"]})
+  $open_timer=json_parse(read_file(path_join($dir,"timer.json")))
+  verify($open_timer.id=="call:open-call" and $open_timer.delay==60000,"An accepted pick arms a fresh Open timer")
+  $saving_text=$chooser.chosen($held_save,{request:"late-save",correlation:$held_save.chooser.body.correlation,response:0,uris:["file:///tmp/saved.txt"]})
+  write_file($clock,"190")
+  $opening=$bus.call_timer($opening,"open-call")
+  verify($opening.waits["open-call"].kind=="open" and json_parse(read_file($receipt)).verb=="hold","The old requester timer leaves the accepted Open waiting for its result")
+  $opening.tabs=push($opening.tabs,{document:$opening.last_open,path:"/tmp/late.txt",buffer:"late-buffer",phase:"live"})
+  $opened=$bus.check_calls($opening)
+  $open_receipt=json_parse(read_file($receipt))
+  verify($opened.waits["open-call"]==nil and $open_receipt.token=="open-call" and $open_receipt.rc==0 and $open_receipt.body.tabs[0].path=="/tmp/late.txt","A pick just before the deadline completes the held call with the open result")
+  $saving_text=$bus.call_timer($saving_text,"save-call")
+  verify($saving_text.waits["save-call"].kind=="outcome","The old requester timer leaves the accepted Save As waiting for its result")
+  $saving_text.outcomes={"save-op":{ok:true}}
+  $saved_text=$bus.check_calls($saving_text)
+  $save_receipt=json_parse(read_file($receipt))
+  verify($saved_text.waits["save-call"]==nil and $save_receipt.token=="save-call" and $save_receipt.rc==0 and $save_receipt.body.id=="file.save_as","Save As completes with the operation result after the old deadline")
+  $timed_out=$bus.call_timer($held_fallback,"open-call")
+  verify(not $timed_out.open_dialog and $timed_out.dialog_call==nil and $timed_out.chooser_hint==nil and $timed_out.waits["open-call"]==nil and json_parse(read_file($receipt)).body.reason=="timeout","A held fallback dialog closes on timeout")
   $draft=$s;$draft.mail["1"]={disk:"original",headers:{}}
   $mail_request=$actions.do_action($draft,"file.save_as",{},"local:test",0,"mail-save").state
   $mail_request.waits["mail-save"]={kind:"chooser",action:"file.save_as",started:monotonic()-89,timeout_ms:90000}
   $mail_pick={request:"mail",correlation:$mail_request.chooser.body.correlation,response:0,uris:["file:///tmp/draft.md"]}
   $saving=$chooser.chosen($mail_request,$mail_pick)
   $mail_job=filter($saving.queue,fn($j)=$j.kind=="mail-save")[0]
-  verify($saving.chooser==nil and $saving.waits["mail-save"].kind=="job" and $saving.waits["mail-save"].timeout_ms==150000 and $saving.receipt==nil,"Mail Save As gives the held call the job timeout and waits for the save")
+  verify($saving.chooser==nil and $saving.waits["mail-save"].kind=="job" and $saving.waits["mail-save"].timeout_ms==150000 and json_parse(read_file($receipt)).token!="mail-save","Mail Save As gives the held call the job timeout and waits for the save")
   verify($mail_job.payload.path=="/tmp/draft.md" and $mail_job.payload.call=="mail-save","Mail Save As carries the held token to the job")
   $mail=require(path_join($dir,"mail.mix"))
   $saved=$mail.mail_completed($saving,$mail_job,{rc:0,body:{text:"saved",hash:"body"}})
-  verify($saved.waits["mail-save"]==nil and $saved.receipt.token=="mail-save" and $saved.receipt.rc==0 and $saved.receipt.body.result.message=="Saved","Mail completion releases the held call with the save outcome")
+  $mail_receipt=json_parse(read_file($receipt))
+  verify($saved.waits["mail-save"]==nil and $mail_receipt.token=="mail-save" and $mail_receipt.rc==0 and $mail_receipt.body.result.message=="Saved","Mail completion releases the held call with the save outcome")
 finally
   run_argv_must(["rm","-r","--",$dir])
 end

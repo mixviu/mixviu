@@ -61,11 +61,16 @@ end
 fn ced_ui_intent_open($s,$choice,$path)
   $ced_core=require("core.mix")
   $ced_session=require("session.mix")
+  $chooser=require("chooser.mix")
   $s.path=$path
   if $choice=="open" then
     if trim($path)=="" or ends_with(trim($path),"/") then return $s end
     $s=$ced_core.operation($s,"open",{path:trim($path)})
-    if $s.dialog_call!=nil and $s.waits[$s.dialog_call]!=nil then $s.waits[$s.dialog_call]=merge($s.waits[$s.dialog_call],{kind:"open",documents:[$s.last_open],new:false});$s.dialog_call=nil end
+    if $s.dialog_call!=nil and $s.waits[$s.dialog_call]!=nil then
+      $bus=require("bus.mix")
+      $s=$bus.start_wait($s,$s.dialog_call,merge($s.waits[$s.dialog_call],{kind:"open",documents:[$s.last_open],new:false,timeout_ms:60000}))
+      $s.dialog_call=nil
+    end
   else $s=$ced_session.dialog_cancel($s) end
-  $s.open_dialog=false;$s.chooser_hint=nil;return $s
+  $s.open_dialog=false;$s.chooser_hint=nil;return $chooser.clear_failure($s)
 end

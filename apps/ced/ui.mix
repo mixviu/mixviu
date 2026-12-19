@@ -174,6 +174,8 @@ fn ced_ui_intent($s,$a)
     else $id=if $a.action=="next" then "search.find_next" elif $a.action=="prev" then "search.find_prev" elif $a.action=="replace-all" then "search.replace_all" else "search.replace" end;$s=$ced_actions.do_action($s,$id,$s.find).state end
   elif $a.id=="save-dialog" or $a.id=="goto-dialog" then
     $save=$a.id=="save-dialog";$key=if $save then "save_path" else "goto_text" end
+    $dialog=if $save then "save_dialog" else "goto_dialog" end
+    if not $s[$dialog] then return $s end
     if $a.action=="answer" then
       if $a.value.choice=="ok" then
         $s[$key]=$a.value.field
@@ -185,8 +187,10 @@ fn ced_ui_intent($s,$a)
         if $index<0 then $s=$ced_session.dialog_cancel($s)
         else $out=$ced_actions.do_action($s,$action,$args,nil,$index,$s.dialog_call);$out.target=to_number($document);if $out.op_id==nil then $out.result=$out.result ?? $args end;$s=$ced_session.dialog_complete($out.state,$out) end
       else $s=$ced_session.dialog_cancel($s) end
-      $s[if $save then "save_dialog" else "goto_dialog" end]=false
+      $s[$dialog]=false
       if $save then $s.chooser_hint=nil end
+      $chooser=require("chooser.mix")
+      $s=$chooser.clear_failure($s)
     end
   elif $a.id=="help-dialog" then $s.help=nil
   elif $a.id=="recovered-dialog" then
