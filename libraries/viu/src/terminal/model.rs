@@ -1203,9 +1203,13 @@ impl Terminal {
                 .filter(|start| now.saturating_duration_since(*start) >= Duration::from_millis(300))
                 .map(|_| "Attaching Bus session…")
         } else {
-            self.launch_notice.as_deref().map(|reason| match reason {
-                "no user presence at launch" => "waiting for first input",
-                _ => "no Bus session",
+            self.launch_notice.as_deref().map(|reason| {
+                // Keyed to the actor's own reason, so the two cannot drift.
+                if reason == super::session_actor::NO_LAUNCH_PRESENCE {
+                    "waiting for first input…"
+                } else {
+                    "no Bus session"
+                }
             })
         }
     }
@@ -2138,7 +2142,7 @@ mod tests {
             1,
         )
         .unwrap();
-        terminal.launch_notice = Some("no user presence at launch".into());
+        terminal.launch_notice = Some(crate::terminal::session_actor::NO_LAUNCH_PRESENCE.into());
         terminal.pending_owner = Some((supervisor.handle.clone(), 1));
         (terminal, supervisor)
     }
@@ -2199,7 +2203,7 @@ mod tests {
         assert!(terminal.rebind_attempted);
         assert_eq!(terminal.listener.writes.lock().unwrap().launch_size, 1);
         terminal.failed_launch();
-        terminal.launch_notice = Some("no user presence at launch".into());
+        terminal.launch_notice = Some(crate::terminal::session_actor::NO_LAUNCH_PRESENCE.into());
         terminal.physical_launch_input();
         assert!(!terminal.rebind_requested);
     }

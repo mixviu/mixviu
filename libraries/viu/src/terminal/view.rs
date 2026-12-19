@@ -535,8 +535,8 @@ mod tests {
             (60000, Some("mint floor"), Some("no Bus session")),
             (
                 15000,
-                Some("no user presence at launch"),
-                Some("waiting for first input"),
+                Some(super::super::session_actor::NO_LAUNCH_PRESENCE),
+                Some("waiting for first input…"),
             ),
         ] {
             if let Some(reason) = fallback {
