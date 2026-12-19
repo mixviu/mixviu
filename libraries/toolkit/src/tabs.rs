@@ -594,10 +594,20 @@ fn doc_tab(
             radius.into()
         };
         painter.rect_filled(rect, corner, p.accent_soft);
-        painter.rect_stroke(
-            rect,
+        let hairline = chrome.style.hairline_width as f32;
+        // An attached tab opens into the body below: no bottom edge. Stroke a
+        // rect that runs past the bottom and clip it to the tab.
+        let (outline, clip) = if attached {
+            let mut open = rect;
+            open.max.y += hairline + 1.0 / ppp;
+            (open, rect)
+        } else {
+            (rect, rect.expand(hairline))
+        };
+        painter.with_clip_rect(clip.intersect(painter.clip_rect())).rect_stroke(
+            outline,
             corner,
-            Stroke::new(chrome.style.hairline_width as f32, p.accent_border),
+            Stroke::new(hairline, p.accent_border),
             StrokeKind::Inside,
         );
     } else if hovered {
