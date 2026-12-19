@@ -13,6 +13,29 @@ use std::collections::{BTreeMap, BTreeSet};
 /// and of legacy template row expansion. Refuse before changing live state.
 pub const MAX_MODEL_BYTES: usize = 8 * 1024 * 1024;
 
+/// One readable line for a refused model update: the first error's own
+/// message (else the first warning's), cut to its first line, and how many
+/// more diagnostics there were.
+fn model_refused(diagnostics: &[scene::Diagnostic]) -> String {
+    let Some(first) = diagnostics
+        .iter()
+        .find(|d| d.severity == scene::Severity::Error)
+        .or_else(|| diagnostics.first())
+    else {
+        return "Display update refused".into();
+    };
+    let message = first
+        .message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    match diagnostics.len() - 1 {
+        0 => format!("Display update refused: {message}"),
+        more => format!("Display update refused: {message} (and {more} more)"),
+    }
+}
+
 fn model_dependency_changed(deps: &BTreeSet<String>, before: &Value, after: &Value) -> bool {
     deps.iter().any(|dep| {
         dep.strip_prefix("model.")
@@ -81,6 +104,9 @@ pub struct SceneView {
     font_families: Option<BTreeSet<String>>,
     slots: BTreeMap<String, egui::Rect>,
     overlays: BTreeSet<String>,
+    /// The diagnostics of the last refused model, so an identical repeat
+    /// (a feed resending the same bad model) does not flood the log.
+    last_refused: Option<Vec<scene::Diagnostic>>,
     #[cfg(test)]
     evaluated_last_apply: usize,
     #[cfg(test)]
@@ -194,6 +220,7 @@ impl SceneView {
             font_families: None,
             slots: BTreeMap::new(),
             overlays: BTreeSet::new(),
+            last_refused: None,
             #[cfg(test)]
             evaluated_last_apply: 0,
             #[cfg(test)]
@@ -437,7 +464,10 @@ impl SceneView {
                 crate::app_host::test_support::thread_cpu(),
             )
         });
-        let model_bytes = validate_model_budget(&model)?;
+        // A budget refusal is a different refusal: the next diagnostic one
+        // warns again.
+        let model_bytes =
+            validate_model_budget(&model).inspect_err(|_| self.last_refused = None)?;
         #[cfg(feature = "test-support")]
         let validated = probe.map(|_| {
             (
@@ -477,8 +507,18 @@ impl SceneView {
             self.evaluated_last_apply = evaluated.evaluated.len();
         }
         if !evaluated.diagnostics.is_empty() {
-            return Err(format!("{:?}", evaluated.diagnostics));
+            // The detail goes to the log; whoever shows the error (an app's
+            // status bar, a Bus reply) gets one readable line, never a Rust
+            // Debug dump (ced status bar, desk7 2026-12-16).
+            if self.last_refused.as_ref() == Some(&evaluated.diagnostics) {
+                tracing::debug!("scene model refused again, same diagnostics");
+            } else {
+                tracing::warn!(diagnostics = ?evaluated.diagnostics, "scene model refused");
+                self.last_refused = Some(evaluated.diagnostics.clone());
+            }
+            return Err(model_refused(&evaluated.diagnostics));
         }
+        self.last_refused = None;
         let candidate = evaluated.tree;
         #[cfg(feature = "test-support")]
         let diffed = probe.map(|_| {
@@ -3446,6 +3486,49 @@ fn scene_button(node: &Node, key: &str) -> Widget {
         "motion": node.ports.get("motion") != Some(&Value::Bool(false)),
         "enabled": node.ports.get("enabled") != Some(&Value::Bool(false)),
     }))
+}
+
+#[cfg(test)]
+mod model_refused_tests {
+    use super::*;
+
+    fn diagnostic(message: &str) -> scene::Diagnostic {
+        scene::Diagnostic {
+            severity: scene::Severity::Warning,
+            code: "binding-type".into(),
+            line: 7,
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn refused_model_reads_as_one_line_not_a_debug_dump() {
+        let one = model_refused(&[diagnostic(
+            "binding evaluation failed for body.divider: binding-type",
+        )]);
+        assert_eq!(
+            one,
+            "Display update refused: binding evaluation failed for body.divider: binding-type"
+        );
+        assert!(!one.contains("Diagnostic {") && !one.contains("severity"));
+        let three = model_refused(&[diagnostic("a"), diagnostic("b"), diagnostic("c")]);
+        assert_eq!(three, "Display update refused: a (and 2 more)");
+        assert_eq!(model_refused(&[]), "Display update refused");
+    }
+
+    #[test]
+    fn refused_model_leads_with_the_error_and_one_line() {
+        let mut error = diagnostic("unknown binding\n  at body.price");
+        error.severity = scene::Severity::Error;
+        assert_eq!(
+            model_refused(&[diagnostic("old binding syntax"), error]),
+            "Display update refused: unknown binding (and 1 more)"
+        );
+        assert_eq!(
+            model_refused(&[diagnostic("\n  bad value\nmore")]),
+            "Display update refused: bad value"
+        );
+    }
 }
 
 #[cfg(test)]
