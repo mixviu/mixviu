@@ -401,7 +401,9 @@ impl LayerProgram for ToastProgram {
         // is gone, or holds a newer one during a plain fade): that card can
         // no longer receive input, so it must not eat clicks meant for Notes.
         handover.input_passthrough = fraction >= 0.5
-            || (absorbing && handover.card.as_ref().and_then(Card::note_id) != candidate_id);
+            || (absorbing
+                && (!has_candidate
+                    || handover.card.as_ref().and_then(Card::note_id) != candidate_id));
         if let Some(start) = handover.returning {
             let progress = (start.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0);
             handover.opacity = handover.opacity.min(progress);
