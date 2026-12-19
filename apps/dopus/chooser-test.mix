@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Standalone fixture for the host file operations used by Place navigation.
-$viu_files=fn($op,$a)
+-- Standalone fixture for the file operations used by Places.
+$file_op=fn($op,$a)
   if $op=="uri" then return "file://"..$a.path end
   if $op=="display-path" then return slice($a.path,len("file://")) end
   if $op=="scan" then return {rows:[],work:0} end
   raise("TEST_BINDING","Unexpected file operation: "..$op)
 end
-include "chooser.mix"
+$nav=require("chooser-nav.mix")
 $chooser=require("chooser-model.mix")
 $source=read_file(path_join(dirname(script_path()),"chooser.scene.mix"))
 $scene=data_parse(before(after($source,"```mix\n"),"\n```"))
@@ -16,12 +16,12 @@ fn chooser_check($ok,$message)
 end
 
 $state={id:"test",folder:"file:///home/user",places:[{name:"Home",path:"/home/user"},{name:"Filesystem",path:"/"}],rows:[],selected:[],expanded:{},sort:"name",ascending:true,error:"",caller:"local:portald",form:{open:false},request:{mode:"open",accept_label:"Open",title:"Open",choices:[]}}
-$model=$chooser.ch_project($state)
+$model=$chooser.ch_project($file_op,$state)
 chooser_check($model.values.places.rows[0].selected and not $model.values.places.rows[1].selected,"Places highlights the current folder")
 -- navigation-list emits a select intent whose value carries the row key.
-$state=ch_place_intent($state,{id:"places",action:"select",value:{key:"place.1"}})
+$state=$nav.ch_place_intent($file_op,$state,{id:"places",action:"select",value:{key:"place.1"}})
 chooser_check($state.folder=="file:///" and $state.location=="/","a Places click changes the folder and Path")
-$model=$chooser.ch_project($state)
+$model=$chooser.ch_project($file_op,$state)
 chooser_check(not $model.values.places.rows[0].selected and $model.values.places.rows[1].selected,"Places highlight follows navigation")
 
 chooser_check(not has_key($scene,"buttons-pane"),"the separate button pane is gone")
@@ -38,7 +38,7 @@ chooser_check($scene.name.definition.properties.elide=="middle" and $scene.locat
 for $mode in ["save","open"]
   $label=if $mode=="save" then "Save" else "Open" end
   $state={id:"test",rows:[],places:[],selected:[],error:"",caller:"local:portald",form:{open:false},request:{mode:$mode,accept_label:$label,title:$label,choices:[]}}
-  $model=$chooser.ch_project($state)
+  $model=$chooser.ch_project($file_op,$state)
   chooser_check($model.option_rows==0 and $model.filter==nil and $model.save_hidden==($mode=="open"),"both modes allocate only the footer row when there are no options")
   for $item in $model.footer
     chooser_check($item.kind=="button" and not has_key($item.properties,"tooltip"),"footer button has no tooltip")
@@ -49,11 +49,10 @@ for $mode in ["save","open"]
   $state.places_open=false
   $state.caller="local:test"
   $state.request.on_behalf_of="Example"
-  $model=$chooser.ch_project($state)
+  $model=$chooser.ch_project($file_op,$state)
   chooser_check($model.filter.kind=="combo" and $model.values.filter=="1" and $model.option_rows==0,"file type takes no extra row")
   chooser_check($model.places_hidden and not $model.places_toggle.properties.selected and $model.places_toggle.properties.icon=="panel-left","hidden Places keeps the DOpus icon available")
   chooser_check($model.frame.title_tooltip=="Requested by local:test\nFor Example, says local:test","the title tooltip keeps the caller and claim")
   chooser_check($model.frame.accessible_description==$model.frame.title_tooltip,"the window description keeps the same caller and claim")
 end
 print("chooser checks passed")
-exit(0)
