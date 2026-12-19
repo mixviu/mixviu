@@ -341,14 +341,21 @@ impl State {
         };
         let entry = self.store.scene(name).expect("selected panel scene");
         // Keep the loader's last activity model ready for reconnect.
-        match scene::bindings::reevaluate(&content.tree, &entry.bindings, "model.bus_activity", down)
-        {
-            Ok(result) => Arc::make_mut(content).tree = result.tree,
-            Err(error) if !self.bus_outage_warned => {
-                eprintln!("viu: {name} Bus outage model failed: {error:?}");
-                self.bus_outage_warned = true;
+        let diagnostics = match scene::bindings::reevaluate(
+            &content.tree,
+            &entry.bindings,
+            "model.bus_activity",
+            down,
+        ) {
+            Ok(result) => {
+                Arc::make_mut(content).tree = result.tree;
+                result.diagnostics
             }
-            Err(_) => {}
+            Err(diagnostics) => diagnostics,
+        };
+        if !diagnostics.is_empty() && !self.bus_outage_warned {
+            eprintln!("viu: {name} Bus outage model diagnostics: {diagnostics:?}");
+            self.bus_outage_warned = true;
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
