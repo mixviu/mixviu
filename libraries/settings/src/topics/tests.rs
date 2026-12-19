@@ -99,7 +99,7 @@ fn a_trailing_placeholder_keeps_dotted_members_whole() {
         !startup.contains_key("apps_startup.place.mixviu"),
         "{startup:?}"
     );
-    let all = view_values(&values, None, None).unwrap();
+    let all = view_values(&values, None, None, None).unwrap();
     assert!(all.contains_key("apps_startup.place.mix.term.desktop"));
 }
 
@@ -119,28 +119,48 @@ fn a_change_moves_only_its_prefix() {
 #[test]
 fn the_values_view_reads_a_prefix_or_keys_and_refuses_live_paths() {
     let empty = Values::new();
-    let time = view_values(&empty, Some("time.applet"), None).unwrap();
+    let time = view_values(&empty, Some("time.applet"), None, None).unwrap();
     assert_eq!(time.len(), 3, "{time:?}");
     assert_eq!(time["time.applet.show_seconds"], json!(false));
     let keys = ["appearance.mode".to_owned(), "window.gaps".to_owned()];
-    let picked = view_values(&empty, None, Some(&keys)).unwrap();
+    let picked = view_values(&empty, None, Some(&keys), None).unwrap();
     assert_eq!(picked.len(), 2);
     let live = ["sound.output.volume".to_owned()];
-    let refused = view_values(&empty, None, Some(&live)).unwrap_err();
+    let refused = view_values(&empty, None, Some(&live), None).unwrap_err();
     assert_eq!(refused[0].code, "live_key");
-    let refused = view_values(&empty, Some("system"), None).unwrap_err();
+    let refused = view_values(&empty, Some("system"), None, None).unwrap_err();
     assert_eq!(refused[0].code, "live_key");
     // An exact live leaf as the prefix is refused the same way.
-    let refused = view_values(&empty, Some("system.hostname"), None).unwrap_err();
+    let refused = view_values(&empty, Some("system.hostname"), None, None).unwrap_err();
     assert_eq!(refused[0].code, "live_key");
-    assert!(view_values(&empty, Some("nope"), None).is_err());
+    assert!(view_values(&empty, Some("nope"), None, None).is_err());
     assert!(
-        view_values(&empty, Some("displays"), None)
+        view_values(&empty, Some("displays"), None, None)
             .unwrap()
             .is_empty()
     );
-    let all = view_values(&empty, None, None).unwrap();
+    let all = view_values(&empty, None, None, None).unwrap();
     assert!(all.keys().all(|k| prefix_of(k).is_some()));
+}
+
+#[test]
+fn scoped_values_union_keys_and_whole_segment_prefixes() {
+    let values = Values::new();
+    let keys = ["appearance.mode".into(), "accessibility.invert".into()];
+    let prefixes = ["appearance".into(), "time.applet".into()];
+    let union = view_values(&values, Some("window"), Some(&keys), Some(&prefixes)).unwrap();
+    let expected = [Some("window"), Some("appearance"), Some("time.applet")]
+        .into_iter()
+        .flat_map(|prefix| view_values(&values, prefix, None, None).unwrap())
+        .chain(view_values(&values, None, Some(&keys), None).unwrap())
+        .collect::<Map<_, _>>();
+    assert_eq!(union, expected);
+    assert!(
+        view_values(&values, None, None, Some(&[]))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(view_values(&values, None, None, Some(&["appear".into()])).is_err());
 }
 
 #[test]
