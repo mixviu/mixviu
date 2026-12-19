@@ -131,15 +131,16 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
             "title": "Appearance",
             "pages": [],
             "sections": [{"title": "Colours", "rows": [{
-                "id": "contrast", "title": "Contrast", "kind": "info",
-                "description": "Stronger outlines", "value": "Normal"
+                "id": "contrast", "title": "Contrast", "kind": "choice",
+                "presentation": "dropdown", "description": "Stronger outlines",
+                "value": "normal", "choices": [{"value": "normal", "label": "Normal"}]
             }]}],
             "drawer": {"title": "Advanced", "sections": []}
         }),
     );
     let source = format!(
         "---\nscene: 1\nname: settings\ncitizen: test\n---\n```mix\n{}\n```\n",
-        json!({"root": {"widget": "control", "definition": browser.encode()}})
+        json!({"root":{"widget":"column","children":["browser"]},"browser":{"widget":"control","definition":browser.encode()}})
     );
     let mut view = SceneView::new(&source).unwrap();
     let ctx = egui::Context::default();
