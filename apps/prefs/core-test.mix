@@ -96,6 +96,7 @@ $s.values={"appearance.mode":"dark"};$s.look.catalog=$s.catalog
 $s.look=$look.observe($s.look,{incarnation:"inc",revision:"1",values:$s.values})
 $dark=mode_frame($s,"dark")
 $s.look=$look.edit($s.look,{mode:"light"})
+$preview=$s
 $s.look=$look.prepare($s.look,$s.binding,false)
 $pending=$s
 if $s.values["appearance.mode"]!="dark" then raise("MODE","Test must leave the settings readback behind the preview") end
@@ -109,13 +110,13 @@ $light=mode_frame($s,"light")
 -- The generic settings write path projects the queued value into both too.
 $s.queue_changes={"appearance.mode":"dark"}
 if deep_eq($light,mode_frame($s,"dark")) then raise("MODE","A queued mode must invalidate the old palette") end
-$queued=$pending
-$queued.look=$look.edit($queued.look,{mode:"auto"})
-$queued.inflight_changes={"appearance.mode":"light"}
-$queued.queue_changes={"appearance.mode":"dark"}
-mode_frame($queued,"dark")
-$queued.queue_changes={}
-mode_frame($queued,"light")
+$preview.queue_changes={"appearance.mode":"dark"}
+mode_frame($preview,"dark")
+$preview.inflight_changes=$preview.queue_changes
+$preview.queue_changes={"appearance.mode":"light"}
+mode_frame($preview,"light")
+$preview.queue_changes={}
+mode_frame($preview,"dark")
 for $failure in [{rc:10,answer:{status:"invalid",message:"refused"}},
                  {rc:10,answer:{status:"conflict"}},
                  {rc:20,answer:{message:"timeout"}}]
