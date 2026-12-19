@@ -14,6 +14,14 @@ $page=filter($rows,fn($r)=$r.id=="page.open")[0]
 if not starts_with($page.args.page,"string") or not starts_with($page.args["row?"],"string") then raise("DESCRIPTOR","page is required and row is optional") end
 $look_action=filter($rows,fn($r)=$r.id=="appearance.set")[0]
 if not starts_with($look_action.args["density?"],"number") then raise("DESCRIPTOR","Appearance must advertise the density type") end
+$initial=$core.initial("example")
+if $look_action.enabled or $look_action.reason!=$actions.appearance_blocked($initial) then raise("DESCRIPTOR","Unread appearance must use the execution refusal reason") end
+$hint=$actions.execute_hint($initial,"appearance.set")
+if $hint.command!="prefs.refresh" or $hint.example.body.params.mode!="dark" or not contains($hint.reason,"density") then raise("DESCRIPTOR","Unread appearance must name the refresh and an example retry") end
+$hint=$actions.execute_hint($initial,"page.open")
+if $hint.command!="prefs.execute" or $hint.body.params.page!="appearance" or not contains($hint.reason,"row") then raise("DESCRIPTOR","Page-open hint must name arguments and include an example") end
+$hint=$actions.execute_hint($initial,"view.search")
+if $hint.body.id!="view.search" or $hint.body.params!=nil or $hint.reason!="This action takes no arguments" then raise("DESCRIPTOR","No-argument hint must give the bare action request") end
 $surface=$actions.described_surface({catalog:$catalog},{commands:[{name:"prefs.appearance.set",args:{mode:{settings_key:"appearance.mode"}}}]})
 if not deep_eq($surface.commands[0].args.mode.registry.variants,$look.definition($catalog,"mode").variants) then raise("DESCRIPTOR","Command metadata must describe registry options") end
 -- Reusing a prior reply must not retain metadata after the catalogue disappears.

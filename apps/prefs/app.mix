@@ -111,7 +111,11 @@ end
 fn execute_direct($s,$id,$params)
   try
     if $id=="appearance.set" then
-      if $s.ui.dialog!=nil or $s.quitting then raise("BUSY",$nav.text_for("busy")) end
+      $blocked=$actions.appearance_blocked($s)
+      if $blocked!=nil then
+        if $s.look.current==nil then raise("NOT_READY",$blocked) end
+        raise("BUSY",$nav.text_for("busy"))
+      end
       $s.look=$look.edit($s.look,$params)
       $s=pump_look($s);publish_prefs($s)
       reply(0,json_encode($look.view($s)))
@@ -123,7 +127,7 @@ fn execute_direct($s,$id,$params)
   catch $message,$error
     $code=$error.code
     if $id!="appearance.set" and ($code=="FAILED" or ($id=="set" and not contains(["ARGUMENT","DISABLED"],$code))) then $code="REFUSED" end
-    reply(10,json_encode({error_code:$code,message:$message}))
+    reply(10,json_encode({error_code:$code,message:$message,hint:$actions.execute_hint($s,$id)}))
   end
   return $s
 end
@@ -352,13 +356,19 @@ on prefs.execute
   try
     $pages.check_params($event.args,["id","params"],["id"])
     if type($event.args.id)!="string" then raise("ARGUMENT","id must be a command id string") end
-    $id=$event.args.id;$params=$event.args.params ?? {}
+    $id=$event.args.id
+    $direct=has_key($actions.direct_args,$id)
+    if not $direct and not any($actions.registry,fn($a)=$a.id==$id) then raise("UNKNOWN_ACTION",$nav.text_for("unknown-action")) end
+    $params=$event.args.params ?? {}
     if type($params)!="map" then raise("ARGUMENT","params must be an object") end
-    if has_key($actions.direct_args,$id) then $state=execute_direct($state,$id,$params);return end
+    if $direct then $state=execute_direct($state,$id,$params);return end
     if len(keys($params))>0 then raise("ARGUMENT",$id.." takes no parameters; see prefs.actions") end
     $state=execute_prefs($state,$id,$params);publish_prefs($state)
     reply(0,json_encode({executed:$id}))
-  catch $message, $error reply(10,json_encode({error_code:$error.code,message:$message})) end
+  catch $message, $error
+    $id=if type($event.args)=="map" then $event.args.id else nil end
+    reply(10,json_encode({error_code:$error.code,message:$message,hint:$actions.execute_hint($state,$id)}))
+  end
 end
 on prefs.show
   try
