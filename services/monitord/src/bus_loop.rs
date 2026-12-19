@@ -58,7 +58,7 @@ pub async fn serve(engine: Arc<Engine>, noded_url: String) -> anyhow::Result<()>
     let mut state = client.subscribe_state();
     let mut summary = tokio::time::interval(SUMMARY_EVERY);
     summary.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut connected = false;
+    let mut connected = *state.borrow_and_update() == ConnState::Connected;
     let mut feed = SummaryFeed::default();
     loop {
         tokio::select! {
