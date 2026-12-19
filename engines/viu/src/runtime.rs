@@ -32,6 +32,7 @@ use toolkit::layer::{
 
 type Shared = Arc<Mutex<State>>;
 type Key = (String, String);
+const TOPBAR_SCENE: &str = "topbar";
 fn supports_window_previews(info: &Value) -> bool {
     info["capture_window_max"]["width"]
         .as_u64()
@@ -198,7 +199,8 @@ struct PanelFit {
 }
 
 struct State {
-    bus_connected: bool,
+    bus_connected: Option<bool>,
+    bus_outage_warned: bool,
     window_menu: Option<Arc<window_menu::Popup>>,
     window_menu_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     panel_seats: BTreeMap<Key, String>,
@@ -278,7 +280,8 @@ impl State {
     fn new() -> Self {
         use settings::view::View;
         Self {
-            bus_connected: false,
+            bus_connected: None,
+            bus_outage_warned: false,
             window_menu: None,
             window_menu_wake: None,
             panel_seats: BTreeMap::new(),
@@ -336,9 +339,34 @@ impl State {
         }
     }
     fn set_bus_connected(&mut self, connected: bool) {
-        if self.bus_connected != connected {
-            self.bus_connected = connected;
+        if self.bus_connected != Some(connected) {
+            self.bus_connected = Some(connected);
+            self.bus_outage_warned = false;
             self.wake();
+        }
+    }
+
+    fn project_bus_outage(&mut self, name: &str, content: &mut Arc<Content>) {
+        let Some(down) = content.tree.model.get("bus_activity_down") else {
+            return;
+        };
+        let entry = self.store.scene(name).expect("selected panel scene");
+        // Keep the loader's last activity model ready for reconnect.
+        let diagnostics = match scene::bindings::reevaluate(
+            &content.tree,
+            &entry.bindings,
+            "model.bus_activity",
+            down,
+        ) {
+            Ok(result) => {
+                Arc::make_mut(content).tree = result.tree;
+                result.diagnostics
+            }
+            Err(diagnostics) => diagnostics,
+        };
+        if !diagnostics.is_empty() && !self.bus_outage_warned {
+            eprintln!("viu: {name} Bus outage model diagnostics: {diagnostics:?}");
+            self.bus_outage_warned = true;
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
@@ -506,22 +534,11 @@ impl State {
                 {
                     return None;
                 }
-                // Project the local link state onto the rendered tree only.
-                // The loader's last activity model is ready again on reconnect.
-                let tree = if name == "topbar"
-                    && !self.bus_connected
-                    && let Some(down) = tree.model.get("bus_activity_down")
-                {
-                    scene::bindings::reevaluate(tree, &entry.bindings, "model.bus_activity", down)
-                        .map_or_else(|_| tree.clone(), |result| result.tree)
-                } else {
-                    tree.clone()
-                };
                 Some((
                     seat.accepted_at,
                     name.to_owned(),
                     Arc::new(Content {
-                        tree,
+                        tree: tree.clone(),
                         lists: entry.prepared().clone(),
                         revision: entry.revision(),
                         frame: None,
@@ -1080,10 +1097,39 @@ impl LayerProgram for Program {
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision, fully_visible, held_page, opacity, bus_connected) = {
-            let state = self.state.lock().unwrap();
+        let (
+            name,
+            content,
+            same_scene,
+            refresh,
+            bus_down,
+            look,
+            look_revision,
+            fully_visible,
+            held_page,
+            opacity,
+        ) = {
+            let mut state = self.state.lock().unwrap();
+            let Some((name, mut content)) = state.content(&output, &self.edge) else {
+                self.last.remove(&output);
+                return;
+            };
+            let bus_down = name == TOPBAR_SCENE && state.bus_connected == Some(false);
+            let previous = self.views.get(&output);
+            let same_scene = previous.is_some_and(|entry| entry.0 == name);
+            let refresh = !same_scene
+                || previous.is_some_and(|entry| {
+                    entry.1.revision() != content.revision || entry.3 != bus_down
+                });
+            if refresh && bus_down {
+                state.project_bus_outage(&name, &mut content);
+            }
             (
-                state.content(&output, &self.edge),
+                name,
+                content,
+                same_scene,
+                refresh,
+                bus_down,
                 state.look.clone(),
                 state.look_revision,
                 state
@@ -1104,25 +1150,16 @@ impl LayerProgram for Program {
                 } else {
                     1.0
                 },
-                state.bus_connected,
             )
         };
-        let Some((name, content)) = content else {
-            self.last.remove(&output);
-            return;
-        };
-        let bus_down = name == "topbar" && !bus_connected;
-        let entry = self.views.entry(output.clone()).or_insert_with(|| {
+        if !same_scene {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            (name.clone(), view, 0, bus_down)
-        });
-        if entry.0 != name {
-            let mut view = SceneUi::new(content.clone());
-            view.setup(ui.ctx());
-            *entry = (name.clone(), view, 0, bus_down);
+            self.views
+                .insert(output.clone(), (name.clone(), view, 0, bus_down));
         }
-        if entry.1.revision() != content.revision || entry.3 != bus_down {
+        let entry = self.views.get_mut(&output).expect("panel view");
+        if same_scene && refresh {
             entry.1.update(SceneMessage::Replace(content.clone()));
             entry.3 = bus_down;
         }
@@ -2913,8 +2950,44 @@ mod idle_tests {
                 }),
             )
             .unwrap();
+        let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let mut program = Program {
+            edge: "top".into(),
+            state: state.clone(),
+            send,
+            views: BTreeMap::new(),
+            last: BTreeMap::new(),
+            cold: false,
+            cold_frame: false,
+        };
+        let ctx = egui::Context::default();
+        program.setup(&ctx);
+        let info = SurfaceInfo {
+            output: Some("example".into()),
+            width: 1366,
+            height: 32,
+            scale: 1.0,
+        };
+        let mut check_light = |colour: &str, opacity: f64, tip: &str| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1366.0, 32.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| program.show(ui, &info))
+                .drop_without_applying_deltas();
+            let tree = program.views["example"].1.resolved_tree();
+            let dot = &tree.nodes["bus_dot"].ports;
+            assert_eq!(dot["background"], colour);
+            assert_eq!(dot["opacity"].as_f64(), Some(opacity));
+            assert_eq!(dot["pulse_hz"].as_f64(), Some(0.0));
+            assert_eq!(tree.nodes["bus_light"].ports["tooltip"]["title"], tip);
+        };
+        check_light("panel.muted", 0.55, "Bus: idle (0 msg/s)");
+
         let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
-        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(worker_connected(
             client,
             "shell".into(),
@@ -2923,25 +2996,24 @@ mod idle_tests {
             recv,
             incoming,
         ));
-        fn check_light(state: &Shared, colour: &str, opacity: f64, tip: &str) {
-            let (_, content) = state.lock().unwrap().content("example", "top").unwrap();
-            let dot = &content.tree.nodes["bus_dot"].ports;
-            assert_eq!(dot["background"], colour);
-            assert_eq!(dot["opacity"].as_f64(), Some(opacity));
-            assert_eq!(dot["pulse_hz"].as_f64(), Some(0.0));
-            assert_eq!(
-                content.tree.nodes["bus_light"].ports["tooltip"]["title"],
-                tip
-            );
-        }
-        state_ready(&state, "shell connected", |state| state.bus_connected).await;
-        check_light(&state, "panel.muted", 0.55, "Bus: idle (0 msg/s)");
+        state_ready(&state, "shell connected", |state| {
+            state.bus_connected == Some(true)
+        })
+        .await;
+        check_light("panel.muted", 0.55, "Bus: idle (0 msg/s)");
         broker.stop();
-        state_ready(&state, "shell disconnected", |state| !state.bus_connected).await;
-        check_light(&state, "panel.danger.mark", 1.0, "Bus: unavailable");
+        state_ready(&state, "shell disconnected", |state| {
+            state.bus_connected == Some(false)
+        })
+        .await;
+        check_light("panel.danger.mark", 1.0, "Bus: unavailable");
+        check_light("panel.danger.mark", 1.0, "Bus: unavailable");
         broker.bounce();
-        state_ready(&state, "shell reconnected", |state| state.bus_connected).await;
-        check_light(&state, "panel.muted", 0.55, "Bus: idle (0 msg/s)");
+        state_ready(&state, "shell reconnected", |state| {
+            state.bus_connected == Some(true)
+        })
+        .await;
+        check_light("panel.muted", 0.55, "Bus: idle (0 msg/s)");
         task.abort();
         forward.abort();
     }
