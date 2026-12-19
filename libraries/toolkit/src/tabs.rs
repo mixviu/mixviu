@@ -24,8 +24,8 @@
 //! hovered tab uses `hover` at 50%; a 16 pt close box 12 pt from the right, filled `hover`
 //! at radius 4 when hovered, with an 11 pt ×. A tab under a layer drag
 //! gets a 1.5 pt `accent` outline; a background job shows a progress
-//! underline. Both styles use `accent_soft` with `accent_text` and
-//! `accent_border` for selection.
+//! underline. Both styles use `accent_soft` with `accent_text` for
+//! selection, outlined in `separator` (open at the bottom when attached).
 
 use crate::button::{IconButton, paint_icon};
 use crate::chrome::Chrome;
@@ -609,7 +609,7 @@ fn doc_tab(
             .rect_stroke(
                 outline,
                 corner,
-                Stroke::new(hairline, p.accent_border),
+                Stroke::new(hairline, p.separator),
                 StrokeKind::Inside,
             );
     } else if hovered {
