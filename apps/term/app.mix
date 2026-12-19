@@ -293,10 +293,17 @@ on term.intent
     end
   end
 end
+-- inputd fires bound keys (Right Shift+Left/Right -> tab.prev/tab.next)
+-- fire-and-forget: there is no caller to answer, so reply only to requests.
 on term.execute
-  if type($event.args)!="map" or type($event.args.id)!="string" then reply(10,json_encode({error_code:"INVALID_ARGUMENT",message:"term.execute needs {\"id\": <command id>}"}));return end
+  $asked=$event.headers.type=="request"
+  if type($event.args)!="map" or type($event.args.id)!="string" then
+    if $asked then reply(10,json_encode({error_code:"INVALID_ARGUMENT",message:"term.execute needs {\"id\": <command id>}"})) end
+    return
+  end
   $params=$wire.action_targets($event.args,viu_json_numbers($event.body))
-  $out=act($state,$event.args.id,$params,"bus");$state=$out.state;reply($out.rc,json_encode($out.body))
+  $out=act($state,$event.args.id,$params,"bus");$state=$out.state
+  if $asked then reply($out.rc,json_encode($out.body)) end
 end
 on term.actions
   $state=pump_events($bus.refresh($state,$native));$state=publish_term($state)
