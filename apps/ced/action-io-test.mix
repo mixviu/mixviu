@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$io=require("action-io.mix")
+$registry=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
+$rows=$io.rows($registry)
+fn check($condition,$message)
+  if not $condition then raise("ACTION_IO_TEST",$message) end
+end
+for $id in keys($io.specs)
+  $row=filter($rows,fn($r)=$r.id==$id)[0]
+  check(deep_eq($row.args_path,["params","args"]),$id.." has an argument path")
+  check(len(keys($row.args))==len(keys($io.specs[$id])),$id.." exposes its arguments")
+end
+$replace=filter($rows,fn($r)=$r.id=="search.replace_all")[0]
+check(starts_with($replace.args.pattern,"string"),"pattern is a required string")
+check(starts_with($replace.args.replacement,"string"),"replacement is a required string")
+check(starts_with($replace.args["regex?"],"boolean"),"regex is an optional boolean")
+check($io.argument_error("search.replace_all",{pattern:"one",replacement:""})==nil,"empty replacement deletes matches")
+check($io.argument_error("search.replace_all",{})==nil,"empty args opens the UI")
+check($io.argument_error("search.replace_all",{pattern:"one"})=="Missing argument replacement","missing replacement")
+check($io.argument_error("search.replace_all",{patern:"one"})=="Unknown argument patern","misspelt pattern")
+check($io.argument_error("search.replace_all",{pattern:"one",replacement:42})=="replacement must be string","wrong type")
+check(contains($io.expected("search.replace_all"),"pattern") and contains($io.expected("search.replace_all"),"replacement"),"name expected keys")
