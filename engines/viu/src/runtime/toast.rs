@@ -58,9 +58,15 @@ impl LayerProgram for ToastProgram {
         let output = info.output.as_deref().unwrap_or("default");
         let mut state = self.state.lock().unwrap();
         let key = (output.into(), "toast".into());
-        state.contexts.entry(key.clone()).or_insert_with(|| ctx.clone());
+        state
+            .contexts
+            .entry(key.clone())
+            .or_insert_with(|| ctx.clone());
         let candidate = content(&state, output);
-        state.layouts.visibility(&key, candidate.as_ref().map(|(name, _, _, _)| name.as_str()));
+        state.layouts.visibility(
+            &key,
+            candidate.as_ref().map(|(name, _, _, _)| name.as_str()),
+        );
         LayerPresentation {
             visible: candidate.is_some(),
             exclusive_zone: Some(-1),
@@ -112,7 +118,10 @@ impl LayerProgram for ToastProgram {
             &mut messages,
             (info, || {
                 let size = self.state.lock().unwrap().output_geometry(&output)?;
-                Some(egui::vec2(size.width() - info.width as f32 - MARGIN as f32, MARGIN as f32))
+                Some(egui::vec2(
+                    size.width() - info.width as f32 - MARGIN as f32,
+                    MARGIN as f32,
+                ))
             }),
         );
         if let Some(error) = self.state.lock().unwrap().errors.get(&name) {
@@ -137,7 +146,11 @@ impl LayerProgram for ToastProgram {
     fn presented(&mut self, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
         if let Some((name, view, _)) = self.views.get(output) {
-            self.state.lock().unwrap().layouts.presented((output.into(), "toast".into()), name);
+            self.state
+                .lock()
+                .unwrap()
+                .layouts
+                .presented((output.into(), "toast".into()), name);
             let _ = self.send.send(Outgoing::Presented(
                 name.clone(),
                 info.output.clone().unwrap_or_default(),
@@ -147,7 +160,11 @@ impl LayerProgram for ToastProgram {
     }
     fn paint_skipped(&mut self, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
-        self.state.lock().unwrap().layouts.skipped(&(output.into(), "toast".into()));
+        self.state
+            .lock()
+            .unwrap()
+            .layouts
+            .skipped(&(output.into(), "toast".into()));
     }
     fn frame(&mut self, info: &SurfaceInfo, time: u32) {
         if let Some((name, _, _)) = self.views.get(info.output.as_deref().unwrap_or("default")) {
@@ -314,6 +331,62 @@ mod tests {
         present(&mut program, &source(6, 1, true), 232., 232, true);
         present(&mut program, &source(0, 1, false), 78., 78, false);
         present(&mut program, &source(6, 1, true), 232., 232, true);
+    }
+
+    #[test]
+    fn layout_query_waits_for_a_submitted_toast_frame() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut program = program(768);
+            let args = json!({"scene":"toast", "output":"o_test", "nodes":["head", "b1"]});
+            let (rc, error) = readback::query(&program.state, &args).await;
+            assert_eq!(rc, 10);
+            assert_eq!(error["error_code"], "SCENE_NOT_RENDERED");
+
+            present(&mut program, &source(6, 1, true), 232., 232, true);
+            let info = SurfaceInfo {
+                output: Some("test".into()),
+                width: 360,
+                height: 232,
+                scale: 2.5,
+            };
+            program.presented(&info);
+            let state = program.state.clone();
+            let pending = tokio::spawn(async move { readback::query(&state, &args).await });
+            tokio::task::yield_now().await;
+
+            let key = ("test".into(), "toast".into());
+            let ctx = program.state.lock().unwrap().contexts[&key].clone();
+            let draw = |program: &mut ToastProgram| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO, egui::vec2(360., 232.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| program.show(ui, &info),
+                ).drop_without_applying_deltas();
+            };
+            draw(&mut program);
+            program.paint_skipped(&info);
+            assert_eq!(program.state.lock().unwrap().layouts.captures, 0);
+            assert!(!pending.is_finished());
+            draw(&mut program);
+            program.presented(&info);
+            let (rc, reply) = pending.await.unwrap();
+            assert_eq!(rc, 0, "{reply}");
+            assert_eq!(reply["surface"], json!({"x":904.0,"y":16.0,"width":360.0,"height":232.0}));
+            assert_eq!(reply["scale"], 2.5);
+            assert_eq!(reply["nodes"].as_object().unwrap().len(), 2);
+            assert!(reply["nodes"]["head"]["x"].as_f64().unwrap() > 904.0);
+            draw(&mut program);
+            program.presented(&info);
+            assert_eq!(program.state.lock().unwrap().layouts.captures, 1);
+        });
     }
 
     #[test]

@@ -27,11 +27,11 @@ pub(super) struct Frame {
 
 impl Frame {
     fn reply(&self, filter: Option<&BTreeSet<String>>) -> Value {
-        let (nodes, rows) = self.geometry.reply(
-            &self.content,
-            TSTransform { scaling: self.zoom, translation: self.surface.min.to_vec2() },
-            filter,
-        );
+        let transform = TSTransform {
+            scaling: self.zoom,
+            translation: self.surface.min.to_vec2(),
+        };
+        let (nodes, rows) = self.geometry.reply(&self.content, transform, filter);
         let mut reply = json!({
             "scene": self.scene, "revision": self.content.revision,
             "output": self.output, "scale": self.scale, "surface": rect_json(self.surface),
@@ -43,13 +43,21 @@ impl Frame {
         if let Some(opacity) = self.geometry.opacity {
             reply["opacity"] = json!(opacity);
         }
+        let leaving = self.geometry.exits(transform, filter);
+        if !leaving.is_empty() {
+            reply["leaving"] = Value::Object(leaving);
+        }
         reply
     }
 }
 
 impl Layouts {
     pub(super) fn visibility(&mut self, key: &Key, scene: Option<&str>) {
-        if self.shown.get(key).is_some_and(|shown| Some(shown.as_str()) == scene) {
+        if self
+            .shown
+            .get(key)
+            .is_some_and(|shown| Some(shown.as_str()) == scene)
+        {
             return;
         }
         self.shown.remove(key);
@@ -66,7 +74,10 @@ impl Layouts {
     }
 
     pub(super) fn stage(&mut self, key: Key, id: u64, frame: Frame) {
-        if self.waiting.get(&key).and_then(|waiters| waiters.first_key_value())
+        if self
+            .waiting
+            .get(&key)
+            .and_then(|waiters| waiters.first_key_value())
             .is_some_and(|(first, _)| *first <= id)
         {
             self.staged.insert(key, (id, frame));
@@ -85,7 +96,10 @@ impl Layouts {
             self.captures += 1;
             let frame = Arc::new(frame);
             if let Some(waiters) = self.waiting.get_mut(&key) {
-                while waiters.first_key_value().is_some_and(|(first, _)| *first <= id) {
+                while waiters
+                    .first_key_value()
+                    .is_some_and(|(first, _)| *first <= id)
+                {
                     let (_, sender) = waiters.pop_first().expect("checked first waiter");
                     let _ = sender.send(frame.clone());
                 }
@@ -129,7 +143,10 @@ pub(super) fn paint(
         scene: scene.to_owned(),
         content: view.content().clone(),
         output: key.0.clone(),
-        surface: Rect::from_min_size(Pos2::ZERO + origin, egui::vec2(info.width as f32, info.height as f32)),
+        surface: Rect::from_min_size(
+            Pos2::ZERO + origin,
+            egui::vec2(info.width as f32, info.height as f32),
+        ),
         scale: info.scale,
         zoom: ui.ctx().zoom_factor(),
     };
@@ -137,43 +154,78 @@ pub(super) fn paint(
 }
 
 fn refused(scene: &str, hint: &str) -> (u8, Value) {
-    (10, json!({
-        "error_code":"SCENE_NOT_RENDERED", "scene":scene,
-        "message":format!("Scene {scene} has no presented frame available on the requested output"),
-        "hint":hint
-    }))
+    (
+        10,
+        json!({
+            "error_code":"SCENE_NOT_RENDERED", "scene":scene,
+            "message":format!("Scene {scene} has no presented frame available on the requested output"),
+            "hint":hint
+        }),
+    )
 }
 
 pub(super) async fn query(state: &Shared, args: &Value) -> (u8, Value) {
     let Some(scene) = args["scene"].as_str().filter(|name| !name.is_empty()) else {
-        return (10, json!({"error_code":"BAD_ARGUMENT","message":"scene must be a non-empty string"}));
+        return (
+            10,
+            json!({"error_code":"BAD_ARGUMENT","message":"scene must be a non-empty string"}),
+        );
     };
     let output = match args.get("output") {
         None => None,
         Some(Value::String(output)) => Some(output.as_str()),
-        _ => return (10, json!({"error_code":"BAD_ARGUMENT","message":"output must be a string"})),
+        _ => {
+            return (
+                10,
+                json!({"error_code":"BAD_ARGUMENT","message":"output must be a string"}),
+            );
+        }
     };
     let filter: Option<BTreeSet<String>> = match args.get("nodes") {
         None => None,
-        Some(Value::Array(nodes)) if nodes.iter().all(Value::is_string) => {
-            Some(nodes.iter().filter_map(|id| id.as_str().map(str::to_owned)).collect())
+        Some(Value::Array(nodes)) if nodes.iter().all(Value::is_string) => Some(
+            nodes
+                .iter()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect(),
+        ),
+        _ => {
+            return (
+                10,
+                json!({"error_code":"BAD_ARGUMENT","message":"nodes must be an array of node IDs"}),
+            );
         }
-        _ => return (10, json!({"error_code":"BAD_ARGUMENT","message":"nodes must be an array of node IDs"})),
     };
     let (key, context, id, rx, hint) = {
         let mut state = state.lock().unwrap();
         let hint = match state.store.scene(scene) {
             Some(entry) if mount::is_toast(entry.tree()) => "Show the toast with shell.toast.show.",
-            Some(entry) if mount::is_dialog(entry.tree()) => "Open the scene as a dialog in a host that presents dialogs.",
-            Some(_) => "Select the scene's panel page with shell.panel.page.set and open its edge with shell.panel.show.",
+            Some(entry) if mount::is_dialog(entry.tree()) => {
+                "Open the scene as a dialog in a host that presents dialogs."
+            }
+            Some(_) => {
+                "Select the scene's panel page with shell.panel.page.set and open its edge with shell.panel.show."
+            }
             None => "Load the scene with shell.scene.load and show it.",
         };
         let output = output.map(|name| {
-            state.outputs.get(name).and_then(|row| row["name"].as_str()).unwrap_or(name)
+            state
+                .outputs
+                .get(name)
+                .and_then(|row| row["name"].as_str())
+                .unwrap_or(name)
         });
-        let Some((key, context)) = state.layouts.shown.iter()
+        let Some((key, context)) = state
+            .layouts
+            .shown
+            .iter()
             .find(|(key, name)| *name == scene && output.is_none_or(|output| output == key.0))
-            .and_then(|(key, _)| state.contexts.get(key).map(|ctx| (key.clone(), ctx.clone())))
+            .and_then(|(key, _)| {
+                state
+                    .contexts
+                    .get(key)
+                    .map(|ctx| (key.clone(), ctx.clone()))
+            })
         else {
             return refused(scene, hint);
         };
@@ -182,7 +234,10 @@ pub(super) async fn query(state: &Shared, args: &Value) -> (u8, Value) {
         let (tx, rx) = oneshot::channel();
         let waiters = state.layouts.waiting.entry(key.clone()).or_default();
         if waiters.len() >= 32 {
-            return (10, json!({"error_code":"BUSY","message":"Too many pending layout requests"}));
+            return (
+                10,
+                json!({"error_code":"BUSY","message":"Too many pending layout requests"}),
+            );
         }
         waiters.insert(id, tx);
         (key, context, id, rx, hint)

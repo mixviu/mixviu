@@ -613,7 +613,8 @@ impl LayerProgram for Program {
         let output = info.output.as_deref().unwrap_or("default");
         let mut state = self.state.lock().unwrap();
         let key = (output.into(), self.edge.clone());
-        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key.clone()) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key.clone())
+        {
             entry.insert(ctx.clone());
             let _ = self
                 .send
@@ -673,19 +674,27 @@ impl LayerProgram for Program {
             state.bar_inset(output, edge, false)
         };
         let now = state.started.elapsed();
-        state.fit_panel(output, &self.edge, content.as_ref().map(|(name, _)| name.clone()), minimum);
+        state.fit_panel(
+            output,
+            &self.edge,
+            content.as_ref().map(|(name, _)| name.clone()),
+            minimum,
+        );
         let model = state.panel(output, &self.edge);
         let before = model.snapshot().mode;
         let _ = model.tick(now);
         let snap = model.snapshot();
-        state.layouts.visibility(
-            &key,
-            content.as_ref().filter(|_| snap.mapped).map(|(name, _)| name.as_str()),
-        );
-        let mode_changed = before != snap.mode;
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
+        state.layouts.visibility(
+            &key,
+            content
+                .as_ref()
+                .filter(|_| snap.mapped)
+                .map(|(name, _)| name.as_str()),
+        );
+        let mode_changed = before != snap.mode;
         let layout = state.panel_layout(output, edge, &snap, has_content);
         if !side && before_inset != state.bar_inset(output, edge, false) {
             state.wake();
@@ -835,7 +844,9 @@ impl LayerProgram for Program {
             &mut entry.1,
             &mut content_ui,
             &mut messages,
-            (info, || ui.ctx().data(|data| data.get_temp(menu_origin_id()))),
+            (info, || {
+                ui.ctx().data(|data| data.get_temp(menu_origin_id()))
+            }),
         );
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
@@ -906,7 +917,11 @@ impl LayerProgram for Program {
     fn presented(&mut self, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
         if let Some((name, revision)) = self.last.get(output) {
-            self.state.lock().unwrap().layouts.presented((output.into(), self.edge.clone()), name);
+            self.state
+                .lock()
+                .unwrap()
+                .layouts
+                .presented((output.into(), self.edge.clone()), name);
             let _ = self
                 .send
                 .send(Outgoing::Presented(name.clone(), output.into(), *revision));
@@ -923,7 +938,11 @@ impl LayerProgram for Program {
     }
     fn paint_skipped(&mut self, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
-        self.state.lock().unwrap().layouts.skipped(&(output.into(), self.edge.clone()));
+        self.state
+            .lock()
+            .unwrap()
+            .layouts
+            .skipped(&(output.into(), self.edge.clone()));
     }
     fn frame(&mut self, info: &SurfaceInfo, time_ms: u32) {
         let output = info.output.as_deref().unwrap_or("default");

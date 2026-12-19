@@ -434,7 +434,10 @@ pub(crate) fn paint(
             }
             motion.painted(ui, capture, rect);
             if let Some(readback) = readback.as_deref_mut() {
-                let transform = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+                let transform = ui
+                    .ctx()
+                    .layer_transform_to_global(ui.layer_id())
+                    .unwrap_or_default();
                 readback.record(item, rect, clip, transform);
             }
             continue;
@@ -872,7 +875,10 @@ pub(crate) fn paint(
         );
         motion.painted(ui, capture, rect);
         if let Some(readback) = readback.as_deref_mut() {
-            let transform = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+            let transform = ui
+                .ctx()
+                .layer_transform_to_global(ui.layer_id())
+                .unwrap_or_default();
             readback.record(item, draw_rect, clip, transform);
             if item.source == Source::Tree && item.id == "root" {
                 let opacity = opacity * motion.opacity(&item.key);
@@ -970,7 +976,13 @@ pub(crate) fn paint(
             (hot, active),
         );
     }
-    motion.end(ui);
+    if let Some(readback) = readback {
+        motion.end_with_exits(ui, Some(&mut |key, rect, opacity| {
+            readback.record_exit(key, rect, opacity);
+        }));
+    } else {
+        motion.end(ui);
+    }
     scene.motion = motion;
     scene.textures.retain(|key, _| drawn.contains(key));
     tip_pass(scene, ui, tip_candidate, emit);

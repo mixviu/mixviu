@@ -996,7 +996,7 @@
       "output?": "string",
       "nodes?": "string[]"
     },
-    "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>,page?:string,opacity?:number}. Rect is {x,y,width,height,hidden?:true} in output-local logical pixels. Multiply by scale for physical pixels. nodes filters node maps; row boxes remain. Hidden nodes have zero-size boxes. rc10 SCENE_NOT_RENDERED includes scene, message and hint.",
+    "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>,page?:string,opacity?:number,leaving?:map<instance-path,Rect>}. Rect is {x,y,width,height,hidden?:true} in output-local logical pixels. Multiply by scale for physical pixels. nodes filters node maps; row boxes remain. Hidden nodes have zero-size boxes. leaving reports retained exit paint from earlier layout. rc10 SCENE_NOT_RENDERED includes scene, message and hint.",
     "source": "engines/viu/src/runtime/readback.rs"
   },
   "shell.scenes.list": {
