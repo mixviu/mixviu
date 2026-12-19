@@ -15,7 +15,7 @@ fn from_inventory($inventory)
   return nil
 end
 fn refresh($s)
-  send "scenes" "scenes.list" body={} timeout=5
+  send "scenes" "scenes.list" body={names:["panel"],fields:["enabled","edge","position_supported"]} timeout=5
   return refreshed($s,$rc,$reply)
 end
 fn refreshed($s,$code,$body)

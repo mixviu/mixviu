@@ -384,11 +384,8 @@ on launcher async
   $r.respond($r.popup($ctx, "toggle"))
 end
 on scenes.changed
-  $a = $r.event_args($event)
-  $open = false
-  for each $row in $a.scenes ?? []
-    if type($row) == "map" and $row.name == $ctx.name and $row.open == true then $open = true end
-  end
+  $open = $r.popup_event($ctx, $event)
+  if $open == nil then return end
   if $open and not $state.open then
     schedule()
   end
@@ -432,7 +429,7 @@ on bus.connected
 end
 subscribe($APPS .. ".changed")
 subscribe($APPS .. ".exited")
-subscribe("scenes.changed")
+subscribe($r.scenes_topic($ctx))
 subscribe($APPS .. ".props.changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 subscribe($REL .. ".changed")

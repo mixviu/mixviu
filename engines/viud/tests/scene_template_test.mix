@@ -890,7 +890,7 @@ check($net_lib.popup_open({scenes: [{name: "calendar", open: true}, {name: "netw
 check($net_lib.popup_open({scenes: [{name: "network", open: true}]}, "network") == true, "our popup open")
 check($net_lib.popup_open({}, "network") == nil and $net_lib.popup_open("x", "network") == nil, "an unreadable inventory is nil (treated as closed)")
 $net_behaviour = read_file($net_dir .. "/behaviour.mix")
-check(contains($net_behaviour, "subscribe(\"scenes.changed\")") and contains($net_behaviour, "$n.popup_open("), "the behaviour re-reads on open")
+check(contains($net_behaviour, "subscribe($r.scenes_topic($ctx))") and contains($net_behaviour, "$r.popup_event("), "the behaviour re-reads on open")
 
 
 $net_snap = {

@@ -129,7 +129,8 @@ end
 
 -- Opening the popup re-reads too, and clears the last error line.
 on scenes.changed
-  $open = $n.popup_open($r.event_args($event), $ctx.name) ?? false
+  $open = $r.popup_event($ctx, $event)
+  if $open == nil then return end
   if $open and not $state.open then
     $state.note = ""
     schedule()
@@ -318,7 +319,7 @@ on bus.connected
   schedule()
 end
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
-subscribe("scenes.changed")
+subscribe($r.scenes_topic($ctx))
 $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok

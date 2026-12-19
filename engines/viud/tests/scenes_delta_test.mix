@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$loader = require("../scripts/lib/scenes.mix")
+$root = trim(run_argv_must(["mktemp","-d","/tmp/scenes-delta.XXXXXXXX"]))
+$notices = []
+fn notify_delta($body)
+  push($notices,$body)
+  return true
+end
+fn check($ok,$message)
+  if not $ok then raise("SCENES_DELTA_TEST",$message) end
+end
+try
+  $state = $loader.initial($root,$root,"shell","scenes",{notify:fn($body)=notify_delta($body)})
+  $state.scenes.panel = {installed:true,enabled:true,mounted:true,revision:1}
+  $state = $loader.changed($state)
+  check(len($notices)==1 and $notices[0].delta==true,"initial additions")
+  $state.scenes.panel.revision = 2
+  $state = $loader.changed($state)
+  $state = $loader.changed($state)
+  check(len($notices)==1,"render receipt and unchanged state must be quiet")
+  $state.open = "panel"
+  $state = $loader.changed($state)
+  check(deep_eq($notices[1].scenes,[{name:"panel",open:true}]),"one changed scene field")
+  $state = $loader.request($state,"list",{names:["panel"],fields:["open"]})
+  check($state.rc==0 and deep_eq($state.response.scenes,[{name:"panel",open:true}]),"scoped startup read")
+  $state.scenes = delete($state.scenes,"panel")
+  $state = $loader.changed($state)
+  check(deep_eq($notices[2].removed,["panel"]),"removed scene delta")
+finally
+  run_argv_must(["rmdir",$root])
+end
+print("PASS scoped scene inventory and quiet delta publisher")

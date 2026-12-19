@@ -394,19 +394,16 @@ end
 -- Desired popup state is the loader's; applied completion arrives through
 -- scenes.changed. The panel only tints the matching button.
 fn apply_scenes($inventory)
-  if type($inventory) != "map" or type($inventory.scenes) != "list" then return false end
-  $open = {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false}
-  for each $row in $inventory.scenes
-    for each $key, $scene in $POPUPS
-      if type($row) == "map" and $row.name == $scene and $row.open == true then $open[$key] = true end
-    end
+  if type($inventory) != "map" or ($inventory.delta != true and type($inventory.scenes) != "list") then return false end
+  for $key, $scene in $POPUPS
+    $open = $r.popup_open($inventory, $scene)
+    if $open != nil then $state.open[$key] = $open end
   end
-  $state.open = $open
   return true
 end
 
 fn sync_popups()
-  $out = $r.call($ctx.loader, "scenes.list", {})
+  $out = $r.call($ctx.loader, "scenes.list", {names:values($POPUPS),fields:["open"]})
   if $out.ok then apply_scenes($out.value) end
 end
 
@@ -1042,8 +1039,9 @@ on apps.changed
 end
 
 on scenes.changed
+  $before = $state.open
   if gap($event) or not apply_scenes($r.event_args($event)) then sync_popups() end
-  schedule()
+  if not deep_eq($before,$state.open) then schedule() end
 end
 
 on bus.connected
@@ -1162,7 +1160,7 @@ subscribe($NOTIFY .. ".changed")
 subscribe($NOTIFY .. ".props.changed")
 subscribe($APPS .. ".changed")
 subscribe($NODED .. ".props.changed")
-subscribe("scenes.changed")
+subscribe($r.scenes_topic($ctx))
 try
   $state.settings_watch = fs_watch(dirname($SETTINGS), {recursive: false, events: ["created", "modified", "deleted", "moved"]})
 catch $message

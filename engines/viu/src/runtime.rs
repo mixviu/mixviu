@@ -1539,7 +1539,11 @@ mod baseline_tests {
 async fn scenes_snapshot(client: &bus::SupervisedClient, scenes: &str) -> Option<Value> {
     tokio::time::timeout(
         Duration::from_secs(1),
-        client.call(scenes, "scenes.list", json!({})),
+        client.call(
+            scenes,
+            "scenes.list",
+            json!({"fields":["load_diagnostic","diagnostic"]}),
+        ),
     )
     .await
     .ok()?
@@ -1555,6 +1559,11 @@ async fn worker_connected(
     mut incoming: tokio::sync::mpsc::UnboundedReceiver<bus::IncomingCommand>,
 ) -> Result<(), String> {
     let scenes = std::env::var("SCENES_SERVICE").unwrap_or_else(|_| "scenes".into());
+    let scenes_topic = if scenes == "scenes" {
+        "scenes.changed".to_owned()
+    } else {
+        format!("{scenes}.scenes.changed")
+    };
     let client = Arc::new(client);
     let _previews = crate::thumbnails::start(
         client.clone(),
@@ -1562,7 +1571,7 @@ async fn worker_connected(
         state.lock().unwrap().thumbnails.clone(),
     );
     client
-        .subscribe_topic(&format!("{scenes}.changed"))
+        .subscribe_topic(&scenes_topic)
         .await
         .map_err(|e| e.to_string())?;
     for suffix in [
@@ -1594,7 +1603,8 @@ async fn worker_connected(
     // Boot inventory is advisory, just like later refreshes. Poll it beside
     // commands so a silent scenes service cannot delay first validation.
     let mut scenes_refresh = Some(Box::pin(scenes_snapshot(&client, &scenes)));
-    let mut scenes_refresh_again = false;
+    let mut scene_diagnostics = crate::dev_loop::Diagnostics::default();
+    let mut pending_scene_deltas = Vec::new();
     #[cfg(test)]
     let mut checkpoints: Vec<bus::IncomingCommand> = Vec::new();
     #[cfg(test)]
@@ -1621,6 +1631,10 @@ async fn worker_connected(
         // Compositor work below is gated directly on the live Bus connection.
         if let Some(live) = settings::native::live_generation(&client) {
             if generation != Some(live) {
+                if generation.is_some() {
+                    pending_scene_deltas.clear();
+                    scenes_refresh = Some(Box::pin(scenes_snapshot(&client, &scenes)));
+                }
                 generation = Some(live);
                 work = consumer.connected(live);
                 reported.clear();
@@ -1819,15 +1833,17 @@ async fn worker_connected(
                 }
             }=>{
                 scenes_refresh=None;
-                if scenes_refresh_again {
-                    scenes_refresh_again=false;
-                    scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));
-                }
                 if let Some(body)=body {
-                    let mut shared=state.lock().unwrap();
-                    shared.errors=crate::dev_loop::errors(&body);
-                    shared.wake();
+                    scene_diagnostics.reset();
+                    scene_diagnostics.apply(&body);
+                    for delta in pending_scene_deltas.drain(..) {
+                        if !scene_diagnostics.reset_needed(&delta) {
+                            scene_diagnostics.apply(&delta);
+                        }
+                    }
+                    update_scene_errors(&state, &scene_diagnostics);
                 }
+                pending_scene_deltas.clear();
             }
             changed=states.changed()=>{if changed.is_err(){break;} states.borrow_and_update();}
             _=wake.notified()=>{}
@@ -1869,12 +1885,23 @@ async fn worker_connected(
                             }
                             if arrived || body["gap"] == true || command.header("gap")==Some("true") {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                     }
-                    // This public topic is not broker-owner-stamped. Treat it
-                    // only as a hint; an authoritative read supplies errors.
-                    // Poll it alongside commands, never on their reply path.
-                    if command.header("broker_origin")==Some("local") && command.topic()==Some(format!("{scenes}.changed").as_str()) {
-                        if scenes_refresh.is_some() {scenes_refresh_again=true;}
-                        else {scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));}
+                    if command.header("broker_origin")==Some("local")
+                        && command.header("broker_service")==Some(scenes.as_str())
+                        && command.topic()==Some(scenes_topic.as_str())
+                        && let Ok(body)=serde_json::from_str::<Value>(&command.body)
+                        && body["delta"]==true
+                    {
+                        if command.header("gap")==Some("true") || scene_diagnostics.reset_needed(&body) {
+                            if scenes_refresh.is_none() {
+                                scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));
+                            }
+                            scene_diagnostics.reset();
+                        }
+                        scene_diagnostics.apply(&body);
+                        update_scene_errors(&state, &scene_diagnostics);
+                        if scenes_refresh.is_some() {
+                            pending_scene_deltas.push(body);
+                        }
                     }
                     if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local")
                         && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
@@ -1902,6 +1929,16 @@ async fn worker_connected(
     }
     Ok(())
 }
+
+fn update_scene_errors(state: &Shared, diagnostics: &crate::dev_loop::Diagnostics) {
+    let mut shared = state.lock().unwrap();
+    let errors = diagnostics.errors();
+    if shared.errors != errors {
+        shared.errors = errors;
+        shared.wake();
+    }
+}
+
 fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
     let mut shared = state.lock().unwrap();
     if topic == format!("{comp}.chrome.action.hover") {
@@ -2586,11 +2623,11 @@ mod idle_tests {
         )
         .await;
         assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
-        // A public notification is only a hint. Send it while boot is pending
-        // so it must coalesce into a separate authoritative refresh.
+        // A delta that arrives before the boot RPC answers must survive
+        // adoption of the older snapshot without another RPC.
         let mut notice = bus::BusMessage::new().with_header("command", "scenes.changed");
-        notice.body =
-            json!({"scenes":[{"name":"spoofed","diagnostic":{"message":"forged"}}]}).to_string();
+        notice.body = json!({"delta":true,"instance":"loader","revision":2,
+            "scenes":[{"name":"panel","diagnostic":{"message":"live error"}}]}).to_string();
         scenes
             .call_with_headers_raw(
                 "noded",
@@ -2603,7 +2640,7 @@ mod idle_tests {
             )
             .await
             .unwrap();
-        // The broker queued the hint before acknowledging its publication;
+        // The broker queued the delta before acknowledging its publication;
         // this incoming FIFO checkpoint proves the worker processed it.
         comp.checkpoint("shell").await;
         scenes
@@ -2613,7 +2650,8 @@ mod idle_tests {
                 &request.command,
                 request.id.as_deref(),
                 0,
-                &json!({"scenes":[{"name":"boot","diagnostic":{"message":"boot error"}}]})
+                &json!({"instance":"loader","revision":1,
+                    "scenes":[{"name":"boot","diagnostic":{"message":"boot error"}}]})
                     .to_string(),
             )
             .await
@@ -2626,42 +2664,9 @@ mod idle_tests {
         })
         .await;
         assert!(state.lock().unwrap().errors["boot"].contains("boot error"));
-        assert!(!state.lock().unwrap().errors.contains_key("spoofed"));
-        // The coalesced refresh follows the adopted boot answer.
-        let refresh = idle_bus::ready("scenes refresh delivery", requests.recv())
-            .await
-            .unwrap();
-        assert_eq!(refresh.command, "scenes.list");
-        assert!(!state.lock().unwrap().errors.contains_key("panel"));
-        // The authority may be slow too: commands still receive replies while
-        // this refresh is outstanding on the existing connection.
-        let reply = idle_bus::ready(
-            "validation reply while scenes refresh is silent",
-            scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"})),
-        )
-        .await;
-        assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
-        scenes
-            .respond_parts(
-                refresh.generation,
-                &refresh.from,
-                &refresh.command,
-                refresh.id.as_deref(),
-                0,
-                &json!({"scenes":[{"name":"panel","diagnostic":{"message":"late error"}}]})
-                    .to_string(),
-            )
-            .await
-            .unwrap();
-        // Refresh's causal bound: this distinct error can only be adopted if
-        // the second validation replied before this snapshot's deadline too.
-        state_ready(&state, "authoritative refresh scene errors", |state| {
-            state.errors.contains_key("panel")
-        })
-        .await;
-        assert!(state.lock().unwrap().errors["panel"].contains("late error"));
-        assert!(!state.lock().unwrap().errors.contains_key("boot"));
-        assert!(!state.lock().unwrap().errors.contains_key("spoofed"));
+        assert!(state.lock().unwrap().errors["panel"].contains("live error"));
+        comp.checkpoint("shell").await;
+        assert!(requests.try_recv().is_err(), "a scene delta caused an inventory read");
         task.abort();
         forward.abort();
         scenes_forward.abort();

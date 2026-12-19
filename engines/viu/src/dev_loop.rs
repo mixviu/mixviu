@@ -34,6 +34,54 @@ pub fn errors(body: &Value) -> BTreeMap<String, String> {
         .collect()
 }
 
+#[derive(Default)]
+pub(crate) struct Diagnostics {
+    rows: BTreeMap<String, serde_json::Map<String, Value>>,
+    instance: Value,
+    revision: u64,
+}
+
+impl Diagnostics {
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn reset_needed(&self, body: &Value) -> bool {
+        !self.instance.is_null() && self.instance != body["instance"]
+    }
+
+    pub(crate) fn apply(&mut self, body: &Value) {
+        if self.instance == body["instance"]
+            && body["revision"].as_u64().is_some_and(|revision| revision <= self.revision)
+        {
+            return;
+        }
+        self.instance = body["instance"].clone();
+        self.revision = body["revision"].as_u64().unwrap_or_default();
+        for name in body["removed"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            self.rows.remove(name);
+        }
+        for row in body["scenes"].as_array().into_iter().flatten() {
+            let Some(name) = row["name"].as_str() else { continue };
+            let diagnostics = self.rows.entry(name.into()).or_default();
+            for key in ["load_diagnostic", "diagnostic"] {
+                if let Some(value) = row.get(key) {
+                    diagnostics.insert(key.into(), value.clone());
+                }
+            }
+            if diagnostics.values().all(Value::is_null) {
+                self.rows.remove(name);
+            } else {
+                diagnostics.insert("name".into(), Value::String(name.into()));
+            }
+        }
+    }
+
+    pub(crate) fn errors(&self) -> BTreeMap<String, String> {
+        errors(&serde_json::json!({"scenes": self.rows.values().collect::<Vec<_>>() }))
+    }
+}
+
 pub fn scenes_service() -> String {
     std::env::var("SCENES_SERVICE").unwrap_or_else(|_| "scenes".into())
 }
@@ -124,7 +172,6 @@ pub(crate) mod tests {
             .iter_mut()
             .find(|r| r["name"] == "alpha")
             .unwrap();
-        assert_eq!(row["mounted"], true);
         row["problems"] = json!([{"message":"unrelated lint warning"}]);
         let errors = errors(&body);
         assert!(errors["alpha"].contains("broken"));

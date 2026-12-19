@@ -862,7 +862,10 @@ on bus.connected
   $state.connected=true;$state=$panel.refresh($state);$state=hint_prefs($state)
 end
 on scenes.changed
-  $state=$panel.hint($state)
+  $change=$event.args ?? {}
+  if $event.headers.gap=="true" or $change.delta!=true or contains($change.removed ?? [],"panel") or any($change.scenes ?? [],fn($row)=$row.name=="panel" and (has_key($row,"enabled") or has_key($row,"edge") or has_key($row,"position_supported"))) then
+    $state=$panel.hint($state)
+  end
 end
 on bus.disconnected
   $state.connected=false;$state.stale=true;$state.needs_read=true;publish_prefs($state)

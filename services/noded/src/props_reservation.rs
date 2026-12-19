@@ -94,6 +94,12 @@ pub(crate) fn publisher_owner(name: &str) -> Option<&str> {
     if name == "notify.changed" {
         return Some("notify");
     }
+    if name == "scenes.changed" {
+        return Some("scenes");
+    }
+    if let Some(owner) = name.strip_suffix(".scenes.changed").filter(|owner| !owner.is_empty()) {
+        return Some(owner);
+    }
     if settings_topic(name) {
         return Some("settingsd");
     }
