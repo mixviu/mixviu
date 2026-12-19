@@ -136,10 +136,15 @@ impl Authority {
         });
         let mut answer = match request.view {
             View::Values => {
+                if request.prefix.is_none() && request.keys.is_none() && request.prefixes.is_none()
+                {
+                    tracing::debug!(profile = %self.accepted.binding.profile, "unselected settings.get");
+                }
                 let values = topics::view_values(
                     &self.accepted.values,
                     request.prefix.as_deref(),
                     request.keys.as_deref(),
+                    request.prefixes.as_deref(),
                 )
                 .map_err(|d| json!({"status":"validation_failed","diagnostics":d}))?;
                 // A prefix's stamp, for prefs' local conflict check (§5.2).
@@ -149,6 +154,10 @@ impl Authority {
                     .and_then(topics::prefix_of)
                     .and_then(|p| self.board.changed_at_of(p));
                 let mut answer = json!({"values": values, "resolved": self.resolved()});
+                if request.prefixes.is_some() || (request.keys.is_some() && request.prefix.is_none())
+                {
+                    answer["resolved"]["source_digest"] = json!(self.snapshot.source_digest);
+                }
                 if let Some(at) = changed_at {
                     answer["changed_at"] = json!(at);
                 }
