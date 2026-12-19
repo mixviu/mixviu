@@ -143,47 +143,6 @@ fn scroll_grid_area(mut area: Rect, history: usize, tokens: &design::ResolvedSty
     area
 }
 
-fn paint_launch_notice(
-    ui: &Ui,
-    terminal: &super::Terminal,
-    now: Instant,
-    inner: Rect,
-    size: f32,
-    ink: Color32,
-    background: Color32,
-) {
-    if let Some(label) = terminal.launch_label(now) {
-        let painter = ui.painter().with_clip_rect(inner);
-        let galley = painter.layout_no_wrap(label.into(), egui::FontId::monospace(size), ink);
-        let origin = if terminal.launching() {
-            inner.left_top()
-        } else {
-            egui::pos2(
-                (inner.right() - galley.size().x).max(inner.left()),
-                inner.top(),
-            )
-        };
-        let notice = Rect::from_min_size(origin, galley.size());
-        painter.rect_filled(notice, 0.0, background);
-        painter.galley(notice.min, galley, ink);
-        if !terminal.launching()
-            && let Some(reason) = &terminal.launch_notice
-        {
-            let action = if reason == super::session_actor::NO_LAUNCH_PRESENCE {
-                "Click or type in this pane to attach if the shell is still unused. Otherwise, open a new tab."
-            } else {
-                "Open a new tab once the Bus session is available."
-            };
-            ui.interact(
-                notice.intersect(inner),
-                ui.scope_id().with(("terminal-launch-notice", terminal.pid)),
-                Sense::hover(),
-            )
-            .on_hover_text(format!("{reason}. {action}"));
-        }
-    }
-}
-
 // Gold's pane arithmetic: fit in physical pixels, retain a legal minimum
 // grid even for tiny panes, and respect the common GPU texture ceiling.
 fn grid_geometry(
@@ -518,52 +477,6 @@ mod tests {
                     output.drop_without_applying_deltas();
                 }
             }
-        }
-    }
-
-    #[test]
-    fn pending_scene_notice_has_a_300_ms_boundary_and_fallback_mark_lasts() {
-        let mut terminal = super::super::Terminal::empty(80, 24, 100);
-        terminal.hold_launch();
-        let start = Instant::now();
-        terminal.launch_created = Some(start);
-        let ctx = egui::Context::default();
-        crate::fonts::install(&ctx, 400, 600);
-        for (elapsed, fallback, expected) in [
-            (299, None, None),
-            (300, None, Some("Attaching Bus session…")),
-            (60000, Some("mint floor"), Some("no Bus session")),
-            (
-                15000,
-                Some(super::super::session_actor::NO_LAUNCH_PRESENCE),
-                None,
-            ),
-        ] {
-            if let Some(reason) = fallback {
-                terminal.failed_launch();
-                terminal.launch_notice = Some(reason.into());
-            }
-            let output = ctx.run_ui(Default::default(), |ui| {
-                paint_launch_notice(
-                    ui,
-                    &terminal,
-                    start + std::time::Duration::from_millis(elapsed),
-                    ui.max_rect(),
-                    14.0,
-                    Color32::WHITE,
-                    Color32::BLACK,
-                )
-            });
-            let text: Vec<_> = output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(text, expected.into_iter().collect::<Vec<_>>());
-            output.drop_without_applying_deltas();
         }
     }
 
@@ -2398,15 +2311,6 @@ impl Views {
         ui.painter()
             .with_clip_rect(content_area.shrink(border))
             .add(surface.pane.callback(grid, surface.raster.clone()));
-        paint_launch_notice(
-            ui,
-            &terminal,
-            Instant::now(),
-            inner,
-            size,
-            body.text,
-            body.background,
-        );
         if terminal.input_bell(Instant::now()) {
             ui.painter().rect_stroke(
                 inner,
