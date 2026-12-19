@@ -5,7 +5,9 @@ use crate::view::readback::Readback;
 use egui::{Pos2, Rect, Vec2, emath::TSTransform};
 use std::collections::BTreeSet;
 use tokio::sync::oneshot;
-use viu::scene_layout::{NAME_LIMIT_BYTES, bad_layout_argument, name_too_long, node_filter, rect_json};
+use viu::scene_layout::{
+    NAME_LIMIT_BYTES, bad_layout_argument, name_too_long, node_filter, rect_json,
+};
 
 const MAX_PENDING: usize = 32;
 const FRAME_TIMEOUT: Duration = Duration::from_millis(500);
