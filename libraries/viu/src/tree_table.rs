@@ -284,7 +284,10 @@ mod focus_ring_tests {
         assert_eq!(selection_len(&json!({"selected_keys":["c"]}), &rows), 1);
         assert_eq!(selection_len(&json!({"selected_keys":null}), &rows), 0);
         // A key with no current row (filtered out or stale) is not counted.
-        assert_eq!(selection_len(&json!({"selected_keys":["a","gone"]}), &rows), 1);
+        assert_eq!(
+            selection_len(&json!({"selected_keys":["a","gone"]}), &rows),
+            1
+        );
     }
 }
 
@@ -979,7 +982,9 @@ fn selection_len(value: &Value, rows: &[Value]) -> usize {
             // JSON text keys the set: Value is not Ord, and equal values
             // print equally, matching `selected`'s `contains`.
             let set: BTreeSet<String> = keys.iter().map(Value::to_string).collect();
-            rows.iter().filter(|row| set.contains(&row["key"].to_string())).count()
+            rows.iter()
+                .filter(|row| set.contains(&row["key"].to_string()))
+                .count()
         }
         None => rows.iter().filter(|row| row["selected"] == true).count(),
     }
