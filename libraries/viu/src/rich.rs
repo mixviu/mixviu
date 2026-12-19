@@ -806,7 +806,8 @@ pub(crate) fn draw(
             {
                 ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())
             } else if gold
-                && widget.properties["hostable"] != false
+                && widget.properties["reverse"].is_null()
+                && widget.properties["vertical"] != true
                 && value
                     .as_array()
                     .unwrap()
