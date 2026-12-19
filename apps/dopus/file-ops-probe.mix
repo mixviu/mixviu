@@ -10,6 +10,8 @@ $fixture=trim(run_argv_must(["mktemp","-d",$root.."/dopus-ops-XXXXXXXX"]))
 $left=$fixture.."/left"
 $right=$fixture.."/right"
 $events={}
+$event_counts={}
+$checked_jobs=[]
 
 fn ops_check($condition,$message)
   if not $condition then raise("CHECK_FAILED",$message) end
@@ -28,8 +30,10 @@ fn ops_action($id,$params,$code=0)
 end
 on dopus.job.completed
   $events[$event.args.job]=$event.args
+  $event_counts[$event.args.job]=($event_counts[$event.args.job] ?? 0)+1
 end
 fn ops_job($queued,$ok=true)
+  global $checked_jobs
   ops_check($queued.queued==true and type($queued.job)=="string","queue receipt")
   $deadline=monotonic()+2
   while $events[$queued.job]==nil and monotonic()<$deadline
@@ -39,6 +43,7 @@ fn ops_job($queued,$ok=true)
   ops_check($event_body!=nil,"missing dopus.job.completed for "..$queued.job)
   print(json_encode({topic:"dopus.job.completed",body:$event_body}))
   ops_check($event_body.ok==$ok,"job completion status")
+  push($checked_jobs,$queued.job)
   return $event_body
 end
 fn ops_refusal($result,$code)
@@ -66,7 +71,7 @@ ops_check(ops_call("dopus.dialog",{}).dialog==nil,"one-call rename left no dialo
 ops_action("selection.first",{pane:"right"})
 $selected=ops_action("file.rename",{name:"selected",pane:"right"}).result
 ops_check($selected.items[0].path==$right.."/renamed" and is_dir($right.."/selected"),"rename defaults to selection")
-ops_refusal(ops_action("file.rename",{from:$right.."/missing",name:"other"},10),"NOT_FOUND")
+ops_refusal(ops_action("file.rename",{from:$right.."/missing",name:"selected"},10),"NOT_FOUND")
 ops_refusal(ops_action("file.rename",{from:$left.."/copy.txt",name:"move.txt"},10),"CONFLICT")
 ops_action("file.new-folder",{pane:"right"})
 ops_check(ops_call("dopus.dialog",{}).dialog.kind=="name","nameless mkdir opens dialog")
@@ -75,6 +80,12 @@ ops_action("selection.first",{pane:"right"})
 ops_action("file.rename",{pane:"right"})
 ops_check(ops_call("dopus.dialog",{}).dialog.name=="selected","nameless rename opens dialog")
 ops_call("dopus.dialog",{answer:"cancel"})
+ops_check(ops_action("file.rename",{from:"copy.txt",pane:"left"}).result==nil,"explicit nameless rename reply")
+ops_check(ops_call("dopus.dialog",{}).dialog.name=="copy.txt","explicit source prefills the name dialog")
+$rename=ops_call("dopus.dialog",{answer:"ok",name:"copy-renamed.txt"}).result
+$receipt=ops_job($rename).result
+ops_check($receipt.items[0].path==$left.."/copy.txt" and exists($left.."/copy-renamed.txt"),"dialog renames the explicit source")
+ops_action("file.rename",{from:"copy-renamed.txt",name:"copy.txt",pane:"left"})
 ops_action("selection.first",{pane:"left"})
 $copied=ops_job(ops_action("file.copy-other-pane",{pane:"left"}).result).result
 ops_check(deep_eq($copied,{op:"copy",sources:[$left.."/copy.txt"],destination:$right,items:[{path:$left.."/copy.txt",to:$right.."/copy.txt",ok:true}]}),"copy outcome")
@@ -91,5 +102,23 @@ ops_check(ops_call("dopus.dialog",{}).dialog.kind=="delete","unconfirmed delete 
 ops_call("dopus.dialog",{answer:"no"})
 $deleted=ops_job(ops_action("file.delete",{pane:"right",confirm:true}).result).result
 ops_check(deep_eq($deleted,{op:"delete",sources:[$right.."/move.txt"],items:[{path:$right.."/move.txt",ok:true}]}) and not exists($right.."/move.txt"),"delete outcome")
+$bulk=$fixture.."/bulk";$target=$fixture.."/target"
+mkdir($bulk);mkdir($target)
+for $i=0 to 24 write_file($bulk.."/"..sprintf("%02d.txt",$i),"copy fixture") end
+ops_call("dopus.open",{paths:[$bulk,$target]})
+ops_action("selection.first",{pane:"left"})
+-- Use the existing action dispatcher to pass the selection modifier.
+ops_call("dopus.call",{command:"dopus.execute",args:{id:"selection.last",params:{pane:"left",shift:true}}})
+$queued=ops_action("file.copy-other-pane",{pane:"left"}).result
+$page=ops_job($queued).result
+ops_check($page.truncated and $page.item_count==25 and $page.source_count==25 and len($page.items)==8,"large copy completion is truncated")
+$items=$page.items;$sources=$page.sources
+while $page.next_offset!=nil
+  $page=ops_call("dopus.job.receipt",{job:$queued.job,offset:$page.next_offset}).result
+  $items=concat($items,$page.items);$sources=concat($sources,$page.sources)
+end
+ops_check(len($items)==25 and deep_eq(map($items,fn($i)=$i.path),$sources) and all($items,fn($i)=$i.ok and exists($i.to)),"paged receipt includes every copy outcome")
+sleep(0.1)
+ops_check(len($checked_jobs)==6 and all($checked_jobs,fn($id)=$event_counts[$id]==1),"each queued job completed exactly once")
 print(json_encode({result:"passed",fixture:$fixture}))
 exit(0)

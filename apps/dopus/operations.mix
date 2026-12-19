@@ -20,9 +20,25 @@ fn dp_operation_error($code,$message,$step=nil)
   $step=$step ?? if $code=="CONFLICT" then "Choose a different name or destination, or resolve the conflicting entries before retrying."
     elif $code=="NOT_FOUND" then "Refresh the affected pane and check that the source and destination still exist."
     elif $code=="BUSY" then "Wait for the current file operation to finish, then retry."
+    elif $code=="JOB_START_FAILED" then "Check that the local Viu job service is available and can accept jobs, then retry."
     elif $code=="INVALID_ARGUMENT" then "Check the action parameters in dopus.actions and retry."
     else "Check the affected paths and permissions before retrying." end
   return {error_code:$code,message:$dp.dp_display($message),hint:{reason:$step}}
+end
+-- Keep both lists below the Bus envelope cap, including escaped paths and
+-- per-item errors. The same offsets page through the retained receipt.
+fn dp_operation_page($receipt,$offset)
+  $end=$offset+8
+  $items=len($receipt.result.items)
+  $sources=len($receipt.result.sources)
+  if $offset==0 and max($items,$sources)<=$end then return $receipt end
+  $receipt.result.items=slice($receipt.result.items,min($items,$offset),min($items,$end))
+  $receipt.result.sources=slice($receipt.result.sources,min($sources,$offset),min($sources,$end))
+  $receipt.result.item_count=$items
+  $receipt.result.source_count=$sources
+  $receipt.result.truncated=true
+  if $end<max($items,$sources) then $receipt.result.next_offset=$end end
+  return $receipt
 end
 fn dp_inside($path,$parent)
   return $dp.dp_contains_path($path,$parent)
@@ -140,12 +156,10 @@ fn dp_execute_operation($request)
   $result=dp_operation_result(merge($request,{destination:$target}))
   $path=$request.source ?? $target
   try
+    if $kind=="rename" and $dp.dp_lstat($path)==nil then raise("NOT_FOUND","Source is missing: "..$dp.dp_display($path)) end
     if $dp.dp_present($target) then raise("CONFLICT","Destination already exists: "..$dp.dp_display($target)) end
     if $kind=="mkdir" then dp_make_dir($target)
-    else
-      if $dp.dp_lstat($path)==nil then raise("NOT_FOUND","Source is missing: "..$dp.dp_display($path)) end
-      dp_rename_path($path,$target)
-    end
+    else dp_rename_path($path,$target) end
     $result.items=[dp_operation_item($path,if $kind=="rename" then $target else nil end)]
     return {ok:true,result:$result}
   catch $message,$error
