@@ -5,7 +5,10 @@ use crate::{
 };
 use egui::{Pos2, Rect, emath::TSTransform, vec2};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, time::{Duration, Instant}};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -19,8 +22,11 @@ pub(super) fn descriptor(app: &str) -> Value {
 }
 
 pub(super) fn unavailable(message: &str) -> (u8, Value) {
-    (10, json!({"error_code":"SCENE_NOT_RENDERED","message":message,
-        "hint":"Show the app's root window on the current workspace."}))
+    (
+        10,
+        json!({"error_code":"SCENE_NOT_RENDERED","message":message,
+        "hint":"Show the app's root window on the current workspace."}),
+    )
 }
 
 pub(super) struct Query {
@@ -32,14 +38,15 @@ pub(super) struct Query {
 
 impl Query {
     pub(super) fn queue(queue: &mut Vec<Self>, request: Request, ctx: &egui::Context) {
-        let parsed = id_filter(&request.args, "nodes").and_then(|nodes| {
-            id_filter(&request.args, "lists").map(|lists| (nodes, lists))
-        });
+        let parsed = id_filter(&request.args, "nodes")
+            .and_then(|nodes| id_filter(&request.args, "lists").map(|lists| (nodes, lists)));
         let (nodes, lists) = match parsed {
             Ok(filters) if request.args.is_object() || request.args.is_null() => filters,
             result => {
                 let message = result.err().unwrap_or("arguments must be an object");
-                let _ = request.reply.send((10, json!({"error_code":"BAD_ARGUMENT","message":message})));
+                let _ = request
+                    .reply
+                    .send((10, json!({"error_code":"BAD_ARGUMENT","message":message})));
                 return;
             }
         };
@@ -48,7 +55,12 @@ impl Query {
             let _ = request.reply.send((10, json!({"error_code":"BUSY"})));
             return;
         }
-        queue.push(Self { deadline: Instant::now() + FRAME_TIMEOUT, nodes, lists, request });
+        queue.push(Self {
+            deadline: Instant::now() + FRAME_TIMEOUT,
+            nodes,
+            lists,
+            request,
+        });
         ctx.request_repaint();
         ctx.request_repaint_after(FRAME_TIMEOUT);
     }
@@ -61,7 +73,10 @@ impl Query {
                 queue.swap_remove(i);
             } else if queue[i].deadline <= now {
                 let query = queue.swap_remove(i);
-                let _ = query.request.reply.send(unavailable("No app frame was painted"));
+                let _ = query
+                    .request
+                    .reply
+                    .send(unavailable("No app frame was painted"));
             } else {
                 i += 1;
             }
@@ -110,7 +125,10 @@ impl Frame {
         let translate = vec2(number(translate, "x")?, number(translate, "y")?);
         let min = origin + translate + anchor * (1.0 - factor);
         Some(Placement {
-            transform: TSTransform { scaling: self.zoom * factor, translation: min - self.viewport.min.to_vec2() * self.zoom * factor },
+            transform: TSTransform {
+                scaling: self.zoom * factor,
+                translation: min - self.viewport.min.to_vec2() * self.zoom * factor,
+            },
             surface: Rect::from_min_size(Pos2::ZERO + min, size * factor),
             scale,
             output: output["name"].as_str()?.into(),
@@ -121,7 +139,10 @@ impl Frame {
     pub(super) fn reply(self, bus: &Endpoint, app_id: &str, queries: Vec<Query>) {
         let (Some(client), Some(runtime)) = (bus.client(), bus.runtime_handle()) else {
             for q in queries {
-                let _ = q.request.reply.send(unavailable("Compositor Bus unavailable"));
+                let _ = q
+                    .request
+                    .reply
+                    .send(unavailable("Compositor Bus unavailable"));
             }
             return;
         };

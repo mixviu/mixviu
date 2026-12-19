@@ -31,7 +31,12 @@ impl Readback {
             .filter(|(key, _)| {
                 filter.is_none_or(|ids| key.rsplit('/').next().is_some_and(|id| ids.contains(id)))
             })
-            .map(|(key, rect)| (key.clone(), viu::scene_layout::rect_json(transform.mul_rect(*rect))))
+            .map(|(key, rect)| {
+                (
+                    key.clone(),
+                    viu::scene_layout::rect_json(transform.mul_rect(*rect)),
+                )
+            })
             .collect()
     }
 
@@ -49,7 +54,11 @@ impl Readback {
         self.geometry.complete(&content.tree, &content.lists);
     }
 
-    pub(crate) fn reply(&self, transform: TSTransform, filter: Option<&BTreeSet<String>>) -> (Map<String, Value>, Map<String, Value>) {
+    pub(crate) fn reply(
+        &self,
+        transform: TSTransform,
+        filter: Option<&BTreeSet<String>>,
+    ) -> (Map<String, Value>, Map<String, Value>) {
         self.geometry.reply(transform, filter)
     }
 }

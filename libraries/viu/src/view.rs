@@ -565,7 +565,9 @@ impl SceneView {
         self.layout = Some(Default::default());
     }
 
-    pub(crate) fn take_scene_layout(&mut self) -> Option<(String, u64, crate::scene_layout::Geometry)> {
+    pub(crate) fn take_scene_layout(
+        &mut self,
+    ) -> Option<(String, u64, crate::scene_layout::Geometry)> {
         let mut geometry = self.layout.take()?;
         if !self.current_revision_drawn() {
             return None;
@@ -2010,7 +2012,11 @@ impl SceneView {
                 });
             });
         }
-        let bounds = if node.family == "dock" { allocated } else { response.rect };
+        let bounds = if node.family == "dock" {
+            allocated
+        } else {
+            response.rect
+        };
         if node.family != "control" {
             self.geometry.insert(key, bounds);
         }
@@ -2018,14 +2024,19 @@ impl SceneView {
             && !ui.is_sizing_pass()
         {
             let bounds = if node.family == "control" {
-                node.ports.get("definition")
+                node.ports
+                    .get("definition")
                     .and_then(|definition| definition["id"].as_str())
                     .and_then(|id| self.widgets.geometry.get(id))
-                    .copied().unwrap_or(bounds)
+                    .copied()
+                    .unwrap_or(bounds)
             } else {
                 bounds
             };
-            let rect = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default()
+            let rect = ui
+                .ctx()
+                .layer_transform_to_global(ui.layer_id())
+                .unwrap_or_default()
                 .mul_rect(bounds.intersect(ui.clip_rect()));
             if let Some((list_id, list, item)) = route {
                 if let Some(item) = item["id"].as_str() {

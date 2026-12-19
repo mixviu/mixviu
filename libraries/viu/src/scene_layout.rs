@@ -30,7 +30,12 @@ impl Geometry {
         if !rect.is_finite() || rect.is_negative() {
             return;
         }
-        let row = self.rows.entry(list.into()).or_default().entry(item.into()).or_default();
+        let row = self
+            .rows
+            .entry(list.into())
+            .or_default()
+            .entry(item.into())
+            .or_default();
         if cell {
             row.rect = Some(rect);
         } else {
@@ -42,21 +47,32 @@ impl Geometry {
     /// available. The resulting snapshot owns geometry only.
     pub fn complete(&mut self, tree: &ResolvedScene, lists: &PreparedLists) {
         let templates = template_ids(tree);
-        self.nodes.retain(|id, _| tree.nodes.contains_key(id) && !templates.contains(id));
+        self.nodes
+            .retain(|id, _| tree.nodes.contains_key(id) && !templates.contains(id));
         for id in tree.nodes.keys().filter(|id| !templates.contains(*id)) {
             self.nodes.entry(id.clone()).or_default();
         }
         self.rows.retain(|list, instances| {
-            let Some(template) = tree.nodes.get(list) else { return false };
-            let Some(data) = lists.get(list) else { return false };
+            let Some(template) = tree.nodes.get(list) else {
+                return false;
+            };
+            let Some(data) = lists.get(list) else {
+                return false;
+            };
             let mut visible = BTreeMap::new();
             for (index, item) in rows(template).iter().enumerate() {
-                let Some(item) = item["id"].as_str() else { continue };
-                let Some(mut row) = instances.remove(item) else { continue };
+                let Some(item) = item["id"].as_str() else {
+                    continue;
+                };
+                let Some(mut row) = instances.remove(item) else {
+                    continue;
+                };
                 if !row.rect.is_some_and(|r| r.is_positive()) {
                     continue;
                 }
-                let Some(nodes) = data.instances.get(item) else { continue };
+                let Some(nodes) = data.instances.get(item) else {
+                    continue;
+                };
                 for id in nodes.keys() {
                     row.nodes.entry(id.clone()).or_default();
                 }
@@ -68,17 +84,28 @@ impl Geometry {
         });
     }
 
-    pub fn reply(&self, transform: TSTransform, filter: Option<&BTreeSet<String>>) -> (Map<String, Value>, Map<String, Value>) {
+    pub fn reply(
+        &self,
+        transform: TSTransform,
+        filter: Option<&BTreeSet<String>>,
+    ) -> (Map<String, Value>, Map<String, Value>) {
         let rect = |r| rect_json(transform.mul_rect(r));
         let node_map = |nodes: &BTreeMap<String, Option<Rect>>| {
-            nodes.iter().filter(|(id, _)| filter.is_none_or(|ids| ids.contains(*id))).map(|(id, bounds)| {
-                let value = bounds.map_or_else(|| {
-                    let mut value = rect(Rect::ZERO);
-                    value["hidden"] = json!(true);
-                    value
-                }, rect);
-                (id.clone(), value)
-            }).collect::<Map<_, _>>()
+            nodes
+                .iter()
+                .filter(|(id, _)| filter.is_none_or(|ids| ids.contains(*id)))
+                .map(|(id, bounds)| {
+                    let value = bounds.map_or_else(
+                        || {
+                            let mut value = rect(Rect::ZERO);
+                            value["hidden"] = json!(true);
+                            value
+                        },
+                        rect,
+                    );
+                    (id.clone(), value)
+                })
+                .collect::<Map<_, _>>()
         };
         let rows = self.rows.iter().map(|(list, instances)| {
             let mut ordered: Vec<_> = instances.iter().collect();
@@ -103,9 +130,17 @@ pub fn node_filter(args: &Value) -> Result<Option<BTreeSet<String>>, &'static st
 pub fn id_filter(args: &Value, key: &str) -> Result<Option<BTreeSet<String>>, &'static str> {
     match args.get(key) {
         None => Ok(None),
-        Some(Value::Array(nodes)) if nodes.iter().all(Value::is_string) => {
-            Ok(Some(nodes.iter().filter_map(Value::as_str).map(str::to_owned).collect()))
-        }
-        _ => Err(if key == "nodes" { "nodes must be an array of node IDs" } else { "lists must be an array of list IDs" }),
+        Some(Value::Array(nodes)) if nodes.iter().all(Value::is_string) => Ok(Some(
+            nodes
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        )),
+        _ => Err(if key == "nodes" {
+            "nodes must be an array of node IDs"
+        } else {
+            "lists must be an array of list IDs"
+        }),
     }
 }

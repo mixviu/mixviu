@@ -2302,7 +2302,12 @@ impl Host {
                     revision,
                     viewport: ui.ctx().viewport_rect(),
                     zoom: ui.ctx().zoom_factor(),
-                }.reply(&self.bus, &self.layout_app_id, std::mem::take(&mut self.layout_queries));
+                }
+                .reply(
+                    &self.bus,
+                    &self.layout_app_id,
+                    std::mem::take(&mut self.layout_queries),
+                );
             }
         }
         self.windows.show(ui, &self.app);
@@ -2485,8 +2490,10 @@ fn create_with_theme(
     }
     let app = bundle.manifest.app();
     commands.push(format!("{app}.widgets"));
-    let layout_command = (!matches!(bundle.manifest.surface.as_str(), "headless" | "background" | "osd")
-        && bundle.launch["headless"] != true)
+    let layout_command = (!matches!(
+        bundle.manifest.surface.as_str(),
+        "headless" | "background" | "osd"
+    ) && bundle.launch["headless"] != true)
         .then(|| layout::command(app));
     if let Some(command) = &layout_command {
         commands.push(command.clone());

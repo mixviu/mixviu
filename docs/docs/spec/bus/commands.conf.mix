@@ -128,8 +128,6 @@
     {name:"blob.props.list", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"blob.props.describe", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"blob.props.watch", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"calc.scene.layout", owner:"calc", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
-    {name:"term.scene.layout", owner:"term", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
     {name:"term.info", owner:"term", version:"0.3.5", status:"accepted", class:"query", schema:"none"},
     {name:"maild.submit", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.sieve.list", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"maild::bus::sieve::Request"},
@@ -907,6 +905,9 @@
     {name:"webd.tls.reload", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"webd.media.ref", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"webd.share.create", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"calc.scene.layout", owner:"calc", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
+    {name:"term.scene.layout", owner:"term", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
+    {name:"gallery.scene.layout", owner:"gallery", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
     {name:"webd.share.list", owner:"webd", version:"1.0.0", status:"accepted", class:"query", schema:"pending"},
     {name:"webd.share.revoke", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"webd.session.revoke", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"}
