@@ -977,9 +977,12 @@ pub(crate) fn paint(
         );
     }
     if let Some(readback) = readback {
-        motion.end_with_exits(ui, Some(&mut |key, rect, opacity| {
-            readback.record_exit(key, rect, opacity);
-        }));
+        motion.end_with_exits(
+            ui,
+            Some(&mut |key, rect, opacity| {
+                readback.record_exit(key, rect, opacity);
+            }),
+        );
     } else {
         motion.end(ui);
     }

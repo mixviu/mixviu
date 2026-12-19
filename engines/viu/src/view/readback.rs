@@ -30,9 +30,16 @@ impl Readback {
         }
     }
 
-    pub(crate) fn exits(&self, transform: TSTransform, filter: Option<&BTreeSet<String>>) -> Map<String, Value> {
-        self.leaving.iter()
-            .filter(|(key, _)| filter.is_none_or(|ids| key.rsplit('/').next().is_some_and(|id| ids.contains(id))))
+    pub(crate) fn exits(
+        &self,
+        transform: TSTransform,
+        filter: Option<&BTreeSet<String>>,
+    ) -> Map<String, Value> {
+        self.leaving
+            .iter()
+            .filter(|(key, _)| {
+                filter.is_none_or(|ids| key.rsplit('/').next().is_some_and(|id| ids.contains(id)))
+            })
             .map(|(key, rect)| (key.clone(), rect_json(transform.mul_rect(*rect))))
             .collect()
     }

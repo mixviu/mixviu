@@ -364,12 +364,14 @@ mod tests {
                 ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO, egui::vec2(360., 232.),
+                            egui::Pos2::ZERO,
+                            egui::vec2(360., 232.),
                         )),
                         ..Default::default()
                     },
                     |ui| program.show(ui, &info),
-                ).drop_without_applying_deltas();
+                )
+                .drop_without_applying_deltas();
             };
             draw(&mut program);
             program.paint_skipped(&info);
@@ -379,7 +381,10 @@ mod tests {
             program.presented(&info);
             let (rc, reply) = pending.await.unwrap();
             assert_eq!(rc, 0, "{reply}");
-            assert_eq!(reply["surface"], json!({"x":904.0,"y":16.0,"width":360.0,"height":232.0}));
+            assert_eq!(
+                reply["surface"],
+                json!({"x":904.0,"y":16.0,"width":360.0,"height":232.0})
+            );
             assert_eq!(reply["scale"], 2.5);
             assert_eq!(reply["nodes"].as_object().unwrap().len(), 2);
             assert!(reply["nodes"]["head"]["x"].as_f64().unwrap() > 904.0);
