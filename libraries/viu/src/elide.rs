@@ -31,24 +31,15 @@ pub fn middle(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> S
         .filter(|_| !text[name_byte..].starts_with('.'))
         .and_then(|i| boundaries.binary_search(&i).ok());
 
-    let mut remaining = 30;
-    let mut measured = |candidate: &str| {
-        if remaining == 0 {
-            return f32::INFINITY;
-        }
-        remaining -= 1;
-        measure(candidate)
-    };
-
     let name = boundaries.binary_search(&name_byte).unwrap_or(0);
     if name > 0 && name < count {
         if name > 1 {
             let tail = &text[boundaries[name - 1]..];
             let mut best = format!("…{tail}");
-            if measured(&best) <= width {
+            if measure(&best) <= width {
                 longest_fit(0, name - 2, |keep| {
                     let candidate = format!("{}…{tail}", &text[..boundaries[keep]]);
-                    let fits = measured(&candidate) <= width;
+                    let fits = measure(&candidate) <= width;
                     if fits {
                         best = candidate;
                     }
@@ -58,7 +49,7 @@ pub fn middle(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> S
             }
         }
         let file = format!("…{}", &text[boundaries[name]..]);
-        if measured(&file) <= width {
+        if measure(&file) <= width {
             return file;
         }
     }
@@ -67,12 +58,10 @@ pub fn middle(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> S
     let max_keep = (stem - name).saturating_sub(1);
 
     let extension_len = count - stem;
-    let ending = |keep| {
+    let ending = |keep, keep_dot| {
         if keep == 0 {
             String::new()
-        } else if keep == extension_len {
-            text[boundaries[stem]..].to_owned()
-        } else if extension_len > 12 {
+        } else if keep_dot {
             format!(".{}", &text[boundaries[count - keep]..])
         } else {
             text[boundaries[count - keep]..].to_owned()
@@ -80,24 +69,32 @@ pub fn middle(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> S
     };
     let mut base_width = ellipsis_width;
     let mut best = String::from("…");
-    let mut extension_fits = |keep| {
-        let candidate = format!("…{}", ending(keep));
-        let measured_width = measured(&candidate);
-        if measured_width <= width {
-            base_width = measured_width;
-            best = candidate;
-            true
+    let max_extension = extension_len.min(12);
+    let mut fit_extension = |keep_dot| {
+        let mut fits = |keep| {
+            let candidate = format!("…{}", ending(keep, keep_dot));
+            let measured_width = measure(&candidate);
+            if measured_width <= width {
+                base_width = measured_width;
+                best = candidate;
+                true
+            } else {
+                false
+            }
+        };
+        if max_extension > 0 && fits(max_extension) {
+            max_extension
         } else {
-            false
+            longest_fit(0, max_extension.saturating_sub(1), fits)
         }
     };
-    let max_extension = extension_len.min(12);
-    let keep_extension = if max_extension > 0 && extension_fits(max_extension) {
-        max_extension
-    } else {
-        longest_fit(0, max_extension.saturating_sub(1), extension_fits)
-    };
-    let ending = ending(keep_extension);
+    let mut keep_dot = extension_len > 12;
+    let mut keep_extension = fit_extension(keep_dot);
+    if keep_dot && keep_extension == 0 {
+        keep_dot = false;
+        keep_extension = fit_extension(keep_dot);
+    }
+    let ending = ending(keep_extension, keep_dot);
     let candidate = |left, right| {
         format!(
             "{}…{}{ending}",
@@ -112,7 +109,7 @@ pub fn middle(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> S
     let mut right_width = base_width;
     let right = longest_fit(0, max_keep, |keep| {
         let candidate = candidate(0, keep);
-        let measured_width = measured(&candidate);
+        let measured_width = measure(&candidate);
         if measured_width <= half_width {
             right_width = measured_width;
             best = candidate;
@@ -124,7 +121,7 @@ pub fn middle(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> S
     let mut used_width = right_width;
     let left = longest_fit(0, max_keep - right, |keep| {
         let candidate = candidate(keep, right);
-        let measured_width = measured(&candidate);
+        let measured_width = measure(&candidate);
         if measured_width <= width {
             used_width = measured_width;
             best = candidate;
@@ -136,7 +133,7 @@ pub fn middle(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> S
     if used_width - right_width < half_width - base_width {
         longest_fit(right, max_keep - left, |keep| {
             let candidate = candidate(left, keep);
-            let fits = measured(&candidate) <= width;
+            let fits = measure(&candidate) <= width;
             if fits {
                 best = candidate;
             }
@@ -147,6 +144,7 @@ pub fn middle(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> S
 }
 
 /// Search an inclusive range whose lower bound is already known to fit.
+/// Each step halves the range and measures at most one candidate.
 fn longest_fit(mut low: usize, mut high: usize, mut fits: impl FnMut(usize) -> bool) -> usize {
     while low < high {
         let keep = low + (high - low).div_ceil(2);
@@ -217,6 +215,7 @@ mod tests {
 
     #[test]
     fn keeps_the_tail_of_a_long_extension() {
+        assert_eq!(middle("alphabet.abcdefghijklmnop", 2.0, chars), "…p");
         assert_eq!(
             middle("alphabet.abcdefghijklmnop", 18.0, chars),
             "al…et.efghijklmnop"
@@ -253,15 +252,21 @@ mod tests {
     }
 
     #[test]
+    fn balances_a_2000_grapheme_name() {
+        let name = "a".repeat(998) + &"z".repeat(998) + ".txt";
+        assert_eq!(middle(&name, 16.0, chars), "aaaaaa…zzzzz.txt");
+    }
+
+    #[test]
     fn limits_measurements_on_long_names() {
         let mut calls = 0;
-        let name = "a".repeat(100_000) + ".txt";
+        let name = "a".repeat(50_000) + &"z".repeat(50_000) + ".txt";
         let result = middle(&name, 50.0, |s| {
             calls += 1;
             chars(s)
         });
-        assert!(calls <= 32, "{calls}");
-        assert!(chars(&result) <= 50.0, "{result}");
-        assert!(result.ends_with(".txt"), "{result}");
+        // Three initial measurements and two searches of at most 17 steps.
+        assert!(calls <= 37, "{calls}");
+        assert_eq!(result, format!("{}…{}.txt", "a".repeat(23), "z".repeat(22)));
     }
 }
