@@ -699,7 +699,7 @@ let x = 1;
         ));
         let first = h.get_by_label("Preview").rect().center();
         let second = h.get_by_label("Split").rect().center();
-        let hover = Chrome::of(h.ctx()).palette.hover;
+        let hover = Chrome::of(&h.ctx).palette.hover;
         let fills = |h: &Harness<'_, Seen>| {
             h.output()
                 .shapes
