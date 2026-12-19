@@ -8,7 +8,11 @@ use std::{
 };
 use viu::runtime::{Completion, Runtime};
 
-fn chooser_frame(source: &str, model: serde_json::Value, description: &str) -> viu::view::SceneView {
+fn chooser_frame(
+    source: &str,
+    model: serde_json::Value,
+    description: &str,
+) -> viu::view::SceneView {
     assert_eq!(model["frame"]["title_tooltip"], description);
     let mut view = viu::gold_frame::mount(source, model).unwrap();
     let ctx = egui::Context::default();
@@ -142,7 +146,10 @@ places: {width: 0.2, open: false}"#,
     open["request"]["accept_label"] = json!("Open");
     open["request"]["current_name"] = serde_json::Value::Null;
     for (config, hidden) in [
-        ("places: {open: false}\nbookmarks: [{name: 'ignored'}]", true),
+        (
+            "places: {open: false}\nbookmarks: [{name: 'ignored'}]",
+            true,
+        ),
         ("{schema_version:1,places:{open:false}}", false),
         ("{schema_version:2,places:{open:'false'}}", false),
         ("{places:{open:false},places:{open:true}}", false),
