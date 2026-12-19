@@ -10,6 +10,21 @@ end
 fn check($ok,$message)
   if not $ok then raise("SCENES_DELTA_TEST",$message) end
 end
+fn check_popup_read($state)
+  $request = fn($target, $command, $args)
+    check($target == "scenes-test" and $command == "scenes.list" and
+      deep_eq($args, {names: ["panel", "other"], fields: ["open"]}),
+      "scoped popup read against the configured loader")
+    $out = $loader.request($state, "list", $args)
+    return {ok: $out.rc == 0, value: $out.response}
+  end
+  $ctx = {loader: "scenes-test"}
+  $snapshot = $runtime.popup_inventory($ctx, ["panel", "other"], $request)
+  check($runtime.popup_open($snapshot, "panel") == true and $runtime.popup_open($snapshot, "other") == false,
+    "a popup snapshot seeds both open and absent rows")
+  check($runtime.popup_inventory($ctx, ["panel"], fn($t, $c, $a) = {ok: false}) == nil,
+    "a failed read leaves popup state unknown")
+end
 try
   $state = $loader.initial($root,$root,"shell","scenes",{notify:fn($body)=notify_delta($body)})
   $state.scenes.panel = {installed:true,enabled:true,mounted:true,revision:1}
@@ -23,6 +38,7 @@ try
   $state = $loader.changed($state)
   check(deep_eq($notices[1].scenes,[{name:"panel",open:true}]),"one changed scene field")
   check($runtime.popup_open($notices[1],"panel")==true and $runtime.popup_open($notices[1],"other")==nil,"unmentioned popups keep their state")
+  check_popup_read($state)
   $state = $loader.request($state,"list",{names:["panel"],fields:["open"]})
   check($state.rc==0 and deep_eq($state.response.scenes,[{name:"panel",open:true}]),"scoped startup read")
   check($state.response.revision==$notices[1].revision and $state.response.instance==$notices[1].instance,"scoped snapshot covers the published revision")

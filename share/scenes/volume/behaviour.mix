@@ -308,7 +308,10 @@ on props.changed
   if not $state.ready and $args.path == "services.registered" then
     $ready = $r.ready($ctx)
     $state.ready = $ready.ok
-    if $state.ready then schedule() end
+    if $state.ready then
+      $state.open = $r.popup_snapshot($ctx) ?? $state.open
+      schedule()
+    end
   end
 end
 on bus.connected

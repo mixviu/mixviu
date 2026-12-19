@@ -419,6 +419,11 @@ on props.changed
   $a = $r.event_args($event)
   if $a.path != nil and $a.path != "services.registered" and not starts_with($a.path, "apps.") then return end
   $state.icons = {}
+  if not $state.ready and $a.path == "services.registered" then
+    $state.ready = $r.ready($ctx).ok
+    if not $state.ready then return end
+    $state.open = $r.popup_snapshot($ctx) ?? $state.open
+  end
   schedule()
 end
 on bus.connected
