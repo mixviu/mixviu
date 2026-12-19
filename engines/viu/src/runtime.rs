@@ -230,6 +230,7 @@ struct State {
     holds: BTreeMap<Key, PanelHold>,
     closing_notes: BTreeSet<String>,
     notes_reveals: BTreeMap<String, toast::NotesReveal>,
+    visible_toast_cards: BTreeSet<String>,
     errors: BTreeMap<String, String>,
     bus_wake: Arc<tokio::sync::Notify>,
 }
@@ -310,6 +311,7 @@ impl State {
             holds: BTreeMap::new(),
             closing_notes: BTreeSet::new(),
             notes_reveals: BTreeMap::new(),
+            visible_toast_cards: BTreeSet::new(),
             errors: BTreeMap::new(),
             bus_wake: Arc::new(tokio::sync::Notify::new()),
             preferences: crate::preferences::Preferences::prepare(&settings::view::Panels::of(
@@ -659,6 +661,123 @@ struct Program {
 fn menu_origin_id() -> egui::Id {
     egui::Id::unique("viu.panel-menu-origin")
 }
+
+#[cfg(test)]
+mod notes_handover_tests {
+    use super::*;
+
+    fn right_panel() -> Program {
+        let mut state = State::new();
+        state.outputs = json!({"o_test":{"name":"test","width":1280,"height":864}});
+        toast::tests::load_handover(&mut state, json!("7"));
+        let (send, _) = tokio::sync::mpsc::unbounded_channel();
+        Program {
+            edge: "right".into(),
+            state: Arc::new(Mutex::new(state)),
+            send,
+            views: BTreeMap::new(),
+            last: BTreeMap::new(),
+            cold: false,
+            cold_frame: false,
+        }
+    }
+
+    fn hold_notes(state: &mut State, held: bool) {
+        let command = bus::IncomingCommand {
+            generation: 0,
+            from: "loader".into(),
+            command: "shell.panel.hold".into(),
+            id: None,
+            args: json!({}),
+            body: "{}".into(),
+            headers: BTreeMap::new(),
+        };
+        let (rc, reply) = dispatch_inner(
+            state,
+            "shell",
+            &command,
+            &json!({"output":"o_test","edge":"right","owner":"loader","held":held,"page":"scene-notes"}),
+        );
+        assert_eq!(rc, 0, "{reply}");
+    }
+
+    #[test]
+    fn handover_panel_takes_input_during_an_unpaired_open() {
+        let mut panel = right_panel();
+        {
+            let mut state = panel.state.lock().unwrap();
+            state
+                .store
+                .set_toast_visible("toast", false, "o_test", None)
+                .unwrap();
+            hold_notes(&mut state, true);
+        }
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        let presentation = panel.presentation(&egui::Context::default(), &info);
+        assert!(presentation.visible);
+        assert!(
+            !presentation.input_passthrough,
+            "Notes owns input while opening without a toast"
+        );
+    }
+
+    #[test]
+    fn handover_close_then_reopen_starts_a_fresh_reveal() {
+        let panel = right_panel();
+        let mut state = panel.state.lock().unwrap();
+        hold_notes(&mut state, true);
+        // Advance without sleeping, then hold a new question over the closing page.
+        let at = state.started.elapsed() + Duration::from_millis(250);
+        state.started = Instant::now() - at;
+        state.panel("test", "right").tick(at).unwrap();
+        state.notes_reveals.remove("test");
+        hold_notes(&mut state, false);
+        assert!(state.closing_notes.contains("test"));
+        assert!(state.notes_selected("test"));
+        let closing = state.notes_motion("test").unwrap();
+        assert_eq!(closing.target_fraction, 0.0);
+        assert!(closing.visible_fraction > 0.0);
+        toast::tests::show_question(&mut state, 8);
+        hold_notes(&mut state, true);
+        let opening = state.notes_motion("test").unwrap();
+        assert_eq!(opening.target_fraction, 1.0);
+        assert_eq!(toast::notes_fraction(&state, "test", &opening), 0.0);
+    }
+
+    #[test]
+    fn handover_panel_release_prunes_output_state() {
+        let mut panel = right_panel();
+        {
+            let mut state = panel.state.lock().unwrap();
+            hold_notes(&mut state, true);
+            assert!(state.notes_reveals.contains_key("test"));
+            hold_notes(&mut state, false);
+            assert!(state.closing_notes.contains("test"));
+        }
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        panel.removed(&egui::Context::default(), &info);
+        let state = panel.state.lock().unwrap();
+        assert!(
+            !state.closing_notes.contains("test"),
+            "output release drops the close pin"
+        );
+        assert!(
+            !state.notes_reveals.contains_key("test"),
+            "output release drops the reveal"
+        );
+    }
+}
+
 impl LayerProgram for Program {
     fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.state.lock().unwrap().wakes.push(wake);
@@ -825,9 +944,12 @@ impl LayerProgram for Program {
         }
         LayerPresentation {
             keyboard_request: None,
+            // While the toast covers its card, the panel's exposed controls
+            // still need input as soon as the panel starts to show.
             input_passthrough: edge == edges::Edge::Right
                 && state.notes_selected(output)
-                && toast::notes_fraction(&state, output, &snap) < 1.0,
+                && state.visible_toast_cards.contains(output)
+                && toast::notes_fraction(&state, output, &snap) == 0.0,
             input_regions: None,
             visible: has_content && snap.mapped,
             exclusive_zone: Some(layout.exclusive_zone),
@@ -862,11 +984,9 @@ impl LayerProgram for Program {
                     .get(&(output.clone(), self.edge.clone()))
                     .and_then(|hold| hold.page.clone()),
                 if self.edge == "right" {
-                    state
-                        .notes_motion(&output)
-                        .map_or(1.0, |snap| {
-                            (toast::notes_fraction(&state, &output, &snap) * 2.0).min(1.0)
-                        })
+                    state.notes_motion(&output).map_or(1.0, |snap| {
+                        (toast::notes_fraction(&state, &output, &snap) * 2.0).min(1.0)
+                    })
                 } else {
                     1.0
                 },
@@ -1046,6 +1166,10 @@ impl LayerProgram for Program {
         let mut state = self.state.lock().unwrap();
         state.contexts.remove(&key);
         state.layouts.visibility(&key, None);
+        if self.edge == "right" {
+            state.closing_notes.remove(output);
+            state.notes_reveals.remove(output);
+        }
         self.views.remove(output);
         self.last.remove(output);
     }

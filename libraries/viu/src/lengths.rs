@@ -51,6 +51,7 @@ impl Lengths {
             // Toast and notification panel card corners: one value so the
             // toast and the card it hands over to keep the same shape.
             ("notification_radius", 4.0),
+            ("notification_line_height", 18.0),
             ("notification_summary_height", 20.0),
             // The toast starts at a whole logical surface coordinate. Use
             // that same rounding for the header above the Notes card so its

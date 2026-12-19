@@ -15,7 +15,7 @@ head_fill: {"widget":"spacer"}
 t_close: {"label":"Close","icon":"x","icon_size":16,"width":24,"height":24,"on_click":"toast.dismiss","widget":"button"}
 t_text: {"children":["t_sum","t_body"],"align_self":"stretch","gap":"design.panel_card_gap","hidden":"= $model.summary == '' and $model.body == ''","widget":"column"}
 t_sum: {"bold":true,"color":"panel.foreground","elide":true,"height":"design.notification_summary_height","hidden":"= $model.summary == ''","size":"design.collection_text","text":"= $model.summary","widget":"text"}
-t_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"hidden":"= $model.body == ''","line_height":18,"size":"design.collection_text","text":"= $model.body","widget":"text"}
+t_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"hidden":"= $model.body == ''","line_height":"design.notification_line_height","size":"design.collection_text","text":"= $model.body","widget":"text"}
 t_actions: {"hidden":"= not $model.shown[0]","align":"center","align_self":"stretch","justify":"end","wrap":true,"children":["b0","b1","b2","b3"],"gap":8,"shrink":0,"widget":"row"}
 b0: {"hidden":"= not $model.shown[0]","label":"= $model.labels[0]","height":24,"on_click":"toast.press0","tone":"primary","widget":"button"}
 b1: {"hidden":"= not $model.shown[1]","label":"= $model.labels[1]","height":24,"on_click":"toast.press1","widget":"button"}
