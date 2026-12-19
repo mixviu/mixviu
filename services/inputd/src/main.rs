@@ -394,7 +394,11 @@ fn fire_command(
     match queue.tx.try_send(item) {
         Ok(()) => {
             if queue.dropped > 0 {
-                tracing::warn!(dropped = queue.dropped, service, "fired commands were dropped while the service was not answering");
+                tracing::warn!(
+                    dropped = queue.dropped,
+                    service,
+                    "fired commands were dropped while the service was not answering"
+                );
                 queue.dropped = 0;
             }
         }
@@ -443,7 +447,10 @@ mod fire_queue_tests {
         let old = now - Duration::from_secs(3);
         assert!(!fire_is_stale(fresh, now));
         assert!(fire_is_stale(old, now));
-        assert!(!fire_is_stale(now, fresh), "a clock step backwards is not stale");
+        assert!(
+            !fire_is_stale(now, fresh),
+            "a clock step backwards is not stale"
+        );
     }
 }
 
