@@ -298,7 +298,7 @@ on viu.tick
   if not $state.subscribed then
     for $prefix in ["wallpaper","appearance","window","shell.panels","workspaces","displays","sound","power","input","keymaps","apps_default","apps_startup","xwayland","agent_seat","time","region","accessibility","terminal","email","ced","apps","tune","state"] subscribe("settingsd.desktop.keys.default."..$prefix) end
     subscribe("settingsd.desktop.look.default")
-    subscribe("scenes.changed")
+    subscribe($panel.topic())
     $state=$panel.refresh($state)
     $state.subscribed=true
   end
@@ -862,7 +862,14 @@ on bus.connected
   $state.connected=true;$state=$panel.refresh($state);$state=hint_prefs($state)
 end
 on scenes.changed
-  $state=$panel.hint($state)
+  $change=$event.args ?? {}
+  if $event.headers.gap=="true" or $change.delta!=true then
+    $state=$panel.hint($state)
+  else
+    $before=$state.panel
+    $state=$panel.delta($state,$change)
+    if not deep_eq($before,$state.panel) then publish_prefs($state) end
+  end
 end
 on bus.disconnected
   $state.connected=false;$state.stale=true;$state.needs_read=true;publish_prefs($state)

@@ -38,7 +38,7 @@ The same bounded renderer supplies Dopus previews.
 
 Opening a supported image from a lister or its preview button calls this
 provider. `mix apps/viewer/viewer.mix [--fullscreen] FILE|FOLDER` is a thin
-Bus client; `mixviu.viewer.desktop` keeps the PNG/JPEG/WebP/GIF/SVG open-with
+Bus client; `mix.viewer.desktop` keeps the PNG/JPEG/WebP/GIF/SVG open-with
 registration. If the provider is absent, the launcher reports an error.
 It does not start another image implementation.
 
