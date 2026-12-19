@@ -1150,7 +1150,7 @@ mod tests {
                 widget.properties = json!({"values":"body"});
             }
             let mut expected_font = egui::FontId::default();
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let default_font = egui::FontId::proportional(24.0);
                 ui.style_mut()
                     .text_styles
@@ -1162,6 +1162,7 @@ mod tests {
                 widgets.begin_frame();
                 widgets.widget(ui, &widget, &json!({}));
             });
+            output.textures_delta.clear();
             let value = output
                 .shapes
                 .iter()
