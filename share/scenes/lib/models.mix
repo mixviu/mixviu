@@ -136,6 +136,9 @@ fn topbar_apps($themed)
 end
 
 fn topbar_bus_activity($activity)
+  if $activity.level == "down" then
+    return {color: "panel.danger", opacity: 1, pulse_hz: 0, tip: {title: "Bus: unavailable"}}
+  end
   $levels = {idle: {label: "idle", color: "panel.muted", opacity: 0.55, pulse_hz: 0},
     low: {label: "active", color: "panel.accent", opacity: 1, pulse_hz: 0.75},
     busy: {label: "busy", color: "panel.danger", opacity: 1, pulse_hz: 3}}
