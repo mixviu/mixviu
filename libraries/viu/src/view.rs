@@ -457,7 +457,10 @@ impl SceneView {
                 crate::app_host::test_support::thread_cpu(),
             )
         });
-        let model_bytes = validate_model_budget(&model)?;
+        // A budget refusal is a different refusal: the next diagnostic one
+        // warns again.
+        let model_bytes =
+            validate_model_budget(&model).inspect_err(|_| self.last_refused = None)?;
         #[cfg(feature = "test-support")]
         let validated = probe.map(|_| {
             (
