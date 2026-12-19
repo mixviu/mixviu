@@ -95,6 +95,12 @@ fn file_job_refusals_and_completion_use_the_dopus_bus_contract() {
     std::fs::create_dir(&left).unwrap();
     std::fs::create_dir(&right).unwrap();
     std::fs::write(left.join("selected.txt"), "fixture").unwrap();
+    std::fs::write(
+        fixture.path().join("config.conf.mix"),
+        json!({"left":{"path":left,"previews":false},"right":{"path":right,"previews":false}})
+            .to_string(),
+    )
+    .unwrap();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
     let path = root.join("app.mix");
     let source = format!(
