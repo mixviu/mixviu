@@ -283,6 +283,8 @@ mod focus_ring_tests {
         assert_eq!(selection_len(&json!({}), &rows), 2);
         assert_eq!(selection_len(&json!({"selected_keys":["c"]}), &rows), 1);
         assert_eq!(selection_len(&json!({"selected_keys":null}), &rows), 0);
+        // A key with no current row (filtered out or stale) is not counted.
+        assert_eq!(selection_len(&json!({"selected_keys":["a","gone"]}), &rows), 1);
     }
 }
 
@@ -965,11 +967,20 @@ pub fn validate(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// The number of selected rows, from `selected_keys` when present (cheap for
-/// large tables), else from each row's `selected` flag.
+/// The number of rows painted as selected: the same predicate as `selected`,
+/// so keys in `selected_keys` that match no current row (filtered out, stale)
+/// are not counted. Keys go through a set, so a large selection stays linear.
 fn selection_len(value: &Value, rows: &[Value]) -> usize {
     match value.get("selected_keys") {
-        Some(keys) => keys.as_array().map_or(0, Vec::len),
+        Some(keys) => {
+            let Some(keys) = keys.as_array() else {
+                return 0;
+            };
+            // JSON text keys the set: Value is not Ord, and equal values
+            // print equally, matching `selected`'s `contains`.
+            let set: BTreeSet<String> = keys.iter().map(Value::to_string).collect();
+            rows.iter().filter(|row| set.contains(&row["key"].to_string())).count()
+        }
         None => rows.iter().filter(|row| row["selected"] == true).count(),
     }
 }
@@ -1309,7 +1320,7 @@ pub(crate) fn draw(
         if background.clicked(){background.request_focus();emit(events,id,"activate-pane",Value::Null);}
         context(ui,&background,&value["background_context"],&Value::Null,id,geometry,events);
         let active=value["active"]==true;
-        let selection_count=selection_len(value,rows);
+        let selection_count=if active{selection_len(value,rows)}else{0};
         egui::ScrollArea::vertical().id_salt((id,"rows")).auto_shrink([false,false]).max_height(list_h).show_rows(ui,row_h,rows.len(),|ui,range|{
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::accesskit::Role::Table);
