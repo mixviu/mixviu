@@ -1197,13 +1197,22 @@ impl Terminal {
         writes.launch_size = 0;
     }
 
+    /// What the pane would have said about its Bus session. Term draws no
+    /// Bus message in the pane (Mark, 2026-12-19: the top bar's Bus light is
+    /// the indicator); tests use this to read the launch state.
+    #[cfg(test)]
     pub(crate) fn launch_label(&self, now: Instant) -> Option<&str> {
         if self.launching() {
             self.launch_created
                 .filter(|start| now.saturating_duration_since(*start) >= Duration::from_millis(300))
                 .map(|_| "Attaching Bus session…")
         } else {
-            self.launch_notice.as_deref().map(|_| "no Bus session")
+            // A pane waiting for its first input is not a fault: no mark
+            // (Mark, 2026-12-19). Keyed to the actor's own reason.
+            self.launch_notice
+                .as_deref()
+                .filter(|reason| *reason != super::session_actor::NO_LAUNCH_PRESENCE)
+                .map(|_| "no Bus session")
         }
     }
 
@@ -2135,7 +2144,7 @@ mod tests {
             1,
         )
         .unwrap();
-        terminal.launch_notice = Some("no user presence at launch".into());
+        terminal.launch_notice = Some(crate::terminal::session_actor::NO_LAUNCH_PRESENCE.into());
         terminal.pending_owner = Some((supervisor.handle.clone(), 1));
         (terminal, supervisor)
     }
@@ -2196,7 +2205,7 @@ mod tests {
         assert!(terminal.rebind_attempted);
         assert_eq!(terminal.listener.writes.lock().unwrap().launch_size, 1);
         terminal.failed_launch();
-        terminal.launch_notice = Some("no user presence at launch".into());
+        terminal.launch_notice = Some(crate::terminal::session_actor::NO_LAUNCH_PRESENCE.into());
         terminal.physical_launch_input();
         assert!(!terminal.rebind_requested);
     }
