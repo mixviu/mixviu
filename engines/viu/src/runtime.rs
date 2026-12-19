@@ -580,15 +580,11 @@ impl State {
             geometry.visible_fraction = 1.0;
         }
         let mut layout = edges::panel_layout(edge, &geometry, gap, active);
-        if matches!(edge, edges::Edge::Left | edges::Edge::Right)
-            && (notes
-                || self
-                    .holds
-                    .get(&(output.into(), edge.as_str().into()))
-                    .is_some_and(|hold| hold.page.is_some()))
-        {
-            // Clear bars that sit over the usable area. A reserving bar's
-            // inset already comes from the compositor, outside these margins.
+        if matches!(edge, edges::Edge::Left | edges::Edge::Right) {
+            // Every side page starts under the top bar (and ends above the
+            // bottom one), so switching pages never moves the frame. A
+            // reserving bar's inset already comes from the compositor,
+            // outside these margins; this clears bars over the usable area.
             self.clear_overlay_bars(output, &mut layout.margin);
         }
         layout
