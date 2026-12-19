@@ -168,6 +168,14 @@ fn layout_launch_notice(
 
 // Gold's pane arithmetic: fit in physical pixels, retain a legal minimum
 // grid even for tiny panes, and respect the common GPU texture ceiling.
+/// Whether a grid starting at `top` still holds one whole cell row, using
+/// the same arithmetic as [`grid_geometry`].
+fn rail_leaves_a_row(area: Rect, top: f32, cell_height: u32, scale: f32, padding: f32) -> bool {
+    let inset = design::text_pane::snap(padding, scale);
+    let top = design::text_pane::snap(area.min.y + inset, scale).max(top);
+    (area.max.y - top - inset).max(0.0) * scale + 0.01 >= cell_height.max(1) as f32
+}
+
 fn grid_geometry(
     area: Rect,
     cell: (u32, u32),
@@ -529,6 +537,25 @@ mod tests {
                 assert_eq!(notice.as_ref().map(|(_, g)| g.job.text.as_str()), expected);
             })
             .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn rail_is_dropped_when_it_would_hide_the_only_row() {
+        // Reviewers' case: 30 px pane, padding 8, 19 px cells at scale 1.
+        let short = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 30.0));
+        assert!(!rail_leaves_a_row(short, 17.0, 19, 1.0, 8.0));
+        // Without the rail the same pane still fits its one row.
+        assert!(rail_leaves_a_row(short, short.top(), 19, 1.0, 8.0));
+        let tall = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        assert!(rail_leaves_a_row(tall, 17.0, 19, 1.0, 8.0));
+        // Agrees with grid_geometry: a kept rail never puts a row past the bottom.
+        for height in 20..80 {
+            let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, height as f32));
+            if rail_leaves_a_row(area, 17.0, 19, 1.0, 8.0) {
+                let (_, grid) = grid_geometry(area, (9, 19), 1.0, 8.0, 17.0);
+                assert!(grid.bottom() <= area.bottom() + 0.01, "height {height}: {grid:?}");
+            }
         }
     }
 
@@ -2211,18 +2238,19 @@ impl Views {
         let inner = area.shrink(border);
         let body = crate::editor::native_palette(ui, widget);
         let notice = layout_launch_notice(ui, &terminal, Instant::now(), inner, size, body.text);
-        let grid_top = if let Some((rect, _)) = &notice
-            && !terminal.launching()
-        {
-            // Reuse the top padding for the rail and leave a physical pixel
-            // between the mark and the first cell.
-            ((rect.bottom() * scale).ceil() + 1.0) / scale
-        } else {
-            area.top()
-        };
+        let content_area = scroll_grid_area(area, metrics.0, &tokens);
+        // Reuse the top padding for the rail and leave a physical pixel
+        // between the mark and the first cell. A pane too short for the rail
+        // plus one whole row keeps the old overlay instead, so the shell is
+        // never sized for a row it cannot show.
+        let rail_top = notice
+            .as_ref()
+            .filter(|_| !terminal.launching())
+            .map(|(rect, _)| ((rect.bottom() * scale).ceil() + 1.0) / scale)
+            .filter(|top| rail_leaves_a_row(content_area, *top, cell.1, scale, padding));
+        let grid_top = rail_top.unwrap_or(area.top());
         let mut grid_clip = inner;
         grid_clip.min.y = grid_clip.min.y.max(grid_top);
-        let content_area = scroll_grid_area(area, metrics.0, &tokens);
         let ((cols, rows), grid) = grid_geometry(content_area, cell, scale, padding, grid_top);
         let grid_size = (
             cols,
@@ -2427,7 +2455,7 @@ impl Views {
                 let action = if reason == super::session_actor::NO_LAUNCH_PRESENCE {
                     "Click or type in this pane to attach if the shell is still unused. Otherwise, open a new tab."
                 } else {
-                    "Open a new tab once the Bus session is available."
+                    "An unused shell reattaches when the Bus returns. Otherwise, open a new tab."
                 };
                 ui.interact(
                     rect.intersect(inner),
