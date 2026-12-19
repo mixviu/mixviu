@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$root = dirname(dirname(script_path()))
+
+-- Guard all request sites, including retry branches and reads that only
+-- need the write fence. The app tests cover how readers use the replies.
+fn check($path, $selectors)
+  $source = read_file(path_join($root, $path))
+  $requests = filter(lines($source), fn($line) =
+    contains($line, '"settings.get"') and contains($line, 'view:'))
+  if len($requests) != len($selectors) then
+    raise("SELECTOR", $path .. ": unexpected number of values reads")
+  end
+  for $i = 0 to len($requests) - 1
+    $request = replace($requests[$i], " ", "")
+    if not contains($request, "," .. $selectors[$i] .. "}") then
+      raise("SELECTOR", $path .. ": expected " .. $selectors[$i] .. " in " .. $requests[$i])
+    end
+  end
+end
+
+check("apps/term/font-job.mix", ['keys:["appearance.mono_size"]'])
+check("apps/email/accounts.mix", ['keys:["email.accounts"]',
+  'keys:["email.accounts","email.default_account"]', 'keys:["email.accounts"]'])
+check("apps/email/wire-job.mix", ['prefix:"email"'])
+check("apps/backdrop/app.mix", ['prefix:"wallpaper"'])
+check("apps/gallery/tint-job.mix", ["keys:[]", "keys:[]"])
+check("share/scenes/settings/behaviour.mix", ['keys:$keys', 'keys:$keys'])
+check("tools/p2_rehearsal.mix", ["keys:[]"])
+check("services/exportd/scripts/kde.mix", ['keys:$keys'])
+print("Settings values reads carry scoped selectors")

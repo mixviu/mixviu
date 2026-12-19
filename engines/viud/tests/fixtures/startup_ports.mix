@@ -3,6 +3,7 @@ fn trace($command, $body)
   append_file(env("STARTUP_TEST_LOG"), json_encode({command:$command,body:$body}).."\n")
 end
 on settings.get
+  if $event.args.prefix!="apps_startup" then reply(10,"Expected the apps_startup prefix");return end
   reply(0,json_encode({values:json_parse(env("STARTUP_TEST_VALUES"))}))
 end
 on comp.windows.list
