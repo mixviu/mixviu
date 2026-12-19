@@ -992,61 +992,66 @@ async fn handle(
                 tracing::warn!(%refused, "mirror command from the wrong sender refused");
                 Err(refused)
             }
-            Some(node) => match decode_bounded::<RevisionPush>(&command.body, MAX_REVISION_PUSH_BYTES) {
-            Ok(push) if push.binding != authority.accepted.binding => {
-                Err(json!({"status":"wrong_target","binding":authority.accepted.binding}))
-            }
-            // A stop notice from an authority that still answers is not
-            // one: ignored.
-            Ok(push) if push.stopping => {
-                let binding = authority.accepted.binding.clone();
-                if matches!(authority_status(ctx, node, &binding).await, Some((0, _))) {
-                    tracing::warn!("stop notice while the authority answers; ignored");
-                    Ok(json!({"status":"current","revision":authority.accepted.revision}))
-                } else {
-                    authority.stale = true;
-                    tracing::info!("authority stopping; serving the cache stale");
-                    Ok(json!({"status":"detached"}))
-                }
-            }
-            Ok(push) => {
-                let binding = authority.accepted.binding.clone();
-                let confirmed = match &push.cache {
-                    Some(cache) => {
-                        let status = authority_status(ctx, node, &binding).await;
-                        mirroring::confirm(status.as_ref().map(|(rc, b)| (*rc, b.as_str())), cache)
+            Some(node) => {
+                match decode_bounded::<RevisionPush>(&command.body, MAX_REVISION_PUSH_BYTES) {
+                    Ok(push) if push.binding != authority.accepted.binding => {
+                        Err(json!({"status":"wrong_target","binding":authority.accepted.binding}))
                     }
-                    None => mirroring::Confirmation::Refused("no record".into()),
-                };
-                match confirmed {
-                    mirroring::Confirmation::Holds => {
-                        let (taken, reply) = adopt(authority, ctx, push).await;
-                        authority = taken;
-                        ctx.publish(&mut authority).await;
-                        reply
+                    // A stop notice from an authority that still answers is not
+                    // one: ignored.
+                    Ok(push) if push.stopping => {
+                        let binding = authority.accepted.binding.clone();
+                        if matches!(authority_status(ctx, node, &binding).await, Some((0, _))) {
+                            tracing::warn!("stop notice while the authority answers; ignored");
+                            Ok(json!({"status":"current","revision":authority.accepted.revision}))
+                        } else {
+                            authority.stale = true;
+                            tracing::info!("authority stopping; serving the cache stale");
+                            Ok(json!({"status":"detached"}))
+                        }
                     }
-                    // A newer push is on its way: nothing to take, nothing
-                    // stale about it.
-                    mirroring::Confirmation::Behind => {
-                        Ok(json!({"status":"current","revision":authority.accepted.revision}))
+                    Ok(push) => {
+                        let binding = authority.accepted.binding.clone();
+                        let confirmed = match &push.cache {
+                            Some(cache) => {
+                                let status = authority_status(ctx, node, &binding).await;
+                                mirroring::confirm(
+                                    status.as_ref().map(|(rc, b)| (*rc, b.as_str())),
+                                    cache,
+                                )
+                            }
+                            None => mirroring::Confirmation::Refused("no record".into()),
+                        };
+                        match confirmed {
+                            mirroring::Confirmation::Holds => {
+                                let (taken, reply) = adopt(authority, ctx, push).await;
+                                authority = taken;
+                                ctx.publish(&mut authority).await;
+                                reply
+                            }
+                            // A newer push is on its way: nothing to take, nothing
+                            // stale about it.
+                            mirroring::Confirmation::Behind => Ok(
+                                json!({"status":"current","revision":authority.accepted.revision}),
+                            ),
+                            // Not the authority's record: refused, the cache and
+                            // `stale` untouched.
+                            mirroring::Confirmation::Refused(why) => {
+                                tracing::warn!(%why, "pushed record is not the authority's; refused");
+                                Err(json!({"status":"not_confirmed","reason":why}))
+                            }
+                            mirroring::Confirmation::Unreachable => {
+                                authority.stale = true;
+                                Err(mirroring::unreachable(node))
+                            }
+                        }
                     }
-                    // Not the authority's record: refused, the cache and
-                    // `stale` untouched.
-                    mirroring::Confirmation::Refused(why) => {
-                        tracing::warn!(%why, "pushed record is not the authority's; refused");
-                        Err(json!({"status":"not_confirmed","reason":why}))
-                    }
-                    mirroring::Confirmation::Unreachable => {
+                    Err(error) => {
                         authority.stale = true;
-                        Err(mirroring::unreachable(node))
+                        Err(error)
                     }
                 }
             }
-            Err(error) => {
-                authority.stale = true;
-                Err(error)
-            }
-            },
         },
         _ => {
             let command_name = command.command.clone();
