@@ -1758,10 +1758,6 @@ impl Host {
                     if self.drive.is_some() && n.command == "bus.disconnected" {
                         toolkit::drive::set_service(ctx, None);
                     }
-                    if n.command == "theme.changed" {
-                        self.reload_file_theme();
-                        self.session_dirty = true;
-                    }
                     if let Some(session) = &mut self.session {
                         session.hint(&n.command, &n.args);
                     }
@@ -2717,12 +2713,13 @@ fn create_with_theme(
         session_dirty: false,
         session_key: Value::Null,
         session: (bundle.manifest.frame.is_some() || bundle.manifest.follow_settings).then(|| {
-            crate::session::Session::embedded(
+            crate::session::Session::embedded_with_settings(
                 bundle.manifest.app(),
                 &settings::session::app_instance().unwrap_or_else(|error| {
                     tracing::warn!(message = %error.message, "settings instance unresolved; binding \"default\"");
                     "default".into()
                 }),
+                &bundle.manifest.settings,
                 wake.clone(),
                 bus.backend(),
             )

@@ -60,6 +60,21 @@
     "term.window.state"
   ],
   "host": {
+    "settings": {"keys": [
+      "terminal.font.family",
+      "terminal.font.weight",
+      "terminal.env.term",
+      "terminal.padding",
+      "terminal.scrollback.lines",
+      "terminal.border.width",
+      "terminal.focus.ring",
+      "terminal.focus.strength",
+      "terminal.cursor.blink",
+      "terminal.cursor.shape",
+      "terminal.scroll.speed",
+      "terminal.mouse.copy_on_select",
+      "terminal.clipboard.osc52_read"
+    ]},
     "authored_discovery": true,
     "command_descriptors": [
       {
