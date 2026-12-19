@@ -84,13 +84,7 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
         },
     )
     .drop_without_applying_deltas();
-    for id in [
-        "gold-header",
-        "places",
-        "files",
-        "name",
-        "footer.command.accept",
-    ] {
+    for id in ["gold-header", "places", "files", "name", "cancel", "accept"] {
         assert!(view.geometry.contains_key(id), "{id}");
     }
     assert!(!view.geometry.contains_key("gold-status"));

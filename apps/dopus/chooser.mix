@@ -8,10 +8,7 @@ $config=require("config.mix")
 $files=require("core.mix")
 $names=require("lib/name.mix")
 $presentation=require("presentation.mix")
-$frame=require("../../libraries/viu/mix/gold-frame.mix")
-fn ch_item($id,$label)
-  return {id:$id,label:$label,enabled:true}
-end
+$model=require("chooser-model.mix")
 fn ch_rows($s,$folder,$depth,$remaining)
   if $depth>64 then raise("SCAN_BUDGET","Chooser pane scan depth budget exceeded") end
   $scan=viu_files("scan",{folder:$folder,hidden:$s.hidden,filter:$s.request.current_filter,directories_only:$s.request.directory or $s.request.mode=="save_files",work_budget:$remaining})
@@ -102,46 +99,8 @@ fn ch_accept($s,$replace)
   if $s.request.current_filter!=nil then $s.pending.current_filter=$s.request.current_filter end
   return ch_effect($s,"accept",$s.pending)
 end
-fn ch_project($s)
-  $rows=[]
-  for $row in $s.rows
-    $row.path=$row.key;$row.expanded=$s.expanded[$row.key] ?? false
-    push($rows,{key:$row.key,path:$row.key,cells:[$row.name,if $row.dir then $files.dp_count($row.child_count) else $files.dp_size($row.size) end,$files.dp_date($row.modified)],depth:$row.depth,branch:$row.dir,expanded:$row.expanded,selected:contains($s.selected,$row.key),focused:$s.cursor==$row.key,icon:$presentation.dp_icon($row)})
-  end
-  $options=[]
-  if $s.request.mode=="save_files" then push($options,{id:"save-files",type:"label",label:"",value:"Files: "..join(map($s.request.files,fn($name)=viu_files("name",{name:$name})),", "),read_only:true}) end
-  if $s.request.filter_menu then
-    $filters=[]
-    for $i=0 to len($s.request.filters)-1
-      $f=$s.request.filters[$i];push($filters,{id:to_string($i),label:$f.name})
-    end
-    $current=index_of(map($s.request.filters,fn($f)=json_encode($f)),json_encode($s.request.current_filter))
-    if $current<0 then $current=0 end
-    push($options,{id:"filter",type:"select",label:"File type",inline_label:false,value:to_string($current),options:$filters})
-  end
-  for $i=0 to len($s.request.choices)-1
-    $c=$s.request.choices[$i]
-    push($options,{id:"choice:"..to_string($i),type:if len($c.options)==0 then "checkbox" else "select" end,label:$c.label,value:$s.choices[$c.id],options:$c.options})
-  end
-  if $s.error!="" then push($options,{id:"error",type:"label",label:"",value:$s.error,read_only:true}) end
-  $places=[]
-  for $i=0 to len($s.places)-1
-    $p=$s.places[$i];$selected=false
-    try $selected=$s.folder==viu_files("uri",{path:$p.path}) catch $message $selected=false end
-    push($places,{key:to_string($i),path:$p.path,cells:[$p.name],selected:$selected,icon:({Home:"house",Filesystem:"hard-drive",Documents:"file-text",Downloads:"download",Music:"music",Pictures:"image",Videos:"film"})[$p.name] ?? "folder"})
-  end
-  $accept=ch_item("accept",$s.request.accept_label);$accept.primary=true
-  $values={form:$s.form,places:{enabled:not $s.form.open,heading:"heading",rows:$places},location:$s.location,name:$s.name,"name-label":"File name",options:$options,footer:[ch_item("cancel","Cancel"),$accept],summary:$files.dp_summary($s.rows),identity:if $s.caller=="local:portald" then "" else "Requested by "..$s.caller end,claim:if $s.request.on_behalf_of==nil then "" else "For "..$s.request.on_behalf_of..", says "..$s.caller end}
-  $values.files={key:$s.folder,revision:$s.revision,sort:$s.sort,ascending:$s.ascending,columns:[{id:"name",label:"Name",min_width:140},{id:"size",label:"Size",align:"right",min_width:0},{id:"modified",label:"Modified",align:"right",min_width:0}],rows:$rows,active:true,context:[],background_context:[]}
-  $model={values:$values,focus:$s.focus,save_hidden:$s.request.mode!="save",claim_hidden:$s.request.on_behalf_of==nil,identity_hidden:$s.caller=="local:portald",options_hidden:len($options)==0,form_rows:if $s.request.mode!="open" then 1 else 0 end+if $s.request.filter_menu then 1 else 0 end+len($s.request.choices)+if $s.error!="" then 2 else 0 end,effect:$s.effect,ready:true,request:$s.id,folder:$s.folder,selected:$s.selected,choices:$s.choices,current_filter:$s.request.current_filter,name:$s.name,serial:$s.serial,viewport:{size:[820,600],minimum:[360,240],app_id:"dev.mix.dopus.choose."..$s.id}}
-  $model.__viu_metrics={field_height:28,item_spacing_x:8,item_spacing_y:8,height:600,dialog_resize_max_share:0.8,dialog_pad:8,dialog_field_gap:4}
-  $model=$frame.apply($model,{icon:"folder",title:$s.request.title,native_title:$s.request.title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd"}})
-  $model.frame.groups["gold-toolbar"].minimum=0
-  return $model
-end
-
 fn ch_publish($s)
-  send "viu-local" "scenes.model" body={generation:viu_context().generation,value:ch_project($s)}
+  send "viu-local" "scenes.model" body={generation:viu_context().generation,value:$model.ch_project($s)}
   if $rc!=0 then raise("MODEL_PUBLISH",to_string($result)) end
 end
 on chooser.open
@@ -236,14 +195,16 @@ on chooser.call
           if not $row.dir and $candidate.request.mode=="save" then $candidate.name=$row.name;$candidate.raw_name=viu_files("leaf",{path:$row.key}) end
         end
         end
-      elif contains(["toolbar","footer","options"],$id) then
+      elif $action=="activate" and $id=="cancel" then
+        $candidate=ch_effect($candidate,"cancel",{request:$candidate.id})
+      elif $action=="activate" and $id=="accept" then
+        $candidate=ch_accept($candidate,false)
+      elif contains(["toolbar","options"],$id) then
         $c=$v.command
         if $c=="parent" then $candidate=ch_go($candidate,viu_files("parent",{path:$candidate.folder}))
         elif $c=="home" then $candidate=ch_go($candidate,$candidate.home)
         elif $c=="refresh" then $candidate=ch_scan($candidate)
         elif $c=="hidden" then $candidate.hidden=not $candidate.hidden;$candidate=ch_scan($candidate)
-        elif $c=="cancel" then $candidate=ch_effect($candidate,"cancel",{request:$candidate.id})
-        elif $c=="accept" then $candidate=ch_accept($candidate,false)
         elif starts_with($c,"filter:") then $candidate.request.current_filter=$candidate.request.filters[to_number(slice($c,7))];$candidate=ch_scan($candidate)
         elif starts_with($c,"choice:") then $parts=split($c,":");$candidate.choices[$candidate.request.choices[to_number($parts[1])].id]=$parts[2]
         elif starts_with($c,"option:") then $parts=split($c,":");$choice=$candidate.request.choices[to_number($parts[1])];$candidate.choices[$choice.id]=$choice.options[to_number($parts[2])].id

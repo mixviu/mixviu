@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$chooser=require("chooser-model.mix")
+$source=read_file(path_join(dirname(script_path()),"chooser.scene.mix"))
+$scene=data_parse(before(after($source,"```mix\n"),"\n```"))
+
+fn chooser_check($ok,$message)
+  if not $ok then raise("CHECK_FAILED",$message) end
+end
+
+chooser_check(not has_key($scene,"buttons-pane"),"the separate button pane is gone")
+chooser_check($scene["controls-scroll"].children[0]=="name-row","the name row precedes the options")
+chooser_check($scene["name-row"].hidden==nil and $scene["name-row"].children[3]=="footer","both modes keep the footer in the visible name row")
+chooser_check($scene["name-label"].hidden=='= $model.save_hidden' and $scene.name.hidden=='= $model.save_hidden',"only the file-name controls hide in Open")
+chooser_check(deep_eq($scene.footer.children,["cancel","accept"]),"the footer contains both button controls")
+chooser_check($scene.cancel.definition=='= $model.footer[0]' and $scene.accept.definition=='= $model.footer[1]',"both buttons use the projected definitions")
+
+for $mode in ["save","open"]
+  $label=if $mode=="save" then "Save" else "Open" end
+  $model=$chooser.ch_project({id:"test",rows:[],places:[],selected:[],error:"",caller:"local:portald",form:{open:false},request:{mode:$mode,accept_label:$label,title:$label,choices:[]}})
+  chooser_check($model.form_rows==1 and $model.save_hidden==($mode=="open"),"both modes allocate the footer row")
+  for $item in $model.footer
+    chooser_check($item.kind=="button" and not has_key($item.properties,"tooltip"),"footer button has no tooltip")
+  end
+  chooser_check($model.footer[1].label==$label and $model.footer[1].properties.style=="primary","the accept button keeps its mode label and primary style")
+end
+print("chooser checks passed")
