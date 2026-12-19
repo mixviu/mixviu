@@ -2421,6 +2421,21 @@ impl Views {
             let painter = ui.painter().with_clip_rect(inner);
             painter.rect_filled(rect, 0.0, body.background);
             painter.galley(rect.min, galley, body.text);
+            if !terminal.launching()
+                && let Some(reason) = &terminal.launch_notice
+            {
+                let action = if reason == super::session_actor::NO_LAUNCH_PRESENCE {
+                    "Click or type in this pane to attach if the shell is still unused. Otherwise, open a new tab."
+                } else {
+                    "Open a new tab once the Bus session is available."
+                };
+                ui.interact(
+                    rect.intersect(inner),
+                    ui.scope_id().with(("terminal-launch-notice", terminal.pid)),
+                    Sense::hover(),
+                )
+                .on_hover_text(format!("{reason}. {action}"));
+            }
         }
         if terminal.input_bell(Instant::now()) {
             ui.painter().rect_stroke(
