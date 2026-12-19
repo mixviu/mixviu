@@ -11,9 +11,19 @@ fn session_declaration_error($declared,$body)
   if not all($paths,fn($path)=contains($declared.keys,$path) or contains($declared.prefixes,$path)) then return nil end
   return "Settings declaration refused: "..join(unique($paths),", ")
 end
+fn session_shape_refused($body)
+  return $body.status=="validation_failed" and $body.diagnostics==nil and type($body.message)=="string"
+end
+fn session_shared_values($values,$prefixes)
+  $shared={}
+  for $key in keys($values)
+    if any($prefixes,fn($prefix)=$key==$prefix or starts_with($key,$prefix..".")) then $shared[$key]=$values[$key] end
+  end
+  return $shared
+end
 fn session_retry($state)
   $state.failures=$state.failures+1
-  $state.retry=if $state.failures==1 then 0.25 else nil end
+  $state.retry=if $state.failures==1 then 0.25 elif $state.failures==2 then 3 else nil end
   return $state
 end
 fn session_new($instance)

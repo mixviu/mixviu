@@ -47,6 +47,7 @@ fn shared_selection(app: &str) -> SettingsSelection {
     SettingsSelection {
         keys: Vec::new(),
         prefixes,
+        registry_error: None,
     }
 }
 
@@ -141,6 +142,7 @@ impl Session {
                 json!({
                     "instance":instance,"app":app,"shared":shared,
                     "declared":declared,"selector":selector,"topics":topics,
+                    "registry_error":declared.registry_error,
                 }),
             )
             .map_err(|e| format!("{e:?}"))?;
@@ -198,11 +200,19 @@ impl Session {
             }
             if let Some(snapshot) = result.model {
                 let snapshot = appearance_snapshot(snapshot, self.retain_appearance_on_loss);
-                self.error = snapshot["state"]["error"].as_str().unwrap_or("").into();
+                let error = snapshot["state"]["error"].as_str().unwrap_or("");
+                let error_changed = snapshot["state"]["error"] != self.snapshot["state"]["error"];
+                if error_changed && !error.is_empty() {
+                    let app = snapshot["state"]["app"].as_str().unwrap_or("");
+                    tracing::warn!(app, %error, "Settings session");
+                }
+                self.error = error.into();
                 self.retry = snapshot["state"]["retry"]
                     .as_f64()
                     .map(|s| Instant::now() + Duration::from_secs_f64(s.clamp(0.0, 30.0)));
-                if snapshot["state"]["changed"] == true {
+                if snapshot["state"]["changed"] == true
+                    || (error_changed && snapshot["state"]["revision"].is_string())
+                {
                     changed = Some(snapshot.clone());
                 }
                 self.snapshot = snapshot;
@@ -247,6 +257,8 @@ mod tests {
         requests: Arc<Mutex<Vec<Value>>>,
         values: settings::registry::Values,
         refused: Option<&'static str>,
+        legacy: bool,
+        transient: usize,
     }
 
     impl BusHandler for SettingsFixture {
@@ -260,14 +272,33 @@ mod tests {
                 assert_eq!((target, command), ("settingsd", "settings.get"));
                 let payload = crate::runtime::to_json(body)?;
                 let request = payload.get("body").unwrap_or(&payload);
-                self.requests.lock().unwrap().push(request.clone());
-                let selection: SettingsSelection = serde_json::from_value(json!({
-                    "keys":request["keys"], "prefixes":request["prefixes"]
-                }))
-                .unwrap();
+                let attempt = {
+                    let mut requests = self.requests.lock().unwrap();
+                    requests.push(request.clone());
+                    requests.len()
+                };
+                if attempt <= self.transient {
+                    return Ok((20, MixValue::Nil));
+                }
+                let selection = request.get("prefixes").map(|prefixes| {
+                    serde_json::from_value::<SettingsSelection>(json!({
+                        "keys":request["keys"], "prefixes":prefixes
+                    }))
+                    .unwrap()
+                });
                 assert!(request.get("prefix").is_none());
                 assert_eq!(request["view"], "values");
-                if let Some(path) = self.refused.filter(|path| selection.covers(path)) {
+                if self.legacy && selection.is_some() {
+                    return Ok((
+                        10,
+                        crate::runtime::from_json(json!({
+                            "status":"validation_failed", "message":"unknown field `prefixes`"
+                        }))?,
+                    ));
+                }
+                if let Some(path) = self.refused.filter(|path| {
+                    selection.as_ref().is_some_and(|selector| selector.covers(path))
+                }) {
                     return Ok((
                         10,
                         crate::runtime::from_json(json!({
@@ -278,8 +309,8 @@ mod tests {
                 let values = settings::topics::view_values(
                     &self.values,
                     None,
-                    Some(&selection.keys),
-                    Some(&selection.prefixes),
+                    selection.as_ref().map(|s| s.keys.as_slice()),
+                    selection.as_ref().map(|s| s.prefixes.as_slice()),
                 )
                 .unwrap_or_else(|errors| panic!("{request}: {errors:?}"));
                 Ok((
@@ -315,18 +346,22 @@ mod tests {
 
     #[test]
     fn bundle_sessions_read_only_shared_and_declared_settings() {
-        for (app, key, value, refused) in [
-            ("term", "terminal.scrollback.lines", json!(2000), None),
-            ("ced", "ced.editor.light", json!(true), None),
-            ("email", "email.reader.font.size", json!(24), None),
-            ("dopus", "appearance.mono_size", json!(16), None),
-            ("prefs", "appearance.mono_size", json!(16), None),
+        for (app, key, value, refused, legacy) in [
+            ("term", "terminal.scrollback.lines", json!(2000), None, false),
+            ("ced", "ced.editor.light", json!(true), None, false),
+            ("email", "email.reader.font.size", json!(24), None, false),
+            ("dopus", "appearance.mono_size", json!(16), None, false),
+            ("prefs", "appearance.mono_size", json!(16), None, false),
             (
                 "term",
                 "terminal.scrollback.lines",
                 json!(2000),
                 Some("terminal.scrollback.lines"),
+                false,
             ),
+            ("term", "terminal.scrollback.lines", json!(2000), None, true),
+            ("ced", "ced.editor.light", json!(true), None, true),
+            ("email", "email.reader.font.size", json!(24), None, true),
         ] {
             let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../apps")
@@ -358,6 +393,8 @@ mod tests {
                         requests: recorded,
                         values,
                         refused,
+                        legacy,
+                        transient: 0,
                     })
                 }),
             )
@@ -373,7 +410,11 @@ mod tests {
             session.hint("bus.connected", &json!({"service":app}));
             settle(&mut session);
             let snapshot = &session.snapshot["state"]["values"];
-            if let Some(refused) = refused {
+            if legacy {
+                assert!(snapshot.get(key).is_none());
+                assert!(requests.lock().unwrap()[1].get("prefixes").is_none());
+                assert!(session.error.contains("settingsd is older than this viu"));
+            } else if let Some(refused) = refused {
                 assert!(snapshot.get(key).is_none());
                 assert!(session.error.contains(refused), "{}", session.error);
             } else {
@@ -397,7 +438,7 @@ mod tests {
                     .is_none()
             );
             let count = requests.lock().unwrap().len();
-            assert_eq!(count, if refused.is_some() { 2 } else { 1 });
+            assert_eq!(count, if legacy || refused.is_some() { 2 } else { 1 });
             session.hint(
                 "settingsd.desktop.keys.default.appearance",
                 &json!({"incarnation":"test","changed_at":"9007199254740993"}),
@@ -426,6 +467,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn transient_retries_settle_and_registry_error_survives_a_good_read() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let (tx, wakes) = mpsc::channel();
+        let recorded = requests.clone();
+        let declared = SettingsSelection {
+            registry_error: Some("Settings declaration unknown to this viu: key terminal.future".into()),
+            ..Default::default()
+        };
+        for transient in [2, 3] {
+            recorded.lock().unwrap().clear();
+            let recorded = recorded.clone();
+            let tx = tx.clone();
+            let mut session = Session::embedded_with_settings(
+                "term", "default", &declared,
+                Arc::new(move || { let _ = tx.send(()); }),
+                Box::new(move || Rc::new(SettingsFixture {
+                    requests: recorded,
+                    values: [("appearance.mode".into(), json!("light"))].into(),
+                    refused: None,
+                    legacy: false,
+                    transient,
+                })),
+            ).unwrap();
+            for delay in [0.25, 3.0] {
+                let started = Instant::now();
+                while session.pending.is_some() {
+                    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+                    session.poll();
+                }
+                let deadline = session.deadline().unwrap();
+                assert!(deadline >= started + Duration::from_secs_f64(delay));
+                session.retry = Some(Instant::now());
+                session.poll();
+            }
+            while session.pending.is_some() {
+                wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+                session.poll();
+            }
+            assert!(session.deadline().is_none());
+            session.poll();
+            assert_eq!(requests.lock().unwrap().len(), 3);
+            assert!(session.error.contains("terminal.future"));
+            if transient == 2 {
+                assert_eq!(session.snapshot["appearance"]["mode"], "light");
+                assert_eq!(session.error, declared.registry_error.as_deref().unwrap());
+            } else {
+                assert!(session.error.contains("Transient settings read failure"));
+            }
+        }
+    }
+
+    #[test]
+    fn read_before_start_returns_without_publishing() {
+        let (tx, wakes) = mpsc::channel();
+        let mut runtime = Runtime::new(2, Arc::new(move || { let _ = tx.send(()); }), None);
+        runtime.load(Program {
+            path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("mix/session-runtime.mix"),
+            source: include_str!("../mix/session-runtime.mix").into(),
+            scene: "session".into(),
+            citizen: "session-test".into(),
+        }).unwrap();
+        let seq = runtime.event("session.read".into(), json!({"causes":["reconnect"],"hints":{}})).unwrap();
+        loop {
+            for done in runtime.drain() {
+                if done.sequence == seq {
+                    assert!(done.error.is_none(), "{:?}", done.error);
+                    assert!(done.model.is_none());
+                    return;
+                }
+            }
+            wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    }
+
     fn uncovered_settings<'a>(
         source: &'a str,
         selector: &'a SettingsSelection,
@@ -439,23 +555,68 @@ mod tests {
         })
     }
 
+    fn uncovered_prefixes<'a>(
+        source: &'a str,
+        selector: &'a SettingsSelection,
+        concatenations: &'a regex::Regex,
+    ) -> impl Iterator<Item = &'a str> {
+        concatenations.captures_iter(source).filter_map(|capture| {
+            let literal = capture.get(1)?.as_str();
+            let (prefix, _) = literal.rsplit_once('.')?;
+            let domain = prefix.split('.').next()?;
+            (settings::registry::is_prefix(domain)
+                && !selector
+                    .prefixes
+                    .iter()
+                    .any(|parent| crate::bundle::under_prefix(prefix, parent)))
+            .then_some(literal)
+        })
+    }
+
+    fn separately_owned(app: &str, file: &std::path::Path, key: &str) -> bool {
+        app == "backdrop" && file == std::path::Path::new("core.mix") && key.starts_with("wallpaper.")
+    }
+
     #[test]
-    fn settings_declarations_cover_bundle_mix_literals() {
+    fn settings_declarations_cover_bundle_mix_paths() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps");
         let literals =
             regex::Regex::new(r#"["']([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+)["']"#).unwrap();
+        let concatenations =
+            regex::Regex::new(r#"["']([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]*)+)["']\s*\.\."#).unwrap();
         let mut missing = Vec::new();
-        for app in std::fs::read_dir(root).unwrap() {
+        for app in std::fs::read_dir(&root).unwrap() {
             let root = app.unwrap().path();
             if !root.join("contract.json").is_file() || !root.join("scene.mix").is_file() {
                 continue;
             }
-            let manifest = crate::bundle::Bundle::load(&root, &[]).unwrap().manifest;
-            let app = manifest.app().to_owned();
-            let mut selector = shared_selection(&app);
-            selector.keys.extend(manifest.settings.keys);
-            selector.prefixes.extend(manifest.settings.prefixes);
-            let mut dirs = vec![root];
+            use crate::bundle::Bundle;
+            let base = Bundle::load(&root, &[]).unwrap().manifest;
+            let mut launches = base
+                .launch_variants
+                .keys()
+                .map(|arg| {
+                    let manifest = Bundle::load(&root, std::slice::from_ref(arg)).unwrap().manifest;
+                    (arg.clone(), manifest)
+                })
+                .collect::<Vec<_>>();
+            launches.push(("default".into(), base));
+            let selectors = launches
+                .into_iter()
+                .map(|(launch, manifest)| {
+                    let app = manifest.app().to_owned();
+                    assert!(
+                        manifest.settings.registry_error.is_none(),
+                        "{app} ({launch}): {:?}",
+                        manifest.settings.registry_error
+                    );
+                    let mut selector = shared_selection(&app);
+                    selector.keys.extend(manifest.settings.keys);
+                    selector.prefixes.extend(manifest.settings.prefixes);
+                    (launch, app, selector)
+                })
+                .collect::<Vec<_>>();
+            let mut dirs = vec![root.clone()];
             while let Some(dir) = dirs.pop() {
                 for entry in std::fs::read_dir(dir).unwrap() {
                     let path = entry.unwrap().path();
@@ -469,19 +630,21 @@ mod tests {
                         let source = std::fs::read_to_string(&path).unwrap();
                         // Prefs owns its full editor snapshot. Backdrop's
                         // wallpaper reducer consumes its separate settings job.
-                        if app == "prefs" {
-                            assert!(!source.contains("on viu.session"), "{}", path.display());
-                            continue;
+                        for (launch, app, selector) in &selectors {
+                            if app == "prefs" {
+                                assert!(!source.contains("on viu.session"), "{}", path.display());
+                                continue;
+                            }
+                            missing.extend(
+                                uncovered_settings(&source, selector, &literals)
+                                    .chain(uncovered_prefixes(&source, selector, &concatenations))
+                                    .filter(|key| {
+                                        !(root.ends_with("backdrop")
+                                            && separately_owned(app, path.strip_prefix(&root).unwrap(), key))
+                                    })
+                                    .map(|key| format!("{} ({launch}): {key}", path.display())),
+                            );
                         }
-                        missing.extend(
-                            uncovered_settings(&source, &selector, &literals)
-                                .filter(|key| {
-                                    !(app == "backdrop"
-                                        && name == "core.mix"
-                                        && key.starts_with("wallpaper."))
-                                })
-                                .map(|key| format!("{}: {key}", path.display())),
-                        );
                     }
                 }
             }
@@ -500,6 +663,16 @@ mod tests {
             .collect::<Vec<_>>(),
             ["terminal.scrollback.lines"],
         );
+        let wire = std::fs::read_to_string(root.join("email/wire.mix")).unwrap();
+        let mut narrowed = shared_selection("email");
+        narrowed.keys.extend(
+            uncovered_settings(&wire, &shared_selection("email"), &literals).map(str::to_owned),
+        );
+        narrowed.keys.push("email.reader.font.size".into());
+        assert!(uncovered_settings(&wire, &narrowed, &literals).next().is_none());
+        assert!(uncovered_prefixes(&wire, &narrowed, &concatenations).any(|prefix| prefix == "email."));
+        assert!(separately_owned("backdrop", "core.mix".as_ref(), "wallpaper.fit"));
+        assert!(!separately_owned("backdrop", "nested/core.mix".as_ref(), "wallpaper.fit"));
     }
 
     #[test]

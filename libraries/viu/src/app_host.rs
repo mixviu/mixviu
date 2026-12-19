@@ -1758,10 +1758,6 @@ impl Host {
                     if self.drive.is_some() && n.command == "bus.disconnected" {
                         toolkit::drive::set_service(ctx, None);
                     }
-                    if n.command == "theme.changed" {
-                        self.reload_file_theme();
-                        self.session_dirty = true;
-                    }
                     if let Some(session) = &mut self.session {
                         session.hint(&n.command, &n.args);
                     }

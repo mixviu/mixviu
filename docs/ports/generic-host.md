@@ -23,18 +23,30 @@ can add an optional declaration such as
 cover every stored setting in that namespace. Declare a prefix when Mix
 constructs setting paths at runtime, as Email does with `email`. Omitting the
 field requests only the shared settings. A supplied declaration must select
-at least one entry. The bundle loader checks both lists against the settings
-registry, including for launch variants.
+at least one entry with valid syntax. The bundle loader checks both lists
+against the settings registry, including for launch variants. If a path is
+unknown to this viu, it drops that entry, logs a warning and reports it in
+`state.error` while the app launches with the remaining settings.
 
 The session requests the declaration alongside the shared appearance, framing
 and per-app shortcuts in one S2 read. The app receives a whole snapshot under
 `viu.session.state.values`. If settingsd refuses a declared path, the session
 reads the shared settings and names the refused entry in `state.error`. The
-declaration is a traffic selector. Read authorisation remains with the Bus and
-service.
+session falls back to a legacy whole read if an older settingsd refuses the
+selector shape. It keeps the shared slice and reports the version mismatch.
+Transient failures get two one-shot retries after 0.25 s and 3 s, respectively.
+The declaration is a traffic selector. Read authorisation remains with the
+Bus and service.
 
-Install the compatible viu binary before installing these manifests. Older
-hosts reject the `settings` field.
+Install mixd with S2 settingsd (#857) first, then viu, then the manifests.
+Older hosts reject the `settings` field.
+
+The coverage check scans production Mix files for quoted settings keys and
+concatenations with a literal registered namespace, against the default and
+each launch variant. It cannot follow variables, interpolation or imported
+data and can mistake a matching command string for a settings dependency.
+Prefs owns its editor snapshot and Backdrop's wallpaper reducer in
+`apps/backdrop/core.mix` gets its settings from a separate job.
 
 **Opening files from the command line.** A bundle that opens files names its
 open command as `host.open` (it must take `{paths:[...]}`) and usually its

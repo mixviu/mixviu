@@ -13,6 +13,13 @@ fn session_fetch($state)
       -- A refused union carries no values. Publish the shared reply whole.
       send "settingsd" "settings.get" body=merge($request,$state.shared)
       $error=$declaration_error
+    elif $session.session_shape_refused($reply) then
+      -- Older settingsd decodes no prefix union. Keep only the shared slice.
+      send "settingsd" "settings.get" body=$request
+      $error="settingsd is older than this viu (settings selector refused)"
+      if $rc==0 and type($reply.values)=="map" then
+        $reply.values=$session.session_shared_values($reply.values,$state.shared.prefixes)
+      end
     end
   end
   return $session.session_answer($state,$rc,$reply,$error)
@@ -34,7 +41,11 @@ fn session_read($state)
   if not $state.lost then $state.last_ui={text_scale:$appearance.text_scale,density:$appearance.density,reduced_motion:$appearance.reduced_motion ?? false} end
   $keys=if $state.lost then $state.last_keys ?? {} else $session.session_keys($state.values,$state.app) end
   $state.last_keys=$keys
-  send "viu-local" "scenes.model" body={generation:viu_context().generation,value:{state:$state,appearance:$appearance,keymap:$keys}}
+  $published=$state
+  if $state.registry_error!=nil then
+    $published.error=join(filter([$state.registry_error,$state.error],fn($error)=$error!=nil),"; ")
+  end
+  send "viu-local" "scenes.model" body={generation:viu_context().generation,value:{state:$published,appearance:$appearance,keymap:$keys}}
   return $state
 end
 on session.start
@@ -43,6 +54,7 @@ on session.start
   $state.selector=$event.args.selector
   $state.shared=$event.args.shared
   $state.declared=$event.args.declared
+  $state.registry_error=$event.args.registry_error
   $state.unsubscribed=$event.args.topics
   $state=session_read($state)
 end

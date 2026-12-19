@@ -97,6 +97,8 @@ pub struct Manifest {
 pub struct SettingsSelection {
     pub keys: Vec<String>,
     pub prefixes: Vec<String>,
+    #[serde(skip)]
+    pub(crate) registry_error: Option<String>,
 }
 
 pub(crate) fn under_prefix(path: &str, prefix: &str) -> bool {
@@ -166,18 +168,35 @@ fn settings_selection<'de, D: serde::Deserializer<'de>>(
                 return Err(invalid("expected a dotted path of at most 256 bytes"));
             }
             if field == "keys" {
-                let matched = registry::lookup(path).map_err(|error| invalid(&error.message))?;
-                if matched.def.is_live() {
+                if registry::lookup(path).is_ok_and(|matched| matched.def.is_live()) {
                     return Err(invalid("live keys have their own owner"));
                 }
-            } else {
-                if !registry::is_prefix(path) {
-                    return Err(invalid("unknown settings prefix"));
-                }
+            } else if registry::is_prefix(path) {
                 topics::view_values(&Default::default(), Some(path), None, None)
                     .map_err(|errors| invalid(&errors[0].code))?;
             }
         }
+    }
+    let mut unknown = Vec::new();
+    selection.keys.retain(|path| {
+        let known = registry::lookup(path).is_ok();
+        if !known {
+            unknown.push(format!("key {path}"));
+        }
+        known
+    });
+    selection.prefixes.retain(|path| {
+        let known = registry::is_prefix(path);
+        if !known {
+            unknown.push(format!("prefix {path}"));
+        }
+        known
+    });
+    if !unknown.is_empty() {
+        selection.registry_error = Some(format!(
+            "Settings declaration unknown to this viu: {}",
+            unknown.join(", ")
+        ));
     }
     selection.normalise();
     Ok(selection)
@@ -319,6 +338,9 @@ impl Bundle {
                 serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
             manifest = serde_json::from_value(value["host"].clone()).map_err(|e| e.to_string())?;
+        }
+        if let Some(error) = &manifest.settings.registry_error {
+            tracing::warn!(app = manifest.app(), %error, "Settings declaration entries dropped");
         }
         manifest.app = Some(manifest.app().to_owned());
         if let Some(service) = options.service {
@@ -525,13 +547,11 @@ mod tests {
             serde_json::json!({"settings":{"keys":"email.accounts"}}),
             serde_json::json!({"settings":{"keys":[42]}}),
             serde_json::json!({"settings":{"keys":[""]}}),
-            serde_json::json!({"settings":{"keys":["terminal.unknown"]}}),
             serde_json::json!({"settings":{"keys":["system.uptime"]}}),
             serde_json::json!({"settings":{"keys":vec!["email.accounts"; 65]}}),
             serde_json::json!({"settings":{"prefixes":["terminal.*"]}}),
             serde_json::json!({"settings":{"prefixes":["."]}}),
             serde_json::json!({"settings":{"prefixes":["email.reader."]}}),
-            serde_json::json!({"settings":{"prefixes":["email.unknown"]}}),
             serde_json::json!({"settings":{"prefixes":["system"]}}),
         ] {
             std::fs::write(
@@ -557,11 +577,16 @@ mod tests {
         let args = ["--variant".into()];
         std::fs::write(
             &variant,
-            r#"{"host":{"settings":{"prefixes":["email.nope"]}}}"#,
+            r#"{"host":{"settings":{"keys":["terminal.unknown","terminal.padding"],"prefixes":["email.nope","email.reader"]}}}"#,
         )
         .unwrap();
-        let error = Bundle::load(dir.path(), &args).err().unwrap();
-        assert!(error.contains("email.nope"), "{error}");
+        let selection = Bundle::load(dir.path(), &args).unwrap().manifest.settings;
+        assert_eq!(selection.keys, ["terminal.padding"]);
+        assert_eq!(selection.prefixes, ["email.reader"]);
+        let error = selection.registry_error.unwrap();
+        assert!(error.contains("terminal.unknown") && error.contains("email.nope"));
+        std::fs::write(&variant, r#"{"host":{"settings":{"prefixes":["email."]}}}"#).unwrap();
+        assert!(Bundle::load(dir.path(), &args).is_err());
         std::fs::write(
             &variant,
             r#"{"host":{"settings":{"keys":["terminal.padding","terminal.padding","email.accounts"],"prefixes":["email.reader","email"]}}}"#,

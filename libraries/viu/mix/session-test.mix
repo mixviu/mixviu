@@ -13,8 +13,11 @@ $state=$s.session_answer($state,0,merge($reply,{values:{"appearance.mode":"light
 if not $state.changed or $state.error!=$error or $state.values["email.reader.light"]!=nil then raise("SESSION_FALLBACK","Expected a complete shared snapshot with the declaration error") end
 $state=$s.session_answer($state,0,$reply,nil)
 if not $state.changed or $state.error!=nil or $state.values["email.reader.light"]!=true then raise("SESSION_RECOVERY","Expected declaration recovery at the same revision") end
+if not $s.session_shape_refused({status:"validation_failed",message:"unknown field prefixes"}) or $s.session_shape_refused({status:"validation_failed",message:"Invalid selection",diagnostics:[{path:"email"}]}) then raise("SESSION_FALLBACK","Expected only the decode refusal to take the legacy path") end
 $state=$s.session_retry($state)
-if $state.retry!=0.25 then raise("SESSION_RETRY","Expected one delayed retry") end
+if $state.retry!=0.25 then raise("SESSION_RETRY","Expected the short delayed retry") end
+$state=$s.session_retry($state)
+if $state.retry!=3 then raise("SESSION_RETRY","Expected the longer delayed retry") end
 $state=$s.session_retry($state)
 if $state.retry!=nil then raise("SESSION_RETRY","Recovery must settle without a timer") end
 print("Session snapshot, refusal recovery, hint revision and retry checks passed")
