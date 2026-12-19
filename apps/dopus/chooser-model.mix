@@ -5,7 +5,7 @@ $presentation=require("presentation.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 
 fn ch_item($id,$label,$style)
-  return {id:$id,kind:"button",label:$label,initial:nil,properties:{text:$label,style:$style}}
+  return {id:$id,kind:"button",label:$label,initial:"",properties:{text:$label,style:$style}}
 end
 
 fn ch_project($s)
