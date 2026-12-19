@@ -21,6 +21,9 @@ pub struct Manifest {
     pub surface: String,
     pub frame: Option<String>,
     pub follow_settings: bool,
+    /// Extra settings paths for the session follower. A trailing dot selects a prefix.
+    #[serde(deserialize_with = "settings_keys")]
+    pub settings_keys: Vec<String>,
     pub macros: bool,
     pub native_drive: bool,
     pub native_selection: bool,
@@ -89,6 +92,24 @@ pub struct Manifest {
     /// Close after a successful native quit reply when the bundle opts in.
     pub quit_reply_closes: bool,
 }
+fn settings_keys<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let paths = Vec::<String>::deserialize(deserializer)?;
+    for path in &paths {
+        let stem = path.strip_suffix('.').unwrap_or(path);
+        if stem.split('.').any(|part| {
+            part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        }) {
+            return Err(serde::de::Error::custom(format!(
+                "invalid settings_keys path {path:?}"
+            )));
+        }
+    }
+    Ok(paths)
+}
+
 impl Default for Manifest {
     fn default() -> Self {
         Self {
@@ -106,6 +127,7 @@ impl Default for Manifest {
             surface: "window".into(),
             frame: None,
             follow_settings: false,
+            settings_keys: Vec::new(),
             macros: false,
             native_drive: false,
             native_selection: false,
@@ -425,6 +447,11 @@ mod tests {
             serde_json::json!({"size":[0,100]}),
             serde_json::json!({"reply_timeout_secs":0}),
             serde_json::json!({"reply_timeout_secs":181}),
+            serde_json::json!({"settings_keys":"email."}),
+            serde_json::json!({"settings_keys":[42]}),
+            serde_json::json!({"settings_keys":["terminal.*"]}),
+            serde_json::json!({"settings_keys":["."]}),
+            serde_json::json!({"settings_keys":["email..reader."]}),
         ] {
             std::fs::write(
                 dir.path().join("contract.json"),
@@ -433,5 +460,15 @@ mod tests {
             .unwrap();
             assert!(Bundle::load(dir.path(), &[]).is_err());
         }
+    }
+
+    #[test]
+    fn manifest_accepts_exact_settings_keys_and_dotted_prefixes() {
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "settings_keys":["terminal.padding","email.reader."]
+        }))
+        .unwrap();
+        assert_eq!(manifest.settings_keys, ["terminal.padding", "email.reader."]);
+        assert!(Manifest::default().settings_keys.is_empty());
     }
 }

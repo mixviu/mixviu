@@ -2,8 +2,42 @@
 -- version: 0.1.0
 -- Read-only native settings follower. Hints request reads; they carry no state.
 -- Revision strings stay decimal text, including values beyond f64 precision.
-fn session_topics()
-  return ["settingsd.desktop.look.default","settingsd.desktop.keys.default.keymaps","settingsd.desktop.keys.default.email","settingsd.desktop.keys.default.ced","settingsd.desktop.keys.default.terminal","noded.props.changed","theme.changed"]
+fn session_matches_key($entry,$key)
+  return $entry==$key or (ends_with($entry,".") and starts_with($key,$entry))
+end
+fn session_selector($app,$shared,$declared)
+  $app_keys=map(["scheme","mode","contrast","text_scale"],fn($key)="apps."..$app.."."..$key)
+  $entries=unique(concat(concat($shared,$app_keys),concat(["tune.","keymaps."..$app.."."],$declared)))
+  return filter($entries,fn($entry)=not any($entries,fn($other)=$other!=$entry and session_matches_key($other,$entry)))
+end
+fn session_matches_prefix($selector,$prefix)
+  $stem=$prefix.."."
+  return any($selector,fn($entry)=starts_with($entry,$stem) or session_matches_key($entry,$stem) or $entry==$prefix)
+end
+fn session_topics($selector,$prefixes)
+  $selected=filter($prefixes,fn($prefix)=session_matches_prefix($selector,$prefix))
+  return concat(["noded.props.changed","theme.changed"],map($selected,fn($prefix)="settingsd.desktop.keys.default."..$prefix))
+end
+fn session_needs_read($state,$hint)
+  if not session_matches_prefix($state.selector,$hint.prefix) then return false end
+  return $state.lost or $state.error!=nil or $state.revision==nil or $state.incarnation!=$hint.incarnation or type($hint.changed_at)!="string" or session_older($state.revision,$hint.changed_at)
+end
+fn session_requests($selector)
+  $exact=filter($selector,fn($entry)=not ends_with($entry,"."))
+  $prefixes=filter($selector,fn($entry)=ends_with($entry,"."))
+  $requests=if len($exact)>0 then [{keys:$exact}] else [] end
+  return concat($requests,map($prefixes,fn($entry)={prefix:slice($entry,0,len($entry)-1)}))
+end
+fn session_collect($snapshot,$body,$prefix)
+  if type($body)!="map" or type($body.incarnation)!="string" or type($body.values)!="map" then raise("SESSION_REPLY","Malformed settings values reply") end
+  if $snapshot!=nil and (not deep_eq($snapshot.binding,$body.binding) or $snapshot.incarnation!=$body.incarnation or $snapshot.revision!=$body.revision) then
+    raise("SETTINGS_MOVED","Settings changed during the scoped read")
+  end
+  $out=$snapshot ?? {binding:$body.binding,incarnation:$body.incarnation,revision:$body.revision,values:{}}
+  for $key in keys($body.values)
+    if $prefix==nil or starts_with($key,$prefix..".") then $out.values[$key]=$body.values[$key] end
+  end
+  return $out
 end
 fn session_new($instance)
   return {binding:{instance:$instance,profile:"default"},retargeted:false,incarnation:nil,revision:nil,lost:false,values:{},accepted_values:{},changed:false,failures:0,retry:nil,error:nil}

@@ -3,11 +3,19 @@
 -- version: 0.1.0
 $session=require("session.mix")
 $state=nil
+fn session_fetch($state)
+  $snapshot=nil
+  for $selection in $session.session_requests($state.selector)
+    send "settingsd" "settings.get" body=merge({binding:$state.binding,view:"values"},$selection)
+    if $rc!=0 then return $session.session_answer($state,$rc,$reply,if type($result)=="string" then $result else nil end) end
+    $snapshot=$session.session_collect($snapshot,$reply,$selection.prefix)
+  end
+  return $session.session_answer($state,0,$snapshot,nil)
+end
 fn session_read($state)
   try
-    for $topic in $session.session_topics() subscribe($topic) end
-    send "settingsd" "settings.get" body={binding:$state.binding,view:"values"}
-    $state=$session.session_answer($state,$rc,$reply,if type($result)=="string" then $result else nil end)
+    for $topic in $state.topics subscribe($topic) end
+    $state=session_fetch($state)
   catch $message,$error
     $state.changed=false;$state.error=$message
     if starts_with($error.code,"SESSION_") then $state.retry=nil
@@ -23,8 +31,12 @@ end
 on session.start
   $state=$session.session_new($event.args.instance)
   $state.app=$event.args.app
+  $state.selector=$session.session_selector($state.app,$event.args.shared_keys,$event.args.settings_keys)
+  $state.topics=$session.session_topics($state.selector,$event.args.topic_prefixes)
   $state=session_read($state)
 end
 on session.read
-  if $state!=nil then $state=session_read($state) end
+  if $state!=nil and ($event.args.force or any($event.args.hints,fn($hint)=$session.session_needs_read($state,$hint))) then
+    $state=session_read($state)
+  end
 end

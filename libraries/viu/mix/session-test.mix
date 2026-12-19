@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$s=require("session.mix")
+$selector=$s.session_selector("email",["appearance.mode"],["email.reader.","email.reader.light","email.accounts"])
+$requests=$s.session_requests($selector)
+if not contains($requests[0].keys,"appearance.mode") or not contains($requests[0].keys,"email.accounts") or contains($requests[0].keys,"email.reader.light") then
+  raise("SELECTOR","Expected the shared keys and app declaration, without duplicate reads")
+end
+if not $s.session_matches_prefix($selector,"email.reader") or $s.session_matches_prefix($selector,"email.read") or $s.session_matches_prefix($selector,"terminal") then
+  raise("SELECTOR","Expected whole-segment prefix matching")
+end
+$exact={binding:{instance:"example",profile:"default"},incarnation:"test",revision:"1",values:{"appearance.mode":"light"}}
+$reader=merge($exact,{values:{"email.reader":"root","email.reader.light":true}})
+$combined=$s.session_collect($s.session_collect(nil,$exact,nil),$reader,"email.reader")
+if not deep_eq($combined.values,{"appearance.mode":"light","email.reader.light":true}) then
+  raise("SCOPED_READ","Expected a union of exact keys and prefix descendants")
+end
+$refused=false
+try
+  $s.session_collect($combined,merge($reader,{revision:"2"}),"email.reader")
+catch $message,$error
+  $refused=$error.code=="SETTINGS_MOVED"
+end
+if not $refused then raise("SCOPED_READ","Mixed revisions must be retried") end
+print("Session selector, prefix matching and coherent scoped replies passed")

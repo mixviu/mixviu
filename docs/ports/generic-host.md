@@ -16,6 +16,14 @@ use that value for its authored frame. See [term-runtime.md](term-runtime.md).
 Mix publishes through the existing `viu-local scenes.model` protocol.
 Callbacks, model publication and Bus replies use the existing bounded worker.
 
+**Session settings.** A bundle using the shared frame or `host.follow_settings`
+can add an optional `host.settings_keys` array to the session's appearance,
+framing and shortcut selector. Entries are exact settings paths such as
+`terminal.padding`, or dotted prefixes such as `email.reader.`. Each segment
+uses letters, digits, underscores or hyphens. A trailing dot selects descendants.
+The session supplies these values in `viu.session` under `state.values`. An
+omitted or empty array requests only the shared session settings.
+
 **Opening files from the command line.** A bundle that opens files names its
 open command as `host.open` (it must take `{paths:[...]}`) and usually its
 raise command as `host.activation`, e.g. ced:
