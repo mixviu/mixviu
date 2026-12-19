@@ -2437,8 +2437,18 @@ fn draw_inline_row(
                                             Sense::click(),
                                         );
                                         let selected = choice["value"] == row["value"];
-                                        ui.painter().text(
-                                            rect.left_center() + vec2(look.m, 0.0),
+                                        let left = rect.left() + look.m;
+                                        let right = rect.right() - look.m - if selected {
+                                            16.0 + look.xs
+                                        } else {
+                                            0.0
+                                        };
+                                        elided_text(
+                                            ui,
+                                            Rect::from_min_max(
+                                                pos2(left, rect.top()),
+                                                pos2(right.max(left), rect.bottom()),
+                                            ),
                                             egui::Align2::LEFT_CENTER,
                                             text(choice, "label"),
                                             text_font(ui, 14.0),
@@ -2970,13 +2980,6 @@ fn append_list(
                 } else {
                     0.0
                 };
-                ui.painter().text(
-                    rect.left_center() + vec2(look.m + indent, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    text(choice, "label"),
-                    text_font(ui, 14.0),
-                    look.text,
-                );
                 let have = array(&row["value"]).any(|v| v == &choice["value"]);
                 let full =
                     array(&row["value"]).count() >= row["max_items"].as_u64().unwrap_or(8) as usize;
@@ -2985,7 +2988,7 @@ fn append_list(
                     pos2(rect.right() - 160.0, rect.top()),
                     rect.max - vec2(look.m, 0.0),
                 );
-                ui.scope_builder(
+                let button = ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(slot)
                         .layout(Layout::right_to_left(Align::Center)),
@@ -3011,7 +3014,18 @@ fn append_list(
                                 json!({"row":key,"value":choice["value"]}),
                             );
                         }
+                        r
                     },
+                ).inner;
+                let left = rect.left() + look.m + indent;
+                let right = (slot.left().min(button.rect.left()) - look.xs).max(left);
+                elided_text(
+                    ui,
+                    Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom())),
+                    egui::Align2::LEFT_CENTER,
+                    text(choice, "label"),
+                    text_font(ui, 14.0),
+                    look.text,
                 );
             }
         });

@@ -124,6 +124,8 @@ fn browser_actions_are_admitted_through_the_public_widget_boundary() {
 #[test]
 fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
     let long_choice = "A long display name ".repeat(20);
+    let pending_title = "A pending settings change ".repeat(10);
+    let pending_description = "Review this change before continuing. ".repeat(10);
     let browser = Widget::new(
         "browser",
         "settings-browser",
@@ -131,6 +133,8 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
         json!({
             "title": "Appearance",
             "pages": [],
+            "pending": {"title": pending_title, "description": pending_description},
+            "children": [{"id": "details", "title": "Details"}],
             "sections": [
                 {"title": "Colours", "rows": [
                     {
@@ -154,7 +158,18 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
                         {"value": "built-in", "label": "Built-in display"},
                         {"value": "external", "label": long_choice}
                     ]
-                }]}
+                }]},
+                {"plain": true, "rows": [
+                    {
+                        "id": "pick", "kind": "pick-list", "value": "external",
+                        "choices": [{"value": "external", "label": long_choice}]
+                    },
+                    {
+                        "id": "append", "kind": "append-list", "value": [],
+                        "primary_count": 1, "add_label": "Add",
+                        "choices": [{"value": ["external", "profile"], "label": long_choice}]
+                    }
+                ]}
             ],
             "drawer": {"title": "Advanced", "sections": []}
         }),
@@ -184,7 +199,7 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1400.0, 800.0),
+                    egui::vec2(1400.0, 1100.0),
                 )),
                 ..Default::default()
             },
@@ -212,14 +227,35 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
                 _ => None,
             })
             .collect();
-        assert_eq!(long_labels.len(), 2);
+        assert_eq!(long_labels.len(), 4);
         for (label, id) in long_labels
-            .into_iter()
-            .zip(["browser.row.mode.choice.1", "browser.row.displays.choice.1"])
+            .iter()
+            .zip([
+                "browser.row.mode.choice.1",
+                "browser.row.displays.choice.1",
+                "browser.row.pick.choice.0",
+            ])
         {
             let slot = view.geometry[id];
             let bounds = egui::Rect::from_min_size(label.pos, label.galley.size());
             assert!(label.galley.elided && slot.contains_rect(bounds), "{id}");
+        }
+        let append = long_labels[3];
+        let button = view.geometry["browser.row.append.choice.0"];
+        assert!(append.galley.elided && append.pos.x + append.galley.size().x < button.left());
+
+        let child = view.geometry["browser.child.details"];
+        for label in [&pending_title, &pending_description] {
+            let laid_out = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if &text.galley.job.text == label => Some(text),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing pending label at {text_scale}"));
+            assert!(laid_out.galley.rows.len() > 1);
+            assert!(laid_out.pos.y + laid_out.galley.size().y <= child.top());
         }
         output.drop_without_applying_deltas();
         (heights, view.geometry["browser.row.contrast"].height())
@@ -227,9 +263,11 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
     let (baseline, baseline_slot) = heights_at(1.0);
     for scale in [1.25_f64, 1.5] {
         let (larger, larger_slot) = heights_at(scale);
+        // The slot adds a two-point label gap and eight points of frame padding.
+        let expected_slot = ((baseline[2] + baseline[3]) * scale as f32 + 2.0).max(32.0) + 8.0;
         assert!(
-            larger_slot > baseline_slot,
-            "{baseline_slot} -> {larger_slot}"
+            (larger_slot - expected_slot).abs() <= 4.0 && larger_slot > baseline_slot,
+            "slot at {scale}: {baseline_slot} -> {larger_slot}, expected {expected_slot}"
         );
         for ((label, baseline), larger) in labels.into_iter().zip(baseline).zip(larger) {
             // egui rounds line heights to the pixel grid.
