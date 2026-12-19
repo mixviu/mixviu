@@ -92,7 +92,27 @@ fn dp_start_operation($s,$operation)
   $path=$s.app_dir.."/operation-job.mix"
   send "viu-local" "jobs.start" id=$id owner=$s.owner path=$path source=read_file($path) command="job.run" args=$operation
   if $rc!=0 then raise("BUSY",to_string($result)) end
-  $s.busy=true;$s.job=$id;$s.info="Working…";$s.reply={accepted:true,id:$id}
+  $s.busy=true;$s.job=$id;$s.job_request=$operation;$s.info="Working…"
+  $s.reply={accepted:true,id:$id,result:{job:$id,queued:true}}
+  return $s
+end
+fn dp_relist_operation($s,$info)
+  $s.info=$info
+  $panes=$s.panes
+  try
+    for $i=0 to 1 $panes[$i]=$dp.dp_relist($panes[$i]) end
+    $s.panes=$panes
+  catch $message $s.info=$message end
+  return $s
+end
+fn dp_run_named_operation($s,$operation)
+  try $operation.name=$dp.dp_filename($operation.name)
+  catch $message,$error
+    $s.reply=$ops.dp_operation_error($error.code,$message,"Supply one non-empty name without slashes or backslashes, other than . or ..")
+    return $s
+  end
+  $s.reply=$ops.dp_run_operation($operation)
+  if $s.reply.ok then $s=dp_relist_operation($s,$dp.dp_idle_info) end
   return $s
 end
 fn dp_start_effect($s,$effect)
@@ -213,7 +233,7 @@ end
 fn dp_action($s,$contract,$id,$params)
   if type($params)!="map" then raise("INVALID_ARGUMENT","Action params must be a map") end
   for $key in keys($params)
-    if not contains(["pane","ctrl","shift","path"],$key) or ($key=="path" and $id!="place.open") then raise("INVALID_ARGUMENT","Unknown action parameter") end
+    if not (contains(["pane","ctrl","shift"],$key) or ($key=="path" and $id=="place.open") or ($key=="name" and contains(["file.new-folder","file.rename"],$id)) or ($key=="from" and $id=="file.rename") or ($key=="confirm" and $id=="file.delete")) then raise("INVALID_ARGUMENT","Unknown action parameter: "..$key) end
   end
   for $key in ["ctrl","shift"] if $params[$key]!=nil and type($params[$key])!="bool" then raise("INVALID_ARGUMENT","Selection modifier must be bool") end end
   $i=$s.active
@@ -228,12 +248,16 @@ fn dp_action($s,$contract,$id,$params)
   if $s.dialog_status!=nil and (starts_with($id,"nav.") or starts_with($id,"selection.") or contains(["view.refresh","view.toggle-hidden"],$id)) then $s.dialog_status=nil;$s.info=$dp.dp_idle_info end
   $p=$s.panes[$i]
   $n=len($p.selected_paths)
+  $named=has_key($params,"name")
+  $explicit_source=has_key($params,"from")
+  if $explicit_source and not $named then raise("INVALID_ARGUMENT","Rename from requires name") end
+  if has_key($params,"confirm") and type($params.confirm)!="bool" then raise("INVALID_ARGUMENT","Delete confirmation must be true or false") end
+  if contains($ops.dp_file_actions,$id) and $s.busy then raise("BUSY","A file operation is still running") end
   if $id=="file.mail" then
     if $n==0 or not all(filter($p.entries,fn($r)=contains($p.selected_paths,$r.path)),fn($r)=$r.file) then raise("UNAVAILABLE","Select one or more regular files to mail") end
-  elif contains(["file.open","file.rename","file.copy-other-pane","file.move-other-pane","file.delete"],$id) and $n==0 then raise("UNAVAILABLE","Nothing is selected")
+  elif $n==0 and not $explicit_source and contains(["file.open","file.rename","file.copy-other-pane","file.move-other-pane","file.delete"],$id) then raise("UNAVAILABLE","Nothing is selected")
   end
-  if $id=="file.rename" and $n!=1 then raise("UNAVAILABLE","Select one item to rename") end
-  if contains(["file.new-folder","file.rename","file.copy-other-pane","file.move-other-pane","file.delete"],$id) and $s.busy then raise("UNAVAILABLE","A file operation is still running") end
+  if $id=="file.rename" and not $explicit_source and $n!=1 then raise("UNAVAILABLE","Select one item to rename") end
   if contains(["file.new-folder","file.rename"],$id) and $s.form.open and contains(["mkdir","rename"],$s.reservation.kind) then raise("UNAVAILABLE","A name edit is already pending") end
   if contains(["view.toggle-places","view.toggle-properties","location.focus"],$id) and (($s.headless ?? false) or $s.form.open) then
     raise(if $s.headless ?? false then "HEADLESS" else "WINDOW_BUSY" end,if $id=="location.focus" then "location focus needs an available window editor" else "sidebar toggles need an available window" end)
@@ -256,10 +280,24 @@ fn dp_action($s,$contract,$id,$params)
   elif starts_with($id,"selection.") then
     $keys={next:"ArrowDown",previous:"ArrowUp",first:"Home",last:"End"}
     $s.panes[$i]=$dp.dp_select_key($p,$keys[slice($id,10)],$params.ctrl ?? false,$params.shift ?? false)
-  elif $id=="file.new-folder" then return dp_form($s,"mkdir","New Folder","", "New Folder",{kind:"mkdir",destination:$p.path})
-  elif $id=="file.rename" then return dp_form($s,"rename","Rename","",$dp.dp_leaf_text($p.selected),{kind:"rename",source:$p.selected})
+  elif $id=="file.new-folder" then
+    if $named then return dp_run_named_operation($s,{kind:"mkdir",destination:$p.path,name:$params.name}) end
+    return dp_form($s,"mkdir","New Folder","", "New Folder",{kind:"mkdir",destination:$p.path})
+  elif $id=="file.rename" then
+    $source=$p.selected
+    if $explicit_source then
+      if type($params.from)!="string" or $params.from=="" then raise("INVALID_ARGUMENT","Rename from must be a non-empty path") end
+      if starts_with($params.from,"/") or starts_with($params.from,"file://") then $source=$dp.dp_path($params.from)
+      else
+        if contains([".",".."],$params.from) or contains($params.from,"/") or contains($params.from,"\u0000") then raise("INVALID_ARGUMENT","Rename from must be an absolute path or a name in the selected pane") end
+        $source=$dp.dp_join($p.path,$params.from)
+      end
+    end
+    if $named then return dp_run_named_operation($s,{kind:"rename",source:$source,name:$params.name}) end
+    return dp_form($s,"rename","Rename","",$dp.dp_leaf_text($p.selected),{kind:"rename",source:$p.selected})
   elif $id=="file.delete" then
     $sources=$dp.dp_sources($p)
+    if $params.confirm==true then return dp_start_operation($s,{kind:"delete",sources:$sources}) end
     return dp_form($s,"delete","Confirm","Permanently delete "..if len($sources)==1 then "this item" else "these "..to_string(len($sources)).." items" end.."?\n\n"..join(map($sources,fn($path)=$dp.dp_display($path)),"\n").."\n\nThis cannot be undone.",nil,{kind:"delete",sources:$sources})
   elif $id=="file.copy-other-pane" or $id=="file.move-other-pane" then return dp_start_operation($s,{kind:if $id=="file.copy-other-pane" then "copy" else "move" end,sources:$dp.dp_sources($p),destination:$s.panes[1-$i].path})
   elif $id=="file.open" then
