@@ -252,6 +252,7 @@ mod tests {
             .and_then(|document| scene::resolve(&document).ok());
         if let Some(tree) = tree {
             let error = validate_templates(&tree).unwrap_err();
+            assert_eq!(error["error_code"], "scene_template");
             assert_eq!(error["diagnostics"][0]["code"], "invalid-template");
         }
     }

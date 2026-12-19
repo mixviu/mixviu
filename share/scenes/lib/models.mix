@@ -70,10 +70,10 @@ end
 $NOTES_PAGE_SIZE = 50
 
 -- The service returns one page in creation order, newest first, plus a lookahead.
-fn notes($notes, $armed = nil, $offset = 0)
+fn notes($notes, $armed = nil, $offset = 0, $page = nil)
   $rows = []
   $count = 0
-  for each $n in slice($notes, 0, $NOTES_PAGE_SIZE)
+  for each $n in $page ?? slice($notes, 0, $NOTES_PAGE_SIZE)
     $app = $n.app ?? ""
     if $app == "" then $app = "Notification" end
     if $n.outcome == nil then
