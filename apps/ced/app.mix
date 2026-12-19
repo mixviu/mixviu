@@ -17,7 +17,7 @@ $state.classified={};$state.notices={};$state.header_dialog=nil;$state.pastes={}
 $state.macro_panel={epoch:0,serial:0,page:"closed",id:nil,filter:"",form:{open:false,title:"",body:"",field:nil,choices:[]}}
 $state.local_theme={mode:$app_mode.load("ced")};$state.info_commands=json_parse(read_file(path_join(dirname(script_path()),"contract.json"))).info_commands
 $state.recovered=[];$state.recovery_open=false;$state.recovery_checked=false;$state.dialog_call=nil;$state.locations={};$state.save_prompts={};$state.notice_at={}
-try $state.launch=$app_launch catch $why $state.launch={app_id:"mixviu.ced",comp:env("MIX_COMP_SERVICE","comp")} end
+try $state.launch=$app_launch catch $why $state.launch={app_id:"mix.ced",comp:env("MIX_COMP_SERVICE","comp")} end
 $ced_core.publish_ced($state)
 on ced.ping
   reply(0,json_encode({pong:true,service:"ced",schema:"ced.v1",pid:pid(),headless:false}))
@@ -48,8 +48,9 @@ on ced.intent
   elif $a.id=="tabs" then
     $i=to_number($a.value)
     if $i<0 or floor($i)!=$i or $i>=len($state.tabs) then raise("TAB","Unknown tab") end
-    $state.active=$i
-    if $a.action=="close" then $state=$ced_actions.do_action($state,"file.close",{}).state end
+    if $a.action=="close" then
+      $state.active=$i;$state=$ced_actions.do_action($state,"file.close",{}).state
+    else $state=$ced_core.select_tab($state,$i) end
   elif $a.id=="open-dialog" then
     $state.path=if $a.action=="edit" then $a.value else $a.value.field end
     if $a.action=="answer" then
@@ -106,18 +107,14 @@ on viu.job.completed
       elif $job.kind=="open" then
         if $completion.body.mail_missing then $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document) end
         $t=viu_document("state",$job.payload.document,{})
-        $state.tabs=push($state.tabs,$t);$state.active=len($state.tabs)-1
-        $state.tabs=sort_by($state.tabs,fn($t)=to_number($t.document))
-        for $i=0 to len($state.tabs)-1
-          if $state.tabs[$i].document==$t.document then $state.active=$i;break end
-        end
+        $state=$ced_core.opened_tab($state,$t)
         if $t.path!=nil and $state.diagnostics[$t.path]!=nil then
           for $source in keys($state.diagnostics[$t.path]) $state=$ced_core.queue_job($state,"diagnostics",{request:$state.diagnostics[$t.path][$source],documents:[$t.document]}) end
         end
         if $t.path!=nil then $state.recent=slice(concat([$t.path],filter($state.recent,fn($p)=$p!=$t.path)),0,20) end
       elif $job.kind=="close" then
         $v=viu_document("close",$job.payload.document,{})
-        $state.tabs=filter($state.tabs,fn($t)=$t.document!=$job.payload.document);$state.active=0
+        $state=$ced_core.closed_tab($state,$job.payload.document)
         $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document)
       end
     else
@@ -127,7 +124,11 @@ on viu.job.completed
         $state.status="Failed: "..if type($message)=="string" then $message else "The operation failed." end;$state.status_failure=$job.kind
       end
       if $job.kind=="preview" then $state.preview_requested=delete($state.preview_requested,$job.payload.document) end
-      if $job.kind=="open" then $state.restore=delete($state.restore,$job.payload.document);$state.open_errors[$job.payload.document]=$completion.body end
+      if $job.kind=="open" then
+        $state.restore=delete($state.restore,$job.payload.document);$state.open_errors[$job.payload.document]=$completion.body
+        if $state.launch_focus==$job.payload.document then $state.launch_focus=nil end
+        if $state.restore_selection!=nil then $state.restore_selection=delete($state.restore_selection,$job.payload.document) end
+      end
       if $job.kind=="close" then
         $dirty=$completion.body.reason=="dirty"
         if $dirty and ($job.payload.prompt ?? false) then $state.close_dialog=$job.payload.document end

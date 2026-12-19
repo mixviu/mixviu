@@ -58,6 +58,9 @@ pub fn compile_desktop_context(
     flattened
         .runtime_colours
         .extend(crate::seeds::ROLE_MAP.map(|(role, _)| format!("chrome.{role}")));
+    flattened
+        .runtime_colours
+        .insert(crate::desktop_tint::DANGER_MARK_SEED.into());
     compile_flat_source(&document.identity, &flattened, context)
 }
 

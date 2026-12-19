@@ -94,8 +94,20 @@ pub(crate) fn publisher_owner(name: &str) -> Option<&str> {
     if name == "notify.changed" {
         return Some("notify");
     }
+    if name == "scenes.changed" {
+        return Some("scenes");
+    }
     if settings_topic(name) {
         return Some("settingsd");
+    }
+    // A scene loader's inventory topic. Loader IDs are single labels; after
+    // settingsd's rules, so a settings key prefix ending in `scenes.changed`
+    // stays settingsd's, and a dotted prefix never names an owner.
+    if let Some(owner) = name
+        .strip_suffix(".scenes.changed")
+        .filter(|owner| !owner.is_empty() && !owner.contains('.'))
+    {
+        return Some(owner);
     }
     reserved_owner(name)
         .or_else(|| {
@@ -333,6 +345,25 @@ mod tests {
         ] {
             assert_ne!(publisher_owner(topic), Some("settingsd"), "{topic}");
         }
+    }
+
+    #[test]
+    fn scene_inventory_topics_are_owned_by_their_single_label_loader() {
+        assert_eq!(publisher_owner("scenes.changed"), Some("scenes"));
+        assert_eq!(
+            publisher_owner("scenes-test.scenes.changed"),
+            Some("scenes-test")
+        );
+        assert!(may_publish("scenes-test.scenes.changed", "scenes-test"));
+        assert!(!may_publish("scenes-test.scenes.changed", "operator"));
+        // A settings key prefix that ends in `scenes.changed` stays settingsd's.
+        assert_eq!(
+            publisher_owner("settingsd.desktop.keys.default.scenes.changed"),
+            Some("settingsd")
+        );
+        // A dotted prefix never becomes an owner through this rule.
+        assert_eq!(publisher_owner("a.b.scenes.changed"), None);
+        assert_eq!(publisher_owner(".scenes.changed"), None);
     }
 
     #[test]

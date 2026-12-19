@@ -124,7 +124,7 @@ end
 check(len(model().rows)==500,"launcher retains its 500-row cap")
 check(all(model().rows,fn($row)=all($row.cells,fn($cell)=type($cell)=="string")),"furniture list cells retain their string-only contract")
 
-$dupes=$p.application_entries([{id:"mixviu.term",name:"Legacy"},{id:"dev.mix.term",name:"Current"}],[],$prefix)
+$dupes=$p.application_entries([{id:"mixviu.term",name:"Legacy"},{id:"mix.term",name:"Current"}],[],$prefix)
 check(len($dupes)==1 and $dupes[0].title=="Current","canonical duplicate retains current entry")
 print("PASS Applications unified lists, badges, search, recency, name ties and canonical identity")
 ')

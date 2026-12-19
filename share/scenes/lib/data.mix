@@ -117,41 +117,73 @@ $PINNED_CATEGORY = "Pinned"
 $PINNED_APPS = ["firefox", "org.mozilla.firefox", "thunderbird", "org.mozilla.Thunderbird",
   "net.thunderbird.Thunderbird"]
 
--- Same identity compatibility as apps.canonical_app_id / config::app_id.
--- Kept pure here so scene data helpers need no installed apps service.
+-- Keep in step with config::app_id. Scene data also runs standalone.
+$LEGACY_APPS = ["backdrop", "bustap", "calc", "cap", "ced", "chat", "deck", "dopus", "email", "gallery",
+  "media", "monitor", "prefs", "scene-editor", "screenshot", "term", "viewer", "workshop"]
+$BRAND_TAILS = ["", "-symbolic", ".svg", ".png", "-symbolic.svg"]
+
+fn app_id_tail($rest, $app)
+  if not starts_with($rest, $app) then return nil end
+  $tail = substr($rest, len($app))
+  if $tail == "" or starts_with($tail, ".") or starts_with($tail, "-symbolic") then return $tail end
+  return nil
+end
+
 fn canonical_app_id($id)
-  -- The reference gallery's mixviu.gallery.<mode> is a different application.
+  if starts_with($id, "dev.mixos") and contains($BRAND_TAILS, substr($id, 9)) then return "dev.mix" .. substr($id, 9) end
+  -- Gallery Reference owns mixviu.gallery.<mode>.
   if starts_with($id, "mixviu.gallery.") and not contains(["desktop", "svg", "png"], substr($id, 15)) then return $id end
-  if starts_with($id, "dev.mixos.") then return "dev.mix." .. substr($id, 10) end
+  for $prefix in ["dev.mix.", "dev.mixos."]
+    if starts_with($id, $prefix) then return "mix." .. substr($id, len($prefix)) end
+  end
   if starts_with($id, "mixviu.") then
     $rest = substr($id, 7)
-    for $app in ["term-mix", "gallery-mix", "ced", "term", "deck", "bustap", "gallery"]
-      if starts_with($rest, $app) then
-        $tail = substr($rest, len($app))
-        if $tail == "" or starts_with($tail, ".") or starts_with($tail, "-symbolic") then
-          $service = ends_with($app, "-mix") ? substr($app, 0, len($app)-4) : $app
-          return "dev.mix." .. $service .. $tail
-        end
-      end
+    for $app in $LEGACY_APPS
+      $tail = app_id_tail($rest, $app .. "-mix") ?? app_id_tail($rest, $app)
+      if $tail != nil then return "mix." .. $app .. $tail end
     end
   end
   return $id
 end
 
--- Preserve main's pin set in PR A. PR B changes the authored identity policy.
--- One pin per app: when both generations of an entry are installed
--- (dev.mixos.X and dev.mix.X), keep the canonical one, in the first one's place.
+fn app_id_candidates($id)
+  $key = canonical_app_id($id)
+  $out = [$key]
+  if starts_with($key, "dev.mix") and contains($BRAND_TAILS, substr($key, 7)) then push($out, "dev.mixos" .. substr($key, 7)) end
+  if starts_with($key, "mix.") then
+    $rest = substr($key, 4)
+    push($out, "dev.mix." .. $rest)
+    push($out, "dev.mixos." .. $rest)
+    $mixed = "mixviu." .. $rest
+    if canonical_app_id($mixed) == $key then push($out, $mixed) end
+    for $app in $LEGACY_APPS
+      $tail = app_id_tail($rest, $app)
+      if $tail != nil then push($out, "mixviu." .. $app .. "-mix" .. $tail) end
+    end
+  end
+  return $out
+end
+
+fn app_id_value($values, $id, $prefix = "")
+  for $candidate in app_id_candidates($id)
+    $value = $values[$prefix .. $candidate]
+    if $value != nil then return $value end
+  end
+  return nil
+end
+
+-- Keep one pin per app, using the same lookup order as the launcher.
 fn pinned($apps)
   $out = []
   $at = {}
   for each $a in $apps
     $id = $a.id ?? ""
-    if starts_with($id, "dev.mix.") or starts_with($id, "dev.mixos.") or contains($PINNED_APPS, $id) then
-      $key = canonical_app_id($id)
+    $key = canonical_app_id($id)
+    if starts_with($key, "mix.") or contains($PINNED_APPS, $id) then
       if not has_key($at, $key) then
         $at[$key] = len($out)
         push($out, $a)
-      elif $id == $key then
+      elif index_of(app_id_candidates($key), $id) < index_of(app_id_candidates($key), $out[$at[$key]].id) then
         $out[$at[$key]] = $a
       end
     end
@@ -205,11 +237,11 @@ $APP_GLYPHS = {
   cadcraft: "square-dashed", gridcraft: "file-spreadsheet", texturecraft: "crop",
   materialcraft: "palette", "craft-anything": "package", solidcraft: "blocks",
   mailcraft: "mail-open", notecraft: "square-pen",
-  "dev.mix.term": "square-terminal", "dev.mix.ced": "file-code", "dev.mix.dopus": "folder-open",
-  "dev.mix.screenshot": "camera", "dev.mix.workshop": "plug", "dev.mix.monitor": "monitor",
-  "dev.mix.prefs": "settings", "dev.mix.email": "mail", "dev.mix.gallery": "layout-grid",
-  "mixviu.calc": "file-spreadsheet", "mixviu.deck": "presentation", "mixviu.bustap": "audio-lines",
-  "mixviu.viewer": "image", "mixviu.chat": "message-square"
+  "mix.term": "square-terminal", "mix.ced": "file-code", "mix.dopus": "folder-open",
+  "mix.screenshot": "camera", "mix.workshop": "plug", "mix.monitor": "monitor",
+  "mix.prefs": "settings", "mix.email": "mail", "mix.gallery": "layout-grid",
+  "mix.calc": "file-spreadsheet", "mix.deck": "presentation", "mix.bustap": "audio-lines",
+  "mix.viewer": "image", "mix.chat": "message-square"
 }
 
 fn app_icon_key($identity)

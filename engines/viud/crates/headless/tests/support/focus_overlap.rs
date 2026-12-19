@@ -90,8 +90,8 @@ fn run_on_output(size: &str, scale: f64) {
     let (term_row, dopus_row) = loop {
         let rows = f.rows();
         let mut windows = rows.as_array().unwrap().iter();
-        let term_row = windows.clone().find(|r| r["app_id"] == "mixviu.term");
-        let dopus_row = windows.find(|r| r["app_id"] == "dev.mix.dopus");
+        let term_row = windows.clone().find(|r| r["app_id"] == "mix.term");
+        let dopus_row = windows.find(|r| r["app_id"] == "mix.dopus");
         if let (Some(term_row), Some(dopus_row)) = (term_row, dopus_row)
             && snapshot(&f)["rc"] == 0
         {

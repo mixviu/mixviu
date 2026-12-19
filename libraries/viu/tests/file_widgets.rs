@@ -122,6 +122,162 @@ fn browser_actions_are_admitted_through_the_public_widget_boundary() {
 }
 
 #[test]
+fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
+    let long_choice = "A long display name ".repeat(20);
+    let pending_title = "A pending settings change ".repeat(10);
+    let pending_description = "Review this change before continuing. ".repeat(10);
+    let browser = Widget::new(
+        "browser",
+        "settings-browser",
+        "",
+        json!({
+            "title": "Appearance",
+            "pages": [],
+            "pending": {"title": pending_title, "description": pending_description},
+            "children": [{"id": "details", "title": "Details"}],
+            "sections": [
+                {"title": "Colours", "rows": [
+                    {
+                        "id": "contrast", "title": "Contrast", "kind": "choice",
+                        "presentation": "dropdown", "description": "Stronger outlines",
+                        "value": "normal", "choices": [{"value": "normal", "label": "Normal"}]
+                    },
+                    {
+                        "id": "mode", "title": "Mode", "kind": "choice",
+                        "presentation": "segmented", "value": "auto",
+                        "choices": [
+                            {"value": "auto", "label": "Auto"},
+                            {"value": "manual", "label": long_choice}
+                        ]
+                    }
+                ]},
+                {"native_plain": true, "rows": [{
+                    "id": "displays", "title": "Displays", "kind": "display-picker",
+                    "value": "built-in",
+                    "choices": [
+                        {"value": "built-in", "label": "Built-in display"},
+                        {"value": "external", "label": long_choice}
+                    ]
+                }]},
+                {"plain": true, "rows": [
+                    {
+                        "id": "pick", "title": "Pick a display", "kind": "pick-list", "value": "external",
+                        "choices": [{"value": "external", "label": long_choice}]
+                    },
+                    {
+                        "id": "append", "title": "Add a display", "kind": "append-list", "value": [],
+                        "primary_count": 1, "add_label": "Add",
+                        "choices": [{"value": ["external", "profile"], "label": long_choice}]
+                    }
+                ]}
+            ],
+            "drawer": {"title": "Advanced", "sections": []}
+        }),
+    );
+    let source = format!(
+        "---\nscene: 1\nname: settings\ncitizen: test\n---\n```mix\n{}\n```\n",
+        json!({"root":{"widget":"column","children":["browser"]},"browser":{"widget":"control","definition":browser.encode()}})
+    );
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = egui::Context::default();
+    let labels = [
+        "Appearance",
+        "Colours",
+        "Contrast",
+        "Stronger outlines",
+        "Normal",
+        "Built-in display",
+        "Advanced",
+    ];
+    let mut heights_at = |text_scale| {
+        let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+            text_scale,
+            ..Default::default()
+        });
+        viu::appearance::install_theme(&ctx, &theme).unwrap();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 1100.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        );
+        let heights = labels.map(|label| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.galley.size().y)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing laid-out label {label}"))
+        });
+        let long_labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == long_choice => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(long_labels.len(), 4);
+        for (label, id) in long_labels.iter().zip([
+            "browser.row.mode.choice.1",
+            "browser.row.displays.choice.1",
+            "browser.row.pick.choice.0",
+        ]) {
+            let slot = view.geometry[id];
+            let bounds = egui::Rect::from_min_size(label.pos, label.galley.size());
+            assert!(label.galley.elided && slot.contains_rect(bounds), "{id}");
+        }
+        let append = long_labels[3];
+        let button = view.geometry["browser.row.append.choice.0"];
+        assert!(append.galley.elided && append.pos.x + append.galley.size().x < button.left());
+
+        let child = view.geometry["browser.child.details"];
+        for label in [&pending_title, &pending_description] {
+            let laid_out = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if &text.galley.job.text == label => Some(text),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing pending label at {text_scale}"));
+            assert!(laid_out.galley.rows.len() > 1);
+            assert!(laid_out.pos.y + laid_out.galley.size().y <= child.top());
+        }
+        output.drop_without_applying_deltas();
+        (heights, view.geometry["browser.row.contrast"].height())
+    };
+    let (baseline, baseline_slot) = heights_at(1.0);
+    for scale in [1.25_f64, 1.5] {
+        let (larger, larger_slot) = heights_at(scale);
+        // The slot adds a two-point label gap and eight points of frame padding.
+        let expected_slot = ((baseline[2] + baseline[3]) * scale as f32 + 2.0).max(32.0) + 8.0;
+        assert!(
+            (larger_slot - expected_slot).abs() <= 4.0 && larger_slot > baseline_slot,
+            "slot at {scale}: {baseline_slot} -> {larger_slot}, expected {expected_slot}"
+        );
+        for ((label, baseline), larger) in labels.into_iter().zip(baseline).zip(larger) {
+            // egui rounds line heights to the pixel grid.
+            assert!(
+                (larger - baseline * scale as f32).abs() <= 2.0 && larger > baseline,
+                "{label} at {scale}: {baseline} -> {larger}"
+            );
+        }
+    }
+    assert_eq!(heights_at(1.0), (baseline, baseline_slot));
+}
+
+#[test]
 fn passive_numeric_redraws_never_publish_rounded_or_clamped_settings() {
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);

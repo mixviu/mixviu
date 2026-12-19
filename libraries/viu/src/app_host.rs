@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+mod layout;
 mod osd;
 type Reply = tokio::sync::oneshot::Sender<(u8, Value)>;
 enum SelectionWait {
@@ -49,6 +50,11 @@ struct Host {
     publication_audit: Option<publication_audit::Audit>,
     initial_fullscreen: bool,
     widget_command: String,
+    layout_command: Option<String>,
+    layout_app_id: String,
+    layout_queries: Vec<layout::Query>,
+    osd_layout: bool,
+    osd_layout_queries: Vec<layout::Query<Option<String>>>,
     widget_requests: Vec<Request>,
     require_bus: bool,
     forward_output: bool,
@@ -534,6 +540,20 @@ impl Host {
         if !r.dispatch.begin() {
             return;
         }
+        if self.layout_command.as_ref() == Some(&r.command) {
+            if self.osd_layout {
+                layout::Query::enqueue(&mut self.osd_layout_queries, r, |args| {
+                    match args.get("output") {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(Value::String(name)) if !name.is_empty() => Ok(Some(name.clone())),
+                        _ => Err("output must be a nonempty connector name or output key"),
+                    }
+                });
+            } else {
+                layout::Query::queue(&mut self.layout_queries, r, ctx);
+            }
+            return;
+        }
         if r.command == self.widget_command {
             if let Err(message) = crate::widget_rects::validate(&r.args) {
                 let _ = r
@@ -876,6 +896,7 @@ impl eframe::App for Host {
 }
 impl Host {
     fn pump(&mut self, ctx: &egui::Context) {
+        layout::Query::expire(&mut self.layout_queries);
         // A refused first model must still have the accepted file/session
         // surface, fonts and captions, including transparent native windows.
         if self.framed && !self.startup_theme_installed {
@@ -2074,6 +2095,9 @@ impl Host {
             if !self.widget_requests.is_empty() {
                 self.view.request_widget_rectangles();
             }
+            if !self.layout_queries.is_empty() {
+                self.view.request_scene_layout();
+            }
             // Generic authored presentation canvas: letterbox in the available
             // viewport, keeping scene coordinates independent of output scale.
             let canvas = self.model["presentation"]["size"].as_array().and_then(|s| {
@@ -2277,6 +2301,22 @@ impl Host {
                 }
             }
             self.dispatching_ui = false;
+            if let Some((scene, revision, geometry)) = self.view.take_scene_layout()
+                && !ui.ctx().will_discard()
+            {
+                layout::Frame {
+                    geometry,
+                    scene,
+                    revision,
+                    viewport: ui.ctx().viewport_rect(),
+                    zoom: ui.ctx().zoom_factor(),
+                }
+                .reply(
+                    &self.bus,
+                    &self.layout_app_id,
+                    std::mem::take(&mut self.layout_queries),
+                );
+            }
         }
         self.windows.show(ui, &self.app);
         self.ui_state.set(
@@ -2431,7 +2471,7 @@ fn create_with_theme(
                     .as_ref()
                     .and_then(|s| s["app_id"].as_str())
                     .map(str::to_owned)
-                    .unwrap_or_else(|| format!("mixviu.{service}")),
+                    .unwrap_or_else(|| format!("mix.{service}")),
                 bundle.launch["comp"].as_str().unwrap_or("comp").to_owned(),
             );
         }
@@ -2445,7 +2485,21 @@ fn create_with_theme(
             v
         })
         .unwrap_or_else(|| json!({}));
-    let facilities = crate::app_facilities::Facilities::new(&bundle.manifest, wake.clone());
+    let mut facilities = crate::app_facilities::Facilities::new(&bundle.manifest, wake.clone());
+    let app = bundle.manifest.app();
+    let osd_layout = bundle.manifest.surface == "osd";
+    let osd_descriptor = osd_layout.then(|| {
+        json!({"name":layout::command(app),"args":{"output":"string?"},
+            "description":"Painted OSD layout in output-local logical pixels","read_only":true})
+    });
+    if let Some(descriptor) = &osd_descriptor
+        && let Some(commands) = facilities
+            .surface
+            .as_mut()
+            .and_then(|s| s["commands"].as_array_mut())
+    {
+        commands.push(descriptor.clone());
+    }
     let mut commands = bundle.manifest.commands.clone();
     if let Some(surface) = &facilities.surface {
         commands.extend(
@@ -2456,8 +2510,15 @@ fn create_with_theme(
                 .filter_map(|c| c["name"].as_str().map(str::to_owned)),
         );
     }
-    let app = bundle.manifest.app();
     commands.push(format!("{app}.widgets"));
+    let layout_command = (osd_layout
+        || (!matches!(bundle.manifest.surface.as_str(), "headless" | "background")
+            && bundle.launch["headless"] != true))
+        .then(|| layout::command(app));
+    if !osd_layout || facilities.surface.is_none() {
+        commands.extend(layout_command.iter().cloned());
+    }
+    let layout_app_id = crate::launch::app_id(&bundle);
     if !headless {
         commands.extend(toolkit::drive::COMMANDS.map(|suffix| format!("{app}.{suffix}")));
     }
@@ -2509,6 +2570,9 @@ fn create_with_theme(
             });
         }
         let mut native = vec![crate::widget_rects::descriptor(bundle.manifest.app())];
+        if layout_command.is_some() && (!osd_layout || facilities.surface.is_none()) {
+            native.push(osd_descriptor.unwrap_or_else(|| layout::descriptor(app)));
+        }
         if bundle.manifest.native_drive {
             native.extend(toolkit::drive::describe(&bundle.manifest.service));
         } else {
@@ -2650,6 +2714,11 @@ fn create_with_theme(
         initial_fullscreen: bundle.manifest.fullscreen,
         widget_command: format!("{}.widgets", bundle.manifest.app()),
         widget_requests: Vec::new(),
+        layout_command,
+        layout_app_id,
+        layout_queries: Vec::new(),
+        osd_layout,
+        osd_layout_queries: Vec::new(),
         require_bus: bundle.manifest.require_bus,
         forward_output: bundle.manifest.forward_output,
         quit_reply_closes: bundle.manifest.quit_reply_closes,

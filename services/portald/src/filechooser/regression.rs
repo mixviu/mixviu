@@ -46,6 +46,56 @@ impl Drop for Fixture {
     }
 }
 
+#[tokio::test]
+async fn provider_snapshot_retries_once_with_backoff() {
+    for (answers, expected, reads) in [
+        ([Some(false), None], Some(false), 1),
+        ([None, Some(true)], Some(true), 2),
+        ([None, None], None, 2),
+    ] {
+        let mut answers = answers.into_iter();
+        let started = tokio::time::Instant::now();
+        let mut attempts = 0;
+        let result = recover_provider(|| {
+            if attempts == 1 {
+                assert!(started.elapsed() >= Duration::from_millis(250));
+            }
+            attempts += 1;
+            std::future::ready(answers.next().expect("at most two reads"))
+        })
+        .await;
+        assert_eq!(result, expected);
+        assert_eq!(attempts, reads);
+    }
+}
+
+#[tokio::test]
+async fn idle_sweep_issues_no_bus_read() {
+    let fixture = Fixture::new().await;
+    let observer = SupervisedClient::connect_options("chooser-observer", &fixture._broker.url)
+        .connect()
+        .await
+        .unwrap();
+    let mut observed = observer.incoming().unwrap();
+    observer
+        .call(
+            "noded",
+            "noded.observe.start",
+            json!({"body":"none","filter":{"directions":["local"],
+                "commands":["noded.list","noded.props.get","files.choose.list"]}}),
+        )
+        .await
+        .unwrap();
+    fixture.bridge.poll(&fixture.server).await;
+    fixture.bridge.poll(&fixture.server).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), observed.recv())
+            .await
+            .is_err(),
+        "an idle chooser sweep read from the Bus"
+    );
+}
+
 impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
