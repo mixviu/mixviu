@@ -141,7 +141,8 @@ pub fn bad_layout_argument(message: &str) -> (u8, Value) {
     if message == FILTER_LIMIT_ERROR {
         body["hint"] = json!("Split the IDs into filters of at most 1024 entries.");
     } else if message == NAME_LIMIT_ERROR {
-        body["hint"] = json!("Use the scene, node and list IDs the scene declares; they are short names.");
+        body["hint"] =
+            json!("Use the scene, node and list IDs the scene declares; they are short names.");
     }
     (10, body)
 }
@@ -217,7 +218,10 @@ mod filter_tests {
             assert!(reply["hint"].is_string());
         }
         let (rc, reply) = name_too_long();
-        assert_eq!((rc, reply["error_code"].as_str()), (10, Some("BAD_ARGUMENT")));
+        assert_eq!(
+            (rc, reply["error_code"].as_str()),
+            (10, Some("BAD_ARGUMENT"))
+        );
         assert!(reply["hint"].is_string());
     }
 }
