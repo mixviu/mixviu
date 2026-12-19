@@ -10,14 +10,14 @@ fn ch_item($id,$label,$style)
   return {id:$id,kind:"button",label:$label,initial:"",properties:{text:$label,style:$style}}
 end
 
-fn ch_project($s)
+fn ch_project($file_op,$s)
   $rows=[]
   for $row in $s.rows
     $row.path=$row.key;$row.expanded=$s.expanded[$row.key] ?? false
     push($rows,{key:$row.key,path:$row.key,cells:[$row.name,if $row.dir then $files.dp_count($row.child_count) else $files.dp_size($row.size) end,$files.dp_date($row.modified)],depth:$row.depth,branch:$row.dir,expanded:$row.expanded,selected:contains($s.selected,$row.key),focused:$s.cursor==$row.key,icon:$presentation.dp_icon($row)})
   end
   $options=[]
-  if $s.request.mode=="save_files" then push($options,{id:"save-files",type:"label",label:"",value:"Files: "..join(map($s.request.files,fn($name)=viu_files("name",{name:$name})),", "),read_only:true}) end
+  if $s.request.mode=="save_files" then push($options,{id:"save-files",type:"label",label:"",value:"Files: "..join(map($s.request.files,fn($name)=$file_op("name",{name:$name})),", "),read_only:true}) end
   $filter=nil
   $current=nil
   if len($s.request.filters ?? [])>0 then
@@ -36,7 +36,7 @@ fn ch_project($s)
   $selected_places=[]
   for $p in $s.places
     try
-      if $s.folder==viu_files("uri",{path:$p.path}) then push($selected_places,$p.path) end
+      if $s.folder==$file_op("uri",{path:$p.path}) then push($selected_places,$p.path) end
     catch $message end
   end
   $place_value=$places.dp_places_value($s.places,$selected_places)
