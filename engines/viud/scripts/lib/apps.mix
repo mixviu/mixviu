@@ -528,11 +528,79 @@ fn app_id_value($values, $id, $prefix = "")
   return nil
 end
 
+fn mimeapps_config_home()
+  $home = env("XDG_CONFIG_HOME")
+  if not starts_with($home, "/") then $home = env("HOME") .. "/.config" end
+  return $home
+end
+
+fn migrate_mimeapps()
+  $home = mimeapps_config_home()
+  if not is_dir($home) then return [] end
+  $changed = []
+  for $name in ls($home)
+    if $name != "mimeapps.list" and not re_match($name, "^[A-Za-z0-9_-]+-mimeapps\\.list$") then continue end
+    $path = path_join($home, $name)
+    if not is_file($path) then continue end
+    $before = read_file($path)
+    $after = migrate_mimeapps_text($before)
+    if $before != $after then
+      write_atomic($path, $after, {durability: "full"})
+      push($changed, $name)
+    end
+  end
+  return $changed
+end
+
+fn migrate_mimeapps_text($source)
+  $sections = ["[Default Applications]", "[Added Associations]", "[Removed Associations]"]
+  $out = []
+  $in_section = false
+  for $line in split($source, "\n")
+    $key = trim($line)
+    if starts_with($key, "[") then $in_section = contains($sections, $key) end
+    $eq = index_of($line, "=")
+    if $in_section and $eq > 0 and not starts_with($key, "#") and not starts_with($key, ";") then
+      $line = substr($line, 0, $eq + 1) .. migrate_mimeapps_ids(substr($line, $eq + 1))
+    end
+    push($out, $line)
+  end
+  return join($out, "\n")
+end
+
+fn migrate_mimeapps_ids($value)
+  $parts = split($value, ";")
+  $rewrites = {}
+  for $part in $parts
+    $id = trim($part)
+    if not ends_with($id, ".desktop") then continue end
+    $canonical = canonical_app_id($id)
+    if $canonical == $id or not starts_with($canonical, "mix.") then continue end
+    if not contains($LEGACY_APPS, substr($canonical, 4, len($canonical) - 12)) then continue end
+    $rewrites[$id] = $canonical
+  end
+  if len($rewrites) == 0 then return $value end
+
+  $targets = values($rewrites)
+  $seen = []
+  $out = []
+  for $part in $parts
+    $id = trim($part)
+    $canonical = $rewrites[$id] ?? $id
+    if contains($targets, $canonical) then
+      if contains($seen, $canonical) then continue end
+      push($seen, $canonical)
+      $part = replace($part, $id, $canonical)
+    end
+    push($out, $part)
+  end
+  return join($out, ";")
+end
+
 fn mimeapps_paths()
   -- XDG base directory rule: a non-absolute XDG_CONFIG_HOME or
   -- XDG_CONFIG_DIRS entry is ignored; the default applies instead.
-  $home = env("XDG_CONFIG_HOME")
-  if not starts_with($home, "/") then $home = env("HOME") .. "/.config" end
+  $home = mimeapps_config_home()
   $dirs = env("XDG_CONFIG_DIRS")
   if $dirs == "" then $dirs = "/etc/xdg" end
   $locations = concat([$home], filter(split($dirs, ":"), fn($d) = starts_with($d, "/")))
