@@ -143,30 +143,27 @@ fn scroll_grid_area(mut area: Rect, history: usize, tokens: &design::ResolvedSty
     area
 }
 
-fn paint_launch_notice(
+fn layout_launch_notice(
     ui: &Ui,
     terminal: &super::Terminal,
     now: Instant,
     inner: Rect,
     size: f32,
     ink: Color32,
-    background: Color32,
-) {
-    if let Some(label) = terminal.launch_label(now) {
-        let painter = ui.painter().with_clip_rect(inner);
-        let galley = painter.layout_no_wrap(label.into(), egui::FontId::monospace(size), ink);
-        let origin = if terminal.launching() {
-            inner.left_top()
-        } else {
-            egui::pos2(
-                (inner.right() - galley.size().x).max(inner.left()),
-                inner.top(),
-            )
-        };
-        let notice = Rect::from_min_size(origin, galley.size());
-        painter.rect_filled(notice, 0.0, background);
-        painter.galley(notice.min, galley, ink);
-    }
+) -> Option<(Rect, Arc<egui::Galley>)> {
+    let label = terminal.launch_label(now)?;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.into(), egui::FontId::monospace(size), ink);
+    let origin = if terminal.launching() {
+        inner.left_top()
+    } else {
+        egui::pos2(
+            (inner.right() - galley.size().x).max(inner.left()),
+            inner.top(),
+        )
+    };
+    Some((Rect::from_min_size(origin, galley.size()), galley))
 }
 
 // Gold's pane arithmetic: fit in physical pixels, retain a legal minimum
@@ -175,30 +172,30 @@ fn grid_geometry(
     area: Rect,
     cell: (u32, u32),
     scale: f32,
-    border: f32,
     padding: f32,
-) -> ((u16, u16), Rect, f32) {
-    let border = (border * scale).round().max(1.0) / scale;
+    grid_top: f32,
+) -> ((u16, u16), Rect) {
     let inset = design::text_pane::snap(padding, scale);
+    let top = design::text_pane::snap(area.min.y + inset, scale).max(grid_top);
     let fit = |logical: f32, cell: u32, minimum: u32, maximum: u32| {
         ((((logical - 2.0 * inset).max(0.0) * scale + 0.01) / cell.max(1) as f32) as u32)
             .clamp(minimum, maximum.min(4096 / cell.max(1)).max(minimum)) as u16
     };
     let size = (
         fit(area.width(), cell.0, 2, 240),
-        fit(area.height(), cell.1, 1, 100),
+        fit(area.max.y - top + inset, cell.1, 1, 100),
     );
     let grid = Rect::from_min_size(
         egui::pos2(
             design::text_pane::snap(area.min.x + inset, scale),
-            design::text_pane::snap(area.min.y + inset, scale),
+            top,
         ),
         egui::vec2(
             size.0 as f32 * cell.0 as f32 / scale,
             size.1 as f32 * cell.1 as f32 / scale,
         ),
     );
-    (size, grid, border)
+    (size, grid)
 }
 
 fn shortcut(
@@ -418,7 +415,7 @@ mod tests {
                 let expected = if history > 0 { 790.0 } else { 800.0 };
                 assert_eq!(fitted.width(), expected);
                 assert_eq!(
-                    grid_geometry(fitted, (10, 10), 1.0, 1.0, 0.0).0.0,
+                    grid_geometry(fitted, (10, 10), 1.0, 0.0, fitted.top()).0.0,
                     (expected / 10.0) as u16
                 );
             }
@@ -523,28 +520,64 @@ mod tests {
                 terminal.failed_launch();
                 terminal.launch_notice = Some("mint floor".into());
             }
-            let output = ctx.run_ui(Default::default(), |ui| {
-                paint_launch_notice(
+            ctx.run_ui(Default::default(), |ui| {
+                let notice = layout_launch_notice(
                     ui,
                     &terminal,
                     start + std::time::Duration::from_millis(elapsed),
                     ui.max_rect(),
                     14.0,
                     Color32::WHITE,
-                    Color32::BLACK,
-                )
+                );
+                assert_eq!(notice.as_ref().map(|(_, g)| g.job.text.as_str()), expected);
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn fallback_mark_stays_clear_of_the_first_text_row_at_each_scale() {
+        let mut overlaps = Vec::new();
+        for scale in [1.0, 2.5] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            crate::fonts::install(&ctx, 400, 600);
+            let sessions = Sessions::fixture();
+            sessions.get("vt-1").unwrap().lock().unwrap().launch_notice = Some("mint floor".into());
+            let mut views = Views::default();
+            let widget = Widget::new("term", "terminal", "Term", json!("vt-1"));
+            let output = ctx.run_ui(Default::default(), |ui| {
+                assert_eq!(ui.ctx().pixels_per_point(), scale);
+                views.draw(ui, &widget, &json!("vt-1"), &sessions, &mut Vec::new());
             });
-            let text: Vec<_> = output
+            let placed = &views.placements[0];
+            let mark = output
                 .shapes
                 .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == "no Bus session" => {
+                        let rect = Rect::from_min_size(text.pos, text.galley.size());
+                        assert!(
+                            shape.clip_rect.contains_rect(rect),
+                            "{scale}x: clipped mark"
+                        );
+                        Some(rect)
+                    }
                     _ => None,
                 })
-                .collect();
-            assert_eq!(text, expected.into_iter().collect::<Vec<_>>());
+                .expect("fallback mark drawn");
+            for col in 0..placed.dimensions.0 {
+                let cell = Rect::from_min_size(
+                    placed.grid.min + egui::vec2(col as f32 * placed.cell.0, 0.0),
+                    egui::vec2(placed.cell.0, placed.cell.1),
+                );
+                if mark.intersects(cell) {
+                    overlaps.push((scale, col));
+                }
+            }
             output.drop_without_applying_deltas();
         }
+        assert!(overlaps.is_empty(), "mark intersects row 1: {overlaps:?}");
     }
 
     #[test]
@@ -1022,22 +1055,22 @@ mod tests {
             (3.0, 3.0, (8, 16), 1.0, (2, 1)),
             (9000.0, 9000.0, (40, 80), 1.0, (102, 51)),
         ] {
-            assert_eq!(grid_geometry(area(w, h), cell, scale, 1.0, 8.0).0, expected);
+            assert_eq!(
+                grid_geometry(area(w, h), cell, scale, 8.0, 0.0).0,
+                expected
+            );
         }
         for scale in [1.0, 1.25, 1.5, 2.5] {
-            for width in 1..=4 {
-                for padding in [0, 1, 4, 8, 16] {
-                    let (_, rect, border) = grid_geometry(
-                        area(832.0, 512.0),
-                        (19, 40),
-                        scale,
-                        width as f32,
-                        padding as f32,
-                    );
-                    assert!((rect.min.x * scale).fract().abs() < 0.001);
-                    assert_eq!(rect.min.x, design::text_pane::snap(padding as f32, scale));
-                    assert!(border * scale >= 1.0);
-                }
+            for padding in [0, 1, 4, 8, 16] {
+                let (_, rect) = grid_geometry(
+                    area(832.0, 512.0),
+                    (19, 40),
+                    scale,
+                    padding as f32,
+                    0.0,
+                );
+                assert!((rect.min.x * scale).fract().abs() < 0.001);
+                assert_eq!(rect.min.x, design::text_pane::snap(padding as f32, scale));
             }
         }
     }
@@ -2175,15 +2208,24 @@ impl Views {
         let role =
             |name| toolkit::style::colour(roles.colour(name).expect("terminal semantic role"));
         let metrics = terminal.scroll_metrics();
-        let content_area = scroll_grid_area(area, metrics.0, &tokens);
-        let ((cols, rows), grid, border) = grid_geometry(
-            content_area,
-            cell,
-            scale,
-            p["border_width"].as_f64().unwrap_or(1.0).max(0.0) as f32,
-            padding,
-        );
+        let border = p["border_width"].as_f64().unwrap_or(1.0).max(0.0) as f32;
+        let border = (border * scale).round().max(1.0) / scale;
         let inner = area.shrink(border);
+        let body = crate::editor::native_palette(ui, widget);
+        let notice = layout_launch_notice(ui, &terminal, Instant::now(), inner, size, body.text);
+        let grid_top = if let Some((rect, _)) = &notice
+            && !terminal.launching()
+        {
+            // Reuse the top padding for the rail and leave a physical pixel
+            // between the mark and the first cell.
+            ((rect.bottom() * scale).ceil() + 1.0) / scale
+        } else {
+            area.top()
+        };
+        let mut grid_clip = inner;
+        grid_clip.min.y = grid_clip.min.y.max(grid_top);
+        let content_area = scroll_grid_area(area, metrics.0, &tokens);
+        let ((cols, rows), grid) = grid_geometry(content_area, cell, scale, padding, grid_top);
         let grid_size = (
             cols,
             rows,
@@ -2218,7 +2260,7 @@ impl Views {
             ui.ctx().request_repaint();
         }
         surface.scroll = ScrollBar::new(
-            inner,
+            grid_clip,
             updated_metrics,
             toolkit::style::scroll_style(&tokens),
         );
@@ -2279,7 +2321,6 @@ impl Views {
             )
         });
         // Term and Ced share the tinted text surface and ANSI/syntax hues.
-        let body = crate::editor::native_palette(ui, widget);
         terminal.set_theme_colours(
             [body.text.r(), body.text.g(), body.text.b()],
             [
@@ -2376,17 +2417,13 @@ impl Views {
         ui.painter().rect_filled(inner, 0.0, body.background);
         surface.pane.update(snapshot.screen, snapshot.dirty_rows);
         ui.painter()
-            .with_clip_rect(content_area.shrink(border))
+            .with_clip_rect(content_area.shrink(border).intersect(grid_clip))
             .add(surface.pane.callback(grid, surface.raster.clone()));
-        paint_launch_notice(
-            ui,
-            &terminal,
-            Instant::now(),
-            inner,
-            size,
-            body.text,
-            body.background,
-        );
+        if let Some((rect, galley)) = notice {
+            let painter = ui.painter().with_clip_rect(inner);
+            painter.rect_filled(rect, 0.0, body.background);
+            painter.galley(rect.min, galley, body.text);
+        }
         if terminal.input_bell(Instant::now()) {
             ui.painter().rect_stroke(
                 inner,
