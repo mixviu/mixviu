@@ -999,7 +999,7 @@
       "nodes?": "string[]",
       "lists?": "string[]"
     },
-    "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,window:{app_id:string,id:number,generation:number},nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>}. Rect uses the same output-local logical pixels as shell.scene.layout. Multiply by scale for physical pixels. nodes filters both node maps and lists selects rows by list ID. Each filter accepts up to 1024 IDs. Root app windows only. The host waits up to one second for a paint pass and up to one additional second to resolve the window. rc10 SCENE_NOT_RENDERED if either fails. Local callers only: a mesh-origin call gets rc10 {error_code:FORBIDDEN,message}.",
+    "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,window:{app_id:string,id:number,generation:number},nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>}. Rect uses the same output-local logical pixels as shell.scene.layout. Multiply by scale for physical pixels. nodes filters both node maps and lists selects rows by list ID. Each filter accepts up to 1024 IDs of at most 256 bytes each; scene and output names are also at most 256 bytes. Root app windows only. The host waits up to one second for a paint pass and up to one additional second to resolve the window. rc10 SCENE_NOT_RENDERED if either fails. Local callers only: a mesh-origin call gets rc10 {error_code:FORBIDDEN,message}.",
     "source": "libraries/viu/src/app_host/layout.rs"
   },
   "shell.scene.layout": {
@@ -1008,7 +1008,7 @@
       "output?": "string",
       "nodes?": "string[]"
     },
-    "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>,page?:string,opacity?:number,leaving?:map<instance-path,Rect>}. Rect is {x,y,width,height,hidden?:true} in output-local logical pixels. Multiply by scale for physical pixels. nodes filters node maps with up to 1024 IDs; row boxes remain. Hidden nodes have zero-size boxes. leaving reports retained exit paint from earlier layout. The shell waits up to 500 ms for a submitted frame. rc10 SCENE_NOT_RENDERED includes scene, message and hint. Local callers only: a mesh-origin call gets rc10 {error_code:FORBIDDEN,message}.",
+    "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>,page?:string,opacity?:number,leaving?:map<instance-path,Rect>}. Rect is {x,y,width,height,hidden?:true} in output-local logical pixels. Multiply by scale for physical pixels. nodes filters node maps with up to 1024 IDs of at most 256 bytes each; row boxes remain. Hidden nodes have zero-size boxes. leaving reports retained exit paint from earlier layout. The shell waits up to 500 ms for a submitted frame. rc10 SCENE_NOT_RENDERED includes scene, message and hint. Local callers only: a mesh-origin call gets rc10 {error_code:FORBIDDEN,message}.",
     "source": "engines/viu/src/runtime/readback.rs"
   },
   "shell.ui.stats": {

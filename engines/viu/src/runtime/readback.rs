@@ -172,6 +172,12 @@ pub(super) fn paint(
 }
 
 pub(super) fn refused(scene: &str, hint: &str) -> (u8, Value) {
+    // Never echo more than the accepted name length back to a caller.
+    let mut end = scene.len().min(NAME_LIMIT_BYTES);
+    while !scene.is_char_boundary(end) {
+        end -= 1;
+    }
+    let scene = &scene[..end];
     (
         10,
         json!({
@@ -310,5 +316,9 @@ mod tests {
         }
         let ok = query(&state, &json!({"scene": "s".repeat(NAME_LIMIT_BYTES)})).await;
         assert_eq!(ok.1["error_code"], "SCENE_NOT_RENDERED");
+        // The refusal itself is bounded for every caller, multibyte included.
+        let (_, reply) = refused(&"é".repeat(NAME_LIMIT_BYTES), "hint");
+        let echoed = reply["scene"].as_str().unwrap();
+        assert!(echoed.len() <= NAME_LIMIT_BYTES && !echoed.is_empty());
     }
 }
