@@ -60,6 +60,7 @@ end
   $dialogs=require(path_join($dir,"dialogs.mix"))
   $key=require(path_join($dir,"key.mix"))
   $ui=require(path_join($dir,"ui.mix"))
+  $mail=require(path_join($dir,"mail.mix"))
   $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},actions:[{id:"file.open"},{id:"file.save_as"},{id:"file.save"}]}
   $r=$actions.do_action($s,"file.open",{})
   $job=$r.state.queue[0]
@@ -80,6 +81,11 @@ end
   verify(deep_eq($cancelled,$expected),"Cancel leaves editor state untouched")
   $fallback=$chooser.completed($r.state,$job,{rc:0,body:{unavailable:"The DOpus requester service is unavailable."}})
   verify($fallback.open_dialog and $fallback.path==$job.payload.current_folder and contains($fallback.chooser_hint,"Enter the full path"),"Unreachable files service opens the simple dialog with a hint")
+  $recovering=merge($r.state,{recovery_open:true,recovered:[]})
+  $blocked=$chooser.completed($recovering,$job,{rc:0,body:{unavailable:"Files unavailable"}})
+  verify($blocked.recovery_open and not $blocked.open_dialog and $blocked.status_failure=="dialog_busy" and $blocked.status=="Failed: Finish the open dialog first","An unavailable requester reports the recovery dialog as the blocker")
+  $closed=$ui.ced_ui_intent($blocked,{id:"recovered-dialog",action:"answer",value:{choice:"close"}})
+  verify(not $closed.recovery_open and $closed.status_failure==nil and $closed.status=="","Closing Recovered Documents clears the fallback conflict")
   $open_call={command:"ced.execute",args:{id:"file.open"},headers:{"viu-call":"open-call"}}
   $save_call={command:"ced.execute",args:{id:"file.save_as"},headers:{"viu-call":"save-call"}}
   $refused=$bus.bus_command($fallback,$open_call)
@@ -129,6 +135,8 @@ end
   $late_fallback=$held;$late_fallback.goto_dialog=true;$late_fallback.goto_text="17"
   $late_fallback=$chooser.completed($late_fallback,$fallback_job,{rc:0,body:{unavailable:"Files unavailable"}})
   verify($late_fallback.goto_dialog and $late_fallback.goto_text=="17" and not $late_fallback.open_dialog and $late_fallback.waits["open-call"]==nil,"A late fallback preserves a dialog opened while the requester was pending")
+  $fallback_reply=json_parse(read_file($receipt))
+  verify($fallback_reply.token=="open-call" and $fallback_reply.rc==10 and $fallback_reply.body.error_code=="CONFLICT" and $fallback_reply.body.reason=="dialog_open","A held fallback keeps the dialog-open conflict reply")
   $held_save=$bus.bus_command($s,$save_call)
   write_file($clock,"189.9")
   $opening=$chooser.chosen($held,{request:"late-open",correlation:$held.chooser.body.correlation,response:0,uris:["file:///tmp/late.txt"]})
@@ -192,12 +200,37 @@ end
   $blocked=$key.key_event(merge($s,{help:"about"}),{args:{id:"file.open"}})
   $closed=$dialogs.dialog_apply($blocked,{answer:"done"})
   verify($closed.help==nil and $closed.status_failure==nil and $closed.status=="","Bus Help close clears the conflict")
-  $mail_busy=$s;$mail_busy.mail["1"]={saving:true,path:$s.tabs[0].path,headers:{}}
-  $mail_busy=$key.key_event($mail_busy,{args:{id:"file.save"}})
+  $draft=$s;$draft.mail["1"]={path:$s.tabs[0].path,headers:{}}
+  $saving=$actions.do_action($draft,"file.save",{}).state
+  $in_flight=$saving.queue[0]
+  $mail_busy=$key.key_event($saving,{args:{id:"file.save"}})
   verify($mail_busy.status_failure=="conflict" and $mail_busy.status=="Failed: A mail save or Send is already in flight","An in-flight mail save reports its own conflict")
   $help=$key.key_event($mail_busy,{args:{id:"help.keys"}})
   $closed=$ui.ced_ui_intent($help,$help_answer)
   verify($closed.help==nil and $closed.mail["1"].saving and $closed.status_failure=="conflict" and $closed.status==$mail_busy.status,"Closing Help preserves the in-flight mail save conflict")
+  $save_ok={rc:0,body:{text:"saved",hash:"body"}}
+  $other=$closed;$other.mail["2"]={saving:true,headers:{}}
+  $other_job=$in_flight;$other_job.payload.document="2"
+  $other=$mail.mail_completed($other,$other_job,$save_ok)
+  verify(not $other.mail["2"].saving and $other.status_failure=="conflict" and $other.status==$closed.status,"Another document's save leaves the conflict visible")
+  $done=$mail.mail_completed($other,$in_flight,$save_ok)
+  verify(not $done.mail["1"].saving and $done.status_failure==nil and $done.status=="","Completing the blocking save clears its conflict")
+  $failed=$mail.mail_completed($closed,$in_flight,{rc:10,body:{message:"Save failed"}})
+  verify(not $failed.mail["1"].saving and $failed.status_failure==nil and $failed.status=="" and $failed.mail["1"].notice=="Save failed","A failed blocking save clears the conflict and records its failure")
+  $sending=$actions.do_action($draft,"file.send",{}).state
+  $send_busy=$key.key_event($sending,{args:{id:"file.save_as"}})
+  $sending=$mail.mail_completed($send_busy,$sending.queue[0],$save_ok)
+  verify($sending.mail["1"].sending and $sending.status_failure=="conflict" and $sending.status==$mail_busy.status,"Saving before Send keeps the conflict visible until Send finishes")
+  $send_job=filter($sending.queue,fn($j)=$j.kind=="mail-send")[0]
+  $sent=$mail.mail_completed($sending,$send_job,{rc:0,body:{message:"Sent"}})
+  verify(not $sent.mail["1"].sending and $sent.status_failure==nil and $sent.status=="","Completing Send clears its conflict")
+  $timer_before=read_file(path_join($dir,"timer.json"))
+  $save_as_busy=$key.key_event($saving,{args:{id:"file.save_as"}})
+  verify($save_as_busy.status_failure=="conflict" and $save_as_busy.status==$mail_busy.status and $save_as_busy.chooser==nil and deep_eq($save_as_busy.queue,$saving.queue),"Path-less Save As reports the conflict without opening a requester")
+  $refused=$bus.bus_command($saving,$save_call)
+  $refusal_reply=json_parse(read_file($reply_file))
+  verify(deep_eq($refused,$saving) and $refusal_reply.rc==10 and $refusal_reply.body.error_code=="CONFLICT" and $refusal_reply.body.message=="A mail save or Send is already in flight","Bus Save As refuses the request immediately")
+  verify(read_file(path_join($dir,"timer.json"))==$timer_before,"Refused Save As leaves the requester timer untouched")
   $held_dialog.goto_dialog=true;$held_dialog.goto_text=$goto.goto_text
   write_file($clock,"200")
   $timed_out=$bus.call_timer($held_dialog,"untitled-save")
@@ -212,7 +245,6 @@ end
   $mail_job=filter($saving.queue,fn($j)=$j.kind=="mail-save")[0]
   verify($saving.chooser==nil and $saving.waits["mail-save"].kind=="job" and $saving.waits["mail-save"].timeout_ms==150000 and json_parse(read_file($receipt)).token!="mail-save","Mail Save As gives the held call the job timeout and waits for the save")
   verify($mail_job.payload.path=="/tmp/draft.md" and $mail_job.payload.call=="mail-save","Mail Save As carries the held token to the job")
-  $mail=require(path_join($dir,"mail.mix"))
   $saved=$mail.mail_completed($saving,$mail_job,{rc:0,body:{text:"saved",hash:"body"}})
   $mail_receipt=json_parse(read_file($receipt))
   verify($saved.waits["mail-save"]==nil and $mail_receipt.token=="mail-save" and $mail_receipt.rc==0 and $mail_receipt.body.result.message=="Saved","Mail completion releases the held call with the save outcome")

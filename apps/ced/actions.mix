@@ -11,6 +11,7 @@ fn ui_action($s,$id,$origin)
     if $error.code!="CONFLICT" then raise($error.code,$message) end
     $s.status="Failed: "..$message
     $s.status_failure=if $error.details?.reason=="dialog_busy" then "dialog_busy" else "conflict" end
+    $s.mail_conflict_document=$error.details?.mail_document
     return $s
   end
 end
@@ -51,8 +52,9 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
     $s=$ced_mail.mail_commit($s,$t.document)
     $m=$s.mail[$t.document]
     if $id=="file.reload" then raise("CONFLICT","Close and reopen this mail document to reload it") end
+    if $id=="file.save_as" and $a.path==nil then $ced_mail.require_idle($m,$t.document) end
     if contains(["edit.undo","edit.redo"],$id) then
-      if $m.saving or $m.sending then raise("CONFLICT","Wait for the mail operation to finish") end
+      $ced_mail.require_idle($m,$t.document,"Wait for the mail operation to finish")
       $stack=if $id=="edit.undo" then "undo" else "redo" end;$other=if $stack=="undo" then "redo" else "undo" end
       if len($m[$stack])>0 then
         $old=$m.headers;$m.headers=$m[$stack][len($m[$stack])-1];$m[$stack]=slice($m[$stack],0,len($m[$stack])-1);$m[$other]=concat($m[$other],[$old]);$s.mail[$t.document]=$m

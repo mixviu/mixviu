@@ -33,7 +33,7 @@ fn finish_error($s,$pending,$message,$reason)
   $bus=require("bus.mix")
   if $reason!="cancelled" then
     $s.status="Failed: "..$message
-    $s.status_failure="choose"
+    $s.status_failure=if $reason=="dialog_open" then "dialog_busy" else "choose" end
   end
   if $pending.call!=nil and $s.waits[$pending.call]!=nil then
     $s=$bus.finish_call($s,$pending.call,10,{error_code:"CONFLICT",message:$message,reason:$reason})

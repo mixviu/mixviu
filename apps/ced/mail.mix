@@ -44,10 +44,13 @@ fn classify_document($key)
     return {kind:"text",notice:$message}
   end
 end
+fn require_idle($m,$key,$message="A mail save or Send is already in flight")
+  if $m.saving or $m.sending then raise("CONFLICT",$message,{mail_document:$key}) end
+end
 fn mail_headers($s,$key,$headers)
   $m=$s.mail[$key]
   if $m==nil then raise("INVALID_ARGUMENT","Not a mail document") end
-  if $m.saving or $m.sending then raise("CONFLICT","Wait for the mail operation to finish") end
+  require_idle($m,$key,"Wait for the mail operation to finish")
   $headers=merge({from:"",to:"",cc:"",bcc:"",reply_to:"",subject:"",in_reply_to:nil,references:[],attachments:[]},$headers)
   if not deep_eq($headers.references,$m.headers.references) or $headers.in_reply_to!=$m.headers.in_reply_to then raise("INVALID_ARGUMENT","Thread headers are read-only") end
   $validated=viu_maildoc("write",header_document($headers,""))
@@ -107,6 +110,10 @@ fn mail_completed($s,$job,$reply)
         $s=$ced_core.queue_job($s,"mail-send",{document:$key,path:$job.payload.path,call:$job.payload.call,action:$job.payload.action})
       else
         $m.saving=false;$m.sending=false;$m.parked=false
+        if $s.mail_conflict_document==$key then
+          if $s.status_failure=="conflict" then $s.status="";$s.status_failure=nil end
+          $s.mail_conflict_document=nil
+        end
         $m.notice=if $reply.rc==0 then $body.message ?? "Saved" else $body.message end
         if $job.payload.call!=nil and $reply.rc==0 and $job.payload.close_after then
           $s.waits[$job.payload.call]=merge($s.waits[$job.payload.call],{kind:"close",tab:to_number($key),action:$job.payload.action})
@@ -138,7 +145,7 @@ fn mail_action($s,$id,$a,$key,$call=nil)
     if $a.headers==nil then $s.header_dialog=$key;$s.mail[$key].focus="to";$s.mail[$key].focus_instance=($s.mail[$key].focus_instance ?? 0)+1 else $s=mail_headers($s,$key,$a.headers) end
     return {state:$ced_core.pump($s),result:nil,op_id:nil,kind:nil}
   end
-  if $m.saving or $m.sending then raise("CONFLICT","A mail save or Send is already in flight") end
+  require_idle($m,$key)
   $path=$a.path ?? $m.path
   if $path==nil then
     $dialogs=require("dialogs.mix")
