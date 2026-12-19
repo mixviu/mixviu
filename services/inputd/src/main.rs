@@ -293,25 +293,52 @@ fn fire_target(fired: &reader::FiredCommand) -> Option<(&str, &str)> {
 /// How long one fired command may wait for its answer before the next queued
 /// key for the same service goes. A fired key is a user action, so a target
 /// that cannot answer in this time is reported, not waited on for the Bus's
-/// default 60 s.
+/// default 60 s. A late answer only logs; the key was still delivered.
 const FIRE_ANSWER_LIMIT: Duration = Duration::from_secs(2);
 /// Keys queued per target service. Auto-repeat into a hung app fills this and
-/// further presses are dropped (and logged) instead of piling up requests.
+/// further presses are dropped instead of piling up requests.
 const FIRE_QUEUE_DEPTH: usize = 16;
+/// A queued key older than this is skipped rather than sent: once a hung app
+/// recovers it must not receive a burst of presses released long ago.
+const FIRE_STALE_AFTER: Duration = Duration::from_millis(1500);
 
-type FireSender = tokio::sync::mpsc::Sender<(String, serde_json::Value)>;
+type FireItem = (String, serde_json::Value, std::time::Instant);
+
+/// One service's ordered queue, plus how many presses were dropped since it
+/// last accepted one (so a held key into a hung app warns once, not 30/s).
+struct FireQueue {
+    tx: tokio::sync::mpsc::Sender<FireItem>,
+    dropped: u64,
+}
+
 /// One ordered queue per target service: `tab.next` then `tab.prev` reach the
 /// app in the order they were pressed, and a hung app only holds its own keys.
-type FireQueues = std::collections::HashMap<String, FireSender>;
+type FireQueues = std::collections::HashMap<String, FireQueue>;
+
+/// Whether a key queued at `queued` is too old to send at `now`.
+fn fire_is_stale(queued: std::time::Instant, now: std::time::Instant) -> bool {
+    now.saturating_duration_since(queued) > FIRE_STALE_AFTER
+}
+
+/// Count a dropped press. True only for the first drop since the queue last
+/// accepted a key, which is the one worth a warning.
+fn fire_note_drop(queue: &mut FireQueue) -> bool {
+    queue.dropped += 1;
+    queue.dropped == 1
+}
 
 /// The worker for one service: send each queued command as a request and wait
 /// for its answer (bounded by [`FIRE_ANSWER_LIMIT`]) before the next, so the
-/// order of presses is kept.
-fn fire_worker(client: Arc<SupervisedClient>, service: String) -> FireSender {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, serde_json::Value)>(FIRE_QUEUE_DEPTH);
+/// order of presses is kept. Keys older than [`FIRE_STALE_AFTER`] are skipped.
+fn fire_worker(client: Arc<SupervisedClient>, service: String) -> FireQueue {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<FireItem>(FIRE_QUEUE_DEPTH);
     tokio::spawn(async move {
         let headers = std::collections::BTreeMap::new();
-        while let Some((command, body)) = rx.recv().await {
+        while let Some((command, body, queued)) = rx.recv().await {
+            if fire_is_stale(queued, std::time::Instant::now()) {
+                tracing::debug!(command, service, "stale fired command skipped");
+                continue;
+            }
             match client
                 .call_with_headers_raw_within(
                     &service,
@@ -333,7 +360,7 @@ fn fire_worker(client: Arc<SupervisedClient>, service: String) -> FireSender {
             }
         }
     });
-    tx
+    FireQueue { tx, dropped: 0 }
 }
 
 /// Queue a fired command as a request, with its args as the body, on its
@@ -360,24 +387,63 @@ fn fire_command(
         None => serde_json::json!({}),
     };
     use tokio::sync::mpsc::error::TrySendError;
+    let item = (command, body, std::time::Instant::now());
     let queue = queues
         .entry(service.clone())
         .or_insert_with(|| fire_worker(Arc::clone(client), service.clone()));
-    match queue.try_send((command, body)) {
-        Ok(()) => {}
-        Err(TrySendError::Full((command, _))) => {
-            tracing::warn!(
-                command,
-                service,
-                "fired command dropped: {FIRE_QUEUE_DEPTH} keys already waiting for this service"
-            );
+    match queue.tx.try_send(item) {
+        Ok(()) => {
+            if queue.dropped > 0 {
+                tracing::warn!(dropped = queue.dropped, service, "fired commands were dropped while the service was not answering");
+                queue.dropped = 0;
+            }
+        }
+        Err(TrySendError::Full((command, _, _))) => {
+            if fire_note_drop(queue) {
+                tracing::warn!(
+                    command,
+                    service,
+                    "fired command dropped: {FIRE_QUEUE_DEPTH} keys already waiting for this service; further drops are counted"
+                );
+            } else {
+                tracing::debug!(command, service, "fired command dropped");
+            }
         }
         Err(TrySendError::Closed(item)) => {
             // A worker only ends if its task died; start a fresh one.
             let fresh = fire_worker(Arc::clone(client), service.clone());
-            let _ = fresh.try_send(item);
+            if let Err(error) = fresh.tx.try_send(item) {
+                tracing::warn!(%error, service, "fired command dropped: fresh worker refused it");
+            }
             queues.insert(service, fresh);
         }
+    }
+}
+
+#[cfg(test)]
+mod fire_queue_tests {
+    use super::*;
+
+    #[test]
+    fn a_held_key_warns_once_per_stall() {
+        let (tx, _rx) = tokio::sync::mpsc::channel::<FireItem>(1);
+        let mut queue = FireQueue { tx, dropped: 0 };
+        assert!(fire_note_drop(&mut queue));
+        assert!(!fire_note_drop(&mut queue));
+        assert!(!fire_note_drop(&mut queue));
+        assert_eq!(queue.dropped, 3);
+        queue.dropped = 0;
+        assert!(fire_note_drop(&mut queue), "a new stall warns again");
+    }
+
+    #[test]
+    fn keys_older_than_the_limit_are_stale() {
+        let now = std::time::Instant::now();
+        let fresh = now - Duration::from_millis(200);
+        let old = now - Duration::from_secs(3);
+        assert!(!fire_is_stale(fresh, now));
+        assert!(fire_is_stale(old, now));
+        assert!(!fire_is_stale(now, fresh), "a clock step backwards is not stale");
     }
 }
 
