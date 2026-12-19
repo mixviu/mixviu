@@ -107,6 +107,10 @@
             handle.reserve(1, start);
             actor.provision_at(start, clock_ms().unwrap()).await;
             assert_eq!(actor.grant_creates, 0);
+            // The actor can expire the reservation before the pane worker.
+            // Preserve the reason that lets the untouched shell rebind.
+            actor.provision_at(start + Duration::from_secs(3), clock_ms().unwrap()).await;
+            assert!(handle.never_minted(1));
             assert_eq!(handle.poll_launch(1, start + Duration::from_secs(3)).unwrap().unwrap_err(), "no user presence at launch");
             handle.activity(); // first physical key, while the old shell reaps
             let now = Instant::now();
