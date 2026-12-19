@@ -1080,7 +1080,7 @@ fn check_template(
         return;
     }
     if ![
-        "row", "column", "text", "spacer", "image", "list", "control",
+        "row", "column", "text", "spacer", "image", "list", "control", "button",
     ]
     .contains(&n.widget.as_str())
     {
