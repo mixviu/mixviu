@@ -763,6 +763,7 @@ impl<P: LayerProgram + 'static> State<P> {
                 self.program.presented(&info);
             }
             Err(skipped) => {
+                self.program.paint_skipped(&info);
                 // Either way it draws again on its own deadline, backing off
                 // (50 ms doubling to 1 s) while it keeps being skipped.
                 s.dirty = true;

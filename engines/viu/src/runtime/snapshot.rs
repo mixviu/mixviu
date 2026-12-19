@@ -460,6 +460,7 @@ mod tests {
                 views: BTreeMap::new(),
                 last: BTreeMap::new(),
                 cold: false,
+                surface_origins: BTreeMap::new(),
                 cold_frame: false,
             };
             let ctx = egui::Context::default();

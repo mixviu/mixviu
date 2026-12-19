@@ -103,6 +103,7 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
                 views: BTreeMap::new(),
                 last: BTreeMap::new(),
                 cold: false,
+                surface_origins: BTreeMap::new(),
                 cold_frame: false,
             };
             panel.presentation(

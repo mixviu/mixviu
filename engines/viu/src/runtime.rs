@@ -5,6 +5,7 @@
 mod corner_tests;
 mod mode;
 mod order;
+mod readback;
 mod snapshot;
 #[cfg(test)]
 mod tip_placement_tests;
@@ -31,6 +32,7 @@ use toolkit::layer::{
 
 type Shared = Arc<Mutex<State>>;
 type Key = (String, String);
+const TOPBAR_SCENE: &str = "topbar";
 fn supports_window_previews(info: &Value) -> bool {
     info["capture_window_max"]["width"]
         .as_u64()
@@ -68,6 +70,7 @@ mod sizing_tests {
                 views: BTreeMap::new(),
                 last: BTreeMap::new(),
                 cold: false,
+                surface_origins: BTreeMap::new(),
                 cold_frame: false,
             };
             let info = SurfaceInfo {
@@ -143,6 +146,7 @@ mod sizing_tests {
             views: BTreeMap::new(),
             last: BTreeMap::new(),
             cold: false,
+            surface_origins: BTreeMap::new(),
             cold_frame: false,
         };
         let info = SurfaceInfo {
@@ -195,6 +199,8 @@ struct PanelFit {
 }
 
 struct State {
+    bus_connected: Option<bool>,
+    bus_outage_warned: bool,
     window_menu: Option<Arc<window_menu::Popup>>,
     window_menu_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     panel_seats: BTreeMap<Key, String>,
@@ -213,6 +219,7 @@ struct State {
     panels: BTreeMap<Key, PanelStateMachine>,
     panel_fits: BTreeMap<Key, PanelFit>,
     contexts: BTreeMap<Key, egui::Context>,
+    layouts: readback::Layouts,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
     started: Instant,
     look: Option<Arc<appearance::Look>>,
@@ -273,6 +280,8 @@ impl State {
     fn new() -> Self {
         use settings::view::View;
         Self {
+            bus_connected: None,
+            bus_outage_warned: false,
             window_menu: None,
             window_menu_wake: None,
             panel_seats: BTreeMap::new(),
@@ -294,6 +303,7 @@ impl State {
             panels: BTreeMap::new(),
             panel_fits: BTreeMap::new(),
             contexts: BTreeMap::new(),
+            layouts: Default::default(),
             wakes: Vec::new(),
             started: Instant::now(),
             look: None,
@@ -326,6 +336,37 @@ impl State {
         }
         for ctx in self.contexts.values() {
             ctx.request_repaint();
+        }
+    }
+    fn set_bus_connected(&mut self, connected: bool) {
+        if self.bus_connected != Some(connected) {
+            self.bus_connected = Some(connected);
+            self.bus_outage_warned = false;
+            self.wake();
+        }
+    }
+
+    fn project_bus_outage(&mut self, name: &str, content: &mut Arc<Content>) {
+        let Some(down) = content.tree.model.get("bus_activity_down") else {
+            return;
+        };
+        let entry = self.store.scene(name).expect("selected panel scene");
+        // Keep the loader's last activity model ready for reconnect.
+        let diagnostics = match scene::bindings::reevaluate(
+            &content.tree,
+            &entry.bindings,
+            "model.bus_activity",
+            down,
+        ) {
+            Ok(result) => {
+                Arc::make_mut(content).tree = result.tree;
+                result.diagnostics
+            }
+            Err(diagnostics) => diagnostics,
+        };
+        if !diagnostics.is_empty() && !self.bus_outage_warned {
+            eprintln!("viu: {name} Bus outage model diagnostics: {diagnostics:?}");
+            self.bus_outage_warned = true;
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
@@ -645,14 +686,11 @@ struct Program {
     edge: String,
     state: Shared,
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
-    views: BTreeMap<String, (String, SceneUi, u64)>,
+    views: BTreeMap<String, (String, SceneUi, u64, bool)>,
     last: BTreeMap<String, (String, u64)>,
+    surface_origins: BTreeMap<String, egui::Vec2>,
     cold: bool,
     cold_frame: bool,
-}
-
-fn menu_origin_id() -> egui::Id {
-    egui::Id::unique("viu.panel-menu-origin")
 }
 
 #[cfg(test)]
@@ -671,6 +709,7 @@ mod notes_handover_tests {
             views: BTreeMap::new(),
             last: BTreeMap::new(),
             cold: false,
+            surface_origins: BTreeMap::new(),
             cold_frame: false,
         }
     }
@@ -692,6 +731,63 @@ mod notes_handover_tests {
             &json!({"output":"o_test","edge":"right","owner":"loader","held":held,"page":"scene-notes"}),
         );
         assert_eq!(rc, 0, "{reply}");
+    }
+
+    #[tokio::test]
+    async fn edge_layout_uses_the_presented_panel_origin() {
+        let mut panel = right_panel();
+        {
+            let mut state = panel.state.lock().unwrap();
+            state
+                .store
+                .set_toast_visible("toast", false, "o_test", None)
+                .unwrap();
+            hold_notes(&mut state, true);
+        }
+        let ctx = egui::Context::default();
+        panel.setup(&ctx);
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 2.0,
+        };
+        let presentation = panel.presentation(&ctx, &info);
+        assert!(presentation.visible);
+        let (_, right, _, _) = presentation.margin.unwrap();
+        let draw = |panel: &mut Program| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(info.width as f32, info.height as f32),
+                    )),
+                    ..Default::default()
+                },
+                |ui| panel.show(ui, &info),
+            )
+            .drop_without_applying_deltas();
+        };
+        draw(&mut panel);
+        panel.presented(&info);
+        // The frame should still be captured without the legacy menu temporary.
+        ctx.data_mut(|data| {
+            data.remove::<egui::Vec2>(egui::Id::unique("viu.panel-menu-origin"));
+        });
+        let state = panel.state.clone();
+        let pending = tokio::spawn(async move {
+            readback::query(&state, &json!({"scene":"notes","output":"o_test"})).await
+        });
+        tokio::task::yield_now().await;
+        draw(&mut panel);
+        assert!(!pending.is_finished());
+        panel.presented(&info);
+        let (rc, reply) = pending.await.unwrap();
+        assert_eq!(rc, 0, "{reply}");
+        assert_eq!(reply["page"], "scene-notes");
+        assert_eq!(reply["surface"]["x"], 1280.0 - 380.0 - f64::from(right));
+        assert_eq!(reply["surface"]["width"], 380.0);
+        assert_eq!(reply["scale"], 2.0);
     }
 
     #[test]
@@ -834,7 +930,8 @@ impl LayerProgram for Program {
         let output = info.output.as_deref().unwrap_or("default");
         let mut state = self.state.lock().unwrap();
         let key = (output.into(), self.edge.clone());
-        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key.clone())
+        {
             entry.insert(ctx.clone());
             let _ = self
                 .send
@@ -894,15 +991,27 @@ impl LayerProgram for Program {
             state.bar_inset(output, edge, false)
         };
         let now = state.started.elapsed();
-        state.fit_panel(output, &self.edge, content.map(|(name, _)| name), minimum);
+        state.fit_panel(
+            output,
+            &self.edge,
+            content.as_ref().map(|(name, _)| name.clone()),
+            minimum,
+        );
         let model = state.panel(output, &self.edge);
         let before = model.snapshot().mode;
         let _ = model.tick(now);
         let snap = model.snapshot();
-        let mode_changed = before != snap.mode;
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
+        state.layouts.visibility(
+            &key,
+            content
+                .as_ref()
+                .filter(|_| snap.mapped)
+                .map(|(name, _)| name.as_str()),
+        );
+        let mode_changed = before != snap.mode;
         if edge == edges::Edge::Right && (!snap.mapped || snap.target_fraction > 0.0) {
             state.closing_notes.remove(output);
         }
@@ -927,12 +1036,8 @@ impl LayerProgram for Program {
             state.wake();
         }
         if let Some((size, margin)) = popup {
-            ctx.data_mut(|data| {
-                data.insert_temp(
-                    menu_origin_id(),
-                    egui::vec2(margin.3 as f32, margin.0 as f32),
-                )
-            });
+            self.surface_origins
+                .insert(output.into(), egui::vec2(margin.3 as f32, margin.0 as f32));
             return LayerPresentation {
                 visible: has_content && snap.mapped,
                 exclusive_zone: Some(-1),
@@ -964,9 +1069,9 @@ impl LayerProgram for Program {
                         }
                 },
             );
-            ctx.data_mut(|data| data.insert_temp(menu_origin_id(), origin));
+            self.surface_origins.insert(output.into(), origin);
         } else {
-            ctx.data_mut(|data| data.remove::<egui::Vec2>(menu_origin_id()));
+            self.surface_origins.remove(output);
         }
         LayerPresentation {
             keyboard_request: None,
@@ -992,10 +1097,39 @@ impl LayerProgram for Program {
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision, fully_visible, held_page, opacity) = {
-            let state = self.state.lock().unwrap();
+        let (
+            name,
+            content,
+            same_scene,
+            refresh,
+            bus_down,
+            look,
+            look_revision,
+            fully_visible,
+            held_page,
+            opacity,
+        ) = {
+            let mut state = self.state.lock().unwrap();
+            let Some((name, mut content)) = state.content(&output, &self.edge) else {
+                self.last.remove(&output);
+                return;
+            };
+            let bus_down = name == TOPBAR_SCENE && state.bus_connected == Some(false);
+            let previous = self.views.get(&output);
+            let same_scene = previous.is_some_and(|entry| entry.0 == name);
+            let refresh = !same_scene
+                || previous.is_some_and(|entry| {
+                    entry.1.revision() != content.revision || entry.3 != bus_down
+                });
+            if refresh && bus_down {
+                state.project_bus_outage(&name, &mut content);
+            }
             (
-                state.content(&output, &self.edge),
+                name,
+                content,
+                same_scene,
+                refresh,
+                bus_down,
                 state.look.clone(),
                 state.look_revision,
                 state
@@ -1018,21 +1152,16 @@ impl LayerProgram for Program {
                 },
             )
         };
-        let Some((name, content)) = content else {
-            return;
-        };
-        let entry = self.views.entry(output.clone()).or_insert_with(|| {
+        if !same_scene {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            (name.clone(), view, 0)
-        });
-        if entry.0 != name {
-            let mut view = SceneUi::new(content.clone());
-            view.setup(ui.ctx());
-            *entry = (name.clone(), view, 0);
+            self.views
+                .insert(output.clone(), (name.clone(), view, 0, bus_down));
         }
-        if entry.1.revision() != content.revision {
+        let entry = self.views.get_mut(&output).expect("panel view");
+        if same_scene && refresh {
             entry.1.update(SceneMessage::Replace(content.clone()));
+            entry.3 = bus_down;
         }
         if entry.2 != look_revision {
             if let Some(look) = look {
@@ -1063,7 +1192,16 @@ impl LayerProgram for Program {
         let mut close = false;
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
-        entry.1.show(&mut content_ui, &mut messages);
+        let origin = self.surface_origins.get(&output).copied();
+        readback::paint(
+            &self.state,
+            (output.clone(), self.edge.clone()),
+            &name,
+            &mut entry.1,
+            &mut content_ui,
+            &mut messages,
+            (info, || origin),
+        );
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
         {
@@ -1077,9 +1215,7 @@ impl LayerProgram for Program {
             if let SceneMessage::Menu(route, point, entries) = message {
                 let mut state = self.state.lock().unwrap();
                 if let Some(key) = state.resolve_output(Some(&output))
-                    && let Some(origin) = ui
-                        .ctx()
-                        .data(|data| data.get_temp::<egui::Vec2>(menu_origin_id()))
+                    && let Some(origin) = origin
                 {
                     let anchor = (point.to_vec2() * ui.ctx().zoom_factor() + origin).to_pos2();
                     window_menu::open_scene(&mut state, key, anchor, &route, entries);
@@ -1133,6 +1269,11 @@ impl LayerProgram for Program {
     fn presented(&mut self, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
         if let Some((name, revision)) = self.last.get(output) {
+            self.state
+                .lock()
+                .unwrap()
+                .layouts
+                .presented((output.into(), self.edge.clone()), name);
             let _ = self
                 .send
                 .send(Outgoing::Presented(name.clone(), output.into(), *revision));
@@ -1146,6 +1287,14 @@ impl LayerProgram for Program {
                 self.cold = true;
             }
         }
+    }
+    fn paint_skipped(&mut self, info: &SurfaceInfo) {
+        let output = info.output.as_deref().unwrap_or("default");
+        self.state
+            .lock()
+            .unwrap()
+            .layouts
+            .skipped(&(output.into(), self.edge.clone()));
     }
     fn frame(&mut self, info: &SurfaceInfo, time_ms: u32) {
         let output = info.output.as_deref().unwrap_or("default");
@@ -1164,14 +1313,17 @@ impl LayerProgram for Program {
     }
     fn removed(&mut self, _: &egui::Context, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
+        let key = (output.into(), self.edge.clone());
         let mut state = self.state.lock().unwrap();
-        state.contexts.remove(&(output.into(), self.edge.clone()));
+        state.contexts.remove(&key);
+        state.layouts.visibility(&key, None);
         if self.edge == "right" {
             state.closing_notes.remove(output);
             state.notes_reveals.remove(output);
         }
         self.views.remove(output);
         self.last.remove(output);
+        self.surface_origins.remove(output);
     }
 }
 
@@ -1411,6 +1563,7 @@ pub fn run(service: String, comp: String) -> Result<(), String> {
             views: BTreeMap::new(),
             last: BTreeMap::new(),
             cold: false,
+            surface_origins: BTreeMap::new(),
             cold_frame: false,
         };
         threads.push(std::thread::spawn(move || {
@@ -1778,6 +1931,46 @@ mod baseline_tests {
             assert_eq!(ctx.cumulative_pass_nr(), 0);
         }
     }
+
+    #[test]
+    fn mesh_layout_query_is_refused_not_panicked() {
+        // worker_connected answers local layout queries itself; a mesh-origin
+        // one reaches dispatch, whose mesh guard must refuse it before the
+        // unreachable!() Layout arm.
+        let state = Arc::new(Mutex::new(State::new()));
+        let command = bus::IncomingCommand {
+            generation: 0,
+            from: "peer".into(),
+            command: "shell.scene.layout".into(),
+            id: Some("1".into()),
+            args: json!({"scene": "toast"}),
+            body: r#"{"scene":"toast"}"#.into(),
+            headers: BTreeMap::from([("broker_origin".into(), "mesh".into())]),
+        };
+        let (rc, reply) = dispatch(&state, "shell", &command, &json!({"scene": "toast"}));
+        assert_eq!(rc, 10);
+        assert_eq!(reply["error_code"], "FORBIDDEN");
+    }
+
+    #[test]
+    fn layout_dispatch_fallback_refuses_without_panicking() {
+        let mut state = State::new();
+        let args = json!({"scene":"notes"});
+        let command = bus::IncomingCommand {
+            generation: 0,
+            from: "local".into(),
+            command: "shell.scene.layout".into(),
+            id: Some("1".into()),
+            args: args.clone(),
+            body: args.to_string(),
+            headers: BTreeMap::new(),
+        };
+        let (rc, reply) = dispatch_inner(&mut state, "shell", &command, &args);
+        assert_eq!(rc, 10);
+        assert_eq!(reply["error_code"], "SCENE_NOT_RENDERED");
+        assert_eq!(reply["scene"], "notes");
+        assert!(reply["hint"].is_string());
+    }
 }
 
 async fn scenes_snapshot(client: &bus::SupervisedClient, scenes: &str) -> Option<Value> {
@@ -1829,6 +2022,10 @@ async fn worker_connected(
     let mut work = None;
     let mut generation = None;
     let mut states = client.subscribe_state();
+    state
+        .lock()
+        .unwrap()
+        .set_bus_connected(*states.borrow_and_update() == bus::ConnState::Connected);
     let wake = state.lock().unwrap().bus_wake.clone();
     let mut reported = BTreeMap::new();
     let mut comp_dirty = true;
@@ -2073,7 +2270,11 @@ async fn worker_connected(
                     shared.wake();
                 }
             }
-            changed=states.changed()=>{if changed.is_err(){break;} states.borrow_and_update();}
+            changed=states.changed()=>{
+                let connected = changed.is_ok() && *states.borrow_and_update() == bus::ConnState::Connected;
+                state.lock().unwrap().set_bus_connected(connected);
+                if changed.is_err(){break;}
+            }
             _=wake.notified()=>{}
             _=recovery_deadline(deadline)=>{
                 if consumer.retry_deadline().is_some_and(|at| Instant::now() >= at) {work=consumer.retry();}
@@ -2129,6 +2330,19 @@ async fn worker_connected(
                     continue;
                 }
                 let args=serde_json::from_str::<Value>(&command.body).unwrap_or_else(|_|command.args.clone());
+                if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::Layout)
+                    && command.header("broker_origin") != Some("mesh")
+                {
+                    if command.id.is_some() {
+                        let state = state.clone();
+                        let client = client.clone();
+                        tokio::spawn(async move {
+                            let (rc, body) = readback::query(&state, &args).await;
+                            let _ = client.respond_parts(command.generation, &command.from, &command.command, command.id.as_deref(), rc, &body.to_string()).await;
+                        });
+                    }
+                    continue;
+                }
                 let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
                 } else { dispatch(&state,&service,&command,&args) };
@@ -2267,7 +2481,10 @@ fn dispatch(
         }
         // Presentation can register a context while holding its lock.
         // Release the host lock before reading any context data.
-        let contexts = state.lock().unwrap().contexts.clone();
+        let (contexts, layout_captures) = {
+            let state = state.lock().unwrap();
+            (state.contexts.clone(), state.layouts.captures)
+        };
         let surfaces: Vec<_> = contexts
             .iter()
             .filter(|((output, _), _)| args["output"].as_str().is_none_or(|o| o == output))
@@ -2280,7 +2497,7 @@ fn dispatch(
             .collect();
         return (
             0,
-            json!({"available":!surfaces.is_empty(),"surfaces":surfaces}),
+            json!({"available":!surfaces.is_empty(),"surfaces":surfaces,"layout_captures":layout_captures}),
         );
     }
     let mut shared = state.lock().unwrap();
@@ -2596,9 +2813,9 @@ fn dispatch_inner(
             Err(error) => return (10, error),
         },
         SceneCommand::Layout => {
-            return (
-                10,
-                json!({"error_code":"SCENE_NOT_RENDERED","message":"Client layout readback is pending"}),
+            return readback::refused(
+                args["scene"].as_str().unwrap_or_default(),
+                "Query the local shell service for layout after the scene is visible.",
             );
         }
         SceneCommand::ToastShow | SceneCommand::ToastHide => {
@@ -2712,6 +2929,94 @@ mod idle_tests {
             }
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn topbar_bus_light_tracks_shell_disconnect_and_reconnect() {
+        let mut broker = test_broker::Broker::bounce_stable();
+        let state = Arc::new(Mutex::new(State::new()));
+        state
+            .lock()
+            .unwrap()
+            .store
+            .request_mounted(
+                SceneCommand::Load,
+                "",
+                &json!({"source": include_str!("../../../share/scenes/topbar/scene.mix")}),
+                Some(&SceneMount {
+                    output: "example",
+                    owner: "scenes",
+                    accepted_at: 1,
+                }),
+            )
+            .unwrap();
+        let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let mut program = Program {
+            edge: "top".into(),
+            state: state.clone(),
+            send,
+            views: BTreeMap::new(),
+            last: BTreeMap::new(),
+            cold: false,
+            cold_frame: false,
+            surface_origins: BTreeMap::new(),
+        };
+        let ctx = egui::Context::default();
+        program.setup(&ctx);
+        let info = SurfaceInfo {
+            output: Some("example".into()),
+            width: 1366,
+            height: 32,
+            scale: 1.0,
+        };
+        let mut check_light = |colour: &str, opacity: f64, tip: &str| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1366.0, 32.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| program.show(ui, &info))
+                .drop_without_applying_deltas();
+            let tree = program.views["example"].1.resolved_tree();
+            let dot = &tree.nodes["bus_dot"].ports;
+            assert_eq!(dot["background"], colour);
+            assert_eq!(dot["opacity"].as_f64(), Some(opacity));
+            assert_eq!(dot["pulse_hz"].as_f64(), Some(0.0));
+            assert_eq!(tree.nodes["bus_light"].ports["tooltip"]["title"], tip);
+        };
+        check_light("panel.muted", 0.55, "Bus: idle (0 msg/s)");
+
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            incoming,
+        ));
+        state_ready(&state, "shell connected", |state| {
+            state.bus_connected == Some(true)
+        })
+        .await;
+        check_light("panel.muted", 0.55, "Bus: idle (0 msg/s)");
+        broker.stop();
+        state_ready(&state, "shell disconnected", |state| {
+            state.bus_connected == Some(false)
+        })
+        .await;
+        check_light("panel.danger.mark", 1.0, "Bus: unavailable");
+        check_light("panel.danger.mark", 1.0, "Bus: unavailable");
+        broker.bounce();
+        state_ready(&state, "shell reconnected", |state| {
+            state.bus_connected == Some(true)
+        })
+        .await;
+        check_light("panel.muted", 0.55, "Bus: idle (0 msg/s)");
+        task.abort();
+        forward.abort();
     }
 
     #[tokio::test]
