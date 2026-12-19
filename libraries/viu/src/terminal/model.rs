@@ -1090,7 +1090,7 @@ impl Terminal {
     /// reach the replacement shell when the broker is already available.
     pub(crate) fn physical_launch_input(&mut self) {
         match self.launch_notice.as_deref() {
-            Some("no user presence at launch") => {}
+            Some(super::session_actor::NO_LAUNCH_PRESENCE) => {}
             Some(super::session_actor::BROKER_UNAVAILABLE)
                 if self
                     .pending_owner
@@ -1197,13 +1197,22 @@ impl Terminal {
         writes.launch_size = 0;
     }
 
+    /// What the pane would have said about its Bus session. Term draws no
+    /// Bus message in the pane (Mark, 2026-12-19: the top bar's Bus light is
+    /// the indicator); tests use this to read the launch state.
+    #[cfg(test)]
     pub(crate) fn launch_label(&self, now: Instant) -> Option<&str> {
         if self.launching() {
             self.launch_created
                 .filter(|start| now.saturating_duration_since(*start) >= Duration::from_millis(300))
                 .map(|_| "Attaching Bus session…")
         } else {
-            self.launch_notice.as_deref().map(|_| "no Bus session")
+            // A pane waiting for its first input is not a fault: no mark
+            // (Mark, 2026-12-19). Keyed to the actor's own reason.
+            self.launch_notice
+                .as_deref()
+                .filter(|reason| *reason != super::session_actor::NO_LAUNCH_PRESENCE)
+                .map(|_| "no Bus session")
         }
     }
 
@@ -2135,7 +2144,7 @@ mod tests {
             1,
         )
         .unwrap();
-        terminal.launch_notice = Some("no user presence at launch".into());
+        terminal.launch_notice = Some(crate::terminal::session_actor::NO_LAUNCH_PRESENCE.into());
         terminal.pending_owner = Some((supervisor.handle.clone(), 1));
         (terminal, supervisor)
     }
@@ -2196,7 +2205,7 @@ mod tests {
         assert!(terminal.rebind_attempted);
         assert_eq!(terminal.listener.writes.lock().unwrap().launch_size, 1);
         terminal.failed_launch();
-        terminal.launch_notice = Some("no user presence at launch".into());
+        terminal.launch_notice = Some(crate::terminal::session_actor::NO_LAUNCH_PRESENCE.into());
         terminal.physical_launch_input();
         assert!(!terminal.rebind_requested);
     }
@@ -2459,6 +2468,10 @@ mod tests {
 
     impl GridFixture {
         fn new() -> Self {
+            Self::with_wake(Arc::new(|| {}))
+        }
+
+        fn with_wake(wake: Wake) -> Self {
             let (stream, child) = UnixStream::pair().unwrap();
             stream.set_nonblocking(true).unwrap();
             let stats = Arc::new(Mutex::new(Metrics::default()));
@@ -2524,7 +2537,10 @@ mod tests {
             };
             let wakes = Arc::new(AtomicUsize::new(0));
             let counter = wakes.clone();
+            // Wake first, then count: a test that sees the count move knows
+            // the frontend wake has already been delivered.
             terminal.set_wake(Arc::new(move || {
+                wake();
                 counter.fetch_add(1, AtomicOrdering::SeqCst);
             }));
             Self {
@@ -2592,6 +2608,55 @@ mod tests {
 
     fn all(rows: &[bool]) -> bool {
         rows.iter().all(|row| *row)
+    }
+
+    #[test]
+    fn delayed_pty_output_requests_repaint_without_input() {
+        let ctx = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |request| {
+            let _ = tx.send(request.viewport_id);
+        });
+        let context = ctx.clone();
+        let mut f = GridFixture::with_wake(Arc::new(move || {
+            context.request_repaint_of(egui::ViewportId::ROOT);
+        }));
+        f.feed(b"A", |term| cell(term, 0, 0) == 'A');
+        // Parsing lands before the reader wakes the frontend; wait for that
+        // wake so a late one cannot fall into the idle window below.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while f.wakes.load(AtomicOrdering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "the first output never woke");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let first = f.settled_snapshot();
+        assert_eq!(first.screen.cells[0].c, 'A');
+
+        // Finish outstanding repaint passes, then leave the window idle.
+        // No keyboard, pointer, resize or synthetic input reaches the host.
+        for _ in 0..3 {
+            ctx.run_ui(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        while rx.try_recv().is_ok() {}
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "an idle terminal must not schedule periodic repaints"
+        );
+
+        f.child.write_all(b"B").unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2))
+                .expect("delayed PTY output must wake the idle window"),
+            egui::ViewportId::ROOT
+        );
+        let next = f.settled_snapshot();
+        assert_eq!(next.screen.cells[0].c, 'A');
+        assert_eq!(next.screen.cells[1].c, 'B');
+        assert!(
+            next.dirty_rows[0],
+            "the repaint must include the new output"
+        );
     }
 
     #[test]

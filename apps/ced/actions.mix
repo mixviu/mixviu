@@ -81,9 +81,11 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
     end
   elif starts_with($id,"tabs.") then
     if not $has then raise("NOT_FOUND","No tab is open") end
-    if $id=="tabs.next" then $s.active=($s.active+1)%len($s.tabs)
-    elif $id=="tabs.prev" then $s.active=($s.active+len($s.tabs)-1)%len($s.tabs)
-    else $i=to_number(split($id,".")[2])-1;if $i<0 or $i>=len($s.tabs) then raise("NOT_FOUND","No such tab") end;$s.active=$i end
+    if $id=="tabs.next" then $i=($s.active+1)%len($s.tabs)
+    elif $id=="tabs.prev" then $i=($s.active+len($s.tabs)-1)%len($s.tabs)
+    else $i=to_number(split($id,".")[2])-1 end
+    if $i<0 or $i>=len($s.tabs) then raise("NOT_FOUND","No such tab") end
+    $s=$ced_core.select_tab($s,$i)
     $result={tab:to_number($ced_core.current($s).document)}
   elif starts_with($id,"edit.") then
     if not $has then raise("NOT_FOUND","No tab is open") end

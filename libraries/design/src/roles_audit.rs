@@ -194,6 +194,14 @@ fn every_non_selection_role_before_wiring() {
                             }),
                         ],
                     ));
+                    rows.push((
+                        "danger.mark",
+                        "pair.destructive.surface",
+                        c.pairs["destructive"].rendered_surface,
+                        3.0,
+                        vec![surface],
+                        vec![resolved.values["danger.mark"]],
+                    ));
                     for name in ["danger", "warning", "success"] {
                         let seed = c.primitives[&format!("status.{name}")];
                         let source = if name == "success" {

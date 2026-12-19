@@ -89,7 +89,7 @@ fn header_fence(text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-const MAX_STORE_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_STORE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

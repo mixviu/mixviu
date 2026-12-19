@@ -78,3 +78,65 @@ $s.values["state.appearance.mode_override"]="dark"
 if $actions.theme_view($s).effective.mode!="dark" then raise("MODE","automatic session override wins over daylight") end
 $s.values={};$s.theme_effective={mode:"light"}
 if $actions.theme_view($s).effective.mode!="light" then raise("MODE","native mode is authoritative before the settings snapshot arrives") end
+
+$look=require("look.mix")
+$session=require("../../libraries/viu/mix/session.mix")
+$pages=require("pages.mix")
+fn mode_frame($s,$mode)
+  $model=$c.framed($s)
+  $rows=$model.browser.initial.sections[0].rows
+  $row=filter($rows,fn($r)=$r.id=="mode")[0]
+  if $row.value!=$mode or $session.session_appearance($model.theme_values,"prefs").mode!=$mode then
+    raise("MODE","The same model must select "..$mode.." and install its palette")
+  end
+  return $model.theme_refresh_key
+end
+$s=$pages.open_page($s,"appearance",nil)
+$s.values={"appearance.mode":"dark"};$s.look.catalog=$s.catalog
+$s.look=$look.observe($s.look,{incarnation:"inc",revision:"1",values:$s.values})
+$dark=mode_frame($s,"dark")
+$s.look=$look.edit($s.look,{mode:"light"})
+$preview=$s
+$s.look=$look.prepare($s.look,$s.binding,false)
+$pending=$s
+if $s.values["appearance.mode"]!="dark" then raise("MODE","Test must leave the settings readback behind the preview") end
+$light=mode_frame($s,"light")
+if deep_eq($dark,$light) then raise("MODE","The new model must invalidate the old palette") end
+$s.look=$look.finished($s.look,0,{})
+mode_frame($s,"light")
+$s.values={"appearance.mode":"light"}
+$s.look=$look.observe($s.look,{incarnation:"inc",revision:"2",values:$s.values})
+$light=mode_frame($s,"light")
+-- The generic settings write path projects the queued value into both too.
+$s.queue_changes={"appearance.mode":"dark"}
+if deep_eq($light,mode_frame($s,"dark")) then raise("MODE","A queued mode must invalidate the old palette") end
+$preview.queue_changes={"appearance.mode":"dark"}
+mode_frame($preview,"dark")
+$preview.inflight_changes=$preview.queue_changes
+$preview.queue_changes={"appearance.mode":"light"}
+mode_frame($preview,"light")
+$preview.queue_changes={}
+mode_frame($preview,"dark")
+for $failure in [{rc:10,answer:{status:"invalid",message:"refused"}},
+                 {rc:10,answer:{status:"conflict"}},
+                 {rc:20,answer:{message:"timeout"}}]
+  $failed=$pending
+  $failed.look=$look.finished($failed.look,$failure.rc,$failure.answer)
+  mode_frame($failed,"dark")
+  if $failure.rc==20 then
+    $failed.look=$look.prepare($failed.look,$failed.binding,false)
+    if $failed.look.job.command!="settings.status" then raise("MODE","Timeout must still recover the receipt") end
+    $failed.look=$look.finished($failed.look,0,{status:"unknown_operation"})
+    mode_frame($failed,"dark")
+    $failed.look=$look.observe($failed.look,{incarnation:"inc",revision:"1",values:$failed.values})
+    if $failed.look.sent!=nil then raise("MODE","Unconfirmed write must clear the sent mode") end
+    mode_frame($failed,"dark")
+  elif $failed.look.sent!=nil then raise("MODE","Refused write must clear the sent mode") end
+end
+$s.queue_changes={}
+$s.values["appearance.mode"]="dark"
+mode_frame($s,"dark")
+$unloaded=$c.initial("example")
+$unloaded.values["appearance.mode"]="dark"
+if $c.framed($unloaded).theme_values["appearance.mode"]!="dark" then raise("MODE","Use the snapshot before describe loads") end
+print("prefs appearance: mode selection and palette inputs share every model update")

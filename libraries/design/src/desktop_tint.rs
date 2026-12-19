@@ -184,12 +184,21 @@ pub fn grid_treatment(
     (raised, accent)
 }
 
+pub(crate) const DANGER_MARK_SEED: &str = "desktop.danger.mark";
+
 pub(crate) fn complete(
     source: &mut DesignV1Source,
     dictionary: &ResolvedDictionary,
     context: &DesignContext,
 ) {
     let t = theme(dictionary, context);
+    // Keep the destructive fill before the desktop tint rebinds it to the
+    // retained palette's light red.
+    let destructive = dictionary.colours.pairs["destructive"].rendered_surface;
+    source.primitives.colors.insert(
+        DANGER_MARK_SEED.into(),
+        crate::seeds::oklch(SrgbColour::from_linear(destructive)),
+    );
     // The source carries derivations, not authored chrome palettes. Bind the
     // runtime primitives here so the retained tint (including icon,
     // menu-highlight, control and selected ink) still supplies the roles.

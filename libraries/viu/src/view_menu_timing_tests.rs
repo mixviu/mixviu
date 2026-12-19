@@ -207,7 +207,6 @@ fn popup_scenes_share_menu_entrance_and_reduced_motion() {
     for source in [
         include_str!("../../../share/scenes/launcher/scene.mix"),
         include_str!("../../../share/scenes/calendar/scene.mix"),
-        include_str!("../../../share/scenes/notes/scene.mix"),
         include_str!("../../../share/scenes/network/scene.mix"),
     ] {
         let doc = scene::parse(source).unwrap();
@@ -216,6 +215,12 @@ fn popup_scenes_share_menu_entrance_and_reduced_motion() {
             assert_eq!(tree.nodes["root"].ports[port], "menu");
         }
     }
+    // Notes uses the toast hand-over instead of scene entrance/exit motion.
+    let notes = scene::parse(include_str!("../../../share/scenes/notes/scene.mix")).unwrap();
+    assert_eq!(
+        scene::resolve(&notes).unwrap().nodes["root"].ports["motion"],
+        false
+    );
     for reduced in [false, true] {
         let source = "---\nscene: 1\nname: popup\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",enter:\"menu\",exit:\"menu\",background:\"#ff0000\",children:[\"text\"]}\ntext:{widget:\"text\",text:\"Popup\"}\n```\n";
         let mut view = SceneView::new(source).unwrap();
