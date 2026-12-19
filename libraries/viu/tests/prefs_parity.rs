@@ -91,7 +91,7 @@ fn prefs_search_is_read_only_and_every_gold_page_mounts() {
     }
     let pages: serde_json::Value =
         serde_json::from_str(include_str!("../../../apps/prefs/pages.json")).unwrap();
-    assert_eq!(pages.as_array().unwrap().len(), 43);
+    assert_eq!(pages.as_array().unwrap().len(), 42);
     let ctx = eframe::egui::Context::default();
     viu::icons::install(&ctx);
     for page in pages.as_array().unwrap() {

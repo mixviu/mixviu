@@ -49,9 +49,13 @@ $r = {ensure_ready: fn($ctx, $ready) = true, call: fn($to, $cmd, $body) = rpc($t
 fn answers() = filter($calls, fn($c) = $c.command == "notify.action")
 '
 $checks = '
+$text = "Click the bell: this card should sink into the top of the panel."
+$card = model_of({id: 5, summary: "<b>A &amp; B</b>", body: $text .. "\nNext paragraph."}, 0)
+check($card.summary == "A & B" and $card.body == $text .. "\nNext paragraph.", "the layout receives the same plain text as Notes")
 $state.ready = true
 $state.queued = true
 refresh()
+check($calls[len($calls)-1].command == "shell.toast.show" and $calls[len($calls)-1].body.h == nil, "the toast seat sizes the card")
 press(0, 100.999)
 check(len(answers()) == 0 and $state.armed == nil, "settle ignores press")
 $now = 101
@@ -145,6 +149,15 @@ $reply_rc = 15
 $state.shown_id = 4
 $state.actions = [{id: "ok", label: "OK"}]
 check(press(0, $now + 2).ok, "a concurrent panel answer is success")
+$mail = [{id: 20, app: "Thunderbird", urgency: "normal", actions: [{id: "activate", label: "Activate"}, {id: "read", label: "Mark as Read"}]}, {id: 21, app: "Thunderbird", urgency: "normal", actions: [{id: "delete", label: "Delete"}]}]
+$ask = {id: 22, app: "MixViu", urgency: "critical", actions: [{id: "ok", label: "Restart now"}, {id: "cancel", label: "Cancel"}]}
+$top = pick(concat($mail, [$ask]), nil, $now)
+check($top.note.id == 22 and $top.more == 2, "a critical question outranks older cards with buttons")
+$top = pick($mail, nil, $now)
+check($top.note.id == 20 and $top.more == 1, "without a critical card the oldest card with buttons shows")
+$alarm = {id: 19, app: "MixViu", urgency: "critical", actions: []}
+$top = pick(concat([$alarm], concat($mail, [$ask])), nil, $now)
+check($top.note.id == 22 and $top.more == 3, "an answerable critical question outranks an older buttonless critical card")
 print("toast guard: OK")
 '
 -- require() runs in this test host, so the app pool needs no child process
