@@ -497,14 +497,21 @@ mod tests {
             LONG_BODY,
             "",
         ] {
-            check_card_geometry(body);
+            for density in [1.0, 0.85] {
+                check_card_geometry(body, density);
+            }
         }
     }
 
-    fn check_card_geometry(body: &str) {
+    fn check_card_geometry(body: &str, density: f64) {
         let mut program = program(864);
         let shared = program.state.clone();
         let mut state = shared.lock().unwrap();
+        let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
+        look.length_style.menu_row_height *= density;
+        look.length_style.interact *= density;
+        let look = Arc::new(look);
+        state.look = Some(look.clone());
         let model = json!({
             "count":1, "empty":false, "older":false, "newer":false,
             "rows":[{"id":"1","cells":["Dev ship","Restart?",body],
@@ -523,8 +530,15 @@ mod tests {
         let mut view = SceneUi::new(state.content("test", "right").unwrap().1);
         drop(state);
         let ctx = egui::Context::default();
+        view.apply_appearance(look.clone());
         view.setup(&ctx);
-        let lengths = viu::lengths::Lengths::new(&view.theme().style());
+        let lengths = viu::lengths::Lengths::new(&look.length_style);
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(2.5);
         for requested in [380., 440., 512.] {
             let mut state = shared.lock().unwrap();
             state.fit_panel("test", "right", Some("notes".into()), 380.);
@@ -537,17 +551,12 @@ mod tests {
             let (width, margin) = notes_geometry(&state, "test", &lengths).unwrap();
             drop(state);
             let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(requested, 700.));
-            ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(rect),
-                    ..Default::default()
-                },
-                |ui| {
-                    let (area, _) = crate::panels::inner_edge("right", ui.max_rect());
-                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-                    view.show(&mut child, &mut Vec::new());
-                },
-            )
+            input.screen_rect = Some(rect);
+            ctx.run_ui(input.clone(), |ui| {
+                let (area, _) = crate::panels::inner_edge("right", ui.max_rect());
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                view.show(&mut child, &mut Vec::new());
+            })
             .drop_without_applying_deltas();
             let row = view.layout().instances["n_list"]["1"];
             let toast_right = requested - (margin.1 - right.margin.1) as f32;
@@ -556,12 +565,12 @@ mod tests {
                 "{row:?}, right={toast_right}"
             );
             assert!((toast_right - width as f32 - row.left()).abs() <= 1.0);
-            assert!(((margin.0 - right.margin.0) as f32 - row.top()).abs() <= 1.0);
-            let info = SurfaceInfo {
+            assert_eq!(row.top(), (margin.0 - right.margin.0) as f32);
+            let mut info = SurfaceInfo {
                 output: Some("test".into()),
                 width,
                 height: 132,
-                scale: 1.0,
+                scale: 2.5,
             };
             let (toast_width, height) = program.presentation(&ctx, &info).size.unwrap();
             assert_eq!(toast_width, width);
@@ -569,6 +578,28 @@ mod tests {
                 (row.height() - height as f32).abs() <= 1.0,
                 "{body:?}: {row:?}, toast height={height}"
             );
+            info.height = height;
+            input.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width as f32, height as f32),
+            ));
+            ctx.run_ui(input.clone(), |ui| program.show(ui, &info))
+                .drop_without_applying_deltas();
+            let toast = program.views["test"].1.layout();
+            for (toast_id, notes_id) in [
+                ("t_app", "n_app"),
+                ("t_sum", "n_sum"),
+                ("t_body", "n_body"),
+                ("t_close", "n_dismiss"),
+            ] {
+                let note = view.layout().placed.iter().find(|node| node.id == notes_id);
+                let toast_rect = toast.nodes.get(toast_id);
+                assert_eq!(
+                    note.map(|node| (node.rect.top() - row.top(), node.rect.height())),
+                    toast_rect.map(|rect| (rect.top(), rect.height())),
+                    "{toast_id}/{notes_id}, density={density}, width={width}, body={body:?}",
+                );
+            }
         }
     }
 
