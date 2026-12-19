@@ -64,7 +64,7 @@ fn ced_status($s,$t)
     if $t.pending>0 then push($right,to_string($t.pending).." pending") end
     push($right,"Ln "..to_string($t.selection.head.line)..", Col "..to_string($t.selection.head.col))
   end
-  return {left:if $s.chooser_hint!=nil then $s.chooser_hint elif starts_with($s.status,"Failed:") or monotonic()<($s.status_until ?? 0) then $s.status else "" end,right:$right,icon:if $s.edit.epoch!=nil then "plug" else "unplug" end,error:$s.edit.epoch==nil}
+  return {left:if starts_with($s.status,"Failed:") then $s.status elif $s.chooser_hint!=nil then $s.chooser_hint elif monotonic()<($s.status_until ?? 0) then $s.status else "" end,right:$right,icon:if $s.edit.epoch!=nil then "plug" else "unplug" end,error:$s.edit.epoch==nil}
 end
 fn ced_ui_model($s,$model)
   $ced_core=require("core.mix")
@@ -184,9 +184,14 @@ fn ced_ui_intent($s,$a)
         if $action=="file.close" then $args.save=true end
         $document=if $save then $s.save_document ?? $ced_core.current($s).document else $s.goto_document ?? $ced_core.current($s).document end
         $index=$ced_bus.tab_index($s,{tab:to_number($document)})
-        if $index<0 then $s=$ced_session.dialog_cancel($s)
-        else $out=$ced_actions.do_action($s,$action,$args,nil,$index,$s.dialog_call);$out.target=to_number($document);if $out.op_id==nil then $out.result=$out.result ?? $args end;$s=$ced_session.dialog_complete($out.state,$out) end
-      else $s=$ced_session.dialog_cancel($s) end
+        if $index<0 then $s=$ced_session.dialog_cancel($s,$dialog)
+        else
+          $token=if $s.dialog_call?.field==$dialog then $s.dialog_call.token else nil end
+          $out=$ced_actions.do_action($s,$action,$args,nil,$index,$token);$out.target=to_number($document)
+          if $out.op_id==nil then $out.result=$out.result ?? $args end
+          $s=$ced_session.dialog_complete($out.state,$out,$token)
+        end
+      else $s=$ced_session.dialog_cancel($s,$dialog) end
       $s[$dialog]=false
       if $save then $s.chooser_hint=nil end
       $chooser=require("chooser.mix")

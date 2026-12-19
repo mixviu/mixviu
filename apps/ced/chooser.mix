@@ -4,7 +4,7 @@
 fn request($s,$mode,$tab,$args,$caller,$call)
   $core=require("core.mix")
   $dialogs=require("dialogs.mix")
-  if $s.chooser!=nil or $s.open_dialog or $s.save_dialog or $s.goto_dialog then raise("CONFLICT","Finish the open file requester first") end
+  $dialogs.require_available($s)
   $dir=$dialogs.dialog_directory($s)
   $path=$tab?.path
   $correlation="ced-"..uuid()
@@ -42,14 +42,19 @@ fn finish_error($s,$pending,$message,$reason)
 end
 
 fn fallback($s,$pending,$hint)
-  $session=require("session.mix")
+  $dialogs=require("dialogs.mix")
   $s=clear($s)
+  try
+    $dialogs.require_available($s)
+  catch $message
+    return finish_error($s,$pending,$message,"dialog_open")
+  end
   $s=clear_failure($s)
-  $s=$session.dialog_cancel($s)
-  $s.open_dialog=false;$s.save_dialog=false;$s.goto_dialog=false
   $s.chooser_hint=$hint.." Enter the full path in the dialog."
   $s.dialog_instance=($s.dialog_instance ?? 0)+1
-  $s.dialog_call=$pending.call
+  if $pending.call!=nil then
+    $s.dialog_call={token:$pending.call,field:if $pending.body.mode=="open" then "open_dialog" else "save_dialog" end,fallback:true}
+  end
   if $pending.body.mode=="open" then
     $s.path=$pending.path
     $s.open_dialog=true

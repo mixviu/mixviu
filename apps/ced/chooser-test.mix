@@ -50,7 +50,7 @@ end
   $actions=require(path_join($dir,"actions.mix"))
   $bus=require(path_join($dir,"bus.mix"))
   $chooser=require(path_join($dir,"chooser.mix"))
-  $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},actions:[{id:"file.open"},{id:"file.save_as"}]}
+  $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},actions:[{id:"file.open"},{id:"file.save_as"},{id:"file.save"}]}
   $r=$actions.do_action($s,"file.open",{})
   $job=$r.state.queue[0]
   verify($r.kind=="chooser" and $job.kind=="choose" and not $r.state.open_dialog,"Open queues a shared request")
@@ -83,7 +83,7 @@ end
   $refusal=$chooser.completed($r.state,$job,{rc:10,body:{message:"Requester busy"}})
   verify(not $refusal.open_dialog and $refusal.status=="Failed: Requester busy","An application refusal stays visible without opening the fallback")
   $busy=$actions.ui_action($ready,"file.open","shortcut")
-  verify($busy.status=="Failed: Finish the open file requester first" and $busy.chooser.id==$event.request,"Shortcut reports a concurrent chooser in the status bar")
+  verify($busy.status=="Failed: Finish the open dialog first" and $busy.chooser.id==$event.request,"Shortcut reports a concurrent chooser in the status bar")
   $poll={kind:"choose-result",payload:{correlation:$event.correlation,request:$event.request}}
   $waiting=$chooser.completed($busy,$poll,{rc:0,body:{waiting:true}})
   $retry=json_parse(read_file(path_join($dir,"timer.json")))
@@ -106,7 +106,10 @@ end
   $held=$bus.bus_command($s,$open_call)
   $fallback_job=$held.queue[0]
   $held_fallback=$chooser.completed($held,$fallback_job,{rc:0,body:{unavailable:"Files unavailable"}})
-  verify($held_fallback.open_dialog and $held_fallback.dialog_call=="open-call","Fallback keeps the Bus call while the dialog is open")
+  verify($held_fallback.open_dialog and deep_eq($held_fallback.dialog_call,{token:"open-call",field:"open_dialog",fallback:true}),"Fallback keeps the Bus call while the dialog is open")
+  $late_fallback=$held;$late_fallback.goto_dialog=true;$late_fallback.goto_text="17"
+  $late_fallback=$chooser.completed($late_fallback,$fallback_job,{rc:0,body:{unavailable:"Files unavailable"}})
+  verify($late_fallback.goto_dialog and $late_fallback.goto_text=="17" and not $late_fallback.open_dialog and $late_fallback.waits["open-call"]==nil,"A late fallback preserves a dialog opened while the requester was pending")
   $held_save=$bus.bus_command($s,$save_call)
   write_file($clock,"189.9")
   $opening=$chooser.chosen($held,{request:"late-open",correlation:$held.chooser.body.correlation,response:0,uris:["file:///tmp/late.txt"]})
@@ -128,6 +131,21 @@ end
   verify($saved_text.waits["save-call"]==nil and $save_receipt.token=="save-call" and $save_receipt.rc==0 and $save_receipt.body.id=="file.save_as","Save As completes with the operation result after the old deadline")
   $timed_out=$bus.call_timer($held_fallback,"open-call")
   verify(not $timed_out.open_dialog and $timed_out.dialog_call==nil and $timed_out.chooser_hint==nil and $timed_out.waits["open-call"]==nil and json_parse(read_file($receipt)).body.reason=="timeout","A held fallback dialog closes on timeout")
+  $untitled=$s;$untitled.tabs[0].path=nil
+  $goto=$actions.do_action($untitled,"search.goto_line",{}).state
+  $goto.goto_text="42:3"
+  $untitled_save={command:"ced.execute",args:{id:"file.save"},headers:{"viu-call":"untitled-save"}}
+  $refused=$bus.bus_command($goto,$untitled_save)
+  $refusal_reply=json_parse(read_file($reply_file))
+  verify(deep_eq($refused,$goto) and $refusal_reply.rc==10 and $refusal_reply.body.error_code=="CONFLICT" and $refusal_reply.body.message=="Finish the open dialog first","Bus Save on an untitled tab preserves the user's Go to Line dialog and text")
+  $held_dialog=$bus.bus_command($untitled,$untitled_save)
+  verify($held_dialog.save_dialog and deep_eq($held_dialog.dialog_call,{token:"untitled-save",field:"save_dialog"}),"Bus Save on an untitled tab holds a Save As dialog")
+  $held_dialog.goto_dialog=true;$held_dialog.goto_text=$goto.goto_text
+  write_file($clock,"200")
+  $timed_out=$bus.call_timer($held_dialog,"untitled-save")
+  $timeout_reply=json_parse(read_file($receipt))
+  verify(not $timed_out.save_dialog and $timed_out.dialog_call==nil and $timed_out.waits["untitled-save"]==nil and $timeout_reply.token=="untitled-save" and $timeout_reply.body.reason=="timeout","The Bus Save As dialog closes when its call times out")
+  verify($timed_out.goto_dialog and $timed_out.goto_text==$goto.goto_text,"Save As timeout preserves an unrelated dialog and its text")
   $draft=$s;$draft.mail["1"]={disk:"original",headers:{}}
   $mail_request=$actions.do_action($draft,"file.save_as",{},"local:test",0,"mail-save").state
   $mail_request.waits["mail-save"]={kind:"chooser",action:"file.save_as",started:monotonic()-89,timeout_ms:90000}

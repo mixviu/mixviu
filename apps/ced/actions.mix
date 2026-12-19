@@ -44,7 +44,7 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   $ced_mail=require("mail.mix")
   $ced_dialogs=require("dialogs.mix")
   $chooser=require("chooser.mix")
-  $result=nil;$op_id=nil;$kind=nil
+  $result=nil;$op_id=nil;$kind=nil;$dialog=nil
   $original_active=$s.active
   if $index!=nil and $index>=0 then $s.active=$index end
   $has=len($s.tabs)>0;$t=if $has then $ced_core.current($s) else nil end
@@ -85,7 +85,10 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
     if $id=="file.close" and not ($a.save ?? false) then
       $a.prompt=$who==nil;$s=$ced_core.operation($s,"close",$a);$kind="close"
     elif $id=="file.save_as" and $a.path==nil then $s=$chooser.request($s,"save",$t,$a,$who,$call);$kind="chooser"
-    elif $a.path==nil and $t.path==nil and contains(["file.save","file.close"],$id) then $s.save_path=$ced_dialogs.dialog_directory($s);$s.save_dialog=true;$s.save_action=$id;$s.save_document=$t.document;$kind="dialog"
+    elif $a.path==nil and $t.path==nil and contains(["file.save","file.close"],$id) then
+      if $who!=nil then $ced_dialogs.require_available($s) end
+      $s.save_path=$ced_dialogs.dialog_directory($s);$s.save_dialog=true;$s.save_action=$id;$s.save_document=$t.document
+      $kind="dialog";$dialog="save_dialog"
     else
       $name=if starts_with($id,"file.save") or $id=="file.close" then "save" elif $id=="file.reload" then "reload" elif $id=="edit.redo" then "redo" else "undo" end
       $remote=viu_document("inspect",$t.document,{}).last_remote
@@ -118,7 +121,10 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif starts_with($id,"search.") then
     if not $has then raise("NOT_FOUND","No tab is open") end
     if $id=="search.goto_line" then
-      if $a.line==nil then $s.goto_text="";$s.goto_dialog=true;$s.goto_document=$t.document;$kind="dialog"
+      if $a.line==nil then
+        if $who!=nil then $ced_dialogs.require_available($s) end
+        $s.goto_text="";$s.goto_dialog=true;$s.goto_document=$t.document
+        $kind="dialog";$dialog="goto_dialog"
       else $p={line:$a.line,col:$a.col ?? 1};$v=viu_document("select",$t.document,{anchor:$p,head:$p}) end
     elif $a.pattern==nil then
       $s.find.open=true;$s.find_instance=($s.find_instance ?? 0)+1;$s.find.replace=contains(["search.replace","search.replace_all"],$id)
@@ -144,5 +150,5 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   else raise("UNKNOWN_ACTION","Unknown action "..$id) end
   if $index!=nil and $index>=0 and not starts_with($id,"tabs.") and (not contains(["file.open","file.new"],$id) or $kind=="chooser") then $s.active=$original_active end
   $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($id,if $who!=nil then "bus" else $origin end,$event_params,$result)})
-  return {state:$ced_core.pump($s),result:$result,op_id:$op_id,kind:$kind}
+  return {state:$ced_core.pump($s),result:$result,op_id:$op_id,kind:$kind,dialog:$dialog}
 end

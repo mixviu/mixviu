@@ -1,5 +1,9 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Gold window-dialog wire contract, independent of native input geometry.
+fn require_available($s)
+  if $s.chooser!=nil or dialog_view($s)!=nil or $s.macros_open then raise("CONFLICT","Finish the open dialog first") end
+end
+
 fn dialog_directory($s)
   $ced_core=require("core.mix")
   $dir=if len($s.tabs)>0 and $ced_core.current($s).path!=nil then dirname($ced_core.current($s).path) else cwd() end
@@ -66,11 +70,12 @@ fn ced_ui_intent_open($s,$choice,$path)
   if $choice=="open" then
     if trim($path)=="" or ends_with(trim($path),"/") then return $s end
     $s=$ced_core.operation($s,"open",{path:trim($path)})
-    if $s.dialog_call!=nil and $s.waits[$s.dialog_call]!=nil then
+    $token=if $s.dialog_call?.field=="open_dialog" then $s.dialog_call.token else nil end
+    if $token!=nil and $s.waits[$token]!=nil then
       $bus=require("bus.mix")
-      $s=$bus.start_wait($s,$s.dialog_call,merge($s.waits[$s.dialog_call],{kind:"open",documents:[$s.last_open],new:false,timeout_ms:60000}))
+      $s=$bus.start_wait($s,$token,merge($s.waits[$token],{kind:"open",documents:[$s.last_open],new:false,timeout_ms:60000}))
       $s.dialog_call=nil
     end
-  else $s=$ced_session.dialog_cancel($s) end
+  else $s=$ced_session.dialog_cancel($s,"open_dialog") end
   $s.open_dialog=false;$s.chooser_hint=nil;return $chooser.clear_failure($s)
 end

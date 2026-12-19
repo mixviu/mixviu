@@ -236,7 +236,7 @@ end
 on bus.disconnected
   if $state.chooser!=nil then $state=$chooser.clear($state) end
   $state=$chooser.clear_failure($state)
-  $state=$ced_bus.close_call_dialog($state,$state.dialog_call)
+  $state=$ced_bus.close_call_dialog($state,$state.dialog_call?.token)
   for $token in keys($state.waits) $state=$ced_bus.finish_call($state,$token,10,{error_code:"CONFLICT",message:"Bus disconnected",reason:"cancelled"}) end
   $ced_core.publish_ced($state)
 end

@@ -1,14 +1,17 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $source=read_file(path_join(dirname(script_path()),"ui.mix"))
-$source="fn ced_ui_intent("..after($source,"fn ced_ui_intent(")
+$status="fn ced_status("..before(after($source,"fn ced_status("),"fn ced_ui_model(")
+$source=$status.."fn ced_ui_intent("..after($source,"fn ced_ui_intent(")
 for $name in ["core","session","bus","actions","mail"]
-  $source=replace($source,"require("..json_encode($name..".mix")..")",if $name=="session" then "{dialog_cancel:fn($s)=$s}" elif $name=="core" then "{pump:fn($s)=$s}" else "{}" end)
+  $source=replace($source,"require("..json_encode($name..".mix")..")",if $name=="session" then '{dialog_cancel:fn($s,$field)=$s}' elif $name=="core" then '{pump:fn($s)=$s}' else "{}" end)
 end
 $source=replace_must($source,'require("chooser.mix")','{clear_failure:fn($s)=$s}')
 $tmp=path_join(env("TMPDIR","/tmp"),"ced-dialog-"..uuid()..".mix")
 write_file($tmp,$source)
 try
   $ui=require($tmp)
+  $status={tabs:[],edit:{},status:"Failed: Finish the open dialog first",chooser_hint:"Enter the full path in the dialog."}
+  if $ui.ced_status($status,nil).left!=$status.status then raise("DIALOG_TEXT","a failure must take precedence over the chooser hint") end
 for $id in ["save-dialog","goto-dialog"]
   $s={dialog_call:nil,save_path:"kept",goto_text:"3",save_dialog:true,goto_dialog:true}
   $s=$ui.ced_ui_intent($s,{id:$id,action:"answer",value:{choice:"cancel"}})
