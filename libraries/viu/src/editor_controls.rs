@@ -81,6 +81,7 @@ pub fn validate(kind: &str, v: &Value) -> Result<(), String> {
                             && i["dirty"].is_boolean()
                     })
             }) && v["selected"].is_string()
+                && (v.get("add").is_none() || v["add"].is_boolean())
         }
         "search-bar" => {
             ["pattern", "replacement"]
@@ -172,10 +173,14 @@ pub fn admit(kind: &str, current: &Value, action: &str, payload: &Value) -> Resu
         };
     }
     let valid = if kind == "document-tabs" {
-        ["select", "close"].contains(&action)
-            && current["items"]
-                .as_array()
-                .is_some_and(|items| items.iter().any(|i| i["id"] == *payload))
+        if action == "add" {
+            current["add"] == true && payload.is_null()
+        } else {
+            ["select", "close"].contains(&action)
+                && current["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|i| i["id"] == *payload))
+        }
     } else {
         (action == "edit" && validate(kind, payload).is_ok())
             || (action == "submit"
@@ -455,7 +460,7 @@ pub fn draw(
     }
     if kind == "document-tabs" {
         let items = value["items"].as_array().expect("validated tabs");
-        if items.is_empty() {
+        if items.is_empty() && value["add"] != true {
             return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
         }
         let tabs = items
@@ -492,23 +497,16 @@ pub fn draw(
                     &tabs,
                     selected,
                     None,
-                    if value["body"] == "canvas" {
-                        toolkit::chrome::Chrome::of(ui.ctx()).palette.canvas
-                    } else if value["light"] == true {
-                        editor::Palette::from_theme(toolkit::content::light_theme()).background
-                    } else {
-                        ui.ctx()
-                            .data(|d| {
-                                d.get_temp::<editor::Palette>(Id::unique("viu-gold-editor-palette"))
-                            })
-                            .map_or(ui.visuals().extreme_bg_color, |p| p.background)
-                    },
+                    value["add"] == true,
                 );
                 if let Some(i) = picked.selected {
                     emit(events, "select", items[i]["id"].clone());
                 }
                 if let Some(i) = picked.closed {
                     emit(events, "close", items[i]["id"].clone());
+                }
+                if picked.added {
+                    emit(events, "add", Value::Null);
                 }
             })
             .response;

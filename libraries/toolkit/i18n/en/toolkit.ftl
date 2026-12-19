@@ -39,6 +39,7 @@ macros-failed = Failed to start: { $error }
 macros-run-failed = Macro failed: { $error }
 panel-menu = Panel menu
 more-tabs = More tabs
+new-tab = New tab
 close-document = Close { $name }
 search-menus = Search menus
 toolkit-toggle-mode = Light or dark interface
