@@ -81,6 +81,7 @@ pub fn validate(kind: &str, v: &Value) -> Result<(), String> {
                             && i["dirty"].is_boolean()
                     })
             }) && v["selected"].is_string()
+                && (v.get("add").is_none() || v["add"].is_boolean())
                 && (v["actions"].is_null()
                     || v["actions"].as_array().is_some_and(|actions| {
                         actions.len() <= 8
@@ -185,7 +186,9 @@ pub fn admit(kind: &str, current: &Value, action: &str, payload: &Value) -> Resu
         };
     }
     let valid = if kind == "document-tabs" {
-        if action == "command" {
+        if action == "add" {
+            current["add"] == true && payload.is_null()
+        } else if action == "command" {
             current["actions"].as_array().is_some_and(|actions| {
                 actions
                     .iter()
@@ -477,7 +480,8 @@ pub fn draw(
     if kind == "document-tabs" {
         let items = value["items"].as_array().expect("validated tabs");
         let actions = value["actions"].as_array().map_or(&[][..], Vec::as_slice);
-        if items.is_empty() && actions.is_empty() {
+        let add = value["add"] == true;
+        if items.is_empty() && actions.is_empty() && !add {
             return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
         }
         let tooltips = actions
@@ -493,7 +497,7 @@ pub fn draw(
                     )
             })
             .collect::<Vec<_>>();
-        let buttons = actions
+        let mut buttons = actions
             .iter()
             .zip(&tooltips)
             .map(|(item, tooltip)| toolkit::tabs::DocAction {
@@ -504,6 +508,15 @@ pub fn draw(
                 checked: item["checked"] == true,
             })
             .collect::<Vec<_>>();
+        let new_tab = add.then(|| toolkit::strings::own("new-tab"));
+        if let Some(tooltip) = &new_tab {
+            buttons.push(toolkit::tabs::DocAction {
+                icon: crate::icons::Icon::Plus,
+                tooltip,
+                enabled: true,
+                checked: false,
+            });
+        }
         let tabs = items
             .iter()
             .map(|i| {
@@ -537,17 +550,6 @@ pub fn draw(
                     Id::unique(id),
                     &tabs,
                     selected,
-                    if value["body"] == "canvas" {
-                        toolkit::chrome::Chrome::of(ui.ctx()).palette.canvas
-                    } else if value["light"] == true {
-                        editor::Palette::from_theme(toolkit::content::light_theme()).background
-                    } else {
-                        ui.ctx()
-                            .data(|d| {
-                                d.get_temp::<editor::Palette>(Id::unique("viu-gold-editor-palette"))
-                            })
-                            .map_or(ui.visuals().extreme_bg_color, |p| p.background)
-                    },
                     &buttons,
                 );
                 if let Some(i) = picked.selected {
@@ -557,7 +559,11 @@ pub fn draw(
                     emit(events, "close", items[i]["id"].clone());
                 }
                 if let Some(i) = picked.action {
-                    emit(events, "command", actions[i]["id"].clone());
+                    if let Some(action) = actions.get(i) {
+                        emit(events, "command", action["id"].clone());
+                    } else {
+                        emit(events, "add", Value::Null);
+                    }
                 }
             })
             .response;
