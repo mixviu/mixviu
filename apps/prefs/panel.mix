@@ -10,7 +10,7 @@ fn definition($key)
 end
 fn from_inventory($inventory)
   for $row in $inventory.scenes ?? []
-    if $row.name=="panel" then return {enabled:$row.enabled,edge:$row.edge ?? "bottom",position_supported:$row.position_supported ?? true} end
+    if $row.name=="panel" then return {enabled:$row.enabled,edge:$row.edge,position_supported:$row.position_supported ?? contains($EDGES,$row.edge)} end
   end
   return nil
 end

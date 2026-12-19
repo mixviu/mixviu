@@ -87,14 +87,26 @@ fn shown($l)
   $e=expected($l)
   return if $e==nil then nil else merge($e,$l.edited) end
 end
+fn preview_mode($s)
+  $key=$paths.mode
+  $l=$s.look ?? {}
+  if has_key($l.edited ?? {},"mode") or has_key(($l.sent ?? {}).axes ?? {},"mode") then return shown($l).mode end
+  $default=definition($s.catalog,"mode").default
+  if has_key($s.queue_changes ?? {},$key) then return $s.queue_changes[$key] ?? $default end
+  if has_key($s.inflight_changes ?? {},$key) then return $s.inflight_changes[$key] ?? $default end
+  return ($l.current ?? {}).mode ?? $s.values[$key] ?? $default
+end
 fn preview_values($s)
   $values=$s.values
   $shown=shown($s.look)
   if $shown!=nil then
     for $axis in keys($paths)
+      if $axis=="mode" then continue end
       $values[$paths[$axis]]=if $axis=="density" then density_step($shown[$axis]) else $shown[$axis] end
     end
   end
+  $mode=preview_mode($s)
+  if $mode!=nil then $values[$paths.mode]=$mode end
   return $values
 end
 fn density_step($value)

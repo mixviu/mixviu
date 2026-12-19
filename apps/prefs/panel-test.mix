@@ -28,3 +28,23 @@ check($s.panel.edge=="top" and $s.panel_error!=nil,"missing scenes is a malforme
 $s=$p.refreshed($s,0,{scenes:[]})
 check($s.panel==nil and $s.panel_error==nil,"a real empty inventory confirms removal and clears read errors")
 print("prefs panel: burst coalescing, confirmed state and timeout/removal distinction pass")
+
+$pages=require("pages.mix")
+$enabled="shell.panels.top.enabled"
+$edge="shell.panels.top.edge"
+$s={connected:true,nav:{page:"panel"},catalog:[],values:{"shell.panels.top.enabled":true,"shell.panels.top.edge":"top"}}
+$topbar={name:"topbar",enabled:true,edge:"top",position_supported:true}
+for $panel in [{name:"panel",enabled:false,edge:"left",position_supported:true},
+               {name:"panel",enabled:true,edge:"bottom",position_supported:false}]
+  $s=$p.refreshed($s,0,{scenes:[$topbar,$panel]})
+  $view=$pages.page_view($s,"panel")
+  $rows=$view.sections[0].rows
+  check(len($view.sections)==1 and len($rows)==2 and len($view.children)==0,"Only live taskbar controls belong on the Panel page")
+  check($rows[0].key==$enabled and $rows[0].value==$panel.enabled and $rows[0].blocked==nil,"Visibility comes from the taskbar scene inventory")
+  check($rows[1].key==$edge and $rows[1].value==$panel.edge,"Position comes from the taskbar scene inventory")
+  check(($rows[1].blocked==nil)==$panel.position_supported,"Position admission follows the scene capability")
+end
+$s=$p.refreshed($s,0,{scenes:[$topbar]})
+$rows=$pages.page_view($s,"panel").sections[0].rows
+check(all($rows,fn($row)=$row.value==nil and $row.blocked!=nil),"A top bar alone cannot supply taskbar settings")
+print("prefs panel: page follows live taskbar state and capabilities")
