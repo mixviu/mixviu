@@ -266,12 +266,14 @@ impl PairFixture {
             panel_width as f32,
             OUTPUT_SIZE.y - (panel_margin.0 + panel_margin.2) as f32,
         );
-        let mut notes_paint = self.notes_ctx.run_ui(surface_input(panel_size, scale), |ui| {
-            let (content_rect, _) = crate::panels::inner_edge("right", ui.max_rect());
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
-            child.set_clip_rect(ui.clip_rect().intersect(content_rect));
-            self.notes.show(&mut child, &mut Vec::new());
-        });
+        let mut notes_paint = self
+            .notes_ctx
+            .run_ui(surface_input(panel_size, scale), |ui| {
+                let (content_rect, _) = crate::panels::inner_edge("right", ui.max_rect());
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
+                child.set_clip_rect(ui.clip_rect().intersect(content_rect));
+                self.notes.show(&mut child, &mut Vec::new());
+            });
         notes_paint.textures_delta.clear();
         let notes_origin = vec2(
             OUTPUT_SIZE.x - panel_size.x - panel_margin.1 as f32,
@@ -291,14 +293,18 @@ impl PairFixture {
         // Register the toast's scene fonts before taking its first observation.
         if self.program.views.is_empty() {
             self.toast_ctx
-                .run_ui(surface_input(toast_size, scale), |ui| self.program.show(ui, &info))
+                .run_ui(surface_input(toast_size, scale), |ui| {
+                    self.program.show(ui, &info)
+                })
                 .drop_without_applying_deltas();
         }
-        let mut toast_paint = self.toast_ctx.run_ui(surface_input(toast_size, scale), |ui| {
-            // Measure the card in its settled state as action nodes appear and disappear.
-            ui.style_mut().animation_time = 0.0;
-            self.program.show(ui, &info);
-        });
+        let mut toast_paint = self
+            .toast_ctx
+            .run_ui(surface_input(toast_size, scale), |ui| {
+                // Measure the card in its settled state as action nodes appear and disappear.
+                ui.style_mut().animation_time = 0.0;
+                self.program.show(ui, &info);
+            });
         toast_paint.textures_delta.clear();
         let toast_origin = vec2(
             OUTPUT_SIZE.x - toast_size.x - toast_margin.1 as f32,
