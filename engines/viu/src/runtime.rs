@@ -198,6 +198,7 @@ struct PanelFit {
 }
 
 struct State {
+    bus_connected: bool,
     window_menu: Option<Arc<window_menu::Popup>>,
     window_menu_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     panel_seats: BTreeMap<Key, String>,
@@ -277,6 +278,7 @@ impl State {
     fn new() -> Self {
         use settings::view::View;
         Self {
+            bus_connected: false,
             window_menu: None,
             window_menu_wake: None,
             panel_seats: BTreeMap::new(),
@@ -331,6 +333,12 @@ impl State {
         }
         for ctx in self.contexts.values() {
             ctx.request_repaint();
+        }
+    }
+    fn set_bus_connected(&mut self, connected: bool) {
+        if self.bus_connected != connected {
+            self.bus_connected = connected;
+            self.wake();
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
@@ -498,11 +506,22 @@ impl State {
                 {
                     return None;
                 }
+                // Project the local link state onto the rendered tree only.
+                // The loader's last activity model is ready again on reconnect.
+                let tree = if name == "topbar"
+                    && !self.bus_connected
+                    && let Some(down) = tree.model.get("bus_activity_down")
+                {
+                    scene::bindings::reevaluate(tree, &entry.bindings, "model.bus_activity", down)
+                        .map_or_else(|_| tree.clone(), |result| result.tree)
+                } else {
+                    tree.clone()
+                };
                 Some((
                     seat.accepted_at,
                     name.to_owned(),
                     Arc::new(Content {
-                        tree: tree.clone(),
+                        tree,
                         lists: entry.prepared().clone(),
                         revision: entry.revision(),
                         frame: None,
@@ -650,7 +669,7 @@ struct Program {
     edge: String,
     state: Shared,
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
-    views: BTreeMap<String, (String, SceneUi, u64)>,
+    views: BTreeMap<String, (String, SceneUi, u64, bool)>,
     last: BTreeMap<String, (String, u64)>,
     surface_origins: BTreeMap<String, egui::Vec2>,
     cold: bool,
@@ -1061,7 +1080,7 @@ impl LayerProgram for Program {
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision, fully_visible, held_page, opacity) = {
+        let (content, look, look_revision, fully_visible, held_page, opacity, bus_connected) = {
             let state = self.state.lock().unwrap();
             (
                 state.content(&output, &self.edge),
@@ -1085,24 +1104,27 @@ impl LayerProgram for Program {
                 } else {
                     1.0
                 },
+                state.bus_connected,
             )
         };
         let Some((name, content)) = content else {
             self.last.remove(&output);
             return;
         };
+        let bus_down = name == "topbar" && !bus_connected;
         let entry = self.views.entry(output.clone()).or_insert_with(|| {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            (name.clone(), view, 0)
+            (name.clone(), view, 0, bus_down)
         });
         if entry.0 != name {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            *entry = (name.clone(), view, 0);
+            *entry = (name.clone(), view, 0, bus_down);
         }
-        if entry.1.revision() != content.revision {
+        if entry.1.revision() != content.revision || entry.3 != bus_down {
             entry.1.update(SceneMessage::Replace(content.clone()));
+            entry.3 = bus_down;
         }
         if entry.2 != look_revision {
             if let Some(look) = look {
@@ -1963,6 +1985,10 @@ async fn worker_connected(
     let mut work = None;
     let mut generation = None;
     let mut states = client.subscribe_state();
+    state
+        .lock()
+        .unwrap()
+        .set_bus_connected(*states.borrow_and_update() == bus::ConnState::Connected);
     let wake = state.lock().unwrap().bus_wake.clone();
     let mut reported = BTreeMap::new();
     let mut comp_dirty = true;
@@ -2207,7 +2233,11 @@ async fn worker_connected(
                     shared.wake();
                 }
             }
-            changed=states.changed()=>{if changed.is_err(){break;} states.borrow_and_update();}
+            changed=states.changed()=>{
+                let connected = changed.is_ok() && *states.borrow_and_update() == bus::ConnState::Connected;
+                state.lock().unwrap().set_bus_connected(connected);
+                if changed.is_err(){break;}
+            }
             _=wake.notified()=>{}
             _=recovery_deadline(deadline)=>{
                 if consumer.retry_deadline().is_some_and(|at| Instant::now() >= at) {work=consumer.retry();}
@@ -2862,6 +2892,58 @@ mod idle_tests {
             }
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn topbar_bus_light_tracks_shell_disconnect_and_reconnect() {
+        let mut broker = test_broker::Broker::bounce_stable();
+        let state = Arc::new(Mutex::new(State::new()));
+        state
+            .lock()
+            .unwrap()
+            .store
+            .request_mounted(
+                SceneCommand::Load,
+                "",
+                &json!({"source": include_str!("../../../share/scenes/topbar/scene.mix")}),
+                Some(&SceneMount {
+                    output: "example",
+                    owner: "scenes",
+                    accepted_at: 1,
+                }),
+            )
+            .unwrap();
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            incoming,
+        ));
+        fn check_light(state: &Shared, colour: &str, opacity: f64, tip: &str) {
+            let (_, content) = state.lock().unwrap().content("example", "top").unwrap();
+            let dot = &content.tree.nodes["bus_dot"].ports;
+            assert_eq!(dot["background"], colour);
+            assert_eq!(dot["opacity"].as_f64(), Some(opacity));
+            assert_eq!(dot["pulse_hz"].as_f64(), Some(0.0));
+            assert_eq!(
+                content.tree.nodes["bus_light"].ports["tooltip"]["title"],
+                tip
+            );
+        }
+        state_ready(&state, "shell connected", |state| state.bus_connected).await;
+        check_light(&state, "panel.muted", 0.55, "Bus: idle (0 msg/s)");
+        broker.stop();
+        state_ready(&state, "shell disconnected", |state| !state.bus_connected).await;
+        check_light(&state, "panel.danger", 1.0, "Bus: unavailable");
+        broker.bounce();
+        state_ready(&state, "shell reconnected", |state| state.bus_connected).await;
+        check_light(&state, "panel.muted", 0.55, "Bus: idle (0 msg/s)");
+        task.abort();
+        forward.abort();
     }
 
     #[tokio::test]
