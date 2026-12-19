@@ -1086,22 +1086,29 @@ pub(crate) fn draw(
                             );
                             ui.add_space(8.0);
                         }
+                        let body_font =
+                            toolkit::collection::font(ui, toolkit::collection::metrics(ui).body);
+                        let body_values = widget.properties["values"] == "body";
                         for field in value.as_array().into_iter().flatten() {
                             ui.label(egui::RichText::new(text(field, "label")).small().weak());
                             let value = text(field, "value");
                             if field["elide"] == "middle" {
-                                let metrics = toolkit::collection::metrics(ui);
-                                let font = toolkit::collection::font(ui, metrics.body);
                                 let shown =
-                                    crate::elide::fit(ui, value, &font, ui.available_width());
+                                    crate::elide::fit(ui, value, &body_font, ui.available_width());
                                 let elided = shown != value;
-                                let label = egui::Label::new(egui::RichText::new(shown).font(font));
+                                let label = egui::Label::new(
+                                    egui::RichText::new(shown).font(body_font.clone()),
+                                );
                                 let response = ui.add(label.extend());
                                 if elided {
                                     response.with_tooltip(value);
                                 }
                             } else {
-                                ui.add(egui::Label::new(value).wrap());
+                                let mut text = egui::RichText::new(value);
+                                if body_values {
+                                    text = text.font(body_font.clone());
+                                }
+                                ui.add(egui::Label::new(text).wrap());
                             }
                             ui.add_space(4.0);
                         }
@@ -1126,6 +1133,48 @@ pub(crate) fn field_selection(value: &Value) -> Option<[usize; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn property_grid_body_values_are_opt_in() {
+        let contents = "1 folder, 65 files (14.7 KiB)";
+        let ctx = egui::Context::default();
+        let mut widgets = crate::widgets::Widgets::default();
+        let mut widget = Widget::new(
+            "properties",
+            "property-grid",
+            "Properties",
+            json!([{"label":"Contents", "value":contents}]),
+        );
+        for body_values in [false, true] {
+            if body_values {
+                widget.properties = json!({"values":"body"});
+            }
+            let mut expected_font = egui::FontId::default();
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let default_font = egui::FontId::proportional(24.0);
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Body, default_font.clone());
+                let body_font =
+                    toolkit::collection::font(ui, toolkit::collection::metrics(ui).body);
+                assert_ne!(default_font, body_font);
+                expected_font = if body_values { body_font } else { default_font };
+                widgets.begin_frame();
+                widgets.widget(ui, &widget, &json!({}));
+            });
+            let value = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == contents => {
+                        Some(&text.galley.job.sections[0].format.font_id)
+                    }
+                    _ => None,
+                })
+                .expect("painted property value");
+            assert_eq!(value, &expected_font);
+        }
+    }
 
     #[test]
     fn gold_frame_action_icons_use_menu_title_ink_at_fractional_scale() {
