@@ -43,7 +43,8 @@ end
   $r=run_argv([$mix,$viewer],{env:$env,timeout:1})
   if not $r.ok or $r.stderr!="" or $r.stdout!="" or exists($tmp.."/view") then raise("TEST","Cancel must exit 0 silently: "..json_encode($r)) end
   $choose=json_parse(read_file($tmp.."/request"))
-  if $choose.mode!="open" or not deep_eq($choose.filters[0].patterns,["*.[pP][nN][gG]","*.[jJ][pP][gG]","*.[jJ][pP][eE][gG]","*.[wW][eE][bB][pP]","*.[gG][iI][fF]","*.[sS][vV][gG]"]) then raise("TEST","bare start must request the supported image formats") end
+  $filter={name:"Viewer images",patterns:["*.[pP][nN][gG]","*.[jJ][pP][gG]","*.[jJ][pP][eE][gG]","*.[wW][eE][bB][pP]","*.[gG][iI][fF]","*.[sS][vV][gG]"],mime_types:[]}
+  if $choose.mode!="open" or not deep_eq($choose.filters,[$filter]) then raise("TEST","bare start must request the supported image formats") end
   write_file($tmp.."/outcome",json_encode({response:0,uris:["file:///tmp/a%20%2B.svg"]}))
   $r=run_argv([$mix,$viewer,"--fullscreen"],{env:$env,timeout:1})
   if not $r.ok then raise("TEST",json_encode($r)) end
