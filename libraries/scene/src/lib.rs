@@ -766,6 +766,15 @@ fn lint_structure(doc: &SceneDocument) -> Vec<Diagnostic> {
             }
             match doc.nodes.get(row) {
                 Some(t) => {
+                    // A button may sit inside a row template (it is routed
+                    // with the row item), never be the row itself.
+                    if t.widget == "button" {
+                        out.push(Diagnostic::error(
+                            "invalid-template",
+                            t.line,
+                            "list row template root must be a container, not a button",
+                        ));
+                    }
                     let mut seen = HashSet::new();
                     check_template(row, t, doc, minimum_cells(n), &mut out, &mut seen);
                     template_nodes.extend(seen);
@@ -1080,7 +1089,7 @@ fn check_template(
         return;
     }
     if ![
-        "row", "column", "text", "spacer", "image", "list", "control",
+        "row", "column", "text", "spacer", "image", "list", "control", "button",
     ]
     .contains(&n.widget.as_str())
     {

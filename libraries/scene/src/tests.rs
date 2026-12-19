@@ -688,7 +688,7 @@ fn every_lint_class_has_a_diagnostic() {
         ("window-kind", valid("root: {widget: \"window\", kind: \"floating\"}")),
         ("row-limit", valid("root: {widget: \"list\", rows: [], row: \"t\", row_height: 1}\nt: {widget: \"row\", children: []}")),
         ("row-type", valid("root: {widget: \"list\", rows: [{}], row: \"t\", row_height: 1}\nt: {widget: \"row\", children: []}")),
-        ("invalid-template", valid("root: {widget: \"list\", rows: [], row: \"t\", row_height: 1}\nt: {widget: \"button\", label: \"x\"}")),
+        ("invalid-template", valid("root: {widget: \"list\", rows: [], row: \"t\", row_height: 1}\nt: {widget: \"field\", value: \"x\"}")),
         ("cell-substitution", valid("root: {widget: \"list\", rows: [{id: \"1\", cells: [\"x\"]}], row: \"t\", row_height: 1}\nt: {widget: \"row\", children: [\"x\"]}\nx: {widget: \"text\", text: \"{cells[1]}\"}")),
         ("missing-root", valid("x: {widget: \"text\", text: \"x\"}")),
         ("multiple-parents", valid("root: {widget: \"column\", children: [\"a\", \"b\"]}\na: {widget: \"column\", children: [\"x\"]}\nb: {widget: \"column\", children: [\"x\"]}\nx: {widget: \"text\", text: \"x\"}")),
@@ -1153,4 +1153,26 @@ fn radial_backgrounds_are_optional_bounded_and_strict() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn list_template_allows_a_button() {
+    // Notification panel cards carry standard per-row action buttons; the
+    // viu list renderer routes a template button click with its row item.
+    let d = doc(
+        "root: {widget: \"list\", rows: [], row: \"t\", row_height: 1}\nt: {widget: \"row\", children: [\"b\"]}\nb: {widget: \"button\", label: \"= $item.label\", on_click: \"x.press\"}",
+    );
+    assert!(!lint(&d).iter().any(|x| x.code == "invalid-template"));
+}
+
+#[test]
+fn list_template_root_is_never_a_button() {
+    let d = doc(
+        "root: {widget: \"list\", rows: [], row: \"b\", row_height: 1}\nb: {widget: \"button\", label: \"x\", on_click: \"x.press\"}",
+    );
+    assert!(
+        lint(&d)
+            .iter()
+            .any(|x| x.code == "invalid-template" && x.message.contains("root"))
+    );
 }
