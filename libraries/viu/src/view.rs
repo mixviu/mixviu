@@ -21,7 +21,10 @@ fn model_refused(diagnostics: &[scene::Diagnostic]) -> String {
     };
     match diagnostics.len() - 1 {
         0 => format!("Display update refused: {}", first.message),
-        more => format!("Display update refused: {} (and {more} more)", first.message),
+        more => format!(
+            "Display update refused: {} (and {more} more)",
+            first.message
+        ),
     }
 }
 
