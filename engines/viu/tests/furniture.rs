@@ -363,23 +363,8 @@ async fn toast_rounded_corners_over_light_background() {
         .await
         .unwrap();
     let toast = include_str!("../../../share/scenes/toast/scene.mix")
-        .replace(
-            "\"summary_lines\":[\"\",\"\",\"\"]",
-            "\"summary_lines\":[\"Notification\",\"\",\"\"]",
-        )
-        .replace(
-            "\"summary_shown\":[false,false,false]",
-            "\"summary_shown\":[true,false,false]",
-        )
-        .replace("\"has_body\":false", "\"has_body\":true")
-        .replace(
-            "\"lines\":[\"\",\"\",\"\",\"\",\"\",\"\"]",
-            "\"lines\":[\"One body line\",\"\",\"\",\"\",\"\",\"\"]",
-        )
-        .replace(
-            "\"line_shown\":[false,false,false,false,false,false]",
-            "\"line_shown\":[true,false,false,false,false,false]",
-        )
+        .replace("\"summary\":\"\"", "\"summary\":\"Notification\"")
+        .replace("\"body\":\"\"", "\"body\":\"One body line\"")
         .replace(
             "\"labels\":[\"\",\"\",\"\",\"\"]",
             "\"labels\":[\"OK\",\"\",\"\",\"\"]",
