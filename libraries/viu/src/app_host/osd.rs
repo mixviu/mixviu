@@ -85,11 +85,18 @@ fn wants_output(filter: &Option<String>, output: Option<&str>) -> bool {
 }
 
 fn reply_layout(host: &mut Host, info: Option<&SurfaceInfo>, items: serde_json::Map<String, Value>) {
+    // An unmapped layer can have a provisional configure. Its extent is not
+    // the size of a submitted surface.
+    let surface = info.filter(|_| !items.is_empty()).map(|s| {
+        crate::scene_layout::rect_json(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(s.width as f32, s.height as f32),
+        ))
+    });
     let reply = json!({
         "output": info.and_then(|s| s.output.as_deref()),
         "scale": info.map(|s| s.scale),
-        "surface": info.map(|s| crate::scene_layout::rect_json(egui::Rect::from_min_size(
-            egui::Pos2::ZERO, egui::vec2(s.width as f32, s.height as f32)))),
+        "surface": surface,
         "items": if items.is_empty() { json!([]) } else { Value::Object(items) },
     });
     for query in host.osd_layout_queries.extract_if(.., |query| {
@@ -120,14 +127,15 @@ fn paint_bounds(
             }
         }
     });
+    let viewport = ctx.viewport_rect();
     let bounds = |shapes| {
         ctx.tessellate(shapes, ctx.pixels_per_point())
             .into_iter()
             .filter_map(|paint| match paint.primitive {
-                egui::epaint::Primitive::Mesh(mesh) => Some(
-                    mesh.calc_bounds().intersect(paint.clip_rect)
-                        .intersect(ctx.viewport_rect()),
-                ),
+                egui::epaint::Primitive::Mesh(mesh) => Some(clipped_mesh_bounds(
+                    &mesh,
+                    paint.clip_rect.intersect(viewport),
+                )),
                 egui::epaint::Primitive::Callback(_) => None,
             })
             .filter(|rect| rect.is_positive())
@@ -135,6 +143,53 @@ fn paint_bounds(
     };
     let text = bounds(text);
     (bounds(foreground).union(text), text, bounds(scrim))
+}
+
+fn clipped_mesh_bounds(mesh: &egui::Mesh, clip: egui::Rect) -> egui::Rect {
+    let bounds = mesh.calc_bounds();
+    if clip.contains_rect(bounds) {
+        return bounds;
+    }
+    if !bounds.intersect(clip).is_positive() {
+        return egui::Rect::NOTHING;
+    }
+
+    // Intersect triangles with the scissor. Intersecting just the mesh's
+    // bounding box can include undrawn space beside a diagonal arrow.
+    let mut result = egui::Rect::NOTHING;
+    let mut polygon = Vec::with_capacity(7);
+    let mut next = Vec::with_capacity(7);
+    for triangle in mesh.indices.chunks_exact(3) {
+        polygon.clear();
+        polygon.extend(triangle.iter().map(|&i| mesh.vertices[i as usize].pos));
+        for (axis, edge, sign) in [
+            (0, clip.left(), 1.),
+            (0, clip.right(), -1.),
+            (1, clip.top(), 1.),
+            (1, clip.bottom(), -1.),
+        ] {
+            let Some(mut previous) = polygon.last().copied() else {
+                break;
+            };
+            next.clear();
+            for &current in &polygon {
+                let a = (previous[axis] - edge) * sign;
+                let b = (current[axis] - edge) * sign;
+                if (a >= 0.) != (b >= 0.) {
+                    next.push(previous + (current - previous) * (a / (a - b)));
+                }
+                if b >= 0. {
+                    next.push(current);
+                }
+                previous = current;
+            }
+            std::mem::swap(&mut polygon, &mut next);
+        }
+        if polygon.len() >= 3 {
+            result = result.union(egui::Rect::from_points(&polygon));
+        }
+    }
+    result
 }
 
 /// Resolve against the same projected window observations the Bus reports.

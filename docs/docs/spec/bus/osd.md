@@ -60,8 +60,8 @@ window ID, generation, position used for the frame and item offset.
 `foreground_bounds` isolates the item from the scrim. `text_rect` and
 `dim_bounds` are null when those parts draw nothing.
 
-An empty OSD returns `items: []` while its layer is detached. With no
-output, `output`, `scale` and `surface` are null. Requests that cannot
+An empty OSD returns `items: []` and `surface: null` while its layer is
+detached. With no output, `output` and `scale` are also null. Requests that cannot
 obtain a matching frame within one second return `SCENE_NOT_RENDERED`.
 
 The initial literal scene catalogue is
