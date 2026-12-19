@@ -247,6 +247,7 @@ async fn serve(
     let mut state = client.subscribe_state();
     // The injector outlives broker reconnects.
     let mut injector = inject::Injector::default();
+    let mut fire_queues = FireQueues::new();
     loop {
         tokio::select! {
             changed = state.changed() => {
@@ -271,7 +272,7 @@ async fn serve(
             }
             fired = fire_rx.recv() => {
                 let Some(fired) = fired else { break };
-                fire_command(&client, &fired);
+                fire_command(&mut fire_queues, &client, &fired);
             }
         }
     }
@@ -289,12 +290,62 @@ fn fire_target(fired: &reader::FiredCommand) -> Option<(&str, &str)> {
     (!service.is_empty()).then_some((service, fired.command.as_str()))
 }
 
-/// Send a fired command as a request, with its args as the body, on its own
-/// task: the key loop never waits, and the answer is only logged. A request
-/// (not a bare send) because app handlers answer with `reply()`, which faults
-/// on a delivery with no caller, so a bound key silently did nothing
-/// (Right Shift+arrows in Term, 2026-12-19).
-fn fire_command(client: &Arc<SupervisedClient>, fired: &reader::FiredCommand) {
+/// How long one fired command may wait for its answer before the next queued
+/// key for the same service goes. A fired key is a user action, so a target
+/// that cannot answer in this time is reported, not waited on for the Bus's
+/// default 60 s.
+const FIRE_ANSWER_LIMIT: Duration = Duration::from_secs(2);
+/// Keys queued per target service. Auto-repeat into a hung app fills this and
+/// further presses are dropped (and logged) instead of piling up requests.
+const FIRE_QUEUE_DEPTH: usize = 16;
+
+type FireSender = tokio::sync::mpsc::Sender<(String, serde_json::Value)>;
+/// One ordered queue per target service: `tab.next` then `tab.prev` reach the
+/// app in the order they were pressed, and a hung app only holds its own keys.
+type FireQueues = std::collections::HashMap<String, FireSender>;
+
+/// The worker for one service: send each queued command as a request and wait
+/// for its answer (bounded by [`FIRE_ANSWER_LIMIT`]) before the next, so the
+/// order of presses is kept.
+fn fire_worker(client: Arc<SupervisedClient>, service: String) -> FireSender {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, serde_json::Value)>(FIRE_QUEUE_DEPTH);
+    tokio::spawn(async move {
+        let headers = std::collections::BTreeMap::new();
+        while let Some((command, body)) = rx.recv().await {
+            match client
+                .call_with_headers_raw_within(
+                    &service,
+                    &command,
+                    &headers,
+                    &body.to_string(),
+                    FIRE_ANSWER_LIMIT,
+                )
+                .await
+            {
+                Ok((0, _, _)) => {}
+                Ok((rc, _, error)) => {
+                    let error = error.unwrap_or_default();
+                    tracing::warn!(rc, error, command, service, "fired command refused");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, command, service, "fired command not delivered or not answered");
+                }
+            }
+        }
+    });
+    tx
+}
+
+/// Queue a fired command as a request, with its args as the body, on its
+/// service's ordered worker: the key loop never waits. A request (not a bare
+/// send) because app handlers answer with `reply()`, which faults on a
+/// delivery with no caller, so a bound key silently did nothing (Right
+/// Shift+arrows in Term, 2026-12-19).
+fn fire_command(
+    queues: &mut FireQueues,
+    client: &Arc<SupervisedClient>,
+    fired: &reader::FiredCommand,
+) {
     let Some((service, command)) = fire_target(fired) else {
         return;
     };
@@ -308,12 +359,26 @@ fn fire_command(client: &Arc<SupervisedClient>, fired: &reader::FiredCommand) {
         }
         None => serde_json::json!({}),
     };
-    let client = Arc::clone(client);
-    tokio::spawn(async move {
-        if let Err(error) = client.call(&service, &command, body).await {
-            tracing::debug!(%error, command, service, "fired command not answered");
+    use tokio::sync::mpsc::error::TrySendError;
+    let queue = queues
+        .entry(service.clone())
+        .or_insert_with(|| fire_worker(Arc::clone(client), service.clone()));
+    match queue.try_send((command, body)) {
+        Ok(()) => {}
+        Err(TrySendError::Full((command, _))) => {
+            tracing::warn!(
+                command,
+                service,
+                "fired command dropped: {FIRE_QUEUE_DEPTH} keys already waiting for this service"
+            );
         }
-    });
+        Err(TrySendError::Closed(item)) => {
+            // A worker only ends if its task died; start a fresh one.
+            let fresh = fire_worker(Arc::clone(client), service.clone());
+            let _ = fresh.try_send(item);
+            queues.insert(service, fresh);
+        }
+    }
 }
 
 #[cfg(test)]
