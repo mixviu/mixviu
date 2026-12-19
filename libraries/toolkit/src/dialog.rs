@@ -156,6 +156,7 @@ pub struct DialogResponse<R> {
 struct Placement {
     at: Option<Pos2>,
     shown: bool,
+    opened_at: Option<std::time::Instant>,
 }
 
 /// A modal dialog.
@@ -274,6 +275,7 @@ impl Dialog {
             .kind(UiKind::Modal)
             .sense(Sense::hover())
             .order(Order::Foreground)
+            .fade_in(!quick_entrance)
             .interactable(true);
         area = match place.at {
             Some(at) => area.fixed_pos(at),
@@ -292,23 +294,30 @@ impl Dialog {
         let mut button_ids = Vec::new();
         let mut title_drag = Vec2::ZERO;
         let mut close_clicked = false;
-        // egui's Area reads the global duration. Scope the shorter duration
-        // to this modal paint, preserving shorter timings and reduced motion.
-        let style = ctx.global_style();
-        let quick_time = motion::scene::MENU_DURATION_S as f32;
-        let shorten = quick_entrance && style.animation_time > quick_time;
-        if shorten {
-            ctx.global_style_mut(|style| style.animation_time = quick_time);
-        }
+        // Measure the short entrance in wall time. After a slow frame or a
+        // pause between paints, the next frame draws at the current opacity.
+        let duration = f64::from(ctx.global_style().animation_time)
+            .min(motion::scene::MENU_DURATION_S);
+        let opacity = if quick_entrance && duration > 0.0 {
+            let opened_at = place.opened_at.get_or_insert_with(std::time::Instant::now);
+            let progress = (opened_at.elapsed().as_secs_f64() / duration).min(1.0) as f32;
+            if progress < 1.0 {
+                ctx.request_repaint();
+            }
+            egui::emath::easing::quadratic_out(progress)
+        } else {
+            1.0
+        };
         let modal = Modal::new(id)
             .area(area)
-            .frame(frame)
+            .frame(frame.multiply_with_opacity(opacity))
             .backdrop_color(if enabled {
-                chrome.palette.scrim
+                chrome.palette.scrim.gamma_multiply(opacity)
             } else {
                 Color32::TRANSPARENT
             })
             .show(ctx, |ui| {
+                ui.multiply_opacity(opacity);
                 if !enabled {
                     ui.disable();
                 }
@@ -394,9 +403,6 @@ impl Dialog {
                 (title_drag, close_clicked) = title_strip(ui, id, row, &title, title_font, &chrome);
                 inner
             });
-        if shorten {
-            ctx.set_global_style(style);
-        }
         let rect = modal.response.rect;
         if place.shown || place.at.is_some() {
             let screen = ctx.content_rect();
