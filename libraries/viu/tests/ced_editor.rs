@@ -121,7 +121,10 @@ $ced_core.publish_ced($state)
     let baseline = frame(&mut view);
     let event = |action, value| {
         runtime
-            .event("ced.intent".into(), json!({"id":"tabs","action":action,"value":value}))
+            .event(
+                "ced.intent".into(),
+                json!({"id":"tabs","action":action,"value":value}),
+            )
             .unwrap();
         let update = done(&runtime, &rx);
         assert!(update.error.is_none(), "{update:?}");
@@ -154,19 +157,39 @@ $ced_core.publish_ced($state)
             .collect::<Vec<_>>()
     };
     assert_eq!(outside_pane(&baseline), outside_pane(&light));
-    assert!(!has_fill(&light, view.geometry["tabs"].center(), light_fill));
+    assert!(!has_fill(
+        &light,
+        view.geometry["tabs"].center(),
+        light_fill
+    ));
 
     let preview = event("command", "view.markdown.preview");
     assert_eq!(preview["preview_mode"], "preview");
     assert_eq!(preview["tabs"]["initial"]["actions"][1]["checked"], true);
     view.apply_model(preview).unwrap();
     let painted = frame(&mut view);
-    assert!(has_fill(&painted, view.geometry["preview"].center(), light_fill));
-    assert_eq!(event("command", "view.markdown.source")["preview_mode"], "source");
+    assert!(has_fill(
+        &painted,
+        view.geometry["preview"].center(),
+        light_fill
+    ));
+    assert_eq!(
+        event("command", "view.markdown.source")["preview_mode"],
+        "source"
+    );
     let plain = event("select", "1");
-    assert_eq!(plain["tabs"]["initial"]["actions"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        plain["tabs"]["initial"]["actions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     assert_eq!(plain["tabs"]["initial"]["actions"][1]["id"], "file.new");
-    assert_eq!(event("command", "view.text_light")["editor"]["properties"]["light"], Value::Bool(false));
+    assert_eq!(
+        event("command", "view.text_light")["editor"]["properties"]["light"],
+        Value::Bool(false)
+    );
 }
 
 #[test]

@@ -88,7 +88,10 @@ pub fn validate(kind: &str, v: &Value) -> Result<(), String> {
                                 action["id"].is_string()
                                     && action["label"].is_string()
                                     && action["enabled"].is_boolean()
-                                    && action["icon"].as_str().and_then(crate::icons::Icon::from_name).is_some()
+                                    && action["icon"]
+                                        .as_str()
+                                        .and_then(crate::icons::Icon::from_name)
+                                        .is_some()
                             })
                     }))
         }
@@ -184,7 +187,9 @@ pub fn admit(kind: &str, current: &Value, action: &str, payload: &Value) -> Resu
     let valid = if kind == "document-tabs" {
         if action == "command" {
             current["actions"].as_array().is_some_and(|actions| {
-                actions.iter().any(|i| i["id"] == *payload && i["enabled"] == true)
+                actions
+                    .iter()
+                    .any(|i| i["id"] == *payload && i["enabled"] == true)
             })
         } else {
             ["select", "close"].contains(&action)
@@ -475,18 +480,30 @@ pub fn draw(
         if items.is_empty() && actions.is_empty() {
             return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
         }
-        let tooltips = actions.iter().map(|item| {
-            let label = item["label"].as_str().unwrap();
-            item["shortcut"].as_str()
-                .and_then(toolkit::keymap::parse_chord)
-                .map_or_else(|| label.to_owned(), |key| format!("{label} ({})", ui.ctx().format_shortcut(&key)))
-        }).collect::<Vec<_>>();
-        let buttons = actions.iter().zip(&tooltips).map(|(item, tooltip)| toolkit::tabs::DocAction {
-            icon: crate::icons::Icon::from_name(item["icon"].as_str().unwrap()).expect("validated icon"),
-            tooltip,
-            enabled: item["enabled"] == true,
-            checked: item["checked"] == true,
-        }).collect::<Vec<_>>();
+        let tooltips = actions
+            .iter()
+            .map(|item| {
+                let label = item["label"].as_str().unwrap();
+                item["shortcut"]
+                    .as_str()
+                    .and_then(toolkit::keymap::parse_chord)
+                    .map_or_else(
+                        || label.to_owned(),
+                        |key| format!("{label} ({})", ui.ctx().format_shortcut(&key)),
+                    )
+            })
+            .collect::<Vec<_>>();
+        let buttons = actions
+            .iter()
+            .zip(&tooltips)
+            .map(|(item, tooltip)| toolkit::tabs::DocAction {
+                icon: crate::icons::Icon::from_name(item["icon"].as_str().unwrap())
+                    .expect("validated icon"),
+                tooltip,
+                enabled: item["enabled"] == true,
+                checked: item["checked"] == true,
+            })
+            .collect::<Vec<_>>();
         let tabs = items
             .iter()
             .map(|i| {

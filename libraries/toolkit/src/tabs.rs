@@ -355,27 +355,44 @@ fn strip(
                 ),
                 Sense::hover(),
             );
-            let size = strip.height().min(strip.width() / actions.len().max(1) as f32);
+            let size = strip
+                .height()
+                .min(strip.width() / actions.len().max(1) as f32);
             let mut tabs_rect = strip;
             tabs_rect.max.x -= size * actions.len() as f32;
             let clip = ui.clip_rect();
             if !actions.is_empty() {
                 ui.set_clip_rect(clip.intersect(tabs_rect));
             }
-            let mut events = strip_tabs(ui, id, &chrome, tabs_rect, tabs, selected, drop_target, body);
+            let mut events = strip_tabs(
+                ui,
+                id,
+                &chrome,
+                tabs_rect,
+                tabs,
+                selected,
+                drop_target,
+                body,
+            );
             ui.set_clip_rect(clip);
             for (index, action) in actions.iter().enumerate() {
-                let center = pos2(tabs_rect.right() + size * (index as f32 + 0.5), strip.center().y);
+                let center = pos2(
+                    tabs_rect.right() + size * (index as f32 + 0.5),
+                    strip.center().y,
+                );
                 let rect = Rect::from_center_size(center, vec2(size, size));
                 let mut button_ui =
                     ui.new_child(egui::UiBuilder::new().id_salt((id, index)).max_rect(rect));
-                if button_ui.add_enabled(
-                    action.enabled,
-                    IconButton::new(action.icon)
-                        .size(size)
-                        .selected(action.checked)
-                        .tooltip(action.tooltip),
-                ).clicked() {
+                if button_ui
+                    .add_enabled(
+                        action.enabled,
+                        IconButton::new(action.icon)
+                            .size(size)
+                            .selected(action.checked)
+                            .tooltip(action.tooltip),
+                    )
+                    .clicked()
+                {
                     events.action = Some(index);
                 }
             }
