@@ -25,6 +25,13 @@ try
   check($runtime.popup_open($notices[1],"panel")==true and $runtime.popup_open($notices[1],"other")==nil,"unmentioned popups keep their state")
   $state = $loader.request($state,"list",{names:["panel"],fields:["open"]})
   check($state.rc==0 and deep_eq($state.response.scenes,[{name:"panel",open:true}]),"scoped startup read")
+  check($state.response.revision==$notices[1].revision and $state.response.instance==$notices[1].instance,"scoped snapshot covers the published revision")
+  check($runtime.popup_open($state.response,"panel")==true,"late subscriber can recover an open popup from the snapshot")
+  $before = $state.scenes
+  $state.scenes.panel.enabled = false
+  check($before.panel.enabled==true,"change gates can compare a copied map")
+  $state = $loader.request($state,"list",{fields:"open"})
+  check($state.response.error_code=="SCENES_ARGUMENT" and type($state.response.context.hint.command)=="string","invalid projection offers a working request")
   $state.scenes = delete($state.scenes,"panel")
   $state = $loader.changed($state)
   check(deep_eq($notices[2].removed,["panel"]),"removed scene delta")

@@ -27,6 +27,14 @@ use zbus::zvariant::OwnedObjectPath;
 pub const INTERFACE: &str = "org.freedesktop.portal.FileChooser";
 pub const VERSION: u32 = 4;
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
+
+async fn recover_provider(mut read: impl AsyncFnMut() -> Option<bool>) -> Option<bool> {
+    if let Some(present) = read().await {
+        return Some(present);
+    }
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    read().await
+}
 const CHOOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_secs(5);
 const CANCEL_ATTEMPTS: u8 = 3;
@@ -705,7 +713,7 @@ impl Bridge {
                 )
                 && settings::native::live_generation(&self.client) == Some(generation)
             {
-                present = self.provider_snapshot().await;
+                present = recover_provider(|| self.provider_snapshot()).await;
                 self.warn_if_provider_absent(present);
                 // Startup and every reconnect clear choosers from the previous
                 // portald. Do this before admitting any new native requests.
@@ -772,7 +780,7 @@ impl Bridge {
                         if Some(seen_generation) == generation || (observed.is_none() && generation.is_some()) {
                             present = match observed {
                                 Some(_) => observed,
-                                None => self.provider_snapshot().await,
+                                None => recover_provider(|| self.provider_snapshot()).await,
                             };
                             self.warn_if_provider_absent(present);
                         }
