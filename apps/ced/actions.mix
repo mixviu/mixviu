@@ -1,6 +1,9 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Action registry and execution policy, shared by menus, keys and ced.execute.
+fn text_light($s)
+  return $s.text_light ?? $s.look.values["ced.editor.light"] ?? false
+end
 fn action_rows($s)
   $ced_core=require("core.mix")
   $rows=$s.actions
@@ -18,6 +21,7 @@ fn action_rows($s)
     if contains(["tabs.next","tabs.prev"],$id) then $rows[$i].enabled=len($s.tabs)>1 end
     if starts_with($rows[$i].id,"tabs.goto.") then $rows[$i].enabled=to_number(split($rows[$i].id,".")[2])<=len($s.tabs) end
     if starts_with($id,"view.mode.") then $rows[$i].enabled=true;$rows[$i].checked=($s.local_theme.mode ?? "session")==slice($id,len("view.mode.")) end
+    if $id=="view.text_light" then $rows[$i].enabled=true;$rows[$i].checked=text_light($s) end
     if $modal then $rows[$i].enabled=false end
     if $s.keys[$rows[$i].id]!=nil then $rows[$i].keys=$s.keys[$rows[$i].id] end
   end
@@ -117,6 +121,7 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif $id=="view.zoom_in" then $s.zoom=min(30,$s.zoom+1)
   elif $id=="view.zoom_out" then $s.zoom=max(-7,$s.zoom-1)
   elif contains(["view.whitespace","view.line_numbers","view.remote_carets","view.problems","view.output"],$id) then $key=split($id,".")[1];$s[$key]=not $s[$key]
+  elif $id=="view.text_light" then $s.text_light=not text_light($s)
   elif $id=="view.reload_settings" then $s.settings_reload=($s.settings_reload ?? 0)+1
   elif starts_with($id,"view.markdown.") then $s.previews[$t.document]=split($id,".")[2]
   elif $id=="view.search" then $s.find.open=true;$s.find_instance=($s.find_instance ?? 0)+1

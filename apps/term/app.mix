@@ -261,7 +261,9 @@ on viu.frame.intent
 end
 on term.intent
   $a=$event.args
-  if $a.id=="tabs" then
+  if $a.id=="tabs" and $a.action=="add" then
+    $out=act($state,"tab.new",{},"ui");$state=$out.state;reply($out.rc,json_encode($out.body))
+  elif $a.id=="tabs" and contains(["select","close"],$a.action) then
     $name=if $a.action=="close" then "term.tab.close" else "term.tab.select" end
     $out=$bus.dispatch($state,$name,{id:to_number($a.value)},$native)
     $state=pump_events($out.state);$state=publish_term($state);reply($out.rc,$out.body)
