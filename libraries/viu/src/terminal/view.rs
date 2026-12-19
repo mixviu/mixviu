@@ -546,10 +546,19 @@ mod tests {
             sessions.get("vt-1").unwrap().lock().unwrap().launch_notice = Some("mint floor".into());
             let mut views = Views::default();
             let widget = Widget::new("term", "terminal", "Term", json!("vt-1"));
-            let output = ctx.run_ui(Default::default(), |ui| {
-                assert_eq!(ui.ctx().pixels_per_point(), scale);
-                views.draw(ui, &widget, &json!("vt-1"), &sessions, &mut Vec::new());
-            });
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 450.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    assert_eq!(ui.ctx().pixels_per_point(), scale);
+                    views.draw(ui, &widget, &json!("vt-1"), &sessions, &mut Vec::new());
+                },
+            );
             let placed = &views.placements[0];
             let mark = output
                 .shapes
