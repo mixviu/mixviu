@@ -228,14 +228,11 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
             })
             .collect();
         assert_eq!(long_labels.len(), 4);
-        for (label, id) in long_labels
-            .iter()
-            .zip([
-                "browser.row.mode.choice.1",
-                "browser.row.displays.choice.1",
-                "browser.row.pick.choice.0",
-            ])
-        {
+        for (label, id) in long_labels.iter().zip([
+            "browser.row.mode.choice.1",
+            "browser.row.displays.choice.1",
+            "browser.row.pick.choice.0",
+        ]) {
             let slot = view.geometry[id];
             let bounds = egui::Rect::from_min_size(label.pos, label.galley.size());
             assert!(label.galley.elided && slot.contains_rect(bounds), "{id}");

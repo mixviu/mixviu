@@ -2438,11 +2438,9 @@ fn draw_inline_row(
                                         );
                                         let selected = choice["value"] == row["value"];
                                         let left = rect.left() + look.m;
-                                        let right = rect.right() - look.m - if selected {
-                                            16.0 + look.xs
-                                        } else {
-                                            0.0
-                                        };
+                                        let right = rect.right()
+                                            - look.m
+                                            - if selected { 16.0 + look.xs } else { 0.0 };
                                         elided_text(
                                             ui,
                                             Rect::from_min_max(
@@ -2988,35 +2986,37 @@ fn append_list(
                     pos2(rect.right() - 160.0, rect.top()),
                     rect.max - vec2(look.m, 0.0),
                 );
-                let button = ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(slot)
-                        .layout(Layout::right_to_left(Align::Center)),
-                    |ui| {
-                        let r = ui
-                            .add_enabled_ui(row["blocked"].is_null() && !have && !full, |ui| {
-                                standard_button(ui, word, look)
-                            })
-                            .inner;
-                        r.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::Button,
-                                ui.is_enabled() && !have && !full,
-                                format!("{word} {}", text(choice, "label")),
-                            )
-                        });
-                        record(geometry, id, &format!("row.{key}.choice.{index}"), &r);
-                        if r.clicked() {
-                            emit(
-                                events,
-                                id,
-                                "edit",
-                                json!({"row":key,"value":choice["value"]}),
-                            );
-                        }
-                        r
-                    },
-                ).inner;
+                let button = ui
+                    .scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(slot)
+                            .layout(Layout::right_to_left(Align::Center)),
+                        |ui| {
+                            let r = ui
+                                .add_enabled_ui(row["blocked"].is_null() && !have && !full, |ui| {
+                                    standard_button(ui, word, look)
+                                })
+                                .inner;
+                            r.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    ui.is_enabled() && !have && !full,
+                                    format!("{word} {}", text(choice, "label")),
+                                )
+                            });
+                            record(geometry, id, &format!("row.{key}.choice.{index}"), &r);
+                            if r.clicked() {
+                                emit(
+                                    events,
+                                    id,
+                                    "edit",
+                                    json!({"row":key,"value":choice["value"]}),
+                                );
+                            }
+                            r
+                        },
+                    )
+                    .inner;
                 let left = rect.left() + look.m + indent;
                 let right = (slot.left().min(button.rect.left()) - look.xs).max(left);
                 elided_text(
