@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+mod layout;
 mod osd;
 type Reply = tokio::sync::oneshot::Sender<(u8, Value)>;
 enum SelectionWait {
@@ -49,6 +50,9 @@ struct Host {
     publication_audit: Option<publication_audit::Audit>,
     initial_fullscreen: bool,
     widget_command: String,
+    layout_command: Option<String>,
+    layout_app_id: String,
+    layout_queries: Vec<layout::Query>,
     widget_requests: Vec<Request>,
     require_bus: bool,
     forward_output: bool,
@@ -534,6 +538,10 @@ impl Host {
         if !r.dispatch.begin() {
             return;
         }
+        if self.layout_command.as_ref() == Some(&r.command) {
+            layout::Query::queue(&mut self.layout_queries, r, ctx);
+            return;
+        }
         if r.command == self.widget_command {
             if let Err(message) = crate::widget_rects::validate(&r.args) {
                 let _ = r
@@ -876,6 +884,7 @@ impl eframe::App for Host {
 }
 impl Host {
     fn pump(&mut self, ctx: &egui::Context) {
+        layout::Query::expire(&mut self.layout_queries);
         // A refused first model must still have the accepted file/session
         // surface, fonts and captions, including transparent native windows.
         if self.framed && !self.startup_theme_installed {
@@ -2078,6 +2087,9 @@ impl Host {
             if !self.widget_requests.is_empty() {
                 self.view.request_widget_rectangles();
             }
+            if !self.layout_queries.is_empty() {
+                self.view.request_scene_layout();
+            }
             // Generic authored presentation canvas: letterbox in the available
             // viewport, keeping scene coordinates independent of output scale.
             let canvas = self.model["presentation"]["size"].as_array().and_then(|s| {
@@ -2281,6 +2293,22 @@ impl Host {
                 }
             }
             self.dispatching_ui = false;
+            if let Some((scene, revision, geometry)) = self.view.take_scene_layout()
+                && !ui.ctx().will_discard()
+            {
+                layout::Frame {
+                    geometry,
+                    scene,
+                    revision,
+                    viewport: ui.ctx().viewport_rect(),
+                    zoom: ui.ctx().zoom_factor(),
+                }
+                .reply(
+                    &self.bus,
+                    &self.layout_app_id,
+                    std::mem::take(&mut self.layout_queries),
+                );
+            }
         }
         self.windows.show(ui, &self.app);
         self.ui_state.set(
@@ -2462,6 +2490,15 @@ fn create_with_theme(
     }
     let app = bundle.manifest.app();
     commands.push(format!("{app}.widgets"));
+    let layout_command = (!matches!(
+        bundle.manifest.surface.as_str(),
+        "headless" | "background" | "osd"
+    ) && bundle.launch["headless"] != true)
+        .then(|| layout::command(app));
+    if let Some(command) = &layout_command {
+        commands.push(command.clone());
+    }
+    let layout_app_id = crate::launch::app_id(&bundle);
     if !headless {
         commands.extend(toolkit::drive::COMMANDS.map(|suffix| format!("{app}.{suffix}")));
     }
@@ -2513,6 +2550,9 @@ fn create_with_theme(
             });
         }
         let mut native = vec![crate::widget_rects::descriptor(bundle.manifest.app())];
+        if layout_command.is_some() {
+            native.push(layout::descriptor(app));
+        }
         if bundle.manifest.native_drive {
             native.extend(toolkit::drive::describe(&bundle.manifest.service));
         } else {
@@ -2654,6 +2694,9 @@ fn create_with_theme(
         initial_fullscreen: bundle.manifest.fullscreen,
         widget_command: format!("{}.widgets", bundle.manifest.app()),
         widget_requests: Vec::new(),
+        layout_command,
+        layout_app_id,
+        layout_queries: Vec::new(),
         require_bus: bundle.manifest.require_bus,
         forward_output: bundle.manifest.forward_output,
         quit_reply_closes: bundle.manifest.quit_reply_closes,

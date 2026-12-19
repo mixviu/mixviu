@@ -141,6 +141,8 @@ pub trait LayerProgram {
     fn presented(&mut self, surface: &SurfaceInfo) {
         let _ = surface;
     }
+    /// The pass drew UI but its buffer was not submitted.
+    fn paint_skipped(&mut self, _surface: &SurfaceInfo) {}
     /// The surface is going away. Drop textures and wake handles owned by its
     /// context here; output removal does not necessarily produce a last pass.
     fn removed(&mut self, ctx: &egui::Context, surface: &SurfaceInfo) {

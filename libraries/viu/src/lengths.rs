@@ -48,6 +48,14 @@ impl Lengths {
             ("panel_inline_gap", 8.0),
             ("panel_action_size", 28.0),
             ("panel_action_radius", 6.0),
+            // Toast and notification panel card corners: one value so the
+            // toast and the card it hands over to keep the same shape.
+            ("notification_radius", 4.0),
+            ("notification_summary_height", 20.0),
+            // The toast starts at a whole logical surface coordinate. Use
+            // that same rounding for the header above the Notes card so its
+            // fractional height cannot shift the card's descendant rounding.
+            ("notes_header_height", style.menu_row_height.round()),
             ("notes_pager_height", 30.0),
             ("notes_pager_label", 12.0),
             ("calendar_column_min", 38.0),

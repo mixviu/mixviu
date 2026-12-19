@@ -905,6 +905,9 @@
     {name:"webd.tls.reload", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"webd.media.ref", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"webd.share.create", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"calc.scene.layout", owner:"calc", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
+    {name:"term.scene.layout", owner:"term", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
+    {name:"gallery.scene.layout", owner:"gallery", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
     {name:"webd.share.list", owner:"webd", version:"1.0.0", status:"accepted", class:"query", schema:"pending"},
     {name:"webd.share.revoke", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"webd.session.revoke", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"}
@@ -990,12 +993,22 @@
     "reply": "{scene:string,revision:number,digest:string,applied_revision:number,diagnostics:Diagnostic[]}",
     "source": "engines/viu/src/store.rs:483"
   },
+  "<app>.scene.layout": {
+    "params": {
+      "nodes?": "string[]",
+      "lists?": "string[]"
+    },
+    "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,window:{app_id:string,id:number,generation:number},nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>}. Rect uses the same output-local logical pixels as shell.scene.layout. Multiply by scale for physical pixels. nodes filters both node maps and lists selects rows by list ID. Root app windows only. rc10 SCENE_NOT_RENDERED if the host cannot paint or resolve the window.",
+    "source": "libraries/viu/src/app_host/layout.rs"
+  },
   "shell.scene.layout": {
     "params": {
-      "scene?": "string"
+      "scene": "string",
+      "output?": "string",
+      "nodes?": "string[]"
     },
-    "reply": "rc10 {error_code:SCENE_NOT_RENDERED,message:string}; no successful reply today",
-    "source": "engines/viu/src/runtime.rs:1000"
+    "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>,page?:string,opacity?:number,leaving?:map<instance-path,Rect>}. Rect is {x,y,width,height,hidden?:true} in output-local logical pixels. Multiply by scale for physical pixels. nodes filters node maps; row boxes remain. Hidden nodes have zero-size boxes. leaving reports retained exit paint from earlier layout. rc10 SCENE_NOT_RENDERED includes scene, message and hint.",
+    "source": "engines/viu/src/runtime/readback.rs"
   },
   "shell.scenes.list": {
     "params": {
