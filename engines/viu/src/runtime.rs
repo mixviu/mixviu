@@ -1573,6 +1573,7 @@ fn scene_notice(
     command: &bus::IncomingCommand,
     scenes: &str,
     topic: &str,
+    last_seq: &mut Option<u64>,
 ) -> Option<(bool, Option<Value>)> {
     if command.header("broker_origin") != Some("local")
         || command.header("broker_service") != Some(scenes)
@@ -1580,7 +1581,16 @@ fn scene_notice(
     {
         return None;
     }
-    let gap = command.header("gap") == Some("true");
+    let mut gap = command.header("gap") == Some("true");
+    // noded stamps a sequence before fan-out, so a dropped delivery can
+    // leave a sequence hole even when the next event has no gap header.
+    if let Some(seq) = command
+        .header("topic_seq")
+        .and_then(|seq| seq.parse::<u64>().ok())
+    {
+        gap |= last_seq.is_some_and(|last| seq > last.saturating_add(1));
+        *last_seq = Some(seq);
+    }
     let delta = serde_json::from_str::<Value>(&command.body)
         .ok()
         .filter(|body| body["delta"] == true);
@@ -1642,6 +1652,7 @@ async fn worker_connected(
     let mut scenes_refresh = None;
     let mut scene_floor = None;
     let mut scenes_stale = true;
+    let mut last_scene_seq = None;
     let mut scene_diagnostics = crate::dev_loop::Diagnostics::default();
     let mut pending_scene_deltas = Vec::new();
     #[cfg(test)]
@@ -1673,6 +1684,7 @@ async fn worker_connected(
                 pending_scene_deltas.clear();
                 scene_floor = None;
                 scenes_stale = true;
+                last_scene_seq = None;
                 scenes_refresh = Some(Box::pin(scenes_snapshot(&client, &scenes, None)));
                 generation = Some(live);
                 work = consumer.connected(live);
@@ -1928,7 +1940,7 @@ async fn worker_connected(
                             if arrived || body["gap"] == true || command.header("gap")==Some("true") {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                     }
                     if generation==Some(command.generation)
-                        && let Some((gap, delta))=scene_notice(&command,&scenes,&scenes_topic)
+                        && let Some((gap, delta))=scene_notice(&command,&scenes,&scenes_topic,&mut last_scene_seq)
                     {
                         let restarted=delta.as_ref().is_some_and(|body| scene_diagnostics.reset_needed(body));
                         if gap || restarted {
@@ -2754,12 +2766,13 @@ mod idle_tests {
         };
         for owner in [None, Some("comp")] {
             let forged = gap_notice(owner, json!({"delta":true, "scenes":[]}));
-            assert!(scene_notice(&forged, "scenes", "scenes.changed").is_none());
+            assert!(scene_notice(&forged, "scenes", "scenes.changed", &mut None).is_none());
         }
-        // Inject the delivered gap header with a full legacy publisher body.
-        deliver
-            .send(gap_notice(Some("scenes"), json!({"scenes":[]})))
-            .unwrap();
+        // Skip sequence 2 and deliver a full legacy body without a gap header.
+        let mut legacy = gap_notice(Some("scenes"), json!({"scenes":[]}));
+        legacy.headers.remove("gap");
+        legacy.headers.insert("topic_seq".into(), "3".into());
+        deliver.send(legacy).unwrap();
         let legacy_read = idle_bus::ready("legacy gap resync", requests.recv())
             .await
             .unwrap();

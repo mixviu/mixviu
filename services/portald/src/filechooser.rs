@@ -27,14 +27,6 @@ use zbus::zvariant::OwnedObjectPath;
 pub const INTERFACE: &str = "org.freedesktop.portal.FileChooser";
 pub const VERSION: u32 = 4;
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
-
-async fn recover_provider(mut read: impl AsyncFnMut() -> Option<bool>) -> Option<bool> {
-    if let Some(present) = read().await {
-        return Some(present);
-    }
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    read().await
-}
 const CHOOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_secs(5);
 const CANCEL_ATTEMPTS: u8 = 3;
@@ -178,6 +170,14 @@ fn provider_presence(command: &bus::IncomingCommand) -> Option<Option<bool>> {
 
 fn has_provider(names: &Json) -> Option<bool> {
     Some(names.as_array()?.iter().any(|name| name == "files"))
+}
+
+async fn recover_provider(mut read: impl AsyncFnMut() -> Option<bool>) -> Option<bool> {
+    if let Some(present) = read().await {
+        return Some(present);
+    }
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    read().await
 }
 
 impl<I: crate::service::CommandSource> crate::service::CommandSource for Source<I> {
