@@ -806,6 +806,7 @@ pub(crate) fn draw(
             {
                 ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())
             } else if gold
+                && widget.properties["hostable"] != false
                 && value
                     .as_array()
                     .unwrap()
