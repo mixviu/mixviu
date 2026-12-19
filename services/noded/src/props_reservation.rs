@@ -94,6 +94,15 @@ pub(crate) fn publisher_owner(name: &str) -> Option<&str> {
     if name == "notify.changed" {
         return Some("notify");
     }
+    if name == "scenes.changed" {
+        return Some("scenes");
+    }
+    if let Some(owner) = name
+        .strip_suffix(".scenes.changed")
+        .filter(|owner| !owner.is_empty())
+    {
+        return Some(owner);
+    }
     if settings_topic(name) {
         return Some("settingsd");
     }
@@ -121,7 +130,8 @@ pub(crate) fn publisher_owner(name: &str) -> Option<&str> {
 /// (`settingsd.desktop.compact[.<profile>]`), and its summary
 /// (`settingsd.desktop.summary[.<profile>]`); contract 1.0.0's snapshot
 /// (schema 3) and look (`settingsd.desktop.snapshot|look[.<profile>]`) and
-/// its per-prefix keys (`settingsd.desktop.keys.<profile>.<prefix>`).
+/// its per-prefix keys (`settingsd.desktop.keys.<profile>.<prefix>`) and
+/// live deltas (`settingsd.desktop.delta.<profile>`).
 ///
 /// Contract 1.0.0 publishes none of the first three. They stay reserved for
 /// the downgrade window: an authority rolled back with `settingsd downgrade
@@ -138,6 +148,9 @@ fn settings_topic(name: &str) -> bool {
     .iter()
     .any(|base| settings_topic_under(name, base))
         || settings_keys_topic(name)
+        || name
+            .strip_prefix("settingsd.desktop.delta.")
+            .is_some_and(settings_profile)
 }
 
 /// `settingsd.desktop.keys.<profile>.<prefix>`: a profile as
@@ -285,6 +298,7 @@ mod tests {
             "settingsd.desktop.snapshot.default",
             "settingsd.desktop.look.default",
             "settingsd.desktop.keys.default.appearance",
+            "settingsd.desktop.delta.default",
             "settingsd.desktop.keys.default.shell.panels",
             "settingsd.desktop.keys.default.apps_default",
         ] {
@@ -294,6 +308,9 @@ mod tests {
         }
         for topic in [
             "settingsd.desktop.keys.default",
+            "settingsd.desktop.delta",
+            "settingsd.desktop.delta.",
+            "settingsd.desktop.delta.default.appearance",
             "settingsd.desktop.keys.default.",
             "settingsd.desktop.keys.default.Appearance",
             "settingsd.desktop.keys.a/b.appearance",

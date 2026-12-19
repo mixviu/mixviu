@@ -1,6 +1,6 @@
 # Bus Tap
 
-Bus Tap (`mixviu.bustap`, service `bustap`) is a hosted Mix app:
+Bus Tap (`mix.bustap`, service `bustap`) is a hosted Mix app:
 `viu run apps/bustap`. It shows this node's broker observation feed, oldest
 first and newest at the bottom. The shared striped virtual table follows the
 bottom until you scroll up; scrolling back to the bottom resumes following.

@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$apps = require("../scripts/lib/apps.mix")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mimeapps-migration.XXXXXXXX"]))
+export XDG_CONFIG_HOME=$tmp
+export XDG_DATA_HOME=$tmp .. "/data"
+export XDG_DATA_DIRS=$tmp .. "/first:" .. $tmp .. "/second"
+for $entry in ["data/applications/mix.dopus.desktop", "first/applications/mix.ced.desktop",
+  "second/applications/mix.viewer.desktop", "data/applications/dev.mixos.chat.desktop"]
+  mkdir(dirname($tmp .. "/" .. $entry), {parents: true})
+  write_file($tmp .. "/" .. $entry, "[Desktop Entry]\nType=Application\n")
+end
+-- A directory named like the canonical desktop file is not an installation.
+mkdir($tmp .. "/first/applications/mix.chat.desktop")
+
+fn check($condition, $message)
+  if not $condition then raise("MIMEAPPS_MIGRATION", $message) end
+end
+
+$plain = $tmp .. "/mimeapps.list"
+$variant = $tmp .. "/other-desktop-mimeapps.list"
+$noop = $tmp .. "/mixviu-mimeapps.list"
+$before = "# Keep the user's first choice\n" ..
+  "[Default Applications]\n" ..
+  "inode/directory=other.desktop;dev.mixos.dopus.desktop;mix.dopus.desktop;other.desktop;\n" ..
+  "[Added Associations]\n" ..
+  "text/plain=mixviu.ced-mix.desktop; dev.mixos.chat.desktop ;dev.mix.ced.desktop;another.desktop;\n" ..
+  "[Removed Associations]\n" ..
+  "image/png=mixviu.viewer.desktop;mixviu.gallery.reference.desktop;dev.mix.unknown.desktop\n" ..
+  "[Other]\n" ..
+  "key=dev.mix.ced.desktop;"
+$after = "# Keep the user's first choice\n" ..
+  "[Default Applications]\n" ..
+  "inode/directory=other.desktop;mix.dopus.desktop;other.desktop;\n" ..
+  "[Added Associations]\n" ..
+  "text/plain=mix.ced.desktop; dev.mixos.chat.desktop ;another.desktop;\n" ..
+  "[Removed Associations]\n" ..
+  "image/png=mix.viewer.desktop;mixviu.gallery.reference.desktop;dev.mix.unknown.desktop\n" ..
+  "[Other]\n" ..
+  "key=dev.mix.ced.desktop;"
+$untouched = "[Default Applications]\nimage/png=mix.viewer.desktop;other.desktop;other.desktop;\n"
+write_file($plain, $before)
+write_file($variant, "[Default Applications]\r\ninode/directory=mix.dopus.desktop; dev.mix.dopus.desktop;\r\n")
+write_file($noop, $untouched)
+$noop_inode = stat($noop).ino
+$changed = $apps.migrate_mimeapps()
+check(deep_eq(sort($changed), ["mimeapps.list", "other-desktop-mimeapps.list"]), "only changed user files are written")
+check(read_file($plain) == $after, "all three sections, aliases, ordering and unrelated entries")
+check(read_file($variant) == "[Default Applications]\r\ninode/directory=mix.dopus.desktop;\r\n", "desktop variant preserves CRLF")
+check(read_file($noop) == $untouched and stat($noop).ino == $noop_inode, "no-op file is untouched")
+check(len($apps.migrate_mimeapps()) == 0, "second run is a no-op")
+run_argv_must(["rm", "-r", "--", $tmp])
+print("mimeapps migration: ok")

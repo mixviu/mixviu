@@ -48,7 +48,7 @@ fn ch_project($file_op,$s)
   $values={form:$s.form,places:$place_value,location:$s.location,name:$s.name,options:$options}
   if $filter!=nil then $values.filter=$current end
   $values.files={key:$s.folder,revision:$s.revision,sort:$s.sort,ascending:$s.ascending,columns:$contract.columns,rows:$rows,active:true,context:[],background_context:[]}
-  $model={values:$values,footer:$footer,filter:$filter,focus:$s.focus,save_hidden:$s.request.mode!="save",places_hidden:not $places_open,option_rows:len($options),effect:$s.effect,ready:true,request:$s.id,folder:$s.folder,selected:$s.selected,choices:$s.choices,current_filter:$s.request.current_filter,name:$s.name,serial:$s.serial,viewport:{size:[820,600],minimum:[360,240],app_id:"dev.mix.dopus.choose."..$s.id}}
+  $model={values:$values,footer:$footer,filter:$filter,focus:$s.focus,save_hidden:$s.request.mode!="save",places_hidden:not $places_open,option_rows:len($options),effect:$s.effect,ready:true,request:$s.id,folder:$s.folder,selected:$s.selected,choices:$s.choices,current_filter:$s.request.current_filter,name:$s.name,serial:$s.serial,viewport:{size:[820,600],minimum:[360,240],app_id:"mix.dopus.choose."..$s.id}}
   $model.places_toggle={id:"places-toggle",kind:"button",label:$toggle.label,initial:"",properties:{style:"icon",icon:$toggle.icon,selected:$places_open}}
   $model.places_control=$places.places_control
   $model.places_background=$places.places_background
