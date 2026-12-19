@@ -256,6 +256,37 @@ fn native_table_state(value: &Value) -> Result<toolkit::datatable::TableState, S
 }
 
 #[cfg(test)]
+mod focus_ring_tests {
+    use super::*;
+
+    #[test]
+    fn ring_marks_the_cursor_except_on_a_lone_selected_row() {
+        // Active table, focused unselected row: the ring is the only cue.
+        assert!(focus_ring_shown(true, true, false, 0));
+        assert!(focus_ring_shown(true, true, false, 3));
+        // The focused row is the whole selection: its fill is enough.
+        assert!(!focus_ring_shown(true, true, true, 1));
+        // Focused row inside a multi-row selection: the ring marks the cursor.
+        assert!(focus_ring_shown(true, true, true, 3));
+        // Inactive tables and unfocused rows never draw it.
+        assert!(!focus_ring_shown(false, true, false, 0));
+        assert!(!focus_ring_shown(true, false, true, 1));
+    }
+
+    #[test]
+    fn selection_len_reads_keys_or_row_flags() {
+        let rows = vec![
+            json!({"key":"a","selected":true}),
+            json!({"key":"b","selected":true}),
+            json!({"key":"c"}),
+        ];
+        assert_eq!(selection_len(&json!({}), &rows), 2);
+        assert_eq!(selection_len(&json!({"selected_keys":["c"]}), &rows), 1);
+        assert_eq!(selection_len(&json!({"selected_keys":null}), &rows), 0);
+    }
+}
+
+#[cfg(test)]
 mod numeric_state_tests {
     use super::*;
 
@@ -934,6 +965,24 @@ pub fn validate(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// The number of selected rows, from `selected_keys` when present (cheap for
+/// large tables), else from each row's `selected` flag.
+fn selection_len(value: &Value, rows: &[Value]) -> usize {
+    match value.get("selected_keys") {
+        Some(keys) => keys.as_array().map_or(0, Vec::len),
+        None => rows.iter().filter(|row| row["selected"] == true).count(),
+    }
+}
+
+/// Whether the keyboard focus ring is drawn on a row. Only the active table
+/// shows it. A row that is the whole selection is already marked by its fill
+/// (Mark, 2026-12-19: the ring there was overkill), but inside a multi-row
+/// selection the ring is the only cue for the cursor row. Paint only: the row
+/// still reports focus to accessibility.
+fn focus_ring_shown(active: bool, focused: bool, is_selected: bool, selection_len: usize) -> bool {
+    active && focused && !(is_selected && selection_len == 1)
+}
+
 fn selected(value: &Value, row: &Value) -> bool {
     value
         .get("selected_keys")
@@ -1259,6 +1308,8 @@ pub(crate) fn draw(
         geometry.insert(format!("{id}.background"),body);
         if background.clicked(){background.request_focus();emit(events,id,"activate-pane",Value::Null);}
         context(ui,&background,&value["background_context"],&Value::Null,id,geometry,events);
+        let active=value["active"]==true;
+        let selection_count=selection_len(value,rows);
         egui::ScrollArea::vertical().id_salt((id,"rows")).auto_shrink([false,false]).max_height(list_h).show_rows(ui,row_h,rows.len(),|ui,range|{
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::accesskit::Role::Table);
@@ -1284,10 +1335,7 @@ pub(crate) fn draw(
                     let ink = toolkit::chrome::Chrome::of(ui.ctx()).palette.menu_highlight_text;
                     painter.rect_stroke(rect.shrink(1.0),2.0,egui::Stroke::new(1.5,ink),egui::StrokeKind::Inside);
                 }
-                // A selected row is already marked by its fill; the focus ring
-                // shows only where focus sits on an unselected row (Mark,
-                // 2026-12-19: the ring on the selected row was overkill).
-                if !is_selected&&focused(value,row)&&value["active"]==true{
+                if focus_ring_shown(active,focused(value,row),is_selected,selection_count){
                     collection::focus(ui, rect, design::collection::ROW_RADIUS);
                 }
                 let mut tx=rect.left()+metrics.pad+number(row,"depth",0.0)*metrics.icon;
