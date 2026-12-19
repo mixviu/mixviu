@@ -31,8 +31,8 @@ fn framed($s)
   -- installs the look from the previous theme_values and stays one change behind.
   $own={}
   for $k in keys($s.values) if starts_with($k,"apps.prefs.") then $own[$k]=$s.values[$k] end end
-  $model.theme_refresh_key=[$model.theme_choice,$look.shown($s.look),$s.look.custom_source,$s.values["appearance.font_weight"],$s.values["appearance.font_size"],$s.values["state.appearance.mode_override"],$s.values["state.appearance.daylight"],$own]
   $model.theme_values=$look.preview_values($s)
+  $model.theme_refresh_key=[$model.theme_choice,$look.shown($s.look),$model.theme_values["appearance.mode"],$s.look.custom_source,$s.values["appearance.font_weight"],$s.values["appearance.font_size"],$s.values["state.appearance.mode_override"],$s.values["state.appearance.daylight"],$own]
   $model.macros_open=$s.ui.macros_open
   $model.shortcuts=$actions.shortcuts($s)
   $model.window_close=$s.quitting and not $s.busy and not $s.release_busy and $s.notes_owner==nil and $s.look.job==nil and $s.email.task==nil and len(keys($s.queue_changes))==0
