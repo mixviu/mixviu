@@ -129,13 +129,26 @@ pub fn node_filter(args: &Value) -> Result<Option<BTreeSet<String>>, &'static st
 
 const FILTER_LIMIT: usize = 1024;
 const FILTER_LIMIT_ERROR: &str = "Layout filters accept at most 1024 IDs each";
+/// Longest scene, output, node or list name a layout query accepts. The
+/// refusal for a longer name is [`name_too_long`]. Real
+/// names are short; the bound keeps a caller from making replies (and the
+/// refusals that echo a name) arbitrarily large.
+pub const NAME_LIMIT_BYTES: usize = 256;
+const NAME_LIMIT_ERROR: &str = "Layout query names are at most 256 bytes each";
 
 pub fn bad_layout_argument(message: &str) -> (u8, Value) {
     let mut body = json!({"error_code":"BAD_ARGUMENT","message":message});
     if message == FILTER_LIMIT_ERROR {
         body["hint"] = json!("Split the IDs into filters of at most 1024 entries.");
+    } else if message == NAME_LIMIT_ERROR {
+        body["hint"] = json!("Use the scene, node and list IDs the scene declares; they are short names.");
     }
     (10, body)
+}
+
+/// The refusal for a scene or output name over [`NAME_LIMIT_BYTES`].
+pub fn name_too_long() -> (u8, Value) {
+    bad_layout_argument(NAME_LIMIT_ERROR)
 }
 
 pub fn layout_busy() -> (u8, Value) {
@@ -150,6 +163,14 @@ pub fn id_filter(args: &Value, key: &str) -> Result<Option<BTreeSet<String>>, &'
     match args.get(key) {
         None => Ok(None),
         Some(Value::Array(ids)) if ids.len() > FILTER_LIMIT => Err(FILTER_LIMIT_ERROR),
+        Some(Value::Array(ids))
+            if ids
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|id| id.len() > NAME_LIMIT_BYTES) =>
+        {
+            Err(NAME_LIMIT_ERROR)
+        }
         Some(Value::Array(nodes)) if nodes.iter().all(Value::is_string) => Ok(Some(
             nodes
                 .iter()
@@ -181,5 +202,22 @@ mod filter_tests {
             assert_eq!(reply["error_code"], "BAD_ARGUMENT");
             assert!(reply["hint"].is_string());
         }
+    }
+
+    #[test]
+    fn layout_filter_ids_are_bounded_in_bytes() {
+        for key in ["nodes", "lists"] {
+            let mut args = json!({});
+            args[key] = json!(["a".repeat(NAME_LIMIT_BYTES)]);
+            assert_eq!(id_filter(&args, key).unwrap().unwrap().len(), 1);
+            args[key] = json!(["a".repeat(NAME_LIMIT_BYTES + 1)]);
+            let (rc, reply) = bad_layout_argument(id_filter(&args, key).unwrap_err());
+            assert_eq!(rc, 10);
+            assert_eq!(reply["error_code"], "BAD_ARGUMENT");
+            assert!(reply["hint"].is_string());
+        }
+        let (rc, reply) = name_too_long();
+        assert_eq!((rc, reply["error_code"].as_str()), (10, Some("BAD_ARGUMENT")));
+        assert!(reply["hint"].is_string());
     }
 }

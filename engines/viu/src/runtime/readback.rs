@@ -5,7 +5,7 @@ use crate::view::readback::Readback;
 use egui::{Pos2, Rect, Vec2, emath::TSTransform};
 use std::collections::BTreeSet;
 use tokio::sync::oneshot;
-use viu::scene_layout::{bad_layout_argument, node_filter, rect_json};
+use viu::scene_layout::{NAME_LIMIT_BYTES, bad_layout_argument, name_too_long, node_filter, rect_json};
 
 const MAX_PENDING: usize = 32;
 const FRAME_TIMEOUT: Duration = Duration::from_millis(500);
@@ -187,6 +187,14 @@ pub(super) async fn query(state: &Shared, args: &Value) -> (u8, Value) {
             json!({"error_code":"BAD_ARGUMENT","message":"scene must be a non-empty string"}),
         );
     };
+    // Bounded before any refusal echoes it back.
+    if scene.len() > NAME_LIMIT_BYTES
+        || args["output"]
+            .as_str()
+            .is_some_and(|output| output.len() > NAME_LIMIT_BYTES)
+    {
+        return name_too_long();
+    }
     let output = match args.get("output") {
         None | Some(Value::Null) => None,
         Some(Value::String(output)) => Some(output.as_str()),
@@ -283,5 +291,22 @@ mod tests {
         let null = query(&state, &json!({"scene":"notes","output":null})).await;
         assert_eq!(omitted.1["error_code"], "SCENE_NOT_RENDERED");
         assert_eq!(null, omitted);
+    }
+
+    #[tokio::test]
+    async fn long_scene_or_output_names_are_refused_not_echoed() {
+        let state = Arc::new(Mutex::new(State::new()));
+        let long = "s".repeat(NAME_LIMIT_BYTES + 1);
+        for args in [
+            json!({"scene": long}),
+            json!({"scene":"notes","output": long}),
+        ] {
+            let (rc, reply) = query(&state, &args).await;
+            assert_eq!(rc, 10);
+            assert_eq!(reply["error_code"], "BAD_ARGUMENT");
+            assert!(!reply.to_string().contains(&long), "{reply}");
+        }
+        let ok = query(&state, &json!({"scene": "s".repeat(NAME_LIMIT_BYTES)})).await;
+        assert_eq!(ok.1["error_code"], "SCENE_NOT_RENDERED");
     }
 }
