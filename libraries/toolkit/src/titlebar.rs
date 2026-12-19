@@ -1009,9 +1009,11 @@ pub fn window_title_with_cue(
                 }
                 let at = Pos2::new(x, bar.center().y - caller.size().y / 2.0);
                 let clip = Rect::from_min_max(pos2(left, bar.top()), pos2(right, bar.bottom()));
-                painter
-                    .with_clip_rect(clip)
-                    .galley(at.round_to_pixels(ui.pixels_per_point()), caller, color);
+                painter.with_clip_rect(clip).galley(
+                    at.round_to_pixels(ui.pixels_per_point()),
+                    caller,
+                    color,
+                );
                 return;
             }
         }

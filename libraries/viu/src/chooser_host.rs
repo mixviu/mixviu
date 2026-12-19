@@ -24,7 +24,6 @@ fn viewport(id: &str) -> egui::ViewportId {
 type Windows = Arc<Mutex<BTreeMap<String, Arc<Mutex<Window>>>>>;
 struct Window {
     id: String,
-    title: String,
     ready: bool,
     worker: Runtime,
     view: Option<SceneView>,
@@ -88,7 +87,6 @@ impl Window {
             .join(&id);
         Ok(Self {
             id,
-            title: open.open.request.title.clone(),
             ready: open.ready,
             worker,
             view: None,
@@ -238,8 +236,8 @@ impl Window {
                 toolkit::chrome::client_side(&ctx);
             }
             crate::rich::configure_menu(&ctx, &settings, None);
-            self.frame
-                .show_with_chrome(ui, &self.title, &settings, true, true);
+            let title = self.model["window_title"].as_str().unwrap_or_default();
+            self.frame.show_with_chrome(ui, title, &settings, true, true);
             if let Some(view) = &mut self.view {
                 let slots = self
                     .frame
@@ -927,7 +925,10 @@ impl eframe::App for Shell {
             if locked.view.is_none() {
                 continue;
             }
-            let title = locked.title.clone();
+            let title = locked.model["window_title"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
             let viewport_model = &locked.model["viewport"];
             let dimensions = |key: &str, default: [f32; 2]| -> [f32; 2] {
                 viewport_model[key]
