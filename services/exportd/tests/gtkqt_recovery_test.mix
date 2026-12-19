@@ -12,7 +12,7 @@ fn check($name, $ok)
   if not $ok then raise("TEST", $name) end
   print("PASS " .. $name)
 end
-fn call($name, $command, $body = {})
+fn call($name, $command, $body = "{}")
   send $name $command body=$body timeout=10
   return {rc: $rc, v: if type($result) == "string" then json_parse($result) else $result end}
 end

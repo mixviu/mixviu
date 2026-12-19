@@ -1,30 +1,108 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $root = dirname(dirname(script_path()))
 
--- Guard all request sites, including retry branches and reads that only
--- need the write fence. The app tests cover how readers use the replies.
-fn check($path, $selectors)
-  $source = read_file(path_join($root, $path))
-  $requests = filter(lines($source), fn($line) =
-    contains($line, '"settings.get"') and contains($line, 'view:'))
-  if len($requests) != len($selectors) then
-    raise("SELECTOR", $path .. ": unexpected number of values reads")
+fn file_text($path) = read_file(path_join($root, $path))
+fn code($source) = join(map(mix_tokens($source), fn($token) = $token.text), " ")
+
+-- Follow explicit reply aliases where the file also has unrelated UI values.
+fn reads($code, $map)
+  $access = "(?:" .. $map .. ") (?:\\[ [\"']([.\\w-]+)[\"'] \\]|\\. ([\\w-]+))"
+  $hits = filter(re_find($code, $access), fn($hit) = not starts_with(slice($code, $hit.end), " = "))
+  return map($hits, fn($hit) = $hit.groups[0] ?? $hit.groups[1])
+end
+
+fn check($path, $source, $expected, $map = '\\bvalues', $keys = [], $families = [])
+  $code = code($source)
+  $sites = re_split($code, '["\x27]settings\.get["\x27]')
+  if len($sites) != $expected + 1 then
+    raise("SELECTOR", $path .. ": unexpected number of settings.get calls")
   end
-  for $i = 0 to len($requests) - 1
-    $request = replace($requests[$i], " ", "")
-    if not contains($request, "," .. $selectors[$i] .. "}") then
-      raise("SELECTOR", $path .. ": expected " .. $selectors[$i] .. " in " .. $requests[$i])
+  for $i = 1 to $expected
+    $site = $sites[$i]
+    -- Selectors on these requests are the final field of the request map.
+    $request = re_find($site, '^[^\n]*?\bview : "values" , (keys|prefix) : (\[ [^\]]*\]|\$keys|"[^"]+") \}')[0]
+    if $request == nil then raise("SELECTOR", $path .. ": missing settings.get selector") end
+    $kind = $request.groups[0]
+    $selector = $request.groups[1]
+    if $selector == '$keys' then
+      $lists = re_find($code, '\$keys = (\[ [^\]]*\])')
+      if len($lists) != 1 then raise("SELECTOR", $path .. ': expected one literal $keys list') end
+      $selector = $lists[0].groups[0]
+    end
+    $selector = json_parse($selector)
+    $needed = concat($keys, reads($site, $map))
+    for $key in $needed
+      $covered = if $kind == "keys" then contains($selector, $key) else
+        $key == $selector or starts_with($key, $selector .. ".")
+      end
+      if not $covered then raise("UNCOVERED_KEY", $path .. ": settings.get omits " .. $key) end
+    end
+    for $family in $families
+      if $kind != "prefix" or not ($family == $selector or starts_with($family, $selector .. ".")) then
+        raise("UNCOVERED_KEY", $path .. ": settings.get omits " .. $family .. ".*")
+      end
+    end
+    if len($needed) == 0 and len($families) == 0 and not ($kind == "keys" and deep_eq($selector, [])) then
+      raise("SELECTOR", $path .. ": fence-only read must use keys: []")
     end
   end
 end
 
-check("apps/term/font-job.mix", ['keys:["appearance.mono_size"]'])
-check("apps/email/accounts.mix", ['keys:["email.accounts"]',
-  'keys:["email.accounts","email.default_account"]', 'keys:["email.accounts"]'])
-check("apps/email/wire-job.mix", ['prefix:"email"'])
-check("apps/backdrop/app.mix", ['prefix:"wallpaper"'])
-check("apps/gallery/tint-job.mix", ["keys:[]", "keys:[]"])
-check("share/scenes/settings/behaviour.mix", ['keys:$keys', 'keys:$keys'])
-check("tools/p2_rehearsal.mix", ["keys:[]"])
-check("services/exportd/scripts/kde.mix", ['keys:$keys'])
-print("Settings values reads carry scoped selectors")
+$accounts = "apps/email/accounts.mix"
+check($accounts, file_text($accounts), 3)
+
+$term = "apps/term/font-job.mix"
+$pane = json_parse(file_text("libraries/design/src/text-pane.json"))
+check($term, file_text($term), 1, '\\bvalues', [$pane.size_key])
+
+$email = "apps/email/wire-job.mix"
+$mail = before(after(file_text("apps/email/wire.mix"), "fn wire_session("), "\nend")
+-- wire_session also constructs email.{mail,compose,reader,composer} keys.
+check($email, file_text($email), 1, '\\bvalues', reads(code($mail), '\$v'),
+  ["email.mail", "email.compose", "email.reader", "email.composer"])
+
+$backdrop = "apps/backdrop/app.mix"
+check($backdrop, file_text($backdrop), 1, '\$got \. body \. values',
+  reads(code(file_text("apps/backdrop/core.mix")), '\$v'), ["wallpaper.outputs"])
+
+$gallery = "apps/gallery/tint-job.mix"
+check($gallery, file_text($gallery), 2)
+
+$scene = "share/scenes/settings/behaviour.mix"
+$state = code(file_text("share/scenes/settings/state.mix"))
+-- snapshot and changes construct these four keys from their edge loops.
+check($scene, file_text($scene), 2, '\\bvalues', concat(reads($state, '\$v|values'),
+  ["shell.panels.top.thickness", "shell.panels.bottom.thickness",
+    "shell.panels.left.width_pct", "shell.panels.right.width_pct"]))
+
+$p2 = "tools/p2_rehearsal.mix"
+check($p2, file_text($p2), 1, '\$settings \. values')
+
+$kde = "services/exportd/scripts/kde.mix"
+$mapping = reads(code(file_text("services/exportd/scripts/lib/kde_map.mix")), '\$v')
+-- Reconcile supplies the resolved mode and revision from the record envelope.
+$authored = filter($mapping, fn($key) = not contains(["appearance.mode_resolved", "_revision"], $key))
+check($kde, file_text($kde), 1, '\$got \. values|\$v', concat($authored,
+  ["shell.panels.top.edge", "shell.panels.top.enabled", "shell.panels.top.gap",
+    "shell.panels.bottom.edge", "shell.panels.bottom.enabled", "shell.panels.bottom.gap"]))
+
+$startup = "engines/viud/scripts/startup.mix"
+check($startup, file_text($startup), 1, '\\bvalues',
+  reads(code(file_text("engines/viud/scripts/lib/startup.mix")), '\$values'), ["apps_startup.place"])
+
+-- Prove the coverage check rejects both index and member reads.
+for $read in ['$reply.values["missing"]', '$reply.values.missing']
+  $fixture = '$keys = ["other"]' .. "\n" ..
+    'send "settingsd" "settings.get" body={view:"values",keys:$keys}' .. "\n" .. $read
+  $rejected = false
+  try
+    check("narrowed fixture", $fixture, 1)
+  catch $message, $error
+    if $error.code != "UNCOVERED_KEY" or not ends_with($message, "omits missing") then
+      raise("TEST", $message)
+    end
+    $rejected = true
+  end
+  if not $rejected then raise("TEST", "narrowed selector accepted " .. $read) end
+end
+print("Settings selectors cover their reply consumers")
