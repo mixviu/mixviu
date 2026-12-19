@@ -2627,7 +2627,8 @@ mod idle_tests {
         // adoption of the older snapshot without another RPC.
         let mut notice = bus::BusMessage::new().with_header("command", "scenes.changed");
         notice.body = json!({"delta":true,"instance":"loader","revision":2,
-            "scenes":[{"name":"panel","diagnostic":{"message":"live error"}}]}).to_string();
+            "scenes":[{"name":"panel","diagnostic":{"message":"live error"}}]})
+        .to_string();
         scenes
             .call_with_headers_raw(
                 "noded",
@@ -2652,7 +2653,7 @@ mod idle_tests {
                 0,
                 &json!({"instance":"loader","revision":1,
                     "scenes":[{"name":"boot","diagnostic":{"message":"boot error"}}]})
-                    .to_string(),
+                .to_string(),
             )
             .await
             .unwrap();
@@ -2666,7 +2667,10 @@ mod idle_tests {
         assert!(state.lock().unwrap().errors["boot"].contains("boot error"));
         assert!(state.lock().unwrap().errors["panel"].contains("live error"));
         comp.checkpoint("shell").await;
-        assert!(requests.try_recv().is_err(), "a scene delta caused an inventory read");
+        assert!(
+            requests.try_recv().is_err(),
+            "a scene delta caused an inventory read"
+        );
         task.abort();
         forward.abort();
         scenes_forward.abort();

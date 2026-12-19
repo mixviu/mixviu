@@ -669,7 +669,10 @@ impl SceneStore {
                     entry.render_error = None;
                     let owner_update = mount.as_ref().is_some_and(|caller| {
                         entry.model_generation.is_some()
-                            && entry.owner.as_ref().is_some_and(|owner| owner.citizen == caller.owner)
+                            && entry
+                                .owner
+                                .as_ref()
+                                .is_some_and(|owner| owner.citizen == caller.owner)
                     });
                     // The managing loader gets the same diagnostics in the
                     // receipt. Sending them back as a topic event would echo

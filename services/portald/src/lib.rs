@@ -53,14 +53,8 @@ pub async fn run(
         outcomes,
     );
     let feed = tokio::spawn(async move {
-        if let Err(error) = service::run(
-            feed_binding,
-            client,
-            incoming,
-            projections,
-            feed_status,
-        )
-        .await
+        if let Err(error) =
+            service::run(feed_binding, client, incoming, projections, feed_status).await
         {
             tracing::warn!(%error, "settings source unavailable; serving last-good values");
         }

@@ -52,17 +52,26 @@ impl Diagnostics {
 
     pub(crate) fn apply(&mut self, body: &Value) {
         if self.instance == body["instance"]
-            && body["revision"].as_u64().is_some_and(|revision| revision <= self.revision)
+            && body["revision"]
+                .as_u64()
+                .is_some_and(|revision| revision <= self.revision)
         {
             return;
         }
         self.instance = body["instance"].clone();
         self.revision = body["revision"].as_u64().unwrap_or_default();
-        for name in body["removed"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for name in body["removed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
             self.rows.remove(name);
         }
         for row in body["scenes"].as_array().into_iter().flatten() {
-            let Some(name) = row["name"].as_str() else { continue };
+            let Some(name) = row["name"].as_str() else {
+                continue;
+            };
             let diagnostics = self.rows.entry(name.into()).or_default();
             for key in ["load_diagnostic", "diagnostic"] {
                 if let Some(value) = row.get(key) {

@@ -699,7 +699,8 @@ impl Bridge {
                     tokio::time::timeout(IO_TIMEOUT, async {
                         self.client.subscribe_topic("files.chosen").await?;
                         self.client.subscribe_topic(REGISTRATIONS).await
-                    }).await,
+                    })
+                    .await,
                     Ok(Ok(()))
                 )
                 && settings::native::live_generation(&self.client) == Some(generation)

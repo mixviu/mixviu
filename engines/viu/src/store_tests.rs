@@ -641,7 +641,10 @@ fn every_caller_can_patch_and_reload_managed_models_with_current_generation() {
         )
         .unwrap();
     assert!(receipt["diagnostics"].is_array());
-    assert!(summary.is_none(), "the loader already has the model receipt");
+    assert!(
+        summary.is_none(),
+        "the loader already has the model receipt"
+    );
     for other in ["scene-model-test", "peer/editor"] {
         let mut caller = mount(other, 2);
         for path in ["model", "model.caption"] {

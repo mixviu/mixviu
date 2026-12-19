@@ -146,7 +146,9 @@ async fn publish_retained(
         client.call_with_headers("noded", "topic.publish", &headers, &inner.to_wire()),
     )
     .await??;
-    reply["eligible"].as_u64().ok_or_else(|| anyhow::anyhow!("missing eligible subscriber count"))
+    reply["eligible"]
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("missing eligible subscriber count"))
 }
 
 #[cfg(test)]
