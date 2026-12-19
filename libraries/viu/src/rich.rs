@@ -963,23 +963,21 @@ pub(crate) fn draw(
                                 };
                                 ui.add_enabled(
                                     item["enabled"] == true,
-                                    button
-                                        .selected(item["checked"] == true)
-                                        .tooltip(
-                                            item["shortcut"]
-                                                .as_str()
-                                                .and_then(toolkit::keymap::parse_chord)
-                                                .map_or_else(
-                                                    || text(item, "label").to_owned(),
-                                                    |s| {
-                                                        format!(
-                                                            "{} ({})",
-                                                            text(item, "label"),
-                                                            ui.ctx().format_shortcut(&s)
-                                                        )
-                                                    },
-                                                ),
-                                        ),
+                                    button.selected(item["checked"] == true).tooltip(
+                                        item["shortcut"]
+                                            .as_str()
+                                            .and_then(toolkit::keymap::parse_chord)
+                                            .map_or_else(
+                                                || text(item, "label").to_owned(),
+                                                |s| {
+                                                    format!(
+                                                        "{} ({})",
+                                                        text(item, "label"),
+                                                        ui.ctx().format_shortcut(&s)
+                                                    )
+                                                },
+                                            ),
+                                    ),
                                 )
                             } else if let Some(icon) = item["icon"]
                                 .as_str()
@@ -1097,8 +1095,7 @@ pub(crate) fn draw(
                                 let shown =
                                     crate::elide::fit(ui, value, &font, ui.available_width());
                                 let elided = shown != value;
-                                let label =
-                                    egui::Label::new(egui::RichText::new(shown).font(font));
+                                let label = egui::Label::new(egui::RichText::new(shown).font(font));
                                 let response = ui.add(label.extend());
                                 if elided {
                                     response.with_tooltip(value);
