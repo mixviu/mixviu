@@ -161,6 +161,20 @@ impl Look {
     }
 }
 
+// Explicit sizes in a settings page are base sizes, like authored scene text.
+pub(crate) fn text_size(ui: &Ui, size: f32) -> f32 {
+    size * toolkit::ui_scale::of(ui.ctx()).text_scale as f32
+}
+
+pub(crate) fn text_font(ui: &Ui, size: f32) -> egui::FontId {
+    egui::FontId::proportional(text_size(ui, size))
+}
+
+pub(crate) fn text_height(ui: &Ui, size: f32) -> f32 {
+    let font = text_font(ui, size);
+    ui.fonts_mut(|fonts| fonts.row_height(&font))
+}
+
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -568,7 +582,8 @@ pub(crate) fn draw(
                 .layout(Layout::top_down(Align::Min)),
         );
         drawer.horizontal(|ui| {
-            let font = toolkit::fonts::bound(ui.ctx(), toolkit::fonts::heading(20.0));
+            let font =
+                toolkit::fonts::bound(ui.ctx(), toolkit::fonts::heading(text_size(ui, 20.0)));
             ui.label(
                 RichText::new(text(&value["drawer"], "title"))
                     .font(font)
@@ -638,7 +653,7 @@ pub(crate) fn draw(
                 if array(&value["search_groups"]).next().is_none() {
                     ui.label(
                         RichText::new(text(value, "search_empty"))
-                            .size(14.0)
+                            .size(text_size(ui, 14.0))
                             .color(look.text),
                     );
                 }
@@ -646,13 +661,17 @@ pub(crate) fn draw(
                     if let Some(parent) = group["parent_title"].as_str() {
                         ui.horizontal(|ui| {
                             ui.add_space(6.0);
-                            ui.label(RichText::new(parent).size(14.0).color(look.text));
+                            ui.label(
+                                RichText::new(parent)
+                                    .size(text_size(ui, 14.0))
+                                    .color(look.text),
+                            );
                         });
                     }
                     let link = ui.add(
                         egui::Label::new(
                             RichText::new(text(group, "title"))
-                                .size(14.0)
+                                .size(text_size(ui, 14.0))
                                 .color(look.text),
                         )
                         .sense(Sense::click()),
@@ -708,7 +727,7 @@ pub(crate) fn draw(
                         egui::Label::new(
                             RichText::new(text(value, "parent_title"))
                                 .color(look.text)
-                                .size(14.0),
+                                .size(text_size(ui, 14.0)),
                         )
                         .sense(Sense::click()),
                     )
@@ -729,11 +748,13 @@ pub(crate) fn draw(
         }
         let title = body.painter().layout_no_wrap(
             text(value, "title").into(),
-            toolkit::fonts::bound(body.ctx(), toolkit::fonts::heading(24.0)),
+            toolkit::fonts::bound(body.ctx(), toolkit::fonts::heading(text_size(&body, 24.0))),
             look.text,
         );
         let title_width = title.size().x;
-        let (rect, _) = body.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+        let extra_height = 24.0_f32.max(text_height(&body, 14.0));
+        let (rect, _) =
+            body.allocate_exact_size(vec2(width, 36.0_f32.max(title.size().y)), Sense::hover());
         body.painter().galley(
             pos2(rect.left(), rect.center().y - title.size().y / 2.0),
             title,
@@ -742,11 +763,7 @@ pub(crate) fn draw(
         let extras_width: f32 = array(&value["extras"])
             .map(|e| {
                 body.painter()
-                    .layout_no_wrap(
-                        text(e, "label").into(),
-                        egui::FontId::proportional(14.0),
-                        look.text,
-                    )
+                    .layout_no_wrap(text(e, "label").into(), text_font(&body, 14.0), look.text)
                     .size()
                     .x
                     + 32.0
@@ -756,7 +773,7 @@ pub(crate) fn draw(
             let slot = if title_width + look.l + extras_width <= width {
                 rect
             } else {
-                body.allocate_exact_size(vec2(width, 28.0), Sense::hover())
+                body.allocate_exact_size(vec2(width, 28.0_f32.max(extra_height)), Sense::hover())
                     .0
             };
             body.scope_builder(
@@ -778,11 +795,11 @@ pub(crate) fn draw(
                             };
                             let galley = ui.painter().layout_no_wrap(
                                 text(extra, "label").into(),
-                                egui::FontId::proportional(14.0),
+                                text_font(ui, 14.0),
                                 ink,
                             );
                             let (rect, response) = ui.allocate_exact_size(
-                                vec2(galley.size().x + 20.0, 24.0),
+                                vec2(galley.size().x + 20.0, extra_height),
                                 Sense::hover(),
                             );
                             ui.painter().galley(
@@ -840,12 +857,12 @@ pub(crate) fn draw(
                                 ui.vertical(|ui| {
                                     ui.label(
                                         RichText::new(text(&value["pending"], "title"))
-                                            .size(14.0)
+                                            .size(text_size(ui, 14.0))
                                             .color(look.text),
                                     );
                                     ui.label(
                                         RichText::new(text(&value["pending"], "description"))
-                                            .size(12.0)
+                                            .size(text_size(ui, 12.0))
                                             .color(look.text),
                                     );
                                 });
@@ -855,8 +872,13 @@ pub(crate) fn draw(
                         if index > 0 {
                             ui.add_space(look.s);
                         }
-                        let (rect, r) = ui
-                            .allocate_exact_size(vec2(width, 40.0 + 2.0 * look.s), Sense::click());
+                        let (rect, r) = ui.allocate_exact_size(
+                            vec2(
+                                width,
+                                (40.0 + 2.0 * look.s).max(2.0 + 2.0 * text_height(ui, 14.0)),
+                            ),
+                            Sense::click(),
+                        );
                         ui.painter().rect_filled(
                             rect,
                             Look::radius(look.r_s),
@@ -880,7 +902,7 @@ pub(crate) fn draw(
                             pos2(x, rect.center().y - 1.0),
                             egui::Align2::LEFT_BOTTOM,
                             text(p, "title"),
-                            egui::FontId::proportional(14.0),
+                            text_font(ui, 14.0),
                             look.text,
                         );
                         if !text(p, "description").is_empty() {
@@ -888,7 +910,7 @@ pub(crate) fn draw(
                                 pos2(x, rect.center().y + 1.0),
                                 egui::Align2::LEFT_TOP,
                                 text(p, "description"),
-                                egui::FontId::proportional(12.0),
+                                text_font(ui, 12.0),
                                 look.text,
                             );
                         }
@@ -1034,10 +1056,13 @@ fn cards(
         if let Some(title) = section["title"].as_str() {
             let galley = ui.painter().layout_no_wrap(
                 title.into(),
-                toolkit::fonts::bound(ui.ctx(), toolkit::fonts::heading(14.0)),
+                toolkit::fonts::bound(ui.ctx(), toolkit::fonts::heading(text_size(ui, 14.0))),
                 look.text,
             );
-            let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x, 21.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(
+                vec2(galley.size().x, 21.0_f32.max(galley.size().y)),
+                Sense::hover(),
+            );
             ui.painter().galley(
                 pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
                 galley,
@@ -1130,7 +1155,11 @@ fn browser_notice(ui: &mut Ui, look: &Look, notice: &str) {
             16.0,
             look.warning,
         ));
-        ui.label(RichText::new(notice).size(12.0).color(look.text));
+        ui.label(
+            RichText::new(notice)
+                .size(text_size(ui, 12.0))
+                .color(look.text),
+        );
     });
     ui.add_space(look.xs);
 }
@@ -1142,12 +1171,8 @@ struct Labels {
 impl Labels {
     fn new(ui: &Ui, row: &Value, look: &Look, width: f32) -> Self {
         let lay = |s: &str, size, width: f32| {
-            ui.painter().layout(
-                s.into(),
-                egui::FontId::proportional(size),
-                look.text,
-                width.max(1.0),
-            )
+            ui.painter()
+                .layout(s.into(), text_font(ui, size), look.text, width.max(1.0))
         };
         Self {
             title: lay(text(row, "title"), 14.0, width),
@@ -1199,16 +1224,18 @@ fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32, look: &Look
     }
 }
 fn standard_button(ui: &mut Ui, text: &str, look: &Look) -> Response {
-    let height = match look.density {
+    let height: f32 = match look.density {
         Density::Compact => 24.0,
         Density::Standard => 32.0,
         Density::Spacious => 48.0,
     };
-    let galley =
-        ui.painter()
-            .layout_no_wrap(text.into(), egui::FontId::proportional(14.0), look.text);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(galley.size().x + 24.0, height), Sense::click());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.into(), text_font(ui, 14.0), look.text);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(galley.size().x + 24.0, height.max(galley.size().y)),
+        Sense::click(),
+    );
     let fill = if !ui.is_enabled() {
         look.button.gamma_multiply(0.5)
     } else if response.hovered() {
@@ -1269,7 +1296,7 @@ fn radio_rows(
                     if text(choice, "description").is_empty() {
                         ui.label(
                             RichText::new(text(choice, "label"))
-                                .size(14.0)
+                                .size(text_size(ui, 14.0))
                                 .color(look.text),
                         );
                     } else {
@@ -1277,13 +1304,17 @@ fn radio_rows(
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label(
                                 RichText::new(text(choice, "label"))
-                                    .size(14.0)
+                                    .size(text_size(ui, 14.0))
                                     .color(look.text),
                             );
                             if let Some(description) =
                                 choice["description"].as_str().filter(|s| !s.is_empty())
                             {
-                                ui.label(RichText::new(description).size(12.0).color(look.text));
+                                ui.label(
+                                    RichText::new(description)
+                                        .size(text_size(ui, 12.0))
+                                        .color(look.text),
+                                );
                             }
                         });
                     }
@@ -1354,7 +1385,7 @@ fn draw_row(
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new(text(row, "title"))
-                            .size(14.0)
+                            .size(text_size(ui, 14.0))
                             .color(look.text),
                     );
                 });
@@ -1471,8 +1502,13 @@ fn draw_control(
         "previews" => {
             let gap = (look.xl * 3.0).min(ui.available_width() * 0.1);
             let width = 191.0_f32.min((ui.available_width() - gap) / 2.0).max(1.0);
-            let (area, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 130.0), Sense::hover());
+            let (area, _) = ui.allocate_exact_size(
+                vec2(
+                    ui.available_width(),
+                    100.0 + 30.0_f32.max(8.0 + text_height(ui, 14.0)),
+                ),
+                Sense::hover(),
+            );
             let left = area.center().x - width - gap / 2.0;
             for (index, choice) in array(&row["choices"]).enumerate() {
                 let dark = choice["value"] == "dark";
@@ -1517,7 +1553,7 @@ fn draw_control(
                     pos2(rect.center().x, rect.bottom() + 8.0),
                     egui::Align2::CENTER_TOP,
                     text(choice, "label"),
-                    egui::FontId::proportional(14.0),
+                    text_font(ui, 14.0),
                     look.text,
                 );
                 r.widget_info(|| {
@@ -1624,12 +1660,12 @@ fn draw_control(
             };
             let columns = count("layout", "columns", 2);
             let rows = count("column", "rows", 3);
-            let height = length("item", "height", 28.0);
+            let font_size = length("name", "size", 12.0);
+            let height = length("item", "height", 28.0).max(text_height(ui, font_size));
             let padding = length("item", "padding", 5.0);
             let radius = length("item", "radius", 6.0);
             let gap = length("layout", "gap", 6.0);
             let row_gap = length("column", "gap", 4.0);
-            let font_size = length("name", "size", 12.0);
             let outline = length("item", "outline_width", 1.0);
             let theme = crate::appearance::session_theme(ui.ctx());
             let (raised, accent) =
@@ -1676,7 +1712,7 @@ fn draw_control(
                                 pos2(rect.left() + padding + chip_width + gap, rect.center().y),
                                 egui::Align2::LEFT_CENTER,
                                 text(choice, "label"),
-                                egui::FontId::proportional(font_size),
+                                text_font(ui, font_size),
                                 look.text,
                             );
                             if selected {
@@ -1712,11 +1748,14 @@ fn draw_control(
                     let selected = choice["value"] == row["value"];
                     let galley = ui.painter().layout_no_wrap(
                         text(choice, "label").into(),
-                        egui::FontId::proportional(13.0),
+                        text_font(ui, 13.0),
                         look.text,
                     );
                     let (rect, r) = ui.allocate_exact_size(
-                        vec2((galley.size().x + 40.0).min(ui.max_rect().width()), 28.0),
+                        vec2(
+                            (galley.size().x + 40.0).min(ui.max_rect().width()),
+                            28.0_f32.max(galley.size().y),
+                        ),
                         Sense::click(),
                     );
                     ui.painter().rect_filled(
@@ -1775,15 +1814,16 @@ fn draw_control(
             });
         }
         "choice" if row["presentation"] == "segmented" => {
+            let height = 32.0_f32.max(text_height(ui, 14.0));
             let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
             ui.painter()
                 .rect_filled(rect, Look::radius(look.r_xl), look.field);
             let each = rect.width() / array(&row["choices"]).count().max(1) as f32;
             for (index, choice) in array(&row["choices"]).enumerate() {
                 let r = Rect::from_min_size(
                     pos2(rect.left() + each * index as f32, rect.top()),
-                    vec2(each, 32.0),
+                    vec2(each, height),
                 );
                 let response = ui.interact(r, ui.scope_id().with((id, key, index)), Sense::click());
                 let selected = choice["value"] == row["value"];
@@ -1803,7 +1843,7 @@ fn draw_control(
                     r.center(),
                     egui::Align2::CENTER_CENTER,
                     title,
-                    egui::FontId::proportional(14.0),
+                    text_font(ui, 14.0),
                     look.text,
                 );
                 response.widget_info(|| {
@@ -1876,7 +1916,7 @@ fn draw_control(
             );
             ui.label(
                 RichText::new(value.to_string())
-                    .size(14.0)
+                    .size(text_size(ui, 14.0))
                     .color(look.value),
             );
             let minus = cosmic_icon_button(
@@ -1968,7 +2008,10 @@ fn draw_control(
                 + trailing
                 + pad;
             let (rect, r) = ui.allocate_exact_size(
-                vec2(width, chrome.style.field_height as f32),
+                vec2(
+                    width,
+                    (chrome.style.field_height as f32).max(text_height(ui, 14.0)),
+                ),
                 Sense::click(),
             );
             if r.hovered() {
@@ -1991,7 +2034,7 @@ fn draw_control(
                 pos2(rect.right() - trailing, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
                 current,
-                egui::FontId::proportional(14.0),
+                text_font(ui, 14.0),
                 ink,
             );
             if r.has_focus() && r.enabled() {
@@ -2033,7 +2076,7 @@ fn draw_control(
             ));
             ui.label(
                 RichText::new(text(row, "display_value"))
-                    .size(14.0)
+                    .size(text_size(ui, 14.0))
                     .color(look.value),
             );
         }
@@ -2062,7 +2105,7 @@ fn draw_control(
                     pos2(rect.right() - 20.0, rect.center().y),
                     egui::Align2::RIGHT_CENTER,
                     text(row, "auto_label"),
-                    egui::FontId::proportional(14.0),
+                    text_font(ui, 14.0),
                     look.value,
                 );
             } else {
@@ -2359,7 +2402,7 @@ fn draw_inline_row(
                                             rect.left_center() + vec2(look.m, 0.0),
                                             egui::Align2::LEFT_CENTER,
                                             text(choice, "label"),
-                                            egui::FontId::proportional(14.0),
+                                            text_font(ui, 14.0),
                                             look.text,
                                         );
                                         if selected {
@@ -2828,7 +2871,7 @@ fn append_list(
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.label(
                                         RichText::new(text(row, "more_label"))
-                                            .size(14.0)
+                                            .size(text_size(ui, 14.0))
                                             .color(look.text),
                                     );
                                 });
@@ -2859,7 +2902,7 @@ fn append_list(
                         ui.set_min_height(32.0);
                         ui.label(
                             RichText::new(text(row, "empty_label"))
-                                .size(14.0)
+                                .size(text_size(ui, 14.0))
                                 .color(look.text),
                         );
                     });
@@ -2890,7 +2933,7 @@ fn append_list(
                     rect.left_center() + vec2(look.m + indent, 0.0),
                     egui::Align2::LEFT_CENTER,
                     text(choice, "label"),
-                    egui::FontId::proportional(14.0),
+                    text_font(ui, 14.0),
                     look.text,
                 );
                 let have = array(&row["value"]).any(|v| v == &choice["value"]);
@@ -3148,7 +3191,7 @@ fn draw_ordered(
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 ui.label(
                                     RichText::new(text(item, "label"))
-                                        .size(14.0)
+                                        .size(text_size(ui, 14.0))
                                         .color(look.text),
                                 );
                             });
@@ -3181,7 +3224,7 @@ fn cosmic_slider(
     // label, whichever way the row lays it out.
     let rtl = ui.layout().prefer_right_to_left();
     let text = |ui: &mut Ui, s: String| {
-        ui.label(RichText::new(s).size(14.0).color(look.text));
+        ui.label(RichText::new(s).size(text_size(ui, 14.0)).color(look.text));
     };
     let value_text = show_value.then(|| format!("{shown:.0}"));
     if rtl {
@@ -3242,11 +3285,7 @@ fn cosmic_slider(
 
 fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
     ui.painter()
-        .layout_no_wrap(
-            text.to_owned(),
-            egui::FontId::proportional(size),
-            Color32::WHITE,
-        )
+        .layout_no_wrap(text.to_owned(), text_font(ui, size), Color32::WHITE)
         .size()
         .x
 }
@@ -3268,8 +3307,13 @@ fn images(
         .min((ui.available_width() - gap * (count - 1.0)) / count)
         .max(1.0);
     let total = cell * count + gap * (count - 1.0);
-    let (area, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), 100.0 + 30.0), Sense::hover());
+    let (area, _) = ui.allocate_exact_size(
+        vec2(
+            ui.available_width(),
+            100.0 + 30.0_f32.max(8.0 + text_height(ui, 14.0)),
+        ),
+        Sense::hover(),
+    );
     let left = area.center().x - total / 2.0;
     for (i, option) in options.iter().enumerate() {
         let selected = option["value"] == row["value"];
@@ -3320,7 +3364,7 @@ fn images(
             pos2(rect.center().x, rect.max.y + 8.0),
             egui::Align2::CENTER_TOP,
             &text,
-            egui::FontId::proportional(14.0),
+            text_font(ui, 14.0),
             look.text,
         );
     }
@@ -3370,7 +3414,7 @@ fn colour_editor(ui: &mut Ui, id: &str, row: &Value, look: &Look, events: &mut V
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(text(row, "hex_label"))
-                .size(12.0)
+                .size(text_size(ui, 12.0))
                 .color(look.text),
         );
         let edit = ui.add(toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id));
@@ -3438,7 +3482,7 @@ fn colour_adder(ui: &mut Ui, id: &str, row: &Value, look: &Look, events: &mut Ve
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(text(row, "hex_label"))
-                .size(12.0)
+                .size(text_size(ui, 12.0))
                 .color(look.text),
         );
         let r = ui.add(toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id));

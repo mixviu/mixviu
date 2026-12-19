@@ -122,6 +122,82 @@ fn browser_actions_are_admitted_through_the_public_widget_boundary() {
 }
 
 #[test]
+fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
+    let browser = Widget::new(
+        "browser",
+        "settings-browser",
+        "",
+        json!({
+            "title": "Appearance",
+            "pages": [],
+            "sections": [{"title": "Colours", "rows": [{
+                "id": "contrast", "title": "Contrast", "kind": "choice",
+                "presentation": "dropdown", "description": "Stronger outlines",
+                "value": "normal", "choices": [{"value": "normal", "label": "Normal"}]
+            }]}],
+            "drawer": {"title": "Advanced", "sections": []}
+        }),
+    );
+    let source = format!(
+        "---\nscene: 1\nname: settings\ncitizen: test\n---\n```mix\n{}\n```\n",
+        json!({"root":{"widget":"column","children":["browser"]},"browser":{"widget":"control","definition":browser.encode()}})
+    );
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = egui::Context::default();
+    let labels = [
+        "Appearance",
+        "Colours",
+        "Contrast",
+        "Stronger outlines",
+        "Normal",
+        "Advanced",
+    ];
+    let mut heights_at = |text_scale| {
+        let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+            text_scale,
+            ..Default::default()
+        });
+        viu::appearance::install_theme(&ctx, &theme).unwrap();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        );
+        let heights = labels.map(|label| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.galley.size().y)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing laid-out label {label}"))
+        });
+        output.drop_without_applying_deltas();
+        heights
+    };
+    let baseline = heights_at(1.0);
+    let larger = heights_at(1.25);
+    for ((label, baseline), larger) in labels.into_iter().zip(baseline).zip(larger) {
+        // egui rounds line heights to the pixel grid.
+        assert!(
+            (larger - baseline * 1.25).abs() <= 2.0 && larger > baseline,
+            "{label}: {baseline} -> {larger}"
+        );
+    }
+    assert_eq!(heights_at(1.0), baseline);
+}
+
+#[test]
 fn passive_numeric_redraws_never_publish_rounded_or_clamped_settings() {
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
