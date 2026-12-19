@@ -13,6 +13,29 @@ use std::collections::{BTreeMap, BTreeSet};
 /// and of legacy template row expansion. Refuse before changing live state.
 pub const MAX_MODEL_BYTES: usize = 8 * 1024 * 1024;
 
+/// One readable line for a refused model update: the first error's own
+/// message (else the first warning's), cut to its first line, and how many
+/// more diagnostics there were.
+fn model_refused(diagnostics: &[scene::Diagnostic]) -> String {
+    let Some(first) = diagnostics
+        .iter()
+        .find(|d| d.severity == scene::Severity::Error)
+        .or_else(|| diagnostics.first())
+    else {
+        return "Display update refused".into();
+    };
+    let message = first
+        .message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    match diagnostics.len() - 1 {
+        0 => format!("Display update refused: {message}"),
+        more => format!("Display update refused: {message} (and {more} more)"),
+    }
+}
+
 fn model_dependency_changed(deps: &BTreeSet<String>, before: &Value, after: &Value) -> bool {
     deps.iter().any(|dep| {
         dep.strip_prefix("model.")
@@ -60,6 +83,7 @@ pub struct SceneView {
     painted: PaintedGalleys,
     frame_palette: u64,
     collect_widget_rects: bool,
+    layout: Option<crate::scene_layout::Geometry>,
     widget_rects: Vec<crate::widget_rects::WidgetRect>,
     frame: Option<Box<SceneView>>,
     regions: BTreeMap<String, egui::Rect>,
@@ -80,6 +104,9 @@ pub struct SceneView {
     font_families: Option<BTreeSet<String>>,
     slots: BTreeMap<String, egui::Rect>,
     overlays: BTreeSet<String>,
+    /// The diagnostics of the last refused model, so an identical repeat
+    /// (a feed resending the same bad model) does not flood the log.
+    last_refused: Option<Vec<scene::Diagnostic>>,
     #[cfg(test)]
     evaluated_last_apply: usize,
     #[cfg(test)]
@@ -186,12 +213,14 @@ impl SceneView {
             geometry: BTreeMap::new(),
             widget_rects: Vec::new(),
             collect_widget_rects: false,
+            layout: None,
             widgets: Widgets::default(),
             focus_error: None,
             shown_revision: None,
             font_families: None,
             slots: BTreeMap::new(),
             overlays: BTreeSet::new(),
+            last_refused: None,
             #[cfg(test)]
             evaluated_last_apply: 0,
             #[cfg(test)]
@@ -435,7 +464,10 @@ impl SceneView {
                 crate::app_host::test_support::thread_cpu(),
             )
         });
-        let model_bytes = validate_model_budget(&model)?;
+        // A budget refusal is a different refusal: the next diagnostic one
+        // warns again.
+        let model_bytes =
+            validate_model_budget(&model).inspect_err(|_| self.last_refused = None)?;
         #[cfg(feature = "test-support")]
         let validated = probe.map(|_| {
             (
@@ -475,8 +507,18 @@ impl SceneView {
             self.evaluated_last_apply = evaluated.evaluated.len();
         }
         if !evaluated.diagnostics.is_empty() {
-            return Err(format!("{:?}", evaluated.diagnostics));
+            // The detail goes to the log; whoever shows the error (an app's
+            // status bar, a Bus reply) gets one readable line, never a Rust
+            // Debug dump (ced status bar, desk7 2026-12-16).
+            if self.last_refused.as_ref() == Some(&evaluated.diagnostics) {
+                tracing::debug!("scene model refused again, same diagnostics");
+            } else {
+                tracing::warn!(diagnostics = ?evaluated.diagnostics, "scene model refused");
+                self.last_refused = Some(evaluated.diagnostics.clone());
+            }
+            return Err(model_refused(&evaluated.diagnostics));
         }
+        self.last_refused = None;
         let candidate = evaluated.tree;
         #[cfg(feature = "test-support")]
         let diffed = probe.map(|_| {
@@ -557,6 +599,21 @@ impl SceneView {
 
     pub(crate) fn app_key_focus(&self) -> bool {
         self.tree.key_focus == scene::KeyFocus::App
+    }
+
+    pub(crate) fn request_scene_layout(&mut self) {
+        self.layout = Some(Default::default());
+    }
+
+    pub(crate) fn take_scene_layout(
+        &mut self,
+    ) -> Option<(String, u64, crate::scene_layout::Geometry)> {
+        let mut geometry = self.layout.take()?;
+        if !self.current_revision_drawn() {
+            return None;
+        }
+        geometry.complete(&self.tree, &self.lists);
+        Some((self.tree.name.clone(), self.revision, geometry))
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
@@ -1995,15 +2052,44 @@ impl SceneView {
                 });
             });
         }
+        let bounds = if node.family == "dock" {
+            allocated
+        } else {
+            response.rect
+        };
         if node.family != "control" {
-            self.geometry.insert(
-                key,
-                if node.family == "dock" {
-                    allocated
-                } else {
-                    response.rect
-                },
-            );
+            self.geometry.insert(key, bounds);
+        }
+        if let Some(layout) = &mut self.layout
+            && !ui.is_sizing_pass()
+        {
+            let bounds = if node.family == "control" {
+                node.ports
+                    .get("definition")
+                    .and_then(|definition| definition["id"].as_str())
+                    .and_then(|id| self.widgets.geometry.get(id))
+                    .copied()
+                    .unwrap_or(bounds)
+            } else {
+                bounds
+            };
+            let rect = ui
+                .ctx()
+                .layer_transform_to_global(ui.layer_id())
+                .unwrap_or_default()
+                .mul_rect(bounds.intersect(ui.clip_rect()));
+            if let Some((list_id, list, item)) = route {
+                if let Some(item) = item["id"].as_str() {
+                    // Include the template root in the row node map and use
+                    // its painted box as the enclosing row.
+                    if text(list, "row") == id {
+                        layout.row_node(list_id, item, id, true, rect);
+                    }
+                    layout.row_node(list_id, item, id, false, rect);
+                }
+            } else {
+                layout.node(id, rect);
+            }
         }
         // Template instances do not have a unique scene id. Internal control
         // children likewise have no scene node and are deliberately omitted.
@@ -3400,6 +3486,49 @@ fn scene_button(node: &Node, key: &str) -> Widget {
         "motion": node.ports.get("motion") != Some(&Value::Bool(false)),
         "enabled": node.ports.get("enabled") != Some(&Value::Bool(false)),
     }))
+}
+
+#[cfg(test)]
+mod model_refused_tests {
+    use super::*;
+
+    fn diagnostic(message: &str) -> scene::Diagnostic {
+        scene::Diagnostic {
+            severity: scene::Severity::Warning,
+            code: "binding-type".into(),
+            line: 7,
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn refused_model_reads_as_one_line_not_a_debug_dump() {
+        let one = model_refused(&[diagnostic(
+            "binding evaluation failed for body.divider: binding-type",
+        )]);
+        assert_eq!(
+            one,
+            "Display update refused: binding evaluation failed for body.divider: binding-type"
+        );
+        assert!(!one.contains("Diagnostic {") && !one.contains("severity"));
+        let three = model_refused(&[diagnostic("a"), diagnostic("b"), diagnostic("c")]);
+        assert_eq!(three, "Display update refused: a (and 2 more)");
+        assert_eq!(model_refused(&[]), "Display update refused");
+    }
+
+    #[test]
+    fn refused_model_leads_with_the_error_and_one_line() {
+        let mut error = diagnostic("unknown binding\n  at body.price");
+        error.severity = scene::Severity::Error;
+        assert_eq!(
+            model_refused(&[diagnostic("old binding syntax"), error]),
+            "Display update refused: unknown binding (and 1 more)"
+        );
+        assert_eq!(
+            model_refused(&[diagnostic("\n  bad value\nmore")]),
+            "Display update refused: bad value"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -31,8 +31,8 @@ fn framed($s)
   -- installs the look from the previous theme_values and stays one change behind.
   $own={}
   for $k in keys($s.values) if starts_with($k,"apps.prefs.") then $own[$k]=$s.values[$k] end end
-  $model.theme_refresh_key=[$model.theme_choice,$look.shown($s.look),$s.look.custom_source,$s.values["appearance.font_weight"],$s.values["appearance.font_size"],$s.values["state.appearance.mode_override"],$s.values["state.appearance.daylight"],$own]
   $model.theme_values=$look.preview_values($s)
+  $model.theme_refresh_key=[$model.theme_choice,$look.shown($s.look),$model.theme_values["appearance.mode"],$s.look.custom_source,$s.values["appearance.font_weight"],$s.values["appearance.font_size"],$s.values["state.appearance.mode_override"],$s.values["state.appearance.daylight"],$own]
   $model.macros_open=$s.ui.macros_open
   $model.shortcuts=$actions.shortcuts($s)
   $model.window_close=$s.quitting and not $s.busy and not $s.release_busy and $s.notes_owner==nil and $s.look.job==nil and $s.email.task==nil and len(keys($s.queue_changes))==0
@@ -123,5 +123,5 @@ fn model($s)
 end
 
 fn info($s)
-  return {schema:"prefs.v1",app_id:"dev.mix.prefs",version:"0.1.2",pid:pid(),connected:$s.connected,releases:$s.releases,busy:$s.release_busy or $s.notes_owner!=nil or $s.look.job!=nil or $s.email.task!=nil or len($s.show_tokens ?? [])>0,working:$s.release_op ?? nil,uncertain:$s.release_uncertain ?? nil,status:$s.status,failed:$s.failed ?? false,release_status:$s.release_status,release_failed:$s.release_failed,apps:$s.apps,notes:$s.notes,notes_error:$s.notes_error,appearance:$look.view($s),gallery:$gallery.view($s),email:$email.view($s),section:$s.ui.section,category:$nav.section($s.ui.section).category,theme:$actions.theme_view($s),ui:$s.ui,nav:$s.nav,store:$pages.store_view($s)}
+  return {schema:"prefs.v1",app_id:"mix.prefs",version:"0.1.2",pid:pid(),connected:$s.connected,releases:$s.releases,busy:$s.release_busy or $s.notes_owner!=nil or $s.look.job!=nil or $s.email.task!=nil or len($s.show_tokens ?? [])>0,working:$s.release_op ?? nil,uncertain:$s.release_uncertain ?? nil,status:$s.status,failed:$s.failed ?? false,release_status:$s.release_status,release_failed:$s.release_failed,apps:$s.apps,notes:$s.notes,notes_error:$s.notes_error,appearance:$look.view($s),gallery:$gallery.view($s),email:$email.view($s),section:$s.ui.section,category:$nav.section($s.ui.section).category,theme:$actions.theme_view($s),ui:$s.ui,nav:$s.nav,store:$pages.store_view($s)}
 end

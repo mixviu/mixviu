@@ -55,6 +55,33 @@ fn a_held_side_panel_counts_the_top_bar_once() {
 }
 
 #[test]
+fn every_side_page_starts_under_the_top_bar() {
+    // An ordinary page (no hold, not notes) shares the notes frame, so
+    // switching pages never moves the panel top (lookdiff --pair panel).
+    for (mode, top_margin) in [(PanelMode::Docked, 0), (PanelMode::Pinned, 40)] {
+        let mut state = with_top_bar(mode);
+        for edge in [edges::Edge::Left, edges::Edge::Right] {
+            let side = state.panel("o", edge.as_str());
+            side.restore_thickness(52.0).unwrap();
+            let snapshot = side.snapshot();
+            let plain = state
+                .panel_layout_for("o", edge, &snapshot, true, false)
+                .margin;
+            let notes = state
+                .panel_layout_for("o", edge, &snapshot, true, true)
+                .margin;
+            // Same top and bottom for every page: no jump when switching.
+            assert_eq!(
+                (plain.0, notes.0),
+                (top_margin, top_margin),
+                "{mode:?} {edge:?}"
+            );
+            assert_eq!(plain.2, notes.2, "{mode:?} {edge:?} bottom");
+        }
+    }
+}
+
+#[test]
 fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
     for scale in [1.0, 1.25, 2.5] {
         for edge in ["bottom", "top"] {
@@ -76,6 +103,7 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
                 views: BTreeMap::new(),
                 last: BTreeMap::new(),
                 cold: false,
+                surface_origins: BTreeMap::new(),
                 cold_frame: false,
             };
             panel.presentation(

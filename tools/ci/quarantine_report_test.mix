@@ -37,7 +37,7 @@ try
   for $selection in [["--test", "fixture"], ["--test=fixture"], [], ["-p", "fixture"], ["--workspace"], ["--all-targets"], ["--tests"], ["--lib", "--all-targets"], ["--test", "fixture", "--tests"]]
     $narrow = split($selection[0] ?? "", "=")[0] == "--test" and not contains($selection, "--tests")
     $r = run_argv(concat([$mix, $dir .. "/test_pool.mix", "--jobs", "1", "--", "--locked"], $selection),
-      {cwd: $repo, timeout: 20, stderr: "stdout", env: {PATH: $repo .. "/bin:" .. env("PATH"), TEST_POOL_RETRY_REPORT: ""}})
+      {cwd: $repo, timeout: 20, stderr: "stdout", env: {TEST_POOL_CHANGED_PATHS_FILE: "", PATH: $repo .. "/bin:" .. env("PATH"), TEST_POOL_RETRY_REPORT: ""}})
     check($r.ok == $narrow, "serial selection status: " .. json_encode($selection) .. ": " .. $r.stdout)
     check(contains($r.stdout, "stale matches no test binary") == not $narrow, "serial stale diagnostic")
     check(contains($r.stdout, "::warning::tools/ci/serial-tests.conf.mix: serial target omitted by explicit selection: fixture/stale") == $narrow, "serial omission warning")
@@ -85,7 +85,7 @@ try
   for $case in ["target", "record"]
     $out = if $case == "record" then $repo .. "/bad.jsonl" else $temp .. "/bad.jsonl" end
     $r = run_argv([$mix, $dir .. "/test_pool.mix", "--quarantine-out", $out, "--", "--lib"],
-      {cwd: $repo, timeout: 20, stderr: "stdout", env: {PATH: $repo .. "/bin:" .. env("PATH"),
+      {cwd: $repo, timeout: 20, stderr: "stdout", env: {TEST_POOL_RETRY_REPORT: "", TEST_POOL_CHANGED_PATHS_FILE: "", PATH: $repo .. "/bin:" .. env("PATH"),
         FIXTURE_TARGET: (if $case == "target" then $temp else $repo .. "/target" end)}})
     check(not $r.ok, "unsafe " .. $case .. " path accepted")
     check(contains($r.stdout, (if $case == "target" then "target_directory must be under" else "record path must be outside" end)), "wrong path refusal")
@@ -93,19 +93,19 @@ try
   end
   run_argv_must(["ln", "-s", $temp, $repo .. "/escaped-target"])
   $r = run_argv([$mix, $dir .. "/test_pool.mix", "--quarantine-out", $temp .. "/escaped.jsonl", "--", "--lib"],
-    {cwd: $repo, timeout: 20, stderr: "stdout", env: {PATH: $repo .. "/bin:" .. env("PATH"), FIXTURE_TARGET: $repo .. "/escaped-target/new-target"}})
+    {cwd: $repo, timeout: 20, stderr: "stdout", env: {TEST_POOL_RETRY_REPORT: "", TEST_POOL_CHANGED_PATHS_FILE: "", PATH: $repo .. "/bin:" .. env("PATH"), FIXTURE_TARGET: $repo .. "/escaped-target/new-target"}})
   check(not $r.ok and contains($r.stdout, "target_directory must be under"), "symlink target escape accepted")
   check(not exists($temp .. "/new-target"), "target escape wrote before validation")
   mkdir($temp .. "/defaults")
   write_file($repo .. "/tools/ci/quarantine.conf.mix", data_encode({entries: []}))
   $out = $temp .. "/zero.jsonl"
   $r = run_argv([$mix, $dir .. "/test_pool.mix", "--quarantine-out", $out, "--", "--lib"],
-    {cwd: $repo, timeout: 20, stderr: "stdout", env: {PATH: $repo .. "/bin:" .. env("PATH"), FIXTURE_NO_BINARIES: "1"}})
+    {cwd: $repo, timeout: 20, stderr: "stdout", env: {TEST_POOL_RETRY_REPORT: "", TEST_POOL_CHANGED_PATHS_FILE: "", PATH: $repo .. "/bin:" .. env("PATH"), FIXTURE_NO_BINARIES: "1"}})
   check(not $r.ok and contains($r.stdout, "refusing to pass an empty selection"), "zero binaries did not refuse empty selection: " .. $r.stdout)
   check(not exists($out), "empty selection published records")
   write_file($repo .. "/tools/ci/quarantine.conf.mix", data_encode({entries: [$entry]}))
   $r = run_argv([$mix, $dir .. "/test_pool.mix", "--", "--lib"],
-    {cwd: $repo, timeout: 20, stderr: "stdout", env: {PATH: $repo .. "/bin:" .. env("PATH"), TMPDIR: $temp .. "/defaults"}})
+    {cwd: $repo, timeout: 20, stderr: "stdout", env: {TEST_POOL_RETRY_REPORT: "", TEST_POOL_CHANGED_PATHS_FILE: "", PATH: $repo .. "/bin:" .. env("PATH"), TMPDIR: $temp .. "/defaults"}})
   check($r.ok, "default private output failed")
   check(not re_match($r.stdout, "(?m)^test_pool: quarantine records:"), "pool advertised default records")
   check(contains($r.stdout, "GATE_QUARANTINE "), "default run did not print records")
@@ -132,7 +132,7 @@ try
   for $destination in ["..", $temp .. "/.", $temp .. "/..", $temp .. "/", $temp, "/proc/quarantine-records.jsonl"]
     write_file($temp .. "/calls", "")
     $r = run_argv([$mix, $dir .. "/test_pool.mix", "--quarantine-out", $destination, "--", "--lib"],
-      {cwd: $repo, timeout: 20, stderr: "stdout", env: {PATH: $repo .. "/bin:" .. env("PATH"), FIXTURE_CALLS: $temp .. "/calls"}})
+      {cwd: $repo, timeout: 20, stderr: "stdout", env: {TEST_POOL_RETRY_REPORT: "", TEST_POOL_CHANGED_PATHS_FILE: "", PATH: $repo .. "/bin:" .. env("PATH"), FIXTURE_CALLS: $temp .. "/calls"}})
     check(not $r.ok and contains($r.stdout, "quarantine: record"), "bad record destination accepted: " .. $r.stdout)
     if $destination == ".." then
       check(contains($r.stdout, "record basename must name a file"), "basename refusal reason masked: " .. $r.stdout)
@@ -146,7 +146,7 @@ try
   write_file($repo .. "/bin/cargo", "#!" .. $mix .. "\nprint(\"fake cargo step\")\nexit(0)\n")
   mkdir($temp .. "/gate-temp")
   $r = run_argv([$mix, realpath($dir .. "/../cutover_gate.mix"), "gate"],
-    {cwd: $repo, timeout: 10, stderr: "stdout", env: {PATH: $repo .. "/bin:" .. env("PATH"), TMPDIR: $temp .. "/gate-temp"}})
+    {cwd: $repo, timeout: 10, stderr: "stdout", env: {TEST_POOL_RETRY_REPORT: "", TEST_POOL_CHANGED_PATHS_FILE: "", PATH: $repo .. "/bin:" .. env("PATH"), TMPDIR: $temp .. "/gate-temp"}})
   check($r.exit_code == 1, "aborted gate did not exit 1: " .. $r.stdout)
   check(contains($r.stdout, "fake cargo step"), "gate did not reach checks")
   for $prefix in ["TEST_TOTALS ", "GATE_QUARANTINE_RECORDS ", "GATE_FAILED "]
@@ -170,7 +170,7 @@ try
       'if contains(args(), "tree") then' .. "\n" ..
       (if $truncated then 'for $i = 1 to 20 print("ordinary dependency v1.0") end' else 'print("viud v1.0")' end) .. "\nend\n")
     $r = run_argv([$mix, $repo .. "/tools/cutover_gate.mix", "gate"],
-      {cwd: $repo, timeout: 10, stderr: "stdout", env: {PATH: $repo .. "/bin:" .. env("PATH"), TMPDIR: $temp .. "/gate-temp"}})
+      {cwd: $repo, timeout: 10, stderr: "stdout", env: {TEST_POOL_RETRY_REPORT: "", TEST_POOL_CHANGED_PATHS_FILE: "", PATH: $repo .. "/bin:" .. env("PATH"), TMPDIR: $temp .. "/gate-temp"}})
     check(contains($r.stdout, "VIUD_EGUI_MATCH_LINES=0"), "gate did not reach egui tree check: " .. $r.stdout)
     check(contains($r.stdout, "viud egui tree check output truncated") == $truncated, "wrong tree truncation verdict: " .. $r.stdout)
   end

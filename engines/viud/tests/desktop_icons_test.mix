@@ -228,7 +228,7 @@ try
 
   -- The live MixViu app aliases.
   for each $app in ["term", "ced", "dopus", "cap", "screenshot", "scene-editor", "workshop", "prefs", "media", "backdrop"]
-    $name = "dev.mix." .. $app .. "-symbolic"
+    $name = "mix." .. $app .. "-symbolic"
     check(contains($aliases, $name), "the live app " .. $app .. " has no alias in the manifest")
     check(hit_of($name, 32) != nil, "the live app " .. $app .. " icon does not resolve")
   end
@@ -262,7 +262,7 @@ try
   end
 
   -- 6. Drift in an installed output is detected, and a plain install repairs it.
-  $drifted = out_path("apps", "dev.mix.term-symbolic")
+  $drifted = out_path("apps", "mix.term-symbolic")
   mutate_file($drifted, read_file($drifted) .. " ")
   must_fail(run_mix([$mix, $bundle .. "/install.mix", "--verify", "--root", $share], nil), "ICON_DRIFT", "--verify of a drifted output")
   must_pass(run_mix([$mix, $bundle .. "/install.mix", "--root", $share], nil), "repair install")
@@ -319,7 +319,7 @@ try
 
   $fx = fixture("context")
   $bad_ctx = load_data($fx .. "/manifest.conf.mix")
-  $bad_ctx.icons = [{name: "dev.mix.term-symbolic", context: "panel", source: "terminal"}]
+  $bad_ctx.icons = [{name: "mix.term-symbolic", context: "panel", source: "terminal"}]
   save_manifest($fx, $bad_ctx)
   refuse($fx, "context", "ICON_ALIAS")
 
@@ -337,7 +337,7 @@ try
 
   $fx = fixture("non-symbolic")
   $bad_sym = load_data($fx .. "/manifest.conf.mix")
-  $bad_sym.icons = [{name: "dev.mix.term", context: "apps", source: "terminal"}]
+  $bad_sym.icons = [{name: "mix.term", context: "apps", source: "terminal"}]
   save_manifest($fx, $bad_sym)
   refuse($fx, "non-symbolic", "ICON_ALIAS")
 
@@ -349,7 +349,7 @@ try
 
   $fx = fixture("icons-map")
   $map_icons = load_data($fx .. "/manifest.conf.mix")
-  $map_icons.icons = {name: "dev.mix.term-symbolic"}
+  $map_icons.icons = {name: "mix.term-symbolic"}
   save_manifest($fx, $map_icons)
   refuse($fx, "icons-map", "ICON_MANIFEST")
 
@@ -428,7 +428,7 @@ try
   $victim = $tmp .. "/victim.svg"
   put($victim, "VICTIM")
   mkdir($root_file .. "/icons/mix/scalable/apps")
-  symlink($victim, $root_file .. "/icons/mix/scalable/apps/dev.mix.term-symbolic.svg")
+  symlink($victim, $root_file .. "/icons/mix/scalable/apps/mix.term-symbolic.svg")
   must_fail(run_mix([$mix, $bundle .. "/install.mix", "--root", $root_file], nil), "ICON_ROOT", "install over a symlinked output")
   check(read_file($victim) == "VICTIM", "the install wrote through an output symlink")
   check(not exists($root_file .. "/icons/mix/index.theme", {follow_symlinks: false}), "a refused install still published index.theme")
@@ -442,8 +442,8 @@ try
   $rb = $tmp .. "/rollback-share"
   $rb_theme = $rb .. "/icons/mix"
   must_pass(run_mix([$mix, $bundle .. "/install.mix", "--root", $rb], nil), "install for the rollback test")
-  $term = $rb_theme .. "/scalable/apps/dev.mix.term-symbolic.svg"
-  $ced = $rb_theme .. "/scalable/apps/dev.mix.ced-symbolic.svg"
+  $term = $rb_theme .. "/scalable/apps/mix.term-symbolic.svg"
+  $ced = $rb_theme .. "/scalable/apps/mix.ced-symbolic.svg"
   $status_dir = $rb_theme .. "/scalable/status"
   $third = $rb_theme .. "/scalable/apps/third-party.svg"
   $status_user = $status_dir .. "/user-own.svg"

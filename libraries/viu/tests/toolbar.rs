@@ -80,15 +80,26 @@ save:{widget:"control",definition:{id:"save",kind:"command-bar",label:"",initial
 }
 
 #[test]
-fn ordinary_vertical_and_reversed_bars_preserve_authored_item_order() {
-    for direction in ["ordinary", "vertical", "reverse"] {
-        let mut properties = serde_json::json!({"style":"gold","hostable":false});
-        if direction != "ordinary" {
-            properties[direction] = true.into();
-        }
+fn gold_bars_preserve_authored_item_order() {
+    for (layout, properties) in [
+        ("plain", serde_json::json!({"style":"gold"})),
+        (
+            "inline",
+            serde_json::json!({"style":"gold","hostable":false}),
+        ),
+        (
+            "vertical",
+            serde_json::json!({"style":"gold","hostable":false,"vertical":true}),
+        ),
+        (
+            "reverse",
+            serde_json::json!({"style":"gold","hostable":false,"reverse":true}),
+        ),
+    ] {
         let scene = serde_json::json!({"root":{"widget":"control","definition":{
             "id":"root","kind":"command-bar","label":"","properties":properties,
-            "initial":[{"id":"first","label":"First","enabled":true},{"id":"second","label":"Second","enabled":true}]
+            "initial":[{"id":"first","label":"First","enabled":true,"icon":"panel-left"},
+                       {"id":"second","label":"Second","enabled":true,"icon":"panel-right"}]
         }}});
         let mut view = viu::view::SceneView::new(&format!(
             "---\nscene: 1\nname: order\ncitizen: order\n---\n```mix\n{scene}\n```\n"
@@ -113,7 +124,7 @@ fn ordinary_vertical_and_reversed_bars_preserve_authored_item_order() {
         }
         let first = view.geometry["root.command.first"];
         let second = view.geometry["root.command.second"];
-        match direction {
+        match layout {
             "vertical" => assert!(first.bottom() < second.top()),
             "reverse" => assert!(first.left() > second.right()),
             _ => assert!(first.right() < second.left()),
