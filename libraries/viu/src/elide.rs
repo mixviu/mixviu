@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! Middle elision for file names and paths: the start and the extension
-//! stay, the middle gives way to "…". Widths are measured with the real
-//! font, never estimated from character counts, and the search is bounded.
+//! Middle elision for file names and paths, measured with the real font.
 
 use unicode_segmentation::UnicodeSegmentation;
 
 /// `text` shortened in the middle to fit `width`, as `measure` measures it.
-/// The extension (after the last `.` of the last path segment) is kept
-/// whole when it is up to 12 graphemes long; a longer one keeps its end.
+/// Balance the stem on either side of the ellipsis and reserve space for
+/// up to 12 graphemes of the extension. Prefer the last path segment.
 pub fn middle(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> String {
     if text.is_empty() || !width.is_finite() || width <= 0.0 {
         return String::new();
@@ -16,7 +14,8 @@ pub fn middle(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> S
     if measure(text) <= width {
         return text.to_owned();
     }
-    if measure("…") > width {
+    let ellipsis_width = measure("…");
+    if ellipsis_width > width {
         return String::new();
     }
     let boundaries: Vec<_> = text
@@ -25,52 +24,139 @@ pub fn middle(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> S
         .chain(std::iter::once(text.len()))
         .collect();
     let count = boundaries.len() - 1;
-    if count <= 1 {
-        return "…".into();
-    }
+    let name_byte = text.rfind('/').map_or(0, |slash| slash + 1);
     let extension = text
         .rfind('.')
-        .filter(|i| *i > 0 && *i + 1 < text.len())
-        .filter(|i| text.rfind('/').is_none_or(|slash| *i > slash + 1))
-        .and_then(|i| boundaries.iter().position(|b| *b == i));
-    let stem = extension.unwrap_or(count - 1);
-    let suffix = extension.map_or(1, |i| count - i);
-    let mut measures = 2;
-    for keep in (1..=suffix.min(12)).rev() {
-        let (mut low, mut high, mut best) = (0, stem, None);
-        while low <= high {
-            if measures >= 32 {
-                return "…".into();
-            }
-            measures += 1;
-            let prefix = low + (high - low) / 2;
-            let candidate = if suffix > 12 {
-                format!(
-                    "{}….{}",
-                    &text[..boundaries[prefix]],
-                    &text[boundaries[count - keep + 1]..]
-                )
-            } else {
-                format!(
-                    "{}…{}",
-                    &text[..boundaries[prefix]],
-                    &text[boundaries[count - keep]..]
-                )
-            };
-            if measure(&candidate) <= width {
-                best = Some(candidate);
-                low = prefix + 1;
-            } else if prefix == 0 {
-                break;
-            } else {
-                high = prefix - 1;
+        .filter(|i| *i > name_byte && *i + 1 < text.len())
+        .filter(|_| !text[name_byte..].starts_with('.'))
+        .and_then(|i| boundaries.binary_search(&i).ok());
+
+    let mut remaining = 30;
+    let mut measured = |candidate: &str| {
+        if remaining == 0 {
+            return f32::INFINITY;
+        }
+        remaining -= 1;
+        measure(candidate)
+    };
+
+    let name = boundaries.binary_search(&name_byte).unwrap_or(0);
+    if name > 0 && name < count {
+        if name > 1 {
+            let tail = &text[boundaries[name - 1]..];
+            let mut best = format!("…{tail}");
+            if measured(&best) <= width {
+                longest_fit(0, name - 2, |keep| {
+                    let candidate = format!("{}…{tail}", &text[..boundaries[keep]]);
+                    let fits = measured(&candidate) <= width;
+                    if fits {
+                        best = candidate;
+                    }
+                    fits
+                });
+                return best;
             }
         }
-        if let Some(best) = best {
-            return best;
+        let file = format!("…{}", &text[boundaries[name]..]);
+        if measured(&file) <= width {
+            return file;
         }
     }
-    "…".into()
+    let name = if name == count { 0 } else { name };
+    let stem = extension.unwrap_or(count);
+    let max_keep = (stem - name).saturating_sub(1);
+
+    let extension_len = count - stem;
+    let ending = |keep| {
+        if keep == 0 {
+            String::new()
+        } else if keep == extension_len {
+            text[boundaries[stem]..].to_owned()
+        } else if extension_len > 12 {
+            format!(".{}", &text[boundaries[count - keep]..])
+        } else {
+            text[boundaries[count - keep]..].to_owned()
+        }
+    };
+    let mut base_width = ellipsis_width;
+    let mut best = String::from("…");
+    let mut extension_fits = |keep| {
+        let candidate = format!("…{}", ending(keep));
+        let measured_width = measured(&candidate);
+        if measured_width <= width {
+            base_width = measured_width;
+            best = candidate;
+            true
+        } else {
+            false
+        }
+    };
+    let max_extension = extension_len.min(12);
+    let keep_extension = if max_extension > 0 && extension_fits(max_extension) {
+        max_extension
+    } else {
+        longest_fit(0, max_extension.saturating_sub(1), extension_fits)
+    };
+    let ending = ending(keep_extension);
+    let candidate = |left, right| {
+        format!(
+            "{}…{}{ending}",
+            &text[boundaries[name]..boundaries[name + left]],
+            &text[boundaries[stem - right]..boundaries[stem]]
+        )
+    };
+
+    // Fit the end into half the remaining width, then give the start the
+    // rest. This gives the start the extra grapheme when widths are equal.
+    let half_width = base_width + (width - base_width) / 2.0;
+    let mut right_width = base_width;
+    let right = longest_fit(0, max_keep, |keep| {
+        let candidate = candidate(0, keep);
+        let measured_width = measured(&candidate);
+        if measured_width <= half_width {
+            right_width = measured_width;
+            best = candidate;
+            true
+        } else {
+            false
+        }
+    });
+    let mut used_width = right_width;
+    let left = longest_fit(0, max_keep - right, |keep| {
+        let candidate = candidate(keep, right);
+        let measured_width = measured(&candidate);
+        if measured_width <= width {
+            used_width = measured_width;
+            best = candidate;
+            true
+        } else {
+            false
+        }
+    });
+    if used_width - right_width < half_width - base_width {
+        longest_fit(right, max_keep - left, |keep| {
+            let candidate = candidate(left, keep);
+            let fits = measured(&candidate) <= width;
+            if fits {
+                best = candidate;
+            }
+            fits
+        });
+    }
+    best
+}
+
+/// Search an inclusive range whose lower bound is already known to fit.
+fn longest_fit(mut low: usize, mut high: usize, mut fits: impl FnMut(usize) -> bool) -> usize {
+    while low < high {
+        let keep = low + (high - low).div_ceil(2);
+        if fits(keep) {
+            low = keep;
+        } else {
+            high = keep - 1;
+        }
+    }
+    low
 }
 
 /// [`middle`] measured with `font` in `ui`.
@@ -94,32 +180,88 @@ mod tests {
     }
 
     #[test]
-    fn fits_are_untouched_and_the_extension_stays() {
+    fn balances_the_stem_and_keeps_the_extension() {
         assert_eq!(middle("short.txt", 20.0, chars), "short.txt");
-        let out = middle("a-very-long-file-name.txt", 12.0, chars);
-        assert!(out.ends_with(".txt") && out.contains('…'), "{out}");
-        assert!(chars(&out) <= 12.0, "{out}");
+        let name = "abcdefghijklmnopqrstuvwxyz.txt";
+        assert_eq!(middle(name, 12.0, chars), "abcd…xyz.txt");
+        assert_eq!(middle(name, 13.0, chars), "abcd…wxyz.txt");
+        assert_eq!(
+            middle("alphabet.123456789012", 18.0, chars),
+            "al…et.123456789012"
+        );
+    }
+
+    #[test]
+    fn keeps_distinguishing_ends() {
+        assert_eq!(
+            middle("requester-01234567801.txt", 13.0, chars),
+            "requ…7801.txt"
+        );
+        assert_eq!(
+            middle("requester-01234567802.txt", 13.0, chars),
+            "requ…7802.txt"
+        );
+    }
+
+    #[test]
+    fn balances_measured_widths() {
+        let measure = |s: &str| s.chars().map(|c| if c == 'W' { 3.0 } else { 1.0 }).sum();
+        assert_eq!(middle("WWWWiiiiiiii", 13.0, measure), "WW…iiiiii");
+    }
+
+    #[test]
+    fn names_without_an_extension() {
+        assert_eq!(middle("abcdefghijkl", 6.0, chars), "abc…kl");
+        assert_eq!(middle(".config.local", 6.0, chars), ".co…al");
+    }
+
+    #[test]
+    fn keeps_the_tail_of_a_long_extension() {
+        assert_eq!(
+            middle("alphabet.abcdefghijklmnop", 18.0, chars),
+            "al…et.efghijklmnop"
+        );
     }
 
     #[test]
     fn degenerate_widths() {
         assert_eq!(middle("abc", 0.0, chars), "");
         assert_eq!(middle("", 10.0, chars), "");
+        assert_eq!(middle("abcdef", 0.5, chars), "");
         assert_eq!(middle("abcdef", 1.0, chars), "…");
+        assert_eq!(middle("long-name.txt", 2.0, chars), "…t");
         assert_eq!(middle("abc", f32::NAN, chars), "");
     }
 
     #[test]
     fn graphemes_are_never_split() {
-        let out = middle("👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦.png", 4.0, chars);
-        assert!(out.is_char_boundary(out.len()));
-        assert!(out.contains('…'), "{out}");
+        assert_eq!(
+            middle("👩‍👩‍👧‍👦e\u{301}abcd👩‍💻.png", 8.0, chars),
+            "👩‍👩‍👧‍👦e\u{301}…👩‍💻.png"
+        );
     }
 
     #[test]
-    fn a_dot_in_a_directory_is_not_an_extension() {
-        let out = middle("/home/user/dir.d/long-name-without-ext", 12.0, chars);
-        assert!(!out.ends_with(".d/long-name-without-ext"), "{out}");
-        assert!(chars(&out) <= 12.0, "{out}");
+    fn paths_prefer_the_last_segment() {
+        let path = "/home/user/dir.d/file.txt";
+        assert_eq!(middle(path, 13.0, chars), "/ho…/file.txt");
+        assert_eq!(middle(path, 9.0, chars), "…file.txt");
+        assert_eq!(
+            middle("/home/user/dir.d/long-name-without-ext", 12.0, chars),
+            "long-n…t-ext"
+        );
+    }
+
+    #[test]
+    fn limits_measurements_on_long_names() {
+        let mut calls = 0;
+        let name = "a".repeat(100_000) + ".txt";
+        let result = middle(&name, 50.0, |s| {
+            calls += 1;
+            chars(s)
+        });
+        assert!(calls <= 32, "{calls}");
+        assert!(chars(&result) <= 50.0, "{result}");
+        assert!(result.ends_with(".txt"), "{result}");
     }
 }
