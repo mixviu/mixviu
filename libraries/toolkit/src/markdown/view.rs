@@ -14,7 +14,7 @@ use std::sync::Arc;
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{
     Color32, CursorIcon, FontId, Frame, Galley, Label, Layout, Margin, Rect, ScrollArea, Sense,
-    Stroke, TextStyle, Ui, Vec2, pos2, vec2,
+    Shape, Stroke, TextStyle, Ui, Vec2, pos2, vec2,
 };
 
 use super::{Block, Document, Inline, Item, Link};
@@ -465,7 +465,7 @@ impl View {
         }
     }
 
-    /// A table: a striped grid with a strong header row, in a frame that
+    /// A table: a grid with a strong header row, in a frame that
     /// scrolls sideways when it is wider than the column. Cells are
     /// unwrapped and start-aligned: egui's grid sizes a column from its
     /// cells, so a right-aligned cell would claim the whole row.
@@ -486,8 +486,12 @@ impl View {
                     .auto_shrink([true, true])
                     .show(ui, |ui| {
                         let mut header_bottom = f32::NEG_INFINITY;
+                        let pointer = ui.input(|input| input.pointer.hover_pos());
+                        let mut hovered_row = None;
+                        // Reserve the fill behind the text before we know the grid width.
+                        let background = pointer.map(|_| ui.painter().add(Shape::Noop));
                         let grid = egui::Grid::new("table")
-                            .striped(true)
+                            .striped(false)
                             .spacing(spacing)
                             .show(ui, |ui| {
                                 let mut header = self.body_base(ui);
@@ -501,12 +505,26 @@ impl View {
                                 let mut base = self.body_base(ui);
                                 base.wrap = false;
                                 for row in rows {
+                                    let top = ui.cursor().top();
                                     for cell in row {
                                         self.cell(ui, cell, &base);
                                     }
                                     ui.end_row();
+                                    let bottom = ui.cursor().top() - spacing.y;
+                                    if pointer.is_some_and(|pos| pos.y >= top && pos.y < bottom) {
+                                        hovered_row = Some(egui::Rangef::new(top, bottom));
+                                    }
                                 }
                             });
+                        if let (Some(background), Some(row)) = (background, hovered_row) {
+                            let rect = Rect::from_x_y_ranges(grid.response.rect.x_range(), row);
+                            if ui.rect_contains_pointer(rect) {
+                                ui.painter().set(
+                                    background,
+                                    Shape::rect_filled(rect, self.radius, self.palette.hover),
+                                );
+                            }
+                        }
                         // The header's rule, midway to the first row.
                         if header_bottom.is_finite() && !rows.is_empty() {
                             let y = ui
@@ -672,6 +690,46 @@ let x = 1;
         // Raw HTML is text, never markup; the image is its alt text.
         let tail = format!("{} <script>alert(1)</script>", image_label("a cat"));
         assert!(h.query_by_label(&tail).is_some(), "{tail}");
+    }
+
+    #[test]
+    fn table_row_fill_follows_the_pointer() {
+        let mut h = harness(Document::parse(
+            "| Mode | Layout |\n| --- | --- |\n| Preview | Full width |\n| Split | Half width |",
+        ));
+        let first = h.get_by_label("Preview").rect().center();
+        let second = h.get_by_label("Split").rect().center();
+        let hover = Chrome::of(&h.ctx).palette.hover;
+        let fills = |h: &Harness<'_, Seen>| {
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Rect(rect) if rect.fill == hover => Some(rect.rect),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert!(fills(&h).is_empty());
+        for (over, away) in [(first, second), (second, first)] {
+            h.hover_at(over);
+            h.step();
+            let painted = fills(&h);
+            assert_eq!(painted.len(), 1);
+            assert!(painted[0].contains(over));
+            assert!(!painted[0].contains(away));
+        }
+        h.hover_at(pos2(480.0, second.y));
+        h.step();
+        assert!(fills(&h).is_empty());
+
+        h.hover_at(first);
+        h.step();
+        assert_eq!(fills(&h).len(), 1);
+        h.event(egui::Event::PointerGone);
+        h.step();
+        assert!(fills(&h).is_empty());
     }
 
     #[test]
