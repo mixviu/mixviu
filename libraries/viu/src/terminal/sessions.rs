@@ -640,8 +640,7 @@ impl Sessions {
                                 let reason = terminal.launch_notice.as_deref();
                                 let broker_unavailable = reason == Some(BROKER_UNAVAILABLE);
                                 if terminal.rebind_attempted
-                                    || (!broker_unavailable
-                                        && reason != Some(NO_LAUNCH_PRESENCE))
+                                    || (!broker_unavailable && reason != Some(NO_LAUNCH_PRESENCE))
                                     || !native.never_minted(pane_id)
                                 {
                                     native.unwatch_broker_rebind(pane_id);
