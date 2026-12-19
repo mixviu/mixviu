@@ -6,8 +6,12 @@ fn session_matches_key($entry,$key)
   return $entry==$key or (ends_with($entry,".") and starts_with($key,$entry))
 end
 fn session_selector($app,$shared,$declared)
-  $app_keys=map(["scheme","mode","contrast","text_scale"],fn($key)="apps."..$app.."."..$key)
-  $entries=unique(concat(concat($shared,$app_keys),concat(["tune.","keymaps."..$app.."."],$declared)))
+  $app_keys=[]
+  if $app!=nil then
+    $app_keys=map(["scheme","mode","contrast","text_scale"],fn($key)="apps."..$app.."."..$key)
+    push($app_keys,"keymaps."..$app..".")
+  end
+  $entries=unique(concat(concat($shared,$app_keys),concat(["tune."],$declared)))
   return filter($entries,fn($entry)=not any($entries,fn($other)=$other!=$entry and session_matches_key($other,$entry)))
 end
 fn session_matches_prefix($selector,$prefix)

@@ -14,7 +14,11 @@ fn session_fetch($state)
 end
 fn session_read($state)
   try
-    for $topic in $state.topics subscribe($topic) end
+    -- The native Bus replays successful subscriptions on reconnect.
+    for $topic in $state.unsubscribed
+      subscribe($topic)
+      $state.unsubscribed=filter($state.unsubscribed,fn($pending)=$pending!=$topic)
+    end
     $state=session_fetch($state)
   catch $message,$error
     $state.changed=false;$state.error=$message
@@ -31,8 +35,8 @@ end
 on session.start
   $state=$session.session_new($event.args.instance)
   $state.app=$event.args.app
-  $state.selector=$session.session_selector($state.app,$event.args.shared_keys,$event.args.settings_keys)
-  $state.topics=$session.session_topics($state.selector,$event.args.topic_prefixes)
+  $state.selector=$session.session_selector($event.args.app_scope,$event.args.shared_keys,$event.args.settings_keys)
+  $state.unsubscribed=$session.session_topics($state.selector,$event.args.topic_prefixes)
   $state=session_read($state)
 end
 on session.read

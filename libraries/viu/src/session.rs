@@ -110,6 +110,7 @@ impl Session {
                 "session.start".into(),
                 json!({
                     "instance":instance,"app":app,"shared_keys":shared_keys,
+                    "app_scope":settings::registry::scoped_id(app).then_some(app),
                     "settings_keys":settings_keys,"topic_prefixes":settings::topics::PREFIXES,
                 }),
             )
@@ -213,20 +214,30 @@ mod tests {
         ) -> BusFuture<'a, MixResult<(i32, MixValue)>> {
             Box::pin(async move {
                 assert_eq!((target, command), ("settingsd", "settings.get"));
-                let request = crate::runtime::to_json(body)?;
+                let payload = crate::runtime::to_json(body)?;
+                let request = payload.get("body").unwrap_or(&payload);
                 self.requests.lock().unwrap().push(request.clone());
-                let keys: Option<Vec<String>> = serde_json::from_value(request["keys"].clone()).unwrap();
+                let keys: Option<Vec<String>> =
+                    serde_json::from_value(request["keys"].clone()).unwrap();
                 let prefix = request["prefix"].as_str();
                 assert!(keys.is_some() ^ prefix.is_some());
                 let values = settings::topics::view_values(&self.values, prefix, keys.as_deref())
                     .unwrap_or_else(|errors| panic!("{request}: {errors:?}"));
-                Ok((0, crate::runtime::from_json(json!({
-                    "binding":request["binding"],"incarnation":"test","revision":"1","values":values
-                }))?))
+                Ok((
+                    0,
+                    crate::runtime::from_json(json!({
+                        "binding":request["binding"],"incarnation":"test","revision":"1","values":values
+                    }))?,
+                ))
             })
         }
 
-        fn emit<'a>(&'a self, _: &'a str, _: &'a str, _: &'a MixValue) -> BusFuture<'a, MixResult<()>> {
+        fn emit<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a MixValue,
+        ) -> BusFuture<'a, MixResult<()>> {
             Box::pin(async { Ok(()) })
         }
 
@@ -251,7 +262,9 @@ mod tests {
             ("email", "email.reader.font.size", json!(24)),
             ("dopus", "appearance.mono_size", json!(16)),
         ] {
-            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps").join(app);
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../apps")
+                .join(app);
             let manifest = crate::bundle::Bundle::load(&path, &[]).unwrap().manifest;
             let mut declared = manifest.settings_keys;
             if app == "email" {
@@ -270,9 +283,18 @@ mod tests {
                 (format!("keymaps.{app}.view.test"), json!(["Ctrl+Y"])),
             ]);
             let mut session = Session::embedded_with_keys(
-                app, "default", &declared, wake,
-                Box::new(move || Rc::new(SettingsFixture { requests: recorded, values })),
-            ).unwrap();
+                app,
+                "default",
+                &declared,
+                wake,
+                Box::new(move || {
+                    Rc::new(SettingsFixture {
+                        requests: recorded,
+                        values,
+                    })
+                }),
+            )
+            .unwrap();
             let settle = |session: &mut Session| {
                 session.poll();
                 while session.pending.is_some() {
@@ -285,9 +307,17 @@ mod tests {
             assert_eq!(session.snapshot["state"]["values"][key], value);
             assert_eq!(session.snapshot["appearance"]["mode"], "light");
             assert_eq!(session.snapshot["keymap"]["view.test"], json!(["Ctrl+Y"]));
-            assert!(session.snapshot["state"]["values"].get("wallpaper.fit").is_none());
+            assert!(
+                session.snapshot["state"]["values"]
+                    .get("wallpaper.fit")
+                    .is_none()
+            );
             let count = requests.lock().unwrap().len();
             assert_eq!(count, if app == "email" { 4 } else { 3 });
+            session.hint(
+                "settingsd.desktop.keys.default.appearance",
+                &json!({"incarnation":"test","changed_at":"1"}),
+            );
             session.hint("settingsd.desktop.keys.default.wallpaper", &json!({}));
             settle(&mut session);
             assert_eq!(requests.lock().unwrap().len(), count);
