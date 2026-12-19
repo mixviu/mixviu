@@ -46,6 +46,33 @@ impl Drop for Fixture {
     }
 }
 
+#[tokio::test]
+async fn idle_sweep_issues_no_bus_read() {
+    let fixture = Fixture::new().await;
+    let observer = SupervisedClient::connect_options("chooser-observer", &fixture._broker.url)
+        .connect()
+        .await
+        .unwrap();
+    let mut observed = observer.incoming().unwrap();
+    observer
+        .call(
+            "noded",
+            "noded.observe.start",
+            json!({"body":"none","filter":{"directions":["local"],
+                "commands":["noded.list","noded.props.get","files.choose.list"]}}),
+        )
+        .await
+        .unwrap();
+    fixture.bridge.poll(&fixture.server).await;
+    fixture.bridge.poll(&fixture.server).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), observed.recv())
+            .await
+            .is_err(),
+        "an idle chooser sweep read from the Bus"
+    );
+}
+
 impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
