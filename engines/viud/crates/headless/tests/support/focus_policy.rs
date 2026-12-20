@@ -745,9 +745,8 @@ fn placement_focus_05_background_never_clears_keyboard() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit() {
-    if skip_or_reexec(
-        "placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit",
-    ) {
+    if skip_or_reexec("placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit")
+    {
         return;
     }
     let mut f = Fixture::new("focus-grab", true, 30, "titlebar");
