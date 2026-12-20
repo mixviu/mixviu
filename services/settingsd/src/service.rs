@@ -1141,6 +1141,126 @@ async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bus::native_client::NodedClient;
+    use tokio::net::{TcpListener, TcpStream};
+
+    fn fixture_authority(root: &std::path::Path) -> Authority {
+        let binding = Binding {
+            instance: "fixture".into(),
+            profile: "default".into(),
+        };
+        let (store, accepted) = Store::create(root, binding, Default::default()).unwrap();
+        Authority::new(store, accepted).unwrap()
+    }
+
+    fn fixture_ctx(client: SupervisedClient, root: &std::path::Path) -> Ctx {
+        Ctx {
+            client: Arc::new(client),
+            root: root.to_owned(),
+            events: mpsc::unbounded_channel().0,
+            node: None,
+            mirrors: Attached::default(),
+            retry: PublicationRetry::default(),
+            attaching: false,
+        }
+    }
+
+    fn apply_scale(authority: &mut Authority, operation: &str, scale: f64) {
+        let request = json!({
+            "binding": authority.accepted.binding,
+            "expected_incarnation": authority.accepted.incarnation,
+            "expected_revision": authority.accepted.revision,
+            "operation_id": operation,
+            "changes": {"accessibility.text_scale": scale}
+        });
+        let reply = dispatch(authority, "settings.apply", &request.to_string()).unwrap();
+        assert_eq!(reply["status"], "changed");
+    }
+
+    // Relay only the publisher's socket so the follower keeps its subscription.
+    fn relay(listener: Arc<TcpListener>, port: u16) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let (mut publisher, _) = listener.accept().await.unwrap();
+            let mut broker = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut publisher, &mut broker).await;
+        })
+    }
+
+    #[tokio::test]
+    async fn disconnected_write_reaches_a_follower_on_reconnect() {
+        let broker = test_broker::Broker::start();
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let first_link = relay(listener.clone(), broker.tcp_port());
+        let client = SupervisedClient::connect_options("settingsd", &url)
+            .connect()
+            .await
+            .unwrap();
+        let mut state = client.subscribe_state();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = fixture_authority(dir.path());
+        let mut ctx = fixture_ctx(client, dir.path());
+        connected(&mut authority, &mut ctx).await;
+
+        let follower = NodedClient::connect("delta-follower", &broker.url)
+            .await
+            .unwrap();
+        let mut incoming = follower.incoming_async().await.unwrap();
+        let topic = settings::topics::delta_topic("default");
+        follower
+            .call_with_headers(
+                "noded",
+                "topic.subscribe",
+                &BTreeMap::from([("name".into(), topic.clone())]),
+                "",
+            )
+            .await
+            .unwrap();
+        let held = authority.accepted.revision;
+
+        first_link.abort();
+        assert!(first_link.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            state.wait_for(|state| *state != ConnState::Connected),
+        )
+        .await
+        .expect("publisher link stayed up")
+        .unwrap();
+        apply_scale(&mut authority, "offline-scale", 1.2);
+        ctx.publish(&mut authority).await;
+
+        let second_link = relay(listener, broker.tcp_port());
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            state.wait_for(|state| *state == ConnState::Connected),
+        )
+        .await
+        .expect("publisher did not reconnect")
+        .unwrap();
+        connected(&mut authority, &mut ctx).await;
+
+        let delta: topics::DeltaBody = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = incoming.recv().await.expect("follower link closed");
+                if event.topic() == Some(topic.as_str()) {
+                    break serde_json::from_str(&event.body).unwrap();
+                }
+            }
+        })
+        .await
+        .expect("stale follower saw no delta after settingsd reconnected");
+        assert_eq!(delta.binding, authority.accepted.binding);
+        assert_eq!(delta.incarnation, authority.accepted.incarnation);
+        assert_eq!(delta.revision, authority.accepted.revision);
+        assert!(delta.revision > held);
+        if delta.prev == held {
+            assert_eq!(delta.changed["accessibility.text_scale"], json!(1.2));
+        } else {
+            assert!(delta.changed.is_empty());
+        }
+        second_link.abort();
+    }
 
     /// Contract 1.0.0 serves exactly its own commands: the 0.8.0
     /// `settings.appearance.get` and the `full`/`summary` views are gone.
