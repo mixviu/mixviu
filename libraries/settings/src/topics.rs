@@ -288,15 +288,17 @@ pub struct Resolved {
     pub accent: Option<String>,
 }
 
-/// Keys whose filled values changed. Defaults depend only on the key path,
-/// so only an authored difference can move the value returned by a read.
+/// Keys whose filled values changed. Unknown paths with authored changes
+/// carry null so followers can invalidate any value they held for the path.
 pub fn changed_values(before: &Values, after: &Values) -> Map<String, Value> {
     let paths: BTreeSet<_> = before.keys().chain(after.keys()).collect();
     paths
         .into_iter()
         .filter(|path| before.get(*path) != after.get(*path))
         .filter_map(|path| {
-            let matched = registry::lookup(path).ok()?;
+            let Ok(matched) = registry::lookup(path) else {
+                return Some((path.clone(), Value::Null));
+            };
             if matched.def.is_live() {
                 return None;
             }
@@ -306,8 +308,33 @@ pub fn changed_values(before: &Values, after: &Values) -> Map<String, Value> {
         .collect()
 }
 
-/// A single non-retained revision advance. Resolved members may move
-/// independently of the filled values.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn delta_clears_unknown_and_removed_values_and_fills_known_defaults() {
+        let before = Values::from([
+            ("accessibility.text_scale".into(), json!(1.2)),
+            ("displays.DP-1.mirror_of".into(), json!("DP-2")),
+            ("appearance.removed_key".into(), json!(true)),
+        ]);
+        let after = Values::from([("appearance.future_key".into(), json!(true))]);
+        assert_eq!(
+            Value::Object(changed_values(&before, &after)),
+            json!({
+                "accessibility.text_scale": 1.0,
+                "displays.DP-1.mirror_of": null,
+                "appearance.removed_key": null,
+                "appearance.future_key": null,
+            })
+        );
+    }
+}
+
+/// A non-retained revision advance or repair fence (`prev == revision`).
+/// Resolved members may move independently of the filled values.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeltaBody {
