@@ -137,7 +137,7 @@ candle-nn = { version = "=0.11.1" }
 candle-transformers = { version = "=0.11.1" }
 tokenizers = { version = "=0.23.2", default-features = false, features = ["onig"] }
 sqlite-vec = { version = "=0.1.9" }
-serde = { version = "=1.0.229", features = ["derive", "rc"] }
+serde = { version = "=1.0.230", features = ["derive", "rc"] }
 # serde_json must never gain `preserve_order` (indexmap): frozen wire formats
 # rely on BTreeMap key order.
 # Every engine must decode finite doubles exactly, independent of feature unification.
@@ -146,7 +146,7 @@ schemars = { version = "=1.2.3" }
 sha2 = { version = "=0.10.9" }
 tempfile = "=3.27.0"
 thiserror = { version = "=2.0.21" }
-tokio = { version = "=1.54.1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "=1.54.2", features = ["macros", "rt", "sync", "time"] }
 tokio-tungstenite = "=0.26.2"
 tracing = { version = "=0.1.44" }
 tracing-appender = "0.2"
@@ -197,7 +197,7 @@ wgpu = { version = "=30.0.2", default-features = false, features = ["gles", "par
 egui-wgpu = { version = "=0.37.0", default-features = false }
 bindgen = "=0.71.1"
 bitflags = "=2.13.2"
-cc = "=1.12.0"
+cc = "=1.14.0"
 crossbeam-channel = "=0.5.17"
 drm-ffi = "=0.9.1"
 gbm = "=0.18.0"
@@ -205,7 +205,7 @@ glow = "=0.17.0"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 pkg-config = "=0.3.34"
 pollster = "=1.0.3"
-xcursor = "=0.3.11"
+xcursor = "=0.3.12"
 # Flexbox layout of Mix Scenes in viu.
 taffy = { version = "=0.15.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 # Scene icons: SVG rasterised at draw size (the version egui_extras already uses).
