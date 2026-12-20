@@ -222,6 +222,7 @@ $ced_core.publish_ced($state)
         Some(Box::new(|| std::rc::Rc::new(JobsAccepted))),
         viu::runtime::Services {
             documents: Some(docs.clone()),
+            timers: Some(Default::default()),
             ..Default::default()
         },
     );
@@ -304,6 +305,26 @@ $ced_core.publish_ced($state)
         .event(
             "viu.frame.intent".into(),
             json!({"value":{"command":"open"}}),
+        )
+        .unwrap();
+    let requested = done(&runtime, &rx);
+    assert!(requested.error.is_none(), "{requested:?}");
+    assert_eq!(
+        requested.model.unwrap()["values"]["open-dialog"]["open"],
+        false
+    );
+    runtime.event("ced.specimen".into(), json!({})).unwrap();
+    let state = done(&runtime, &rx).reply.unwrap().body;
+    let chooser = state["running"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|job| job["kind"] == "choose")
+        .unwrap();
+    runtime
+        .event(
+            "viu.job.completed".into(),
+            json!({"tag":{"owner":chooser},"rc":0,"body":{"unavailable":"The DOpus requester service is unavailable."}}),
         )
         .unwrap();
     assert_eq!(
