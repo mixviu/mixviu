@@ -1290,12 +1290,16 @@ pub(crate) fn draw(
     let metadata_scale = number(&widget.properties, "metadata_scale", 1.0);
     let mut measured = widths(ui, id, value, metadata_scale);
     let available = ui.available_width();
+    // Keep the scroll bar's lane whether or not the rows overflow, so the
+    // columns never jump left when a long folder opens (Mark, 2026-12-20).
+    // A floating bar overlays the rows and allocates nothing.
+    let content = (available - ui.spacing().scroll.allocated_width()).max(20.0);
     let name_min = number(&widget.properties, "name_min", 140.0);
     let mut visible = columns.len();
-    while visible > 1 && measured[1..visible].iter().sum::<f32>() + name_min > available {
+    while visible > 1 && measured[1..visible].iter().sum::<f32>() + name_min > content {
         visible -= 1;
     }
-    measured[0] = (available - measured[1..visible].iter().sum::<f32>()).max(20.0);
+    measured[0] = (content - measured[1..visible].iter().sum::<f32>()).max(20.0);
     let compact =
         ui.ctx().content_rect().height() < number(&widget.properties, "compact_below_height", 0.0);
     let reserve = if !compact && widget.properties["reserve_bottom_style"] == "small" {
@@ -1354,7 +1358,7 @@ pub(crate) fn draw(
             for index in range {
                 let row=&rows[index];
                 let key=text(row,"key");
-                let (rect,response)=ui.allocate_exact_size(vec2(ui.available_width(),row_h),Sense::click_and_drag());
+                let (rect,response)=ui.allocate_exact_size(vec2(ui.available_width().min(content),row_h),Sense::click_and_drag());
                 geometry.insert(format!("{id}.row.{index}"),rect);
                 geometry.insert(format!("{id}.key.{key}"),rect);
                 response.widget_info(||egui::WidgetInfo::selected(egui::Role::Button,true,selected(value,row),row["cells"][0].as_str().unwrap_or("")));
