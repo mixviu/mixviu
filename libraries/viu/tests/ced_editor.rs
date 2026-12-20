@@ -353,9 +353,9 @@ $ced_core.publish_ced($state)
     assert!(changed.error.is_none(), "{:?}", changed.error);
     let model = changed.model.unwrap();
     assert_eq!(model["editor"]["properties"]["font_size"], 27.0);
-    // PR #494 shares the authored size and leaves the text-pane inset unscaled.
     // The conflicting legacy font value above must not override the shared key.
-    assert_eq!(model["editor"]["properties"]["padding"], 16.0);
+    assert_eq!(model["editor"]["properties"]["padding"], 32.0);
+    assert_eq!(model["editor"]["properties"]["padding_bottom"], 16.0);
     assert_eq!(model["editor"]["properties"]["light"], true);
     assert_eq!(
         docs.call("read", "one", json!({})).unwrap()["text"],

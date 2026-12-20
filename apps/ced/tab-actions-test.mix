@@ -24,4 +24,19 @@ for $light in [true,false]
   $restored=$session.restore_session($legacy,{value:$saved})
   check($restored.text_light==$light and $ui.tab_actions($actions.action_rows($restored),false,"source")[0].checked==$light,"Both window overrides survive session restore")
 end
+fn light_checked($s)
+  return filter($actions.action_rows($s),fn($r)=$r.id=="view.text_light")[0].checked
+end
+$s.text_light=false
+$s.tabs=[{document:"md",phase:"live",language:"markdown"},{document:"txt",phase:"live",language:"text"}]
+$s.tab_modes={md:"light"};$s.active=0
+check(light_checked($s),"A light Markdown tab shows Light text area checked, whatever the window setting")
+$s=$actions.toggle_text_light($s,$s.tabs[$s.active])
+check($s.tab_modes.md=="dark" and $s.text_light==false and not light_checked($s),"On a Markdown tab with its own mode the toggle flips that tab only")
+$s=$actions.toggle_text_light($s,$s.tabs[$s.active])
+check($s.tab_modes.md=="light" and $s.text_light==false and light_checked($s),"A second toggle brings the Markdown tab back to light")
+$s.active=1
+check(not light_checked($s),"A plain tab shows the window setting")
+$s=$actions.toggle_text_light($s,$s.tabs[$s.active])
+check($s.text_light==true and $s.tab_modes.md=="light" and light_checked($s),"On a plain tab the toggle flips the window setting and leaves the Markdown tab alone")
 print("Ced tab action and session contracts PASS")

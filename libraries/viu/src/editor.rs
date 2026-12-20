@@ -243,12 +243,21 @@ pub(crate) fn native_view(ui: &Ui, widget: &Widget) -> editor::View {
     }
 }
 
-pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
-    if widget.properties["light"] == true {
-        if widget.kind == "terminal" {
-            return editor::Palette::from_theme(toolkit::content::light_theme());
+pub(crate) fn content_theme(ctx: &egui::Context, widget: &Widget) -> Option<toolkit::Theme> {
+    match widget.properties["content_mode"].as_str() {
+        Some("dark") => Some(crate::appearance::text_theme(ctx, design::Mode::Dark)),
+        Some("light") => Some(crate::appearance::light_text_theme(ctx)),
+        _ if widget.properties["light"] == true && widget.kind == "terminal" => {
+            Some(toolkit::content::light_theme().clone())
         }
-        return editor::Palette::from_theme(&crate::appearance::light_text_theme(ui.ctx()));
+        _ if widget.properties["light"] == true => Some(crate::appearance::light_text_theme(ctx)),
+        _ => None,
+    }
+}
+
+pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
+    if let Some(theme) = content_theme(ui.ctx(), widget) {
+        return editor::Palette::from_theme(&theme);
     }
     if let Some(palette) = ui
         .ctx()

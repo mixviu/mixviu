@@ -620,27 +620,21 @@ impl Documents {
         view.matches = doc.matches.clone();
         let diagnostics = tools::render_diagnostics(doc);
         let palette = crate::editor::native_palette(ui, widget);
-        let padding = widget.properties["padding"].as_f64().unwrap_or(0.0).round() as i8;
-        let out = egui::Frame::new()
-            .fill(palette.background)
-            .inner_margin(egui::Margin::same(padding))
-            .show(ui, |ui| {
-                editor::show(
-                    ui,
-                    (&widget.id, key),
-                    &Doc {
-                        text: doc.mirror.text(),
-                        identity: doc.identity,
-                        revision: doc.mirror.view_gen(),
-                        model: &doc.model,
-                        highlight: Some(&doc.highlight),
-                        diagnostics: &diagnostics,
-                    },
-                    &palette,
-                    &view,
-                )
-            })
-            .inner;
+        let out = editor::show_padded(
+            ui,
+            (&widget.id, key),
+            &Doc {
+                text: doc.mirror.text(),
+                identity: doc.identity,
+                revision: doc.mirror.view_gen(),
+                model: &doc.model,
+                highlight: Some(&doc.highlight),
+                diagnostics: &diagnostics,
+            },
+            &palette,
+            &view,
+            content_padding(widget, 0.0),
+        );
         if out.response.has_focus() {
             ui.ctx()
                 .data_mut(|d| d.insert_temp(egui::Id::unique("viu-editor-focused"), true));
@@ -690,51 +684,68 @@ impl Documents {
         widget: &crate::widgets::Widget,
         value: &Value,
     ) -> egui::Response {
+        let key = value["document"].as_str();
         let preview = {
             let state = self.0.lock().unwrap();
-            value["document"]
-                .as_str()
-                .and_then(|key| state.documents.get(key))
-                .and_then(|d| {
-                    d.preview
-                        .as_ref()
-                        .filter(|(generation, _)| *generation == d.mirror.view_gen())
-                        .map(|(_, preview)| preview.clone())
-                })
+            key.and_then(|key| state.documents.get(key)).and_then(|d| {
+                d.preview
+                    .as_ref()
+                    .filter(|(generation, _)| *generation == d.mirror.view_gen())
+                    .map(|(_, preview)| preview.clone())
+            })
         };
         let palette = crate::editor::native_palette(ui, widget);
         let view = crate::editor::native_view(ui, widget);
+        let theme = crate::editor::content_theme(ui.ctx(), widget);
         egui::Frame::new()
             .fill(palette.background)
-            .inner_margin(widget.properties["padding"].as_f64().unwrap_or(8.0) as i8)
             .show(ui, |ui| {
-                let light = (widget.properties["light"] == true).then(|| {
-                    let theme = crate::appearance::light_text_theme(ui.ctx());
-                    let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-                    toolkit::chrome::install(ui.ctx(), &toolkit::chrome::Chrome::for_theme(&theme));
-                    ui.style_mut().visuals = toolkit::style::style(&theme).visuals;
-                    chrome
+                let previous_chrome = theme.as_ref().map(|theme| {
+                    let previous = toolkit::chrome::Chrome::of(ui.ctx());
+                    toolkit::chrome::install(ui.ctx(), &toolkit::chrome::Chrome::for_theme(theme));
+                    ui.style_mut().visuals = toolkit::style::style(theme).visuals;
+                    previous
                 });
-                ui.set_min_size(ui.available_size());
                 for style in [egui::TextStyle::Body, egui::TextStyle::Monospace] {
                     if let Some(font) = ui.style_mut().text_styles.get_mut(&style) {
                         font.size = view.font_size.unwrap_or(13.0);
                     }
                 }
+                let nested_scroll = ui.spacing().scroll;
+                let scroll = &mut ui.spacing_mut().scroll;
+                // Allocate the full bar width while retaining the theme's opacities.
+                scroll.bar_inner_margin = 0.0;
+                scroll.bar_outer_margin = 0.0;
+                scroll.floating_width = scroll.bar_width;
+                scroll.floating_allocated_width = scroll.bar_width;
                 egui::ScrollArea::both()
-                    .id_salt((&widget.id, "markdown"))
+                    .id_salt((&widget.id, key, "markdown"))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if let Some(document) = preview {
-                            toolkit::markdown::show(ui, &document);
-                        } else {
-                            ui.weak("Preparing preview…");
-                        }
+                        ui.spacing_mut().scroll = nested_scroll;
+                        egui::Frame::new()
+                            .inner_margin(content_padding(widget, 8.0))
+                            .show(ui, |ui| {
+                                if let Some(document) = preview {
+                                    toolkit::markdown::show(ui, &document);
+                                } else {
+                                    ui.weak("Preparing preview…");
+                                }
+                            });
                     });
-                if let Some(chrome) = light {
+                if let Some(chrome) = previous_chrome {
                     toolkit::chrome::install(ui.ctx(), &chrome);
                 }
             })
             .response
     }
+}
+
+fn content_padding(widget: &crate::widgets::Widget, default: f64) -> egui::Margin {
+    let padding = widget.properties["padding"].as_f64().unwrap_or(default);
+    let mut margin = egui::Margin::same(padding.round() as i8);
+    if let Some(bottom) = widget.properties["padding_bottom"].as_f64() {
+        margin.bottom = bottom.round() as i8;
+    }
+    margin
 }

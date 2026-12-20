@@ -39,9 +39,11 @@ fn ced_menus($s)
   return $menus
 end
 fn ced_toolbar($s)
+  $ced_core=require("core.mix")
   $ced_dialogs=require("dialogs.mix")
   $enabled=$ced_dialogs.dialog_view($s)==nil
-  return [{id:"help.macros",macro_anchor:true,label:"Macros",icon:"scroll-text",icon_only:true,enabled:$enabled},{id:"view.search",label:"Find",icon:"search",icon_only:true,enabled:$enabled and len($s.tabs)>0},{id:"help.keys",label:"Keyboard Shortcuts",icon:"keyboard",icon_only:true,enabled:$enabled},{id:"view.mode",label:"Toggle light/dark mode",icon:if $s.look.appearance.mode=="dark" then "sun" else "moon" end,icon_only:true,enabled:true}]
+  $t=if len($s.tabs)>0 then $ced_core.current($s) else nil end
+  return [{id:"help.macros",macro_anchor:true,label:"Macros",icon:"scroll-text",icon_only:true,enabled:$enabled},{id:"view.search",label:"Find",icon:"search",icon_only:true,enabled:$enabled and len($s.tabs)>0},{id:"help.keys",label:"Keyboard Shortcuts",icon:"keyboard",icon_only:true,enabled:$enabled},{id:"view.mode",label:"Toggle light/dark mode",icon:if $ced_core.displayed_mode($s,$t)=="dark" then "sun" else "moon" end,icon_only:true,enabled:true}]
 end
 fn tab_actions($rows,$markdown,$preview)
   $checked=$preview=="preview"
