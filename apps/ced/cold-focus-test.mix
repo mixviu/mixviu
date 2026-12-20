@@ -107,4 +107,37 @@ end
 $s=$core.finish_restore($s)
 assert_tab($s,$s.last_open,0,"Selection before the saved session loads must stay focused")
 
+$s=merge(empty_state(),{session_loaded:true,look:{appearance:{mode:"dark"}},local_theme:{},previews:{},tab_modes:{}})
+$s=$core.opened_tab($s,{document:"1",path:"/tmp/notes.md",language:"markdown"})
+if $s.previews["1"]!="preview" or $core.displayed_mode($s,$core.current($s))!="light" then
+  raise("MARKDOWN","A newly attached Markdown file must open in light Preview")
+end
+$s=$core.opened_tab($s,{document:"2",path:"/tmp/notes.txt",language:"text"})
+if $s.previews["2"]!=nil or $core.displayed_mode($s,$core.current($s))!="dark" then
+  raise("MARKDOWN","A text file must keep the window mode and open in Source")
+end
+$s=$core.select_tab($s,0)
+$s=$core.toggle_mode($s,$core.current($s))
+if $s.tab_modes["1"]!="dark" or $s.local_theme.mode!=nil then
+  raise("MARKDOWN","The Markdown toggle must change only the tab")
+end
+$s=$core.select_tab($s,1)
+$s=$core.toggle_mode($s,$core.current($s))
+if $s.look.appearance.mode!="light" or $s.local_theme.mode!="light" then
+  raise("MARKDOWN","A text tab still sets the window mode")
+end
+$s=$core.operation($s,"open",{path:"/tmp/notes.md"})
+if $core.displayed_mode($s,$core.current($s))!="dark" then
+  raise("MARKDOWN","Reopening an existing tab must keep its chosen mode")
+end
+$s=$core.opened_tab($s,{document:"3",path:"/tmp/another.md",language:"markdown"})
+if $s.previews["3"]!="preview" or $s.tab_modes["3"]!="light" or $s.tab_modes["1"]!="dark" then
+  raise("MARKDOWN","Each Markdown tab must start in light Preview independently")
+end
+$s=$core.closed_tab($s,"1")
+if $s.previews["1"]!=nil or $s.tab_modes["1"]!=nil then
+  raise("MARKDOWN","Closing the tab must discard its presentation choices")
+end
+
 print("Ced cold-start focus before, during and after session restore: PASS")
+print("Ced Markdown preview and per-tab content mode: PASS")
