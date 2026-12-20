@@ -4,6 +4,17 @@
 fn text_light($s)
   return $s.text_light ?? $s.look.values["ced.editor.light"] ?? false
 end
+fn ui_action($s,$id,$origin)
+  try
+    return do_action($s,$id,{},nil,nil,nil,$origin).state
+  catch $message,$error
+    if $error.code!="CONFLICT" then raise($error.code,$message) end
+    $s.status="Failed: "..$message
+    $s.mail_conflict_document=$error.details?.mail_document
+    $s.status_failure=if $error.details?.reason=="dialog_busy" then "dialog_busy" elif $s.mail_conflict_document!=nil then "conflict" else "action_conflict" end
+    return $s
+  end
+end
 fn action_rows($s)
   $ced_core=require("core.mix")
   $rows=$s.actions
@@ -32,7 +43,8 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   $ced_session=require("session.mix")
   $ced_mail=require("mail.mix")
   $ced_dialogs=require("dialogs.mix")
-  $result=nil;$op_id=nil;$kind=nil
+  $chooser=require("chooser.mix")
+  $result=nil;$op_id=nil;$kind=nil;$dialog=nil
   $original_active=$s.active
   if $index!=nil and $index>=0 then $s.active=$index end
   $has=len($s.tabs)>0;$t=if $has then $ced_core.current($s) else nil end
@@ -40,8 +52,9 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
     $s=$ced_mail.mail_commit($s,$t.document)
     $m=$s.mail[$t.document]
     if $id=="file.reload" then raise("CONFLICT","Close and reopen this mail document to reload it") end
+    if $id=="file.save_as" and $a.path==nil then $ced_mail.require_idle($m,$t.document) end
     if contains(["edit.undo","edit.redo"],$id) then
-      if $m.saving or $m.sending then raise("CONFLICT","Wait for the mail operation to finish") end
+      $ced_mail.require_idle($m,$t.document,"Wait for the mail operation to finish")
       $stack=if $id=="edit.undo" then "undo" else "redo" end;$other=if $stack=="undo" then "redo" else "undo" end
       if len($m[$stack])>0 then
         $old=$m.headers;$m.headers=$m[$stack][len($m[$stack])-1];$m[$stack]=slice($m[$stack],0,len($m[$stack])-1);$m[$other]=concat($m[$other],[$old]);$s.mail[$t.document]=$m
@@ -52,7 +65,7 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
     end
   end
   if contains(["file.send","mail.headers"],$id) and (not $has or $s.mail[$t.document]==nil) then raise("INVALID_ARGUMENT","Not a mail document") end
-  if $has and $s.mail[$t.document]!=nil and (contains(["file.save","file.save_as","file.send","mail.headers"],$id) or ($id=="file.close" and ($a.save ?? false))) then
+  if $has and $s.mail[$t.document]!=nil and (contains(["file.save","file.send","mail.headers"],$id) or ($id=="file.save_as" and $a.path!=nil) or ($id=="file.close" and ($a.save ?? false))) then
     $out=$ced_mail.mail_action($s,$id,$a,$t.document,$call)
     $out.state=$ced_core.pump($ced_core.queue_job($out.state,"action-publish",{body:viu_action_event($id,if $who!=nil then "bus" else $origin end,$event_params,nil)}))
     if $index!=nil and $index>=0 then $out.state.active=$original_active end
@@ -60,7 +73,7 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   end
   if $id=="file.new" then $s=$ced_core.operation($s,"new",{})
   elif $id=="file.open" then
-    if $a.paths==nil then $s.path=$ced_dialogs.dialog_directory($s);$s.open_dialog=true;$kind="dialog"
+    if $a.paths==nil then $s=$chooser.request($s,"open",$t,$a,$who,$call);$kind="chooser"
     else for $path in $a.paths $s=$ced_core.operation($s,"open",{path:$path}) end end
   elif $id=="file.exit" then $s.exit_after_save=true;$s=$ced_session.save_session($ced_session.session_changed($s))
   elif $id=="file.save_all" then
@@ -71,8 +84,14 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif contains(["file.save","file.save_as","file.reload","file.close","edit.undo","edit.redo","edit.undo_any","edit.undo_other"],$id) then
     if not $has then raise("NOT_FOUND","No tab is open") end
     if $id=="file.close" and not ($a.save ?? false) then
-      $a.prompt=$who==nil;$s=$ced_core.operation($s,"close",$a);$kind="close"
-    elif $a.path==nil and ($id=="file.save_as" or ($t.path==nil and contains(["file.save","file.close"],$id))) then $s.save_path=$t.path ?? $ced_dialogs.dialog_directory($s);$s.save_dialog=true;$s.save_action=$id;$s.save_document=$t.document;$kind="dialog"
+      $a.prompt=$who==nil and not ($a.force ?? false)
+      if $a.prompt then $ced_dialogs.require_available($s) end
+      $s=$ced_core.operation($s,"close",$a);$kind="close"
+    elif $id=="file.save_as" and $a.path==nil then $s=$chooser.request($s,"save",$t,$a,$who,$call);$kind="chooser"
+    elif $a.path==nil and $t.path==nil and contains(["file.save","file.close"],$id) then
+      $ced_dialogs.require_available($s)
+      $s.save_path=$ced_dialogs.dialog_directory($s);$s.save_dialog=true;$s.save_action=$id;$s.save_document=$t.document
+      $kind="dialog";$dialog="save_dialog"
     else
       $name=if starts_with($id,"file.save") or $id=="file.close" then "save" elif $id=="file.reload" then "reload" elif $id=="edit.redo" then "redo" else "undo" end
       $remote=viu_document("inspect",$t.document,{}).last_remote
@@ -107,7 +126,10 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif starts_with($id,"search.") then
     if not $has then raise("NOT_FOUND","No tab is open") end
     if $id=="search.goto_line" then
-      if $a.line==nil then $s.goto_text="";$s.goto_dialog=true;$s.goto_document=$t.document;$kind="dialog"
+      if $a.line==nil then
+        $ced_dialogs.require_available($s)
+        $s.goto_text="";$s.goto_dialog=true;$s.goto_document=$t.document
+        $kind="dialog";$dialog="goto_dialog"
       else $p={line:$a.line,col:$a.col ?? 1};$v=viu_document("select",$t.document,{anchor:$p,head:$p}) end
     elif $a.pattern==nil then
       $s.find.open=true;$s.find_instance=($s.find_instance ?? 0)+1;$s.find.replace=contains(["search.replace","search.replace_all"],$id)
@@ -128,10 +150,10 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif $id=="view.mode" then $s.look.appearance.mode=if $s.look.appearance.mode=="dark" then "light" else "dark" end;$s.local_theme.mode=$s.look.appearance.mode
   elif any(["view.theme.","view.mode.","view.style.","view.decorations.","view.captions."],fn($prefix)=starts_with($id,$prefix)) then
     $parts=split($id,".");$s.local_theme[$parts[1]]=if $parts[2]=="session" then nil else $parts[2] end
-  elif $id=="help.macros" then $s.macros_open=true
-  elif starts_with($id,"help.") then $s.help=split($id,".")[1]
+  elif $id=="help.macros" then $ced_dialogs.require_available($s);$s.macros_open=true
+  elif starts_with($id,"help.") then $ced_dialogs.require_available($s);$s.help=split($id,".")[1]
   else raise("UNKNOWN_ACTION","Unknown action "..$id) end
-  if $index!=nil and $index>=0 and not starts_with($id,"tabs.") and not contains(["file.open","file.new"],$id) then $s.active=$original_active end
+  if $index!=nil and $index>=0 and not starts_with($id,"tabs.") and (not contains(["file.open","file.new"],$id) or $kind=="chooser") then $s.active=$original_active end
   $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($id,if $who!=nil then "bus" else $origin end,$event_params,$result)})
-  return {state:$ced_core.pump($s),result:$result,op_id:$op_id,kind:$kind}
+  return {state:$ced_core.pump($s),result:$result,op_id:$op_id,kind:$kind,dialog:$dialog}
 end
