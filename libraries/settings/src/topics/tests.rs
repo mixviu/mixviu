@@ -3,6 +3,25 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn delta_clears_unknown_and_removed_values_and_fills_known_defaults() {
+    let before = Values::from([
+        ("accessibility.text_scale".into(), json!(1.2)),
+        ("displays.DP-1.mirror_of".into(), json!("DP-2")),
+        ("appearance.removed_key".into(), json!(true)),
+    ]);
+    let after = Values::from([("appearance.future_key".into(), json!(true))]);
+    assert_eq!(
+        Value::Object(changed_values(&before, &after)),
+        json!({
+            "accessibility.text_scale": 1.0,
+            "displays.DP-1.mirror_of": null,
+            "appearance.removed_key": null,
+            "appearance.future_key": null,
+        })
+    );
+}
+
 fn authored(changes: Value) -> Values {
     let changes: BTreeMap<String, Value> = serde_json::from_value(changes).unwrap();
     registry::apply(&Values::new(), &changes, &[]).unwrap()

@@ -9502,6 +9502,7 @@ dependencies = [
  "settings",
  "strict",
  "tempfile",
+ "test-broker",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
