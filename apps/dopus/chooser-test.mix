@@ -24,6 +24,22 @@ fn chooser_check($ok,$message)
   if not $ok then raise("CHECK_FAILED",$message) end
 end
 
+-- The Rust bundle test dispatches chooser.open through the Viu host.
+-- Check the open handler's initial state and the standalone model projection.
+$profile=path_join(env("TMPDIR","/tmp"),"dopus-chooser-test-"..uuid())
+$preference=path_join($profile,"places-open.conf.mix")
+mkdir($profile,{parents:false})
+write_new($preference,"true",0o600)
+$behaviour=read_file(path_join(dirname(script_path()),"chooser.mix"))
+$open_handler=before(after($behaviour,"on chooser.open\n"),"\non chooser.call\n")
+$fresh={id:"fresh",folder:"file:///home/user",places:[],rows:[],selected:[],error:"",form:{open:false},request:{mode:"open",accept_label:"Open",title:"Open",choices:[]}}
+$saved_open=read_file($preference)=="true"
+$opens_hidden=re_match($open_handler,'(?m)^\s*\$s\.places_open\s*=\s*false\s*$')
+$model=$chooser.ch_project($file_op,$fresh)
+remove($preference)
+remove_dir($profile)
+chooser_check($saved_open and $opens_hidden and $model.places_hidden and not contains($behaviour,"places-open.conf.mix"),"a fresh requester opens with Places hidden even with a saved open preference")
+
 $state={id:"test",folder:"file:///home/user",places:[{name:"Home",path:"/home/user"},{name:"Filesystem",path:"/"}],rows:[],selected:[],expanded:{},sort:"name",ascending:true,error:"",caller:"local:portald",form:{open:false},request:{mode:"open",accept_label:"Open",title:"Open",choices:[]}}
 $model=$chooser.ch_project($file_op,$state)
 chooser_check($model.values.places.rows[0].selected and not $model.values.places.rows[1].selected,"Places highlights the current folder")
