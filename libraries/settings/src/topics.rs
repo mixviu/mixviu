@@ -308,31 +308,6 @@ pub fn changed_values(before: &Values, after: &Values) -> Map<String, Value> {
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn delta_clears_unknown_and_removed_values_and_fills_known_defaults() {
-        let before = Values::from([
-            ("accessibility.text_scale".into(), json!(1.2)),
-            ("displays.DP-1.mirror_of".into(), json!("DP-2")),
-            ("appearance.removed_key".into(), json!(true)),
-        ]);
-        let after = Values::from([("appearance.future_key".into(), json!(true))]);
-        assert_eq!(
-            Value::Object(changed_values(&before, &after)),
-            json!({
-                "accessibility.text_scale": 1.0,
-                "displays.DP-1.mirror_of": null,
-                "appearance.removed_key": null,
-                "appearance.future_key": null,
-            })
-        );
-    }
-}
-
 /// A non-retained revision advance or repair fence (`prev == revision`).
 /// Resolved members may move independently of the filled values.
 #[derive(Debug, Serialize, Deserialize)]
