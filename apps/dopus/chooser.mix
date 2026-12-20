@@ -73,11 +73,9 @@ fn ch_places_default($preference)
       if type($saved)=="bool" then return $saved end
     catch $message end
   end
-  $dopus=viu_app_dirs("dopus").config
-  if $dopus!=nil then
-    return $config.dp_load_places_open(path_join($dopus,"config.conf.mix"))
-  end
-  return true
+  -- The requester opens with Places hidden until the user toggles it
+  -- (Mark, 2026-12-20); DOpus's own main-window setting does not apply.
+  return false
 end
 on chooser.open
   try
