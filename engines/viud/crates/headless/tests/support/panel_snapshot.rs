@@ -234,6 +234,12 @@ fn settings_tile_pointer_click_changes_native_settings() {
 }
 
 fn run_case(case: &str) {
+    // The lost-final case exercises the loader with a fake publisher.
+    if case != "lost-final"
+        && super::process::skip_without_render_node(&format!("panel_snapshot/{case}"))
+    {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     {
         // Seed and release the private profile before starting any daemon.

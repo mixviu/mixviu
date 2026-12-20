@@ -39,7 +39,7 @@ try
   $probe = $tmp .. "/publish.mix"
   write_file($probe, $setup .. $publish .. "\npush_model()\n")
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $probe, $dir], {timeout: 4})
-  if not $out.ok then raise("TEST", $out.stderr) end
+  if not $out.ok then raise("TEST", json_encode($out)) end
   $published = json_parse($out.stdout)
   if not deep_eq($published.bus_activity_down, $expected) or not deep_eq($published.bus_activity, $busy) then
     raise("TEST", "Published topbar model must include the busy activity and the static outage variant")

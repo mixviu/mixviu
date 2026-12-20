@@ -22,6 +22,30 @@ pub fn render_node() -> String {
     screencopy::file::testing::render_node()
 }
 
+#[allow(dead_code)] // Used by the compositor fixtures in capture.rs.
+pub fn skip_without_render_node(fixture: &str) -> bool {
+    if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+        || std::env::var("MIX_TEST_REQUIRE_RECORD").as_deref() == Ok("1")
+        || std::env::var_os("MIX_TEST_VIUD_RENDER_NODE").is_some()
+    {
+        return false;
+    }
+    // Require actual device absence. An inaccessible node or a broken EGL
+    // setup must still fail in the fixture.
+    let absent = match fs::read_dir("/dev/dri") {
+        Ok(mut entries) => !entries.any(|entry| {
+            entry.map_or(true, |entry| {
+                entry.file_name().as_encoded_bytes().starts_with(b"renderD")
+            })
+        }),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if absent {
+        eprintln!("::warning::Skipping {fixture}: no DRM render node under /dev/dri");
+    }
+    absent
+}
+
 #[allow(dead_code)] // Only recording tests need these optional host facilities.
 pub fn record_available() -> bool {
     let node = render_node();
