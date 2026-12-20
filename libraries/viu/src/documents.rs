@@ -620,27 +620,21 @@ impl Documents {
         view.matches = doc.matches.clone();
         let diagnostics = tools::render_diagnostics(doc);
         let palette = crate::editor::native_palette(ui, widget);
-        let padding = widget.properties["padding"].as_f64().unwrap_or(0.0).round() as i8;
-        let out = egui::Frame::new()
-            .fill(palette.background)
-            .inner_margin(egui::Margin::same(padding))
-            .show(ui, |ui| {
-                editor::show(
-                    ui,
-                    (&widget.id, key),
-                    &Doc {
-                        text: doc.mirror.text(),
-                        identity: doc.identity,
-                        revision: doc.mirror.view_gen(),
-                        model: &doc.model,
-                        highlight: Some(&doc.highlight),
-                        diagnostics: &diagnostics,
-                    },
-                    &palette,
-                    &view,
-                )
-            })
-            .inner;
+        let out = editor::show_padded(
+            ui,
+            (&widget.id, key),
+            &Doc {
+                text: doc.mirror.text(),
+                identity: doc.identity,
+                revision: doc.mirror.view_gen(),
+                model: &doc.model,
+                highlight: Some(&doc.highlight),
+                diagnostics: &diagnostics,
+            },
+            &palette,
+            &view,
+            content_padding(widget, 0.0),
+        );
         if out.response.has_focus() {
             ui.ctx()
                 .data_mut(|d| d.insert_temp(egui::Id::unique("viu-editor-focused"), true));
@@ -690,11 +684,10 @@ impl Documents {
         widget: &crate::widgets::Widget,
         value: &Value,
     ) -> egui::Response {
+        let key = value["document"].as_str();
         let preview = {
             let state = self.0.lock().unwrap();
-            value["document"]
-                .as_str()
-                .and_then(|key| state.documents.get(key))
+            key.and_then(|key| state.documents.get(key))
                 .and_then(|d| {
                     d.preview
                         .as_ref()
@@ -704,27 +697,52 @@ impl Documents {
         };
         let palette = crate::editor::native_palette(ui, widget);
         let view = crate::editor::native_view(ui, widget);
-        egui::Frame::new()
-            .fill(palette.background)
-            .inner_margin(widget.properties["padding"].as_f64().unwrap_or(8.0) as i8)
-            .show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
+        let draw = |ui: &mut egui::Ui| {
+            egui::Frame::new().fill(palette.background).show(ui, |ui| {
                 for style in [egui::TextStyle::Body, egui::TextStyle::Monospace] {
                     if let Some(font) = ui.style_mut().text_styles.get_mut(&style) {
                         font.size = view.font_size.unwrap_or(13.0);
                     }
                 }
+                ui.visuals_mut().clip_rect_margin = 0.0;
+                let nested_scroll = ui.spacing().scroll;
+                let scroll = &mut ui.spacing_mut().scroll;
+                // Allocate the full bar width while retaining the theme's opacities.
+                scroll.bar_inner_margin = 0.0;
+                scroll.bar_outer_margin = 0.0;
+                scroll.floating_width = scroll.bar_width;
+                scroll.floating_allocated_width = scroll.bar_width;
                 egui::ScrollArea::both()
-                    .id_salt((&widget.id, "markdown"))
+                    .id_salt((&widget.id, key, "markdown"))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if let Some(document) = preview {
-                            toolkit::markdown::show(ui, &document);
-                        } else {
-                            ui.weak("Preparing preview…");
-                        }
+                        ui.spacing_mut().scroll = nested_scroll;
+                        egui::Frame::new()
+                            .inner_margin(content_padding(widget, 8.0))
+                            .show(ui, |ui| {
+                                if let Some(document) = preview {
+                                    toolkit::markdown::show(ui, &document);
+                                } else {
+                                    ui.weak("Preparing preview…");
+                                }
+                            });
                     });
             })
             .response
+        };
+        if let Some(theme) = crate::editor::content_theme(widget) {
+            toolkit::content::with_theme(ui, theme, draw)
+        } else {
+            draw(ui)
+        }
     }
+}
+
+fn content_padding(widget: &crate::widgets::Widget, default: f64) -> egui::Margin {
+    let padding = widget.properties["padding"].as_f64().unwrap_or(default);
+    let mut margin = egui::Margin::same(padding.round() as i8);
+    if let Some(bottom) = widget.properties["padding_bottom"].as_f64() {
+        margin.bottom = bottom.round() as i8;
+    }
+    margin
 }

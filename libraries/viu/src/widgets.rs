@@ -704,11 +704,18 @@ impl Widget {
                 }) {
                     return Err("editor font size must be 3..144".into());
                 }
-                if self.properties.get("padding").is_some_and(|v| {
-                    v.as_f64()
-                        .is_none_or(|n| !n.is_finite() || !(0.0..=127.0).contains(&n))
-                }) {
-                    return Err("editor padding must be 0..127".into());
+                for key in ["padding", "padding_bottom"] {
+                    if self.properties.get(key).is_some_and(|v| {
+                        v.as_f64()
+                            .is_none_or(|n| !n.is_finite() || !(0.0..=127.0).contains(&n))
+                    }) {
+                        return Err(format!("editor {key} must be 0..127"));
+                    }
+                }
+                if !self.properties["content_mode"].is_null()
+                    && !matches!(self.properties["content_mode"].as_str(), Some("light" | "dark"))
+                {
+                    return Err("editor content_mode must be light or dark".into());
                 }
                 if self
                     .properties

@@ -243,9 +243,19 @@ pub(crate) fn native_view(ui: &Ui, widget: &Widget) -> editor::View {
     }
 }
 
+pub(crate) fn content_theme(widget: &Widget) -> Option<&'static toolkit::Theme> {
+    let mode = match widget.properties["content_mode"].as_str() {
+        Some("light") => design::Mode::Light,
+        Some("dark") => design::Mode::Dark,
+        _ if widget.properties["light"] == true => design::Mode::Light,
+        _ => return None,
+    };
+    Some(toolkit::content::theme(mode))
+}
+
 pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
-    if widget.properties["light"] == true {
-        return editor::Palette::from_theme(toolkit::content::light_theme());
+    if let Some(theme) = content_theme(widget) {
+        return editor::Palette::from_theme(theme);
     }
     if let Some(palette) = ui
         .ctx()

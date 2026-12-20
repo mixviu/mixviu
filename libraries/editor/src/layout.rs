@@ -3,17 +3,18 @@
 //! Editor geometry: gutter, cell grid, row and column arithmetic,
 //! scrollbars. Pure, so it is tested with plain metrics.
 //!
-//! The text grid starts at `bounds.left() + gutter_w` and `bounds.top()`:
+//! Inside the scrollbars and padding, the text grid starts at
+//! `bounds.left() + gutter_w` and `bounds.top()`:
 //! visual row `i` (counted from the top of the view) is drawn at
 //! `top + i · row_h`, and cell `c` at `left + gutter_w + (c − origin) · cell_w`,
 //! where `origin` is the horizontal scroll without wrap and the row's first
 //! cell with it.
 
-use egui::{Pos2, Rect, pos2, vec2};
+use egui::{Margin, Pos2, Rect, pos2, vec2};
 
 /// Width of the origin strip in the gutter: lines other origins changed.
 pub const STRIP_W: f32 = 4.0;
-/// Overlay scrollbar thickness.
+/// Scrollbar thickness.
 pub const SCROLLBAR_W: f32 = 10.0;
 /// Smallest scrollbar thumb.
 pub const MIN_THUMB: f32 = 24.0;
@@ -32,8 +33,11 @@ pub struct Metrics {
 /// Where everything sits for one frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Geometry {
-    /// The whole widget.
+    /// The whole widget, including the padding and scrollbars.
+    pub surface: Rect,
+    /// The visible gutter and text grid.
     pub bounds: Rect,
+    viewport: Rect,
     pub metrics: Metrics,
     /// Digits reserved for line numbers (0 when they are hidden).
     pub digits: usize,
@@ -41,14 +45,30 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    pub fn new(bounds: Rect, metrics: Metrics, line_count: usize, line_numbers: bool) -> Self {
+    pub fn new(
+        surface: Rect,
+        metrics: Metrics,
+        line_count: usize,
+        line_numbers: bool,
+        padding: Margin,
+        horizontal: bool,
+    ) -> Self {
         let digits = if line_numbers {
             digits(line_count).max(3)
         } else {
             0
         };
+        let viewport = Rect::from_min_max(
+            surface.min,
+            (surface.max - vec2(SCROLLBAR_W, if horizontal { SCROLLBAR_W } else { 0.0 }))
+                .max(surface.min),
+        );
+        let padded = viewport - padding;
+        let min = padded.min.min(viewport.max);
         Self {
-            bounds,
+            surface,
+            bounds: Rect::from_min_max(min, padded.max.max(min)),
+            viewport,
             metrics,
             digits,
             gutter_w: gutter_width(metrics, digits),
@@ -83,9 +103,9 @@ impl Geometry {
         (self.bounds.height() / self.metrics.row_h).ceil() as usize
     }
 
-    /// Whole cells that fit in the text area, less the scrollbar.
+    /// Whole cells that fit in the text area.
     pub fn cols(&self) -> usize {
-        (((self.text_rect().width() - SCROLLBAR_W) / self.metrics.cell_w).floor() as usize).max(1)
+        ((self.text_rect().width() / self.metrics.cell_w).floor() as usize).max(1)
     }
 
     /// The top of visual row `i`.
@@ -106,18 +126,19 @@ impl Geometry {
         (row, cells)
     }
 
-    /// Vertical scrollbar track (overlay, right edge).
+    /// Vertical scrollbar track along the surface's right edge.
     pub fn vbar_track(&self) -> Rect {
-        let t = self.text_rect();
-        Rect::from_min_max(pos2(t.right() - SCROLLBAR_W, t.top()), t.max)
+        Rect::from_min_max(
+            pos2(self.viewport.right(), self.surface.top()),
+            pos2(self.surface.right(), self.viewport.bottom()),
+        )
     }
 
-    /// Horizontal scrollbar track (overlay, bottom edge, left of the vbar).
+    /// Horizontal scrollbar track along the surface's bottom edge.
     pub fn hbar_track(&self) -> Rect {
-        let t = self.text_rect();
         Rect::from_min_max(
-            pos2(t.left(), t.bottom() - SCROLLBAR_W),
-            pos2((t.right() - SCROLLBAR_W).max(t.left()), t.bottom()),
+            pos2(self.surface.left(), self.viewport.bottom()),
+            pos2(self.viewport.right(), self.surface.bottom()),
         )
     }
 }
@@ -186,6 +207,8 @@ mod tests {
             M,
             1234,
             true,
+            Margin::ZERO,
+            false,
         )
     }
 
@@ -197,14 +220,33 @@ mod tests {
         assert_eq!(g.full_rows(), 20);
         assert_eq!(g.drawn_rows(), 21);
         assert_eq!(
-            Geometry::new(g.bounds, M, 5, true).digits,
+            Geometry::new(g.surface, M, 5, true, Margin::ZERO, false).digits,
             3,
             "at least three digits"
         );
         assert_eq!(
-            Geometry::new(g.bounds, M, 5, false).gutter_w,
+            Geometry::new(g.surface, M, 5, false, Margin::ZERO, false).gutter_w,
             (STRIP_W + 15.0_f32).round()
         );
+    }
+
+    #[test]
+    fn padding_is_inside_edge_scrollbars() {
+        let surface = geo().surface;
+        let padding = Margin { left: 16, top: 16, right: 16, bottom: 8 };
+        let g = Geometry::new(surface, M, 10, true, padding, true);
+        let v = g.vbar_track();
+        let h = g.hbar_track();
+        assert_eq!(v.right(), surface.right());
+        assert_eq!(v.top(), surface.top());
+        assert_eq!(h.left(), surface.left());
+        assert_eq!(h.bottom(), surface.bottom());
+        assert_eq!(h.right(), v.left());
+        assert_eq!(v.bottom(), h.top());
+        assert_eq!(g.gutter_rect().left(), surface.left() + 16.0);
+        assert_eq!(g.text_rect().top(), surface.top() + 16.0);
+        assert_eq!(g.text_rect().right(), v.left() - 16.0);
+        assert_eq!(g.text_rect().bottom(), h.top() - 8.0);
     }
 
     #[test]

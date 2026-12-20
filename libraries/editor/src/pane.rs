@@ -182,6 +182,18 @@ pub fn show(
     palette: &Palette,
     view: &View,
 ) -> Output {
+    show_padded(ui, id_salt, doc, palette, view, egui::Margin::ZERO)
+}
+
+/// Show an editor with the given inset between its grid and scrollbars.
+pub fn show_padded(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    doc: &Doc<'_>,
+    palette: &Palette,
+    view: &View,
+    padding: egui::Margin,
+) -> Output {
     let id = ui.make_persistent_id(id_salt);
     let rect = ui.available_rect_before_wrap();
     let response = ui.interact(rect, id, Sense::click_and_drag());
@@ -214,7 +226,7 @@ pub fn show(
         now: 0.0,
         projected: None,
     };
-    pane.run(rect);
+    pane.run(rect, padding);
     let events = pane.events;
     if !events.is_empty() {
         response.ctx.request_repaint();
@@ -273,7 +285,7 @@ impl Pane<'_, '_> {
         FontId::monospace(size)
     }
 
-    fn run(&mut self, rect: Rect) {
+    fn run(&mut self, rect: Rect, padding: egui::Margin) {
         self.now = self.ui.input(|i| i.time);
         let font = self.font();
         let cell_w = self
@@ -294,7 +306,14 @@ impl Pane<'_, '_> {
             ),
             rect.max,
         );
-        let g = Geometry::new(rect, metrics, self.line_count(), self.view.line_numbers);
+        let g = Geometry::new(
+            rect,
+            metrics,
+            self.line_count(),
+            self.view.line_numbers,
+            padding,
+            !self.wraps(),
+        );
         let version = (self.doc.identity, self.doc.revision, self.doc.text.len());
         let cfg = self.view.measure();
         // A switch resets the state, so it comes before this frame's layout.
@@ -579,7 +598,7 @@ impl Pane<'_, '_> {
     /// not under anything drawn above it.
     fn ours(&self, g: &Geometry, pos: Pos2) -> bool {
         self.ui.is_enabled()
-            && g.bounds.contains(pos)
+            && g.surface.contains(pos)
             && self.ui.clip_rect().contains(pos)
             && self.ui.ctx().layer_id_at(pos) == Some(self.ui.layer_id())
     }
@@ -1249,9 +1268,9 @@ impl Pane<'_, '_> {
         let text_dy = text_grid(self.ui.ctx(), font).baseline_px as f32
             / self.ui.ctx().pixels_per_point()
             - baseline;
-        let painter = self.ui.painter_at(g.bounds);
-        painter.rect_filled(g.bounds, 0.0, self.palette.background);
-        let text_painter = painter.with_clip_rect(g.text_rect().intersect(g.bounds));
+        let painter = self.ui.painter_at(g.surface);
+        painter.rect_filled(g.surface, 0.0, self.palette.background);
+        let text_painter = painter.with_clip_rect(g.text_rect());
         let d = Draw {
             p: self,
             g,
@@ -1264,8 +1283,8 @@ impl Pane<'_, '_> {
         d.backgrounds(&text_painter);
         d.text(&text_painter);
         d.squiggles(&text_painter);
-        d.gutter(&painter);
-        d.preedit(&painter, caret);
+        d.gutter(&painter.with_clip_rect(g.bounds));
+        d.preedit(&text_painter, caret);
         d.remote_carets(&text_painter);
         d.own_caret(&text_painter, caret);
         d.scrollbars(&painter);
@@ -1851,20 +1870,22 @@ impl Draw<'_, '_, '_> {
         let v = g.vbar_track();
         let (total, first) = self.vbar;
         if let Some((off, len)) = geo::thumb(v.height(), total, rows, first) {
+            let width = (v.width() - 4.0).max(0.0);
             let r = Rect::from_min_size(
-                pos2(v.left() + 2.0, v.top() + off),
-                vec2(v.width() - 4.0, len),
+                pos2(v.right() - width, v.top() + off),
+                vec2(width, len),
             );
-            painter.rect_filled(r, (v.width() - 4.0) / 2.0, colour);
+            painter.rect_filled(r, width / 2.0, colour);
         }
         if p.hbar_shown(g) {
             let h = g.hbar_track();
             if let Some((off, len)) = geo::thumb(h.width(), p.h_extent(g), g.cols(), p.st.x_cells) {
+                let height = (h.height() - 4.0).max(0.0);
                 let r = Rect::from_min_size(
-                    pos2(h.left() + off, h.top() + 2.0),
-                    vec2(len, h.height() - 4.0),
+                    pos2(h.left() + off, h.bottom() - height),
+                    vec2(len, height),
                 );
-                painter.rect_filled(r, (h.height() - 4.0) / 2.0, colour);
+                painter.rect_filled(r, height / 2.0, colour);
             }
         }
     }
