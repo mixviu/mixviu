@@ -139,14 +139,6 @@ pub fn parse_data(source: &str) -> MixResult<Value> {
     parser.parse_data()
 }
 
-/// Project named map paths from a strict-data document without building
-/// unrelated lists or maps. The complete document still undergoes syntax
-/// and duplicate-key validation. Lists cannot be traversed by a map path.
-pub fn parse_data_paths(source: &str, paths: &[&[&str]]) -> MixResult<Value> {
-    let tokens = Lexer::for_data(source).tokenize()?;
-    Parser::new(tokens, source).parse_data_paths(paths)
-}
-
 /// Read a `.*.mix` data file from disk and parse it in strict-data
 /// mode. Convenience wrapper over `parse_data`.
 pub fn parse_data_file(path: &std::path::Path) -> MixResult<Value> {
