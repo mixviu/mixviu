@@ -350,15 +350,19 @@ impl Pane<'_, '_> {
         }
         let first = self.st.top.line;
         let line_count = self.line_count();
+        let scrolled = self.st.x_cells > 0;
         let measure = self.measure();
         let cols = base.whole_cols();
         // Check the rows that would be visible without the lane. Reserving
         // the lane can cover the last candidate row, so keep the test stable.
-        let overflow = (first..=line_count).take(base.drawn_rows()).any(|line| {
-            let (offset, _) =
-                lines::boundary_at(measure.text, &measure.cfg, measure.ck, line, cols);
-            offset < content_end(measure.text, line)
-        });
+        // A view already scrolled right keeps its lane, so the thumb (the
+        // mouse route back) stays even when the visible lines are short.
+        let overflow = scrolled
+            || (first..line_count).take(base.drawn_rows()).any(|line| {
+                let (offset, _) =
+                    lines::boundary_at(measure.text, &measure.cfg, measure.ck, line, cols);
+                offset < content_end(measure.text, line)
+            });
         if overflow {
             Geometry::new(
                 base.surface,
