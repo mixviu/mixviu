@@ -1452,7 +1452,9 @@ try
   $unit = "systemd-nspawn@" .. $machine .. ".service"
   if uid() != 0 then refuse("ROOT", "Run " .. join(concat(["sudo","./mixit",$entry],if len(args()) == 0 then ["start"] else map(args(),fn($v)=shell_quote($v)) end)," ")) end
   -- Before the prerequisites, so nobody installs packages for a host that cannot run the trial.
-  $host_arch = trim(run_argv_must(["uname","-m"]))
+  -- platform() is the arch mixit was built for, which a native binary shares with
+  -- the host; no external program runs before the prerequisite check below.
+  $host_arch = platform().arch
   if $action == "start" and $host_arch != "x86_64" then refuse("ARCH", "The trial needs an x86_64 host; this one is " .. $host_arch .. ". The static mixit still runs here as a Mix shell (./mixit --version); run " .. $command .. " on an x86_64 machine") end
   $os = os_release(read_file("/etc/os-release"))
   $tools = if $action == "start" then ["systemd-nspawn","systemctl","systemd-run","machinectl","journalctl","loginctl","uname","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
