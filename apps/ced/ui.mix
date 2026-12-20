@@ -23,7 +23,7 @@ fn ced_menus($s)
       if $last_group!=nil and $last_group!=$group then push($children,{separator:true}) end
       $last_group=$group
       $row={id:$a.id,label:$a.label,enabled:$a.enabled,shortcut:$a.keys[0] ?? ""}
-      if starts_with($a.id,"view.mode.") then $row.checked=$a.checked end
+      if $a.checked!=nil then $row.checked=$a.checked end
       if contains(["edit.cut","edit.copy","edit.paste"],$a.id) and len($s.keys[$a.id] ?? [])==0 then $row.shortcut="" end
       if starts_with($a.id,"view.markdown.") then $row.checked=len($s.tabs)>0 and ($s.previews[$ced_core.current($s).document] ?? "source")==split($a.id,".")[2]
       elif $a.id=="edit.overwrite" then $row.checked=len($s.tabs)>0 and $ced_core.current($s).overwrite
@@ -45,6 +45,19 @@ fn ced_toolbar($s)
   $t=if len($s.tabs)>0 then $ced_core.current($s) else nil end
   return [{id:"help.macros",macro_anchor:true,label:"Macros",icon:"scroll-text",icon_only:true,enabled:$enabled},{id:"view.search",label:"Find",icon:"search",icon_only:true,enabled:$enabled and len($s.tabs)>0},{id:"help.keys",label:"Keyboard Shortcuts",icon:"keyboard",icon_only:true,enabled:$enabled},{id:"view.mode",label:"Toggle light/dark mode",icon:if $ced_core.displayed_mode($s,$t)=="dark" then "sun" else "moon" end,icon_only:true,enabled:true}]
 end
+fn tab_actions($rows,$markdown,$preview)
+  $checked=$preview=="preview"
+  $buttons=[["view.text_light","Light text area","sun",nil]]
+  if $markdown then
+    push($buttons,[if $checked then "view.markdown.source" else "view.markdown.preview" end,if $checked then "Markdown source" else "Markdown preview" end,"eye",$checked])
+  end
+  push($buttons,["file.new","New tab","plus",nil])
+  return map($buttons,fn($b)=tab_button($rows,$b))
+end
+fn tab_button($rows,$button)
+  $a=filter($rows,fn($row)=$row.id==$button[0])[0]
+  return {id:$a.id,label:$button[1],icon:$button[2],checked:$button[3] ?? $a.checked ?? false,enabled:$a.enabled,shortcut:$a.keys[0] ?? ""}
+end
 fn ced_status($s,$t)
   $right=[]
   if len($s.tabs)>0 then
@@ -53,7 +66,7 @@ fn ced_status($s,$t)
     if $t.pending>0 then push($right,to_string($t.pending).." pending") end
     push($right,"Ln "..to_string($t.selection.head.line)..", Col "..to_string($t.selection.head.col))
   end
-  return {left:if starts_with($s.status,"Failed:") or monotonic()<($s.status_until ?? 0) then $s.status else "" end,right:$right,icon:if $s.edit.epoch!=nil then "plug" else "unplug" end,error:$s.edit.epoch==nil}
+  return {left:if starts_with($s.status,"Failed:") then $s.status elif $s.chooser_hint!=nil then $s.chooser_hint elif monotonic()<($s.status_until ?? 0) then $s.status else "" end,right:$right,icon:if $s.edit.epoch!=nil then "plug" else "unplug" end,error:$s.edit.epoch==nil}
 end
 fn ced_ui_model($s,$model)
   $ced_core=require("core.mix")
@@ -65,8 +78,7 @@ fn ced_ui_model($s,$model)
     $tab=$s.tabs[$i]
     push($items,{id:to_string($i),name:basename($tab.path ?? "untitled-"..$tab.document),title:basename($tab.path ?? "untitled-"..$tab.document),meta:$tab.language,dirty:$tab.dirty,opening:$tab.phase=="bootstrapping"})
   end
-  $model.tabs={id:"tabs",kind:"document-tabs",label:"Documents",initial:{items:$items,selected:to_string($s.active),light:$model.editor.properties.light}}
-  $model.top_background=if $model.editor.properties.light then "design.editor.light-background" else "design.editor.background" end
+  $model.tabs={id:"tabs",kind:"document-tabs",label:"Documents",initial:{items:$items,selected:to_string($s.active),actions:tab_actions($ced_actions.action_rows($s),$t.language=="markdown",$model.preview_mode)}}
   $model.local_mode=$s.local_mode
   $model.local_theme=$s.local_theme ?? {}
   $model.settings_reload=$s.settings_reload ?? 0
@@ -77,7 +89,9 @@ fn ced_ui_model($s,$model)
   $model.values["close-dialog"]={open:$s.close_dialog!=nil,title:"Unsaved changes",body:$close_name.." has changes that are not saved anywhere else. Save them before closing?",choices:[{id:"save",label:"Save",enabled:true,default:true},{id:"discard",label:"Don't Save",enabled:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
   $model.values["disk-dialog"]={open:$s.disk_dialog!=nil,title:"The file changed on disk",body:$disk_name.." was changed on disk since it was opened. Save over it anyway?",choices:[{id:"save",label:"Save Anyway",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
   $model.values["open-dialog"].title="Open";$model.values["open-dialog"].body="Path to a file, optionally :line[:col]"
+  $model.values["open-dialog"].quick_entrance=true
   $model.values["save-dialog"]=ui_form($s.save_dialog,"Save As","Path to save to",$s.save_path ?? ($t.path ?? ""),$s.dialog_instance ?? 0)
+  $model.values["save-dialog"].quick_entrance=$s.chooser_hint!=nil
   $model.values["goto-dialog"]=ui_form($s.goto_dialog,"Go to Line","line or line:col",$s.goto_text ?? "",$s.dialog_instance ?? 0)
   $body=if $s.help=="keys" then "" elif $s.help=="about" then "The MixViu Editor edits buffers shared through the edit service: other people and agents can edit the same document at the same time." else "" end
   $model.values["help-dialog"]=ui_form(contains(["keys","about"],$s.help),if $s.help=="keys" then "Keyboard Shortcuts" else "About MixViu Editor" end,$body)
@@ -146,15 +160,18 @@ fn ced_ui_intent($s,$a)
   $ced_bus=require("bus.mix")
   $ced_actions=require("actions.mix")
   $ced_mail=require("mail.mix")
+  $dialogs=require("dialogs.mix")
   if $a.id=="problems-list" then $s=$ced_actions.do_action($s,"search.goto_line",{line:$a.value.line,col:$a.value.col ?? 1}).state
   elif $a.id=="close-dialog" then
     $i=$ced_bus.tab_index($s,{tab:to_number($s.close_dialog)});$s.close_dialog=nil
+    $s=$dialogs.clear_busy($s)
     if $i>=0 and $a.value.choice!="cancel" then
       $s.active=$i
       $s=$ced_actions.do_action($s,"file.close",if $a.value.choice=="save" then {save:true} else {force:true} end).state
     end
   elif $a.id=="disk-dialog" then
     $i=$ced_bus.tab_index($s,{tab:to_number($s.disk_dialog)});$s.disk_dialog=nil
+    $s=$dialogs.clear_busy($s)
     if $i>=0 and $a.value.choice=="save" then $s=$ced_actions.do_action($s,"file.save",{force:true},nil,$i).state end
   elif $a.id=="find-bar" then
     if $a.action=="edit" then $s.find=$a.value
@@ -162,6 +179,8 @@ fn ced_ui_intent($s,$a)
     else $id=if $a.action=="next" then "search.find_next" elif $a.action=="prev" then "search.find_prev" elif $a.action=="replace-all" then "search.replace_all" else "search.replace" end;$s=$ced_actions.do_action($s,$id,$s.find).state end
   elif $a.id=="save-dialog" or $a.id=="goto-dialog" then
     $save=$a.id=="save-dialog";$key=if $save then "save_path" else "goto_text" end
+    $dialog=if $save then "save_dialog" else "goto_dialog" end
+    if not $s[$dialog] then return $s end
     if $a.action=="answer" then
       if $a.value.choice=="ok" then
         $s[$key]=$a.value.field
@@ -170,12 +189,19 @@ fn ced_ui_intent($s,$a)
         if $action=="file.close" then $args.save=true end
         $document=if $save then $s.save_document ?? $ced_core.current($s).document else $s.goto_document ?? $ced_core.current($s).document end
         $index=$ced_bus.tab_index($s,{tab:to_number($document)})
-        if $index<0 then $s=$ced_session.dialog_cancel($s)
-        else $out=$ced_actions.do_action($s,$action,$args,nil,$index);$out.target=to_number($document);if $out.op_id==nil then $out.result=$out.result ?? $args end;$s=$ced_session.dialog_complete($out.state,$out) end
-      else $s=$ced_session.dialog_cancel($s) end
-      $s[if $save then "save_dialog" else "goto_dialog" end]=false
+        if $index<0 then $s=$ced_session.dialog_cancel($s,$dialog)
+        else
+          $token=if $s.dialog_call?.field==$dialog then $s.dialog_call.token else nil end
+          $out=$ced_actions.do_action($s,$action,$args,nil,$index,$token);$out.target=to_number($document)
+          if $out.op_id==nil then $out.result=$out.result ?? $args end
+          $s=$ced_session.dialog_complete($out.state,$out,$token)
+        end
+      else $s=$ced_session.dialog_cancel($s,$dialog) end
+      $s[$dialog]=false
+      if $save then $s.chooser_hint=nil end
+      $s=$dialogs.clear_busy($s)
     end
-  elif $a.id=="help-dialog" then $s.help=nil
+  elif $a.id=="help-dialog" then $s.help=nil;$s=$dialogs.clear_busy($s)
   elif $a.id=="recovered-dialog" then
     if $a.value.choice=="close" then $s.recovery_open=false
     else
@@ -189,8 +215,9 @@ fn ced_ui_intent($s,$a)
         $s.recovered=filter($s.recovered,fn($r)=$r.buffer!=$row.buffer);$s.recovery_open=len($s.recovered)>0
       end
     end
+    $s=$dialogs.clear_busy($s)
   elif $a.id=="macros-dialog" then
-    $s.macros_open=false
+    $s.macros_open=false;$s=$dialogs.clear_busy($s)
   elif $a.id=="mail-fields" then
     $t=$ced_core.current($s);$key=$t.document
     if $a.action=="edit" then $s=$ced_mail.mail_preview($s,$key,$a.value)

@@ -243,19 +243,21 @@ pub(crate) fn native_view(ui: &Ui, widget: &Widget) -> editor::View {
     }
 }
 
-pub(crate) fn content_theme(widget: &Widget) -> Option<&'static toolkit::Theme> {
-    let mode = match widget.properties["content_mode"].as_str() {
-        Some("light") => design::Mode::Light,
-        Some("dark") => design::Mode::Dark,
-        _ if widget.properties["light"] == true => design::Mode::Light,
-        _ => return None,
-    };
-    Some(toolkit::content::theme(mode))
+pub(crate) fn content_theme(ctx: &egui::Context, widget: &Widget) -> Option<toolkit::Theme> {
+    match widget.properties["content_mode"].as_str() {
+        Some("dark") => Some(toolkit::content::theme(design::Mode::Dark).clone()),
+        Some("light") => Some(crate::appearance::light_text_theme(ctx)),
+        _ if widget.properties["light"] == true && widget.kind == "terminal" => {
+            Some(toolkit::content::light_theme().clone())
+        }
+        _ if widget.properties["light"] == true => Some(crate::appearance::light_text_theme(ctx)),
+        _ => None,
+    }
 }
 
 pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
-    if let Some(theme) = content_theme(widget) {
-        return editor::Palette::from_theme(theme);
+    if let Some(theme) = content_theme(ui.ctx(), widget) {
+        return editor::Palette::from_theme(&theme);
     }
     if let Some(palette) = ui
         .ctx()

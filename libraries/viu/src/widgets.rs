@@ -819,7 +819,7 @@ impl Widget {
             return vec!["command", "close"];
         }
         if self.kind == "document-tabs" {
-            let mut actions = vec!["select", "close"];
+            let mut actions = vec!["select", "close", "command"];
             if self.initial["add"] == true {
                 actions.push("add");
             }

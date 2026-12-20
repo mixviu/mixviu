@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -49,6 +49,154 @@ fn done(runtime: &Runtime, rx: &mpsc::Receiver<()>) -> Completion {
 }
 
 #[test]
+fn ced_tab_actions_use_the_current_schemes_light_ink_only_in_the_text_panes() {
+    let mut bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced"),
+        &[],
+    )
+    .unwrap();
+    bundle.program.source.push_str(
+        r#"
+$state.tabs=[viu_document("state","one",{}),viu_document("state","two",{})]
+$state.classified={one:true,two:true}
+$ced_core.publish_ced($state)
+"#,
+    );
+    let docs = viu::documents::Documents::default();
+    let mut server = editor_model::fake::FakeEditd::new("12345678");
+    server.create(Some("/tmp/one.md"), "# Rendered heading");
+    let mut open = server.handle("ced", "edit.open", &json!({"path":"/tmp/one.md"}));
+    open.body["language"] = json!("markdown");
+    docs.call("open", "one", open.body).unwrap();
+    fixture::settle(&docs, "one", &mut server);
+    docs.call("preview", "one", json!({})).unwrap();
+    let _two = fixture::seed(&docs, "two", "/tmp/two.txt", "Plain text");
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::with_services(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        Some(Box::new(|| std::rc::Rc::new(JobsAccepted))),
+        viu::runtime::Services {
+            documents: Some(docs.clone()),
+            ..Default::default()
+        },
+    );
+    runtime.load(bundle.program).unwrap();
+    let initial = done(&runtime, &rx);
+    let mut view = viu::gold_frame::mount(&bundle.scene, initial.model.unwrap()).unwrap();
+    view.set_documents(docs);
+
+    let ctx = egui::Context::default();
+    let theme = toolkit::Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::Crimson,
+        mode: design::Mode::Dark,
+        ..Default::default()
+    });
+    let light_theme = theme
+        .with_choice(&toolkit::theme::Choice {
+            mode: Some(design::Mode::Light),
+            ..Default::default()
+        })
+        .unwrap();
+    viu::appearance::install_theme(&ctx, &theme).unwrap();
+    let dark_fill = editor::Palette::from_theme(&theme).background;
+    let light_fill = editor::Palette::from_theme(&light_theme).background;
+    assert_ne!(light_fill, dark_fill);
+    let frame = |view: &mut viu::view::SceneView| {
+        let mut frame = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(980.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        );
+        frame.textures_delta.clear();
+        frame
+    };
+    let baseline = frame(&mut view);
+    let mut event = |action, value| {
+        runtime
+            .event(
+                "ced.intent".into(),
+                json!({"id":"tabs","action":action,"value":value}),
+            )
+            .unwrap();
+        let update = done(&runtime, &rx);
+        assert!(update.error.is_none(), "{update:?}");
+        update.model.unwrap()
+    };
+    let model = event("command", "view.text_light");
+    assert_eq!(model["tabs"]["initial"]["actions"][0]["checked"], true);
+    view.apply_model(model).unwrap();
+    let light = frame(&mut view);
+    let at = view.geometry["editor"].center();
+    let has_fill = |frame: &egui::FullOutput, pos, fill| {
+        frame.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Rect(rect) if rect.fill == fill && rect.rect.contains(pos))
+                && clipped.clip_rect.contains(pos)
+        })
+    };
+    assert!(has_fill(&baseline, at, dark_fill));
+    assert!(has_fill(&light, at, light_fill));
+    let fills_at = |frame: &egui::FullOutput, pos| {
+        frame
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill != egui::Color32::TRANSPARENT
+                        && rect.rect.contains(pos)
+                        && clipped.clip_rect.contains(pos) =>
+                {
+                    Some(rect.fill)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for region in ["gold-header", "tabs", "gold-status"] {
+        let pos = view.geometry[region].center();
+        assert_eq!(fills_at(&baseline, pos), fills_at(&light, pos), "{region}");
+        assert!(!has_fill(&light, pos, light_fill), "{region}");
+    }
+
+    let preview = event("command", "view.markdown.preview");
+    assert_eq!(preview["preview_mode"], "preview");
+    assert_eq!(preview["tabs"]["initial"]["actions"][1]["checked"], true);
+    view.apply_model(preview).unwrap();
+    let painted = frame(&mut view);
+    assert!(has_fill(
+        &painted,
+        view.geometry["preview"].center(),
+        light_fill
+    ));
+    assert_eq!(
+        event("command", "view.markdown.source")["preview_mode"],
+        "source"
+    );
+    let plain = event("select", "1");
+    assert_eq!(
+        plain["tabs"]["initial"]["actions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(plain["tabs"]["initial"]["actions"][1]["id"], "file.new");
+    assert_eq!(
+        event("command", "view.text_light")["editor"]["properties"]["light"],
+        Value::Bool(false)
+    );
+}
+
+#[test]
 fn ced_retains_independent_tab_drafts_and_preserves_recoverable_text_on_caption_close() {
     let mut bundle = Bundle::load(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced"),
@@ -74,6 +222,7 @@ $ced_core.publish_ced($state)
         Some(Box::new(|| std::rc::Rc::new(JobsAccepted))),
         viu::runtime::Services {
             documents: Some(docs.clone()),
+            timers: Some(Default::default()),
             ..Default::default()
         },
     );
@@ -156,6 +305,26 @@ $ced_core.publish_ced($state)
         .event(
             "viu.frame.intent".into(),
             json!({"value":{"command":"open"}}),
+        )
+        .unwrap();
+    let requested = done(&runtime, &rx);
+    assert!(requested.error.is_none(), "{requested:?}");
+    assert_eq!(
+        requested.model.unwrap()["values"]["open-dialog"]["open"],
+        false
+    );
+    runtime.event("ced.specimen".into(), json!({})).unwrap();
+    let state = done(&runtime, &rx).reply.unwrap().body;
+    let chooser = state["running"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|job| job["kind"] == "choose")
+        .unwrap();
+    runtime
+        .event(
+            "viu.job.completed".into(),
+            json!({"tag":{"owner":chooser},"rc":0,"body":{"unavailable":"The DOpus requester service is unavailable."}}),
         )
         .unwrap();
     assert_eq!(

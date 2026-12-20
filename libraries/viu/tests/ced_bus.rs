@@ -569,7 +569,7 @@ fn action_inventory_and_execute_share_native_editor_semantics() {
     let (rc, rows) = app.answered("ced.actions", json!({}));
     assert_eq!(rc, 0);
     let rows = rows["actions"].as_array().unwrap();
-    assert_eq!(rows.len(), 64);
+    assert_eq!(rows.len(), 65);
     assert_eq!(rows[0]["id"], "file.new");
     for id in ["view.mode.light", "view.mode.dark", "view.mode.session"] {
         let row = rows
@@ -578,6 +578,18 @@ fn action_inventory_and_execute_share_native_editor_semantics() {
             .unwrap_or_else(|| panic!("missing {id}"));
         assert_eq!(row["menu"], "View");
         assert_eq!(row["enabled"], true);
+    }
+    let text_light = |rows: &[Value]| {
+        let row = rows.iter().find(|r| r["id"] == "view.text_light").unwrap();
+        row["checked"].as_bool().unwrap()
+    };
+    assert!(!text_light(rows));
+    for checked in [true, false] {
+        let (rc, _) = app.answered("ced.execute", json!({"id":"view.text_light"}));
+        assert_eq!(rc, 0);
+        let (rc, actions) = app.answered("ced.actions", json!({}));
+        assert_eq!(rc, 0);
+        assert_eq!(text_light(actions["actions"].as_array().unwrap()), checked);
     }
     assert_eq!(rows[0]["keys"], json!(["Ctrl+N"]));
     let (rc, unknown) = app.answered("ced.execute", json!({"id":"edit.unknown"}));
@@ -614,6 +626,19 @@ fn window_actions_wait_for_dialog_acceptance_or_cancellation() {
             pending.try_recv().is_err(),
             "{id} answered before the window"
         );
+        if id != "search.goto_line" {
+            let (_, state) = app.answered("ced.specimen", json!({}));
+            let job = state["running"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|job| job["kind"] == "choose")
+                .unwrap();
+            app.answered(
+                "viu.job.completed",
+                json!({"tag":{"owner":job},"rc":0,"body":{"unavailable":"The DOpus requester service is unavailable."}}),
+            );
+        }
         let control = match id {
             "file.open" => "open-dialog",
             "file.save_as" => "save-dialog",
