@@ -76,7 +76,7 @@ $follow=$session.session_new("test");$s.look.values={}
 for $phase in ["absent","explicit","transient","lost","recovered","reset"]
   if $phase=="absent" or $phase=="lost" then $follow=$session.session_answer($follow,10,nil,nil)
   elif $phase=="transient" then $follow=$session.session_answer($follow,20,nil,"offline")
-  else $follow=$session.session_answer($follow,0,{incarnation:"test",revision:if $phase=="reset" then "3" elif $phase=="recovered" then "2" else "1" end,values:if $phase=="reset" then {} elif $phase=="recovered" then $recovered else $explicit end},nil) end
+  else $follow=$session.session_answer($follow,0,{binding:$follow.binding,incarnation:"test",revision:if $phase=="reset" then "3" elif $phase=="recovered" then "2" else "1" end,values:if $phase=="reset" then {} elif $phase=="recovered" then $recovered else $explicit end},nil) end
   $s=$core.accept_look($s,{appearance:{},state:$follow})
   appearance_is($s,if contains(["absent","reset"],$phase) then $defaults elif $phase=="recovered" then $recovered_expected else $expected end)
 end
