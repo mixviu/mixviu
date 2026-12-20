@@ -21,23 +21,25 @@ fn invalidated($watch, $path)
   end
 end
 
--- The watch still delivers per-file events: an edit to FILE must arrive as a
--- change naming FILE. Overflow does NOT count (one may be left over from the
--- directory creation, or the edit may have raced the new directory's watch):
--- on overflow the file is written again, now that the watch is in place.
+-- Require a per-file modification. Retry after overflow in case the edit
+-- raced watch installation. Also retry if a pending creation for this file
+-- absorbed the modification in the same batch.
 fn edit_observed($watch, $file, $text)
   $n = 0
   while true
     $n = $n + 1
     write_file($file, $text .. " " .. to_string($n) .. "\n")
-    $settled = false
-    while not $settled
+    $retry = false
+    while not $retry
       $batch = fs_wait($watch, {timeout:10})
       if $batch.timed_out then raise("SCENES_WATCH_TIMEOUT", "no filesystem notification within 10 seconds for " .. $file) end
+      $retry = $batch.overflow
       for $change in $batch.changes
-        if $change.path == $file and $change.kind == "modified" then return {batch: $batch, writes: $n} end
+        if $change.path == $file then
+          if $change.kind == "modified" then return {batch: $batch, writes: $n} end
+          if $change.kind == "created" then $retry = true end
+        end
       end
-      $settled = $batch.overflow
     end
   end
 end
