@@ -104,8 +104,13 @@ impl Geometry {
     }
 
     /// Whole cells that fit in the text area.
+    pub fn whole_cols(&self) -> usize {
+        (self.text_rect().width() / self.metrics.cell_w).floor() as usize
+    }
+
+    /// Grid columns, with at least one for navigation.
     pub fn cols(&self) -> usize {
-        ((self.text_rect().width() / self.metrics.cell_w).floor() as usize).max(1)
+        self.whole_cols().max(1)
     }
 
     /// The top of visual row `i`.
@@ -239,19 +244,23 @@ mod tests {
             right: 16,
             bottom: 8,
         };
-        let g = Geometry::new(surface, M, 10, true, padding, true);
-        let v = g.vbar_track();
-        let h = g.hbar_track();
-        assert_eq!(v.right(), surface.right());
-        assert_eq!(v.top(), surface.top());
-        assert_eq!(h.left(), surface.left());
-        assert_eq!(h.bottom(), surface.bottom());
-        assert_eq!(h.right(), v.left());
-        assert_eq!(v.bottom(), h.top());
-        assert_eq!(g.gutter_rect().left(), surface.left() + 16.0);
-        assert_eq!(g.text_rect().top(), surface.top() + 16.0);
-        assert_eq!(g.text_rect().right(), v.left() - 16.0);
-        assert_eq!(g.text_rect().bottom(), h.top() - 8.0);
+        for (overflow, lane_height) in [(false, 0.0), (true, SCROLLBAR_W)] {
+            let g = Geometry::new(surface, M, 10, true, padding, overflow);
+            let v = g.vbar_track();
+            let h = g.hbar_track();
+            assert_eq!(v.right(), surface.right());
+            assert_eq!(v.width(), SCROLLBAR_W);
+            assert_eq!(v.top(), surface.top());
+            assert_eq!(h.left(), surface.left());
+            assert_eq!(h.bottom(), surface.bottom());
+            assert_eq!(h.height(), lane_height);
+            assert_eq!(h.right(), v.left());
+            assert_eq!(v.bottom(), h.top());
+            assert_eq!(g.gutter_rect().left(), surface.left() + 16.0);
+            assert_eq!(g.text_rect().top(), surface.top() + 16.0);
+            assert_eq!(g.text_rect().right(), v.left() - 16.0);
+            assert_eq!(g.text_rect().bottom(), surface.bottom() - lane_height - 8.0);
+        }
     }
 
     #[test]
