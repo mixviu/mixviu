@@ -358,7 +358,7 @@ impl Pane<'_, '_> {
         // A view already scrolled right keeps its lane, so the thumb (the
         // mouse route back) stays even when the visible lines are short.
         let overflow = scrolled
-            ||(first..line_count).take(base.drawn_rows()).any(|line| {
+            || (first..line_count).take(base.drawn_rows()).any(|line| {
                 let (offset, _) =
                     lines::boundary_at(measure.text, &measure.cfg, measure.ck, line, cols);
                 offset < content_end(measure.text, line)
