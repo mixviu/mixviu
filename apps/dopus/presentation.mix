@@ -4,6 +4,7 @@
 -- App-owned projection into reusable Viu controls. Shared data is deliberately
 -- consumed by both language drivers; no native file-manager reducer is called.
 $dp=require("core.mix")
+$places=require("places.mix")
 fn dp_selection_info($state)
   -- Busy notices persist; completed notices clear on selection/pane/navigation.
   if $state.info!=$dp.dp_idle_info then return $state.info end
@@ -196,15 +197,9 @@ fn dp_project($state,$contract,$cache)
     for $path in keys($p.expanded) if $p.expanded[$path] then push($expanded,$path) end end
     push($panes,{path:$p.path,generation:$p.generation,show_hidden:$p.show_hidden,previews:$p.previews,sort:$p.sort,ascending:$p.ascending,selected:$p.selected,selected_paths:map($dp.dp_selected_rows($p),fn($r)=$r.path),expanded:sort($expanded),summary:$p.summary,rows:len($p.entries),error:$p.error})
   end
-  $place_rows=[]
-  $place_icons={Home:"house",Filesystem:"hard-drive",Documents:"file-text",Downloads:"download",Music:"music",Pictures:"image",Videos:"film"}
-  for $i=0 to len($state.places)-1
-    $p=$state.places[$i]
-    push($place_rows,{key:"place."..to_string($i),path:$p.path,cells:[$dp.dp_display($p.name)],depth:0,branch:false,expanded:false,selected:$state.panes[$state.active].path==$p.path,focused:false,icon:$place_icons[$p.name] ?? "folder"})
-  end
-  $values.places={key:"places",revision:0,active:false,columns:[{id:"name",label:"Places"}],rows:$place_rows,context:[],background_context:[]}
+  $values.places=$places.dp_places_value($state.places,[$state.panes[$state.active].path])
   $values.preview=if $state.preview_slots==nil then {phase:"none"} else $state.preview_slots[$state.active].value end
   $properties_control={id:"properties",kind:"property-grid",label:"Properties",initial:[],properties:{preview:$values.preview,values:"body"}}
   $layout={form:{edge:"top",size:0},topbar:{edge:"top",size:34},"status-pane":{edge:"bottom",size:32},"places-pane":{edge:"left",fraction:$state.places_width,resizable:true,panel:true,min_fraction:0.1,max_fraction:0.3,minimum_window_width:640},"properties-pane":{edge:"right",fraction:$state.properties_width,resizable:true,panel:true,min_fraction:0.1,max_fraction:0.3,minimum_window_width:640},"center-pane":{edge:"fill",panel:true}}
-  return {window_settings:$window,topbar_hidden:($window["viu.hosted-menu"] ?? false) and ($window["viu.hosted-actions"] ?? false),actions:map($contract.actions,fn($a)=dp_command($state,$contract,$a.id)),values:$values,panes:$panes,active:$state.active,split:$state.split,layout:$layout,header_groups:$header_groups,caption_control:$caption_control,properties_control:$properties_control,pane_outlines:{left:if $state.active==0 then "design.selection.background" else nil end,right:if $state.active==1 then "design.selection.background" else nil end},places_hidden:not $state.places_open,properties_hidden:not $state.properties_open,appearance:$state.appearance,busy:$state.busy,serial:$state.serial,focus:$state.focus,info:$info,ready:true}
+  return {places_control:$places.places_control,places_background:$places.places_background,window_settings:$window,topbar_hidden:($window["viu.hosted-menu"] ?? false) and ($window["viu.hosted-actions"] ?? false),actions:map($contract.actions,fn($a)=dp_command($state,$contract,$a.id)),values:$values,panes:$panes,active:$state.active,split:$state.split,layout:$layout,header_groups:$header_groups,caption_control:$caption_control,properties_control:$properties_control,pane_outlines:{left:if $state.active==0 then "design.selection.background" else nil end,right:if $state.active==1 then "design.selection.background" else nil end},places_hidden:not $state.places_open,properties_hidden:not $state.properties_open,appearance:$state.appearance,busy:$state.busy,serial:$state.serial,focus:$state.focus,info:$info,ready:true}
 end

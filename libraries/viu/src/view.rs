@@ -626,6 +626,15 @@ impl SceneView {
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::unique("viu-editor-focused"), false));
         if let Some(mut frame) = self.frame.take() {
+            if let Some(description) = frame.tree.model["frame"]["accessible_description"]
+                .as_str()
+                .filter(|description| !description.is_empty())
+            {
+                ui.ctx()
+                    .accesskit_node_builder(egui::accesskit_root_id(), |node| {
+                        node.set_description(description);
+                    });
+            }
             let mut events = frame.show(ui);
             if let Some(rect) = frame.regions.get("gold-content").copied() {
                 events.extend(

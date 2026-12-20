@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Chooser navigation with a supplied file operation.
+$files=require("core.mix")
+$places=require("places.mix")
+fn ch_rows($file_op,$s,$folder,$depth,$remaining)
+  if $depth>64 then raise("SCAN_BUDGET","Chooser pane scan depth budget exceeded") end
+  $scan=$file_op("scan",{folder:$folder,hidden:$s.hidden,filter:$s.request.current_filter,directories_only:$s.request.directory or $s.request.mode=="save_files",work_budget:$remaining})
+  $rows=$scan.rows;$remaining=$remaining-$scan.work
+  for $i=0 to len($rows)-1
+    $rows[$i].depth=$depth;$rows[$i].child_count=nil
+    if $rows[$i].dir then
+      try
+        $count=$file_op("count",{folder:$rows[$i].key,hidden:$s.hidden,filter:$s.request.current_filter,work_budget:$remaining})
+        $remaining=$remaining-$count.work;$rows[$i].child_count=$count.count
+      catch $message,$error
+        if $error.code=="SCAN_BUDGET" then raise($error.code,$message) end
+        $rows[$i].child_count=nil
+      end
+    end
+  end
+  $out=[]
+  for $row in $files.dp_sort($rows,$s.sort,$s.ascending)
+    push($out,$row)
+    if $row.dir and ($s.expanded[$row.key] ?? false) then
+      $child=ch_rows($file_op,$s,$row.key,$depth+1,$remaining);$remaining=$child.remaining
+      $out=concat($out,$child.rows)
+    end
+  end
+  return {rows:$out,remaining:$remaining}
+end
+fn ch_scan($file_op,$s)
+  $s.rows=ch_rows($file_op,$s,$s.folder,0,65536).rows;$s.revision=($s.revision ?? 0)+1
+  $s.selected=filter($s.selected,fn($p)=any($s.rows,fn($r)=$r.key==$p))
+  if not any($s.rows,fn($r)=$r.key==$s.anchor) then $s.anchor=nil end
+  if not any($s.rows,fn($r)=$r.key==$s.cursor) then $s.cursor=nil end
+  return $s
+end
+fn ch_go($file_op,$s,$folder,$remember=true)
+  if $remember and $s.folder!=$file_op("uri",{path:$folder}) then $s.back=concat($s.back ?? [],[$s.folder]);$s.forward=[] end
+  $s.folder=$file_op("uri",{path:$folder});$s.location=$file_op("display-path",{path:$s.folder});$s.selected=[];$s.anchor=nil;$s.cursor=nil;return ch_scan($file_op,$s)
+end
+fn ch_parent($file_op,$folder)
+  $parent=$file_op("parent",{path:$folder})
+  return if $parent==$file_op("uri",{path:$folder}) then nil else $parent end
+end
+fn ch_up($file_op,$s)
+  $parent=ch_parent($file_op,$s.folder)
+  return if $parent==nil then $s else ch_go($file_op,$s,$parent) end
+end
+fn ch_find_row($s,$key)
+  $row=filter($s.rows,fn($r)=$r.key==$key)[0]
+  if $row==nil then raise("INVALID_ARGUMENT","The row is no longer present") end
+  return $row
+end
+fn ch_row_intent($file_op,$s,$intent)
+  $v=$intent.value
+  $row=ch_find_row($s,$v.key)
+  if $intent.action=="expand" then
+    if not $row.dir then raise("INVALID_ARGUMENT","The row is not a folder") end
+    return ch_go($file_op,$s,$row.key)
+  end
+  $s.cursor=$row.key
+  if $s.request.multiple and $v.shift and $s.anchor!=nil then
+    $keys=map($s.rows,fn($r)=$r.key);$a=index_of($keys,$s.anchor);$b=index_of($keys,$row.key)
+    $s.selected=slice($keys,min($a,$b),max($a,$b)+1)
+  elif $s.request.multiple and $v.ctrl then
+    $s.selected=if contains($s.selected,$row.key) then filter($s.selected,fn($p)=$p!=$row.key) else concat($s.selected,[$row.key]) end
+    $s.anchor=$row.key
+  else $s.selected=[$row.key];$s.anchor=$row.key end
+  if not $row.dir and $s.request.mode=="save" then $s.name=$row.name;$s.raw_name=$file_op("leaf",{path:$row.key}) end
+  return $s
+end
+fn ch_place_intent($file_op,$s,$intent)
+  if $intent.action=="select" then
+    for $i=0 to len($s.places)-1
+      if $intent.value.key==$places.dp_place_key($i) then return ch_go($file_op,$s,$s.places[$i].path) end
+    end
+  end
+  raise("INVALID_ARGUMENT","Unknown place selection")
+end

@@ -24,6 +24,21 @@ pub fn validate(value: &Value) -> Result<(), String> {
     }
 }
 
+pub fn admit(model: &Value, value: &Value) -> Result<(), String> {
+    if model["enabled"] == false {
+        return Err("DISABLED".into());
+    }
+    if let Some(key) = value["key"].as_str()
+        && model["rows"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["key"] == key))
+    {
+        Ok(())
+    } else {
+        Err("unknown navigation row".into())
+    }
+}
+
 pub fn draw(
     ui: &mut egui::Ui,
     id: &str,
