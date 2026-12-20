@@ -22,8 +22,8 @@ mkdir($tmp .. "/run/hostd", {parents: true})
 fn socket_for($lib, $extra)
   $env = merge({MIX_PREFIX: $tmp, MIX_RUN: $session, MIX_HOSTD_SOCKET: ""}, $extra)
   $src = '$hd = require(env("HOSTD_TEST_LIB")); print($hd.SOCKET)'
-  $r = run_argv(["mix", "-c", $src], {env: merge($env, {HOSTD_TEST_LIB: $lib}), timeout: 10})
-  check($r.exit_code == 0, "child mix failed: " .. $r.stderr)
+  $r = run_argv([env("MIX_TEST_MIX_EXE", "mix"), "-c", $src], {env: merge($env, {HOSTD_TEST_LIB: $lib}), timeout: 10})
+  check($r.ok, "child mix failed: " .. json_encode($r))
   return trim($r.stdout)
 end
 

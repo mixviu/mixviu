@@ -2,8 +2,14 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Gold ced.v1 application protocol. All policy and deferred conditions are Mix.
 $ctx=viu_context()
-fn refused($s,$code,$message,$reason=nil)
-  reply(10,json_encode({error_code:$code,message:$message,reason:$reason}));return $s
+$action_io=require("action-io.mix")
+fn refused($s,$code,$message,$reason=nil,$hint=nil)
+  $body={error_code:$code,message:$message,reason:$reason}
+  if $hint!=nil then $body.hint=$hint end
+  reply(10,json_encode($body));return $s
+end
+fn no_matching_tab($s)
+  return refused($s,"NOT_FOUND","No matching tab",nil,{command:"ced.tabs",body:{},reason:"List open tabs and choose a tab or buffer before retrying"})
 end
 fn tab_index($s,$a)
   if $a.tab!=nil and (type($a.tab)!="number" or floor($a.tab)!=$a.tab or $a.tab<0) then return -1 end
@@ -27,18 +33,45 @@ end
 fn tab_row($t,$preview="source")
   return {tab:to_number($t.document),preview:$preview,buffer:$t.buffer,epoch:$t.epoch,path:$t.path,name:if $t.path!=nil then basename($t.path) else "untitled-"..$t.document end,language:$t.language,rev:$t.rev,dirty:$t.dirty,disk:$t.disk,pending:$t.pending,conflicts:$t.conflicts,recovered:$t.recovered,phase:$t.phase}
 end
-fn hold_call($s,$e,$wait)
-  $token=$e.headers["viu-call"]
-  if $token==nil or not viu_reply("hold",$token,{}) then raise("CALL","Native receipt is unavailable") end
+fn start_wait($s,$token,$wait)
   $wait.started=monotonic();$wait.token=$token
   $s.waits[$token]=$wait
   viu_timer("call:"..$token,min(90000,$wait.timeout_ms),{kind:"call",token:$token})
+  return $s
+end
+fn hold_call($s,$e,$wait)
+  $token=$e.headers["viu-call"]
+  if $token==nil or not viu_reply("hold",$token,{}) then raise("CALL","Native receipt is unavailable") end
+  $s=start_wait($s,$token,$wait)
   reply(0,"{}");return $s
 end
 fn finish_call($s,$token,$rc,$body,$close=false)
   $ok=viu_reply("finish",$token,{rc:$rc,body:$body,close:$close})
   viu_timer("call:"..$token,nil,{})
   $s.waits=delete($s.waits,$token);return $s
+end
+fn close_call_dialog($s,$token)
+  if $token==nil or $s.dialog_call?.token!=$token then return $s end
+  $dialog=$s.dialog_call
+  $s.dialog_call=nil
+  $s[$dialog.field]=false
+  if $dialog.fallback then $s.chooser_hint=nil end
+  $dialogs=require("dialogs.mix")
+  return $dialogs.clear_busy($s)
+end
+fn call_timer($s,$token)
+  $w=$s.waits[$token]
+  if $w==nil then return $s end
+  $left=$w.timeout_ms-(monotonic()-$w.started)*1000
+  if $left>1 then
+    viu_timer("call:"..$token,min(90000,$left),{kind:"call",token:$token})
+    return $s
+  end
+  if $s.chooser?.call==$token then
+    $chooser=require("chooser.mix")
+    return $chooser.expire($s)
+  end
+  return finish_call(close_call_dialog($s,$token),$token,10,{error_code:"CONFLICT",message:"Command timed out",reason:"timeout"})
 end
 fn check_calls($s)
   $ced_core=require("core.mix")
@@ -114,7 +147,7 @@ fn bus_command($s,$e)
   elif starts_with($command,"ced.macros.") then
     $s=hold_call($s,$e,{kind:"job",timeout_ms:60000})
     return $ced_core.pump($ced_core.queue_job($s,"macro",{call:$e.headers["viu-call"],command:replace($command,"ced.macros.",""),args:$a}))
-  elif $command=="ced.actions" then reply(0,json_encode({actions:$ced_actions.action_rows($s)}));return $s
+  elif $command=="ced.actions" then reply(0,json_encode({actions:$action_io.rows($ced_actions.action_rows($s))}));return $s
   elif $command=="app.describe" then
     reply(0,json_encode({contract:"ctk-app-control.v0",app:"ced",title:"MixViu Editor",view:if len($s.tabs)>0 then tab_row($ced_core.current($s)).name else "" end,version:$ctx.version ?? "0.1.2",description:"The MixViu Editor: a viu editor over the edit Bus service",controls:[],commands:$s.commands}));return $s
   elif $command=="app.quit" then
@@ -136,14 +169,23 @@ fn bus_command($s,$e)
     $s=hold_call($s,$e,{kind:"job",timeout_ms:30000})
     return $ced_core.pump($ced_core.queue_job($s,"diagnostics",{call:$e.headers["viu-call"],request:$a,documents:$docs}))
   elif $command=="ced.execute" then
-    if type($a.id)!="string" or ($a.params!=nil and type($a.params)!="map") then return refused($s,"INVALID_ARGUMENT","id and object params required","bad_args") end
-    $params=$a.params ?? {}
-    for $key in keys($params)
-      if not contains(["tab","buffer","args"],$key) then return refused($s,"INVALID_ARGUMENT","Unknown params key "..$key.."; accepted keys: tab, buffer, args; put action arguments in params.args","unknown_param") end
+    $discover={command:"ced.actions",body:{},reason:"Choose an action id from ced.actions"}
+    if type($a.id)!="string" then return refused($s,"INVALID_ARGUMENT","id must be an action id string","bad_args",$discover) end
+    if not any($s.actions,fn($row)=$row.id==$a.id) then return refused($s,"UNKNOWN_ACTION","Unknown action "..$a.id,"unknown_action",$discover) end
+    if $a.params!=nil and type($a.params)!="map" then
+      return refused($s,"INVALID_ARGUMENT","params must be an object. "..$action_io.expected($a.id),"bad_args",$action_io.execute_hint($a.id,{}))
     end
-    if not any($s.actions,fn($row)=$row.id==$a.id) then return refused($s,"UNKNOWN_ACTION","Unknown action "..$a.id,"unknown_action") end
+    $params=$a.params ?? {}
     $index=tab_index($s,$params)
-    if ($params.tab!=nil or $params.buffer!=nil) and $index<0 then return refused($s,"NOT_FOUND","No matching tab") end
+    -- An args retry must never carry a stale target or fall back to the active tab.
+    if ($params.tab!=nil or $params.buffer!=nil) and $index<0 then return no_matching_tab($s) end
+    for $key in keys($params)
+      if not contains(["tab","buffer","args"],$key) then
+        return refused($s,"INVALID_ARGUMENT","Unknown params key "..$key.."; accepted keys: tab, buffer, args. "..$action_io.expected($a.id),"unknown_param",$action_io.execute_hint($a.id,$params))
+      end
+    end
+    $arg_error=$action_io.argument_error($a.id,$params.args ?? {})
+    if $arg_error!=nil then return refused($s,"INVALID_ARGUMENT",$arg_error..". "..$action_io.expected($a.id),"bad_args",$action_io.execute_hint($a.id,$params)) end
     if $a.id=="file.exit" then
       if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then return refused($s,"CONFLICT","Save or discard mail document changes before quitting") end
       $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($a.id,"bus",$a.params,nil)})
@@ -152,9 +194,10 @@ fn bus_command($s,$e)
     try $out=$ced_actions.do_action($s,$a.id,$params.args ?? {},caller($e.headers),$index,$e.headers["viu-call"],"bus",$a.params)
     catch $message,$error return refused($s,if contains(["INVALID_ARGUMENT","NOT_FOUND","UNKNOWN_ACTION"],$error.code) then $error.code else "CONFLICT" end,$message) end
     $s=$out.state
+    if $out.kind=="chooser" then return hold_call($s,$e,{kind:"chooser",action:$a.id,timeout_ms:90000}) end
     if $out.kind=="dialog" then
-      if $s.dialog_call!=nil then $s=$ced_session.dialog_cancel($s) end
-      $s=hold_call($s,$e,{kind:"dialog",action:$a.id,timeout_ms:10000});$s.dialog_call=$e.headers["viu-call"];return $s
+      $s=hold_call($s,$e,{kind:"dialog",action:$a.id,timeout_ms:10000})
+      $s.dialog_call={token:$e.headers["viu-call"],field:$out.dialog};return $s
     end
     if $out.kind=="mail" then return check_calls(hold_call($s,$e,{kind:"job",timeout_ms:150000})) end
     if $out.op_id!=nil then return check_calls(hold_call($s,$e,{kind:"outcome",tab:if $index>=0 then to_number($s.tabs[$index].document) else nil end,op_id:$out.op_id,action:$a.id,close_after:$a.id=="file.close",timeout_ms:60000}))
@@ -162,7 +205,7 @@ fn bus_command($s,$e)
     reply(0,json_encode({id:$a.id,ok:true,result:$out.result}));return $s
   end
   $i=tab_index($s,$a)
-  if $i<0 then return refused($s,"NOT_FOUND","No matching tab") end
+  if $i<0 then return no_matching_tab($s) end
   $t=$s.tabs[$i]
   if $command=="ced.focus" then
     $s=$ced_core.select_tab($s,$i);reply(0,json_encode({tab:to_number($t.document)}));return $ced_session.session_changed($s)

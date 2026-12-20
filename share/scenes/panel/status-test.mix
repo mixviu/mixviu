@@ -91,7 +91,7 @@ print("PASS tray status glyphs, symbolic theme fallback, app task and tray outli
   write_file($tmp .. "/probe.mix", $probe)
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/probe.mix"], {timeout:4})
   print($out.stdout .. $out.stderr)
-  if not $out.ok then raise("TEST", "panel status probe failed") end
+  if not $out.ok then raise("TEST", "panel status probe failed: " .. json_encode($out)) end
 finally
   remove_dir($tmp)
 end

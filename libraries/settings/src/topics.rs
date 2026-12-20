@@ -288,15 +288,17 @@ pub struct Resolved {
     pub accent: Option<String>,
 }
 
-/// Keys whose filled values changed. Defaults depend only on the key path,
-/// so only an authored difference can move the value returned by a read.
+/// Keys whose filled values changed. Unknown paths with authored changes
+/// carry null so followers can invalidate any value they held for the path.
 pub fn changed_values(before: &Values, after: &Values) -> Map<String, Value> {
     let paths: BTreeSet<_> = before.keys().chain(after.keys()).collect();
     paths
         .into_iter()
         .filter(|path| before.get(*path) != after.get(*path))
         .filter_map(|path| {
-            let matched = registry::lookup(path).ok()?;
+            let Ok(matched) = registry::lookup(path) else {
+                return Some((path.clone(), Value::Null));
+            };
             if matched.def.is_live() {
                 return None;
             }
@@ -306,8 +308,8 @@ pub fn changed_values(before: &Values, after: &Values) -> Map<String, Value> {
         .collect()
 }
 
-/// A single non-retained revision advance. Resolved members may move
-/// independently of the filled values.
+/// A non-retained revision advance or repair fence (`prev == revision`).
+/// Resolved members may move independently of the filled values.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeltaBody {

@@ -5324,6 +5324,11 @@ use owned_bus::test_binaries;
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
+    if process::skip_without_render_node(
+        "placement_above_fullscreen_popup_workspace_and_toggle_contract",
+    ) {
+        return;
+    }
     assert!(
         process::record_available(),
         "placement regression needs the staged test compositor"

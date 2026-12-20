@@ -177,7 +177,7 @@ async fn publish_topic(
     topic: String,
     body: String,
     retain: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Value> {
     let mut inner = bus::wire::BusMessage::new();
     inner.set("command", &topic);
     inner.body = body;
@@ -185,16 +185,14 @@ async fn publish_topic(
         ("name".into(), topic),
         ("retain".into(), retain.to_string()),
     ]);
-    tokio::time::timeout(
+    Ok(tokio::time::timeout(
         Duration::from_secs(3),
         client.call_with_headers("noded", "topic.publish", &headers, &inner.to_wire()),
     )
-    .await??;
-    Ok(())
+    .await??)
 }
 
-/// One bounded retry job exists only while publication is pending. No idle
-/// interval or heartbeat. A new revision/connection starts a fresh attempt set.
+/// Backoff exists only while a publication is pending.
 #[derive(Default)]
 struct PublicationRetry {
     failures: u8,
@@ -245,31 +243,24 @@ struct Ctx {
     /// The authority's attached mirrors (empty on a mirror).
     mirrors: Attached,
     retry: PublicationRetry,
+    delta_retry: PublicationRetry,
+    /// Broker connection whose connect handling has started.
+    generation: u64,
     /// A mirror's attach is in flight.
     attaching: bool,
 }
 
 impl Ctx {
     async fn publish(&mut self, authority: &mut Authority) {
-        // Live deltas get one attempt. A missing event leaves a revision
-        // gap for followers to repair with a scoped read. The retained
-        // board's retries and reconnects never resend a delta.
-        let delta = authority.delta.take();
-        if !self.client.is_connected() || authority.recovering() {
+        // A mirror holds all publication until its attach resolves.
+        if !self.client.is_connected()
+            || self.generation != self.client.connection_generation()
+            || authority.recovering()
+            || self.attaching
+        {
             return;
         }
-        if let Some(delta) = delta {
-            let topic = settings::topics::delta_topic(&delta.binding.profile);
-            let body = serde_json::to_string(&delta).expect("delta serializes");
-            if let Err(error) = publish_topic(&self.client, topic, body, false).await {
-                tracing::warn!(%error, revision = delta.revision.0, "settings delta publication failed");
-            }
-        }
-        // A mirror attaching holds its topics until the answer, so a
-        // reconnect publishes the authority's revision, not the cache's.
-        if self.attaching {
-            return;
-        }
+        self.publish_delta(authority).await;
         if authority.board.is_current() && authority.published == Some(authority.accepted.revision)
         {
             return;
@@ -279,6 +270,30 @@ impl Ctx {
         self.retry.complete(result.is_ok());
         if let Err(error) = result {
             tracing::warn!(%error, failures=self.retry.failures, "settings publication pending");
+        }
+    }
+
+    async fn publish_delta(&mut self, authority: &mut Authority) {
+        if self.delta_retry.deadline.is_some() {
+            return;
+        }
+        let Some(delta) = authority.delta.take() else {
+            return;
+        };
+        let topic = topics::delta_topic(&delta.binding.profile);
+        let body = serde_json::to_string(&delta).expect("delta serializes");
+        let result = publish_topic(&self.client, topic, body, false)
+            .await
+            .and_then(|reply| {
+                let dropped = reply["dropped"].as_u64().unwrap_or_default();
+                anyhow::ensure!(dropped == 0, "broker dropped {dropped} delta deliveries");
+                Ok(())
+            });
+        self.delta_retry.complete(result.is_ok());
+        if let Err(error) = result {
+            authority.delta_publish_failures = authority.delta_publish_failures.saturating_add(1);
+            authority.fence_delta();
+            tracing::warn!(%error, revision = delta.revision.0, "settings delta publication failed");
         }
     }
 
@@ -757,6 +772,8 @@ async fn run(
         node: None,
         mirrors,
         retry: PublicationRetry::default(),
+        delta_retry: PublicationRetry::default(),
+        generation: 0,
         attaching: false,
     };
     connected(&mut authority, &mut ctx).await;
@@ -780,11 +797,16 @@ async fn run(
                 } else {
                     authority.published = None;
                     ctx.retry = PublicationRetry::default();
+                    ctx.delta_retry = PublicationRetry::default();
                     if matches!(authority.role, Role::Mirror { .. }) { authority.stale = true; }
                 }
             }
             _ = ctx.retry.wait() => {
                 ctx.retry.deadline = None;
+                ctx.publish(&mut authority).await;
+            }
+            _ = ctx.delta_retry.wait() => {
+                ctx.delta_retry.deadline = None;
                 ctx.publish(&mut authority).await;
             }
             _ = sleep_until(mirror_retry), if mirror_retry.is_some() => {
@@ -846,12 +868,18 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
-/// A (re)connected broker has none of our retained state: republish every
-/// topic. The authority pushes to every mirror again; a mirror re-attaches.
+/// Repopulate retained state and fence the live stream on reconnect.
+/// The authority pushes to every mirror again; a mirror re-attaches.
 async fn connected(authority: &mut Authority, ctx: &mut Ctx) {
+    let generation = ctx.client.connection_generation();
+    if generation > 1 && generation != ctx.generation {
+        authority.fence_delta();
+    }
+    ctx.generation = generation;
     authority.published = None;
     authority.board.republish_all();
     ctx.retry = PublicationRetry::default();
+    ctx.delta_retry = PublicationRetry::default();
     ctx.node = node_name(&ctx.client).await;
     match authority.role {
         Role::Authority(_) => {
@@ -1141,6 +1169,202 @@ async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bus::native_client::NodedClient;
+    use tokio::net::{TcpListener, TcpStream};
+
+    fn fixture_authority(root: &std::path::Path) -> Authority {
+        let binding = Binding {
+            instance: "fixture".into(),
+            profile: "default".into(),
+        };
+        let (store, accepted) = Store::create(root, binding, Default::default()).unwrap();
+        Authority::new(store, accepted).unwrap()
+    }
+
+    fn fixture_ctx(client: SupervisedClient, root: &std::path::Path) -> Ctx {
+        Ctx {
+            client: Arc::new(client),
+            root: root.to_owned(),
+            events: mpsc::unbounded_channel().0,
+            node: None,
+            mirrors: Attached::default(),
+            retry: PublicationRetry::default(),
+            delta_retry: PublicationRetry::default(),
+            generation: 0,
+            attaching: false,
+        }
+    }
+
+    fn apply_scale(authority: &mut Authority, operation: &str, scale: f64) {
+        let request = json!({
+            "binding": authority.accepted.binding,
+            "expected_incarnation": authority.accepted.incarnation,
+            "expected_revision": authority.accepted.revision,
+            "operation_id": operation,
+            "changes": {"accessibility.text_scale": scale}
+        });
+        let reply = dispatch(authority, "settings.apply", &request.to_string()).unwrap();
+        assert_eq!(reply["status"], "changed");
+    }
+
+    // Relay only the publisher's socket so the follower keeps its subscription.
+    fn relay(listener: Arc<TcpListener>, port: u16) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let (mut publisher, _) = listener.accept().await.unwrap();
+            let mut broker = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut publisher, &mut broker).await;
+        })
+    }
+
+    #[tokio::test]
+    async fn disconnected_write_reaches_a_follower_on_reconnect() {
+        let broker = test_broker::Broker::start();
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let first_link = relay(listener.clone(), broker.tcp_port());
+        let client = SupervisedClient::connect_options("settingsd", &url)
+            .connect()
+            .await
+            .unwrap();
+        let mut state = client.subscribe_state();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = fixture_authority(dir.path());
+        let mut ctx = fixture_ctx(client, dir.path());
+        connected(&mut authority, &mut ctx).await;
+
+        let follower = NodedClient::connect("delta-follower", &broker.url)
+            .await
+            .unwrap();
+        let mut incoming = follower.incoming_async().await.unwrap();
+        let topic = settings::topics::delta_topic("default");
+        follower
+            .call_with_headers(
+                "noded",
+                "topic.subscribe",
+                &BTreeMap::from([("name".into(), topic.clone())]),
+                "",
+            )
+            .await
+            .unwrap();
+        let scope = json!({
+            "binding": authority.accepted.binding,
+            "keys": ["accessibility.text_scale"]
+        })
+        .to_string();
+        let held = dispatch(&mut authority, "settings.get", &scope).unwrap();
+
+        first_link.abort();
+        assert!(first_link.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            state.wait_for(|state| *state != ConnState::Connected),
+        )
+        .await
+        .expect("publisher link stayed up")
+        .unwrap();
+        apply_scale(&mut authority, "offline-scale", 1.2);
+        ctx.publish(&mut authority).await;
+
+        let second_link = relay(listener, broker.tcp_port());
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            state.wait_for(|state| *state == ConnState::Connected),
+        )
+        .await
+        .expect("publisher did not reconnect")
+        .unwrap();
+        connected(&mut authority, &mut ctx).await;
+
+        let delta: topics::DeltaBody = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = incoming.recv().await.expect("follower link closed");
+                if event.topic() == Some(topic.as_str()) {
+                    break serde_json::from_str(&event.body).unwrap();
+                }
+            }
+        })
+        .await
+        .expect("stale follower saw no delta after settingsd reconnected");
+        assert_eq!(delta.binding, authority.accepted.binding);
+        assert_eq!(delta.incarnation, authority.accepted.incarnation);
+        assert_eq!(delta.revision, authority.accepted.revision);
+        assert!(delta.revision > serde_json::from_value(held["revision"].clone()).unwrap());
+        assert_eq!(delta.prev, delta.revision);
+        assert!(delta.changed.is_empty());
+        assert!(delta.resolved.is_empty());
+        let repaired = dispatch(&mut authority, "settings.get", &scope).unwrap();
+        assert_eq!(repaired["revision"], json!(delta.revision));
+        assert_eq!(repaired["values"], json!({"accessibility.text_scale": 1.2}));
+        second_link.abort();
+    }
+
+    #[tokio::test]
+    async fn mirror_holds_the_delta_until_attach_resolves() {
+        let broker = test_broker::Broker::start();
+        let client = SupervisedClient::connect_options("settingsd", &broker.url)
+            .connect()
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = fixture_authority(dir.path());
+        let mut mirror = Authority::mirror(&source.cache("fixture").unwrap()).unwrap();
+        let mut ctx = fixture_ctx(client, dir.path());
+        ctx.generation = ctx.client.connection_generation();
+        ctx.attaching = true;
+
+        apply_scale(&mut source, "push-during-attach", 1.2);
+        mirror
+            .adopt(&source.cache("fixture").unwrap(), &BTreeMap::new())
+            .unwrap();
+        ctx.publish(&mut mirror).await;
+        assert!(mirror.delta.is_some(), "published during attach");
+        assert!(mirror.published.is_none());
+
+        apply_scale(&mut source, "attach-answer", 1.4);
+        mirror
+            .adopt(&source.cache("fixture").unwrap(), &BTreeMap::new())
+            .unwrap();
+        let delta = mirror.delta.as_ref().unwrap();
+        assert_eq!(delta.prev, source.accepted.revision);
+        assert_eq!(delta.revision, source.accepted.revision);
+        assert!(delta.changed.is_empty());
+        ctx.attaching = false;
+        ctx.publish(&mut mirror).await;
+        assert!(mirror.delta.is_none());
+        assert_eq!(mirror.delta_publish_failures, 0);
+    }
+
+    #[tokio::test]
+    async fn failed_delta_and_fence_attempts_are_counted_in_status() {
+        let broker = test_broker::Broker::start();
+        // noded refuses publication to settingsd topics by another service.
+        let client = SupervisedClient::connect_options("wrong-publisher", &broker.url)
+            .connect()
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = fixture_authority(dir.path());
+        let mut ctx = fixture_ctx(client, dir.path());
+        let status = json!({"binding": authority.accepted.binding}).to_string();
+        assert_eq!(
+            dispatch(&mut authority, "settings.status", &status).unwrap()["delta_publish_failures"],
+            0
+        );
+
+        apply_scale(&mut authority, "failed-delta", 1.2);
+        ctx.publish_delta(&mut authority).await;
+        let fence = authority.delta.as_ref().unwrap();
+        assert_eq!(fence.prev, fence.revision);
+        assert!(ctx.delta_retry.deadline.is_some());
+        ctx.delta_retry.wait().await;
+        ctx.delta_retry.deadline = None;
+        ctx.publish_delta(&mut authority).await;
+        assert_eq!(
+            dispatch(&mut authority, "settings.status", &status).unwrap()["delta_publish_failures"],
+            2
+        );
+        assert!(ctx.delta_retry.deadline.is_some());
+    }
 
     /// Contract 1.0.0 serves exactly its own commands: the 0.8.0
     /// `settings.appearance.get` and the `full`/`summary` views are gone.

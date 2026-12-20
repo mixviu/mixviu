@@ -5,63 +5,27 @@
 -- request validation, exactly-once outcomes and acceptance checks.
 $s=nil
 $config=require("config.mix")
-$files=require("core.mix")
 $names=require("lib/name.mix")
 $model=require("chooser-model.mix")
-fn ch_rows($s,$folder,$depth,$remaining)
-  if $depth>64 then raise("SCAN_BUDGET","Chooser pane scan depth budget exceeded") end
-  $scan=viu_files("scan",{folder:$folder,hidden:$s.hidden,filter:$s.request.current_filter,directories_only:$s.request.directory or $s.request.mode=="save_files",work_budget:$remaining})
-  $rows=$scan.rows;$remaining=$remaining-$scan.work
-  for $i=0 to len($rows)-1
-    $rows[$i].depth=$depth;$rows[$i].child_count=nil
-    if $rows[$i].dir then
-      try
-        $count=viu_files("count",{folder:$rows[$i].key,hidden:$s.hidden,filter:$s.request.current_filter,work_budget:$remaining})
-        $remaining=$remaining-$count.work;$rows[$i].child_count=$count.count
-      catch $message,$error
-        if $error.code=="SCAN_BUDGET" then raise($error.code,$message) end
-        $rows[$i].child_count=nil
-      end
-    end
-  end
-  $out=[]
-  for $row in $files.dp_sort($rows,$s.sort,$s.ascending)
-    push($out,$row)
-    if $row.dir and ($s.expanded[$row.key] ?? false) then
-      $child=ch_rows($s,$row.key,$depth+1,$remaining);$remaining=$child.remaining
-      $out=concat($out,$child.rows)
-    end
-  end
-  return {rows:$out,remaining:$remaining}
-end
-fn ch_scan($s)
-  $s.rows=ch_rows($s,$s.folder,0,65536).rows;$s.revision=($s.revision ?? 0)+1
-  $s.selected=filter($s.selected,fn($p)=any($s.rows,fn($r)=$r.key==$p))
-  if not any($s.rows,fn($r)=$r.key==$s.anchor) then $s.anchor=nil end
-  if not any($s.rows,fn($r)=$r.key==$s.cursor) then $s.cursor=nil end
-  return $s
-end
-fn ch_go($s,$folder,$remember=true)
-  if $remember and $s.folder!=viu_files("uri",{path:$folder}) then $s.back=concat($s.back ?? [],[$s.folder]);$s.forward=[] end
-  $s.folder=viu_files("uri",{path:$folder});$s.location=viu_files("display-path",{path:$s.folder});$s.selected=[];$s.anchor=nil;$s.cursor=nil;return ch_scan($s)
-end
+$nav=require("chooser-nav.mix")
+$file_op=fn($op,$args)=viu_files($op,$args)
 fn ch_key($s,$a)
-  if $a.ctrl and $a.key=="R" then return ch_scan($s) end
-  if $a.alt and $a.key=="Home" then return ch_go($s,$s.home) end
+  if $a.ctrl and $a.key=="R" then return $nav.ch_scan($file_op,$s) end
+  if $a.alt and $a.key=="Home" then return $nav.ch_go($file_op,$s,$s.home) end
   if $a.ctrl and $a.shift and not $a.alt and contains(["ArrowLeft","ArrowRight"],$a.key) then
     $from=if $a.key=="ArrowLeft" then "back" else "forward" end;$to=if $from=="back" then "forward" else "back" end
     if len($s[$from] ?? [])>0 then
-      $history=$s[$from];$target=$history[len($history)-1];$s[$from]=slice($history,0,len($history)-1);$s[$to]=concat($s[$to] ?? [],[$s.folder]);return ch_go($s,$target,false)
+      $history=$s[$from];$target=$history[len($history)-1];$s[$from]=slice($history,0,len($history)-1);$s[$to]=concat($s[$to] ?? [],[$s.folder]);return $nav.ch_go($file_op,$s,$target,false)
     end
     return $s
   end
   if $a.ctrl and $a.key=="L" then $s.focus={id:"location",selection:[0,len($s.location)]};return $s end
-  if $a.ctrl and $a.key=="H" then $s.hidden=not $s.hidden;return ch_scan($s) end
+  if $a.ctrl and $a.key=="H" then $s.hidden=not $s.hidden;return $nav.ch_scan($file_op,$s) end
   if $a.key=="Escape" then return ch_effect($s,"cancel",{request:$s.id}) end
-  if $a.key=="Backspace" or ($a.ctrl and $a.shift and not $a.alt and $a.key=="ArrowUp") then return ch_go($s,viu_files("parent",{path:$s.folder})) end
+  if $a.key=="Backspace" or ($a.ctrl and $a.shift and not $a.alt and $a.key=="ArrowUp") then return $nav.ch_up($file_op,$s) end
   if $a.key=="Enter" then
     $row=filter($s.rows,fn($r)=contains($s.selected,$r.key))[0]
-    if $row!=nil and $row.dir then return ch_go($s,$row.key) end
+    if $row!=nil and $row.dir then return $nav.ch_go($file_op,$s,$row.key) end
     return ch_accept($s,false)
   end
   if contains(["ArrowUp","ArrowDown","Home","End"],$a.key) and len($s.rows)>0 then
@@ -85,12 +49,12 @@ fn ch_accept($s,$replace)
       if $folder=="" then $folder="/" end
       if not starts_with($folder,"/") then $folder=path_join(viu_files("display-path",{path:$s.folder}),$folder) end
       if not is_dir($folder) then $s.error="Folder does not exist";return $s end
-      $s=ch_go($s,$folder);$s.name=$tail;$s.raw_name=nil;return $s
+      $s=$nav.ch_go($file_op,$s,$folder);$s.name=$tail;$s.raw_name=nil;return $s
     end
     $name=viu_files("save-name",{name:$s.raw_name ?? $s.name,filter:$s.request.current_filter})
     $paths=[viu_files("join",{folder:$s.folder,name:$name})]
     try
-      if viu_files("stat",{path:$paths[0]}).is_dir then return ch_go($s,$paths[0]) end
+      if viu_files("stat",{path:$paths[0]}).is_dir then return $nav.ch_go($file_op,$s,$paths[0]) end
     catch $message end
   elif $s.request.mode=="save_files" then $paths=map($s.request.files,fn($n)=viu_files("join",{folder:$s.folder,name:$n}))
   elif $s.request.directory and len($paths)==0 then $paths=[$s.folder] end
@@ -99,14 +63,13 @@ fn ch_accept($s,$replace)
   return ch_effect($s,"accept",$s.pending)
 end
 fn ch_publish($s)
-  send "viu-local" "scenes.model" body={generation:viu_context().generation,value:$model.ch_project($s)}
+  send "viu-local" "scenes.model" body={generation:viu_context().generation,value:$model.ch_project($file_op,$s)}
   if $rc!=0 then raise("MODEL_PUBLISH",to_string($result)) end
 end
 on chooser.open
   try
     $r=$event.args.request;$name=""
     $r.current_folder=$r.current_folder ?? $event.args.home
-    $r.filter_menu=len($r.filters ?? [])>0
     if $r.current_name!=nil then $name=viu_files("name",{name:$r.current_name}) end
     $choices={};for $c in $r.choices $choices[$c.id]=$c.default end
     $s={id:$event.args.id,caller:$event.args.caller ?? "anon",request:$r,folder:$r.current_folder,home:$event.args.home,name:$name,raw_name:$r.current_name,hidden:false,rows:[],selected:[],anchor:nil,choices:$choices,error:"",form:{open:false,title:"",body:"",field:nil,choices:[]},pending:nil,serial:0,effect:nil}
@@ -125,7 +88,10 @@ on chooser.open
     end
     $configuration=if $event.args.profile==nil then $config.dp_defaults() else $config.dp_load_config(path_join($event.args.profile,"config.conf.mix")).value end
     $s.places=$config.dp_places($configuration)
-    $s=ch_scan($s);ch_publish($s);reply(0,json_encode({ready:true}))
+    -- Every requester opens with Places hidden (Mark, 2026-12-20); the toggle
+    -- lasts for this requester only and is never saved.
+    $s.places_open=false
+    $s=$nav.ch_scan($file_op,$s);ch_publish($s);reply(0,json_encode({ready:true}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on chooser.call
@@ -145,12 +111,14 @@ on chooser.call
     elif $a.command=="key" then $candidate=ch_key($candidate,$a)
     elif $a.command=="intent" then
       $id=$a.id;$action=$a.action;$v=$a.value
-      if $id=="places" then
-        $i=to_number($v.key)
-        if $i<0 or $i>=len($candidate.places) then raise("INVALID_ARGUMENT","Unknown place") end
-        $candidate=ch_go($candidate,$candidate.places[$i].path)
+      if $id=="places-toggle" and $action=="activate" then
+        $candidate.places_open=not $candidate.places_open
+      elif $id=="places" then
+        $candidate=$nav.ch_place_intent($file_op,$candidate,$a)
+      elif $id=="up" and $action=="activate" then
+        $candidate=$nav.ch_up($file_op,$candidate)
       elif $id=="location" then
-        if $action=="submit" then $candidate=ch_go($candidate,$v)
+        if $action=="submit" then $candidate=$nav.ch_go($file_op,$candidate,$v)
         elif $action=="set" then $candidate.location=$v
         elif contains(["cancel","blur"],$action) then $candidate.location=viu_files("display-path",{path:$candidate.folder}) end
       elif $id=="name" then
@@ -160,10 +128,13 @@ on chooser.call
           $candidate.name=$v
           if $action=="submit" then $candidate=ch_accept($candidate,false) end
         end
+      elif $id=="filter" and $action=="set" then
+        $filter=$candidate.request.filters[to_number($v)]
+        if $filter==nil then raise("INVALID_ARGUMENT","Unknown file type. Use a choice id from the File type combo.") end
+        $candidate.request.current_filter=$filter;$candidate=$nav.ch_scan($file_op,$candidate)
       elif $id=="options" and $action=="edit" then
         for $field in $v
-          if $field.id=="filter" then $candidate.request.current_filter=$candidate.request.filters[to_number($field.value)];$candidate=ch_scan($candidate)
-          elif starts_with($field.id,"choice:") then $candidate.choices[$candidate.request.choices[to_number(slice($field.id,7))].id]=$field.value end
+          if starts_with($field.id,"choice:") then $candidate.choices[$candidate.request.choices[to_number(slice($field.id,7))].id]=$field.value end
         end
       elif $id=="form" then
         if not deep_eq($v.instance,$candidate.form.instance) then raise("STALE_FORM","Replace confirmation has changed") end
@@ -174,25 +145,13 @@ on chooser.call
         elif $action=="sort" then
           if not contains(["name","size","modified"],$v.column) then raise("INVALID_ARGUMENT","Unknown column") end
           $candidate.ascending=if $candidate.sort==$v.column then not $candidate.ascending else true end
-          $candidate.sort=$v.column;$candidate=ch_scan($candidate)
-        else
-        $row=filter($candidate.rows,fn($r)=$r.key==$v.key)[0]
-        if $row==nil then raise("INVALID_ARGUMENT","The row is no longer present") end
-        if $action=="expand" then $candidate.expanded[$row.key]=$v.expanded;$candidate=ch_scan($candidate)
+          $candidate.sort=$v.column;$candidate=$nav.ch_scan($file_op,$candidate)
+        elif contains(["expand","select"],$action) then
+          $candidate=$nav.ch_row_intent($file_op,$candidate,$a)
         elif $action=="activate" then
-          if $row.dir then $candidate=ch_go($candidate,$row.key)
+          $row=$nav.ch_find_row($candidate,$v.key)
+          if $row.dir then $candidate=$nav.ch_go($file_op,$candidate,$row.key)
           else $candidate.selected=[$row.key];$candidate=ch_accept($candidate,false) end
-        elif $action=="select" then
-          $candidate.cursor=$row.key
-          if $candidate.request.multiple and $v.shift and $candidate.anchor!=nil then
-            $keys=map($candidate.rows,fn($r)=$r.key);$a=index_of($keys,$candidate.anchor);$b=index_of($keys,$row.key)
-            $candidate.selected=slice($keys,min($a,$b),max($a,$b)+1)
-          elif $candidate.request.multiple and $v.ctrl then
-            $candidate.selected=if contains($candidate.selected,$row.key) then filter($candidate.selected,fn($p)=$p!=$row.key) else concat($candidate.selected,[$row.key]) end
-            $candidate.anchor=$row.key
-          else $candidate.selected=[$row.key];$candidate.anchor=$row.key end
-          if not $row.dir and $candidate.request.mode=="save" then $candidate.name=$row.name;$candidate.raw_name=viu_files("leaf",{path:$row.key}) end
-        end
         end
       elif $action=="activate" and $id=="cancel" then
         $candidate=ch_effect($candidate,"cancel",{request:$candidate.id})
@@ -200,11 +159,11 @@ on chooser.call
         $candidate=ch_accept($candidate,false)
       elif contains(["toolbar","options"],$id) then
         $c=$v.command
-        if $c=="parent" then $candidate=ch_go($candidate,viu_files("parent",{path:$candidate.folder}))
-        elif $c=="home" then $candidate=ch_go($candidate,$candidate.home)
-        elif $c=="refresh" then $candidate=ch_scan($candidate)
-        elif $c=="hidden" then $candidate.hidden=not $candidate.hidden;$candidate=ch_scan($candidate)
-        elif starts_with($c,"filter:") then $candidate.request.current_filter=$candidate.request.filters[to_number(slice($c,7))];$candidate=ch_scan($candidate)
+        if $c=="parent" then $candidate=$nav.ch_up($file_op,$candidate)
+        elif $c=="home" then $candidate=$nav.ch_go($file_op,$candidate,$candidate.home)
+        elif $c=="refresh" then $candidate=$nav.ch_scan($file_op,$candidate)
+        elif $c=="hidden" then $candidate.hidden=not $candidate.hidden;$candidate=$nav.ch_scan($file_op,$candidate)
+        elif starts_with($c,"filter:") then $candidate.request.current_filter=$candidate.request.filters[to_number(slice($c,7))];$candidate=$nav.ch_scan($file_op,$candidate)
         elif starts_with($c,"choice:") then $parts=split($c,":");$candidate.choices[$candidate.request.choices[to_number($parts[1])].id]=$parts[2]
         elif starts_with($c,"option:") then $parts=split($c,":");$choice=$candidate.request.choices[to_number($parts[1])];$candidate.choices[$choice.id]=$choice.options[to_number($parts[2])].id
         else raise("UNKNOWN_ACTION",$c) end

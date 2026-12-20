@@ -1,5 +1,16 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Gold window-dialog wire contract, independent of native input geometry.
+fn dialog_busy($s)
+  return $s.chooser!=nil or dialog_view($s)!=nil or ($s.macros_open ?? false)
+end
+fn require_available($s)
+  if dialog_busy($s) then raise("CONFLICT","Finish the open dialog first",{reason:"dialog_busy"}) end
+end
+fn clear_busy($s)
+  if $s.status_failure=="dialog_busy" and not dialog_busy($s) then $s.status="";$s.status_failure=nil end
+  return $s
+end
+
 fn dialog_directory($s)
   $ced_core=require("core.mix")
   $dir=if len($s.tabs)>0 and $ced_core.current($s).path!=nil then dirname($ced_core.current($s).path) else cwd() end
@@ -30,7 +41,7 @@ fn dialog_apply($s,$a)
   if contains(keys($a),"open") then
     if $a.open!=nil then
       if not contains(["keys","about"],$a.open) then raise("ARGUMENT",$bad) end
-      if $d!=nil then raise("DIALOG_OPEN","close the open dialog first") end
+      if $d!=nil or $s.chooser!=nil or $s.macros_open then raise("DIALOG_OPEN","close the open dialog first") end
       $s.help=$a.open;return $s
     end
     if $d==nil then return $s end
@@ -42,7 +53,8 @@ fn dialog_apply($s,$a)
     for $field in ["path","text"]
       if contains(keys($a),$field) and (type($a[$field])!="string" or not contains(["open","save_as","goto"],$d.kind)) then raise("ARGUMENT",$bad) end
     end
-    if contains(["keys","about"],$d.kind) then $s.help=nil
+    if contains(["keys","about"],$d.kind) then
+      $s.help=nil;$s=clear_busy($s)
     elif $d.kind=="recovered" then
       $choice="close"
       if $a.answer!="done" then
@@ -65,7 +77,12 @@ fn ced_ui_intent_open($s,$choice,$path)
   if $choice=="open" then
     if trim($path)=="" or ends_with(trim($path),"/") then return $s end
     $s=$ced_core.operation($s,"open",{path:trim($path)})
-    if $s.dialog_call!=nil and $s.waits[$s.dialog_call]!=nil then $s.waits[$s.dialog_call]=merge($s.waits[$s.dialog_call],{kind:"open",documents:[$s.last_open],new:false});$s.dialog_call=nil end
-  else $s=$ced_session.dialog_cancel($s) end
-  $s.open_dialog=false;return $s
+    $token=if $s.dialog_call?.field=="open_dialog" then $s.dialog_call.token else nil end
+    if $token!=nil and $s.waits[$token]!=nil then
+      $bus=require("bus.mix")
+      $s=$bus.start_wait($s,$token,merge($s.waits[$token],{kind:"open",documents:[$s.last_open],new:false,timeout_ms:60000}))
+      $s.dialog_call=nil
+    end
+  else $s=$ced_session.dialog_cancel($s,"open_dialog") end
+  $s.open_dialog=false;$s.chooser_hint=nil;return clear_busy($s)
 end

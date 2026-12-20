@@ -2,46 +2,87 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $files=require("core.mix")
 $presentation=require("presentation.mix")
+$places=require("places.mix")
+$nav=require("chooser-nav.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
+$contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
 
 fn ch_item($id,$label,$style)
   return {id:$id,kind:"button",label:$label,initial:"",properties:{text:$label,style:$style}}
 end
 
-fn ch_project($s)
+fn ch_display_text($value,$limit)
+  if type($value)!="string" then return "" end
+  -- Leave room for characters stripped during cleanup, with a bounded scan.
+  $raw=left($value,2*$limit)
+  return left(trim(re_replace($raw,'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]',"")),$limit)
+end
+
+fn ch_project($file_op,$s)
   $rows=[]
   for $row in $s.rows
     $row.path=$row.key;$row.expanded=$s.expanded[$row.key] ?? false
     push($rows,{key:$row.key,path:$row.key,cells:[$row.name,if $row.dir then $files.dp_count($row.child_count) else $files.dp_size($row.size) end,$files.dp_date($row.modified)],depth:$row.depth,branch:$row.dir,expanded:$row.expanded,selected:contains($s.selected,$row.key),focused:$s.cursor==$row.key,icon:$presentation.dp_icon($row)})
   end
   $options=[]
-  if $s.request.mode=="save_files" then push($options,{id:"save-files",type:"label",label:"",value:"Files: "..join(map($s.request.files,fn($name)=viu_files("name",{name:$name})),", "),read_only:true}) end
-  if $s.request.filter_menu then
-    $filters=[]
+  if $s.request.mode=="save_files" then push($options,{id:"save-files",type:"label",label:"",value:"Files: "..join(map($s.request.files,fn($name)=$file_op("name",{name:$name})),", "),read_only:true}) end
+  $filter=nil
+  $current=nil
+  if len($s.request.filters ?? [])>0 then
+    $ids=[];$labels={}
     for $i=0 to len($s.request.filters)-1
-      $f=$s.request.filters[$i];push($filters,{id:to_string($i),label:$f.name})
+      $id=to_string($i);push($ids,$id);$labels[$id]=$s.request.filters[$i].name
     end
-    $current=index_of(map($s.request.filters,fn($f)=json_encode($f)),json_encode($s.request.current_filter))
-    if $current<0 then $current=0 end
-    push($options,{id:"filter",type:"select",label:"File type",inline_label:false,value:to_string($current),options:$filters})
+    $current=$ids[max(0,index_of(map($s.request.filters,fn($f)=json_encode($f)),json_encode($s.request.current_filter)))]
+    $filter={id:"filter",kind:"combo",label:"File type",initial:$current,properties:{native:true,choices:$ids,choice_labels:$labels}}
   end
   for $i=0 to len($s.request.choices)-1
     $c=$s.request.choices[$i]
     push($options,{id:"choice:"..to_string($i),type:if len($c.options)==0 then "checkbox" else "select" end,label:$c.label,value:$s.choices[$c.id],options:$c.options})
   end
   if $s.error!="" then push($options,{id:"error",type:"label",label:"",value:$s.error,read_only:true}) end
-  $places=[]
-  for $i=0 to len($s.places)-1
-    $p=$s.places[$i];$selected=false
-    try $selected=$s.folder==viu_files("uri",{path:$p.path}) catch $message $selected=false end
-    push($places,{key:to_string($i),path:$p.path,cells:[$p.name],selected:$selected,icon:({Home:"house",Filesystem:"hard-drive",Documents:"file-text",Downloads:"download",Music:"music",Pictures:"image",Videos:"film"})[$p.name] ?? "folder"})
+  $selected_places=[]
+  for $p in $s.places
+    try
+      if $s.folder==$file_op("uri",{path:$p.path}) then push($selected_places,$p.path) end
+    catch $message end
   end
+  $place_value=$places.dp_places_value($s.places,$selected_places)
+  $place_value.enabled=not $s.form.open
   $footer=[ch_item("cancel","Cancel","secondary"),ch_item("accept",$s.request.accept_label,"primary")]
-  $values={form:$s.form,places:{enabled:not $s.form.open,heading:"heading",rows:$places},location:$s.location,name:$s.name,"name-label":"File name",options:$options,summary:$files.dp_summary($s.rows),identity:if $s.caller=="local:portald" then "" else "Requested by "..$s.caller end,claim:if $s.request.on_behalf_of==nil then "" else "For "..$s.request.on_behalf_of..", says "..$s.caller end}
-  $values.files={key:$s.folder,revision:$s.revision,sort:$s.sort,ascending:$s.ascending,columns:[{id:"name",label:"Name",min_width:140},{id:"size",label:"Size",align:"right",min_width:0},{id:"modified",label:"Modified",align:"right",min_width:0}],rows:$rows,active:true,context:[],background_context:[]}
-  $model={values:$values,footer:$footer,focus:$s.focus,save_hidden:$s.request.mode!="save",claim_hidden:$s.request.on_behalf_of==nil,identity_hidden:$s.caller=="local:portald",options_hidden:len($options)==0,form_rows:1+len($options)+if $s.error!="" then 1 else 0 end,effect:$s.effect,ready:true,request:$s.id,folder:$s.folder,selected:$s.selected,choices:$s.choices,current_filter:$s.request.current_filter,name:$s.name,serial:$s.serial,viewport:{size:[820,600],minimum:[360,240],app_id:"mix.dopus.choose."..$s.id}}
-  $model.__viu_metrics={field_height:28,item_spacing_x:8,item_spacing_y:8,height:600,dialog_resize_max_share:0.8,dialog_pad:8,dialog_field_gap:4}
-  $model=$frame.apply($model,{icon:"folder",title:$s.request.title,native_title:$s.request.title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd"}})
+  $places_open=$s.places_open ?? false
+  $pane_toggles=$contract.pane_toggles ?? {}
+  $toggle=$pane_toggles["places-toggle"] ?? filter($contract.toolbar,fn($item)=$item.id=="view.toggle-places")[0]
+  $values={form:$s.form,places:$place_value,location:$s.location,name:$s.name,options:$options}
+  if $filter!=nil then $values.filter=$current end
+  $values.files={key:$s.folder,revision:$s.revision,sort:$s.sort,ascending:$s.ascending,columns:$contract.columns,rows:$rows,active:true,context:[],background_context:[]}
+  $model={values:$values,footer:$footer,filter:$filter,focus:$s.focus,save_hidden:$s.request.mode!="save",places_hidden:not $places_open,option_rows:len($options),effect:$s.effect,ready:true,request:$s.id,folder:$s.folder,selected:$s.selected,choices:$s.choices,current_filter:$s.request.current_filter,name:$s.name,serial:$s.serial,viewport:{size:[615,450],minimum:[360,240],app_id:"mix.dopus.choose."..$s.id}}
+  $model.places_toggle={id:"places-toggle",kind:"button",label:$toggle.label,initial:"",properties:{style:"icon",icon:$toggle.icon,selected:$places_open}}
+  $model.up={id:"up",kind:"button",label:"Up to parent folder",initial:"",properties:{style:"icon",icon:"arrow-up",enabled:$nav.ch_parent($file_op,$s.folder)!=nil}}
+  $model.places_control=$places.places_control
+  $model.places_background=$places.places_background
+  $model.__viu_metrics={control_row_height:28,field_height:28,height:$model.viewport.size[1],dialog_resize_max_share:0.8,dialog_field_gap:4}
+  $identity=if $s.caller=="local:portald" then "" else "Requested by "..$s.caller end
+  $title=ch_display_text($s.request.title,256)
+  $claim=ch_display_text($s.request.on_behalf_of,128)
+  $display_title=$title
+  $cue=nil
+  if $identity!="" then
+    -- A long caller id (local:connection:<uuid>-<n>) is shortened in the
+    -- middle so the caller's own title keeps its room; the tooltip keeps
+    -- the full id (Mark, 2026-12-20).
+    $caller=$s.caller ?? "";$caller=if len($caller)>32 then left($caller,21).."…"..right($caller,7) else $caller end
+    $cue={claim:if $claim=="" then "" else "for "..$claim.." " end,caller:if $claim=="" then $caller else "(says "..$caller..")" end}
+    $display_title=$title..(if $title=="" then "" else " — " end)..$cue.claim..$cue.caller
+  end
+  if $claim!="" then
+    $claim_line="For "..$claim..", says "..$s.caller
+    $identity=if $identity=="" then $claim_line else $identity.."\n"..$claim_line end
+  end
+  $model=$frame.apply($model,{icon:"folder",title:$display_title,native_title:$title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd","window.header_seamless":true}})
+  $model.frame.title_cue=$cue
+  $model.frame.title_tooltip=$identity
+  $model.frame.accessible_description=$identity
   $model.frame.groups["gold-toolbar"].minimum=0
   return $model
 end

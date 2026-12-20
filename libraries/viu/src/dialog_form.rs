@@ -428,6 +428,7 @@ pub(crate) fn draw(
     }
     let shown = dialog
         .enabled(ui.is_enabled())
+        .quick_entrance(value["quick_entrance"] == true)
         .buttons(if list { Vec::new() } else { choices.clone() })
         .show_with_choices(ui.ctx(), |ui, footer| {
             let max_body_height = body_height(ui);

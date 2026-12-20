@@ -46,6 +46,7 @@ try
   export PATH = $tmp .. "/shim:" .. env("PATH")
   mkdir($tmp .. "/bin")
   write_file($tmp .. "/bin/mixit", "static bootstrap fixture")
+  write_file($tmp .. "/bin/mixit-aarch64", "static aarch64 bootstrap fixture")
   for $b in load_data("tools/release-set.conf.mix").binaries write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
   write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\nnoded fixture\")\n")
   chmod($tmp .. "/bin/mixd",0o755)
@@ -87,6 +88,7 @@ try
   $sums = read_file($tmp .. "/assets/SHA256SUMS")
   $manifest = load_data($tmp .. "/assets/MANIFEST.conf.mix")
   for $asset in [{name:"mixit-1.0.0-preview.1-x86_64-linux",src:$tmp .. "/bin/mixit"},
+                 {name:"mixit-1.0.0-preview.1-aarch64-linux",src:$tmp .. "/bin/mixit-aarch64"},
                  {name:"try-mixviu.mix",src:"share/quickstart/try-mixviu.mix"}]
     $hash = hash_file($asset.src,"sha256")
     $rows = filter($manifest.members,fn($m)= $m.path == $asset.name)

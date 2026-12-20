@@ -1534,17 +1534,34 @@ impl crate::evaluator::CapabilityPolicy for CategoryAllowList {
     }
 }
 
+pub(crate) fn range_arity_hint(name: &str, count: usize) -> Option<&'static str> {
+    (name == "range" && count == 1).then_some(
+        "Mix range takes inclusive bounds. For Python's `range(n)`, \
+         for example, write `range(0, 3)` for four values starting at zero (see: mix man from-bash)",
+    )
+}
+
+pub(crate) fn process_list_hint(name: &str, arg: &str, actual: &str) -> Option<&'static str> {
+    match (name, arg, actual) {
+        ("run" | "run_rc", "cmd" | "opts", "list") => Some(
+            "pass the program and its arguments to run_argv, for example `run_argv([\"ls\", \"-l\"]).stdout` \
+            for output or `run_argv([\"ls\", \"-l\"]).exit_code` for status (see: mix man from-bash)",
+        ),
+        _ => None,
+    }
+}
+
 fn expect_args(name: &str, args: &[Value], min: usize) -> MixResult<()> {
     if args.len() < min {
-        Err(MixError::RuntimeError {
-            span: None,
-            msg: format!(
-                "{}() expects at least {} argument(s), got {}",
-                name,
-                min,
-                args.len()
-            ),
-        })
+        let mut msg = format!(
+            "{name}() expects at least {min} argument(s), got {}",
+            args.len()
+        );
+        if let Some(hint) = range_arity_hint(name, args.len()) {
+            msg.push_str(" — ");
+            msg.push_str(hint);
+        }
+        Err(MixError::RuntimeError { span: None, msg })
     } else {
         Ok(())
     }

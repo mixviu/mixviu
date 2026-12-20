@@ -88,6 +88,11 @@ try
   -- Standalone host bootstrap; never put musl binaries in the Arch profiles.
   place($out, $bin .. "/mixit", "mixit-" .. $v .. "-x86_64-linux")
   chmod($out .. "/mixit-" .. $v .. "-x86_64-linux", 0o755)
+  -- The aarch64 mixit comes from the mixviu/mixit GitHub release, when supplied.
+  if is_file($bin .. "/mixit-aarch64") then
+    place($out, $bin .. "/mixit-aarch64", "mixit-" .. $v .. "-aarch64-linux")
+    chmod($out .. "/mixit-" .. $v .. "-aarch64-linux", 0o755)
+  end
   place($out, "share/quickstart/try-mixviu.mix", "try-mixviu.mix")
   $rows = []
   for $profile in ["server", "desktop", "indexd"]

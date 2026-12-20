@@ -202,8 +202,14 @@ for $file in $core.files
   end
   place($stage, $src, $dest .. "/" .. $file.path)
 end
-for $generated in ["manifest.conf.mix", "fonts.css"]
-  place($stage, $set .. "/" .. $generated, $dest .. "/" .. $generated)
+-- The generated files are pure functions of core.conf.mix, so derive them
+-- here rather than trust the store: a set_id that outlives a rename kept
+-- the old family names (gold 10d5e9c8 shipped "MixOS Sans" from a CBC
+-- store). The store copies are left alone: the store is shared by every
+-- build on a worker, and nothing reads them any more.
+for $generated in [{name: "manifest.conf.mix", text: $core_text}, {name: "fonts.css", text: $core.web_css}]
+  mkdir(dirname($stage .. "/" .. $dest .. "/" .. $generated.name), {parents: true})
+  write_file($stage .. "/" .. $dest .. "/" .. $generated.name, $generated.text)
 end
 symlink("sets/" .. $core.set_id, $stage .. "/share/assets/current")
 
@@ -283,7 +289,7 @@ for $p in $files
 end
 write_file($stage .. "/share/mixviu/BUNDLE.conf.mix", data_encode({schema: 1, source: $sha, prefix: "/opt/mix", apps: $apps, files: $rows}, true) .. "\n")
 mkdir(dirname($out), {parents: true})
-run_argv_must(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@" .. $when, "-C", $stage, "-cf", $out, "bin", "share", "lib", "env.mx"], {timeout: 600})
+run_argv_must(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mode=go-w", "--mtime=@" .. $when, "-C", $stage, "-cf", $out, "bin", "share", "lib", "env.mx"], {timeout: 600})
 -- END bundle-manifest
 run_argv_must([$mix, "tools/scene_bundle_check.mix", $out])
 $tops = {}

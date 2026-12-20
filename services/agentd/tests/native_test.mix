@@ -21,7 +21,7 @@ $fake_codex = realpath($here .. "/fixtures/fake_codex_agent.mix")
 $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
 $noded = $test_bins.binary("noded")
 $tmp = env("TMPDIR", "/tmp") .. "/agentd-native-test." .. uuid()
-$private_dir = realpath(".") .. "/.agentd-native-env." .. uuid()
+$private = require("fixtures/private_dir.mix")
 $results = []
 $pids = []
 
@@ -139,8 +139,7 @@ check("claude: native config refusal is an ACP error, not method-not-found", $re
 
 $bus = nil
 mkdir($tmp .. "/ws", {parents: true})
-mkdir($private_dir)
-chmod($private_dir, 0o700)
+$private_dir = $private.make()
 try
   $bus = $pb.start({dir: $tmp .. "/bus", name: "agentd-native-test", noded: $noded})
   $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home", MIX_NOTIFYD_STATE: $tmp .. "/notify.json"})
