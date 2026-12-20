@@ -10,7 +10,7 @@ fn current($s)
   return $s.tabs[$s.active]
 end
 fn tab_mode($s,$t)
-  return if $t!=nil and $t.language=="markdown" then $s.tab_modes[$t.document] else nil end
+  return if $t!=nil and $t.language=="markdown" then ($s.tab_modes ?? {})[$t.document] else nil end
 end
 fn displayed_mode($s,$t)
   return tab_mode($s,$t) ?? $s.look.appearance.mode
