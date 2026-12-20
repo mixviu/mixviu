@@ -205,13 +205,9 @@ end
 -- The generated files are pure functions of core.conf.mix, so derive them
 -- here rather than trust the store: a set_id that outlives a rename kept
 -- the old family names (gold 10d5e9c8 shipped "MixOS Sans" from a CBC
--- store). Refresh the store copies too, so the next fetch agrees.
+-- store). The store copies are left alone: the store is shared by every
+-- build on a worker, and nothing reads them any more.
 for $generated in [{name: "manifest.conf.mix", text: $core_text}, {name: "fonts.css", text: $core.web_css}]
-  $path = $set .. "/" .. $generated.name
-  if not is_file($path) or read_file($path) != $generated.text then
-    write_file($path, $generated.text)
-    print({asset_regenerated: $generated.name, set: $core.set_id})
-  end
   mkdir(dirname($stage .. "/" .. $dest .. "/" .. $generated.name), {parents: true})
   write_file($stage .. "/" .. $dest .. "/" .. $generated.name, $generated.text)
 end
