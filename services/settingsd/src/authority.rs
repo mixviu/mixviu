@@ -21,8 +21,9 @@ pub struct Authority {
     /// The 1.0.0 topics: each one's content and the revision that last
     /// changed it ([`crate::publication`]).
     pub board: crate::publication::Board,
-    /// The live event from the latest accepted transition, consumed once.
+    /// The latest accepted transition, or a fence when a delta was missed.
     pub(crate) delta: Option<topics::DeltaBody>,
+    pub(crate) delta_publish_failures: u64,
     /// A mirror that is not attached to its authority: it serves its cache
     /// and reports `stale`. Never set on the authority.
     pub stale: bool,
@@ -65,6 +66,7 @@ impl Authority {
             published: None,
             board: Default::default(),
             delta: None,
+            delta_publish_failures: 0,
             stale,
             accents,
             palettes: Default::default(),
@@ -98,6 +100,10 @@ impl Authority {
     /// or mirror adoption has succeeded. A load or a no-op has no event.
     fn stage_delta(&mut self, next: &Accepted, snapshot: &Snapshot, accents: &Accents) {
         let prev = self.accepted.revision;
+        if self.delta.is_some() || self.accepted.incarnation != next.incarnation {
+            self.delta = Some(Self::delta_fence(next));
+            return;
+        }
         if next.revision <= prev {
             return;
         }
@@ -125,6 +131,22 @@ impl Authority {
             changed: topics::changed_values(&self.accepted.values, &next.values),
             resolved,
         });
+    }
+
+    fn delta_fence(accepted: &Accepted) -> topics::DeltaBody {
+        topics::DeltaBody {
+            schema: 1,
+            binding: accepted.binding.clone(),
+            incarnation: accepted.incarnation.clone(),
+            prev: accepted.revision,
+            revision: accepted.revision,
+            changed: Default::default(),
+            resolved: Default::default(),
+        }
+    }
+
+    pub(crate) fn fence_delta(&mut self) {
+        self.delta = Some(Self::delta_fence(&self.accepted));
     }
 
     /// The desktop's resolved accent, `#rrggbb`.
@@ -171,6 +193,7 @@ impl Authority {
             json!({"status": if operation.is_some() && receipt.is_none() {"unknown_operation"} else {"current"},
             "receipt":receipt,"binding":self.accepted.binding,"incarnation":self.accepted.incarnation,
             "revision":self.accepted.revision,"published_revision":self.published,
+            "delta_publish_failures":self.delta_publish_failures,
             "publication_pending":self.published != Some(self.accepted.revision),"recovering":self.recovering(),
             "restored_from_backup":self.restored(),"role":role,"authority":authority,"stale":stale,
             "consumers":[],"renderer_integration":"pending"}),
