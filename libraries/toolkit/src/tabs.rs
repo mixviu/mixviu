@@ -261,8 +261,16 @@ pub struct DocEvents {
     pub selected: Option<usize>,
     /// A tab's close box was clicked.
     pub closed: Option<usize>,
-    /// The new-tab button was clicked.
-    pub added: bool,
+    /// The index of the trailing action clicked this frame.
+    pub action: Option<usize>,
+}
+
+/// An icon button at the right of a document tab strip.
+pub struct DocAction<'a> {
+    pub icon: Icon,
+    pub tooltip: &'a str,
+    pub enabled: bool,
+    pub checked: bool,
 }
 
 /// The document strip across `ui`'s width: `tabs`, `selected` drawn as the
@@ -274,20 +282,18 @@ pub fn documents(
     selected: usize,
     drop_target: Option<usize>,
 ) -> DocEvents {
-    strip(ui, id, tabs, selected, drop_target, false, false)
+    strip(ui, id, tabs, selected, drop_target, false, &[])
 }
 
-/// [`documents`] attached to the body below, with no bottom margin and a
-/// selected tab squared off at the bottom. `add` shows a new-tab button.
-pub fn documents_on(
+/// An attached document strip with space reserved for trailing actions.
+pub fn documents_with_actions(
     ui: &mut Ui,
     id: Id,
     tabs: &[DocTab],
     selected: usize,
-    drop_target: Option<usize>,
-    add: bool,
+    actions: &[DocAction<'_>],
 ) -> DocEvents {
-    strip(ui, id, tabs, selected, drop_target, true, add)
+    strip(ui, id, tabs, selected, None, true, actions)
 }
 
 fn strip(
@@ -297,7 +303,7 @@ fn strip(
     selected: usize,
     drop_target: Option<usize>,
     attached: bool,
-    add: bool,
+    actions: &[DocAction<'_>],
 ) -> DocEvents {
     let chrome = Chrome::of(ui.ctx());
     let pro = is_strip(&chrome);
@@ -334,11 +340,13 @@ fn strip(
                 ),
                 Sense::hover(),
             );
+            let size = strip
+                .height()
+                .min(strip.width() / actions.len().max(1) as f32);
             let mut tabs_rect = strip;
-            let size = strip.height().min(strip.width());
+            tabs_rect.max.x -= size * actions.len() as f32;
             let clip = ui.clip_rect();
-            if add {
-                tabs_rect.max.x -= size;
+            if !actions.is_empty() {
                 ui.set_clip_rect(clip.intersect(tabs_rect));
             }
             let mut events = strip_tabs(
@@ -351,21 +359,27 @@ fn strip(
                 drop_target,
                 attached,
             );
-            if add {
-                ui.set_clip_rect(clip);
-                let button_rect = Rect::from_center_size(
-                    pos2(strip.right() - size / 2.0, strip.center().y),
-                    vec2(size, size),
+            ui.set_clip_rect(clip);
+            for (index, action) in actions.iter().enumerate() {
+                let center = pos2(
+                    tabs_rect.right() + size * (index as f32 + 0.5),
+                    strip.center().y,
                 );
+                let rect = Rect::from_center_size(center, vec2(size, size));
                 let mut button_ui =
-                    ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(button_rect));
-                events.added = button_ui
-                    .add(
-                        IconButton::new(Icon::Plus)
+                    ui.new_child(egui::UiBuilder::new().id_salt((id, index)).max_rect(rect));
+                if button_ui
+                    .add_enabled(
+                        action.enabled,
+                        IconButton::new(action.icon)
                             .size(size)
-                            .tooltip(crate::strings::own("new-tab")),
+                            .selected(action.checked)
+                            .tooltip(action.tooltip),
                     )
-                    .clicked();
+                    .clicked()
+                {
+                    events.action = Some(index);
+                }
             }
             events
         })

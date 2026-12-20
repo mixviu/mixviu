@@ -46,11 +46,16 @@ on ced.intent
     else $state=$ced_core.pump($state) end
   elif contains(["problems-list","close-dialog","disk-dialog","find-bar","save-dialog","goto-dialog","help-dialog","macros-dialog","mail-fields","notice-actions","recovered-dialog"],$a.id) then $state=$ced_ui.ced_ui_intent($state,$a)
   elif $a.id=="tabs" then
-    $i=to_number($a.value)
-    if $i<0 or floor($i)!=$i or $i>=len($state.tabs) then raise("TAB","Unknown tab") end
-    if $a.action=="close" then
-      $state.active=$i;$state=$ced_actions.do_action($state,"file.close",{}).state
-    else $state=$ced_core.select_tab($state,$i) end
+    if $a.action=="command" then
+      if len($state.tabs)>0 then $state=$ced_core.select_tab($state,$state.active) end
+      $state=$ced_actions.do_action($state,$a.value,{}).state
+    else
+      $i=to_number($a.value)
+      if $i<0 or floor($i)!=$i or $i>=len($state.tabs) then raise("TAB","Unknown tab") end
+      if $a.action=="close" then
+        $state.active=$i;$state=$ced_actions.do_action($state,"file.close",{}).state
+      else $state=$ced_core.select_tab($state,$i) end
+    end
   elif $a.id=="open-dialog" then
     $state.path=if $a.action=="edit" then $a.value else $a.value.field end
     if $a.action=="answer" then

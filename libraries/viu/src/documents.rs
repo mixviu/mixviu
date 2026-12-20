@@ -708,6 +708,13 @@ impl Documents {
             .fill(palette.background)
             .inner_margin(widget.properties["padding"].as_f64().unwrap_or(8.0) as i8)
             .show(ui, |ui| {
+                let light = (widget.properties["light"] == true).then(|| {
+                    let theme = crate::appearance::light_text_theme(ui.ctx());
+                    let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+                    toolkit::chrome::install(ui.ctx(), &toolkit::chrome::Chrome::for_theme(&theme));
+                    ui.style_mut().visuals = toolkit::style::style(&theme).visuals;
+                    chrome
+                });
                 ui.set_min_size(ui.available_size());
                 for style in [egui::TextStyle::Body, egui::TextStyle::Monospace] {
                     if let Some(font) = ui.style_mut().text_styles.get_mut(&style) {
@@ -724,6 +731,9 @@ impl Documents {
                             ui.weak("Preparing preview…");
                         }
                     });
+                if let Some(chrome) = light {
+                    toolkit::chrome::install(ui.ctx(), &chrome);
+                }
             })
             .response
     }
