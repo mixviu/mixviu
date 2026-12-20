@@ -319,7 +319,9 @@ impl Pane<'_, '_> {
         // A switch resets the state, so it comes before this frame's layout.
         self.switch_document();
         self.st.ck.sync(version, &cfg);
-        self.st.rows.sync(version, &cfg, self.view.wrap, base.cols());
+        self.st
+            .rows
+            .sync(version, &cfg, self.view.wrap, base.cols());
         self.focus();
         self.sync_composition();
         self.adopt_model_scroll();
@@ -352,13 +354,11 @@ impl Pane<'_, '_> {
         let cols = base.whole_cols();
         // Check the rows that would be visible without the lane. Reserving
         // the lane can cover the last candidate row, so keep the test stable.
-        let overflow = (first..=line_count)
-            .take(base.drawn_rows())
-            .any(|line| {
-                let (offset, _) =
-                    lines::boundary_at(measure.text, &measure.cfg, measure.ck, line, cols);
-                offset < content_end(measure.text, line)
-            });
+        let overflow = (first..=line_count).take(base.drawn_rows()).any(|line| {
+            let (offset, _) =
+                lines::boundary_at(measure.text, &measure.cfg, measure.ck, line, cols);
+            offset < content_end(measure.text, line)
+        });
         if overflow {
             Geometry::new(
                 base.surface,
@@ -928,7 +928,12 @@ impl Pane<'_, '_> {
         if track.height() <= 0.0 {
             return None;
         }
-        geo::thumb(track.width(), self.h_extent(g), g.whole_cols(), self.st.x_cells)
+        geo::thumb(
+            track.width(),
+            self.h_extent(g),
+            g.whole_cols(),
+            self.st.x_cells,
+        )
     }
 
     fn h_extent(&self, g: &Geometry) -> usize {
@@ -1911,10 +1916,8 @@ impl Draw<'_, '_, '_> {
         if let Some((off, len)) = p.hbar_thumb(g) {
             let h = g.hbar_track();
             let height = (h.height() - 4.0).max(0.0);
-            let r = Rect::from_min_size(
-                pos2(h.left() + off, h.bottom() - height),
-                vec2(len, height),
-            );
+            let r =
+                Rect::from_min_size(pos2(h.left() + off, h.bottom() - height), vec2(len, height));
             painter.rect_filled(r, height / 2.0, colour);
         }
     }
