@@ -39,6 +39,37 @@ fn ch_go($file_op,$s,$folder,$remember=true)
   if $remember and $s.folder!=$file_op("uri",{path:$folder}) then $s.back=concat($s.back ?? [],[$s.folder]);$s.forward=[] end
   $s.folder=$file_op("uri",{path:$folder});$s.location=$file_op("display-path",{path:$s.folder});$s.selected=[];$s.anchor=nil;$s.cursor=nil;return ch_scan($file_op,$s)
 end
+fn ch_parent($file_op,$folder)
+  $parent=$file_op("parent",{path:$folder})
+  return if $parent==$file_op("uri",{path:$folder}) then nil else $parent end
+end
+fn ch_up($file_op,$s)
+  $parent=ch_parent($file_op,$s.folder)
+  return if $parent==nil then $s else ch_go($file_op,$s,$parent) end
+end
+fn ch_find_row($s,$key)
+  $row=filter($s.rows,fn($r)=$r.key==$key)[0]
+  if $row==nil then raise("INVALID_ARGUMENT","The row is no longer present") end
+  return $row
+end
+fn ch_row_intent($file_op,$s,$intent)
+  $v=$intent.value
+  $row=ch_find_row($s,$v.key)
+  if $intent.action=="expand" then
+    if not $row.dir then raise("INVALID_ARGUMENT","The row is not a folder") end
+    return ch_go($file_op,$s,$row.key)
+  end
+  $s.cursor=$row.key
+  if $s.request.multiple and $v.shift and $s.anchor!=nil then
+    $keys=map($s.rows,fn($r)=$r.key);$a=index_of($keys,$s.anchor);$b=index_of($keys,$row.key)
+    $s.selected=slice($keys,min($a,$b),max($a,$b)+1)
+  elif $s.request.multiple and $v.ctrl then
+    $s.selected=if contains($s.selected,$row.key) then filter($s.selected,fn($p)=$p!=$row.key) else concat($s.selected,[$row.key]) end
+    $s.anchor=$row.key
+  else $s.selected=[$row.key];$s.anchor=$row.key end
+  if not $row.dir and $s.request.mode=="save" then $s.name=$row.name;$s.raw_name=$file_op("leaf",{path:$row.key}) end
+  return $s
+end
 fn ch_place_intent($file_op,$s,$intent)
   if $intent.action=="select" then
     for $i=0 to len($s.places)-1

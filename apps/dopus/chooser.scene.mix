@@ -5,7 +5,7 @@ citizen: files
 ---
 ```mix
 {
- root:{widget:"dock",children:["form","controls-pane","location-row","places-pane","files"],placements:"= {form:{edge:\"top\",size:0},\"controls-pane\":{edge:\"bottom\",size:$model.__viu_metrics.control_row_height+2*$model.__viu_metrics.dialog_field_gap+($model.__viu_metrics.dialog_pad ?? $model.__viu_metrics.dialog_field_gap)+$model.option_rows*($model.__viu_metrics.field_height+$model.__viu_metrics.dialog_field_gap),exact:true,panel:true,frame:\"native\",max_fraction:$model.__viu_metrics.dialog_resize_max_share/2},\"location-row\":{edge:\"top\",size:\"content\",panel:true,frame:\"native\",max_fraction:1},\"places-pane\":{edge:\"left\",size:170,panel:true,max_fraction:0.35},files:{edge:\"fill\",panel:true,frame:\"native\"}}"},
+ root:{widget:"dock",children:["form","controls-pane","places-pane","location-row","files"],placements:"= {form:{edge:\"top\",size:0},\"controls-pane\":{edge:\"bottom\",size:$model.__viu_metrics.control_row_height+2*$model.__viu_metrics.dialog_field_gap+($model.__viu_metrics.dialog_pad ?? $model.__viu_metrics.dialog_field_gap)+$model.option_rows*($model.__viu_metrics.field_height+$model.__viu_metrics.dialog_field_gap),exact:true,panel:true,frame:\"native\",max_fraction:$model.__viu_metrics.dialog_resize_max_share/2},\"location-row\":{edge:\"top\",size:\"content\",panel:true,frame:\"native\",max_fraction:1},\"places-pane\":{edge:\"left\",size:170,panel:true,max_fraction:0.35},files:{edge:\"fill\",panel:true,frame:\"native\"}}"},
  form:{widget:"control",on_intent:"chooser.intent",definition:{id:"form",kind:"dialog-form",label:"",initial:{open:false,title:"",body:"",field:null,choices:[]},properties:{style:"gold"}}},
  "controls-pane":{enabled:"= $model.values.form.open != true",widget:"column",children:["controls-scroll"],padding:0,padding_bottom:"= $model.__viu_metrics.dialog_pad ?? $model.__viu_metrics.dialog_field_gap"},
  "controls-scroll":{widget:"column",children:["name-row","options"],scroll:true,gap:"= $model.__viu_metrics.dialog_field_gap"},
@@ -17,8 +17,9 @@ citizen: files
  cancel:{widget:"control",on_intent:"chooser.intent",definition:"= $model.footer[0]"},
  accept:{widget:"control",on_intent:"chooser.intent",definition:"= $model.footer[1]"},
  options:{widget:"control",on_intent:"chooser.intent",hidden:"= $model.option_rows == 0",definition:{id:"options",kind:"form-fields",label:"",initial:[]}},
- "location-row":{widget:"row",fill:true,enabled:"= $model.values.form.open != true",children:["places-toggle","location-cell"],cross_align:"center",gap:"= $model.__viu_metrics.dialog_field_gap"},
+ "location-row":{widget:"row",fill:true,enabled:"= $model.values.form.open != true",children:["places-toggle","location-cell","up"],cross_align:"center",gap:"= $model.__viu_metrics.dialog_field_gap"},
  "places-toggle":{widget:"control",on_intent:"chooser.intent",definition:"= $model.places_toggle"},
+ up:{widget:"control",on_intent:"chooser.intent",definition:"= $model.up"},
  "location-cell":{widget:"column",fill:true,children:["location"]},
  location:{widget:"control",on_intent:"chooser.intent",definition:{id:"location",kind:"field",label:"",initial:"",properties:{accessible_name:"Path",fill:true,cancel_on_escape:true,notify_blur:true,elide:"middle"}}},
  "places-pane":{widget:"column",hidden:"= $model.places_hidden",children:["places"],padding:0,background:"= $model.places_background"},

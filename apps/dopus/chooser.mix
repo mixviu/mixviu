@@ -22,7 +22,7 @@ fn ch_key($s,$a)
   if $a.ctrl and $a.key=="L" then $s.focus={id:"location",selection:[0,len($s.location)]};return $s end
   if $a.ctrl and $a.key=="H" then $s.hidden=not $s.hidden;return $nav.ch_scan($file_op,$s) end
   if $a.key=="Escape" then return ch_effect($s,"cancel",{request:$s.id}) end
-  if $a.key=="Backspace" or ($a.ctrl and $a.shift and not $a.alt and $a.key=="ArrowUp") then return $nav.ch_go($file_op,$s,viu_files("parent",{path:$s.folder})) end
+  if $a.key=="Backspace" or ($a.ctrl and $a.shift and not $a.alt and $a.key=="ArrowUp") then return $nav.ch_up($file_op,$s) end
   if $a.key=="Enter" then
     $row=filter($s.rows,fn($r)=contains($s.selected,$r.key))[0]
     if $row!=nil and $row.dir then return $nav.ch_go($file_op,$s,$row.key) end
@@ -73,11 +73,9 @@ fn ch_places_default($preference)
       if type($saved)=="bool" then return $saved end
     catch $message end
   end
-  $dopus=viu_app_dirs("dopus").config
-  if $dopus!=nil then
-    return $config.dp_load_places_open(path_join($dopus,"config.conf.mix"))
-  end
-  return true
+  -- The requester opens with Places hidden until the user toggles it
+  -- (Mark, 2026-12-20); DOpus's own main-window setting does not apply.
+  return false
 end
 on chooser.open
   try
@@ -131,6 +129,8 @@ on chooser.call
         end
       elif $id=="places" then
         $candidate=$nav.ch_place_intent($file_op,$candidate,$a)
+      elif $id=="up" and $action=="activate" then
+        $candidate=$nav.ch_up($file_op,$candidate)
       elif $id=="location" then
         if $action=="submit" then $candidate=$nav.ch_go($file_op,$candidate,$v)
         elif $action=="set" then $candidate.location=$v
@@ -160,24 +160,12 @@ on chooser.call
           if not contains(["name","size","modified"],$v.column) then raise("INVALID_ARGUMENT","Unknown column") end
           $candidate.ascending=if $candidate.sort==$v.column then not $candidate.ascending else true end
           $candidate.sort=$v.column;$candidate=$nav.ch_scan($file_op,$candidate)
-        else
-        $row=filter($candidate.rows,fn($r)=$r.key==$v.key)[0]
-        if $row==nil then raise("INVALID_ARGUMENT","The row is no longer present") end
-        if $action=="expand" then $candidate.expanded[$row.key]=$v.expanded;$candidate=$nav.ch_scan($file_op,$candidate)
+        elif contains(["expand","select"],$action) then
+          $candidate=$nav.ch_row_intent($file_op,$candidate,$a)
         elif $action=="activate" then
+          $row=$nav.ch_find_row($candidate,$v.key)
           if $row.dir then $candidate=$nav.ch_go($file_op,$candidate,$row.key)
           else $candidate.selected=[$row.key];$candidate=ch_accept($candidate,false) end
-        elif $action=="select" then
-          $candidate.cursor=$row.key
-          if $candidate.request.multiple and $v.shift and $candidate.anchor!=nil then
-            $keys=map($candidate.rows,fn($r)=$r.key);$a=index_of($keys,$candidate.anchor);$b=index_of($keys,$row.key)
-            $candidate.selected=slice($keys,min($a,$b),max($a,$b)+1)
-          elif $candidate.request.multiple and $v.ctrl then
-            $candidate.selected=if contains($candidate.selected,$row.key) then filter($candidate.selected,fn($p)=$p!=$row.key) else concat($candidate.selected,[$row.key]) end
-            $candidate.anchor=$row.key
-          else $candidate.selected=[$row.key];$candidate.anchor=$row.key end
-          if not $row.dir and $candidate.request.mode=="save" then $candidate.name=$row.name;$candidate.raw_name=viu_files("leaf",{path:$row.key}) end
-        end
         end
       elif $action=="activate" and $id=="cancel" then
         $candidate=ch_effect($candidate,"cancel",{request:$candidate.id})
@@ -185,7 +173,7 @@ on chooser.call
         $candidate=ch_accept($candidate,false)
       elif contains(["toolbar","options"],$id) then
         $c=$v.command
-        if $c=="parent" then $candidate=$nav.ch_go($file_op,$candidate,viu_files("parent",{path:$candidate.folder}))
+        if $c=="parent" then $candidate=$nav.ch_up($file_op,$candidate)
         elif $c=="home" then $candidate=$nav.ch_go($file_op,$candidate,$candidate.home)
         elif $c=="refresh" then $candidate=$nav.ch_scan($file_op,$candidate)
         elif $c=="hidden" then $candidate.hidden=not $candidate.hidden;$candidate=$nav.ch_scan($file_op,$candidate)
