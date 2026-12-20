@@ -1451,6 +1451,9 @@ try
   $machine = "mixviu-try"
   $unit = "systemd-nspawn@" .. $machine .. ".service"
   if uid() != 0 then refuse("ROOT", "Run " .. join(concat(["sudo","./mixit",$entry],if len(args()) == 0 then ["start"] else map(args(),fn($v)=shell_quote($v)) end)," ")) end
+  -- Before the prerequisites, so nobody installs packages for a host that cannot run the trial.
+  $host_arch = trim(run_argv_must(["uname","-m"]))
+  if $action == "start" and $host_arch != "x86_64" then refuse("ARCH", "The trial needs an x86_64 host; this one is " .. $host_arch .. ". The static mixit still runs here as a Mix shell (./mixit --version); run " .. $command .. " on an x86_64 machine") end
   $os = os_release(read_file("/etc/os-release"))
   $tools = if $action == "start" then ["systemd-nspawn","systemctl","systemd-run","machinectl","journalctl","loginctl","uname","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
   if contains(["stop","remove"],$action) then $tools = concat($tools,["chvt","machinectl","rmdir"]) end
@@ -1458,7 +1461,6 @@ try
     if which($tool) == nil then refuse("PREREQUISITE", "Missing " .. $tool .. ". Run: " .. packages($os.ID ?? "")) end
   end
   if not is_dir("/run/systemd/system") then refuse("SYSTEMD", "Boot a systemd host and retry " .. $command .. "; check PID 1 with ps -p 1 -o comm=") end
-  if $action == "start" and trim(run_argv_must(["uname","-m"])) != "x86_64" then refuse("ARCH", "Use an x86_64 host. Check with uname -m, then run " .. $command) end
 
   -- 4. Existing machines are recognised by our private marker. Never adopt a
   -- machine or overwrite configuration belonging to somebody else.
