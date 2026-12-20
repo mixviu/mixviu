@@ -1871,10 +1871,7 @@ impl Draw<'_, '_, '_> {
         let (total, first) = self.vbar;
         if let Some((off, len)) = geo::thumb(v.height(), total, rows, first) {
             let width = (v.width() - 4.0).max(0.0);
-            let r = Rect::from_min_size(
-                pos2(v.right() - width, v.top() + off),
-                vec2(width, len),
-            );
+            let r = Rect::from_min_size(pos2(v.right() - width, v.top() + off), vec2(width, len));
             painter.rect_filled(r, width / 2.0, colour);
         }
         if p.hbar_shown(g) {

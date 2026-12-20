@@ -56,7 +56,9 @@ pub fn theme(mode: design::Mode) -> &'static Theme {
 fn light(ui: &mut Ui, content: &Content, fill: Option<Color32>, add: impl FnOnce(&mut Ui)) {
     with_theme(ui, light_theme(), |ui| {
         let fill = fill.unwrap_or(ui.visuals().panel_fill);
-        Frame::new().fill(fill).show(ui, |ui| padded(ui, content, None, add));
+        Frame::new()
+            .fill(fill)
+            .show(ui, |ui| padded(ui, content, None, add));
     });
 }
 
@@ -66,10 +68,12 @@ pub fn with_theme<R>(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui) -> R)
     let theme = theme.clone().with_ui(crate::ui_scale::of(&ctx));
     let previous = Chrome::of(&ctx);
     chrome::install(&ctx, &Chrome::for_theme(&theme));
-    let result = ui.scope(|ui| {
-        ui.set_style(style::style(&theme));
-        add(ui)
-    }).inner;
+    let result = ui
+        .scope(|ui| {
+            ui.set_style(style::style(&theme));
+            add(ui)
+        })
+        .inner;
     chrome::install(&ctx, &previous);
     result
 }

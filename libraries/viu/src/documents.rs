@@ -687,48 +687,49 @@ impl Documents {
         let key = value["document"].as_str();
         let preview = {
             let state = self.0.lock().unwrap();
-            key.and_then(|key| state.documents.get(key))
-                .and_then(|d| {
-                    d.preview
-                        .as_ref()
-                        .filter(|(generation, _)| *generation == d.mirror.view_gen())
-                        .map(|(_, preview)| preview.clone())
-                })
+            key.and_then(|key| state.documents.get(key)).and_then(|d| {
+                d.preview
+                    .as_ref()
+                    .filter(|(generation, _)| *generation == d.mirror.view_gen())
+                    .map(|(_, preview)| preview.clone())
+            })
         };
         let palette = crate::editor::native_palette(ui, widget);
         let view = crate::editor::native_view(ui, widget);
         let draw = |ui: &mut egui::Ui| {
-            egui::Frame::new().fill(palette.background).show(ui, |ui| {
-                for style in [egui::TextStyle::Body, egui::TextStyle::Monospace] {
-                    if let Some(font) = ui.style_mut().text_styles.get_mut(&style) {
-                        font.size = view.font_size.unwrap_or(13.0);
+            egui::Frame::new()
+                .fill(palette.background)
+                .show(ui, |ui| {
+                    for style in [egui::TextStyle::Body, egui::TextStyle::Monospace] {
+                        if let Some(font) = ui.style_mut().text_styles.get_mut(&style) {
+                            font.size = view.font_size.unwrap_or(13.0);
+                        }
                     }
-                }
-                ui.visuals_mut().clip_rect_margin = 0.0;
-                let nested_scroll = ui.spacing().scroll;
-                let scroll = &mut ui.spacing_mut().scroll;
-                // Allocate the full bar width while retaining the theme's opacities.
-                scroll.bar_inner_margin = 0.0;
-                scroll.bar_outer_margin = 0.0;
-                scroll.floating_width = scroll.bar_width;
-                scroll.floating_allocated_width = scroll.bar_width;
-                egui::ScrollArea::both()
-                    .id_salt((&widget.id, key, "markdown"))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().scroll = nested_scroll;
-                        egui::Frame::new()
-                            .inner_margin(content_padding(widget, 8.0))
-                            .show(ui, |ui| {
-                                if let Some(document) = preview {
-                                    toolkit::markdown::show(ui, &document);
-                                } else {
-                                    ui.weak("Preparing preview…");
-                                }
-                            });
-                    });
-            })
-            .response
+                    ui.visuals_mut().clip_rect_margin = 0.0;
+                    let nested_scroll = ui.spacing().scroll;
+                    let scroll = &mut ui.spacing_mut().scroll;
+                    // Allocate the full bar width while retaining the theme's opacities.
+                    scroll.bar_inner_margin = 0.0;
+                    scroll.bar_outer_margin = 0.0;
+                    scroll.floating_width = scroll.bar_width;
+                    scroll.floating_allocated_width = scroll.bar_width;
+                    egui::ScrollArea::both()
+                        .id_salt((&widget.id, key, "markdown"))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().scroll = nested_scroll;
+                            egui::Frame::new()
+                                .inner_margin(content_padding(widget, 8.0))
+                                .show(ui, |ui| {
+                                    if let Some(document) = preview {
+                                        toolkit::markdown::show(ui, &document);
+                                    } else {
+                                        ui.weak("Preparing preview…");
+                                    }
+                                });
+                        });
+                })
+                .response
         };
         if let Some(theme) = crate::editor::content_theme(widget) {
             toolkit::content::with_theme(ui, theme, draw)

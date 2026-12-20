@@ -233,7 +233,12 @@ mod tests {
     #[test]
     fn padding_is_inside_edge_scrollbars() {
         let surface = geo().surface;
-        let padding = Margin { left: 16, top: 16, right: 16, bottom: 8 };
+        let padding = Margin {
+            left: 16,
+            top: 16,
+            right: 16,
+            bottom: 8,
+        };
         let g = Geometry::new(surface, M, 10, true, padding, true);
         let v = g.vbar_track();
         let h = g.hbar_track();

@@ -713,7 +713,10 @@ impl Widget {
                     }
                 }
                 if !self.properties["content_mode"].is_null()
-                    && !matches!(self.properties["content_mode"].as_str(), Some("light" | "dark"))
+                    && !matches!(
+                        self.properties["content_mode"].as_str(),
+                        Some("light" | "dark")
+                    )
                 {
                     return Err("editor content_mode must be light or dark".into());
                 }
