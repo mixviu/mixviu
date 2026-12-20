@@ -66,17 +66,6 @@ fn ch_publish($s)
   send "viu-local" "scenes.model" body={generation:viu_context().generation,value:$model.ch_project($file_op,$s)}
   if $rc!=0 then raise("MODEL_PUBLISH",to_string($result)) end
 end
-fn ch_places_default($preference)
-  if $preference!=nil and is_file($preference) then
-    try
-      $saved=json_parse(read_file($preference))
-      if type($saved)=="bool" then return $saved end
-    catch $message end
-  end
-  -- The requester opens with Places hidden until the user toggles it
-  -- (Mark, 2026-12-20); DOpus's own main-window setting does not apply.
-  return false
-end
 on chooser.open
   try
     $r=$event.args.request;$name=""
@@ -99,8 +88,9 @@ on chooser.open
     end
     $configuration=if $event.args.profile==nil then $config.dp_defaults() else $config.dp_load_config(path_join($event.args.profile,"config.conf.mix")).value end
     $s.places=$config.dp_places($configuration)
-    $s.places_preference=if $event.args.profile==nil then nil else path_join($event.args.profile,"places-open.conf.mix") end
-    $s.places_open=ch_places_default($s.places_preference)
+    -- Every requester opens with Places hidden (Mark, 2026-12-20); the toggle
+    -- lasts for this requester only and is never saved.
+    $s.places_open=false
     $s=$nav.ch_scan($file_op,$s);ch_publish($s);reply(0,json_encode({ready:true}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
@@ -123,10 +113,6 @@ on chooser.call
       $id=$a.id;$action=$a.action;$v=$a.value
       if $id=="places-toggle" and $action=="activate" then
         $candidate.places_open=not $candidate.places_open
-        if $candidate.places_preference!=nil then
-          viu_private_directory(dirname($candidate.places_preference))
-          viu_atomic_replace($candidate.places_preference,json_encode($candidate.places_open))
-        end
       elif $id=="places" then
         $candidate=$nav.ch_place_intent($file_op,$candidate,$a)
       elif $id=="up" and $action=="activate" then

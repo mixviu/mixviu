@@ -43,7 +43,7 @@ fn ch_project($file_op,$s)
   $place_value=$places.dp_places_value($s.places,$selected_places)
   $place_value.enabled=not $s.form.open
   $footer=[ch_item("cancel","Cancel","secondary"),ch_item("accept",$s.request.accept_label,"primary")]
-  $places_open=$s.places_open ?? true
+  $places_open=$s.places_open ?? false
   $pane_toggles=$contract.pane_toggles ?? {}
   $toggle=$pane_toggles["places-toggle"] ?? filter($contract.toolbar,fn($item)=$item.id=="view.toggle-places")[0]
   $values={form:$s.form,places:$place_value,location:$s.location,name:$s.name,options:$options}
