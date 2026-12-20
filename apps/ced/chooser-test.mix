@@ -48,6 +48,9 @@ end
     end
     write_file(path_join($dir,$f..".mix"),$source)
   end
+  -- bus.mix requires action-io.mix, which reaches the shared library by a path relative to the app.
+  $io_source=replace(read_file(path_join($app,"action-io.mix")),"\"../../libraries/viu/mix/action-io.mix\"",json_encode(path_join($app,"../../libraries/viu/mix/action-io.mix")))
+  write_file(path_join($dir,"action-io.mix"),$io_source)
   -- Run the app's ced.key handler with the same fake host as the Bus handler.
   $key_handler=before(after(read_file(path_join($app,"app.mix")),"on ced.key\n"),"\nend\n")
   write_file(path_join($dir,"key.mix"),'fn key_event($state,$event)
