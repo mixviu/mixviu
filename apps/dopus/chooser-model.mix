@@ -79,7 +79,7 @@ fn ch_project($file_op,$s)
     $claim_line="For "..$claim..", says "..$s.caller
     $identity=if $identity=="" then $claim_line else $identity.."\n"..$claim_line end
   end
-  $model=$frame.apply($model,{icon:"folder",title:$display_title,native_title:$title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd"}})
+  $model=$frame.apply($model,{icon:"folder",title:$display_title,native_title:$title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd","window.header_seamless":true}})
   $model.frame.title_cue=$cue
   $model.frame.title_tooltip=$identity
   $model.frame.accessible_description=$identity
