@@ -71,7 +71,7 @@ fn ch_project($file_op,$s)
     -- A long caller id (local:connection:<uuid>-<n>) is shortened in the
     -- middle so the caller's own title keeps its room; the tooltip keeps
     -- the full id (Mark, 2026-12-20).
-    $caller=if len($s.caller)>32 then left($s.caller,21).."…"..right($s.caller,7) else $s.caller end
+    $caller=$s.caller ?? "";$caller=if len($caller)>32 then left($caller,21).."…"..right($caller,7) else $caller end
     $cue={claim:if $claim=="" then "" else "for "..$claim.." " end,caller:if $claim=="" then $caller else "(says "..$caller..")" end}
     $display_title=$title..(if $title=="" then "" else " — " end)..$cue.claim..$cue.caller
   end
