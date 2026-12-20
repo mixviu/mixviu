@@ -3,6 +3,7 @@
 $files=require("core.mix")
 $presentation=require("presentation.mix")
 $places=require("places.mix")
+$nav=require("chooser-nav.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 $contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
 
@@ -50,6 +51,7 @@ fn ch_project($file_op,$s)
   $values.files={key:$s.folder,revision:$s.revision,sort:$s.sort,ascending:$s.ascending,columns:$contract.columns,rows:$rows,active:true,context:[],background_context:[]}
   $model={values:$values,footer:$footer,filter:$filter,focus:$s.focus,save_hidden:$s.request.mode!="save",places_hidden:not $places_open,option_rows:len($options),effect:$s.effect,ready:true,request:$s.id,folder:$s.folder,selected:$s.selected,choices:$s.choices,current_filter:$s.request.current_filter,name:$s.name,serial:$s.serial,viewport:{size:[820,600],minimum:[360,240],app_id:"mix.dopus.choose."..$s.id}}
   $model.places_toggle={id:"places-toggle",kind:"button",label:$toggle.label,initial:"",properties:{style:"icon",icon:$toggle.icon,selected:$places_open}}
+  $model.up={id:"up",kind:"button",label:"Up to parent folder",initial:"",properties:{style:"icon",icon:"arrow-up",enabled:$nav.ch_parent($file_op,$s.folder)!=nil}}
   $model.places_control=$places.places_control
   $model.places_background=$places.places_background
   $model.__viu_metrics={control_row_height:28,field_height:28,height:$model.viewport.size[1],dialog_resize_max_share:0.8,dialog_field_gap:4}
