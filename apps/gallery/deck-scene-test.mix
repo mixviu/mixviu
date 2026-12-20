@@ -46,7 +46,7 @@ check_lines($d.scene($d.column([],0)),{root:{widget:"column",children:[],gap:0}}
 $started=monotonic()
 $temp=trim(run_argv_must(["mktemp","-d","-t","deck-scene-test.XXXXXX"]))
 try
-  print(run_argv_must([env("MIX_TEST_MIX_EXE","mix"),path_join($root,"deck-pages.mix"),$temp],{timeout:3}))
+  print(run_argv_must([env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe")),path_join($root,"deck-pages.mix"),$temp],{timeout:3}))
   $pages=sort(glob(path_join($root,"deck-pages/*.scene.mix")))
   verify(len($pages)>0,"committed pages exist")
   verify(len(glob(path_join($temp,"*.scene.mix")))==len($pages),"same page set")

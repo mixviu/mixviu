@@ -22,7 +22,7 @@ pub fn render_node() -> String {
     screencopy::file::testing::render_node()
 }
 
-#[allow(dead_code)] // Used by the compositor fixtures in capture.rs.
+#[allow(dead_code)] // Used by the capture, focus policy, and panel snapshot fixtures.
 pub fn skip_without_render_node(fixture: &str) -> bool {
     if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
         || std::env::var("MIX_TEST_REQUIRE_RECORD").as_deref() == Ok("1")

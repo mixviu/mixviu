@@ -38,7 +38,7 @@ $a=literal_rows("node:{color:\"= $x ? '#123456' : '#abcdef'\"}")
 verify(len($a)==2 and $a[0].port=="color" and $a[1].port=="color" and $a[0].id!=$a[1].id,"expression colour occurrences retain their node port")
 verify(not $s.eligible("apps/a/tests/scene.mix") and not $s.eligible("apps/a/core-test.mix"),"tests excluded")
 $temp=trim(run_argv_must(["mktemp","-d"]))
-$mix=env("MIX_TEST_MIX_EXE") ?? realpath("/proc/self/exe"); $here=dirname(script_path())
+$mix=env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe")); $here=dirname(script_path())
 try
   mkdir($temp .. "/tools/ci"); mkdir($temp .. "/apps/a")
   copy($here .. "/scene_literals.mix",$temp .. "/tools/ci/scene_literals.mix")

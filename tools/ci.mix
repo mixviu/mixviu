@@ -914,7 +914,7 @@ end
 fn stage_dir($dir)
   $root = realpath("target")
   if $root == nil then stage_refuse($dir, "target/ does not exist; build first") end
-  $tmp = env("TMPDIR") ?? ""
+  $tmp = env("TMPDIR", "")
   $tmp_real = if $tmp != "" then realpath($tmp) else nil end
   if $root == "/tmp" or starts_with($root, "/tmp/") or ($tmp_real != nil and ($root == $tmp_real or starts_with($root, $tmp_real .. "/"))) then
     stage_refuse($dir, "target/ resolves to " .. $root .. ", a temporary filesystem")
