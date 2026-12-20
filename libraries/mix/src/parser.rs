@@ -5,38 +5,6 @@ use crate::error::{MixError, MixResult, Span};
 use crate::token::{SpannedToken, StringPart, Token};
 use crate::value::Value;
 use indexmap::IndexMap;
-use std::collections::HashSet;
-
-#[derive(Clone, Copy)]
-enum DataSelection<'a> {
-    All,
-    Paths(&'a [&'a [&'a str]]),
-    Skip,
-}
-
-impl<'a> DataSelection<'a> {
-    fn child_paths(self, key: &str) -> Vec<&'a [&'a str]> {
-        match self {
-            Self::Paths(paths) => paths
-                .iter()
-                .filter_map(|path| match path.split_first() {
-                    Some((&head, rest)) if head == key => Some(rest),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    fn child(self, paths: &'a [&'a [&'a str]]) -> Self {
-        match self {
-            Self::All => Self::All,
-            _ if paths.iter().any(|path| path.is_empty()) => Self::All,
-            _ if paths.is_empty() => Self::Skip,
-            _ => Self::Paths(paths),
-        }
-    }
-}
 
 /// Maximum nesting depth for recursive parse cycles (statements,
 /// expressions, unary chains, strict-data values). Deep enough for any
@@ -2812,14 +2780,6 @@ impl Parser {
     ///   newline- or comma-separated
     /// * empty input → `Value::Map(empty)`
     pub fn parse_data(&mut self) -> MixResult<Value> {
-        self.parse_data_selected(DataSelection::All)
-    }
-
-    pub(crate) fn parse_data_paths(&mut self, paths: &[&[&str]]) -> MixResult<Value> {
-        self.parse_data_selected(DataSelection::Paths(paths))
-    }
-
-    fn parse_data_selected(&mut self, selection: DataSelection<'_>) -> MixResult<Value> {
         self.skip_newlines();
         if matches!(self.peek(), Token::Semicolon) {
             return Err(self.strict_data_semicolon_error());
@@ -2828,9 +2788,9 @@ impl Parser {
             Value::map(IndexMap::new())
         } else {
             match self.peek() {
-                Token::LBrace => self.parse_data_map(selection)?,
-                Token::LBracket => self.parse_data_list(selection)?,
-                _ => self.parse_top_level_map_body(selection)?,
+                Token::LBrace => self.parse_data_map()?,
+                Token::LBracket => self.parse_data_list()?,
+                _ => self.parse_top_level_map_body()?,
             }
         };
         self.skip_newlines();
@@ -2862,17 +2822,17 @@ impl Parser {
     /// `StrictDataViolation`. Adding a new `Token` variant must
     /// extend this match — that's the structural guarantee strict
     /// mode relies on.
-    fn parse_data_value(&mut self, selection: DataSelection<'_>) -> MixResult<Value> {
+    fn parse_data_value(&mut self) -> MixResult<Value> {
         // Depth-guarded: `[`/`{` recurse back here via parse_data_list /
         // parse_data_map, and daemons feed untrusted files through
         // from_conf_mix_str / parse_data_file.
         self.enter_nested()?;
-        let result = self.parse_data_value_inner(selection);
+        let result = self.parse_data_value_inner();
         self.depth -= 1;
         result
     }
 
-    fn parse_data_value_inner(&mut self, selection: DataSelection<'_>) -> MixResult<Value> {
+    fn parse_data_value_inner(&mut self) -> MixResult<Value> {
         let line = self.current_line();
         // Allow a single leading `-` on a number literal so that
         // `-42` and `-3.14` round-trip. Anything else after `-` is
@@ -2921,8 +2881,8 @@ impl Parser {
                 self.advance();
                 Ok(Value::Nil)
             }
-            Token::LBracket => self.parse_data_list(selection),
-            Token::LBrace => self.parse_data_map(selection),
+            Token::LBracket => self.parse_data_list(),
+            Token::LBrace => self.parse_data_map(),
             Token::Semicolon => Err(self.strict_data_semicolon_error()),
 
             // Rejected productions — each gets a specific hint so the
@@ -2987,22 +2947,13 @@ impl Parser {
 
     /// `[ value, value, ... ]` → `Value::List`. Trailing comma and
     /// newlines between entries are accepted.
-    fn parse_data_list(&mut self, selection: DataSelection<'_>) -> MixResult<Value> {
+    fn parse_data_list(&mut self) -> MixResult<Value> {
         self.advance(); // [
-        let retain = matches!(selection, DataSelection::All);
-        let item_selection = if retain {
-            DataSelection::All
-        } else {
-            DataSelection::Skip
-        };
         let mut items = Vec::new();
         self.skip_newlines();
         if !self.check(&Token::RBracket) {
+            items.push(self.parse_data_value()?);
             loop {
-                let item = self.parse_data_value(item_selection)?;
-                if retain {
-                    items.push(item);
-                }
                 self.skip_newlines();
                 if matches!(self.peek(), Token::Semicolon) {
                     return Err(self.strict_data_semicolon_error());
@@ -3027,15 +2978,12 @@ impl Parser {
                 if self.check(&Token::RBracket) {
                     break; // trailing comma
                 }
+                items.push(self.parse_data_value()?);
             }
         }
         self.skip_newlines();
         self.expect(&Token::RBracket)?;
-        Ok(if retain {
-            Value::list(items)
-        } else {
-            Value::Nil
-        })
+        Ok(Value::list(items))
     }
 
     /// `{ key: value, key: value }` → `Value::Map`. Keys are
@@ -3048,16 +2996,16 @@ impl Parser {
     /// `parse_data_list`). A trailing comma before `}` is allowed.
     /// Top-level map body (no enclosing braces) keeps newline-as-
     /// separator since newline tokens survive there.
-    fn parse_data_map(&mut self, selection: DataSelection<'_>) -> MixResult<Value> {
+    fn parse_data_map(&mut self) -> MixResult<Value> {
         self.advance(); // {
-        let mut entries = IndexMap::new();
-        let mut omitted = HashSet::new();
+        let mut entries: IndexMap<String, Value> = IndexMap::new();
         if !self.check(&Token::RBrace) {
             loop {
                 let key_line = self.current_line();
                 let key = self.parse_data_key()?;
                 self.expect(&Token::Colon)?;
-                self.parse_data_entry(selection, &mut entries, &mut omitted, key, key_line)?;
+                let value = self.parse_data_value()?;
+                Self::insert_unique(&mut entries, key, value, key_line)?;
                 if matches!(self.peek(), Token::Semicolon) {
                     return Err(self.strict_data_semicolon_error());
                 }
@@ -3086,18 +3034,13 @@ impl Parser {
             }
         }
         self.expect(&Token::RBrace)?;
-        Ok(if matches!(selection, DataSelection::Skip) {
-            Value::Nil
-        } else {
-            Value::map(entries)
-        })
+        Ok(Value::map(entries))
     }
 
     /// Top-level map body: `key: value` pairs without enclosing braces,
     /// terminated by EOF.
-    fn parse_top_level_map_body(&mut self, selection: DataSelection<'_>) -> MixResult<Value> {
-        let mut entries = IndexMap::new();
-        let mut omitted = HashSet::new();
+    fn parse_top_level_map_body(&mut self) -> MixResult<Value> {
+        let mut entries: IndexMap<String, Value> = IndexMap::new();
         loop {
             self.skip_newlines();
             if self.is_at_end() {
@@ -3107,7 +3050,8 @@ impl Parser {
             let key = self.parse_data_key()?;
             self.expect(&Token::Colon)?;
             self.skip_newlines();
-            self.parse_data_entry(selection, &mut entries, &mut omitted, key, key_line)?;
+            let value = self.parse_data_value()?;
+            Self::insert_unique(&mut entries, key, value, key_line)?;
             if matches!(self.peek(), Token::Semicolon) {
                 return Err(self.strict_data_semicolon_error());
             }
@@ -3129,33 +3073,24 @@ impl Parser {
         Ok(Value::map(entries))
     }
 
-    /// Check entry syntax and uniqueness while retaining only the requested fields.
-    fn parse_data_entry(
-        &mut self,
-        selection: DataSelection<'_>,
+    /// Insert into a map, returning `StrictDataViolation` on a
+    /// duplicate key. Strict-data files have one source of truth per
+    /// key — silent last-wins would mask copy-paste bugs in `.spec.mix`
+    /// / `.conf.mix` files.
+    fn insert_unique(
         entries: &mut IndexMap<String, Value>,
-        omitted: &mut HashSet<String>,
         key: String,
+        value: Value,
         line: usize,
     ) -> MixResult<()> {
-        let paths = selection.child_paths(&key);
-        let child = selection.child(&paths);
-        let value = self.parse_data_value(child)?;
-        let duplicate = if matches!(child, DataSelection::Skip) {
-            !omitted.insert(key.clone())
-        } else {
-            entries.contains_key(&key)
-        };
-        if duplicate {
+        if entries.contains_key(&key) {
             return Err(MixError::StrictDataViolation {
                 construct: format!("duplicate map key `{}`", key),
                 line,
                 hint: "data files have one source of truth per key; remove or rename one".into(),
             });
         }
-        if !matches!(child, DataSelection::Skip) {
-            entries.insert(key, value);
-        }
+        entries.insert(key, value);
         Ok(())
     }
 

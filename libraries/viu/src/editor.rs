@@ -245,7 +245,7 @@ pub(crate) fn native_view(ui: &Ui, widget: &Widget) -> editor::View {
 
 pub(crate) fn content_theme(ctx: &egui::Context, widget: &Widget) -> Option<toolkit::Theme> {
     match widget.properties["content_mode"].as_str() {
-        Some("dark") => Some(toolkit::content::theme(design::Mode::Dark).clone()),
+        Some("dark") => Some(crate::appearance::text_theme(ctx, design::Mode::Dark)),
         Some("light") => Some(crate::appearance::light_text_theme(ctx)),
         _ if widget.properties["light"] == true && widget.kind == "terminal" => {
             Some(toolkit::content::light_theme().clone())
