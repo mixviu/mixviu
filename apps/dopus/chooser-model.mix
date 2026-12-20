@@ -68,14 +68,18 @@ fn ch_project($file_op,$s)
   $display_title=$title
   $cue=nil
   if $identity!="" then
-    $cue={claim:if $claim=="" then "" else "for "..$claim.." " end,caller:if $claim=="" then $s.caller else "(says "..$s.caller..")" end}
+    -- A long caller id (local:connection:<uuid>-<n>) is shortened in the
+    -- middle so the caller's own title keeps its room; the tooltip keeps
+    -- the full id (Mark, 2026-12-20).
+    $caller=if len($s.caller)>32 then left($s.caller,21).."…"..right($s.caller,7) else $s.caller end
+    $cue={claim:if $claim=="" then "" else "for "..$claim.." " end,caller:if $claim=="" then $caller else "(says "..$caller..")" end}
     $display_title=$title..(if $title=="" then "" else " — " end)..$cue.claim..$cue.caller
   end
   if $claim!="" then
     $claim_line="For "..$claim..", says "..$s.caller
     $identity=if $identity=="" then $claim_line else $identity.."\n"..$claim_line end
   end
-  $model=$frame.apply($model,{icon:"folder",title:$display_title,native_title:$title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd"}})
+  $model=$frame.apply($model,{icon:"folder",title:$display_title,native_title:$title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd","window.header_seamless":true}})
   $model.frame.title_cue=$cue
   $model.frame.title_tooltip=$identity
   $model.frame.accessible_description=$identity
