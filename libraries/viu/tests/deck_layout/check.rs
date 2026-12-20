@@ -778,7 +778,17 @@ fn default_rows_keep_main_cross_alignment_with_and_without_height() {
 
 #[test]
 fn real_workshop_and_dopus_rows_match_main_centred_cross_positions() {
-    let model = json!({"macro_confirm":true,"mesh_ping":{"id":"mesh-ping","kind":"button","label":"Ping","initial":"","properties":{"text":"Ping"}},"location_controls":{"left":{"id":"left-location","kind":"field","label":"","initial":"","properties":{"accessible_name":"Path","fill":true}},"right":{"id":"right-location","kind":"field","label":"","initial":"","properties":{"accessible_name":"Path","fill":true}}},"places_toggle":{"id":"places-toggle","kind":"button","label":"Show or hide Places","initial":"","properties":{"style":"icon","icon":"panel-left"}},"__viu_metrics":{"height":600,"control_row_height":60,"item_spacing_x":8,"dialog_field_gap":4}});
+    let model = json!({
+        "macro_confirm":true,
+        "mesh_ping":{"id":"mesh-ping","kind":"button","label":"Ping","initial":"","properties":{"text":"Ping"}},
+        "location_controls":{
+            "left":{"id":"left-location","kind":"field","label":"","initial":"","properties":{"accessible_name":"Path","fill":true}},
+            "right":{"id":"right-location","kind":"field","label":"","initial":"","properties":{"accessible_name":"Path","fill":true}}
+        },
+        "places_toggle":{"id":"places-toggle","kind":"button","label":"Show or hide Places","initial":"","properties":{"style":"icon","icon":"panel-left"}},
+        "up":{"id":"up","kind":"button","label":"Up to parent folder","initial":"","properties":{"style":"icon","icon":"arrow-up","enabled":true}},
+        "__viu_metrics":{"height":600,"control_row_height":60,"item_spacing_x":8,"dialog_field_gap":4}
+    });
     for (source, ids) in [
         (
             include_str!("../../../../apps/workshop/scene.mix"),

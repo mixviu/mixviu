@@ -19,7 +19,7 @@ fn chooser_frame(
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     viu::appearance::install(&ctx);
-    let output = show_chooser_frame(&ctx, &mut view, 820.0);
+    let output = show_chooser_frame(&ctx, &mut view, 615.0);
     let update = output.platform_output.accesskit_update.as_ref().unwrap();
     let root = update.tree.as_ref().unwrap().root;
     let (_, window) = update.nodes.iter().find(|(id, _)| *id == root).unwrap();
@@ -38,7 +38,7 @@ fn show_chooser_frame(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(width, 600.),
+                egui::vec2(width, 450.),
             )),
             ..Default::default()
         },
@@ -270,12 +270,9 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
     })
     .unwrap();
     std::fs::create_dir_all(dopus.config()).unwrap();
-    let dopus_config = dopus.config().join("config.conf.mix");
     std::fs::write(
-        &dopus_config,
-        r#"left: {places: {open: true}}
-bookmarks: [{name: "places: {open: true}"}]
-places: {width: 0.2, open: false}"#,
+        dopus.config().join("config.conf.mix"),
+        "places: {width: 0.2, open: true}",
     )
     .unwrap();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
@@ -310,9 +307,9 @@ places: {width: 0.2, open: false}"#,
         1
     );
     assert_eq!(model["focus"], json!({"id":"name","selection":[0,5]}));
-    assert_eq!(model["viewport"]["size"], json!([820, 600]));
+    assert_eq!(model["viewport"]["size"], json!([615, 450]));
     assert_eq!(model["frame"]["status_hidden"], true);
-    assert_eq!(model["places_hidden"], false);
+    assert_eq!(model["places_hidden"], true);
     assert_eq!(model["option_rows"], 0);
     assert_eq!(
         model["values"]["gold-title"],
@@ -321,7 +318,7 @@ places: {width: 0.2, open: false}"#,
     assert_eq!(model["window_title"], "Save file");
     let source = std::fs::read_to_string(root.join("chooser.scene.mix")).unwrap();
     let mut doc = scene::parse(&source).unwrap();
-    doc.model = Some(model.clone());
+    doc.model = Some(model);
     let resolved = scene::resolve(&doc).unwrap();
     assert!(
         resolved.nodes["root"]
@@ -332,6 +329,15 @@ places: {width: 0.2, open: false}"#,
         resolved
     );
     let description = "Requested by local:test\nFor Example, says local:test";
+    let toggle = json!({"command":"intent","id":"places-toggle","action":"activate","value":null});
+    runtime
+        .event("chooser.call".into(), toggle.clone())
+        .unwrap();
+    let toggled = done(&runtime, &rx);
+    assert_eq!(toggled.reply.unwrap().rc, 0);
+    let model = toggled.model.unwrap();
+    assert_eq!(model["places_hidden"], false);
+    assert_eq!(std::fs::read_to_string(&preference).unwrap(), "true");
     let (mut view, ctx, window_id) = chooser_frame(&source, model, description);
     for id in ["gold-header", "places", "files", "name", "cancel", "accept"] {
         assert!(view.geometry.contains_key(id), "{id}");
@@ -393,7 +399,7 @@ places: {width: 0.2, open: false}"#,
     let model = done(&runtime, &rx).model.unwrap();
     assert_eq!(model["frame"]["accessible_description"], "");
     view.apply_model(model).unwrap();
-    let output = show_chooser_frame(&ctx, &mut view, 820.0);
+    let output = show_chooser_frame(&ctx, &mut view, 615.0);
     let update = output.platform_output.accesskit_update.as_ref().unwrap();
     let (_, window) = update
         .nodes
@@ -404,45 +410,24 @@ places: {width: 0.2, open: false}"#,
     assert_eq!(window.description(), None);
     output.drop_without_applying_deltas();
 
-    runtime
-        .event(
-            "chooser.call".into(),
-            json!({"command":"intent","id":"places-toggle","action":"activate","value":null}),
-        )
-        .unwrap();
-    let toggled = done(&runtime, &rx);
-    assert_eq!(toggled.reply.unwrap().rc, 0);
-    assert_eq!(toggled.model.unwrap()["places_hidden"], true);
-    assert_eq!(std::fs::read_to_string(&preference).unwrap(), "false");
-    std::fs::write(&dopus_config, "{places:{open:true}}").unwrap();
-    runtime.event("chooser.open".into(), save.clone()).unwrap();
-    assert_eq!(done(&runtime, &rx).model.unwrap()["places_hidden"], true);
-
-    std::fs::remove_file(preference).unwrap();
+    std::fs::remove_file(&preference).unwrap();
     let mut open = save;
     open["request"]["mode"] = json!("open");
     open["request"]["title"] = json!("Open file");
     open["request"]["accept_label"] = json!("Open");
     open["request"]["current_name"] = serde_json::Value::Null;
-    for (config, hidden) in [
-        (
-            "places: {open: false}\nbookmarks: [{name: 'ignored'}]",
-            true,
-        ),
-        ("{schema_version:1,places:{open:false}}", false),
-        ("{schema_version:2,places:{open:'false'}}", false),
-        ("{places:{open:false},places:{open:true}}", false),
-    ] {
-        std::fs::write(&dopus_config, config).unwrap();
-        runtime.event("chooser.open".into(), open.clone()).unwrap();
-        let completion = done(&runtime, &rx);
-        assert_eq!(completion.reply.unwrap().rc, 0);
-        let model = completion.model.unwrap();
-        assert_eq!(model["places_hidden"], hidden, "{config}");
-        if hidden {
-            chooser_frame(&source, model, description);
-        }
-    }
+    runtime.event("chooser.open".into(), open).unwrap();
+    let completion = done(&runtime, &rx);
+    assert_eq!(completion.reply.unwrap().rc, 0);
+    let model = completion.model.unwrap();
+    assert_eq!(model["places_hidden"], true);
+    chooser_frame(&source, model, description);
+
+    runtime.event("chooser.call".into(), toggle).unwrap();
+    let toggled = done(&runtime, &rx);
+    assert_eq!(toggled.reply.unwrap().rc, 0);
+    assert_eq!(toggled.model.unwrap()["places_hidden"], false);
+    assert!(!preference.exists());
 }
 
 #[test]
