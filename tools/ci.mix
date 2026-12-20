@@ -221,9 +221,12 @@ fn stage_capture($mix, $test_env, $bin = nil)
   $capture_env = merge($test_env, {MIX_TEST_VIUD_EXE: recipe_path("target/release/viud"), MIX_TEST_VIU_EXE: recipe_path("target/debug/viu")})
   $capture_test = ["cargo", "test", "--locked", "-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture"]
   $retry_entries = load_data(path_join(dirname(realpath(script_path())), "ci/outside-consumers.conf.mix")).entries
-  run_step(concat($capture_test, ["--", "--test-threads=1"]), $capture_env, {cargo: $capture_test, harness: [], entries: $retry_entries})
+  -- Surface capability warnings from otherwise successful libtest cases.
+  $harness = ["--test-threads=1"]
+  if not $planning and env("GITHUB_ACTIONS") == "true" then push($harness, "--show-output") end
+  run_step(concat($capture_test, concat(["--"], $harness)), $capture_env, {cargo: $capture_test, harness: [], entries: $retry_entries})
   for $filter in ["review_", "placement_", "moved_window_clip"]
-    run_step(concat($capture_test, [$filter, "--", "--ignored", "--test-threads=1"]), $capture_env, {cargo: $capture_test, harness: ["--ignored"], entries: $retry_entries})
+    run_step(concat($capture_test, concat([$filter, "--", "--ignored"], $harness)), $capture_env, {cargo: $capture_test, harness: ["--ignored"], entries: $retry_entries})
   end
 end
 
@@ -241,7 +244,7 @@ fn stage_mix_scripts($mix, $test_env, $bin)
   $asset_licenses = "libraries/toolkit/tests/asset_licenses_test.mix"
   for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "share/scenes/panel/status-test.mix", "share/scenes/topbar/bus-activity-test.mix", "engines/viud/scripts/lib/restore-test.mix", "engines/viud/tests/desk_pair_test.mix", "tools/ci/scene_literals_test.mix", "services/webd/vhosts/apps/h_pim_mail-test.mix", "tools/colour_inventory_test.mix", "share/scenes/catalogue-test.mix", "share/scenes/lib/hostd-socket-test.mix", "engines/viud/tests/placement_menu_test.mix", "share/scenes/placement/behaviour-test.mix", "share/scenes/launcher/other-test.mix", "engines/viud/tests/desktop-readiness.mix", "engines/viud/tests/desktop-scenes.mix", "tools/brief_lint_test.mix", "tools/settings_read_selectors_test.mix", "engines/viud/tests/scenes_delta_test.mix", "libraries/viu/mix/session-test.mix", "apps/dopus/viewer/core-test.mix", "tools/scene_bundle_test.mix", $asset_licenses]
     if exists($case) then
-      run_step([$mix, $case], if $case == $asset_licenses then $test_env else {} end)
+      run_step([$mix, $case], $test_env)
     end
   end
   -- The daily pipeline: a fixture repository and fake gh, then the citizen
@@ -911,7 +914,7 @@ end
 fn stage_dir($dir)
   $root = realpath("target")
   if $root == nil then stage_refuse($dir, "target/ does not exist; build first") end
-  $tmp = env("TMPDIR") ?? ""
+  $tmp = env("TMPDIR", "")
   $tmp_real = if $tmp != "" then realpath($tmp) else nil end
   if $root == "/tmp" or starts_with($root, "/tmp/") or ($tmp_real != nil and ($root == $tmp_real or starts_with($root, $tmp_real .. "/"))) then
     stage_refuse($dir, "target/ resolves to " .. $root .. ", a temporary filesystem")

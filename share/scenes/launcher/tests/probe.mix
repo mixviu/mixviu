@@ -76,7 +76,7 @@ fn run_case($root, $body)
     write_file($tmp .. "/probe.mix", probe_source($root) .. "\n" .. $body)
     $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/probe.mix"], {timeout:4})
     print($out.stdout .. $out.stderr)
-    if not $out.ok then raise("APPLICATIONS_TEST", "shipped behaviour probe failed") end
+    if not $out.ok then raise("APPLICATIONS_TEST", "shipped behaviour probe failed: " .. json_encode($out)) end
   finally
     remove_dir($tmp)
   end

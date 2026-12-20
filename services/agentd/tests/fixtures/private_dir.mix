@@ -1,0 +1,8 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Agentd checks ownership and writability of every env_file ancestor.
+-- The account's home works when CI mounts HOME and the checkout from another uid.
+fn make()
+  $account = trim(run_argv_must(["getent", "passwd", to_string(uid())]))
+  $home = realpath(split($account, ":")[5])
+  return trim(run_argv_must(["mktemp", "-d", path_join($home, ".agentd-env-XXXXXXXX")]))
+end

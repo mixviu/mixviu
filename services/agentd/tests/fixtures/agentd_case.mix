@@ -2,6 +2,7 @@
 -- An isolated real agentd/Bus/log for settings and redaction regressions.
 $pb = require("../../../../tests/lib/private_bus.mix")
 $bins = require("../../../../tests/lib/binaries.mix")
+$private = require("private_dir.mix")
 $root = realpath(".")
 $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
 
@@ -34,12 +35,10 @@ end
 
 fn start($child_env = {}, $secrets = {})
   $tmp = env("TMPDIR", "/tmp") .. "/agentd-case-" .. uuid()
-  $t = {tmp: $tmp, private: $root .. "/.agentd-case-" .. uuid(), pids: [], bus: nil,
+  $t = {tmp: $tmp, private: $private.make(), pids: [], bus: nil,
     ws: $tmp .. "/token-88", db: $tmp .. "/sessions.db"}
   try
   mkdir($t.ws .. "/token-88-extra", {parents: true})
-  mkdir($t.private)
-  chmod($t.private, 0o700)
   write_file($t.private .. "/env.conf.mix", data_encode($secrets))
   chmod($t.private .. "/env.conf.mix", 0o600)
   $t.bus = $pb.start({dir: $tmp .. "/bus", name: "agentd-case", noded: $bins.binary("noded")})
@@ -58,7 +57,9 @@ fn start($child_env = {}, $secrets = {})
   end
   if not $up then raise("TEST", "agentd did not start: " .. $tmp) end
   sleep(3)
-  $t.session = call("agent.session.new", {agent: "fake", cwd: $t.ws, additional_dirs: [$t.ws .. "/token-88-extra"]}).v.session
+  $created = call("agent.session.new", {agent: "fake", cwd: $t.ws, additional_dirs: [$t.ws .. "/token-88-extra"]})
+  if $created.rc != 0 then raise("TEST", "agent.session.new failed, rc=" .. to_string($created.rc)) end
+  $t.session = $created.v.session
   wait_event($t, "ready")
   return $t
   catch $m
