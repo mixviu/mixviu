@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $a = require("../scripts/lib/agent.mix")
-$tmp = realpath(".") .. "/.agentd-env-" .. uuid()
-mkdir($tmp)
+$fixture = require("fixtures/private_dir.mix")
+$tmp = $fixture.make()
 $path = $tmp .. "/provider.conf.mix"
 $secret = "fake-credential-never-publish-7249"
 $checks = 0
