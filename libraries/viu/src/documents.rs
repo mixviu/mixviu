@@ -705,7 +705,6 @@ impl Documents {
                             font.size = view.font_size.unwrap_or(13.0);
                         }
                     }
-                    ui.visuals_mut().clip_rect_margin = 0.0;
                     let nested_scroll = ui.spacing().scroll;
                     let scroll = &mut ui.spacing_mut().scroll;
                     // Allocate the full bar width while retaining the theme's opacities.
