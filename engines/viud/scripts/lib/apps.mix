@@ -475,8 +475,12 @@ fn find_app($apps, $id)
 end
 
 -- Menu policy is separate from desktop parsing and direct launch lookup.
+-- Compare canonical ids, so a hand-set list naming an older MixViu id
+-- (mixviu.calc, dev.mixos.calc) still hides mix.calc.
 fn menu_visible($entry, $hidden)
-  return not $entry.no_display and not contains($hidden, $entry.id)
+  if $entry.no_display then return false end
+  $id = canonical_app_id($entry.id)
+  return not any($hidden, fn($h) = canonical_app_id($h) == $id)
 end
 
 -- Keep in step with config::app_id. Scene data also runs standalone.
