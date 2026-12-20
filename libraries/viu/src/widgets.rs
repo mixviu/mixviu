@@ -1689,13 +1689,22 @@ impl Widgets {
                     let (rect, response) =
                         ui.allocate_exact_size(ui.available_size_before_wrap(), Sense::hover());
                     let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-                    toolkit::titlebar::window_title(
-                        ui,
-                        &chrome,
-                        value.as_str().unwrap_or(""),
-                        rect,
-                        rect.left() + chrome.metrics.title_gap,
-                        rect.right() - chrome.metrics.title_gap,
+                    let left = rect.left() + chrome.metrics.title_gap;
+                    let right = rect.right() - chrome.metrics.title_gap;
+                    let cue = &widget.properties["title_cue"];
+                    let cue = cue["caller"]
+                        .as_str()
+                        .map(|caller| toolkit::titlebar::TitleCue {
+                            claim: cue["claim"].as_str().unwrap_or_default(),
+                            caller,
+                        });
+                    let title = if cue.is_some() {
+                        widget.text("title_prefix")
+                    } else {
+                        value.as_str().unwrap_or_default()
+                    };
+                    toolkit::titlebar::window_title_with_cue(
+                        ui, &chrome, title, cue, rect, left, right,
                     );
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(

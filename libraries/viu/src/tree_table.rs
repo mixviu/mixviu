@@ -1135,6 +1135,10 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
     let small = toolkit::collection::font(ui, metrics.header);
     let generation = font_generation(ui);
     let fonts = [body.clone(), small.clone()];
+    // Metadata cells are measured with every digit as the font's widest
+    // digit, so a column keeps one width whatever dates or sizes a folder
+    // holds and the columns beside it do not shift (Mark, 2026-12-20).
+    let mut widest_digit: Option<char> = None;
     let mut widths = Vec::with_capacity(columns.len());
     for (i, column) in columns.iter().enumerate() {
         let key = MeasurementInputs {
@@ -1158,12 +1162,29 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
                     .map(|row| row["cells"][i].as_str().unwrap_or("")),
                 |text, header| {
                     let font = if header { &small } else { &body };
+                    let layout = |text: String| {
+                        ui.painter()
+                            .layout_no_wrap(text, font.clone(), ui.visuals().text_color())
+                            .size()
+                            .x
+                    };
+                    let text = if header {
+                        text.to_owned()
+                    } else {
+                        let digit = *widest_digit.get_or_insert_with(|| {
+                            ('0'..='9')
+                                .max_by(|a, b| {
+                                    layout(a.to_string()).total_cmp(&layout(b.to_string()))
+                                })
+                                .unwrap_or('0')
+                        });
+                        text.chars()
+                            .map(|c| if c.is_ascii_digit() { digit } else { c })
+                            .collect()
+                    };
                     #[cfg(test)]
                     WIDTH_LAYOUTS.set(WIDTH_LAYOUTS.get() + 1);
-                    ui.painter()
-                        .layout_no_wrap(text.into(), font.clone(), ui.visuals().text_color())
-                        .size()
-                        .x
+                    layout(text)
                         + if header {
                             2.0 * metrics.gap + metrics.sort_icon + metrics.sort_gap
                         } else {
@@ -1290,12 +1311,16 @@ pub(crate) fn draw(
     let metadata_scale = number(&widget.properties, "metadata_scale", 1.0);
     let mut measured = widths(ui, id, value, metadata_scale);
     let available = ui.available_width();
+    // Keep the scroll bar's lane whether or not the rows overflow, so the
+    // columns never jump left when a long folder opens (Mark, 2026-12-20).
+    // A floating bar overlays the rows and allocates nothing.
+    let content = (available - ui.spacing().scroll.allocated_width()).max(20.0);
     let name_min = number(&widget.properties, "name_min", 140.0);
     let mut visible = columns.len();
-    while visible > 1 && measured[1..visible].iter().sum::<f32>() + name_min > available {
+    while visible > 1 && measured[1..visible].iter().sum::<f32>() + name_min > content {
         visible -= 1;
     }
-    measured[0] = (available - measured[1..visible].iter().sum::<f32>()).max(20.0);
+    measured[0] = (content - measured[1..visible].iter().sum::<f32>()).max(20.0);
     let compact =
         ui.ctx().content_rect().height() < number(&widget.properties, "compact_below_height", 0.0);
     let reserve = if !compact && widget.properties["reserve_bottom_style"] == "small" {
@@ -1354,7 +1379,7 @@ pub(crate) fn draw(
             for index in range {
                 let row=&rows[index];
                 let key=text(row,"key");
-                let (rect,response)=ui.allocate_exact_size(vec2(ui.available_width(),row_h),Sense::click_and_drag());
+                let (rect,response)=ui.allocate_exact_size(vec2(ui.available_width().min(content),row_h),Sense::click_and_drag());
                 geometry.insert(format!("{id}.row.{index}"),rect);
                 geometry.insert(format!("{id}.key.{key}"),rect);
                 response.widget_info(||egui::WidgetInfo::selected(egui::Role::Button,true,selected(value,row),row["cells"][0].as_str().unwrap_or("")));

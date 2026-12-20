@@ -11,6 +11,13 @@ fn ch_item($id,$label,$style)
   return {id:$id,kind:"button",label:$label,initial:"",properties:{text:$label,style:$style}}
 end
 
+fn ch_display_text($value,$limit)
+  if type($value)!="string" then return "" end
+  -- Leave room for characters stripped during cleanup, with a bounded scan.
+  $raw=left($value,2*$limit)
+  return left(trim(re_replace($raw,'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]',"")),$limit)
+end
+
 fn ch_project($file_op,$s)
   $rows=[]
   for $row in $s.rows
@@ -56,11 +63,24 @@ fn ch_project($file_op,$s)
   $model.places_background=$places.places_background
   $model.__viu_metrics={control_row_height:28,field_height:28,height:$model.viewport.size[1],dialog_resize_max_share:0.8,dialog_field_gap:4}
   $identity=if $s.caller=="local:portald" then "" else "Requested by "..$s.caller end
-  if $s.request.on_behalf_of!=nil then
-    $claim="For "..$s.request.on_behalf_of..", says "..$s.caller
-    $identity=if $identity=="" then $claim else $identity.."\n"..$claim end
+  $title=ch_display_text($s.request.title,256)
+  $claim=ch_display_text($s.request.on_behalf_of,128)
+  $display_title=$title
+  $cue=nil
+  if $identity!="" then
+    -- A long caller id (local:connection:<uuid>-<n>) is shortened in the
+    -- middle so the caller's own title keeps its room; the tooltip keeps
+    -- the full id (Mark, 2026-12-20).
+    $caller=$s.caller ?? "";$caller=if len($caller)>32 then left($caller,21).."…"..right($caller,7) else $caller end
+    $cue={claim:if $claim=="" then "" else "for "..$claim.." " end,caller:if $claim=="" then $caller else "(says "..$caller..")" end}
+    $display_title=$title..(if $title=="" then "" else " — " end)..$cue.claim..$cue.caller
   end
-  $model=$frame.apply($model,{icon:"folder",title:$s.request.title,native_title:$s.request.title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd"}})
+  if $claim!="" then
+    $claim_line="For "..$claim..", says "..$s.caller
+    $identity=if $identity=="" then $claim_line else $identity.."\n"..$claim_line end
+  end
+  $model=$frame.apply($model,{icon:"folder",title:$display_title,native_title:$title,menus:[],toolbar:[],status:"",status_hidden:true,window:{"window.decorations":"csd","window.header_seamless":true}})
+  $model.frame.title_cue=$cue
   $model.frame.title_tooltip=$identity
   $model.frame.accessible_description=$identity
   $model.frame.groups["gold-toolbar"].minimum=0
