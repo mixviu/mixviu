@@ -1180,7 +1180,11 @@ pub fn decode_with_colour_check(
     decode_impl(bytes, max_pixels, Some(check))
 }
 
-fn decode_impl(bytes: &[u8], max_pixels: u64, colour_check: Option<ColourCheck<'_>>) -> Result<Picture> {
+fn decode_impl(
+    bytes: &[u8],
+    max_pixels: u64,
+    colour_check: Option<ColourCheck<'_>>,
+) -> Result<Picture> {
     let c = parse(bytes)?;
     let id = c.primary;
     let (w, h) = item_size(&c, id)?;
@@ -1218,17 +1222,29 @@ fn decode_impl(bytes: &[u8], max_pixels: u64, colour_check: Option<ColourCheck<'
     };
     let mut canvas = Canvas::new(w, h, channels)?;
     let pixel_limit = max_pixels.min(MAX_PIXELS) as u32;
-    let (bits, cicp) = render(&c, id, &mut canvas, &mut |cv, p, x, y| {
-        cv.put_colour(p, p.cicp, x, y)
-    }, colour_check, pixel_limit)?;
+    let (bits, cicp) = render(
+        &c,
+        id,
+        &mut canvas,
+        &mut |cv, p, x, y| cv.put_colour(p, p.cicp, x, y),
+        colour_check,
+        pixel_limit,
+    )?;
     if let Some(a) = alpha {
-        render(&c, a, &mut canvas, &mut |cv, p, x, y| {
-            if !p.mono {
-                return Err(bad("alpha item is not monochrome"));
-            }
-            cv.put_alpha(p, x, y);
-            Ok(())
-        }, None, pixel_limit)?;
+        render(
+            &c,
+            a,
+            &mut canvas,
+            &mut |cv, p, x, y| {
+                if !p.mono {
+                    return Err(bad("alpha item is not monochrome"));
+                }
+                cv.put_alpha(p, x, y);
+                Ok(())
+            },
+            None,
+            pixel_limit,
+        )?;
         if c.premultiplied(a) {
             unpremultiply(&mut canvas);
         }
@@ -1336,9 +1352,14 @@ mod tests {
             }
         }
         let mut canvas = Canvas::new(w.into(), h.into(), 3)?;
-        render(&container, 1, &mut canvas, &mut |cv, p, x, y| {
-            cv.put_colour(p, p.cicp, x, y)
-        }, None, MAX_PIXELS as u32)?;
+        render(
+            &container,
+            1,
+            &mut canvas,
+            &mut |cv, p, x, y| cv.put_colour(p, p.cicp, x, y),
+            None,
+            MAX_PIXELS as u32,
+        )?;
         Ok(canvas)
     }
 

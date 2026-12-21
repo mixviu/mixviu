@@ -201,9 +201,10 @@ pub(crate) fn raster_format(bytes: &[u8], path: Option<&Path>) -> Option<ImageFo
     if media_av1::avif::avif_brand(bytes) {
         return Some(ImageFormat::Avif);
     }
-    image::guess_format(bytes)
-        .ok()
-        .or_else(|| path.and_then(Path::extension).and_then(ImageFormat::from_extension))
+    image::guess_format(bytes).ok().or_else(|| {
+        path.and_then(Path::extension)
+            .and_then(ImageFormat::from_extension)
+    })
 }
 
 fn check_display_colour(cicp: media_av1::avif::Cicp, path: Option<&Path>) -> Result<(), String> {
@@ -212,11 +213,15 @@ fn check_display_colour(cicp: media_av1::avif::Cicp, path: Option<&Path>) -> Res
         (_, 18) => "HLG HDR AVIF".into(),
         (9 | 12, _) => "wide-gamut AVIF".into(),
         (1 | 2, 1 | 2 | 13) => return Ok(()),
-        (primaries, transfer) => format!("AVIF with CICP primaries {primaries} and transfer {transfer}"),
+        (primaries, transfer) => {
+            format!("AVIF with CICP primaries {primaries} and transfer {transfer}")
+        }
     };
     let input = path.and_then(Path::to_str).unwrap_or("input.avif");
     let input = if !input.starts_with('-')
-        && input.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
+        && input
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
     {
         input.to_owned()
     } else {
@@ -267,7 +272,11 @@ pub(crate) fn read_avif(
     decode_avif_reader(reader, max_pixels, path).map(Some)
 }
 
-fn decode_avif_reader(reader: impl Read, max_pixels: u64, path: &Path) -> Result<RgbaImage, String> {
+fn decode_avif_reader(
+    reader: impl Read,
+    max_pixels: u64,
+    path: &Path,
+) -> Result<RgbaImage, String> {
     let mut bytes = Vec::new();
     reader
         .take(MAX_FILE_BYTES + 1)
@@ -471,7 +480,13 @@ mod tests {
         property.extend(kind);
         property.extend(payload);
         let added = property_size + 1;
-        for (at, delta) in [(24, added), (148, added), (156, property_size), (212, 1), (105, added)] {
+        for (at, delta) in [
+            (24, added),
+            (148, added),
+            (156, property_size),
+            (212, 1),
+            (105, added),
+        ] {
             let old = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
             bytes[at..at + 4].copy_from_slice(&(old + delta).to_be_bytes());
         }
@@ -498,9 +513,12 @@ mod tests {
 
     #[test]
     fn avif_non_display_colour_is_refused_with_conversion_help() {
-        for (primaries, transfer, description) in
-            [(9, 16, "PQ HDR"), (9, 18, "HLG HDR"), (9, 13, "wide-gamut"), (12, 13, "wide-gamut")]
-        {
+        for (primaries, transfer, description) in [
+            (9, 16, "PQ HDR"),
+            (9, 18, "HLG HDR"),
+            (9, 13, "wide-gamut"),
+            (12, 13, "wide-gamut"),
+        ] {
             let bytes = avif_with_colour(primaries, transfer);
             let picture = media_av1::avif::decode(&bytes, MAX_PIXELS).unwrap();
             assert_eq!(
@@ -510,7 +528,10 @@ mod tests {
             let error = decode_original(&bytes, "picture.avif").unwrap_err();
             assert!(error.contains(description), "{error}");
             assert!(error.contains("convert to an sRGB PNG"), "{error}");
-            assert!(error.contains("`av convert picture.avif output.png --srgb`"), "{error}");
+            assert!(
+                error.contains("`av convert picture.avif output.png --srgb`"),
+                "{error}"
+            );
         }
     }
 
@@ -630,7 +651,10 @@ mod tests {
         for name in ["extensionless", "wrong.jpg", "wrong.avif"] {
             let path = dir.path().join(name);
             std::fs::write(&path, thumbs::png::blank()).unwrap();
-            assert_eq!(crate::image_view::decode_surface(&path).unwrap().size, [1, 1]);
+            assert_eq!(
+                crate::image_view::decode_surface(&path).unwrap().size,
+                [1, 1]
+            );
         }
     }
 
@@ -659,7 +683,10 @@ mod tests {
         tagged.extend(EXIF_ORIENTATION_6);
         tagged.extend(&jpeg[2..]);
         std::fs::write(&path, tagged).unwrap();
-        assert_eq!(open_raster(&path, 128).unwrap(), image::imageops::rotate90(&plain));
+        assert_eq!(
+            open_raster(&path, 128).unwrap(),
+            image::imageops::rotate90(&plain)
+        );
     }
 
     #[test]
