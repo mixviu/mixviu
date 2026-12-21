@@ -32,6 +32,12 @@ pub(super) const KEYS: &[K] = &[
         D::Text("fill"),
     ),
     k("wallpaper.slideshow.enabled", Bool, D::Bool(false)).constraints(&["C3"]),
+    k(
+        "wallpaper.slideshow.source",
+        Enum(&["folder", "items"]),
+        D::Text("folder"),
+    )
+    .constraints(&["C3"]),
     k("wallpaper.slideshow.folder", FOLDER, D::Null).constraints(&["C3"]),
     k(
         "wallpaper.slideshow.images",

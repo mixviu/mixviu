@@ -25,6 +25,7 @@ pub struct Wallpaper {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slideshow {
     pub enabled: bool,
+    pub source: String,
     pub folder: Option<String>,
     pub images: Vec<String>,
     pub interval_s: u32,
@@ -67,6 +68,7 @@ impl View for Wallpaper {
             fit: r.text("wallpaper.fit"),
             slideshow: Slideshow {
                 enabled: r.bool("wallpaper.slideshow.enabled"),
+                source: r.text("wallpaper.slideshow.source"),
                 folder: r.opt_text("wallpaper.slideshow.folder"),
                 images: r.texts("wallpaper.slideshow.images"),
                 interval_s: r.uint("wallpaper.slideshow.interval_s"),

@@ -609,6 +609,7 @@ fn slideshow(b: &mut Builder, show: &BackdropSlideshow) {
             );
         }
     } else if let Some(images) = show.images.as_ref().filter(|items| !items.is_empty()) {
+        b.set("wallpaper.slideshow.source", json!("items"));
         b.set("wallpaper.slideshow.images", json!(images));
     } else {
         b.errors.push(Diagnostic::new(
