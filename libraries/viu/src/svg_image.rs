@@ -138,6 +138,19 @@ impl Svg {
                 failed.store(true, Ordering::Release);
                 return None;
             }
+            if media_av1::avif::avif_brand(&bytes) {
+                use image::ImageEncoder;
+                let mut png = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut png)
+                    .write_image(
+                        decoded.rgba.as_raw(),
+                        decoded.size[0],
+                        decoded.size[1],
+                        image::ExtendedColorType::Rgba8,
+                    )
+                    .ok()?;
+                return Some(usvg::ImageKind::PNG(Arc::new(png)));
+            }
             match image::guess_format(&bytes).ok()? {
                 image::ImageFormat::Png => Some(usvg::ImageKind::PNG(bytes)),
                 image::ImageFormat::Jpeg => Some(usvg::ImageKind::JPEG(bytes)),

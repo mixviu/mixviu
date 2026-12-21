@@ -13,7 +13,8 @@ pub fn decode(path: &Path, mime: &str) -> Result<egui::ColorImage, String> {
     let bytes = thumbs::cache::read_regular(path, 16 * 1024 * 1024).map_err(|e| e.to_string())?;
     let decoded = if kind == image::ImageFormat::Avif {
         image::DynamicImage::ImageRgba8(crate::raster_decode::decode_avif(
-            &bytes, crate::raster_decode::MAX_PIXELS,
+            &bytes,
+            crate::raster_decode::MAX_PIXELS,
         )?)
     } else {
         let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), kind);

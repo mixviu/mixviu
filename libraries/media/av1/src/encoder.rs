@@ -1,8 +1,8 @@
 //! CFR AV1 Main, 8-bit BT.709 limited-range 420. No container or process I/O.
+use crate::Error;
 use media_frame::Yuv420;
 use rav1e::prelude::*;
 use std::sync::Arc;
-use crate::Error;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Target {

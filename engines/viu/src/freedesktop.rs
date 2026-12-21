@@ -33,7 +33,9 @@ pub const DEFAULT_THEME: &str = "Adwaita";
 /// Icon names tried when nothing else resolves, in order.
 pub const PLACEHOLDER_ICONS: [&str; 2] = ["application-x-executable", "application-default-icon"];
 
-const IMAGE_EXTENSIONS: [&str; 9] = ["svg", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"];
+const IMAGE_EXTENSIONS: [&str; 9] = [
+    "svg", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif",
+];
 
 /// Whether the path has an `.svg` extension (any case).
 pub fn is_svg(path: &Path) -> bool {

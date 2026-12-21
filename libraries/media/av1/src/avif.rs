@@ -60,7 +60,10 @@ pub struct Picture {
 }
 
 fn check_buffer(width: u32, height: u32, channels: usize) -> Result<()> {
-    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE
+    if width == 0
+        || height == 0
+        || width > MAX_SIDE
+        || height > MAX_SIDE
         || u64::from(width) * u64::from(height) > MAX_PIXELS
     {
         return Err("image dimensions exceed av's 7680-side or 33-megapixel limit".into());
@@ -1126,8 +1129,15 @@ pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Picture> {
     let (w, h) = (canvas.w as u32, canvas.h as u32);
     let (exif, xmp) = read_metadata(&c);
     Ok(Picture {
-        width: w, height: h, channels: canvas.ch, samples: canvas.data, depth: bits,
-        cicp, icc: c.icc(id), exif, xmp,
+        width: w,
+        height: h,
+        channels: canvas.ch,
+        samples: canvas.data,
+        depth: bits,
+        cicp,
+        icc: c.icc(id),
+        exif,
+        xmp,
     })
 }
 

@@ -22,7 +22,8 @@ const DECODE_MAX_ALLOC: u64 = 32 * 1024 * 1024;
 pub fn decode(path: &Path) -> Option<egui::ColorImage> {
     if crate::raster_decode::avif_extension(path) {
         let bytes = crate::raster_decode::read_bounded(path).ok()?;
-        let rgba = crate::raster_decode::decode_avif(&bytes, crate::raster_decode::MAX_PIXELS).ok()?;
+        let rgba =
+            crate::raster_decode::decode_avif(&bytes, crate::raster_decode::MAX_PIXELS).ok()?;
         let max = thumbs::Size::XLarge.px();
         let image = image::DynamicImage::ImageRgba8(rgba);
         let rgba = if image.width().max(image.height()) > max {

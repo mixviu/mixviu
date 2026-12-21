@@ -130,7 +130,11 @@ pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
     if is_avif(bytes, Path::new(shown)) {
         let rgba = decode_avif(bytes, MAX_PIXELS).map_err(|e| format!("{shown}: {e}"))?;
         let size = [rgba.width(), rgba.height()];
-        return Ok(Decoded { size, original_size: size, rgba });
+        return Ok(Decoded {
+            size,
+            original_size: size,
+            rgba,
+        });
     }
     if crate::svg_image::looks_like(bytes) {
         let svg = crate::svg_image::Svg::parse(bytes)?;
@@ -144,8 +148,16 @@ pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
         Ok(
             format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif),
         ) => format,
-        Ok(other) => return Err(format!("{shown} is {other:?}, not PNG, JPEG, WebP, GIF or AVIF")),
-        Err(_) => return Err(format!("{shown} is not a PNG, JPEG, WebP, GIF or AVIF image")),
+        Ok(other) => {
+            return Err(format!(
+                "{shown} is {other:?}, not PNG, JPEG, WebP, GIF or AVIF"
+            ));
+        }
+        Err(_) => {
+            return Err(format!(
+                "{shown} is not a PNG, JPEG, WebP, GIF or AVIF image"
+            ));
+        }
     };
     // The header first: the dimensions are checked before any pixel buffer.
     let mut header = ImageReader::with_format(Cursor::new(bytes), format);
@@ -171,7 +183,8 @@ pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
 }
 
 pub(crate) fn avif_extension(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("avif"))
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("avif"))
 }
 
 pub(crate) fn is_avif(bytes: &[u8], path: &Path) -> bool {
@@ -191,7 +204,8 @@ pub(crate) fn decode_avif(bytes: &[u8], max_pixels: u64) -> Result<RgbaImage, St
             rgba.push(255);
         }
     }
-    RgbaImage::from_raw(picture.width, picture.height, rgba).ok_or("invalid AVIF pixel buffer".into())
+    RgbaImage::from_raw(picture.width, picture.height, rgba)
+        .ok_or("invalid AVIF pixel buffer".into())
 }
 
 pub(crate) fn read_avif(
@@ -203,7 +217,10 @@ pub(crate) fn read_avif(
         return Ok(None);
     }
     let mut bytes = Vec::new();
-    reader.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    reader
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
     decode_avif(&bytes, max_pixels).map(Some)
 }
 
@@ -297,13 +314,15 @@ pub fn load_deck(path: &Path, deck: &Path) -> Result<Decoded, String> {
         return Err("image outside deck directory".into());
     }
     let bytes = read_bounded(&fd)?;
-    if !matches!(
-        image::guess_format(&bytes),
-        Ok(ImageFormat::Png | ImageFormat::Jpeg)
-    ) {
-        return Err("deck image must be PNG or JPEG".into());
+    if !is_avif(&bytes, &actual)
+        && !matches!(
+            image::guess_format(&bytes),
+            Ok(ImageFormat::Png | ImageFormat::Jpeg)
+        )
+    {
+        return Err("deck image must be PNG, JPEG or AVIF".into());
     }
-    decode_bytes(&bytes, "deck image")
+    decode_bytes(&bytes, &actual.to_string_lossy())
 }
 
 /// Discover a bounded, non-recursive slideshow source on the decode worker.
@@ -371,8 +390,7 @@ fn downscale(rgba: RgbaImage) -> RgbaImage {
 mod tests {
     use super::*;
 
-    const SMALL_AVIF: &[u8] =
-        include_bytes!("../../media/av1/tests/fixtures/solid.avif");
+    const SMALL_AVIF: &[u8] = include_bytes!("../../media/av1/tests/fixtures/solid.avif");
 
     #[test]
     fn avif_pixels_reach_wallpaper_and_viewer() {
@@ -383,8 +401,17 @@ mod tests {
         assert_eq!(decoded.size, [16, 16]);
         assert_eq!(decoded.original_size, [16, 16]);
         for (x, y) in [(0, 0), (8, 8), (15, 15)] {
-            for (actual, expected) in decoded.rgba.get_pixel(x, y).0.into_iter().zip([80, 128, 176, 255]) {
-                assert!(actual.abs_diff(expected) <= 3, "pixel ({x}, {y}): {actual} vs {expected}");
+            for (actual, expected) in decoded
+                .rgba
+                .get_pixel(x, y)
+                .0
+                .into_iter()
+                .zip([80, 128, 176, 255])
+            {
+                assert!(
+                    actual.abs_diff(expected) <= 3,
+                    "pixel ({x}, {y}): {actual} vs {expected}"
+                );
             }
         }
         let viewer = crate::image_view::decode_surface(&path).unwrap();
@@ -601,7 +628,7 @@ mod tests {
         image::RgbaImage::new(2, 2)
             .save_with_format(&webp, ImageFormat::WebP)
             .unwrap();
-        assert!(load_deck(&webp, &deck).unwrap_err().contains("PNG or JPEG"));
+        assert!(load_deck(&webp, &deck).unwrap_err().contains("PNG, JPEG or AVIF"));
         let jpeg = dir.path().join("shot.jpg");
         image::RgbImage::new(2, 3).save(&jpeg).unwrap();
         assert_eq!(

@@ -780,8 +780,6 @@ pub(crate) fn thumbnail(stop: Arc<AtomicBool>) -> mix::evaluator::ExtFn {
             };
             return crate::runtime::from_json(value);
         }
-        static GENERATOR: OnceLock<Option<thumbs::generate::Generator>> = OnceLock::new();
-        let result = GENERATOR.get_or_init(|| thumbs::generate::Generator::from_env("viu"));
         if crate::raster_decode::avif_extension(&path) {
             static MOUNTS: OnceLock<thumbs::mounts::Mounts> = OnceLock::new();
             let mounts = MOUNTS.get_or_init(thumbs::mounts::Mounts::proc);
@@ -796,6 +794,8 @@ pub(crate) fn thumbnail(stop: Arc<AtomicBool>) -> mix::evaluator::ExtFn {
             };
             return crate::runtime::from_json(value);
         }
+        static GENERATOR: OnceLock<Option<thumbs::generate::Generator>> = OnceLock::new();
+        let result = GENERATOR.get_or_init(|| thumbs::generate::Generator::from_env("viu"));
         let value = match result {
             Some(generator) => {
                 match generator.thumbnail_with(&path, thumbs::Size::XLarge, remote, &|| {

@@ -446,10 +446,21 @@ pub fn encode(
 fn decode_avif(bytes: &[u8]) -> Result<(Image, u8)> {
     use image::{Metadata, check_buffer};
     let media_av1::avif::Picture {
-        width: w, height: h, channels, samples, depth: bits,
-        cicp, mut icc, exif, xmp,
+        width: w,
+        height: h,
+        channels,
+        samples,
+        depth: bits,
+        cicp,
+        mut icc,
+        exif,
+        xmp,
     } = media_av1::avif::decode(bytes, MAX_PIXELS)?;
-    let layout = if channels == 4 { ChannelLayout::Rgba } else { ChannelLayout::Rgb };
+    let layout = if channels == 4 {
+        ChannelLayout::Rgba
+    } else {
+        ChannelLayout::Rgb
+    };
     let mut cicp = Cicp {
         primaries: cicp.primaries,
         transfer: cicp.transfer,
