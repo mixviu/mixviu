@@ -369,6 +369,21 @@ fn expand_oversign(spec: &HeaderSpec) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn public_record_matches_main_for_fixed_rsa_pem() {
+        // Captured from public_record before the RSA crate upgrade.
+        let expected = concat!(
+            "v=DKIM1; k=rsa; p=",
+            "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv9XYXG3uK95115mB4nJ37nGeNe2CrARm",
+            "1agrbcnSk5oIaEfMZLUR/X8gPzoiNHZcfMZEVR6bAytxUhc5EvZIZrjSuEEeny+fFd/cTvcm3cOU",
+            "UbIaUmSACj0dL2/KwW0LyUaza9z9zor7I5XdIl1M53qVd5GI62XBB76FH+Q0bWPZNkT4NclzTLsp",
+            "D/MTpNCCPhySM4Kdg5CuDczTH4aNzyS0TqgXdtw6A4Sdsp97VXT9fkPW9rso3lrkpsl/9EQ1mR/D",
+            "WK6PBmRfIuSFuqnLKY6v/z2hXHxF7IoojfZLa2kZr9Aed4l9WheQOTA19k5r2BmlRw/W9CrgCBo0",
+            "Sdj+KQIDAQAB",
+        );
+        assert_eq!(crate::keygen::public_record(RSA_TEST_PEM).unwrap(), expected);
+    }
+
     use super::*;
 
     // mail-auth's published RSA-2048 test key — fine to embed verbatim
