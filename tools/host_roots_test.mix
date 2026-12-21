@@ -41,16 +41,29 @@ end
 $installer = "share/quickstart/install-mixviu.mix"
 $install_source = read_file($installer)
 $guard.check_text($installer, $install_source)
-for $bad in [
-  'write_file("/etc/mix/x", "host")',
-  replace($install_source, '"/etc/mix/session/" .. $vt', '"/etc/mix/session/"  .. $vt')
-]
+$env_line = '  $env = "/etc/mix/session/" .. $vt .. ".env"'
+$run_line = '  if $scale == nil or not contains(lines($text),"MIX_RUN=/run/mix/session/" .. $vt) then'
+for $line in [$env_line, $run_line]
+  if not contains(lines($install_source), $line) then raise("HOST_ROOT_TEST", "installer fixture line missing: " .. $line) end
+end
+-- Each case is a whole installer text that must be refused.
+$install_bad = {
+  planted_host_write: $install_source .. "\n" .. 'write_file("/etc/mix/x", "host")',
+  env_line_edited: replace($install_source, $env_line, replace($env_line, '" .. $vt', '"  .. $vt')),
+  run_line_edited: replace($install_source, $run_line, replace($run_line, '" .. $vt)', '"  .. $vt)')),
+  same_line_suffix: replace($install_source, $env_line, $env_line .. '; write_file("/etc/mix/x", "host")'),
+  env_line_twice: $install_source .. "\n" .. $env_line,
+  run_line_twice: $install_source .. "\n" .. $run_line
+}
+for $case in keys($install_bad)
+  $text = $install_bad[$case]
+  if $text == $install_source then raise("HOST_ROOT_TEST", "installer fixture did not change the source: " .. $case) end
   $refused = false
-  try $guard.check_text($installer, $install_source .. "\n" .. $bad) catch $msg, $err
+  try $guard.check_text($installer, $text) catch $msg, $err
     if $err.code != "HOST_ROOT" then raise("HOST_ROOT_TEST", $msg) end
     $refused = true
   end
-  if not $refused then raise("HOST_ROOT_TEST", "accepted planted installer root") end
+  if not $refused then raise("HOST_ROOT_TEST", "accepted installer case: " .. $case) end
 end
 $noded = $renderer.external(read_file("services/noded/units/noded.service"), $roots, "unit")
 for $directive in ["ReadWritePaths=", "RequiresMountsFor="]
