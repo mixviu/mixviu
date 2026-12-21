@@ -14,7 +14,7 @@ fn rejected($call,$code,$hint)
     $call()
   catch $message,$error
     expect($error.code == "QUICKSTART_REFUSAL" and starts_with($message,$code .. ":") and contains($message,$hint),$message)
-    return
+    return $message
   end
   raise("TEST","Expected " .. $code .. " refusal")
 end
@@ -154,6 +154,12 @@ expect(any($fixture.events,fn($e)=deep_eq($e,["pct","destroy","246","--force","1
 $root = dirname(dirname(dirname(realpath(script_path()))))
 $unit = headless_compositor_unit(read_file($root .. "/engines/viud/units/viud@.service"),"/dev/dri/renderD129")
 expect(contains($unit,"--headless --render-node /dev/dri/renderD129") and not contains($unit,"seatd@%i.service") and not contains($unit,"TTYPath"),"Headless unit still expects a physical seat")
+for $drift in [{unit:"viud",anchor:"SupplementaryGroups=seat"},{unit:"pipewire",anchor:"User=mix"}]
+  $name = $drift.unit .. "@.service"
+  $source = fn($unit_name)=if $unit_name == "session@.target" then "[Unit]\nWants=" .. $drift.unit .. "@%i.service\n" else "[Service]\n#" .. $drift.anchor .. "\n" end
+  rejected(fn()=session_unit_templates($source,[],["audio"],{viud_groups:["video","gpu"]}),"SESSION_RELEASE",
+    "Missing '" .. $drift.anchor .. "' in " .. $name .. ". From the unpacked release, inspect with cat share/mixviu/units/" .. $name)
+end
 -- A shared seat: another CT's desk is on screen, so create must not switch the console away from it.
 expect(install_keep_console({back:5,back_ct:"104"}),"Create would switch away from another CT's desk on screen")
 expect(not install_keep_console({back:2,back_ct:nil}),"Create would keep a text console instead of showing the new desk")
@@ -167,6 +173,7 @@ fn fake_upgrade_run($argv,$timeout)
   $fixture.commands = push($fixture.commands,$argv)
   if $argv[0] == "pvesh" then
     if ends_with($argv[2],"/snapshot") then
+      if $fixture.bad_snapshots then return {ok:true,stdout:"{invalid JSON"} end
       return {ok:true,stdout:json_encode([{name:"earlier",snaptime:100},{name:"current"},{name:"before-upgrade",snaptime:200}])}
     end
     return fake_install_run($argv,$timeout)
@@ -176,6 +183,7 @@ fn fake_upgrade_run($argv,$timeout)
   $stage = "/opt/mix.versions/.upgrade.abc123"
   if $argv[1] == "push" then
     expect(dirname($argv[4]) == $stage,"Upgrade staged a file outside the release directory")
+    if $fixture.fail_push then return {ok:false,stderr:"Staged file could not be pushed"} end
     if basename($argv[4]) == "viud@.service" then
       $unit = read_file($argv[3])
       expect(contains($unit,"SupplementaryGroups=render video gpu"),"Render lost guest graphics groups")
@@ -302,11 +310,32 @@ try
   expect(deep_eq($fixture.steps,["verify","stop","install","render","daemon-reload","start","probe"]),to_string($fixture.steps))
   $checkpoint = json_parse(read_file($base .. "/246.json"))
   expect($checkpoint.marker == $marker and $checkpoint.upgrade.to == $fixture.release and starts_with($checkpoint.phase,"desktop ready"),"Upgrade lost ownership or ready checkpoint")
+  $fixture.fail_push = true
+  $fixture.steps = []
+  $aborted = "upgrade aborted before changes: " .. $fixture.installed .. " to " .. $fixture.release
+  $message = rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"UPGRADE","Staged file could not be pushed")
+  $checkpoint = json_parse(read_file($base .. "/246.json"))
+  expect($checkpoint.phase == $aborted and not has_key($checkpoint.upgrade,"rollback") and contains($message,$aborted) and not contains($message,"Rollback:") and
+    deep_eq($fixture.steps,["verify"]),"Pre-stop push failure did not leave the desk running with an aborted checkpoint")
+  $blocked_io = $upgrade_io
+  $blocked_io.state = $base .. "/246.json"
+  $fixture.steps = []
+  rejected(fn()=install_execute($upgrade,"example.org",$blocked_io),"UPGRADE","Staged file could not be pushed")
+  expect(deep_eq($fixture.steps,["verify"]),"Push failure reached the session stop")
+  $fixture.fail_push = false
+  $fixture.steps = []
+  $message = rejected(fn()=install_execute($upgrade,"example.org",$blocked_io),"UPGRADE",$aborted)
+  expect(deep_eq($fixture.steps,["verify"]) and contains($message,"246.json") and not contains($message,"Rollback:"),"Checkpoint failure lost the original error or reached the session stop")
+  $fixture.bad_snapshots = true
+  expect(contains(install_upgrade_rollback($upgrade_io,"example.org","246"),"sudo pct listsnapshot 246") and
+    contains($fixture.lines[-1],"Proxmox returned invalid JSON"),"Malformed snapshot list did not warn and fall back to generic guidance")
+  $fixture.bad_snapshots = false
   $fixture.kms = true
   $fixture.fail_probe = true
-  rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"UPGRADE","sudo pct rollback 246 before-upgrade")
+  $message = rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"UPGRADE","sudo pct rollback 246 before-upgrade")
   $checkpoint = json_parse(read_file($base .. "/246.json"))
-  expect(starts_with($checkpoint.phase,"upgrade failed") and $checkpoint.upgrade.rollback == "sudo pct rollback 246 before-upgrade","Failed probe did not record rollback")
+  expect(starts_with($checkpoint.phase,"upgrade failed") and contains($checkpoint.phase,"step: probe") and $checkpoint.upgrade.rollback == "sudo pct rollback 246 before-upgrade" and
+    contains($message,"step: probe") and contains($message,"Top bar missing"),"Failed probe did not record its step and rollback")
   expect(not any($fixture.commands,fn($argv)=$argv[1] == "rollback"),"Upgrade rolled back the guest itself")
   $fixture.steps = []
   write_file($upgrade_local[1] .. "/install.mix","tampered\n")

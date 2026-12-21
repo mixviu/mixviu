@@ -507,16 +507,21 @@ fn install_upgrade_session($in,$id)
 end
 
 fn install_upgrade_rollback($io,$node,$id)
-  $run = $io.run
-  $result = $run(["pvesh","get","/nodes/" .. $node .. "/lxc/" .. $id .. "/snapshot","--output-format","json"],30)
-  if $result.ok then
+  $path = "/nodes/" .. $node .. "/lxc/" .. $id .. "/snapshot"
+  try
+    $rows = install_query($io.run,$path)
+    if type($rows) != "list" then
+      refuse("PVE","Expected a snapshot list. Inspect with sudo pvesh get " .. install_quote($path) .. " --output-format json")
+    end
     $latest = nil
-    for $row in json_parse($result.stdout)
+    for $row in $rows
       if $row.name != "current" and $row.snaptime != nil and ($latest == nil or $row.snaptime > $latest.snaptime) then
         $latest = $row
       end
     end
     if $latest != nil then return "sudo pct rollback " .. $id .. " " .. install_quote($latest.name) end
+  catch $message
+    $io.say("Warning: could not read snapshots for CT " .. $id .. ". " .. $message)
   end
   return "Select a pre-upgrade snapshot with sudo pct listsnapshot " .. $id .. ", then run sudo pct rollback " .. $id .. " SNAPNAME"
 end
@@ -597,11 +602,14 @@ fn install_upgrade($opts,$node,$io)
     end
     $rollback = install_upgrade_rollback($io,$node,$id)
     $receipt.upgrade = {from:$desk.version,to:$version,rollback:$rollback}
+    $transition = $desk.version .. " to " .. $version
     $path = $io.state .. "/" .. $id .. ".json"
     $dir = trim($in(["mktemp","-d","/opt/mix.versions/.upgrade.XXXXXX"],30))
     if not re_match($dir,'^/opt/mix\.versions/\.upgrade\.[A-Za-z0-9]{6}$') then
       refuse("CT","The guest returned an invalid staging path. Inspect with sudo pct exec " .. $id .. " -- ls -ld /opt/mix.versions")
     end
+    -- A step is set only after the session has stopped successfully.
+    $step = nil
     try
       $binary = "mix-" .. $version .. "-x86_64-linux"
       for $name in concat(["allowed_signers","revoked_signers","SHA256SUMS","SHA256SUMS.sig"],release_files($version))
@@ -612,15 +620,21 @@ fn install_upgrade($opts,$node,$io)
         write_file($stage .. "/" .. $name,$files[$name])
         $pct(["push",$id,$stage .. "/" .. $name,$dir .. "/" .. $name,"--perms","0600"],30)
       end
-      install_checkpoint($path,$receipt,"upgrading " .. $desk.version .. " to " .. $version,$io.say)
+      install_checkpoint($path,$receipt,"upgrading " .. $transition,$io.say)
       $in(["systemctl","stop",$target],180)
+      $step = "install"
       install_release_in_guest($in,$dir,$version,["--skip-deps"],["env","TMPDIR=" .. $dir])
+      $step = "record installed release"
       install_checkpoint($path,$receipt,"upgrade release installed",$io.say)
+      $step = "render"
       for $name in $units
         $in(["install","-T","-m","0644",$dir .. "/" .. $name,"/etc/systemd/system/" .. $name],30)
       end
+      $step = "reload"
       $in(["systemctl","daemon-reload"],30)
+      $step = "start"
       $in(["systemctl","start",$target],180)
+      $step = "probe"
       $probe = desktop_probe(nil,$desk.vt,fn($argv)=$run(concat($exec,$argv),50))
       if not desktop_probe_ready($probe) then
         $detail = trim(($probe.stderr ?? "") .. "\n" .. ($probe.stdout ?? ""))
@@ -629,10 +643,18 @@ fn install_upgrade($opts,$node,$io)
           "\nInspect with sudo pct exec " .. $id .. " -- journalctl -b -u viud@" .. $desk.vt .. ".service --no-pager")
       end
       $io.say(trim($probe.stdout))
+      $step = "record desktop readiness"
       install_checkpoint($path,$receipt,"desktop ready after upgrade to " .. $version,$io.say)
     catch $message
-      install_checkpoint($path,$receipt,"upgrade failed: " .. $desk.version .. " to " .. $version,$io.say)
-      refuse("UPGRADE",$message .. "\nRollback: " .. $rollback)
+      $phase = if $step == nil then "upgrade aborted before changes: " .. $transition else "upgrade failed: " .. $transition .. " (step: " .. $step .. ")" end
+      if $step == nil then $receipt.upgrade = delete($receipt.upgrade,"rollback") end
+      try
+        install_checkpoint($path,$receipt,$phase,$io.say)
+      catch $checkpoint_error
+        print("Warning: could not record upgrade checkpoint. " .. $checkpoint_error)
+      end
+      $advice = if $step == nil then "" else "\nRollback: " .. $rollback end
+      refuse("UPGRADE",$phase .. "\n" .. $message .. $advice)
     finally
       $cleanup = $run(concat($exec,["rm","-rf","--",$dir]),60)
       if not $cleanup.ok then $io.say("Remove the guest staging directory with sudo pct exec " .. $id .. " -- rm -rf -- " .. $dir) end

@@ -857,12 +857,19 @@ fn rewrite_session_scale($root,$vt,$scale)
   end
   write_atomic($path,$env,{durability:"full",mode:stat($path).perm})
 end
-fn headless_compositor_unit($template,$render)
+fn replace_session_group_anchor($template,$name,$anchor,$replacement)
+  $lines = split($template,"\n")
+  if not contains($lines,$anchor) then
+    refuse("SESSION_RELEASE","Missing '" .. $anchor .. "' in " .. $name .. ". From the unpacked release, inspect with cat share/mixviu/units/" .. $name)
+  end
+  return join(map($lines,fn($line)=if $line == $anchor then $replacement else $line end),"\n")
+end
+fn headless_compositor_unit($template,$render,$groups=["render","video"])
+  $template = replace_session_group_anchor($template,"viud@.service","SupplementaryGroups=seat","SupplementaryGroups=" .. join($groups," "))
   $changes = [
     ["Requires=seatd@%i.service\n",""],
     ["After=noded@%i.service noded.service seatd@%i.service","After=noded@%i.service noded.service"],
     ["BindsTo=seatd@%i.service\n",""],
-    ["SupplementaryGroups=seat","SupplementaryGroups=render video"],
     ["LIBSEAT_BACKEND=seatd ",""],
     ["Environment=MIX_VT=%i\n",""],
     ["viud kms-live ","viud --headless --render-node " .. $render .. " --size 1920x1080 "],
@@ -893,19 +900,16 @@ fn session_unit_templates($source,$graphics_groups,$audio_groups,$container)
     $template = render_session_template($source($name))
     if contains($template,"@{") then refuse("TEMPLATE","Unresolved paths in " .. $name .. ". Recheck the release with sha256sum -c SHA256SUMS") end
     if $name == "viud@.service" and $container.render != nil then
-      $template = headless_compositor_unit($template,$container.render)
-      if $container.viud_groups != nil then
-        $template = replace($template,"SupplementaryGroups=render video","SupplementaryGroups=" .. join($container.viud_groups," "))
-      end
+      $template = headless_compositor_unit($template,$container.render,$container.viud_groups ?? ["render","video"])
     elif $name == "viud@.service" then
       $groups = $container.viud_groups ?? unique(concat(["video"],concat($graphics_groups,$audio_groups)))
-      $template = replace($template,"SupplementaryGroups=seat","SupplementaryGroups=" .. join($groups," "))
+      $template = replace_session_group_anchor($template,$name,"SupplementaryGroups=seat","SupplementaryGroups=" .. join($groups," "))
     elif $name == "seatd@.service" then
       $template = replace($template,"seatd -g seat","seatd -g video")
     elif contains($audio_services,$name) then
       $groups = $audio_units[$name] ?? $audio_groups
       if len($groups) != 0 then
-        $template = replace($template,"User=mix\n","User=mix\nSupplementaryGroups=" .. join($groups," ") .. "\n")
+        $template = replace_session_group_anchor($template,$name,"User=mix","User=mix\nSupplementaryGroups=" .. join($groups," "))
       end
     elif $name == "portald@.service" then
       $template = replace($template,"[Unit]\n","[Unit]\nRequires=session-dbus@%i.service\nAfter=session-dbus@%i.service\n")
