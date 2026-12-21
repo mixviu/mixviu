@@ -776,7 +776,11 @@ end
 fn guest_session_dirs($vt)
   $session = "/run/mix/session/" .. to_string($vt)
   return [
-    {path:"/var/lib/mix",mode:0o700},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},
+    -- /var/lib/mix stays the session user's (its daemons create their own
+    -- state there at run time) but is traversable: system services such as
+    -- webd and maild keep state beside it in folders their installer makes.
+    -- The private subfolders below stay 0700.
+    {path:"/var/lib/mix",mode:0o755},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},
     {path:"/var/lib/mix/portald",mode:0o700},{path:"/etc/mix/settingsd",mode:0o700},
     {path:$GUEST_HOME .. "/.config",mode:0o700},{path:$GUEST_HOME .. "/.config/mix",mode:0o700},
     {path:$GUEST_HOME .. "/.config/mix/scenes",mode:0o700},{path:$GUEST_HOME .. "/.local",mode:0o700},
