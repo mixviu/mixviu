@@ -54,7 +54,7 @@ fn mark_targets(
 
 pub(crate) fn growth(data: &[u8], index: u32) -> Result<usize, &'static str> {
     let face = Face::parse(data, index).map_err(|_| "could not parse font face")?;
-    if let Some(morx) = face.tables().morx {
+    if let Some(morx) = &face.tables().morx {
         for chain in morx.chains {
             if chain
                 .subtables
