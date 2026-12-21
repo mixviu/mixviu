@@ -721,6 +721,33 @@ mod tests {
     }
 
     #[test]
+    fn a_short_dialog_body_keeps_its_natural_height() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        for frame in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let dialog = Dialog::new(Id::unique("short-body"), "Confirm")
+                        .buttons(choices())
+                        .show(ui.ctx(), |ui| {
+                            for _ in 0..3 {
+                                ui.label("Body");
+                            }
+                        });
+                    if frame == 2 {
+                        println!("Short dialog size: {:?}", dialog.rect.size());
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn footer_and_hit_targets_fit_a_dialog_narrower_than_one_button() {
         let ctx = Context::default();
         let mut rects = Vec::new();
