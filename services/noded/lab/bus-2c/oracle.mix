@@ -12,6 +12,48 @@ fn read_rows($path, $direction)
   return $rows
 end
 
+fn public_rows($rows)
+  $selected = []
+  $seen = []
+  for $row in $rows
+    $caller = $row.caller
+    $key = $caller.decision .. "/" .. $caller.kind .. "/" .. ($caller.agent ?? "")
+    if not contains($seen, $key) then
+      push($seen, $key)
+      $caller.node = "A"
+      $caller.account = "u1@A"
+      push($selected, {direction: $row.direction, outcome: $row.outcome,
+        privacy: $row.privacy, caller: $caller})
+    end
+  end
+  return $selected
+end
+
+fn public_frames($frames)
+  $selected = []
+  for $sample in $frames
+    $frame = $sample.body.frame
+    $principal = $sample.body.principal
+    $headers = nil
+    $context = nil
+    if $frame != nil then
+      $headers = {command: $frame.command, type: $frame.type,
+        broker_peer: "A", broker_origin: $frame.broker_origin,
+        broker_service: $frame.broker_service}
+    end
+    if $principal != nil then
+      $context = {version: $principal.version, assurance: $principal.assurance,
+        node: "A", account: {name: "u1"}, service: $principal.service,
+        transport: $principal.link.transport, agent: $principal.agent,
+        kind: $principal.kind, allow: $principal.allow}
+    end
+    push($selected, {step: $sample.step, rc: $sample.rc,
+      deliveries: $sample.body.deliveries, error: $sample.body.error,
+      kind: $sample.body.kind, headers: $headers, principal: $context})
+  end
+  return $selected
+end
+
 $frames = json_parse(read_file($1))
 $outbound = read_rows($2, "mesh_out")
 $inbound = read_rows($3, "mesh_in")
@@ -20,4 +62,6 @@ if length($outbound) == 0 or length($inbound) == 0 or length($observed) == 0 the
   die("Missing caller rows in captured history")
 end
 write_file($5, json_encode({frames: $frames, A: $outbound, B: $inbound, B_observe: $observed}))
-print(json_encode({frames: length($frames), A: length($outbound), B: length($inbound), B_observe: length($observed)}))
+print(json_encode({counts: {frames: length($frames), A: length($outbound), B: length($inbound), B_observe: length($observed)},
+  fixture: {frames: public_frames($frames), A: public_rows($outbound),
+    B: public_rows($inbound), B_observe: public_rows($observed)}}))

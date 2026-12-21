@@ -144,7 +144,7 @@ async fn legacy_refuses(caller: &NodedClient, legacy: VerifiedConnection) {
 
 async fn measure(caller: &NodedClient, path: &Path, mode: &str) -> (u128, u128, usize) {
     for _ in 0..8 {
-        assert_eq!(lab_call(caller, "labsvc.peek", json!({})).await.0, 0);
+        assert_eq!(lab_call(caller, "labsvc.poke", json!({})).await.0, 0);
     }
     // Use a per-call frame grouping at A from the existing MeshOut request
     // and MeshIn response observations. The warm-up calls are outside timing.
@@ -153,7 +153,7 @@ async fn measure(caller: &NodedClient, path: &Path, mode: &str) -> (u128, u128, 
     let mut micros = Vec::with_capacity(SAMPLES);
     for _ in 0..SAMPLES {
         let started = Instant::now();
-        assert_eq!(lab_call(caller, "labsvc.peek", json!({})).await.0, 0);
+        assert_eq!(lab_call(caller, "labsvc.poke", json!({})).await.0, 0);
         micros.push(started.elapsed().as_micros());
     }
     let rows = history_ready(path, |rows| rows.iter().filter(|row|
@@ -292,6 +292,7 @@ async fn run_remote_policy() {
     let legacy = connect(&roots[1], "legacy-reader", &urls[1], &mut fixture.children[1]).await;
     legacy_refuses(a.client(), legacy).await;
     eprintln!("BUS_2C_PASS v1 reader closed");
+    grant(&roots[1], &account, &account, "labsvc.poke", "deny", Value::Null, 60);
     let enforce = measure(a.client(), &a_history, "enforce").await;
 
     let b = restart_b(&mut fixture, &roots, &urls, citizen, "observe").await;
@@ -330,7 +331,8 @@ async fn run_remote_policy() {
     }
     assert!(recorded["B_observe"].as_array().unwrap().iter().any(|row|
         row["caller"]["decision"] == "would-refuse" && row["caller"]["assurance"].is_null()));
-    eprintln!("BUS_2C_PASS caller history {summary}");
+    eprintln!("BUS_2C_PASS caller history {}", summary["counts"]);
+    eprintln!("BUS_2C_FIXTURE {}", summary["fixture"]);
 
     let b = restart_b(&mut fixture, &roots, &urls, citizen, "off").await;
     start_citizen(&mut fixture, &roots[1], b.client(), &account).await;
