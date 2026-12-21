@@ -2086,12 +2086,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let svg = include_str!("../tests/fixtures/still.svg");
         // Keep the 16:9 viewBox while making the intrinsic raster too large.
-        let svg = svg.replace("width=\"160\" height=\"90\" viewBox", "width=\"20000\" height=\"11250\" viewBox");
-        std::fs::write(
-            root.path().join("a.svg"),
-            svg,
-        )
-        .unwrap();
+        let svg = svg.replace(
+            "width=\"160\" height=\"90\" viewBox",
+            "width=\"20000\" height=\"11250\" viewBox",
+        );
+        std::fs::write(root.path().join("a.svg"), svg).unwrap();
         let mut t = fixture(root.path());
         t.video.crossfades.clear();
         t.video.segments = (0..3)
@@ -2112,7 +2111,10 @@ mod tests {
         assert_eq!((first.width(), first.height()), (32, 32));
         assert_eq!(&first.pixels()[..4], &[0, 0, 0, 255]);
         let artwork_top = 7 * 32 * 4;
-        assert_eq!(&first.pixels()[artwork_top..artwork_top + 4], &[0, 0, 255, 255]);
+        assert_eq!(
+            &first.pixels()[artwork_top..artwork_top + 4],
+            &[0, 0, 255, 255]
+        );
         let centre = (16 * 32 + 16) * 4;
         assert_eq!(&first.pixels()[centre..centre + 4], &[255, 0, 0, 255]);
         assert_eq!(stats.frames, 0);
@@ -2122,9 +2124,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut t = fixture(root.path());
         t.video.crossfades.clear();
-        t.video.segments = vec![
-            serde_json::from_value(json!({"still":"a.svg","at_s":0,"duration_s":3})).unwrap(),
-        ];
+        t.video.segments =
+            vec![serde_json::from_value(json!({"still":"a.svg","at_s":0,"duration_s":3})).unwrap()];
         let path = root.path().join("a.svg");
         #[cfg(feature = "image-svg")]
         for (source, reason) in [

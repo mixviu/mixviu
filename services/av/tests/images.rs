@@ -218,9 +218,15 @@ fn svg_convert_fits_a_large_intrinsic_size() {
         "<svg xmlns='http://www.w3.org/2000/svg' width='20000' height='10000'><rect width='20000' height='10000'/></svg>",
     )
     .unwrap();
-    ok(&root, &["convert", "in.svg", "fitted.png", "--max-size", "512"]);
+    ok(
+        &root,
+        &["convert", "in.svg", "fitted.png", "--max-size", "512"],
+    );
     let info = ok(&root, &["probe", "fitted.png"]);
-    assert_eq!((info["width"].as_u64(), info["height"].as_u64()), (Some(512), Some(256)));
+    assert_eq!(
+        (info["width"].as_u64(), info["height"].as_u64()),
+        (Some(512), Some(256))
+    );
     let output = run(&root, &["convert", "in.svg", "intrinsic.png"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("SVG raster target side limit"));
@@ -230,7 +236,11 @@ fn svg_convert_fits_a_large_intrinsic_size() {
 #[test]
 fn svg_convert_writes_one_gif_frame() {
     let root = tempfile::tempdir().unwrap();
-    fs::write(root.path().join("in.svg"), include_bytes!("fixtures/still.svg")).unwrap();
+    fs::write(
+        root.path().join("in.svg"),
+        include_bytes!("fixtures/still.svg"),
+    )
+    .unwrap();
     ok(&root, &["convert", "in.svg", "out.gif"]);
     let bytes = fs::read(root.path().join("out.gif")).unwrap();
     let mut options = gif::DecodeOptions::new();
@@ -264,7 +274,9 @@ fn svg_convert_accepts_embedded_raster_formats() {
         let mut args = vec!["convert", "in.svg", raster];
         args.extend_from_slice(extra);
         ok(&root, &args);
-        let mut svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><image href='data:image/{format},");
+        let mut svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><image href='data:image/{format},"
+        );
         for byte in fs::read(root.path().join(raster)).unwrap() {
             write!(svg, "%{byte:02X}").unwrap();
         }
@@ -272,7 +284,10 @@ fn svg_convert_accepts_embedded_raster_formats() {
         fs::write(root.path().join("embedded.svg"), svg).unwrap();
         ok(&root, &["convert", "embedded.svg", "out.png"]);
         let [red, green, blue, alpha] = pixel(&root.path().join("out.png"));
-        assert!(red >= 240 && green <= 15 && blue <= 15, "{raster}: {red}, {green}, {blue}");
+        assert!(
+            red >= 240 && green <= 15 && blue <= 15,
+            "{raster}: {red}, {green}, {blue}"
+        );
         assert_eq!(alpha, 255, "{raster}");
         fs::remove_file(root.path().join("out.png")).unwrap();
     }

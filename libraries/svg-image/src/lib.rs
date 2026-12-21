@@ -79,7 +79,8 @@ fn validate_xml(doc: &roxmltree::Document<'_>, text: Text) -> Result<bool, Strin
                 if attr.name() == "href" && !value.starts_with('#') {
                     if !value.starts_with("data:") {
                         return Err(
-                            "SVG external href is refused. Embed the image in the SVG first.".into(),
+                            "SVG external href is refused. Embed the image in the SVG first."
+                                .into(),
                         );
                     }
                     // usvg skips malformed data URIs before calling the resolver.
@@ -143,12 +144,13 @@ impl Svg {
                 resolve_data: Box::new(|_, bytes, _| {
                     let mut budget = budget.lock().ok()?;
                     let total = *budget.as_ref().ok()?;
-                    let image = raster::admit(&bytes, total)
-                        .map_err(String::from)
-                        .and_then(|admitted| {
-                            validate_raster(&bytes)?;
-                            Ok(admitted)
-                        });
+                    let image =
+                        raster::admit(&bytes, total)
+                            .map_err(String::from)
+                            .and_then(|admitted| {
+                                validate_raster(&bytes)?;
+                                Ok(admitted)
+                            });
                     match image {
                         Ok((kind, total)) => {
                             *budget = Ok(total);
@@ -196,4 +198,3 @@ impl Svg {
         Ok(rgba)
     }
 }
-

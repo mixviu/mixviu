@@ -21,7 +21,11 @@ impl Svg {
         let (width, height) = svg.size();
         let size = [width, height];
         check(size)?;
-        Ok(Self { text: svg.has_text, svg, size })
+        Ok(Self {
+            text: svg.has_text,
+            svg,
+            size,
+        })
     }
 
     pub fn render(&self, size: [u32; 2]) -> Result<image::RgbaImage, String> {

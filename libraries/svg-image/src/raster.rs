@@ -78,7 +78,10 @@ fn gif_size(bytes: &[u8]) -> Result<Size, &'static str> {
     options.check_frame_consistency(true);
     options.skip_frame_decoding(true);
     let mut decoder = options.read_info(bytes).map_err(|_| HEADER)?;
-    decoder.next_frame_info().map_err(|_| HEADER)?.ok_or(HEADER)?;
+    decoder
+        .next_frame_info()
+        .map_err(|_| HEADER)?
+        .ok_or(HEADER)?;
     Ok(size)
 }
 
@@ -171,8 +174,14 @@ mod tests {
         let mut bytes = *b"RIFF\x28\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\x07\0\0\x03\0\0VP8 \x0a\0\0\0\0\0\0\x9d\x01\x2a\x08\0\x04\0";
         assert_eq!(webp_size(&bytes), Ok((8, 4)));
         bytes[44..48].copy_from_slice(&[0xff, 0x3f, 0xff, 0x3f]);
-        assert_eq!(webp_size(&bytes), Err("SVG embedded image over pixel budget"));
+        assert_eq!(
+            webp_size(&bytes),
+            Err("SVG embedded image over pixel budget")
+        );
         bytes[26] = 1;
-        assert_eq!(webp_size(&bytes), Err("SVG embedded image header exceeds side limit"));
+        assert_eq!(
+            webp_size(&bytes),
+            Err("SVG embedded image header exceeds side limit")
+        );
     }
 }

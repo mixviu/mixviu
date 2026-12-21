@@ -759,9 +759,9 @@ dependencies = [
  "media-webm",
  "png 0.18.1",
  "rav1e",
- "resvg",
  "serde",
  "serde_json",
+ "svg-image",
  "tempfile",
 ]
 
@@ -5316,11 +5316,9 @@ dependencies = [
  "motion",
  "paths",
  "png 0.18.1",
- "quick-xml 0.41.0",
  "raw-window-handle",
  "regex",
  "reqwest",
- "resvg",
  "rio-vt",
  "scene",
  "schemars",
@@ -5329,6 +5327,7 @@ dependencies = [
  "settings",
  "sha2 0.10.9",
  "smithay-client-toolkit 0.20.0",
+ "svg-image",
  "swash",
  "teletypewriter",
  "tempfile",
@@ -10072,6 +10071,16 @@ name = "surfaces"
 version = "0.1.2"
 dependencies = [
  "uuid",
+]
+
+[[package]]
+name = "svg-image"
+version = "0.1.2"
+dependencies = [
+ "data-url",
+ "gif 0.13.3",
+ "resvg",
+ "zune-jpeg 0.4.21",
 ]
 
 [[package]]
