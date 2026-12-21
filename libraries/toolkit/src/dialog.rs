@@ -686,6 +686,41 @@ mod tests {
     }
 
     #[test]
+    fn a_tall_dialog_body_keeps_every_footer_button_in_the_window() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        for frame in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let dialog = Dialog::new(Id::unique("tall-body"), "Confirm")
+                        .buttons(choices())
+                        .show(ui.ctx(), |ui| {
+                            for _ in 0..60 {
+                                ui.label("Body");
+                            }
+                        });
+                    if frame == 2 {
+                        assert_eq!(dialog.buttons.len(), 3);
+                        let content = ui.ctx().content_rect();
+                        for (index, button) in dialog.buttons {
+                            assert!(
+                                content.y_range().contains(button.bottom()),
+                                "button {index} ends at {} in {content:?}",
+                                button.bottom()
+                            );
+                        }
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn footer_and_hit_targets_fit_a_dialog_narrower_than_one_button() {
         let ctx = Context::default();
         let mut rects = Vec::new();
