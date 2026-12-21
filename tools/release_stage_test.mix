@@ -42,6 +42,8 @@ try
   chmod($tmp .. "/shim/ldd",0o755)
   write_file($tmp .. "/shim/readelf", "#!" .. $mix .. "\nprint(\" 0x1 (NEEDED) Shared library: [libc.so.6]\")\nif contains([\"mix\",\"mixd\"],basename(args()[1])) then print(\" 0x1 (NEEDED) Shared library: [ld-linux-x86-64.so.2]\") end\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[1])) then print(\" 0x1 (NEEDED) Shared library: [fixture]\") end\n")
   chmod($tmp .. "/shim/readelf",0o755)
+  write_file($tmp .. "/shim/curl", "#!" .. $mix .. "\nif not ends_with(args()[-1], \"/main/etc/release/revoked_signers\") then raise(\"TEST\", \"unexpected network request\") end\nexit(to_number(env(\"MIX_TEST_CURL_RC\",\"6\")))\n")
+  chmod($tmp .. "/shim/curl",0o755)
   chmod($tmp .. "/shim/pacman",0o755)
   export PATH = $tmp .. "/shim:" .. env("PATH")
   mkdir($tmp .. "/bin")
@@ -53,6 +55,7 @@ try
   run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$tmp .. "/key"])
   $pub = join(slice(split(trim(read_file($tmp .. "/key.pub"))," "),0,2)," ")
   write_file($tmp .. "/allowed_signers", "release@mixviu namespaces=\"mixviu-release\" " .. $pub .. "\n")
+  write_file($tmp .. "/revoked_signers", "# no fixture revocations\n")
   write_file($tmp .. "/sign.mix", "#!" .. $mix .. "\nprint(run_argv_must([\"ssh-keygen\",\"-Y\",\"sign\",\"-f\"," .. json_encode($tmp .. "/key") .. ",\"-n\",\"mixviu-release\",args()[0]]))\n")
   chmod($tmp .. "/sign.mix",0o755)
   mkdir($tmp .. "/bundle/share/mixviu/licenses",{parents:true})
@@ -116,9 +119,16 @@ try
   write_file($tmp .. "/host/etc/os-release","ID=debian\n")
   write_file($tmp .. "/host/sys/class/tty/tty0/active","tty1\n")
   $plan = invoke($mix,$quickstart)
-  if not contains($plan,"WARNING: LOCAL RELEASE TEST") or not contains($plan,"Headless host:") or exists($tmp .. "/host/var") then
-    raise("TEST","local release dry run missed its warning, headless mode or read-only guarantee")
+  $offline = contains($plan,"Published revocations are unreachable. Using the trust-side list only.")
+  if not contains($plan,"WARNING: LOCAL RELEASE TEST") or not contains($plan,"Headless host:") or not $offline or exists($tmp .. "/host/var") then
+    raise("TEST","local release dry run missed its warning, offline revocation notice, headless mode or read-only guarantee")
   end
+  print("Local release dry run: offline trust-side verification PASS")
+  $http = run_argv(concat([$mix],$quickstart),{timeout:5,env:{MIX_TEST_CURL_RC:"22"}})
+  if $http.ok or not contains($http.stderr,"Could not fetch verification metadata") or contains($http.stdout,"Using the trust-side list only") then
+    raise("TEST","published HTTP failure was not refused")
+  end
+  print("Local release dry run: published HTTP error refused PASS")
   $half = run_argv(concat([$mix],slice($quickstart,0,len($quickstart)-2)))
   if $half.ok or not contains($half.stderr,"Supply both") then raise("TEST","unpaired local override accepted") end
   $wrong = concat(slice($quickstart,0,len($quickstart)-1),[realpath("etc/release/allowed_signers")])
