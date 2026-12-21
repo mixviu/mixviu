@@ -121,9 +121,10 @@ impl Svg {
                 return None;
             }
             let decoded = match crate::raster_decode::decode_original_with_path(
-                &bytes, "embedded SVG image", None,
-            )
-            {
+                &bytes,
+                "embedded SVG image",
+                None,
+            ) {
                 Ok(decoded) => decoded,
                 Err(_) => {
                     failed.store(true, Ordering::Release);

@@ -349,10 +349,7 @@ fn validate_obus(bytes: &[u8], still_side: Option<u32>) -> Result<(), Error> {
                     && seq.max_height as u32 <= side
                     && (seq.max_width as u64) * (seq.max_height as u64) <= u64::from(STILL_PIXELS)
             } else {
-                seq.max_width <= 8192
-                    && seq.max_height <= 4320
-                    && seq.hbd == 0
-                    && seq.layout == 1
+                seq.max_width <= 8192 && seq.max_height <= 4320 && seq.hbd == 0 && seq.layout == 1
             };
         if !valid {
             let message = if still_side.is_some() {

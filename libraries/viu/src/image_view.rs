@@ -928,7 +928,12 @@ pub(crate) fn decode_surface(path: &std::path::Path) -> Result<egui::ColorImage,
     } else {
         match raster_format(&bytes, Some(path)) {
             Some(ImageFormat::Avif) => decode_avif(&bytes, MAX_PIXELS, Some(path))?,
-            Some(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif)) => {
+            Some(
+                format @ (ImageFormat::Png
+                | ImageFormat::Jpeg
+                | ImageFormat::WebP
+                | ImageFormat::Gif),
+            ) => {
                 let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
                 let mut limits = image::Limits::default();
                 limits.max_image_width = Some(8192);
