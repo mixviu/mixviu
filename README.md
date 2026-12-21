@@ -305,6 +305,6 @@ through CosMix and MixOS, and the story is told on
 MIT OR Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT),
 [LICENSE-APACHE](LICENSE-APACHE), [NOTICE](NOTICE) and
 [REUSE.toml](REUSE.toml). Imported source keeps its attribution
-([provenance](provenance/README.md)). The cyclops mascot and other brand art
+([provenance](provenance/README.md)). Ailien, the cyclops mascot, and other brand art
 are in [`share/brand`](share/brand/README.md). The licences cover the code,
 not the name: see [NAMING.md](NAMING.md) for how to use "MixViu".

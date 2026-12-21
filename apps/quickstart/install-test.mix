@@ -1,0 +1,347 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Pure Proxmox policy with fake commands, receipts and confirmation.
+$install_library = true
+-- lint: ignore MIX-W2401
+include "../../share/quickstart/install-mixviu.mix"
+$install_command = "sudo ./mixit install"
+
+fn expect($ok,$detail)
+  if not $ok then raise("TEST",$detail) end
+end
+
+fn rejected($call,$code,$hint)
+  try
+    $call()
+  catch $message,$error
+    expect($error.code == "QUICKSTART_REFUSAL" and starts_with($message,$code .. ":") and contains($message,$hint),$message)
+    return $message
+  end
+  raise("TEST","Expected " .. $code .. " refusal")
+end
+
+$parsed = install_parse(["--node","example.org","--id","246","--vt","6","--scale","2.5","--bridge","vmbr4",
+  "--storage","data","--cores","6","--memory","12288","--disk","48","create","--dry-run"])
+expect($parsed.action == "plan" and $parsed.opts.scale == "2.5" and $parsed.opts.id == "246","Create dry run did not parse")
+expect(install_parse([]).action == "create","Default action changed")
+expect(install_parse(["--help"]).opts.help,"Help did not parse")
+rejected(fn()=install_parse(["unknown"]),"USAGE","sudo ./mixit install --help")
+rejected(fn()=install_parse(["--vt","64","--id","246"]),"USAGE","--id 246 --vt 6 plan")
+rejected(fn()=install_parse(["--scale","9","--id","246"]),"SCALE","--id 246 --scale 1 create")
+rejected(fn()=install_parse(["--version","-invalid","--node","example.org"]),"VERSION","--version 1.0.0-preview.1 --node example.org create")
+rejected(fn()=install_parse(["--bridge","wrong,ip=manual","--id","246"]),"USAGE","sudo ./mixit install --id 246 plan")
+rejected(fn()=install_parse(["--release-dir","/home/user/release","--id","246"]),"USAGE","--id 246 create")
+rejected(fn()=install_parse(["remove"]),"ID","sudo pct list")
+
+$fixture = {
+  resources:[], bridges:[{iface:"vmbr4",active:1,type:"bridge"},{iface:"vmbr5",active:0,type:"bridge"}],
+  zones:[{zone:"site",status:"available"},{zone:"broken",status:"error"}],
+  vnets:[{vnet:"lab",status:"available"},{vnet:"down",status:"error"}],
+  template:"", description:"", receipt:nil, answer:nil, replace_on_lock:false, events:[], lines:[]
+}
+fn fake_install_run($argv,$timeout)
+  $fixture.events = push($fixture.events,$argv)
+  if $argv[0] == "pvesh" then
+    $path = $argv[2]
+    $value = nil
+    if $path == "/cluster/resources" then $value = $fixture.resources
+    elif $path == "/cluster/nextid" then $value = 247
+    elif $path == "/nodes/example.org/network" then $value = $fixture.bridges
+    elif $path == "/nodes/example.org/sdn/zones" then $value = $fixture.zones
+    elif $path == "/nodes/example.org/sdn/zones/site/content" then $value = $fixture.vnets
+    elif $path == "/nodes/example.org/storage" then
+      $value = if contains($argv,"rootdir") then [{storage:"data",active:1,avail:80*1073741824}]
+        else [{storage:"templates",active:1}] end
+    elif $path == "/nodes/example.org/lxc/246/config" then $value = {description:$fixture.description}
+    else raise("TEST","Unexpected API call " .. join($argv," ")) end
+    return {ok:true,stdout:json_encode($value)}
+  end
+  if $argv[0] == "pveam" then
+    if $argv[1] == "list" then return {ok:true,stdout:$fixture.template} end
+    if $argv[1] == "available" then
+      return {ok:true,stdout:"system archlinux-base_20260201-1_arm64.tar.zst\nsystem archlinux-base_20260101-1_amd64.tar.zst\nsystem amd64 archlinux-base_20260301-1_amd64.tar.zst"}
+    end
+  end
+  if deep_eq($argv,["pct","status","246"]) then return {ok:true,stdout:"status: running\n"} end
+  if deep_eq($argv,["pct","destroy","246","--force","1"]) then return {ok:true,stdout:""} end
+  raise("TEST","Unexpected command " .. join($argv," "))
+end
+
+fn fake_install_say($line)
+  $fixture.lines = push($fixture.lines,$line)
+  return nil
+end
+fn fake_install_lock()
+  $fixture.events = push($fixture.events,["lock"])
+  if $fixture.replace_on_lock then $fixture.description = "Replacement CT" end
+  return nil
+end
+fn fake_install_forget($id)
+  $fixture.events = push($fixture.events,["forget",$id])
+  return nil
+end
+fn fake_install_create($p)
+  $fixture.events = push($fixture.events,["create",$p.opts.id])
+  return nil
+end
+fn fake_check_local($p)
+  $fixture.events = push($fixture.events,["check-local",$p.opts["release-dir"],$p.opts["trust-file"]])
+  return nil
+end
+fn fake_owner($id)
+  return $fixture.receipt
+end
+fn fake_confirm()
+  return $fixture.answer
+end
+$io = {
+  run:fn($argv,$timeout)=fake_install_run($argv,$timeout),say:fn($l)=fake_install_say($l),
+  devices:fn($opts)={render:"/dev/dri/renderD129",back:2},check_local:fn($p)=fake_check_local($p),
+  lock:fn()=fake_install_lock(),forget:fn($id)=fake_install_forget($id),create:fn($p)=fake_install_create($p),
+  receipt:fn($id)=fake_owner($id),confirm:fn()=fake_confirm()
+}
+
+install_execute($parsed,"example.org",$io)
+$plan = join($fixture.lines,"\n")
+expect(contains($plan,"Create CT 246 on example.org (KMS on VT6, privileged") and contains($plan,"scale 2.5"),"KMS plan lost VT or scale")
+expect(contains($plan,"48 GiB on data") and contains($plan,"Network vmbr4") and contains($plan,"12288 MiB"),"Plan lost supplied resources")
+expect(contains($plan,"templates:vztmpl/archlinux-base_20260301-1_amd64.tar.zst (download)"),"Plan did not choose the newest amd64 template")
+expect(contains($plan,"Dry run: no changes made") and not any($fixture.events,fn($e)=contains(["lock","create","pct"],$e[0])),"Plan used a mutation path")
+$fixture.template = "VOLID SIZE\ntemplates:vztmpl/archlinux-base_20260101-1_amd64.tar.zst 1024"
+$local_args = ["--release-dir","/home/user/release set","--trust-file","/home/user/allowed_signers"]
+$p = install_plan(install_parse(["plan"]).opts,"example.org",$io)
+expect(not $p.download and $p.opts.id == "247" and $p.template == "archlinux-base_20260101-1_amd64.tar.zst","Cached template or cluster ID lost")
+expect(contains(join(install_plan_lines($p),"\n"),"headless, unprivileged"),"Missing headless plan")
+install_execute(install_parse(concat($local_args,["plan"])),"example.org",$io)
+expect(any($fixture.events,fn($e)=deep_eq($e,["check-local","/home/user/release set","/home/user/allowed_signers"])),"Local plan did not request verification")
+
+rejected(fn()=install_execute($parsed,"other.example.org",$io),"NODE","--node example.org --id 246 --vt 6 --scale 2.5 --bridge vmbr4 --storage data --cores 6 --memory 12288 --disk 48 plan on example.org")
+rejected(fn()=install_execute(install_parse(["--id","246","--bridge","vmbr5","plan"]),"example.org",$io),"BRIDGE","--node example.org --id 246 --bridge vmbr4 plan")
+rejected(fn()=install_execute(install_parse(["--id","246","--bridge","down","plan"]),"example.org",$io),"BRIDGE","--node example.org --id 246 --bridge vmbr4 plan")
+$vp = install_plan(install_parse(["--id","246","--bridge","lab","plan"]).opts,"example.org",$io)
+expect($vp.opts.bridge == "lab","An available SDN VNet was refused")
+expect(install_plan(install_parse(["--id","246","plan"]).opts,"example.org",$io).opts.bridge == "vmbr4","An SDN VNet displaced the default bridge")
+rejected(fn()=install_execute(install_parse(["--id","246","--storage","other","plan"]),"example.org",$io),"STORAGE","--storage data plan")
+rejected(fn()=install_execute(install_parse(["--id","246","--scale","2.5"]),"example.org",$io),"CONFIRM","--id 246 --scale 2.5 --bridge vmbr4 --storage data create --yes")
+install_execute(install_parse(["--yes","create"]),"example.org",$io)
+expect(any($fixture.events,fn($e)=deep_eq($e,["create","247"])),"Confirmed create did not pass the selected ID")
+
+$fixture.resources = [{vmid:246,node:"example.org",type:"qemu"}]
+rejected(fn()=install_execute(install_parse(["--id","246","plan"]),"example.org",$io),"ID","--node example.org plan")
+$remove = install_parse(["--id","246","remove"])
+rejected(fn()=install_execute($remove,"example.org",$io),"OWNER","sudo pct config 246")
+$marker = "mixviu-install-v1 11111111-1111-4111-8111-111111111111"
+$fixture.receipt = {id:"246",node:"example.org",marker:$marker,phase:"packages installed"}
+rejected(fn()=install_execute($remove,"example.org",$io),"OWNER","sudo pvesh get /cluster/resources --type vm")
+$fixture.resources[0].type = "lxc"
+$fixture.description = "A different CT"
+rejected(fn()=install_execute($remove,"example.org",$io),"OWNER","sudo pct config 246")
+-- Proxmox returns the description with a trailing newline.
+$fixture.description = $marker .. "\n"
+install_execute(install_parse(["--id","246","status"]),"example.org",$io)
+expect(contains(join($fixture.lines,"\n"),"checkpoint packages installed\nstatus: running"),"Status did not show the receipt checkpoint")
+rejected(fn()=install_execute($remove,"example.org",$io),"CONFIRM","sudo ./mixit install --id 246 remove --yes")
+install_execute(install_parse(["--id","246","--dry-run","--yes","remove"]),"example.org",$io)
+expect(not any($fixture.events,fn($e)=contains($e,"destroy")),"Unconfirmed remove destroyed a guest")
+$fixture.replace_on_lock = true
+rejected(fn()=install_execute(install_parse(["--id","246","--yes","remove"]),"example.org",$io),"OWNER","sudo pct config 246")
+expect(not any($fixture.events,fn($e)=contains($e,"destroy")),"Remove destroyed a CT replaced during confirmation")
+$fixture.replace_on_lock = false
+-- Proxmox returns the description with a trailing newline.
+$fixture.description = $marker .. "\n"
+install_execute(install_parse(["--id","246","--yes","remove"]),"example.org",$io)
+expect(any($fixture.events,fn($e)=deep_eq($e,["pct","destroy","246","--force","1"])) and any($fixture.events,fn($e)=deep_eq($e,["forget","246"])),"Confirmed remove did not destroy exactly the owned CT")
+
+$root = dirname(dirname(dirname(realpath(script_path()))))
+$unit = headless_compositor_unit(read_file($root .. "/engines/viud/units/viud@.service"),"/dev/dri/renderD129")
+expect(contains($unit,"--headless --render-node /dev/dri/renderD129") and not contains($unit,"seatd@%i.service") and not contains($unit,"TTYPath"),"Headless unit still expects a physical seat")
+for $drift in [{unit:"viud",anchor:"SupplementaryGroups=seat"},{unit:"pipewire",anchor:"User=mix"}]
+  $name = $drift.unit .. "@.service"
+  $source = fn($unit_name)=if $unit_name == "session@.target" then "[Unit]\nWants=" .. $drift.unit .. "@%i.service\n" else "[Service]\n#" .. $drift.anchor .. "\n" end
+  rejected(fn()=session_unit_templates($source,[],["audio"],{viud_groups:["video","gpu"]}),"SESSION_RELEASE",
+    "Missing '" .. $drift.anchor .. "' in " .. $name .. ". From the unpacked release, inspect with cat share/mixviu/units/" .. $name)
+end
+-- A shared seat: another CT's desk is on screen, so create must not switch the console away from it.
+expect(install_keep_console({back:5,back_ct:"104"}),"Create would switch away from another CT's desk on screen")
+expect(not install_keep_console({back:2,back_ct:nil}),"Create would keep a text console instead of showing the new desk")
+
+fn fake_upgrade_say($line)
+  fake_install_say($line)
+  if starts_with($line,"Verified MixViu ") then $fixture.steps = push($fixture.steps,"verify") end
+end
+
+fn fake_upgrade_run($argv,$timeout)
+  $fixture.commands = push($fixture.commands,$argv)
+  if $argv[0] == "pvesh" then
+    if ends_with($argv[2],"/snapshot") then
+      if $fixture.bad_snapshots then return {ok:true,stdout:"{invalid JSON"} end
+      return {ok:true,stdout:json_encode([{name:"earlier",snaptime:100},{name:"current"},{name:"before-upgrade",snaptime:200}])}
+    end
+    return fake_install_run($argv,$timeout)
+  end
+  expect($argv[0] == "pct" and $argv[2] == "246","Upgrade used an unexpected host command")
+  if $argv[1] == "status" then return {ok:true,stdout:"status: running\n"} end
+  $stage = "/opt/mix.versions/.upgrade.abc123"
+  if $argv[1] == "push" then
+    expect(dirname($argv[4]) == $stage,"Upgrade staged a file outside the release directory")
+    if $fixture.fail_push then return {ok:false,stderr:"Staged file could not be pushed"} end
+    if basename($argv[4]) == "viud@.service" then
+      $unit = read_file($argv[3])
+      expect(contains($unit,"SupplementaryGroups=render video gpu"),"Render lost guest graphics groups")
+      if $fixture.kms then
+        expect(contains($unit,"viud kms-live ") and contains($unit,"TTYPath=/dev/tty%i"),"Render lost the KMS seat")
+      else
+        expect(contains($unit,"--headless --render-node /dev/dri/renderD129"),"Render lost the guest render node")
+      end
+    elif basename($argv[4]) == "pipewire@.service" then
+      expect(contains(read_file($argv[3]),"SupplementaryGroups=audio hostaudio"),"Render lost guest audio groups")
+    end
+    return {ok:true}
+  end
+  expect(deep_eq(slice($argv,1,6),["exec","246","--keep-env","0","--"]),"Unexpected guest command " .. join($argv," "))
+  $cmd = slice($argv,6)
+  $out = ""
+  if $cmd[0] == "/opt/mix/bin/mix" then
+    expect(contains($cmd[3],"/opt/mix/.mixviu-install"),"Upgrade did not read the installed version")
+    expect($fixture.steps[0] == "verify","Guest accessed before release verification")
+    $out = json_encode({profile:"desktop",version:$fixture.installed})
+  elif $cmd[0] == "readlink" then
+    $out = if $cmd[1] == "-f" then "/opt/mix.versions\n" else "/opt/mix/bin/mix\n" end
+  elif $cmd[0] == "find" then
+    expect($cmd[1] == "/etc/systemd/system/multi-user.target.wants","Upgrade did not look for the enabled session")
+    $out = "session@6.target\n"
+  elif $cmd[0] == "cat" then
+    if $cmd[1] == "/etc/mix/session/6.env" then $out = "MIX_RUN=/run/mix/session/6\nMIX_VIUD_OUTPUT_SCALE=2.5\n"
+    elif $cmd[1] == "/etc/systemd/system/viud@.service" then
+      $backend = if $fixture.kms then "kms-live --drm" else "--headless --render-node /dev/dri/renderD129 --size 1920x1080" end
+      $out = "ExecStart=/opt/mix/bin/viud " .. $backend .. "\nSupplementaryGroups=render video gpu\n"
+    else
+      expect(contains(["pipewire@.service","pipewire-pulse@.service","wireplumber@.service"],basename($cmd[1])),"Unexpected guest file read " .. $cmd[1])
+      $out = "SupplementaryGroups=audio hostaudio\n"
+    end
+  elif $cmd[0] == "pacman" then expect(deep_eq($cmd,["pacman","-T","glibc","seatd"]),"Upgrade did not check desktop dependencies read-only")
+  elif $cmd[0] == "mktemp" then
+    expect(deep_eq($cmd,["mktemp","-d","/opt/mix.versions/.upgrade.XXXXXX"]),"Unexpected guest staging directory")
+    $out = $stage .. "\n"
+  elif $cmd[0] == "env" then
+    expect(deep_eq($cmd,["env","TMPDIR=" .. $stage,$stage .. "/mix-" .. $fixture.release .. "-x86_64-linux","--no-prelude",
+      $stage .. "/install.mix","--profile","desktop","--version",$fixture.release,"--from",$stage,"--trust",$stage .. "/allowed_signers","--yes","--skip-deps"]),"Upgrade changed the verified desktop installer path")
+    $fixture.steps = push($fixture.steps,"install")
+  elif $cmd[0] == "install" then
+    expect(dirname($cmd[-1]) == "/etc/systemd/system","Upgrade wrote outside systemd units")
+    if $fixture.steps[-1] != "render" then $fixture.steps = push($fixture.steps,"render") end
+  elif $cmd[0] == "systemctl" then
+    expect($cmd[1] == "daemon-reload" or (contains(["stop","start"],$cmd[1]) and $cmd[2] == "session@6.target"),"Wrong session operation")
+    $fixture.steps = push($fixture.steps,$cmd[1])
+  elif $cmd[0] == "systemd-run" then
+    expect(contains($cmd,"--property=EnvironmentFile=/etc/mix/session/6.env") and contains($cmd,"/opt/mix/share/viud/scripts/desktop_ready.mix"),"Upgrade did not use the desktop probe for VT6")
+    $fixture.steps = push($fixture.steps,"probe")
+    if $fixture.fail_probe then return {ok:false,stderr:"Top bar missing"} end
+    $out = "Top bar visible and full-frame capture contains more than one colour\n"
+  else
+    expect(deep_eq($cmd,["rm","-rf","--",$stage]),"Unexpected guest mutation " .. join($cmd," "))
+  end
+  return {ok:true,stdout:$out}
+end
+
+fn signed_upgrade_fixture($base,$version,$root)
+  $dir = $base .. "/release set"
+  $key = $base .. "/fixture-key"
+  $trust = $base .. "/allowed_signers"
+  mkdir($dir)
+  run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$key])
+  $pub = join(slice(split(trim(read_file($key .. ".pub"))," "),0,2)," ")
+  write_file($trust,'release@mixviu namespaces="mixviu-release" ' .. $pub .. "\n")
+  write_file($dir .. "/revoked_signers","# no revocations\n")
+  write_file($dir .. "/MANIFEST.conf.mix",data_encode({version:$version},true))
+  write_file($dir .. "/install.mix","-- signed fixture\n")
+  write_file($dir .. "/mix-" .. $version .. "-x86_64-linux","fixture binary")
+  $server = $base .. "/server"
+  mkdir($server .. "/etc/release",{parents:true})
+  write_file($server .. "/etc/release/deps.conf.mix",data_encode({server:["glibc"],desktop:["seatd"]},true))
+  tar_pack($server,$dir .. "/mixviu-server-" .. $version .. "-x86_64.tar.zst")
+  $desktop = $base .. "/desktop"
+  $units = $desktop .. "/share/mixviu/units"
+  mkdir($units,{parents:true})
+  write_file($units .. "/session@.target","[Unit]\nWants=seatd@%i.service viud@%i.service pipewire@%i.service\n")
+  copy($root .. "/engines/viud/units/viud@.service",$units .. "/viud@.service")
+  copy($root .. "/share/session/units/seatd@.service",$units .. "/seatd@.service")
+  write_file($units .. "/pipewire@.service","[Service]\nUser=mix\n")
+  tar_pack($desktop,$dir .. "/mixviu-desktop-" .. $version .. "-x86_64.tar.zst")
+  $sums = $dir .. "/SHA256SUMS"
+  write_file($sums,join(map(release_files($version),fn($name)=hash_file($dir .. "/" .. $name,"sha256") .. "  " .. $name),"\n") .. "\n")
+  run_argv_must(["ssh-keygen","-Y","sign","-f",$key,"-n","mixviu-release",$sums])
+  return ["--release-dir",$dir,"--trust-file",$trust]
+end
+
+$scratch = env("MIXIT_INSTALL_TEST_SCRATCH","/var/tmp")
+$base = trim(run_argv_must(["mktemp","-d",$scratch .. "/mixit-install-test.XXXXXX"]))
+try
+  $fixture.release = "1.0.0-preview.10"
+  $fixture.installed = "1.0.0-preview.9"
+  $fixture.commands = []
+  $fixture.steps = []
+  $fixture.lines = []
+  $upgrade_local = signed_upgrade_fixture($base,$fixture.release,$root)
+  $upgrade_args = concat(["--id","246","--yes"],concat($upgrade_local,["upgrade"]))
+  $upgrade = install_parse($upgrade_args)
+  $upgrade_io = $io
+  $upgrade_io.state = $base
+  $upgrade_io.scratch = $base
+  $upgrade_io.run = fn($argv,$timeout)=fake_upgrade_run($argv,$timeout)
+  $upgrade_io.say = fn($line)=fake_upgrade_say($line)
+  $fixture.description = "An unrelated CT\n"
+  rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"OWNER","sudo pct config 246")
+  expect(all($fixture.commands,fn($args)=$args[0] == "pvesh"),"Unowned CT was accessed")
+  $fixture.description = $marker .. "\n"
+  $fixture.installed = "1.0.0"
+  rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"VERSION","--id 246 --yes --force upgrade")
+  expect(deep_eq($fixture.steps,["verify"]),"An older release went past verification")
+  $fixture.installed = $fixture.release
+  rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"VERSION","--id 246 --yes --force upgrade")
+  $fixture.steps = []
+  install_execute(install_parse(concat($upgrade_args,["--dry-run","--force"])),"example.org",$upgrade_io)
+  expect(deep_eq($fixture.steps,["verify"]),"Dry run changed the guest")
+  $plan = join($fixture.lines,"\n")
+  expect(contains($plan,"from " .. $fixture.release .. " to " .. $fixture.release) and contains($plan,"pipewire@.service, session@.target, viud@.service") and
+    contains($plan,"Stop session@6.target") and contains($plan,"scale 2.5"),"Upgrade dry run lost the plan")
+  $fixture.installed = "1.0.0-preview.9"
+  $fixture.steps = []
+  install_execute($upgrade,"example.org",$upgrade_io)
+  expect(deep_eq($fixture.steps,["verify","stop","install","render","daemon-reload","start","probe"]),to_string($fixture.steps))
+  $checkpoint = json_parse(read_file($base .. "/246.json"))
+  expect($checkpoint.marker == $marker and $checkpoint.upgrade.to == $fixture.release and starts_with($checkpoint.phase,"desktop ready"),"Upgrade lost ownership or ready checkpoint")
+  $fixture.fail_push = true
+  $fixture.steps = []
+  $aborted = "upgrade aborted before changes: " .. $fixture.installed .. " to " .. $fixture.release
+  $message = rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"UPGRADE","Staged file could not be pushed")
+  $checkpoint = json_parse(read_file($base .. "/246.json"))
+  expect($checkpoint.phase == $aborted and not has_key($checkpoint.upgrade,"rollback") and contains($message,$aborted) and not contains($message,"Rollback:") and
+    deep_eq($fixture.steps,["verify"]),"Pre-stop push failure did not leave the desk running with an aborted checkpoint")
+  $blocked_io = $upgrade_io
+  $blocked_io.state = $base .. "/246.json"
+  $fixture.steps = []
+  rejected(fn()=install_execute($upgrade,"example.org",$blocked_io),"UPGRADE","Staged file could not be pushed")
+  expect(deep_eq($fixture.steps,["verify"]),"Push failure reached the session stop")
+  $fixture.fail_push = false
+  $fixture.steps = []
+  $message = rejected(fn()=install_execute($upgrade,"example.org",$blocked_io),"UPGRADE",$aborted)
+  expect(deep_eq($fixture.steps,["verify"]) and contains($message,"246.json") and not contains($message,"Rollback:"),"Checkpoint failure lost the original error or reached the session stop")
+  $fixture.bad_snapshots = true
+  expect(contains(install_upgrade_rollback($upgrade_io,"example.org","246"),"sudo pct listsnapshot 246") and
+    contains($fixture.lines[-1],"Proxmox returned invalid JSON"),"Malformed snapshot list did not warn and fall back to generic guidance")
+  $fixture.bad_snapshots = false
+  $fixture.kms = true
+  $fixture.fail_probe = true
+  $message = rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"UPGRADE","sudo pct rollback 246 before-upgrade")
+  $checkpoint = json_parse(read_file($base .. "/246.json"))
+  expect(starts_with($checkpoint.phase,"upgrade failed") and contains($checkpoint.phase,"step: probe") and $checkpoint.upgrade.rollback == "sudo pct rollback 246 before-upgrade" and
+    contains($message,"step: probe") and contains($message,"Top bar missing"),"Failed probe did not record its step and rollback")
+  expect(not any($fixture.commands,fn($argv)=$argv[1] == "rollback"),"Upgrade rolled back the guest itself")
+  $fixture.steps = []
+  write_file($upgrade_local[1] .. "/install.mix","tampered\n")
+  rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"RELEASE","invalid signed asset install.mix")
+  expect(len($fixture.steps) == 0,"A tampered release reached the guest")
+finally
+  remove_dir($base)
+end
+print("mixit install pure tests PASS")

@@ -148,7 +148,7 @@ end
 
 -- The launcher mark, as the panel resolves it (panel/behaviour.mix
 -- resolve_icons): the optional system-theme start-here-kde, else the embedded
--- Alien Cyclops brand. The theme's dev.mix entry is not consulted, so the top
+-- Ailien brand. The theme's dev.mix entry is not consulted, so the top
 -- bar shows the same mark as the bottom panel's launcher (Mark, 2026-12-18).
 fn launcher_themed()
   if not has_key($state.themed, "start-here") then

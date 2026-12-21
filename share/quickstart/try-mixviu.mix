@@ -1,10 +1,17 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version-flag: script
--- lint: globals quickstart_exe quickstart_allowed_signers
+-- lint: globals quickstart_exe quickstart_allowed_signers quickstart_library
 -- Try MixViu on a spare VT of an x86_64 systemd Wayland desktop.
 -- Host: one Arch machine, one nspawn file, one unit drop-in and a state
 -- directory. No host packages, user files, boot services or firewall changes.
 -- Downloaded files must pass the signed release checks before running this.
+
+$library = false
+try
+  $library = $quickstart_library
+catch $message,$error
+  if $error.code != "NAME_UNDEFINED" then raise($error.code,$message) end
+end
 
 $bootstrap_exe = nil
 $bootstrap_key = nil
@@ -215,6 +222,19 @@ fn progress($p,$action)
       return {}
     end
     refuse("STATE","Bad progress.json. Clean up with " .. $trial_command .. " remove, then start again")
+  end
+end
+-- A prompt nobody can answer (no terminal, or stdin closed) must not look
+-- like success: readline returns nil at end of input, so refuse with the
+-- non-interactive command. An explicit no cancels and exits non-zero.
+fn confirm_or_stop($action)
+  $answer = readline("Continue? Type yes: ")
+  if $answer == nil then
+    refuse("CONFIRM","No answer: there is no terminal to type yes into, so nothing was changed. To go ahead without the prompt, run " .. $trial_command .. " --yes " .. $action)
+  end
+  if trim($answer) != "yes" then
+    print("Cancelled: nothing was changed")
+    exit(1)
   end
 end
 fn vt_units($vt)
@@ -740,9 +760,15 @@ fn session_journal($machine,$vt)
 end
 
 fn desktop_probe($machine,$vt,$query)
-  return $query(["systemd-run","-M",$machine,"--quiet","--wait","--pipe","--collect","--property=User=mix",
+  $argv = if $machine == nil then ["systemd-run"] else ["systemd-run","-M",$machine] end
+  $name = if $machine == nil then "install-readiness-" else "try-readiness-" end
+  return $query(concat($argv,["--quiet","--wait","--pipe","--collect","--property=User=mix",
     "--property=RuntimeMaxSec=45s","--property=EnvironmentFile=/etc/mix/session/" .. to_string($vt) .. ".env",
-    "/opt/mix/bin/mix","--serve","/opt/mix/share/viud/scripts/desktop_ready.mix","--name","try-readiness-" .. substr(uuid(),0,8)])
+    "/opt/mix/bin/mix","--serve","/opt/mix/share/viud/scripts/desktop_ready.mix","--name",$name .. substr(uuid(),0,8)]))
+end
+
+fn settings_seed_argv($instance)
+  return ["runuser","-u","mix","--","env","MIX_ETC=/etc/mix","/opt/mix/bin/settingsd","seed","--instance",$instance,"--allow-create"]
 end
 
 fn desktop_probe_error($r,$machine,$vt)
@@ -776,8 +802,14 @@ end
 fn guest_session_dirs($vt)
   $session = "/run/mix/session/" .. to_string($vt)
   return [
-    {path:"/var/lib/mix",mode:0o700},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},
+    -- /var/lib/mix stays the session user's (its daemons create their own
+    -- state there at run time) but is traversable: system services such as
+    -- webd and maild keep state beside it in folders their installer makes.
+    -- The private subfolders below stay 0700.
+    {path:"/var/lib/mix",mode:0o755},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},
     {path:"/var/lib/mix/portald",mode:0o700},{path:"/etc/mix/settingsd",mode:0o700},
+    -- apps/ (history) and editd/ hold session data; private now that the root is 0755.
+    {path:"/var/lib/mix/apps",mode:0o700},{path:"/var/lib/mix/editd",mode:0o700},
     {path:$GUEST_HOME .. "/.config",mode:0o700},{path:$GUEST_HOME .. "/.config/mix",mode:0o700},
     {path:$GUEST_HOME .. "/.config/mix/scenes",mode:0o700},{path:$GUEST_HOME .. "/.local",mode:0o700},
     {path:$GUEST_HOME .. "/.local/share",mode:0o700},
@@ -818,8 +850,11 @@ end
 fn read_session_scale($root,$vt)
   $path = session_env_path($root,$vt)
   if not is_file($path) then return nil end
+  return session_scale(read_file($path))
+end
+fn session_scale($text)
   $scale = nil
-  for $line in lines(read_file($path))
+  for $line in lines($text)
     $row = re_find($line,'^\s*MIX_VIUD_OUTPUT_SCALE\s*=\s*(.*?)\s*$')
     if len($row) != 0 then $scale = normalise_scale(trim($row[0].groups[0],"'\"")) end
   end
@@ -841,14 +876,83 @@ fn rewrite_session_scale($root,$vt,$scale)
   end
   write_atomic($path,$env,{durability:"full",mode:stat($path).perm})
 end
-fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale)
+fn replace_session_group_anchor($template,$name,$anchor,$replacement)
+  $lines = split($template,"\n")
+  if not contains($lines,$anchor) then
+    refuse("SESSION_RELEASE","Missing '" .. $anchor .. "' in " .. $name .. ". From the unpacked release, inspect with cat share/mixviu/units/" .. $name)
+  end
+  return join(map($lines,fn($line)=if $line == $anchor then $replacement else $line end),"\n")
+end
+fn headless_compositor_unit($template,$render,$groups=["render","video"])
+  $template = replace_session_group_anchor($template,"viud@.service","SupplementaryGroups=seat","SupplementaryGroups=" .. join($groups," "))
+  $changes = [
+    ["Requires=seatd@%i.service\n",""],
+    ["After=noded@%i.service noded.service seatd@%i.service","After=noded@%i.service noded.service"],
+    ["BindsTo=seatd@%i.service\n",""],
+    ["LIBSEAT_BACKEND=seatd ",""],
+    ["Environment=MIX_VT=%i\n",""],
+    ["viud kms-live ","viud --headless --render-node " .. $render .. " --size 1920x1080 "],
+    ["TTYPath=/dev/tty%i\n",""],["StandardInput=tty","StandardInput=null"],
+    ["TTYReset=yes\n",""],["TTYVHangup=yes\n",""]
+  ]
+  for $pair in $changes
+    if not contains($template,$pair[0]) then refuse("SESSION_RELEASE","Unexpected headless compositor template. Check the release with sha256sum -c SHA256SUMS") end
+    $template = replace($template,$pair[0],$pair[1])
+  end
+  return $template
+end
+fn session_unit_templates($source,$graphics_groups,$audio_groups,$container)
+  $audio_services = ["pipewire@.service","pipewire-pulse@.service","wireplumber@.service"]
+  $audio_units = $container.audio_units ?? {}
+  $files = {}
+  $target = $source("session@.target")
+  $skips = session_skips()
+  if $container.render != nil then $skips["seatd@%i.service"] = "headless rendering needs no seat" end
+  $wants = session_unit_members($target,"Wants")
+  if len($wants) == 0 then refuse("SESSION_RELEASE","The desktop target has no Wants=. Recheck the release with sha256sum -c SHA256SUMS") end
+  $units = filter($wants,fn($unit)=not has_key($skips,$unit))
+  for $unit in $units
+    if not re_match($unit,'^[a-zA-Z0-9_-]+(@%i)?\.(service|socket|target)$') then
+      refuse("SESSION_RELEASE","Invalid desktop unit " .. $unit .. ". Recheck the release with sha256sum -c SHA256SUMS")
+    end
+    $name = replace($unit,"@%i.","@.")
+    $template = render_session_template($source($name))
+    if contains($template,"@{") then refuse("TEMPLATE","Unresolved paths in " .. $name .. ". Recheck the release with sha256sum -c SHA256SUMS") end
+    if $name == "viud@.service" and $container.render != nil then
+      $template = headless_compositor_unit($template,$container.render,$container.viud_groups ?? ["render","video"])
+    elif $name == "viud@.service" then
+      $groups = $container.viud_groups ?? unique(concat(["video"],concat($graphics_groups,$audio_groups)))
+      $template = replace_session_group_anchor($template,$name,"SupplementaryGroups=seat","SupplementaryGroups=" .. join($groups," "))
+    elif $name == "seatd@.service" then
+      $template = replace($template,"seatd -g seat","seatd -g video")
+    elif contains($audio_services,$name) then
+      $groups = $audio_units[$name] ?? $audio_groups
+      if len($groups) != 0 then
+        $template = replace_session_group_anchor($template,$name,"User=mix","User=mix\nSupplementaryGroups=" .. join($groups," "))
+      end
+    elif $name == "portald@.service" then
+      $template = replace($template,"[Unit]\n","[Unit]\nRequires=session-dbus@%i.service\nAfter=session-dbus@%i.service\n")
+    end
+    $files[$name] = $template
+  end
+  $target = re_replace($target,'(?m)^Wants=.*$',"Wants=" .. join($units," "))
+  $upholds = filter(session_unit_members($target,"Upholds"),fn($unit)=contains($units,$unit))
+  $target = re_replace($target,'(?m)^Upholds=.*$',"Upholds=" .. join($upholds," "))
+  -- The shipped viud@ unit requires, orders after and binds to seatd@%i.service.
+  -- A trial needs its app registry, settings and shell to start successfully.
+  $target = replace($target,"[Unit]\n","[Unit]\nRequires=noded@%i.service viud@%i.service settingsd@%i.service apps@%i.service viu-host@%i.service\n")
+  if $container.node != nil and not contains($target,"[Install]") then $target = $target .. "\n[Install]\nWantedBy=multi-user.target\n" end
+  $files["session@.target"] = $target
+  return $files
+end
+
+fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale,$container={})
   mask_guest_gettys($root)
   $session = "/run/mix/session/" .. to_string($vt)
   $audio = $session .. "/audio"
-  $audio_services = ["pipewire@.service","pipewire-pulse@.service","wireplumber@.service"]
   mkdir(guest_path($root,"/etc/mix/session"),{parents:true})
-  write_file(guest_path($root,"/etc/hostname"),"mixviu-try\n")
-  write_file(guest_path($root,"/etc/mix/node.conf.mix"),data_encode({node:"try",mesh:"example.internal",noded:{account:"mix",listen:[],unix_socket:$session .. "/noded/bus.sock"}},true))
+  if $container.node == nil then write_file(guest_path($root,"/etc/hostname"),"mixviu-try\n") end
+  write_file(guest_path($root,"/etc/mix/node.conf.mix"),data_encode({node:$container.node ?? "try",mesh:"example.internal",noded:{account:"mix",listen:[],unix_socket:$session .. "/noded/bus.sock"}},true))
   $envtext = join(["PATH=/opt/mix/bin:/usr/bin", "HOME=" .. $GUEST_HOME, "MIX_PREFIX=/opt/mix", "MIX_ETC=/etc/mix", "MIX_VAR=/var/lib/mix", "MIX_RUN=" .. $session,
     "MIX_SHARE=/opt/mix/share", "MIX_NODE_CONFIG=/etc/mix/node.conf.mix", "MIX_NODED_URL=unix://" .. $session .. "/noded/bus.sock",
     "XDG_RUNTIME_DIR=" .. $session .. "/desktop", "XDG_SESSION_TYPE=wayland", "XDG_CURRENT_DESKTOP=MixViu",
@@ -858,38 +962,10 @@ fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale)
     "DBUS_SESSION_BUS_ADDRESS=unix:path=" .. $session .. "/dbus/bus", "SEATD_SOCK=/run/seatd.sock",
     "PIPEWIRE_RUNTIME_DIR=" .. $audio, "PULSE_SERVER=unix:" .. $audio .. "/pulse-native", ""],"\n")
   write_file(session_env_path($root,$vt),$envtext)
-
-  $target = guest_unit_source($root,"session@.target")
-  $skips = session_skips()
-  $wants = session_unit_members($target,"Wants")
-  if len($wants) == 0 then refuse("SESSION_RELEASE","The desktop target has no Wants=. Recheck the release with sha256sum -c SHA256SUMS") end
-  $units = filter($wants,fn($unit)=not has_key($skips,$unit))
-  for $unit in $units
-    if not re_match($unit,'^[a-zA-Z0-9_-]+(@%i)?\.(service|socket|target)$') then
-      refuse("SESSION_RELEASE","Invalid desktop unit " .. $unit .. ". Recheck the release with sha256sum -c SHA256SUMS")
-    end
-    $name = replace($unit,"@%i.","@.")
-    $template = render_session_template(guest_unit_source($root,$name))
-    if contains($template,"@{") then refuse("TEMPLATE","Unresolved paths in " .. $name .. ". Recheck the release with sha256sum -c SHA256SUMS") end
-    if $name == "viud@.service" then
-      $groups = unique(concat(["video"],concat($graphics_groups,$audio_groups)))
-      $template = replace($template,"SupplementaryGroups=seat","SupplementaryGroups=" .. join($groups," "))
-    elif $name == "seatd@.service" then
-      $template = replace($template,"seatd -g seat","seatd -g video")
-    elif contains($audio_services,$name) and len($audio_groups) != 0 then
-      $template = replace($template,"User=mix\n","User=mix\nSupplementaryGroups=" .. join($audio_groups," ") .. "\n")
-    elif $name == "portald@.service" then
-      $template = replace($template,"[Unit]\n","[Unit]\nRequires=session-dbus@%i.service\nAfter=session-dbus@%i.service\n")
-    end
-    write_file(guest_path($root,"/etc/systemd/system/" .. $name),$template)
+  $files = session_unit_templates(fn($name)=guest_unit_source($root,$name),$graphics_groups,$audio_groups,$container)
+  for $name in keys($files)
+    write_file(guest_path($root,"/etc/systemd/system/" .. $name),$files[$name])
   end
-  $target = re_replace($target,'(?m)^Wants=.*$',"Wants=" .. join($units," "))
-  $upholds = filter(session_unit_members($target,"Upholds"),fn($unit)=contains($units,$unit))
-  $target = re_replace($target,'(?m)^Upholds=.*$',"Upholds=" .. join($upholds," "))
-  -- The shipped viud@ unit requires, orders after and binds to seatd@%i.service.
-  -- A trial needs its app registry, settings and shell to start successfully.
-  $target = replace($target,"[Unit]\n","[Unit]\nRequires=noded@%i.service viud@%i.service settingsd@%i.service apps@%i.service viu-host@%i.service\n")
-  write_file(guest_path($root,"/etc/systemd/system/session@.target"),$target)
 
   mkdir(guest_path($root,"/etc/mix/dbus-1/services"),{parents:true})
   write_file(guest_path($root,"/etc/mix/dbus-1/session.conf"),render_session_template(guest_unit_source($root,"session-dbus.conf")))
@@ -1303,6 +1379,7 @@ end
 
 -- The public command prints expected refusals once on stderr. Unexpected
 -- faults retain Mix's error reporting so they can be diagnosed.
+if not $library then
 $start_paths = nil
 try
   -- 2. A test invocation touches only a supplied disposable root, and never
@@ -1489,7 +1566,7 @@ try
     if $action == "remove" then for $path in [$p.root,$p.state,$p.config,$p.drop] print("  " .. $path) end end
     print("  Release this trial's runtime getty masks")
     if $g.opts["dry-run"] ?? false then exit(0) end
-    if not ($g.opts.yes ?? false) and readline("Continue? Type yes: ") != "yes" then exit(0) end
+    if not ($g.opts.yes ?? false) then confirm_or_stop($action) end
     check_paths($p)
     if not flock($p.state .. "/lock") then refuse("STATE","A trial operation is in progress. Check with " .. $trial_command .. " status, then retry " .. $command) end
     $saved = progress($p,$action)
@@ -1660,7 +1737,7 @@ try
     print("MixViu is already running. Switch to it with Ctrl+Alt+F" .. to_string($vt))
     exit(0)
   end
-  if not ($g.opts.yes ?? false) and readline("Continue? Type yes: ") != "yes" then exit(0) end
+  if not ($g.opts.yes ?? false) then confirm_or_stop($action) end
 
   -- 6. Reserve our paths and checkpoint each completed phase. Downloads and
   -- partial machine setup stay here for a retry or explicit remove.
@@ -1744,7 +1821,7 @@ try
   prepare_session_dirs($p.root,$vt,$session_uid,$session_gid)
   -- Same first-install seed as a desk. Automatic settingsd startup validates
   -- the existing profile and never creates a replacement.
-  inside($p.root,["runuser","-u","mix","--","env","MIX_ETC=/etc/mix","/opt/mix/bin/settingsd","seed","--instance","mixviu-try","--allow-create"])
+  inside($p.root,settings_seed_argv("mixviu-try"))
   $saved = progress($p,"start")
   $saved.device_groups = $groups
   $saved.device_membership = true
@@ -1777,4 +1854,5 @@ catch $message,$error
     exit(1)
   end
   raise($error.code,$message)
+end
 end

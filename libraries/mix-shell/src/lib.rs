@@ -2515,7 +2515,7 @@ pub fn main() -> process::ExitCode {
             // parser; it must never be interpreted as a script-version query.
             matches!(
                 s,
-                "stats" | "lint" | "edit" | "agent" | "peers" | "mesh" | "try"
+                "stats" | "lint" | "edit" | "agent" | "peers" | "mesh" | "try" | "install"
             ) || META_CLI_COMMANDS.contains(&s)
         };
         match script_meta::script_version_request(&args, &reserved) {
@@ -2906,13 +2906,13 @@ fn real_main() -> i32 {
                 let sub_args: Vec<String> = args[i + 1..].to_vec();
                 return run_stats_subcommand(&sub_args);
             }
-            "try" => {
+            entry @ ("try" | "install") => {
                 #[cfg(feature = "quickstart")]
-                return quickstart::run(&args[i + 1..], no_prelude);
+                return quickstart::run(entry, &args[i + 1..], no_prelude);
                 #[cfg(not(feature = "quickstart"))]
                 {
                     eprintln!(
-                        "mix try is available in mixit; run mix share/quickstart/try-mixviu.mix from the source tree."
+                        "mix {entry} is available in mixit; run mix share/quickstart/{entry}-mixviu.mix from the source tree."
                     );
                     return 1;
                 }

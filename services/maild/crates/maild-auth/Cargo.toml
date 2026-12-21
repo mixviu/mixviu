@@ -30,10 +30,11 @@ tokio.workspace = true
 serde.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
-rsa = "0.9.10"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "getrandom"] }
 base64.workspace = true
 bus = { workspace = true, features = ["native"], optional = true }
 
 [dev-dependencies]
 x509-parser.workspace = true
-sha2.workspace = true
+rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }

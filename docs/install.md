@@ -196,3 +196,26 @@ direct dynamic libraries (pacman installs their own dependencies):
 Mesa supplies userspace graphics libraries; ensure the appropriate Mesa
 drivers for the host GPU are installed and available to the desktop.
 <!-- release-deps:end -->
+
+## Upgrade a Proxmox desk installed with mixit
+
+On the Proxmox node, use the CT ID from `mixit install create`. The CT must
+be running and its ownership marker must match the local install receipt.
+Take a CT snapshot before upgrading if you want a rollback point.
+
+```text
+sudo ./mixit install --id 246 --version 1.0.0-preview.2 --dry-run upgrade
+sudo ./mixit install --id 246 --version 1.0.0-preview.2 upgrade
+```
+
+Substitute the published version you want. With a local release set, replace
+`--version` with `--release-dir /path/to/assets --trust-file /path/to/allowed_signers`.
+The signed manifest identifies the local version. `--yes` skips the prompt.
+`--force` allows an equal or older release.
+
+The dry run verifies the release and lists the units and session restart.
+The upgrade checks that guest packages are present, then restarts the existing
+desktop session with the new binaries and rendered units. It keeps the
+session settings, account, home, node configuration and host console in place.
+If the readiness probe fails, the install receipt records the failure and
+the rollback command for the operator.

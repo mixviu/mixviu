@@ -13,7 +13,7 @@ end
 
 fn dialog_directory($s)
   $ced_core=require("core.mix")
-  $dir=if len($s.tabs)>0 and $ced_core.current($s).path!=nil then dirname($ced_core.current($s).path) else cwd() end
+  $dir=if len($s.tabs)>0 and $ced_core.current($s).path!=nil then dirname($ced_core.current($s).path) else env("HOME",cwd()) end
   return if ends_with($dir,"/") then $dir else $dir.."/" end
 end
 fn dialog_view($s)
