@@ -339,20 +339,15 @@ impl Dialog {
                 let (_, title_slot) = ui.allocate_space(egui::vec2(0.0, title_height));
                 let region_gap = (tokens.space_md + tokens.space_sm) as f32;
                 ui.add_space(region_gap - ui.spacing().item_spacing.y);
-                // Reserve the title, wrapped footer and modal margins before
-                // sizing the body. A small viewport must clamp both bounds:
-                // egui::Resize cannot accept a minimum above its maximum.
-                let body_max = if compact {
-                    let footer = if choices.is_empty() {
-                        0.0
-                    } else {
-                        region_gap + Footer::measure(ui, &choices).height()
-                    };
-                    let vertical = title_height + region_gap + footer + f32::from(pad);
-                    (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0)).max(Vec2::ZERO)
+                // Reserve the title, wrapped footer and modal margins before sizing the body.
+                let footer = if choices.is_empty() {
+                    0.0
                 } else {
-                    Vec2::INFINITY
+                    region_gap + Footer::measure(ui, &choices).height()
                 };
+                let vertical = title_height + region_gap + footer + f32::from(pad);
+                let body_max =
+                    (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0)).max(Vec2::ZERO);
                 let body = |ui: &mut Ui| {
                     let mut font = egui::TextStyle::Body.resolve(ui.style());
                     font.size = design::family::style::DIALOG_BODY_SIZE * scale.text_scale as f32;
@@ -360,21 +355,14 @@ impl Dialog {
                         .text_styles
                         .insert(egui::TextStyle::Body, font);
                     ui.spacing_mut().item_spacing.y = tokens.space_sm as f32;
-                    if compact {
-                        egui::ScrollArea::both()
-                            .id_salt(id.with("compact-body"))
-                            .max_height(body_max.y)
-                            .min_scrolled_height(0.0)
-                            .min_scrolled_width(0.0)
-                            .auto_shrink(resize.is_none())
-                            .show(ui, |ui| {
-                                ui.set_max_size(body_max);
-                                body(ui, &mut choices)
-                            })
-                            .inner
-                    } else {
-                        body(ui, &mut choices)
-                    }
+                    egui::ScrollArea::both()
+                        .id_salt(id.with("compact-body"))
+                        .max_size(body_max)
+                        .min_scrolled_height(0.0)
+                        .min_scrolled_width(0.0)
+                        .auto_shrink(resize.is_none())
+                        .show(ui, |ui| body(ui, &mut choices))
+                        .inner
                 };
                 let inner = match resize {
                     Some((default, min)) => {
@@ -390,7 +378,12 @@ impl Dialog {
                             .max_size(max)
                             .show(ui, body)
                     }
-                    None => body(ui),
+                    None => {
+                        // The modal starts with its previous height. Offer the body's
+                        // full budget so it can grow immediately when its content changes.
+                        ui.set_max_height(vertical + body_max.y);
+                        body(ui)
+                    }
                 };
                 if !choices.is_empty() {
                     ui.add_space(region_gap - ui.spacing().item_spacing.y);
@@ -739,7 +732,8 @@ mod tests {
                             }
                         });
                     if frame == 2 {
-                        println!("Short dialog size: {:?}", dialog.rect.size());
+                        // Measured with the same body before it had a scroll area.
+                        assert_eq!(dialog.rect.size(), egui::vec2(458.0, 144.0));
                     }
                 },
             )
