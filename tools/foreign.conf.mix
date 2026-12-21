@@ -12,6 +12,10 @@
 --         shell is every server's login shell).
 foreign: {
   allow: {
+    "rustybuzz": {reason: "Pure-Rust OpenType shaping for SVG text via usvg", exit: "none needed: pure Rust"},
+    "unicode-bidi-mirroring": {reason: "Pure-Rust Unicode mirroring data for rustybuzz", exit: "none needed: pure Rust"},
+    "unicode-ccc": {reason: "Pure-Rust Unicode combining class data for rustybuzz", exit: "none needed: pure Rust"},
+    "unicode-vo": {reason: "Pure-Rust Unicode vertical orientation data for usvg", exit: "none needed: pure Rust"},
     "curve25519-dalek": {reason: "5.1.0 BSD-3-Clause; Ed25519 and X25519 arithmetic; pure Rust and Rust intrinsics, build.rs selects cfgs using rustc_version only, no C build; default backends", exit: "none needed: pure Rust"},
     "ed25519-dalek": {reason: "3.0.0 BSD-3-Clause; Bus identity signing and strict verification, zeroize enabled; pure Rust, no build script", exit: "none needed: pure Rust"},
     "ed25519": {reason: "3.0.0 MIT OR Apache-2.0; dalek signature byte representation; pure Rust, no build script", exit: "none needed: pure Rust"},

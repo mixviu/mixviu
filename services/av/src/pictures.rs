@@ -18,6 +18,7 @@ const CONVERT: &[&str] = &["--quality", "--max-size", "--size", "--to", "--out"]
 
 pub struct Args {
     files: Vec<PathBuf>,
+    fonts: Vec<PathBuf>,
     options: BTreeMap<String, OsString>,
     switches: HashSet<String>,
 }
@@ -39,6 +40,7 @@ fn parse(command: &str, args: &[OsString]) -> Result<Args> {
     };
     let mut parsed = Args {
         files: Vec::new(),
+        fonts: Vec::new(),
         options: BTreeMap::new(),
         switches: HashSet::new(),
     };
@@ -50,6 +52,12 @@ fn parse(command: &str, args: &[OsString]) -> Result<Args> {
             parsed.files.push(arg.into());
         } else if name == "--" {
             literal = true;
+        } else if command == "convert" && name == "--font" {
+            let (_, path) = args
+                .next()
+                .filter(|(_, v)| !v.to_string_lossy().starts_with("--"))
+                .ok_or("missing value for --font")?;
+            parsed.fonts.push(path.into());
         } else if allowed.contains(&name) {
             let value = args
                 .next()
@@ -109,6 +117,7 @@ fn args_without_option(
         "--width",
         "--loop",
         "--each",
+        "--font",
     ]
     .iter()
     .any(|name| flag == *name);
@@ -116,6 +125,7 @@ fn args_without_option(
     for (key, value) in args.options {
         retry.extend([key.into(), value]);
     }
+    retry.extend(args.fonts.into_iter().flat_map(|path| ["--font".into(), path.into_os_string()]));
     retry.extend(args.switches.into_iter().map(OsString::from));
     if retry.is_empty() && index == 0 {
         return vec![OsString::from("--help")];
@@ -191,6 +201,9 @@ impl Args {
             if !omit.contains(&name.as_str()) && !matches!(name.as_str(), "--to" | "--out") {
                 argv.extend([name.into(), value.clone()]);
             }
+        }
+        if extension(input).eq_ignore_ascii_case("svg") {
+            argv.extend(self.fonts.iter().flat_map(|path| ["--font".into(), path.as_os_str().to_owned()]));
         }
         for name in ["--lossless", "--strip", "--srgb"] {
             if self.has(name) && !omit.contains(&name) {
@@ -287,6 +300,13 @@ fn convert(args: &Args) -> Result<u8> {
         let (input, output) = args.pair()?;
         vec![(input, output.to_owned())]
     };
+    if !args.fonts.is_empty() && !jobs.iter().any(|(input, _)| extension(input).eq_ignore_ascii_case("svg")) {
+        return Err("--font requires SVG input".into());
+    }
+    #[cfg(feature = "image-svg")]
+    if args.fonts.len() > av::svg::MAX_FONT_FILES {
+        return Err(format!("SVG accepts at most {} font files", av::svg::MAX_FONT_FILES).into());
+    }
 
     for (input, output) in &jobs {
         if max.is_some() && size.is_some() {
@@ -322,6 +342,7 @@ fn convert(args: &Args) -> Result<u8> {
                     "gif",
                     &Args {
                         files: vec![input.to_path_buf(), output.clone()],
+                        fonts: Vec::new(),
                         options: Default::default(),
                         switches: args.switches.clone(),
                     },
@@ -402,6 +423,12 @@ fn convert(args: &Args) -> Result<u8> {
     if args.has("--dry-run") {
         return receipt(json!({"published":false, "jobs":jobs}));
     }
+    #[cfg(feature = "image-svg")]
+    let text = if args.fonts.is_empty() {
+        av::svg::Text::Refuse
+    } else {
+        av::svg::Text::Fonts(av::svg::Fonts::load(&args.fonts)?)
+    };
     if let Some((_, dir)) = batch {
         fs::create_dir_all(dir)?;
     }
@@ -414,7 +441,7 @@ fn convert(args: &Args) -> Result<u8> {
         } else {
             #[cfg(feature = "image-svg")]
             {
-                let svg = av::svg::Svg::read(fs::File::open(input)?)?;
+                let svg = av::svg::Svg::read_with_text(fs::File::open(input)?, text.clone())?;
                 let (w, h) = svg.size();
                 let target = size
                     .or_else(|| max.map(|cap| still::fit(w, h, cap)))

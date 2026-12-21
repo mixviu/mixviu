@@ -57,11 +57,22 @@ the image track only. Set `--loop 0` to repeat a GIF indefinitely.
 
 SVG conversion uses the document's width and height by default, with the
 viewBox supplying missing dimensions. The default `image-svg` feature enables
-SVG input. Convert text to paths and embed any referenced images before
-rasterising an SVG.
+SVG input. Embed referenced images before rasterising an SVG.
 
-To rasterise a 4K wallpaper, run
-`av convert wallpaper.svg wallpaper.avif --size 3840x2160`.
+SVG text requires explicit local font files. Repeat `--font FILE` for each
+file, up to eight files of 32 MiB each. av never reads system fonts or
+fontconfig. Name a family provided by the supplied files in the SVG.
+SVG font URLs, embedded fonts and `@font-face` are refused. Without font
+files, convert the text to paths before rasterising the SVG.
+
+To rasterise a 4K wallpaper with Inter, run
+`av convert wallpaper.svg wallpaper.avif --size 3840x2160 --font /path/Inter.ttf`.
+
+`av render timeline.json --out clip.webm --font /path/Inter.ttf` supplies
+the default fonts for all SVG stills. A still can supply its own list with
+`{"still":"logo.svg","fonts":["fonts/Inter.ttf"],"at_s":0,"duration_s":2}`.
+Those font paths are relative to the timeline directory and must resolve
+inside it.
 
 `av frames` and `av thumbs` publish numbered PNGs in batches of 64, with a
 final batch for any remaining frames. If decoding, encoding or publication

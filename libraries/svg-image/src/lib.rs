@@ -2,6 +2,10 @@
 //! The bounded, self-contained SVG profile used by viu and av.
 
 mod raster;
+#[cfg(feature = "text")]
+mod text;
+#[cfg(feature = "text")]
+pub use text::{Fonts, MAX_FONT_FILES};
 
 use resvg::{tiny_skia, usvg, usvg::roxmltree};
 use std::{io::Read, sync::Mutex};
@@ -19,8 +23,11 @@ pub struct Svg {
     pub has_text: bool,
 }
 
+#[derive(Clone)]
 pub enum Text {
     Refuse,
+    #[cfg(feature = "text")]
+    Fonts(Fonts),
     Ignore,
 }
 
@@ -45,7 +52,7 @@ fn references(s: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_xml(doc: &roxmltree::Document<'_>, text: Text) -> Result<bool, String> {
+fn validate_xml(doc: &roxmltree::Document<'_>, text: &Text) -> Result<bool, String> {
     let mut count = 0;
     let mut has_text = false;
     for node in doc.descendants() {
@@ -60,8 +67,7 @@ fn validate_xml(doc: &roxmltree::Document<'_>, text: Text) -> Result<bool, Strin
             match node.tag_name().name() {
                 "text" if matches!(text, Text::Refuse) => {
                     return Err(
-                        "SVG text is unsupported. To export it, convert text to paths first."
-                            .into(),
+                        "SVG text needs explicit font files. Supply --font (e.g. av convert in.svg out.avif --font /path/Inter.ttf), or convert text to paths first.".into(),
                     );
                 }
                 "text" => has_text = true,
@@ -112,12 +118,16 @@ pub fn check_size((width, height): (u32, u32)) -> Result<(), String> {
 
 impl Svg {
     pub fn read(reader: impl Read) -> Result<Self, String> {
+        Self::read_with_text(reader, Text::Refuse)
+    }
+
+    pub fn read_with_text(reader: impl Read, text: Text) -> Result<Self, String> {
         let mut bytes = Vec::new();
         reader
             .take(MAX_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
-        Self::parse(&bytes, Text::Refuse, |_| Ok(()))
+        Self::parse(&bytes, text, |_| Ok(()))
     }
 
     /// Parse under the shared profile. A caller may also validate the raster
@@ -135,7 +145,7 @@ impl Svg {
             roxmltree::Error::DtdDetected => "SVG DTD/entities are refused".into(),
             e => format!("SVG XML: {e}"),
         })?;
-        let has_text = validate_xml(&doc, text)?;
+        let has_text = validate_xml(&doc, &text)?;
 
         let budget = Mutex::new(Ok(0u64));
         let options = usvg::Options {
@@ -165,8 +175,22 @@ impl Svg {
             },
             ..Default::default()
         };
+        #[cfg(feature = "text")]
+        let font_error = Mutex::new(None);
+        #[cfg(feature = "text")]
+        let options = match &text {
+            Text::Fonts(fonts) => {
+                text::validate(&doc)?;
+                fonts.configure(options, &font_error)
+            }
+            _ => options,
+        };
         let tree = usvg::Tree::from_xmltree(&doc, &options);
         drop(options);
+        #[cfg(feature = "text")]
+        if let Some(error) = font_error.into_inner().map_err(|e| e.to_string())? {
+            return Err(error);
+        }
         budget.into_inner().map_err(|e| e.to_string())??;
         let tree = tree.map_err(|e| match e {
             usvg::Error::InvalidSize => {
@@ -174,6 +198,10 @@ impl Svg {
             }
             e => format!("SVG: {e}"),
         })?;
+        #[cfg(feature = "text")]
+        if matches!(text, Text::Fonts(_)) {
+            text::check_glyphs(tree.root())?;
+        }
         Ok(Self { tree, has_text })
     }
 
