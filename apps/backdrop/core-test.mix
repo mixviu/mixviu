@@ -20,7 +20,45 @@ $off=$c.settings_document({"wallpaper.slideshow.enabled":true,"wallpaper.slidesh
 if $off.default.image!="/tmp/one.png" then raise("SLIDESHOW_NO_FOLDER","A slideshow without a folder falls back to the image") end
 -- settings.get values carry nulls for unset keys: nothing chosen is empty,
 -- and a null per-output image is not an output.
-$none=$c.settings_document({"wallpaper.image":nil,"wallpaper.color":nil,"wallpaper.slideshow.enabled":false,"wallpaper.same_on_all":false,"wallpaper.outputs.HDMI-A-1.image":nil})
+$none=$c.settings_document({"wallpaper.image":nil,"wallpaper.color":nil,"wallpaper.slideshow.enabled":false,"wallpaper.same_on_all":false,"wallpaper.outputs.HDMI-A-1.image":nil},"/nonexistent-wallpaper-bundle")
 if not $c.settings_empty($none) then raise("EMPTY","Unset wallpaper settings must be empty: "..json_encode($none)) end
 if $c.settings_empty($d) then raise("NOT_EMPTY","A chosen image is not empty") end
 print("backdrop: RGB, gradient, six refusals, per-output, slideshow and empty settings projection pass")
+
+$media=require("../../share/scenes/lib/wallpaper-media.mix")
+$engine=require("engine.mix")
+$project=require("projection.mix")
+$schedule=require("schedule.mix")
+$tmp=trim(run_argv_must(["mktemp","-d"]))
+try
+  $plain=$project.model($engine.fresh(),0).values.root
+  if not $plain.theme or $plain.phase!="none" or not $c.settings_empty($c.settings_document({},$tmp)) then raise("DEFAULT","Absent welcome must show the plain theme colour") end
+  mkdir(path_join($tmp,"mixart"))
+  $welcome=path_join($tmp,"mixart/welcome-ailien.avif")
+  write_file($welcome,"fixture")
+  if $c.settings_document({},$tmp).default.image!=$welcome then raise("DEFAULT","Unset wallpaper must resolve to the bundled still") end
+  if $c.settings_document({"wallpaper.color":"#123456"},$tmp).default.colour!="#123456" then raise("DEFAULT","An explicit colour must win over the welcome still") end
+
+  $video=path_join($tmp,"clip.webm")
+  $poster=path_join($tmp,"clip.avif")
+  write_file($video,"fixture")
+  if $media.still($video)!=nil then raise("POSTER","Posterless video resolved to an image") end
+  $doc=$c.settings_document({"wallpaper.image":$video,"wallpaper.color":"#123456"},$tmp)
+  $s=$engine.stage($engine.fresh(),$doc,{op:"settings"})
+  $s.pending.jobs=[]
+  $s=$engine.received($s,$s.pending.revision,{kind:"load",path:$video,image:nil})
+  $s=$engine.apply($s,0)
+  $root=$project.model($s,0).values.root
+  if $root.phase!="none" or not deep_eq($root.colour,[18,52,86]) then raise("POSTER","Posterless video must show its fallback colour") end
+  write_file($poster,"fixture")
+  if $media.still($video)!=$poster then raise("POSTER","Video sidecar not found") end
+
+  $items=[$video,$welcome,$poster]
+  $doc=$c.settings_document({"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.images":$items,"wallpaper.slideshow.folder":$tmp},$tmp)
+  $slides=require("document.mix").document($doc).default.slideshow
+  $order=$schedule.schedule($slides.images,$slides.interval_s,false,0)
+  if $schedule.current($order)!=$video or $schedule.current($schedule.advance($order,600))!=$welcome then raise("ORDER","Explicit slideshow order was lost") end
+finally
+  remove_dir($tmp)
+end
+print("backdrop: welcome default, video posters and ordered slides pass")

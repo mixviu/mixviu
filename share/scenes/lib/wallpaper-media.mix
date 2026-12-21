@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn system_folder($prefix=env("MIX_PREFIX","/opt/mix"))
+  return path_join($prefix,"share/wallpapers")
+end
+fn personal_folder()
+  $data=env("XDG_DATA_HOME","")
+  $base=if starts_with($data,"/") then $data else path_join(env("HOME"),".local/share") end
+  return path_join($base,"wallpapers")
+end
+fn extension($path)
+  $name=basename($path)
+  $parts=split($name,".")
+  return if len($parts)>1 then lower($parts[len($parts)-1]) else "" end
+end
+fn stem($path)
+  $parts=split(basename($path),".")
+  return join(slice($parts,0,len($parts)-1),".")
+end
+fn supported($path)
+  return type($path)=="string" and contains(["avif","jpg","jpeg","png","webp","webm"],extension($path))
+end
+fn video($path)
+  return $path!=nil and extension($path)=="webm"
+end
+fn still($path)
+  if not video($path) then return $path end
+  for $ext in [".avif",".png",".jpg",".jpeg"]
+    $candidate=path_join(dirname($path),stem($path)..$ext)
+    if is_file($candidate) then return $candidate end
+  end
+  return nil
+end
+fn welcome($root)
+  -- Switch to the WebM when backdrop can play wallpaper videos.
+  $path=path_join($root,"mixart/welcome-ailien.avif")
+  return if is_file($path) then $path else nil end
+end

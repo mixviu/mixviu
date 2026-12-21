@@ -68,7 +68,7 @@ fn advance($state,$keys,$owed,$now)
 end
 fn received($state,$revision,$answer)
   if $state.pending==nil or $state.pending.revision!=$revision then return $state end
-  $state.pending.images[$answer.path]=$answer.image
+  if $answer.image!=nil then $state.pending.images[$answer.path]=$answer.image end
   if $answer.kind=="resolve" then $state.pending.schedules[$answer.key]=$answer.schedule end
   return $state
 end

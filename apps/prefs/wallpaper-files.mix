@@ -1,0 +1,155 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$media=require("../../share/scenes/lib/wallpaper-media.mix")
+
+fn local_path($path)
+  return type($path)=="string" and starts_with($path,"/") and byte_length($path)<=4096 and not re_match($path,"[[:cntrl:]]")
+end
+
+fn refusal($path)
+  if not local_path($path) then return {message:"Choose an absolute local wallpaper path"} end
+  if $media.supported($path) then return nil end
+  $in=shell_quote($path)
+  $out=shell_quote($path..".av1.webm")
+  $frame="av frame "..$in.." "..shell_quote($path..".avif").." --at 0"
+  $mp4=$media.extension($path)=="mp4"
+  $reason=if $mp4 then "MP4 video is not a wallpaper format. Use external ffmpeg for AV1/Opus WebM or av frame for a still from a supported MP4." else "Wallpapers use AVIF, JPEG, PNG, WebP or AV1/Opus WebM. av convert accepts supported image inputs. For other video, use external ffmpeg." end
+  $command=if $mp4 then "ffmpeg -i "..$in.." -c:v libaom-av1 -c:a libopus "..$out.." && av probe "..$out.." --json" else "av convert "..$in.." "..shell_quote($path..".avif") end
+  return {message:$reason,hint:{reason:$reason,command:$command,still:if $mp4 then $frame else nil end}}
+end
+
+fn check_media($path)
+  $bad=refusal($path)
+  if $bad!=nil then
+    $hint=$bad.hint
+    $message=$bad.message
+    if $hint!=nil then $message=$message.." Try: "..$hint.command end
+    if $hint.still!=nil then $message=$message.." Still: "..$hint.still end
+    raise("WALLPAPER_MEDIA",$message,{hint:$hint})
+  end
+end
+
+fn copy_items($root,$paths)
+  for $path in $paths
+    check_media($path)
+    if not is_file($path) then raise("WALLPAPER_FILE","Wallpaper is missing: "..$path) end
+  end
+  if len($paths)==0 then return [] end
+  mkdir($root,{parents:true})
+  $requested=$root
+  $root=realpath($root)
+  $lock=path_join($root,".mixviu-wallpapers.lock")
+  if not flock($lock,{wait:3}) then raise("BUSY","The personal wallpaper folder is in use") end
+  try
+    $saved=[]
+    $hashes={}
+    for $entry in sort(ls($root))
+      $path=path_join($root,$entry)
+      if $media.supported($path) and stat($path,{follow_symlinks:false}).is_file then
+        $digest=hash_file($path,"sha256")
+        if $hashes[$digest]==nil then $hashes[$digest]=$path end
+      end
+    end
+    $dir=dir_open($root)
+    try
+      for $src in $paths
+        $digest=hash_file($src,"sha256")
+        $dest=$hashes[$digest]
+        if $dest==nil then
+          $name=basename($src)
+          $stem=$media.stem($src)
+          $ext=$media.extension($src)
+          $ordinal=2
+          while exists(path_join($root,$name),{follow_symlinks:false})
+            $name=$stem.."-"..to_string($ordinal).."."..$ext
+            $ordinal=$ordinal+1
+          end
+          $part=".wallpaper-"..uuid()
+          $tmp=path_join($root,$part)
+          try
+            copy($src,$tmp)
+            if hash_file($tmp,"sha256")!=$digest then raise("WALLPAPER_FILE","Wallpaper changed during copy: "..$src) end
+            dir_rename($dir,$part,$name)
+          finally
+            remove($tmp)
+          end
+          $dest=path_join($root,$name)
+          $hashes[$digest]=$dest
+        end
+        push($saved,path_join($requested,basename($dest)))
+      end
+    finally
+      dir_close($dir)
+    end
+    return $saved
+  finally
+    funlock($lock)
+  end
+end
+
+fn removable($root,$path)
+  if not local_path($path) or not $media.supported($path) or not starts_with($path,$root.."/") then return false end
+  try
+    $resolved=realpath($root)
+    return (realpath(dirname($path))== $resolved or starts_with(realpath(dirname($path)),$resolved.."/")) and stat($path,{follow_symlinks:false}).is_file
+  catch $message
+    return false
+  end
+end
+
+fn wallpaper_keys($values)
+  return filter(keys($values),fn($key)=$key=="wallpaper.image" or (starts_with($key,"wallpaper.outputs.") and ends_with($key,".image")))
+end
+
+fn adopt($root,$system,$values)
+  $adopted={};$missing=[];$changes={};$reset=[]
+  $legacy=$values["wallpaper.custom_images"] ?? []
+  $present=[]
+  for $path in $legacy
+    if is_file($path) then
+      push($present,$path)
+    else
+      push($missing,$path)
+      $adopted[$path]=$media.welcome($system)
+    end
+  end
+  $copies=copy_items($root,$present)
+  for $i=0 to len($copies)-1 $adopted[$present[$i]]=$copies[$i] end
+  if len($legacy)>0 then push($reset,"wallpaper.custom_images") end
+
+  $photo_dir=path_join($system,"photos")
+  for $key in wallpaper_keys($values)
+    $path=$values[$key]
+    if $path==nil then continue end
+    $replacement=adopt_path($root,$system,$photo_dir,$adopted,$path)
+    if $replacement==nil then push($reset,$key)
+    elif $replacement!=$path then $changes[$key]=$replacement end
+  end
+  $old=$values["wallpaper.slideshow.images"] ?? []
+  $items=[]
+  for $path in $old
+    $replacement=adopt_path($root,$system,$photo_dir,$adopted,$path)
+    if $replacement!=nil and not contains($items,$replacement) then push($items,$replacement) end
+  end
+  if not deep_eq($items,$old) then
+    $changes["wallpaper.slideshow.images"]=$items
+    if len($items)==0 and $values["wallpaper.slideshow.folder"]==nil and $values["wallpaper.slideshow.enabled"] then $changes["wallpaper.slideshow.enabled"]=false end
+  end
+  if $values["wallpaper.slideshow.folder"]==$photo_dir then
+    push($reset,"wallpaper.slideshow.folder")
+    if len($items)==0 then
+      $changes["wallpaper.slideshow.enabled"]=false
+      if $values["wallpaper.slideshow.enabled"] and $values["wallpaper.image"]==nil and $media.welcome($system)!=nil then $changes["wallpaper.image"]=$media.welcome($system) end
+    end
+  end
+  return {changes:$changes,reset:$reset,missing:$missing}
+end
+
+fn adopt_path($root,$system,$photo_dir,$adopted,$path)
+  if dirname($path)==$photo_dir then
+    $personal=path_join($root,basename($path))
+    if is_file($personal) then return $personal end
+    if is_file($path) then return copy_items($root,[$path])[0] end
+    return $media.welcome($system)
+  end
+  return if has_key($adopted,$path) then $adopted[$path] else $path end
+end

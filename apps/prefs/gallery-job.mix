@@ -3,10 +3,12 @@
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Bounded traversal is application policy; byte-preserving directory and
 -- metadata operations use the shared native file primitives on this worker.
+$media=require("../../share/scenes/lib/wallpaper-media.mix")
 on job.run
   try
     $root=$event.args.folder
     if not starts_with($root,"/") then raise("PATH","Wallpaper folder must be absolute") end
+    if $event.args.optional and not exists($root) then reply(0,json_encode({images:[],truncated:false}));return end
     $canonical=viu_files("canonical",{path:$root})
     $folders=[{path:$root,depth:0}];$queued=1;$images=[];$truncated=false
     while len($folders)>0 and len($images)<500
@@ -32,7 +34,7 @@ on job.run
               $file=starts_with($real,$canonical.."/") and viu_files("stat",{path:$real}).is_file
             catch $message $file=false end
           end
-          if $file and contains(["png","jpg","jpeg","webp","avif"],lower(split($entry.name,".")[len(split($entry.name,"."))-1])) then
+          if $file and $media.supported($entry.name) then
             push($images,$entry.path)
             if len($images)==500 then $truncated=true;break end
           end

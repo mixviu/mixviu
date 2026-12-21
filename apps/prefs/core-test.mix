@@ -140,3 +140,55 @@ $unloaded=$c.initial("example")
 $unloaded.values["appearance.mode"]="dark"
 if $c.framed($unloaded).theme_values["appearance.mode"]!="dark" then raise("MODE","Use the snapshot before describe loads") end
 print("prefs appearance: mode selection and palette inputs share every model update")
+
+$wall_files=require("wallpaper-files.mix")
+$wall_gallery=require("gallery.mix")
+$wall_media=require("../../share/scenes/lib/wallpaper-media.mix")
+$wall_tmp=trim(run_argv_must(["mktemp","-d"]))
+try
+  $personal=path_join($wall_tmp,"personal")
+  $bundle=path_join($wall_tmp,"bundle")
+  mkdir(path_join($bundle,"mixart"),{parents:true})
+  $welcome=path_join($bundle,"mixart/welcome-ailien.avif")
+  write_file($welcome,"welcome")
+  $first=path_join($wall_tmp,"A.jpg")
+  mkdir(path_join($wall_tmp,"other"))
+  $clash=path_join($wall_tmp,"other/A.jpg")
+  $duplicate=path_join($wall_tmp,"copy.jpg")
+  write_file($first,"first")
+  write_file($clash,"second")
+  write_file($duplicate,"first")
+  $saved=$wall_files.copy_items($personal,[$first,$clash,$duplicate])
+  if not deep_eq($saved,[path_join($personal,"A.jpg"),path_join($personal,"A-2.jpg"),path_join($personal,"A.jpg")]) then raise("COPY","Expected copy-on-add, suffix and hash dedupe") end
+  if read_file($saved[1])!="second" or read_file($clash)!="second" then raise("COPY","Copy changed bytes or source") end
+
+  $old_photo=path_join($bundle,"photos/Photo.jpg")
+  $gone=path_join($bundle,"photos/Gone.jpg")
+  $personal_photo=path_join($personal,"Photo.jpg")
+  write_file($personal_photo,"personal photo")
+  $missing=path_join($wall_tmp,"missing.jpg")
+  $old={"wallpaper.custom_images":[$first,$missing],"wallpaper.image":$first,"wallpaper.outputs.DP-1.image":$old_photo,"wallpaper.outputs.DP-2.image":$gone}
+  $adopted=$wall_files.adopt($personal,$bundle,$old)
+  if $adopted.changes["wallpaper.image"]!=$saved[0] or $adopted.changes["wallpaper.outputs.DP-1.image"]!=$personal_photo or $adopted.changes["wallpaper.outputs.DP-2.image"]!=$welcome then raise("ADOPT","Legacy image and both bundle photo branches must be repointed") end
+  if not deep_eq($adopted.reset,["wallpaper.custom_images"]) or not deep_eq($adopted.missing,[$missing]) then raise("ADOPT","Expected deprecated key reset and missing file receipt") end
+  $before=sort(ls($personal))
+  $interrupted=$wall_files.adopt($personal,$bundle,$old)
+  if not deep_eq($adopted,$interrupted) or not deep_eq($before,sort(ls($personal))) then raise("ADOPT","A retry before apply must reuse the same copies") end
+  $updated=delete(merge($old,$adopted.changes),"wallpaper.custom_images")
+  $again=$wall_files.adopt($personal,$bundle,$updated)
+  if len(keys($again.changes))+len($again.reset)+len($again.missing)!=0 or not deep_eq($before,sort(ls($personal))) then raise("ADOPT","A committed adoption must be a no-op on the next run") end
+
+  $mp4=$wall_files.refusal(path_join($wall_tmp,"My clip.mp4"))
+  if not contains($mp4.hint.command,"My clip.mp4.av1.webm") or not starts_with($mp4.hint.still,"av frame ") then raise("MP4","Expected copyable conversion and frame hints") end
+  $wall_state=$c.initial("desktop")
+  $wall_state.gallery.system=$bundle
+  $wall_state.gallery.personal=$personal
+  $view=$wall_gallery.view($wall_state)
+  if $view.groups[0].label!="MixViu" or $view.groups[1].label!="Yours" or $view.default!=$welcome then raise("GALLERY","Expected bundled and personal groups and welcome default") end
+  $webm=path_join($personal,"clip.webm")
+  $plan=$wall_gallery.action($wall_state,"slide",{path:$webm,checked:true})
+  if not deep_eq($plan.changes["wallpaper.slideshow.images"],[$webm]) or not $wall_media.supported($webm) then raise("SLIDES","Expected a selectable WebM") end
+finally
+  remove_dir($wall_tmp)
+end
+print("prefs: personal wallpaper copies, adoption retries, groups and MP4 hints pass")

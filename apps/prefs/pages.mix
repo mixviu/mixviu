@@ -5,6 +5,8 @@ $n=require("navigation.mix")
 $look=require("look.mix")
 $custom=require("custom.mix")
 $gallery=require("gallery.mix")
+$media=require("../../share/scenes/lib/wallpaper-media.mix")
+$wallpaper_files=require("wallpaper-files.mix")
 $panel=require("panel.mix")
 $catalog=require("catalog.mix")
 fn page_definition($s,$id)
@@ -224,7 +226,7 @@ fn browser_row($s,$p,$r)
     $v.add_label=$n.text_for("list-add");$v.added_label=$n.text_for("list-added");$v.empty_label=$n.text_for("list-empty")
   elif contains(["drawer","link","page"],$kind) then $v.kind="link"
   elif $kind=="reset" then $v.kind="button" end
-  if $kind=="preview" then $v.kind="media-preview";$v.path=$gallery.shown_image($s);$v.colour=stored($s,$c.colour);$v.fit=stored($s,$c.fit) ?? "fill" end
+  if $kind=="preview" then $v.kind="media-preview";$v.path=$media.still($gallery.shown_image($s));$v.colour=stored($s,$c.colour);$v.fit=stored($s,$c.fit) ?? "fill" end
   if $kind=="outputs" then
     $v.kind="display-picker";$v.inline=true;$v.title="";$v.value=$gallery.output($s)
     $v.all=stored($s,$c.all) ?? true;$v.all_label=$n.text_for("opt-all-displays")
@@ -246,20 +248,46 @@ end
 fn wallpaper_sections($s,$sections)
   $g=$gallery.view($s);$category=$g.category
   $sections[0].native_plain=true
-  $choices=[{value:{kind:"wallpapers"},label:$n.text_for("gallery-wallpapers")},{value:{kind:"colours"},label:$n.text_for("gallery-colours")}]
+  $choices=[{value:{kind:"wallpapers"},label:"MixViu"},{value:{kind:"personal"},label:"Yours"},{value:{kind:"colours"},label:$n.text_for("gallery-colours")}]
   $choices=concat($choices,map($g.recent,fn($folder)={value:{kind:"folder",folder:$folder},label:basename($folder)}))
-  $picker={id:"gallery.images",title:$n.text_for("gallery-add-image"),kind:"file-pick",blocked:nil,shown:$category.kind=="wallpapers",request:{mode:"open",multiple:true,title:$n.text_for("gallery-add-image"),accept_label:$n.text_for("gallery-choose-add"),current_folder:$g.folder ?? env("HOME"),filters:[{name:$n.text_for("gallery-images"),patterns:["*.png","*.jpg","*.jpeg","*.webp","*.avif"],mime_types:["image/png","image/jpeg","image/webp","image/avif"]}]}}
-  $tiles=if $category.kind=="colours" then map($g.colours,fn($v)={value:$v,label:$v,colour:$v,removable:contains($g.custom_colours,$v)}) else map($g.images,fn($v)={value:$v,label:basename($v),path:$v,removable:contains($g.custom_images,$v)}) end
+  $picker={id:"gallery.images",title:$n.text_for("gallery-add-image"),kind:"file-pick",blocked:nil,shown:contains(["wallpapers","personal"],$category.kind),request:{mode:"open",multiple:true,title:$n.text_for("gallery-add-image"),accept_label:$n.text_for("gallery-choose-add"),current_folder:$g.folder ?? env("HOME"),filters:[{name:$n.text_for("gallery-images"),patterns:["*.png","*.jpg","*.jpeg","*.webp","*.avif","*.webm"],mime_types:["image/png","image/jpeg","image/webp","image/avif","video/webm"]}]}}
+  $tiles=if $category.kind=="colours" then map($g.colours,fn($v)={value:$v,label:$v,colour:$v,removable:contains($g.custom_colours,$v)}) else map($g.images,fn($v)=wallpaper_tile($s,$v)) end
   $tilesrow={id:"gallery.pick",title:"",kind:"tiles",embedded:true,shown:true,blocked:nil,choices:$tiles,value:if $category.kind=="colours" then stored($s,"wallpaper.color") else $gallery.shown_image($s) end,remove_label:$n.text_for("remove")}
   $chooser={id:"gallery.choose",title:"",kind:"media-chooser",shown:true,blocked:nil,value:$category,categories:$choices,tiles:$tilesrow,
-    display_value:if $category.kind=="folder" then basename($category.folder) else $n.text_for(if $category.kind=="colours" then "gallery-colours" else "gallery-wallpapers" end) end,
+    display_value:if $category.kind=="folder" then basename($category.folder) elif $category.kind=="colours" then $n.text_for("gallery-colours") elif $category.kind=="personal" then "Yours" else "MixViu" end,
     category_label:$n.text_for("gallery-category"),recent_label:$n.text_for("gallery-recent"),folder_label:$n.text_for("gallery-open-folder"),
     add_label:if $category.kind=="folder" then "" else $n.text_for(if $category.kind=="colours" then "gallery-add-colour" else "gallery-add-image" end) end,
-    add_request:if $category.kind=="wallpapers" then $picker.request else nil end,
+    add_request:if $picker.shown then $picker.request else nil end,
     folder_request:{mode:"open",directory:true,title:$n.text_for("gallery-open-folder"),accept_label:$n.text_for("gallery-choose-open"),current_folder:$g.folder ?? env("HOME")},
     empty_label:$n.text_for(if $g.error!=nil then "gallery-unreadable" elif $g.reading then "gallery-reading" else "gallery-empty" end)}
-  $sections[2]={id:"choose",title:nil,native_plain:true,shown:true,rows:[$chooser,$tilesrow]}
+  $rows=[$chooser,$tilesrow]
+  if $category.kind!="colours" then
+    push($rows,{id:"gallery.slides",title:"",kind:"buttons",inline:true,shown:true,choices:[
+      {value:"items",label:$n.text_for("gallery-slide-items"),enabled:len($g.images)>0 or len($g.slides)>0},
+      {value:"folder",label:$n.text_for("gallery-slide-folder"),enabled:$g.folder!=nil and len($g.images)>0}]})
+    for $tile in $tiles
+      if $tile.path==nil then
+        push($rows,{id:"gallery.video."..to_string(len($rows)),title:"",kind:"buttons",inline:true,shown:true,choices:[{value:$tile.value,label:$tile.label}]})
+      end
+    end
+  end
+  if len($s.gallery.missing ?? [])>0 then
+    push($rows,{id:"gallery.missing",title:"",kind:"info",shown:true,value:$n.text_for("gallery-missing").." "..join($s.gallery.missing,", ")})
+  end
+  $sections[2]={id:"choose",title:nil,native_plain:true,shown:true,rows:$rows}
   return $sections
+end
+fn wallpaper_tile($s,$path)
+  return {value:$path,label:basename($path),path:$media.still($path),removable:$gallery.category($s).kind=="personal" and $wallpaper_files.removable($s.gallery.personal,$path)}
+end
+fn wallpaper_slide_rows($s)
+  $view=$gallery.view($s)
+  $paths=concat($view.slides,filter($view.images,fn($p)=not contains($view.slides,$p)))
+  $rows=[]
+  for $path in $paths
+    push($rows,{id:"gallery.slide."..to_string(len($rows)),title:basename($path),path:$path,kind:"toggle",inline:true,shown:true,value:contains($view.slides,$path)})
+  end
+  return $rows
 end
 fn search_groups($s)
   $hits=$n.search_view($s,$s.nav.query).hits;$out=[]
@@ -280,7 +308,9 @@ fn browser($s)
   $p=$look.page($s,$n.page($s.nav.page));$root=$p
   while $root.parent!=nil $root=$n.page($root.parent) end
   $drawer=nil
-  if $p.id=="wallpaper" and $s.nav.drawer=="gallery.colour" then
+  if $p.id=="wallpaper" and $s.nav.drawer=="gallery.slides" then
+    $drawer={title:$n.text_for("gallery-slide-items"),sections:[{id:"slides",plain:true,shown:true,rows:wallpaper_slide_rows($s)}]}
+  elif $p.id=="wallpaper" and $s.nav.drawer=="gallery.colour" then
     $drawer={title:$n.text_for("drawer-wallpaper-gallery"),scroll:false,sections:[{id:"add-colour",plain:true,shown:true,rows:[{id:"gallery.colour",title:"",kind:"colour-editor",shown:true,blocked:nil,submit_label:$n.text_for("gallery-add-colour"),hex_label:$n.text_for("colour-hex")}]}]}
   elif $s.nav.drawer!=nil then
     $ds=filter($p.drawers,fn($d)=$d.id==$s.nav.drawer)

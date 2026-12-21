@@ -15,6 +15,7 @@ $seat=require("agent-seat.mix")
 $email=require("email.mix")
 $software=require("software.mix")
 $gallery=require("gallery.mix")
+$wallpaper_files=require("wallpaper-files.mix")
 $bus_surface=json_parse(read_file(path_join(dirname(script_path()),"bus.json")))
 $state=$core.initial($app_args[0] ?? env("MIX_INSTANCE","desktop"))
 if $app_args[0]=="--page" then
@@ -73,9 +74,9 @@ fn start_prefs($s,$payload)
   if $rc!=0 then raise("JOB",to_string($result)) end
   return $s
 end
-fn refresh_prefs($s)
-  $s.needs_read=false
-  return start_prefs($s,{op:"read",binding:$s.binding,catalog:$s.catalog_all ?? $s.catalog,incarnation:$s.incarnation})
+fn refresh_prefs($s,$prefix=if $s.nav.page=="wallpaper" then "wallpaper" else nil end)
+  $s.needs_read=false;$s.wallpaper_refresh=false
+  return start_prefs($s,{op:"read",binding:$s.binding,catalog:$s.catalog_all ?? $s.catalog,incarnation:$s.incarnation,prefix:$prefix})
 end
 fn queued_prefs($s)
   $s=$writes.prune($s)
@@ -110,7 +111,15 @@ fn execute_prefs($s,$id,$params)
 end
 fn execute_direct($s,$id,$params)
   try
-    if $id=="appearance.set" then
+    if has_key($actions.gallery_actions,$id) then
+      if not $actions.enabled($s,$id) then raise("DISABLED",$nav.text_for("command-disabled")) end
+      $action=$actions.gallery_actions[$id]
+      $pages.check_params($params,keys($actions.direct_args[$id]),keys($actions.direct_args[$id]))
+      $value=if $action=="images" then $params.paths elif contains(["remove_image","pick_image"],$action) then $params.path else $params end
+      $s=gallery_action($s,$action,$value)
+      publish_prefs($s)
+      reply(0,json_encode({executed:$id,gallery:$gallery.view($s),dialog:$s.ui.dialog}))
+    elif $id=="appearance.set" then
       $blocked=$actions.appearance_blocked($s)
       if $blocked!=nil then
         if $s.look.current==nil then raise("NOT_READY",$blocked) end
@@ -127,7 +136,7 @@ fn execute_direct($s,$id,$params)
   catch $message,$error
     $code=$error.code
     if $id!="appearance.set" and ($code=="FAILED" or ($id=="set" and not contains(["ARGUMENT","DISABLED"],$code))) then $code="REFUSED" end
-    reply(10,json_encode({error_code:$code,message:$message,hint:$actions.execute_hint($s,$id)}))
+    reply(10,json_encode({error_code:$code,message:$message,hint:$error.details.hint ?? $actions.execute_hint($s,$id)}))
   end
   return $s
 end
@@ -150,7 +159,7 @@ fn execute_origin($s,$id,$params,$origin)
   elif $id=="view.refresh" then
     if $s.ui.section=="software" then $s=release_request($s,"releases.list",{})
     else
-      if $s.nav.page=="wallpaper" then $s.gallery.scanned=nil;$s=scan_gallery($s) end
+      if $s.nav.page=="wallpaper" then $s.gallery.results={};$s=scan_gallery($s) end
       if $s.nav.page=="email" then $s=query_email($s) end
       $s=hint_prefs($s)
     end
@@ -221,7 +230,32 @@ fn queue_keys($s,$changes)
   $s.queue_changes=merge($s.queue_changes,$changes)
   return queued_prefs($s)
 end
+fn gallery_effect($s,$op,$args)
+  if $s.gallery.effect!=nil then raise("BUSY","A wallpaper operation is active") end
+  $owner=viu_token()
+  $path=path_join(dirname(script_path()),"wallpaper-job.mix")
+  $body=merge($args,{op:$op,personal:$s.gallery.personal,system:$s.gallery.system,binding:$s.binding,token:$owner})
+  send "viu-local" "jobs.start" id="prefs-wallpaper" owner=$owner path=$path source=read_file($path) command="job.run" args=$body
+  if $rc!=0 then raise("JOB","Wallpaper operation could not start") end
+  $s.gallery.effect={token:$owner,op:$op}
+  return $s
+end
 fn gallery_action($s,$action,$value)
+  if $s.ui.dialog!=nil or $s.quitting then raise("BUSY",$nav.text_for("busy")) end
+  if $action=="images" then
+    if type($value)!="list" or len($value)==0 or len($value)>64 then raise("ARGUMENT","Choose 1 to 64 wallpaper files") end
+    for $path in $value $wallpaper_files.check_media($path) end
+    return gallery_effect($s,"add",{paths:$value})
+  end
+  if $action=="remove_image" then
+    if not $wallpaper_files.removable($s.gallery.personal,$value) then raise("WALLPAPER_FILE","Choose a file in Your wallpapers") end
+    $s.ui.dialog={remove_wallpaper:$value}
+    return $s
+  end
+  if $action=="adopt" then
+    $s.gallery.adopt_pending=false
+    return gallery_effect($s,"adopt",{})
+  end
   $plan=$gallery.action($s,$action,$value);$s=$plan.state
   if len(keys($plan.changes))>0 then $s=queue_keys($s,$plan.changes) end
   return scan_gallery($s)
@@ -237,21 +271,42 @@ fn sound_request($s,$request)
 end
 fn enter_page($s)
   if $s.nav.page=="panel" then $s=$panel.refresh($s) end
-  if $s.nav.page=="wallpaper" then
-    if not ($s.gallery.entered ?? false) and ($s.gallery.error!=nil or monotonic()-($s.gallery.scanned_at ?? 0)>=60) then $s.gallery.scanned=nil end
-    $s.gallery.entered=true;$s=scan_gallery($s)
-  else $s.gallery.entered=false end
+  $s=wallpaper_page($s)
   if $s.nav.page=="email" and not ($s.email.queried ?? false) then $s.email.queried=true;$s=query_email($s)
   elif $s.nav.page!="email" then $s.email.queried=false end
   return $s
 end
+fn wallpaper_page($s)
+  if $s.nav.page!="wallpaper" then
+    if $s.gallery.entered then $s.needs_read=true end
+    $s.gallery.entered=false
+    return $s
+  end
+  if not $s.gallery.entered then
+    $s.gallery.entered=true
+    $s.gallery.adopt_pending=true
+    $s.gallery.results={}
+    $s=scan_gallery($s)
+  end
+  if $s.gallery.adopt_pending and $s.connected and $s.revision!=nil and not $s.busy and $s.gallery.effect==nil and $s.ui.dialog==nil and not $s.quitting then
+    $s=gallery_action($s,"adopt",{})
+  end
+  return $s
+end
 fn scan_gallery($s)
-  $folder=$gallery.folder($s)
-  if $folder==nil or $s.quitting or $s.gallery.scanning!=nil or $s.gallery.scanned==$folder then return $s end
+  if $s.quitting or $s.gallery.scanning!=nil or $s.nav.page!="wallpaper" then return $s end
+  $folders=[$s.gallery.personal,$s.gallery.system]
+  $selected=$gallery.folder($s)
+  if $selected!=nil and not contains($folders,$selected) then push($folders,$selected) end
+  $folder=filter($folders,fn($p)=$s.gallery.results[$p]==nil)[0]
+  if $folder==nil then return $s end
   $s.gallery.serial=$s.gallery.serial+1;$s.gallery.scanning={owner:$s.gallery.serial,folder:$folder}
   $path=path_join(dirname(script_path()),"gallery-job.mix")
-  send "viu-local" "jobs.start" id="prefs-gallery" owner=$s.gallery.serial path=$path source=read_file($path) command="job.run" args={folder:$folder}
-  if $rc!=0 then $s.gallery.scanning=nil;$s.gallery.error="Folder scan could not start" end
+  send "viu-local" "jobs.start" id="prefs-gallery" owner=$s.gallery.serial path=$path source=read_file($path) command="job.run" args={folder:$folder,optional:contains([$s.gallery.personal,$s.gallery.system],$folder)}
+  if $rc!=0 then
+    $s.gallery.scanning=nil
+    $s.gallery.results[$folder]={images:[],error:"Folder scan could not start"}
+  end
   return $s
 end
 fn confirm_dialog($s,$answer)
@@ -264,6 +319,7 @@ fn confirm_dialog($s,$answer)
   if $d=="reset_email" then
     for $k in $s.catalog if starts_with($k.path,"email.") then $s.queue_changes[$k.path]=nil end end
     $s.email.added=nil;$s=queued_prefs($s)
+  elif $d.remove_wallpaper!=nil then $s=gallery_effect($s,"remove",{path:$d.remove_wallpaper})
   elif $d.remove!=nil then $s=release_request($s,"releases.remove",{app:$d.remove})
   elif $d.remove_account!=nil then
     if $s.email.service=="absent" then $removed=$email.removal($s,$d.remove_account);$s=apply_email($s,{op:"remove",id:$d.remove_account});$s.email.removed=$removed
@@ -272,6 +328,7 @@ fn confirm_dialog($s,$answer)
   return $s
 end
 fn set_prefs($s,$key,$value,$page=nil)
+  if $value!=nil and ($key=="wallpaper.image" or (starts_with($key,"wallpaper.outputs.") and ends_with($key,".image"))) then $wallpaper_files.check_media($value) end
   $admission=$s
   -- Stored writes queue while busy; synchronous scene commands cannot queue.
   if not $panel.supports($key) then $admission.busy=false end
@@ -331,10 +388,8 @@ on viu.tick
     send "viu-local" "jobs.start" id="prefs-catalogues" owner=1 path=$path source=read_file($path) command="job.run" args={}
     if $rc==0 then $state.catalogue_started=true end
   end
-  if $state.nav.page=="wallpaper" then
-    if not ($state.gallery.entered ?? false) and ($state.gallery.error!=nil or monotonic()-($state.gallery.scanned_at ?? 0)>=60) then $state.gallery.scanned=nil end
-    $state.gallery.entered=true;$state=scan_gallery($state)
-  else $state.gallery.entered=false end
+  $state=wallpaper_page($state)
+  if $state.wallpaper_refresh and not $state.busy and not $state.needs_read then $state=refresh_prefs($state,"wallpaper") end
   if $state.nav.page=="email" and not ($state.email.queried ?? false) then $state.email.queried=true;$state=query_email($state)
   elif $state.nav.page!="email" then $state.email.queried=false end
   if not $state.busy and $state.needs_read then $state=refresh_prefs($state);publish_prefs($state) end
@@ -520,12 +575,34 @@ on viu.job.completed
     else $state.status=$d.body.message ?? "Installed catalogues could not be read";$state.failed=true end
     publish_prefs($state);return
   end
+  if $d.tag.id=="prefs-wallpaper" then
+    $effect=$state.gallery.effect
+    if $effect!=nil and $effect.token==$d.tag.owner then
+      $state.gallery.effect=nil
+      if $effect.op!="adopt" or ($d.body.changed ?? false) then
+        $state.gallery.results=delete($state.gallery.results,$state.gallery.personal)
+      end
+      if $d.rc!=0 then
+        $state.status=$d.body.message ?? "Wallpaper operation failed";$state.failed=true
+      elif $effect.op=="add" then
+        $state.gallery.category={kind:"personal"}
+        $state=queue_keys($state,$gallery.writes($state,"wallpaper.image",$d.body.paths[0]))
+      elif $effect.op=="remove" then
+        $state=queue_keys($state,$gallery.removed($state,$d.body.path))
+      else
+        $state.gallery.missing=$d.body.missing
+        if $d.body.changed then $state.wallpaper_refresh=true end
+      end
+      $state=scan_gallery($state)
+      publish_prefs($state)
+    end
+    return
+  end
   if $d.tag.id=="prefs-gallery" then
     $scan=$state.gallery.scanning
     if $scan!=nil and $d.tag.owner==$scan.owner then
-      $state.gallery.scanning=nil;$state.gallery.scanned=$scan.folder;$state.gallery.scanned_at=monotonic()
-      $state.gallery.images=if $d.rc==0 then $d.body.images else [] end
-      $state.gallery.truncated=$d.body.truncated ?? false;$state.gallery.error=if $d.rc==0 then nil else $d.body.message end
+      $state.gallery.scanning=nil
+      $state.gallery.results[$scan.folder]=if $d.rc==0 then $d.body else {images:[],error:$d.body.message} end
       $state=scan_gallery($state);publish_prefs($state)
     end
     return
@@ -604,11 +681,19 @@ on viu.job.completed
       if type($b.catalog.keys)!="list" or len($b.catalog.keys)>2048 or type($b.read.values)!="map" or type($b.read.revision)!="string" or not re_match($b.read.revision,"^(0|[1-9][0-9]*)$") or type($b.read.incarnation)!="string" then raise("REPLY","Malformed or oversized settings reply") end
       $state.catalog=filter($b.catalog.keys,fn($k)=not contains($k.path,"<"))
       $state.catalog_all=$b.catalog.keys
-      $state.values=$b.read.values;$state.revision=$b.read.revision;$state.incarnation=$b.read.incarnation
-      $state.look.catalog=$state.catalog
-      $state.look=$look.observe($state.look,$b.read)
-      $state.agent_seat=$seat.observe($state.agent_seat,$b.read)
-      $state=$email.observed($state)
+      if $b.prefix=="wallpaper" then
+        for $key in keys($state.values)
+          if starts_with($key,"wallpaper.") then $state.values=delete($state.values,$key) end
+        end
+        $state.values=merge($state.values,$b.read.values)
+      else
+        $state.values=$b.read.values
+        $state.look.catalog=$state.catalog
+        $state.look=$look.observe($state.look,$b.read)
+        $state.agent_seat=$seat.observe($state.agent_seat,$b.read)
+        $state=$email.observed($state)
+      end
+      $state.revision=$b.read.revision;$state.incarnation=$b.read.incarnation
       if ($state.email.removed ?? nil)!=nil and $email.account($state,$state.email.removed.id)==nil then
         $removed=$state.email.removed;$state.email.removed=nil
         if $state.email.service=="absent" then
@@ -623,7 +708,9 @@ on viu.job.completed
         $state=$core.choose($state,$state.key)
       end
     elif $d.rc==0 then
-      $state.inflight_changes={};$state.dirty=false;$state.status="Write accepted; reading authoritative values";$state=refresh_prefs($state)
+      $wallpaper_only=all(keys($state.inflight_changes),fn($key)=starts_with($key,"wallpaper."))
+      $state.inflight_changes={};$state.dirty=false;$state.status="Write accepted; reading authoritative values"
+      $state=refresh_prefs($state,if $wallpaper_only then "wallpaper" else nil end)
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
       $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
     else
@@ -670,6 +757,13 @@ on prefs.intent
       $row=$a.value.row;$v=$a.value.value
       if $row=="display" then $state.nav.output=if $v=="all" then nil else $v end
       elif $row=="gallery.choose" and $v.action=="colour" then $state.nav.drawer="gallery.colour"
+      elif $row=="gallery.slides" then
+        if $v=="items" then $state.nav.drawer="gallery.slides"
+        else $state=gallery_action($state,"folder_slides",nil) end
+      elif starts_with($row,"gallery.slide.") then
+        $item=filter($pages.wallpaper_slide_rows($state),fn($r)=$r.id==$row)[0]
+        $state=gallery_action($state,"slide",{path:$item.path,checked:$v})
+      elif starts_with($row,"gallery.video.") then $state=gallery_action($state,"pick_image",$v)
       else
         $action=if $a.action=="remove" then if $gallery.category($state).kind=="colours" then "remove_colour" else "remove_image" end
         elif $row=="gallery.pick" then if $gallery.category($state).kind=="colours" then "pick_colour" else "pick_image" end
@@ -778,7 +872,7 @@ on prefs.intent
 end
 
 on settingsd.desktop.keys.default.wallpaper
-  $state=hint_prefs($state)
+  $state.wallpaper_refresh=true
 end
 
 on settingsd.desktop.keys.default.appearance

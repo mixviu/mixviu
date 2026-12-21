@@ -265,7 +265,8 @@ try
       else
         try
           $doc=$core.settings_document($got.body.values ?? {})
-          if not $core.settings_empty($doc) and not deep_eq($doc,$settings.applied) then
+          if $core.settings_empty($doc) then $doc=$document end
+          if not deep_eq($doc,$settings.applied) and not deep_eq($doc,$s.config) then
             $wire.check($doc)
             $settings.applied=$doc;$settings.error=nil
             $s=stage($s,$doc,{op:"settings",token:nil});$p=pump($s,$running);$s=$p.state;$running=$p.running;show_state($s)
