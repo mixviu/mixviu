@@ -156,7 +156,10 @@ impl Fonts {
 fn snapshot_font(file: File) -> io::Result<(File, u64)> {
     // SAFETY: the name is a NUL-terminated static C string.
     let fd = unsafe {
-        libc::memfd_create(c"svg-font".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
+        libc::memfd_create(
+            c"svg-font".as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+        )
     };
     if fd < 0 {
         return Err(io::Error::last_os_error());
