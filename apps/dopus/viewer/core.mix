@@ -38,8 +38,6 @@ fn refusal($path,$exists)
   $out=png_target($path,$exists)
   if contains(["heic","heif","hif"],$ext) then
     $what=upper($ext);$reason=$what.." is patent-encumbered, so MixViu does not decode it";$tool="heif-convert";$pkg="libheif"
-  elif $ext=="avif" then
-    $what="AVIF";$reason="AVIF stills are not supported in the viewer yet";$tool="avifdec";$pkg="libavif"
   else
     $what=upper($ext);$reason=$formats;$tool="magick";$pkg="ImageMagick"
   end
