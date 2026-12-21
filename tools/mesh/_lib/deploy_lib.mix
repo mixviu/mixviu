@@ -43,7 +43,7 @@ fn mix_bin()
   return $exe
 end
 
-fn node_settings($node)
+fn node_settings($node, $default = nil)
   $settings = _snapshot("settings")
   if $settings == nil then
     $path = env("MESH_NODES_CONFIG", hub_root() .. "/_etc/mesh/nodes.conf.mix")
@@ -53,7 +53,7 @@ fn node_settings($node)
     end
     $settings = _keep_snapshot("settings",$config.nodes)
   end
-  $entry = $settings[$node]
+  $entry = if has_key($settings,$node) then $settings[$node] else $default end
   if type($entry) != "map" then raise("MESH_LAYOUT", "missing per-node layout settings: " .. $node) end
   return $entry
 end
@@ -84,7 +84,7 @@ end
 fn local_roots()
   $cached = _snapshot("local-roots")
   if $cached != nil then return $cached end
-  $settings = node_settings("local")
+  $settings = node_settings("local",{})
   if has_key($settings,"roots") then
     return _keep_snapshot("local-roots",checked_roots($settings.roots,"local"))
   end
@@ -96,9 +96,8 @@ fn remote_roots($node, $transport = nil)
   $cached = _snapshot("roots:" .. $node)
   if $cached != nil then return $cached end
   $settings = node_settings($node)
-  if $settings.legacy_defaults == true then
-    -- Older interpreters lack the current root builtin. Explicit private
-    -- roots are the complete authority, so do not add a network dependency.
+  if has_key($settings,"roots") or $settings.legacy_defaults == true then
+    -- Explicit roots are complete, including for interpreters lacking mix_path.
     $roots = checked_roots($settings.roots,$node)
     return _keep_snapshot("roots:" .. $node,$roots)
   end
@@ -106,14 +105,27 @@ fn remote_roots($node, $transport = nil)
   $result = ssh_mix($transport ?? $node, 'print(json_encode({prefix:mix_path("prefix","",{tier:"system"}),etc:mix_path("etc","",{tier:"system"}),var:mix_path("var","",{tier:"system"})}))', {mix_bin:$exe,timeout:20})
   if not $result.ok then raise("MESH_LAYOUT", "cannot query node layout: " .. $node) end
   $roots = json_parse($result.stdout)
-  if has_key($settings,"roots") then
-    $overrides = checked_roots($settings.roots,$node)
-    for $key in keys($overrides)
-      $roots[$key] = $overrides[$key]
-    end
-  end
   $roots = checked_roots($roots,$node)
   return _keep_snapshot("roots:" .. $node,$roots)
+end
+
+fn broker_unit($node, $default)
+  $settings = if $node == "local" then node_settings("local",{}) else node_settings($node) end
+  $unit = $settings.unit ?? $default
+  if type($unit) != "string" or not re_match($unit,"^[A-Za-z0-9][A-Za-z0-9_.@-]*[.]service$") then
+    raise("MESH_LAYOUT", $node .. ": unit must be a literal systemd service name")
+  end
+  return $unit
+end
+
+fn desk_native($target)
+  $node = $target.node
+  $exe = remote_mix($node)
+  $settings = node_settings($node)
+  $prefix = if $target.transport == "pct" and not has_key($settings,"roots") then dirname(dirname($exe)) else remote_roots($node,$target.host).prefix end
+  $host_exe = $settings.host_mix_bin ?? $exe
+  if type($host_exe) != "string" or not starts_with($host_exe,"/") then raise("MESH_LAYOUT", $node .. ": host_mix_bin must be absolute") end
+  return {node:$node,mix_bin:$exe,prefix:$prefix,host_mix_bin:$host_exe}
 end
 
 fn remote_bin($node, $name)

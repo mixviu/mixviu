@@ -34,7 +34,7 @@ fn parse_targets($document)
   $seen = []
   $normal = []
   for $item in $document.targets
-    exact_keys($item, ["node", "host", "kind", "machine", "profile", "session", "account", "client_account", "broker_account", "admission"], "target")
+    exact_keys($item, ["node", "host", "kind", "machine", "transport", "ctid", "profile", "session", "account", "client_account", "broker_account", "admission"], "target")
     $node = plain_label($item.node, "node")
     $host = plain_label($item.host, "host")
     if contains($seen, $node) then fail("duplicate node " .. $node) end
@@ -42,13 +42,21 @@ fn parse_targets($document)
     $kind = $item.kind
     if not contains(["system","desk","desk-server"],$kind) then fail("kind must be system, desk or desk-server") end
     if $kind == "system" then
-      for $key in ["machine", "profile", "session", "account", "client_account", "broker_account", "admission"]
+      for $key in ["machine", "transport", "ctid", "profile", "session", "account", "client_account", "broker_account", "admission"]
         if has_key($item, $key) then fail("system target cannot carry " .. $key) end
       end
       push($normal, {project:$project, node:$node, host:$host, kind:$kind, profile:nil, etc:"/etc/" .. $project, var:"/var/lib/" .. $project,
         unit:"noded.service", account:"root", machine:nil, session:nil, run:nil})
     else
-      $machine = plain_label($item.machine, "machine")
+      $transport = $item.transport ?? "machine"
+      if not contains(["machine","pct"],$transport) then fail("desk transport must be machine or pct") end
+      $machine = nil
+      if $transport == "pct" then
+        if has_key($item,"machine") or type($item.ctid) != "number" or floor($item.ctid) != $item.ctid or $item.ctid < 100 or $item.ctid > 999999999 then fail("pct requires an integer ctid and no machine") end
+      else
+        if has_key($item,"ctid") then fail("ctid requires pct transport") end
+        $machine = plain_label($item.machine, "machine")
+      end
       $account = nil
       $broker = nil
       if $document.schema_version == 1 then
@@ -70,6 +78,10 @@ fn parse_targets($document)
       $entry = {project:$project, node:$node, host:$host, kind:$kind, profile:$profile, etc:$profile .. "/etc", var:$profile .. "/var",
         unit:"noded@" .. to_string($session) .. ".service", account:$account, machine:$machine, session:$session,
         run:"/run/" .. $project .. "/session/" .. to_string($session),admission:$admission}
+      if $transport == "pct" then
+        $entry.transport = $transport
+        $entry.ctid = $item.ctid
+      end
       if $kind == "desk-server" then
         if $broker != nil then fail("desk-server uses the node broker, not the separate-principal preview") end
         $roots = desk_server_roots()
@@ -96,22 +108,22 @@ fn parse_targets($document)
   $profiles = []
   for $target in $normal
     for $other in $normal
-      if $target.kind == "desk-server" and $other.node != $target.node and $other.host == $target.host and $other.machine == $target.machine then
+      if $target.kind == "desk-server" and $other.node != $target.node and $other.host == $target.host and namespace($other) == namespace($target) then
         fail("desk-server permits one node identity and one desktop session per machine")
       end
     end
     if $target.identity_schema == 2 then
       for $other in $normal
-        if $other.kind == "desk" and $other.host == $target.host and $other.machine == $target.machine and $other.node != $target.node then
+        if $other.kind == "desk" and $other.host == $target.host and namespace($other) == namespace($target) and $other.node != $target.node then
           if $target.broker_account == $other.account or $target.broker_account == $other.broker_account then fail("broker account must not be shared by another desk principal") end
         end
       end
     end
-    $location = $target.host .. "/" .. ($target.machine ?? "host") .. "/" .. $target.unit
+    $location = $target.host .. "/" .. namespace($target) .. "/" .. $target.unit
     if contains($locations, $location) then fail("multiple node identities share one broker target") end
     push($locations, $location)
     if contains(["desk","desk-server"],$target.kind) then
-      $profile_key = $target.host .. "/" .. $target.machine .. $target.profile
+      $profile_key = $target.host .. "/" .. namespace($target) .. $target.profile
       if contains($profiles, $profile_key) then fail("multiple node identities share one profile store") end
       push($profiles, $profile_key)
     end
@@ -119,10 +131,21 @@ fn parse_targets($document)
   return {schema_version:$document.schema_version, project:$project, targets:$normal}
 end
 
+fn namespace($target)
+  if $target.transport == "pct" then return "pct/" .. to_string($target.ctid) end
+  if $target.machine != nil then return "machine/" .. $target.machine end
+  return "host"
+end
+
 fn checked_target($target)
   $raw = {node:$target.node,host:$target.host,kind:$target.kind}
   if contains(["desk","desk-server"],$target.kind) then
-    $raw.machine = $target.machine
+    if $target.transport == "pct" then
+      $raw.transport = "pct"
+      $raw.ctid = $target.ctid
+    else
+      $raw.machine = $target.machine
+    end
     $raw.profile = $target.profile
     $raw.session = $target.session
     if $target.identity_schema == 2 then
@@ -145,6 +168,11 @@ fn plan($target)
     inventory:$target.var .. "/noded/inventory.signed", baseline:$target.var .. "/noded/inventory.baseline",
     roster:$target.etc .. "/noded/config.conf.mix", node_config:$target.etc .. "/node.conf.mix",
     session:$target.session, run:$target.run, mutation_supported:false, system_mutation_eligible:$target.kind == "system"}
+  if $target.transport == "pct" then
+    $out.transport = "pct"
+    $out.ctid = $target.ctid
+  end
+  if $target.kind != "system" then $out.service_env = $target.etc .. "/noded/service.env" end
   if $target.identity_schema == 2 then
     $out.client_account = $target.client_account
     $out.broker_account = $target.broker_account
@@ -181,6 +209,17 @@ fn checked_native($target, $native)
   return $native
 end
 
+fn namespace_job($target,$account,$mix_bin,$wrapper)
+  if $target.transport == "pct" then
+    $argv = ["sudo","-n","pct","exec",to_string($target.ctid),"--"]
+    if $account != "root" then $argv = concat($argv,["runuser","-u",$account,"--"]) end
+    return {host:$target.host,argv:concat($argv,[$mix_bin,"-"]),stdin:$wrapper,env:{}}
+  end
+  return {host:$target.host,argv:["sudo","-n","systemd-run","--machine=" .. $target.machine,
+    "--pipe","--wait","--collect","--quiet","--property=RuntimeMaxSec=135s","--property=TimeoutStopSec=5s",
+    "--property=KillMode=control-group","--uid=" .. $account,$mix_bin,"-"],stdin:$wrapper,env:{}}
+end
+
 fn stdin_job($target, $program, $bindings, $role, $mix_bin, $native)
   $target = checked_target($target)
   if type($program) != "string" or type($bindings) != "map" then fail("program and bindings have invalid types") end
@@ -206,7 +245,7 @@ fn stdin_job($target, $program, $bindings, $role, $mix_bin, $native)
       $environment[$prefix .. $suffix] = nil
     end
     $wrapper = "$r = run_argv([" .. data_encode($mix_bin) .. ", \"-\"], {stdin: " .. data_encode($body) .. ", env: " .. data_encode($environment) .. ", timeout:120}); print($r.stdout); if not $r.ok then raise(\"MESH_TARGET_JOB\",\"namespace job failed\") end"
-    return {host:$target.host,argv:["sudo","-n","systemd-run","--machine=" .. $target.machine,"--pipe","--wait","--collect","--quiet","--property=RuntimeMaxSec=135s","--property=TimeoutStopSec=5s","--property=KillMode=control-group","--uid=" .. $account,$mix_bin,"-"],stdin:$wrapper,env:{}}
+    return namespace_job($target,$account,$mix_bin,$wrapper)
   end
   $environment = {}
   $environment[$prefix .. "_ETC"] = $target.etc
@@ -225,7 +264,5 @@ fn stdin_job($target, $program, $bindings, $role, $mix_bin, $native)
   -- Native namespace execution uses a pipe, not a terminal or source argv.
   -- The outer native Mix sets the profile env for the inner stdin process.
   $wrapper = "$r = run_argv([" .. json_encode($mix_bin) .. ", \"-\"], {stdin: " .. data_encode($body) .. ", env: " .. data_encode($environment) .. ", timeout: 120}); print($r.stdout); if not $r.ok then raise(\"MESH_TARGET_JOB\", \"namespace job failed\") end\n"
-  return {host:$target.host, argv:["sudo","-n","systemd-run","--machine=" .. $target.machine,
-    "--pipe","--wait","--collect","--quiet","--property=RuntimeMaxSec=135s","--property=TimeoutStopSec=5s",
-    "--property=KillMode=control-group","--uid=" .. $account,$mix_bin,"-"], stdin:$wrapper, env:{}}
+  return namespace_job($target,$account,$mix_bin,$wrapper)
 end

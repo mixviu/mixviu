@@ -215,7 +215,7 @@ end
 -- Read-only binary/listener readiness checks for endpoint-bearing inventory.
 -- Return every finding so dry-run callers can print the complete rehearsal;
 -- real distributors decide whether and how to refuse.
-function signed_endpoint_preflight($mesh)
+function signed_endpoint_preflight($mesh, $moves = {})
   $offenders = []
   if not inventory_carries_noded_port($mesh) then
     return $offenders
@@ -233,6 +233,9 @@ function signed_endpoint_preflight($mesh)
       end
       if has_key($member, "noded_port") then
         $listener_probe = installed_noded_listens_on($node, $member["mesh_ip"], $member["noded_port"])
+        if not $listener_probe.ok and has_key($moves,$node) then
+          $listener_probe = installed_noded_listens_on($node,$moves[$node].from,$member.noded_port)
+        end
         if not $listener_probe["ok"] then
           push($offenders, $listener_probe["detail"])
         end
@@ -298,20 +301,32 @@ function mesh_ip_of($inv, $name)
   mesh_fatal()
 end
 
--- ALL kind:"wg" pubkeys current at mesh epoch $epoch (§6.1 epoch windows:
+-- All pubkeys of the given kind current at the mesh epoch (§6.1 windows:
 -- current iff from_epoch <= epoch < until_epoch, until_epoch nil = open).
 -- Returns a LIST because a rotation overlap (§6.1) makes two creds current
 -- at once — the caller accepts the live key if it matches ANY of them.
-function wg_current_pubkeys($m, $epoch)
+function current_pubkeys($m, $epoch, $kind)
   $out = []
   for each $c in $m["credentials"]
-    if $c["kind"] == "wg" then
+    if $c["kind"] == $kind then
       if $c["from_epoch"] <= $epoch and ($c["until_epoch"] == nil or $epoch < $c["until_epoch"]) then
         push($out, $c["pubkey"])
       end
     end
   end
   return $out
+end
+
+function wg_current_pubkeys($m, $epoch)
+  return current_pubkeys($m, $epoch, "wg")
+end
+
+function join_credentials($epoch, $wg, $d2, $tls)
+  $credentials = []
+  if $wg != "-" then push($credentials,{kind:"wg",pubkey:$wg,from_epoch:$epoch,until_epoch:nil}) end
+  push($credentials,{kind:"d2",pubkey:$d2,from_epoch:$epoch,until_epoch:nil})
+  push($credentials,{kind:"bus-tls",pubkey:$tls,from_epoch:$epoch,until_epoch:nil})
+  return $credentials
 end
 
 -- Validate the whole inventory; print a clear error + mesh_fatal() on the FIRST
@@ -548,14 +563,11 @@ function validate_inventory($inv)
       $record.tombstoned = $m.status == "tombstoned"
       push($all_credentials,$record)
     end
-    -- an active bus member MUST have a kind:wg credential current at the mesh
-    -- epoch — else generation/routing would treat it as a member with no
-    -- usable key (§6.1 epoch windows / §9a). Catches it at the source.
-    if $m["bus"] == true and $m["status"] == "active" then
-      if length(wg_current_pubkeys($m, $inv["epoch"])) == 0 then
-        print("ERROR: active bus member '" .. $name .. "' has no kind:wg credential current at epoch " .. ("" .. $inv["epoch"]))
-        mesh_fatal()
-      end
+    -- Routed members need a current admission key. Retain compatibility
+    -- with WireGuard inventories authored before D2 was introduced.
+    if $m.bus and $m.status == "active" and len(wg_current_pubkeys($m,$inv.epoch)) == 0 and len(current_pubkeys($m,$inv.epoch,"d2")) == 0 then
+      print("ERROR: active routed Bus member '" .. $name .. "' has no current D2 credential")
+      mesh_fatal()
     end
     if $seen_name[$name] == true then
       print("ERROR: duplicate node name in inventory: '" .. $name .. "' (§6.1: names MUST be unique per mesh)")
@@ -826,8 +838,7 @@ end
 -- The [Interface] PrivateKey is INTENTIONALLY ABSENT — it is the one secret,
 -- preserved live on the hub by wg_hub_install.mix and never written here or to
 -- the repo. SPEC 13 §7.3 names "WG peer stanzas (on the hub)" as the generator's
--- WG output; the hub peers every active member (a renumber/add/remove edits the
--- inventory, regenerates this, and re-applies — no hand-edited WG file).
+-- WG output; only current tunnel credentials produce peers.
 
 -- The mesh interface name for a node, from the overlay. Dies on a missing entry
 -- (a node with no declared iface cannot be safely targeted by deploy_wg).
@@ -874,9 +885,24 @@ function wg_iface_of($overlay, $name)
   return $if
 end
 
--- Fail-CLOSED pre-flight for hub WG emission: the hub fields must be numeric and
--- mesh_iface MUST cover the hub + every active member (deploy_wg needs each
--- node's iface to apply its Address; a missing one would silently skip a node).
+-- Return the exact public peer records emitted in the sealed hub config.
+function hub_wg_peers($mesh)
+  $members = {}
+  for $member in $mesh.members
+    if $member.status == "active" and $member.name != $mesh.hub[0] then
+      $members[$member.name] = $member
+    end
+  end
+  $peers = []
+  for $name in sort(keys($members))
+    for $key in wg_current_pubkeys($members[$name], $mesh.epoch)
+      push($peers, {name:$name,pubkey:$key,allowed_ip:$members[$name].mesh_ip .. "/32"})
+    end
+  end
+  return $peers
+end
+
+-- The hub interface is required when an operator supplies a WG overlay.
 function validate_wg_overlay($mesh, $overlay)
   if type($overlay["hub_listen_port"]) != "number" then
     print("ERROR: wg.overlay hub_listen_port must be a number")
@@ -890,14 +916,7 @@ function validate_wg_overlay($mesh, $overlay)
     print("ERROR: wg.overlay keepalive must be a number")
     mesh_fatal()
   end
-  for each $h in $mesh["hub"]
-    wg_iface_of($overlay, $h)
-  end
-  for each $m in $mesh["members"]
-    if $m["status"] == "active" then
-      wg_iface_of($overlay, $m["name"])
-    end
-  end
+  wg_iface_of($overlay, $mesh.hub[0])
 end
 
 -- Full hub wg.conf text: header comment + [Interface] (Address/ListenPort/MTU,
@@ -915,49 +934,26 @@ function gen_hub_wg_text($mesh, $overlay, $vi)
   $iface = wg_iface_of($overlay, $hub)
   $hub_ip = mesh_ip_of($mesh, $hub)
   $hub_pubs = wg_current_pubkeys($hub_m, $mesh["epoch"])
-  if length($hub_pubs) == 0 then
-    print("ERROR: hub '" .. $hub .. "' has no kind:wg credential current at epoch " .. ("" .. $mesh["epoch"]))
-    mesh_fatal()
-  end
-
-  -- active members except the hub, name-sorted (deterministic peer order)
-  $names = []
-  $by_name = {}
-  for each $m in $mesh["members"]
-    if $m["status"] == "active" and $m["name"] != $hub then
-      push($names, $m["name"])
-      $by_name[$m["name"]] = $m
-    end
-  end
-  $names = sort($names)
 
   $lines = []
   push($lines, "# " .. $iface .. " — " .. $d.project() .. " mesh hub (" .. $mesh["subnet"] .. ")")
   push($lines, trim(provenance_stamp($vi, "# ")) .. ", + wg.overlay.mix")
   push($lines, "# GENERATED by `mesh_gen.mix seal` — do not hand-edit.")
   push($lines, "# PrivateKey is preserved live on the hub by deploy_wg.mix (never written here or to the repo).")
-  push($lines, "# Server pubkey: " .. $hub_pubs[0])
+  if len($hub_pubs) > 0 then push($lines, "# Server pubkey: " .. $hub_pubs[0]) end
   push($lines, "")
   push($lines, "[Interface]")
   push($lines, "Address = " .. $hub_ip .. "/24")
   push($lines, "ListenPort = " .. ("" .. $overlay["hub_listen_port"]))
   push($lines, "MTU = " .. ("" .. $overlay["hub_mtu"]))
 
-  for each $pname in $names
-    $m = $by_name[$pname]
-    $pubs = wg_current_pubkeys($m, $mesh["epoch"])
-    if length($pubs) == 0 then
-      print("ERROR: active member '" .. $pname .. "' has no kind:wg credential current at epoch " .. ("" .. $mesh["epoch"]))
-      mesh_fatal()
-    end
-    for each $pk in $pubs
-      push($lines, "")
-      push($lines, "[Peer]")
-      push($lines, "# " .. $pname)
-      push($lines, "PublicKey = " .. $pk)
-      push($lines, "AllowedIPs = " .. $m["mesh_ip"] .. "/32")
-      push($lines, "PersistentKeepalive = " .. ("" .. $overlay["keepalive"]))
-    end
+  for $peer in hub_wg_peers($mesh)
+    push($lines, "")
+    push($lines, "[Peer]")
+    push($lines, "# " .. $peer.name)
+    push($lines, "PublicKey = " .. $peer.pubkey)
+    push($lines, "AllowedIPs = " .. $peer.allowed_ip)
+    push($lines, "PersistentKeepalive = " .. ("" .. $overlay["keepalive"]))
   end
   return join($lines, "\n") .. "\n"
 end
@@ -1062,8 +1058,8 @@ $MESH_NO_SECRETS_DB = "/nonexistent/mesh_lib-verification-must-not-need-the-secr
 -- the NORMAL state before a sync — it is the reason to run one — and dying on
 -- it would make the rehearsal useless exactly when it is most wanted.
 -- Returns {in_sync, detail}.
-function authored_drift($signed_path, $authored_path, $mesh_name)
-  $anchor = $MESH_GENESIS_PUB
+function authored_drift($signed_path, $authored_path, $mesh_name, $anchor = nil)
+  $anchor = $anchor ?? $MESH_GENESIS_PUB
   if not exists($signed_path) or not exists($authored_path) or not exists($anchor) then
     return {in_sync: false, detail: "cannot compare (missing signed, authored, or anchor file)"}
   end
@@ -1138,7 +1134,9 @@ function verify_keys_fingerprint($payload)
   return hash_blake3(join(sort($recs), "\n"))
 end
 
-function verified_inventory($signed_path, $opts)
+-- Authentication alone is also used for the historic address source during
+-- resume. Only verified_inventory may supply a candidate for deployment.
+function authenticate_inventory($signed_path, $opts)
   $mesh_name = $opts["mesh"]
   if $mesh_name == nil or $mesh_name == "" then
     print("  ERROR: verified_inventory requires opts.mesh (the expected mesh name)")
@@ -1243,7 +1241,7 @@ function verified_inventory($signed_path, $opts)
     mesh_fatal()
   end
 
-  $vi = {
+  return {
     inventory: $payload,
     epoch: $v["epoch"],
     mesh: $v["mesh"],
@@ -1256,7 +1254,10 @@ function verified_inventory($signed_path, $opts)
     genesis_verified: contains($v["verified_by"], "genesis"),
     source: $signed_path
   }
+end
 
+function verified_inventory($signed_path, $opts)
+  $vi = authenticate_inventory($signed_path,$opts)
   -- Freshness is a SEPARATE question from authenticity, and the verifier
   -- cannot answer it: it builds its trust state with last_epoch 0, so an old
   -- but validly-signed payload passes everything above. Enforced here, at the

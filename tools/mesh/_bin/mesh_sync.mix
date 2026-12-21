@@ -12,13 +12,15 @@
 
 $d = require("../_lib/deploy_lib.mix")
 $desk = require("../_lib/desk_ops.mix")
+$planning = require("../_lib/sync_plan.mix")
 $verify_policy = require("../_lib/sync_verify.mix")
-$DESK_PROGRAM = $desk.worker_program(dirname(dirname(realpath($0))) .. "/_lib/desk_worker.mix")
+$WORKER_PATH = dirname(dirname(realpath($0))) .. "/_lib/desk_worker.mix"
+$DESK_PROGRAM = $desk.worker_program($WORKER_PATH)
 
 $CONF_PATH = $d.hub_root() .. "/_etc/mesh_sync.conf.mix"
 if not is_file($CONF_PATH) then
   print("  ERROR: no mesh_sync configuration at " .. $CONF_PATH)
-  print("         copy _etc/mesh_sync.conf.mix.example there and set expected_mesh and local_node")
+  print("         set expected_mesh and either local_node or remote_only:true")
   exit(2)
 end
 $CONF_DATA = load_data($CONF_PATH)
@@ -35,10 +37,6 @@ if type($CONF["expected_mesh"]) != "string" or trim($CONF["expected_mesh"]) == "
   print("  ERROR: " .. $CONF_PATH .. " needs a non-empty mesh_sync.expected_mesh")
   exit(2)
 end
-if type($CONF["local_node"]) != "string" or trim($CONF["local_node"]) == "" then
-  print("  ERROR: " .. $CONF_PATH .. " needs a non-empty mesh_sync.local_node")
-  exit(2)
-end
 
 -- mesh_lib owns inventory validation and verification, roster derivation,
 -- proposal durability, the single-writer lock, and the freshness witnesses.
@@ -50,7 +48,9 @@ $INV = $HUB .. "/_etc/mesh/inventory.mix"
 $SIGNED = $HUB .. "/_etc/mesh/inventory.signed"
 $PROPOSAL = $HUB .. "/_etc/mesh/inventory.proposal.signed"
 $BASELINE = $HUB .. "/_etc/mesh/epoch.baseline.mix"
-$LOCAL = $CONF["local_node"]
+$CONTROL = $planning.control($CONF,$HUB,$m.MESH_GENESIS_PUB)
+$LOCAL = $CONTROL.local_node
+$ANCHOR = $CONTROL.genesis_pub
 $EXPECTED_MESH = $CONF["expected_mesh"]
 
 fn has_str($items, $wanted)
@@ -90,15 +90,9 @@ end
 -- Probe the existing trust anchor. A failed read is never treated as absence:
 -- that would turn a transport or permission failure into authority to replace
 -- the trust root.
-fn node_genesis_probe($node, $is_local)
+fn node_genesis_probe($node, $is_local, $layout)
   if $is_local then
-    return $m.anchor_read_local($d.etc_root() .. "/noded/genesis.pub")
-  end
-  $path = nil
-  try
-    $path = $d.remote_roots($node).etc .. "/noded/genesis.pub"
-  catch $layout_error
-    return {ok: false, value: $layout_error}
+    return $m.anchor_read_local($layout.genesis)
   end
   $r = ssh_mix($node, '
 if is_file($path) then
@@ -111,7 +105,7 @@ if is_file($path) then
 else
   print("__ABSENT__")
 end
-', {mix_bin:$d.remote_mix($node),bindings:{path:$path}})
+', {mix_bin:$d.remote_mix($node),bindings:{path:$layout.genesis}})
   if not $r["ok"] then
     $why = trim($r["stderr"])
     if $why == "" then
@@ -129,8 +123,8 @@ end
   return {ok: true, value: $out}
 end
 
-fn ensure_genesis($node, $is_local, $pub)
-  $probe = node_genesis_probe($node, $is_local)
+fn ensure_genesis($node, $is_local, $pub, $layout)
+  $probe = node_genesis_probe($node, $is_local, $layout)
   $d.die_if(not $probe["ok"],
     "reading genesis anchor on " .. $node .. ": " .. $probe["value"])
   $current = $probe["value"]
@@ -140,7 +134,7 @@ fn ensure_genesis($node, $is_local, $pub)
   end
   if $current == "__ABSENT__" then
     if $is_local then
-      $installed = $m.anchor_install_local($d.etc_root() .. "/noded/genesis.pub", $pub)
+      $installed = $m.anchor_install_local($layout.genesis, $pub)
       $d.die_if(not $installed["ok"],
         "installing genesis anchor on " .. $node .. ": " .. $installed["value"])
     else
@@ -152,7 +146,7 @@ catch $err
   print("ERROR: create-only anchor install refused: " .. $err)
   exit(1)
 end
-', {mix_bin:$d.remote_mix($node),bindings: {path:$d.remote_roots($node).etc .. "/noded/genesis.pub",pub: $pub, token: uuid()}})
+', {mix_bin:$d.remote_mix($node),bindings: {path:$layout.genesis,pub: $pub, token: uuid()}})
       $d.die_if(not $created["ok"] or not contains($created["stdout"], "MESH_GENESIS_CREATED"),
         "creating genesis anchor on " .. $node ..
         " (it may have appeared concurrently; create-only refuses replacement): " ..
@@ -213,10 +207,10 @@ print("MESH_INSTALL_OK " .. $token .. " " .. $dst)
     trim($r["stdout"]) .. " " .. trim($r["stderr"]))
 end
 
-fn prepare_node($node, $is_local)
+fn prepare_node($node, $is_local, $layout)
   if $is_local then
     $r = run_argv(["sudo", "-n", "install", "-d", "-m", "0755",
-      $d.etc_root() .. "/noded", $d.state_root() .. "/noded"])
+      dirname($layout.roster), dirname($layout.inventory)])
     $d.die_if($r["exit_code"] != 0,
       "local mkdir /etc|/var noded dirs: " .. trim($r["stderr"]))
     return nil
@@ -227,7 +221,7 @@ mkdir($state, {parents: true})
 chmod($etc, "0755")
 chmod($state, "0755")
 print("MESH_DIRS_OK " .. $token)
-', {mix_bin:$d.remote_mix($node),bindings: {etc:$d.remote_roots($node).etc .. "/noded",state:$d.remote_roots($node).var .. "/noded",token: uuid()}})
+', {mix_bin:$d.remote_mix($node),bindings: {etc:dirname($layout.roster),state:dirname($layout.inventory),token: uuid()}})
   $d.die_if(not $r["ok"] or not contains($r["stdout"], "MESH_DIRS_OK"),
     "mkdir on " .. $node .. ": " .. trim($r["stdout"]) .. " " .. trim($r["stderr"]))
 end
@@ -240,16 +234,31 @@ fn install_payload($node, $is_local, $src, $dst, $owner, $group, $mode)
   remote_install_atomic($node, $dst, read_file($src), $owner .. ":" .. $group, $mode, uuid())
 end
 
-fn restart_noded($node, $is_local)
+fn update_address($layout, $is_local, $move)
+  $source = read_file($WORKER_PATH) .. chr(10) .. 'print(json_encode(system_address_move($layout,$old_ip,$new_ip,$mesh)))'
+  $bindings = {layout:$layout,old_ip:$move.from,new_ip:$move.to,mesh:$EXPECTED_MESH}
   if $is_local then
-    $r = run_argv(["sudo", "-n", "systemctl", "restart", $d.unit_name("noded")])
+    for $key in keys($bindings)
+      $source = "$" .. $key .. " = " .. data_encode($bindings[$key]) .. chr(10) .. $source
+    end
+    $r = run_argv(["sudo","-n",$d.mix_bin(),"-"],{stdin:$source,timeout:60})
+  else
+    $r = ssh_mix($layout.node,$source,{mix_bin:$d.remote_mix($layout.node),bindings:$bindings,timeout:60})
+  end
+  $d.die_if(not $r.ok,"address update on " .. $layout.node .. ": " .. trim($r.stderr .. $r.stdout))
+  print("    address configuration receipt: " .. json_parse($r.stdout).receipt)
+end
+
+fn restart_noded($node, $is_local, $unit)
+  if $is_local then
+    $r = run_argv(["sudo", "-n", "systemctl", "restart", $unit])
     $d.die_if($r["exit_code"] != 0,
-      "restart " .. $d.unit_name("noded") .. " (local): " .. trim($r["stderr"]))
+      "restart " .. $unit .. " (local): " .. trim($r["stderr"]))
     return nil
   end
-  $r = ssh_mix($node, 'run_argv_must(["systemctl","restart",$unit])', {mix_bin:$d.remote_mix($node),bindings:{unit:$d.unit_name("noded")}})
+  $r = ssh_mix($node, 'run_argv_must(["systemctl","restart",$unit])', {mix_bin:$d.remote_mix($node),bindings:{unit:$unit}})
   $d.die_if(not $r["ok"],
-    "restart " .. $d.unit_name("noded") .. " on " .. $node .. ": " .. trim($r["stdout"]) .. " " .. trim($r["stderr"]))
+    "restart " .. $unit .. " on " .. $node .. ": " .. trim($r["stdout"]) .. " " .. trim($r["stderr"]))
 end
 
 -- A fresh interpreter is load-bearing after the local broker restarts: the
@@ -258,15 +267,14 @@ end
 -- the previous epoch: on "Unknown mesh node" it is verified on the target over
 -- ssh instead, and listed for a Bus re-check once every node is done. With
 -- $is_new false, a routing failure stays a failure.
-fn verify_node($node, $is_local, $epoch, $hash, $is_new)
+fn verify_node($node, $is_local, $epoch, $hash, $is_new, $on_target, $layout, $bind_ip = nil)
   $target = $is_local ? "noded" : "noded." .. $node .. ".bus"
-  $probe = $verify_policy.probe($target, $epoch, $hash)
-  $on_target = false
+  $probe = $verify_policy.probe($target,$epoch,$hash,$bind_ip)
   $attempt = 0
   while $attempt < 8
     $ok = false
     if not $on_target then
-      $r = run_argv([$d.mix_bin(), "-"], {stdin: $probe, timeout: 20})
+      $r = run_argv([$d.mix_bin(), "-"], {stdin:$probe,env:broker_env($d.local_roots()),timeout:20})
       $ok = $r.exit_code == 0 and trim($r.stdout) == "MESH_VERIFY_OK"
       if not $ok and $verify_policy.needs_target($is_local, $is_new, $r.stdout) then
         $on_target = true
@@ -274,7 +282,10 @@ fn verify_node($node, $is_local, $epoch, $hash, $is_new)
       end
     end
     if $on_target then
-      $remote = ssh_mix($node, $verify_policy.probe("noded", $epoch, $hash), {mix_bin:$d.remote_mix($node), timeout: 30})
+      $mix_bin = $d.remote_mix($node)
+      $remote = ssh_mix($node,'$r = run_argv([$mix_bin,"-"],{stdin:$program,env:$environment,timeout:35}); print($r.stdout); if not $r.ok then exit(1) end',
+        {mix_bin:$mix_bin,timeout:45,bindings:{
+        mix_bin:$mix_bin,program:$verify_policy.probe("noded",$epoch,$hash,$bind_ip),environment:broker_env($layout)}})
       $ok = $remote.ok and trim($remote.stdout) == "MESH_VERIFY_OK"
     end
     if $ok then
@@ -290,13 +301,17 @@ fn verify_node($node, $is_local, $epoch, $hash, $is_new)
   exit(1)
 end
 
+fn broker_env($layout)
+  return {MIX_ETC:$layout.etc,MIX_VAR:$layout.var,MIX_NODE_CONFIG:$layout.etc .. "/node.conf.mix",MIX_NODED_URL:""}
+end
+
 -- ── arguments and private roster ───────────────────────────────────────
 $ROSTER = $d.roster()
 $DESKS = $desk.load_targets($d.hub_root() .. "/_etc/mesh_targets.conf.mix",$d.project(),$ROSTER.all)
 $MESH_ROSTER = {
   mesh: $ROSTER["mesh"], foreign: [], all: $ROSTER["mesh"], order: $ROSTER["order"]
 }
-$d.assert_node($MESH_ROSTER, $LOCAL)
+if not $CONTROL.remote_only then $d.assert_node($MESH_ROSTER, $LOCAL) end
 
 $argv = args()
 $discard = ""
@@ -341,7 +356,7 @@ end
 if $discard != "" then
   $d.die_if(not is_file($PROPOSAL), "no signed proposal exists at " .. $PROPOSAL)
   $verify = run_argv([$SIGN, "mesh", "--secrets-db", $m.MESH_NO_SECRETS_DB,
-    "verify", $PROPOSAL, "--genesis-pub", $m.MESH_GENESIS_PUB,
+    "verify", $PROPOSAL, "--genesis-pub", $ANCHOR,
     "--expected-mesh", $EXPECTED_MESH, "--json"])
   $d.die_if($verify["exit_code"] != 0,
     "proposal verification failed; refusing to discard unauthenticated bytes: " ..
@@ -389,6 +404,14 @@ $d.die_if(hash_file($SNAP, "sha256") != $before,
 $planned = load_data($SNAP)["inventory"]
 $m.validate_inventory($planned)
 $epoch = $planned["epoch"]
+$accepted = {members:[]}
+$accepted_path = nil
+if is_file($SIGNED) then
+  $accepted_path = $WORK .. "/accepted.signed"
+  snapshot_signed($SIGNED,$accepted_path)
+  $accepted = $m.authenticate_inventory($accepted_path,{mesh:$EXPECTED_MESH,genesis_pub:$ANCHOR}).inventory
+end
+$planned_moves = $planning.address_moves($accepted,$planned)
 $bus_active = []
 for each $member in $planned["members"]
   if $member["bus"] == true and $member["status"] == "active" then
@@ -453,19 +476,20 @@ print("")
 
 $DESK_BASE = {}
 $DESK_BEFORE = {}
-$DESK_GENESIS = ""
-if len(keys($DESKS)) > 0 then
-  $DESK_GENESIS = trim(read_file($m.MESH_GENESIS_PUB))
+$pub = ""
+if not $dry or $CONTROL.remote_only then
+  $pub = trim(read_file($ANCHOR))
+  $d.die_if(not $m.is_valid_b64key($pub),"invalid genesis public key at " .. $ANCHOR)
 end
+$NATIVES = {}
 $endpoint_mesh = $planned
 $endpoint_mesh.members = []
 for $member in $planned.members
-  if has_key($DESKS,$member.name) and contains($bus_active,$member.name) then
-    $base = $desk.request($DESKS[$member.name],$planned,$DESK_GENESIS,$d.remote_mix($member.name),$d.remote_roots($member.name,$DESKS[$member.name].host).prefix)
-    if $dry then
-      $DESK_BASE[$member.name] = $base
-      continue
-    end
+  if $dry or not contains($order,$member.name) then continue end
+  if has_key($DESKS,$member.name) then
+    $native = $d.desk_native($DESKS[$member.name])
+    $NATIVES[$member.name] = $native
+    $base = $desk.request($DESKS[$member.name],$planned,$pub,$native.mix_bin,$native.prefix,$native.host_mix_bin,($planned_moves[$member.name] ?? {}).from)
     $probe = $desk.preflight($base,$DESK_PROGRAM,nil)
     $d.die_if(word($probe.binary.version,1) != "noded" or not $m.noded_supports_signed_endpoint(word($probe.binary.version,2)),"desk native noded lacks signed endpoint support")
     $DESK_BASE[$member.name] = $base
@@ -474,18 +498,13 @@ for $member in $planned.members
     $endpoint_mesh.members = push($endpoint_mesh.members,$member)
   end
 end
-$endpoint_findings = $m.signed_endpoint_preflight($endpoint_mesh)
-if $dry then
-  for each $finding in $endpoint_findings
-    print("[endpoint] a real run would REFUSE: " .. $finding)
-  end
-else
+$endpoint_findings = $m.signed_endpoint_preflight($endpoint_mesh,$planned_moves)
+if not $dry then
   $d.die_if(len($endpoint_findings) > 0,
     "signed endpoint preflight failed: " .. join($endpoint_findings, "; "))
 end
 
 -- ── select, verify, then derive ─────────────────────────────────────────
-$pub = ""
 $proposal_used = false
 $fresh_proposal = false
 $selected = ""
@@ -494,9 +513,9 @@ if $dry then
   print("[select] would resume an existing proposal, reuse matching canonical bytes,")
   print("         or mint one fresh proposal from the frozen authored inventory")
   print("[verify] would verify selected bytes under the existing fleet anchor")
-  $dry_signed = is_file($PROPOSAL) ? $PROPOSAL : $SIGNED
-  if is_file($dry_signed) then
-    $dry_vi = $m.verified_inventory($dry_signed, {mesh: $EXPECTED_MESH})
+  $dry_signed = is_file($PROPOSAL) ? $PROPOSAL : $accepted_path
+  if $dry_signed != nil then
+    $dry_vi = $m.verified_inventory($dry_signed, {mesh:$EXPECTED_MESH,genesis_pub:$ANCHOR})
     for each $finding in $m.distributor_generation_findings($dry_vi, $floor)
       print("[generation] a real run would REFUSE: " .. $finding)
     end
@@ -512,7 +531,7 @@ if $dry then
     else
       print("[roster] a real run would REFUSE missing nodes: " .. join($missing, " "))
     end
-    $drift = $m.authored_drift($dry_signed, $INV, $EXPECTED_MESH)
+    $drift = $m.authored_drift($dry_signed,$SNAP,$EXPECTED_MESH,$ANCHOR)
     print("[authored] " .. ($drift["in_sync"] ? "in sync" : "DRIFT: " .. $drift["detail"]))
   else
     print("[select] no proposal or canonical inventory; a real run would mint a proposal")
@@ -520,9 +539,9 @@ if $dry then
 else
   print("[select] choosing authorised bytes")
   if is_file($PROPOSAL) then
-    $pvi = $m.verified_inventory($PROPOSAL, {mesh: $EXPECTED_MESH})
+    $pvi = $m.verified_inventory($PROPOSAL, {mesh:$EXPECTED_MESH,genesis_pub:$ANCHOR})
     $m.assert_distributor_generation($pvi, $floor)
-    $pdr = $m.authored_drift($PROPOSAL, $SNAP, $EXPECTED_MESH)
+    $pdr = $m.authored_drift($PROPOSAL,$SNAP,$EXPECTED_MESH,$ANCHOR)
     if not $pdr["in_sync"] then
       print("  ERROR: existing signed proposal does not match the frozen authored inventory")
       print("    canonical_blake3: " .. $pvi["canonical_blake3"])
@@ -535,15 +554,15 @@ else
     $selected = "existing proposal " .. $pvi["canonical_blake3"]
   else
     $canonical_matches = false
-    if is_file($SIGNED) then
-      $canonical_matches = $m.authored_drift($SIGNED, $SNAP, $EXPECTED_MESH)["in_sync"]
+    if $accepted_path != nil then
+      $canonical_matches = $m.authored_drift($accepted_path,$SNAP,$EXPECTED_MESH,$ANCHOR)["in_sync"]
     end
     if $canonical_matches then
-      $cvi = $m.verified_inventory($SIGNED, {
-        mesh: $EXPECTED_MESH, against_authored: $SNAP
+      $cvi = $m.verified_inventory($accepted_path, {
+        mesh:$EXPECTED_MESH,genesis_pub:$ANCHOR,against_authored:$SNAP
       })
       $m.assert_distributor_generation($cvi, $floor)
-      snapshot_signed($SIGNED, $SIGNED_PRIV)
+      snapshot_signed($accepted_path,$SIGNED_PRIV)
       $selected = "rolled-out canonical bytes " .. $cvi["canonical_blake3"]
     else
       $d.die_if($epoch <= $floor["epoch"],
@@ -552,7 +571,7 @@ else
         ("" .. $floor["recovery_generation"]) .. "; bump the authored epoch")
       print("[sign] minting fresh normal proposal at recovery generation " ..
         ("" .. $floor["recovery_generation"]))
-      $sign = run_argv([$SIGN, "mesh", "sign", $SNAP, "-o", $SIGNED_PRIV,
+      $sign = run_argv([$SIGN, "mesh", "--mesh", $EXPECTED_MESH, "sign", $SNAP, "-o", $SIGNED_PRIV,
         "--recovery-generation", "" .. $floor["recovery_generation"]])
       $d.die_if($sign["exit_code"] != 0,
         "sign failed (exit " .. ("" .. $sign["exit_code"]) .. "): " .. trim($sign["stderr"]))
@@ -560,18 +579,12 @@ else
       $selected = "fresh proposal"
     end
   end
-  $pk = run_argv([$SIGN, "mesh", "pubkey"])
-  $d.die_if($pk["exit_code"] != 0,
-    "mesh-sign pubkey failed: " .. trim($pk["stderr"]))
-  $pub = trim($pk["stdout"])
-  $d.die_if($pub == "", "mesh-sign pubkey returned empty")
-  $d.die_if(len(keys($DESKS)) > 0 and $pub != $DESK_GENESIS,"signer differs from the preflighted desk genesis anchor")
   print("  selected: " .. $selected)
   print("")
 
   print("[verify] checking selected bytes against the fleet trust anchor")
   $vi = $m.verified_inventory($SIGNED_PRIV, {
-    mesh: $EXPECTED_MESH, against_authored: $SNAP
+    mesh:$EXPECTED_MESH,genesis_pub:$ANCHOR,against_authored:$SNAP
   })
   $m.assert_distributor_generation($vi, $floor)
   if $fresh_proposal then
@@ -582,6 +595,8 @@ else
   $d.die_if(("" .. $vi["epoch"]) != ("" .. $epoch),
     "signed payload epoch differs from the frozen plan")
   $verified_mesh = $vi["inventory"]
+  $d.die_if(not deep_eq($planned_moves,$planning.address_moves($accepted,$verified_mesh)),
+    "authenticated address changes differ from the frozen plan")
   $d.die_if(not same_strings($verified_mesh["hub"], $planned["hub"]),
     "authenticated hub membership differs from the frozen plan")
   $verified_bus = []
@@ -620,23 +635,17 @@ for each $node in $order
   $roster_file = $WORK .. "/roster/" .. $node .. ".conf.mix"
   print("[" .. $node .. "] " .. ($is_local ? "local" : "remote"))
   if $dry then
-    if has_key($DESKS,$node) then
-      print("  desk target preview only: no namespace preflight or authority proof; live rollout remains disabled")
-      continue
-    end
-    $anchor = node_genesis_probe($node, $is_local)
-    if not $anchor["ok"] then
-      print("  genesis anchor: UNREADABLE (" .. $anchor["value"] .. ") — real run refuses")
-    else
-      print("  genesis anchor: " .. ($anchor["value"] == "__ABSENT__" ?
-        "absent — would create once" : "present — would not rotate"))
+    if has_key($DESKS,$node) then print("  desk profile: " .. $DESKS[$node].profile .. " (" .. ($DESKS[$node].transport ?? "machine") .. ")") end
+    if has_key($planned_moves,$node) then
+      print("  would update service.env and node.conf.mix from " .. $planned_moves[$node].from .. " to " .. $planned_moves[$node].to)
     end
     print("  would atomically install roster + exact signed cache, restart noded, verify epoch+hash")
   else
     $d.die_if(not is_file($roster_file), "missing generated roster " .. $roster_file)
     if has_key($DESKS,$node) then
       -- Rebuild identity from authenticated bytes, never just authored input.
-      $base = $desk.request($DESKS[$node],$vi.inventory,$pub,$d.remote_mix($node),$d.remote_roots($node,$DESKS[$node].host).prefix)
+      $native = $NATIVES[$node]
+      $base = $desk.request($DESKS[$node],$vi.inventory,$pub,$native.mix_bin,$native.prefix,$native.host_mix_bin,($planned_moves[$node] ?? {}).from)
       $d.die_if(not deep_eq($base,$DESK_BASE[$node]),"authenticated desk plan differs from preflight")
       $placed = $desk.place_sync($base,$DESK_BEFORE[$node],read_file($roster_file),read_file($SIGNED_PRIV),$DESK_PROGRAM,nil)
       $authority = $desk.verify_authority($base,$epoch,$vi.canonical_blake3,nil)
@@ -649,17 +658,20 @@ for each $node in $order
       push($done,$node)
       continue
     end
-    prepare_node($node, $is_local)
+    $roots = if $is_local then $d.local_roots() else $d.remote_roots($node) end
+    $unit = $d.broker_unit(if $is_local then "local" else $node end,"noded.service")
+    $layout = $planning.system_layout($node,$roots,$unit)
+    prepare_node($node,$is_local,$layout)
     -- Anchor is checked before either mutable payload file reaches the node.
-    ensure_genesis($node, $is_local, $pub)
-    install_payload($node, $is_local, $roster_file,
-      ($is_local ? $d.etc_root() : $d.remote_roots($node).etc) .. "/noded/config.conf.mix", "root", $d.group_name("noded"), "0640")
-    install_payload($node, $is_local, $SIGNED_PRIV,
-      ($is_local ? $d.state_root() : $d.remote_roots($node).var) .. "/noded/inventory.signed", "root", "root", "0644")
-    restart_noded($node, $is_local)
+    ensure_genesis($node,$is_local,$pub,$layout)
+    if has_key($planned_moves,$node) then update_address($layout,$is_local,$planned_moves[$node]) end
+    install_payload($node,$is_local,$roster_file,$layout.roster,"root",$d.group_name("noded"),"0640")
+    install_payload($node,$is_local,$SIGNED_PRIV,$layout.inventory,"root","root","0644")
+    restart_noded($node,$is_local,$layout.unit)
     sleep(2)
-    if verify_node($node, $is_local, $epoch, $vi["canonical_blake3"],
-        $verify_policy.new_in_epoch($vi["inventory"], $node, $epoch)) then
+    $on_target = $CONTROL.remote_only or (not $is_local and has_key($planned_moves,$node))
+    if verify_node($node,$is_local,$epoch,$vi.canonical_blake3,
+        $verify_policy.new_in_epoch($vi.inventory,$node,$epoch),$on_target,$layout,($planned_moves[$node] ?? {}).to) and not $CONTROL.remote_only then
       push($ssh_verified, $node)
     end
     if not $floor_raised then
@@ -683,7 +695,7 @@ end
 if not $dry and not $partial and len($ssh_verified) > 0 then
   print("[bus re-check] " .. join($ssh_verified, " "))
   for each $node in $ssh_verified
-    if verify_node($node, false, $epoch, $vi["canonical_blake3"], false) then
+    if verify_node($node,false,$epoch,$vi.canonical_blake3,false,false,nil) then
       print("  ERROR: " .. $node .. " is verified only over ssh, not over the Bus; no canonical publication")
       exit(1)
     end
