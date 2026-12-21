@@ -48,9 +48,9 @@ app ids `dev.mixos*` and the brand file names are wire and data names and stay.
 | `share/brand/favicons/white-on-black/favicon.svg` | `565152bab6b1d1e90b91b2b0c0b38599e403d539` | 4909 | MIT OR Apache-2.0 (brand art by Mark Constable; README) |
 | `share/brand/favicons/white-on-black/icon-512.png` | `e5fdf7ea93bccfcb8b4b1cbfc2d86b4e2235775b` | 27013 | MIT OR Apache-2.0 (brand art by Mark Constable; README) |
 | `share/brand/hicolor-index.theme` | `53924de3314efc3bc510ea9bb074dda32991f567` | 936 | MIT OR Apache-2.0 (brand art by Mark Constable; README) |
-| `share/brand/install.mix` | `e75f88012f354dd66a3923e30ccba2d384d544a2` | 6143 | MIT OR Apache-2.0 (brand art by Mark Constable; README) |
-| `share/brand/logos/alien-cyclops-favicon.svg` | `b6d5fc561b14b855eb977bd853b5fd53d00e8b2d` | 861 | MIT OR Apache-2.0 (brand art by Mark Constable; README) |
-| `share/brand/logos/alien-cyclops.svg` | `9d712f25ab9cf56621528649faf99857f95258cb` | 834 | MIT OR Apache-2.0 (brand art by Mark Constable; README) |
+| `share/brand/install.mix` | `13f2ddcbde977b6c4f55268b3f96708bc49e9068` | 6096 | MIT OR Apache-2.0 (brand art by Mark Constable; README) |
+| `share/brand/logos/alien-cyclops-favicon.svg` | `d4a0d53d3311b95055e63fd87a5dc7d9b09924bf` | 977 | MIT OR Apache-2.0 (brand art by Mark Constable; README) |
+| `share/brand/logos/alien-cyclops.svg` | `b394ec0631cc60b1d5552185ac2de926405ae90a` | 838 | MIT OR Apache-2.0 (brand art by Mark Constable; README) |
 | `share/brand/logos/mixos-black-transparent.svg` | `7c57f5ee95c0afa6c8d2bfca5a305890fb9170ad` | 4842 | MIT OR Apache-2.0 (brand art by Mark Constable; README) |
 | `share/brand/logos/mixos-white-transparent.svg` | `0c63ded5f615bf8080c43d21ec0e1503ae492d68` | 4842 | MIT OR Apache-2.0 (brand art by Mark Constable; README) |
 | `share/brand/preview.png` | `23202baf7e49f36fde4333af874b00a582e04b23` | 58882 | MIT OR Apache-2.0 (brand art by Mark Constable; README) |

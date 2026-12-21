@@ -1,7 +1,7 @@
 # The MixViu name
 
 MixViu's code is licensed MIT OR Apache-2.0. Those licences cover the code.
-They give no rights in the name **MixViu** or the cyclops logo, which belong
+They give no rights in the name **MixViu** or the cyclops logo (Ailien, the MixViu mascot), which belong
 to the project's maintainer. Apache-2.0 says so explicitly in section 6. This
 page says how the name may be used. It is dated **2026-12-09**.
 
