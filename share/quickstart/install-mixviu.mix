@@ -18,7 +18,8 @@ end
 $install_command = if $guest_source != nil then "sudo ./mixit install" else "sudo mix " .. shell_quote(script_path()) end
 $install_version = "1.0.0-preview.1"
 $install_values = ["version","release-dir","trust-file","node","id","vt","scale","bridge","storage","cores","memory","disk"]
-$install_usage = $install_command .. " [--yes] [--dry-run] [--version V] [--release-dir DIR --trust-file FILE] [--node N] [--id ID] [--vt N] [--scale N] [--bridge B] [--storage S] [--cores N] [--memory MB] [--disk GB] [plan|create|status|remove]"
+$install_usage = $install_command .. " [--yes] [--dry-run] [--version V] [--release-dir DIR --trust-file FILE] [--node N] [--id ID] [--vt N] [--scale N] [--bridge B] [--storage S] [--cores N] [--memory MB] [--disk GB] [plan|create|status|remove]\n" ..
+  $install_command .. " --id ID [--yes] [--dry-run] [--force] [--version V | --release-dir DIR --trust-file FILE] upgrade"
 
 fn install_quote($value)
   return if re_match($value,'^[A-Za-z0-9_./:+-]+$') then $value else shell_quote($value) end
@@ -30,7 +31,11 @@ fn install_hint($opts,$action,$changes={})
     $value = if has_key($changes,$key) then $changes[$key] else $opts[$key] end
     if $value != nil then push($argv,"--" .. $key .. " " .. install_quote(to_string($value))) end
   end
-  if $opts.yes and $action == "create" then push($argv,"--yes") end
+  if $opts.yes and contains(["create","upgrade"],$action) then push($argv,"--yes") end
+  if $action == "upgrade" then
+    if $opts["dry-run"] then push($argv,"--dry-run") end
+    if $changes.force ?? $opts.force then push($argv,"--force") end
+  end
   push($argv,$action)
   return join($argv," ")
 end
@@ -40,17 +45,32 @@ fn install_integer($value,$min,$max)
 end
 
 fn install_parse($argv)
-  $spec = {help:{},yes:{},"dry-run":{}}
+  $spec = {help:{},yes:{},"dry-run":{},force:{}}
   for $key in $install_values
     $spec[$key] = {arg:true}
   end
   $g = getopt($argv,$spec)
   $action = $g.rest[0] ?? "create"
-  if len($g.errors) != 0 or len($g.rest) > 1 or not contains(["plan","create","status","remove"],$action) then
+  if len($g.errors) != 0 or len($g.rest) > 1 or not contains(["plan","create","status","remove","upgrade"],$action) then
     refuse("USAGE","Invalid install arguments. Run " .. $install_command .. " --help")
   end
   $o = $g.opts
   if $o.help then return {opts:$o,action:$action} end
+  if $o.force and $action != "upgrade" then
+    refuse("USAGE","--force is for upgrade. Run " .. install_hint($o,$action))
+  end
+  if $action == "upgrade" then
+    if $o.version != nil and $o["release-dir"] != nil then
+      refuse("USAGE","The signed local manifest supplies the version. Run " .. install_hint($o,$action,{version:nil}))
+    end
+    $changes = {}
+    for $key in ["vt","scale","bridge","storage","cores","memory","disk"]
+      if $o[$key] != nil then $changes[$key] = nil end
+    end
+    if len(keys($changes)) != 0 then
+      refuse("USAGE","Upgrade uses the guest's existing settings. Run " .. install_hint($o,$action,$changes))
+    end
+  end
   if $action == "create" and $o["dry-run"] then $action = "plan" end
   if ($o["release-dir"] == nil) != ($o["trust-file"] == nil) then
     refuse("USAGE","Local releases require a directory and a separate trust file. For the published release, run " .. install_hint($o,$action,{"release-dir":nil,"trust-file":nil}))
@@ -78,7 +98,7 @@ fn install_parse($argv)
   if $o.scale != nil and normalise_scale($o.scale) == nil then
     refuse("SCALE","Scale must be a decimal from 0.5 to 4. Run " .. install_hint($o,$action,{scale:"1"}))
   end
-  if contains(["status","remove"],$action) and $o.id == nil then
+  if contains(["status","remove","upgrade"],$action) and $o.id == nil then
     refuse("ID", $action .. " needs an explicit CT ID. List local IDs with sudo pct list")
   end
   return {opts:$o,action:$action}
@@ -224,6 +244,10 @@ fn install_execute($cfg,$node,$io)
   if $o.node != nil and $o.node != $node then
     refuse("NODE","This command acts on the local node " .. $node .. ". Run " .. install_hint($o,$action) .. " on " .. $o.node)
   end
+  if $action == "upgrade" then
+    install_upgrade($o,$node,$io)
+    return
+  end
   if contains(["status","remove"],$action) then
     $owner = install_owner($o,$node,$io)
     $status = install_hint({node:$node,id:$o.id},"status")
@@ -346,7 +370,7 @@ fn install_local_release($p)
   return {dir:$dir,trust:$trust,fingerprint:check_signer($trust,false)}
 end
 
-fn install_stage_release($p,$stage,$source_dir)
+fn install_stage_release($p,$stage,$source_dir,$action="create")
   $local = if $p.opts["release-dir"] != nil then install_local_release($p) else nil end
   $metadata = nil
   if $local == nil then
@@ -380,16 +404,264 @@ fn install_stage_release($p,$stage,$source_dir)
       copy($metadata.metadata($name),$asset($name))
     else
       $url = release_url($p.version) .. $name
-      install_command_checked(fn($a,$t)=run_argv($a,{timeout:$t}),["curl","-q","--proto","=https","--proto-redir","=https","--tlsv1.2","-fL","--retry","3","-o",$asset($name),$url],1800,"RELEASE","Check the asset with curl -fIL " .. $url .. ", then run " .. install_hint($p.opts,"create"))
+      install_command_checked(fn($a,$t)=run_argv($a,{timeout:$t}),["curl","-q","--proto","=https","--proto-redir","=https","--tlsv1.2","-fL","--retry","3","-o",$asset($name),$url],1800,"RELEASE","Check the asset with curl -fIL " .. $url .. ", then run " .. install_hint($p.opts,$action))
     end
   end
   check_release($stage,$asset("allowed_signers"),$asset("revoked_signers"),$p.version,$asset)
+  if load_data($asset("MANIFEST.conf.mix")).version != $p.version then
+    refuse("VERSION","Signed manifest version differs from " .. $p.version)
+  end
 end
 
-fn install_checkpoint($path,$receipt,$phase)
+fn install_checkpoint($path,$receipt,$phase,$say=nil)
   $receipt.phase = $phase
   write_atomic($path,json_encode($receipt),{mode:0o600,durability:"full"})
-  print("CT " .. $receipt.id .. ": " .. $phase)
+  $line = "CT " .. $receipt.id .. ": " .. $phase
+  if $say == nil then print($line) else $say($line) end
+end
+
+fn install_release_in_guest($in,$dir,$version,$options=[],$env=[])
+  $argv = [$dir .. "/mix-" .. $version .. "-x86_64-linux","--no-prelude",$dir .. "/install.mix",
+    "--profile","desktop","--version",$version,"--from",$dir,"--trust",$dir .. "/allowed_signers","--yes"]
+  return $in(concat($env,concat($argv,$options)),1800)
+end
+
+fn install_semver($version)
+  if type($version) != "string" or not re_match($version,'^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$') then return nil end
+  $parts = split(split($version,"+")[0],"-")
+  return {core:split($parts[0],"."),pre:if len($parts) == 1 then [] else split(join(slice($parts,1),"-"),".") end}
+end
+
+fn install_compare_number($a,$b)
+  $a = re_replace($a,'^0+',"")
+  $b = re_replace($b,'^0+',"")
+  if len($a) != len($b) then return len($a) - len($b) end
+  return if $a == $b then 0 elif $a < $b then -1 else 1 end
+end
+
+fn install_compare_version($a,$b)
+  for $i in [0,1,2]
+    $cmp = install_compare_number($a.core[$i],$b.core[$i])
+    if $cmp != 0 then return $cmp end
+  end
+  if len($a.pre) == 0 or len($b.pre) == 0 then return len($b.pre) - len($a.pre) end
+  for $i in range(0,min(len($a.pre),len($b.pre))-1)
+    $x = $a.pre[$i]
+    $y = $b.pre[$i]
+    if $x == $y then continue end
+    $numeric_x = re_match($x,'^[0-9]+$')
+    $numeric_y = re_match($y,'^[0-9]+$')
+    if $numeric_x and $numeric_y then
+      $cmp = install_compare_number($x,$y)
+      if $cmp != 0 then return $cmp end
+    elif $numeric_x != $numeric_y then
+      return if $numeric_x then -1 else 1 end
+    else
+      return if $x < $y then -1 else 1 end
+    end
+  end
+  return len($a.pre) - len($b.pre)
+end
+
+fn install_upgrade_session($in,$id)
+  $exec = "sudo pct exec " .. $id .. " -- "
+  $marker = 'print(json_encode(load_data("/opt/mix/.mixviu-install")))'
+  $release = json_parse($in(["/opt/mix/bin/mix","--no-prelude","-c",$marker],30))
+  if $release.profile != "desktop" or install_semver($release.version) == nil then
+    refuse("SESSION","Expected a desktop release with a version in its receipt. Inspect with " .. $exec .. "cat /opt/mix/.mixviu-install")
+  end
+  if trim($in(["readlink","/usr/local/bin/mix"],10)) != "/opt/mix/bin/mix" then
+    refuse("SESSION","The managed Mix link has changed. Inspect with " .. $exec .. "ls -l /usr/local/bin/mix")
+  end
+  if trim($in(["readlink","-f","/opt/mix.versions"],10)) != "/opt/mix.versions" then
+    refuse("SESSION","The release store points outside its standard location. Inspect with " .. $exec .. "ls -ld /opt/mix.versions")
+  end
+  -- systemctl list-unit-files shows the template, omitting enabled instances.
+  $list = ["find","/etc/systemd/system/multi-user.target.wants","-maxdepth","1","-type","l","-name","session@*.target","-printf","%f\n"]
+  $targets = re_find($in($list,30),'(?m)^session@([1-9][0-9]?)\.target$')
+  if len($targets) != 1 or not install_integer($targets[0].groups[0],1,63) then
+    refuse("SESSION","Expected one enabled desk session. Inspect with " .. $exec .. join(map($list,fn($arg)=install_quote($arg))," "))
+  end
+  $vt = $targets[0].groups[0]
+  $env = "/etc/mix/session/" .. $vt .. ".env"
+  $text = $in(["cat",$env],10)
+  $scale = session_scale($text)
+  if $scale == nil or not contains(lines($text),"MIX_RUN=/run/mix/session/" .. $vt) then
+    refuse("SESSION","The session environment is missing its scale or standard runtime path. Inspect with " .. $exec .. "cat " .. $env)
+  end
+  $viud = $in(["cat","/etc/systemd/system/viud@.service"],10)
+  $render = nil
+  if contains($viud,"viud --headless ") then
+    $rows = re_find($viud,'--render-node (/dev/dri/renderD[0-9]+)[ \t]')
+    if len($rows) != 1 then
+      refuse("SESSION","Cannot identify the headless render node. Inspect with " .. $exec .. "cat /etc/systemd/system/viud@.service")
+    end
+    $render = $rows[0].groups[0]
+  end
+  $audio = {}
+  for $name in ["pipewire@.service","pipewire-pulse@.service","wireplumber@.service"]
+    $audio[$name] = session_unit_members($in(["cat","/etc/systemd/system/" .. $name],10),"SupplementaryGroups")
+  end
+  return {version:$release.version,vt:$vt,scale:$scale,render:$render,node:true,indexd:$release.indexd ?? false,
+    viud_groups:session_unit_members($viud,"SupplementaryGroups"),audio_units:$audio}
+end
+
+fn install_upgrade_rollback($io,$node,$id)
+  $path = "/nodes/" .. $node .. "/lxc/" .. $id .. "/snapshot"
+  try
+    $rows = install_query($io.run,$path)
+    if type($rows) != "list" then
+      refuse("PVE","Expected a snapshot list. Inspect with sudo pvesh get " .. install_quote($path) .. " --output-format json")
+    end
+    $latest = nil
+    for $row in $rows
+      if $row.name != "current" and $row.snaptime != nil and ($latest == nil or $row.snaptime > $latest.snaptime) then
+        $latest = $row
+      end
+    end
+    if $latest != nil then return "sudo pct rollback " .. $id .. " " .. install_quote($latest.name) end
+  catch $message
+    $io.say("Warning: could not read snapshots for CT " .. $id .. ". " .. $message)
+  end
+  return "Select a pre-upgrade snapshot with sudo pct listsnapshot " .. $id .. ", then run sudo pct rollback " .. $id .. " SNAPNAME"
+end
+
+fn install_upgrade($opts,$node,$io)
+  $id = $opts.id
+  $owner = install_owner($opts,$node,$io)
+  $hint = install_hint($opts,"upgrade")
+  $run = $io.run
+  $exec = ["pct","exec",$id,"--keep-env","0","--"]
+  $pct = fn($args,$t)=install_command_checked($io.run,concat(["pct"],$args),$t,"CT","Inspect with sudo pct status " .. $id .. ", then retry " .. $hint)
+  $in = fn($args,$t)=$pct(concat(slice($exec,1),$args),$t)
+  $stage = trim(run_argv_must(["mktemp","-d",$io.scratch .. "/mixviu-upgrade.XXXXXX"]))
+  try
+    $version = $opts.version ?? $install_version
+    $requested = nil
+    try
+      if $opts["release-dir"] != nil then
+        $manifest = $opts["release-dir"] .. "/MANIFEST.conf.mix"
+        if not is_file($manifest) then refuse("RELEASE","Missing local manifest " .. install_quote($manifest)) end
+        $version = load_data($manifest).version
+      end
+      $requested = install_semver($version)
+      if $requested == nil then refuse("VERSION","Expected a release version such as " .. $install_version) end
+      install_stage_release({opts:$opts,version:$version},$stage,$io.source_dir,"upgrade")
+      $io.say("Verified MixViu " .. $version)
+    catch $message
+      refuse("RELEASE",$message .. ". Retry with " .. $hint)
+    end
+    if trim($pct(["status",$id],30)) != "status: running" then
+      refuse("CT","CT " .. $id .. " must be running to read its session. Run sudo pct start " .. $id .. ", then " .. $hint)
+    end
+    $desk = install_upgrade_session($in,$id)
+    if not $opts.force and install_compare_version($requested,install_semver($desk.version)) <= 0 then
+      refuse("VERSION","CT " .. $id .. " has " .. $desk.version .. ". " .. $version .. " is older or equal. To accept it, run " .. install_hint($opts,"upgrade",{force:true}))
+    end
+    if $desk.indexd then
+      refuse("SESSION","CT " .. $id .. " has an indexd overlay. This upgrade only stages the desktop profile. Inspect with sudo pct exec " .. $id .. " -- cat /opt/mix/.mixviu-install")
+    end
+    for $profile in ["server","desktop"]
+      tar_unpack($stage .. "/mixviu-" .. $profile .. "-" .. $version .. "-x86_64.tar.zst",$stage .. "/" .. $profile,{numeric_owner:false})
+    end
+    $source = fn($name)
+      $relative = "/share/mixviu/units/" .. $name
+      $desktop = $stage .. "/desktop" .. $relative
+      return read_file(if is_file($desktop) then $desktop else $stage .. "/server" .. $relative end)
+    end
+    $files = session_unit_templates($source,[],[],$desk)
+    $units = sort(keys($files))
+    $target = "session@" .. $desk.vt .. ".target"
+    $io.say("Upgrade CT " .. $id .. " from " .. $desk.version .. " to " .. $version .. " (VT" .. $desk.vt .. ", scale " .. to_string($desk.scale) .. ")")
+    $io.say("Re-render /etc/systemd/system/ units: " .. join($units,", "))
+    $io.say("Stop " .. $target .. ", install the release, reload systemd, start " .. $target .. " and probe the desktop")
+    if $opts["dry-run"] then
+      $io.say("Dry run: no changes made")
+      return
+    end
+    install_confirm($opts,"upgrade",$io)
+    $io.lock()
+    $receipt = install_owner($opts,$node,$io)
+    if $receipt.marker != $owner.marker or not deep_eq(install_upgrade_session($in,$id),$desk) then
+      refuse("SESSION","The CT or its session changed during planning. Run " .. $hint)
+    end
+    $deps = load_data($stage .. "/server/etc/release/deps.conf.mix")
+    $packages = sort(unique(concat($deps.server,$deps.desktop)))
+    if not all($packages,fn($pkg)=re_match($pkg,'^[a-z0-9][a-z0-9@._+-]*$')) then
+      refuse("DEPS","The signed release has an invalid package name. Verify the release set, then retry " .. $hint)
+    end
+    if len($packages) > 0 then
+      $check = $run(concat($exec,concat(["pacman","-T"],$packages)),30)
+      if not $check.ok then
+        $missing = filter(lines(trim($check.stdout ?? "")),fn($pkg)=$pkg != "")
+        if $check.exit_code == 127 and len($missing) > 0 and all($missing,fn($pkg)=contains($packages,$pkg)) then
+          refuse("DEPS","Install the missing guest packages with sudo pct exec " .. $id .. " -- pacman -S --needed " .. join(map($missing,fn($pkg)=install_quote($pkg))," ") .. ", then run " .. $hint)
+        end
+        refuse("DEPS","Could not check guest packages. Run sudo " .. join(map(concat($exec,concat(["pacman","-T"],$packages)),fn($arg)=install_quote($arg))," ") .. ", then retry " .. $hint)
+      end
+    end
+    $rollback = install_upgrade_rollback($io,$node,$id)
+    $receipt.upgrade = {from:$desk.version,to:$version,rollback:$rollback}
+    $transition = $desk.version .. " to " .. $version
+    $path = $io.state .. "/" .. $id .. ".json"
+    $dir = trim($in(["mktemp","-d","/opt/mix.versions/.upgrade.XXXXXX"],30))
+    if not re_match($dir,'^/opt/mix\.versions/\.upgrade\.[A-Za-z0-9]{6}$') then
+      refuse("CT","The guest returned an invalid staging path. Inspect with sudo pct exec " .. $id .. " -- ls -ld /opt/mix.versions")
+    end
+    -- A step is set only after the session has stopped successfully.
+    $step = nil
+    try
+      $binary = "mix-" .. $version .. "-x86_64-linux"
+      for $name in concat(["allowed_signers","revoked_signers","SHA256SUMS","SHA256SUMS.sig"],release_files($version))
+        $mode = if $name == $binary then "0755" else "0600" end
+        $pct(["push",$id,$stage .. "/" .. $name,$dir .. "/" .. $name,"--perms",$mode],600)
+      end
+      for $name in $units
+        write_file($stage .. "/" .. $name,$files[$name])
+        $pct(["push",$id,$stage .. "/" .. $name,$dir .. "/" .. $name,"--perms","0600"],30)
+      end
+      install_checkpoint($path,$receipt,"upgrading " .. $transition,$io.say)
+      $in(["systemctl","stop",$target],180)
+      $step = "install"
+      install_release_in_guest($in,$dir,$version,["--skip-deps"],["env","TMPDIR=" .. $dir])
+      $step = "record installed release"
+      install_checkpoint($path,$receipt,"upgrade release installed",$io.say)
+      $step = "render"
+      for $name in $units
+        $in(["install","-T","-m","0644",$dir .. "/" .. $name,"/etc/systemd/system/" .. $name],30)
+      end
+      $step = "reload"
+      $in(["systemctl","daemon-reload"],30)
+      $step = "start"
+      $in(["systemctl","start",$target],180)
+      $step = "probe"
+      $probe = desktop_probe(nil,$desk.vt,fn($argv)=$run(concat($exec,$argv),50))
+      if not desktop_probe_ready($probe) then
+        $detail = trim(($probe.stderr ?? "") .. "\n" .. ($probe.stdout ?? ""))
+        if $detail == "" then $detail = "The guest desktop probe did not confirm readiness." end
+        refuse("DESKTOP",$detail ..
+          "\nInspect with sudo pct exec " .. $id .. " -- journalctl -b -u viud@" .. $desk.vt .. ".service --no-pager")
+      end
+      $io.say(trim($probe.stdout))
+      $step = "record desktop readiness"
+      install_checkpoint($path,$receipt,"desktop ready after upgrade to " .. $version,$io.say)
+    catch $message
+      $phase = if $step == nil then "upgrade aborted before changes: " .. $transition else "upgrade failed: " .. $transition .. " (step: " .. $step .. ")" end
+      if $step == nil then $receipt.upgrade = delete($receipt.upgrade,"rollback") end
+      try
+        install_checkpoint($path,$receipt,$phase,$io.say)
+      catch $checkpoint_error
+        print("Warning: could not record upgrade checkpoint. " .. $checkpoint_error)
+      end
+      $advice = if $step == nil then "" else "\nRollback: " .. $rollback end
+      refuse("UPGRADE",$phase .. "\n" .. $message .. $advice)
+    finally
+      $cleanup = $run(concat($exec,["rm","-rf","--",$dir]),60)
+      if not $cleanup.ok then $io.say("Remove the guest staging directory with sudo pct exec " .. $id .. " -- rm -rf -- " .. $dir) end
+    end
+  finally
+    remove_dir($stage)
+  end
 end
 
 fn install_provision($p,$run,$state,$stage,$source_dir)
@@ -474,8 +746,7 @@ fn install_provision($p,$run,$state,$stage,$source_dir)
     $pct(["push",$id,$stage .. "/" .. $name,$dir .. "/" .. $name,"--perms","0600"],600)
   end
   print("Install the verified desktop release")
-  $in([$dir .. "/" .. $binary,"--no-prelude",$dir .. "/install.mix","--profile","desktop","--version",$p.version,
-    "--from",$dir,"--trust",$dir .. "/allowed_signers","--yes"],1800)
+  install_release_in_guest($in,$dir,$p.version)
   install_checkpoint($path,$receipt,"release installed")
   print("Start the anonymous desktop session")
   $render = if $kms then "" else $p.view.render end
@@ -504,6 +775,7 @@ fn install_main($argv,$source_dir)
     print("  Defaults: create, 4 cores, 8192 MiB, 32 GiB and output scale 1. Without --vt the desktop is headless.")
     print("  --node selects the local Proxmox node. --bridge takes a bridge or SDN VNet with DHCP. Storage and the Arch template are discovered locally.")
     print("  status and remove require --id. A failed creation leaves its owned CT available for inspection and removal.")
+    print("  upgrade verifies a signed release and restarts the owned CT's existing session. --force permits an older or equal release.")
     return
   end
   $hint = install_hint($cfg.opts,$cfg.action)
@@ -513,11 +785,12 @@ fn install_main($argv,$source_dir)
   end
   $tools = ["pvesh","pct"]
   if contains(["plan","create"],$cfg.action) then $tools = concat($tools,["pveam","ssh-keygen"]) end
+  if $cfg.action == "upgrade" then $tools = concat($tools,["ssh-keygen","mktemp"]) end
   if $cfg.opts.vt != nil and contains(["plan","create"],$cfg.action) then $tools = concat($tools,["fuser","systemctl"]) end
   if $cfg.action == "create" then
     $tools = concat($tools,["mktemp","install"])
-    if $cfg.opts["release-dir"] == nil then push($tools,"curl") end
   end
+  if contains(["create","upgrade"],$cfg.action) and $cfg.opts["release-dir"] == nil then push($tools,"curl") end
   for $tool in $tools
     if which($tool) == nil then refuse("PREREQUISITE","Missing " .. $tool .. ". Inspect Proxmox with sudo pveversion -v, then run " .. $hint) end
   end
@@ -546,6 +819,7 @@ fn install_main($argv,$source_dir)
     end
   end
   install_execute($cfg,$node,{
+    state:$state,source_dir:$source_dir,scratch:"/var/tmp",
     run:$run,devices:fn($opts)=install_host_devices($opts),say:$say,lock:$lock,check_local:$check_local,create:$create,
     confirm:fn()=readline("Continue? Type yes: "),
     receipt:fn($id)=install_receipt($state,$id),forget:fn($id)=remove($state .. "/" .. $id .. ".json")
