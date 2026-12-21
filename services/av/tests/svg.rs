@@ -83,10 +83,7 @@ fn svg_convert_refuses_zero_intrinsic_size() {
         "<svg xmlns='http://www.w3.org/2000/svg' width='0' height='0'/>",
     )
     .unwrap();
-    let output = run(
-        &root,
-        &["convert", "in.svg", "out.png", "--size", "16x16"],
-    );
+    let output = run(&root, &["convert", "in.svg", "out.png", "--size", "16x16"]);
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{error}");
     assert!(

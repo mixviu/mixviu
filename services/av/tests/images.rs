@@ -9,12 +9,7 @@ mod common;
 
 use common::{ok, pixel, png_rgba, run};
 use serde_json::Value;
-use std::{
-    fs, io,
-    os::unix::process::CommandExt,
-    path::Path,
-    process::Command,
-};
+use std::{fs, io, os::unix::process::CommandExt, path::Path, process::Command};
 use tempfile::TempDir;
 
 fn png(path: &Path, rgb: [u8; 4], metadata: bool) {

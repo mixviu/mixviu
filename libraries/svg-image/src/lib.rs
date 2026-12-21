@@ -169,7 +169,9 @@ impl Svg {
         drop(options);
         budget.into_inner().map_err(|e| e.to_string())??;
         let tree = tree.map_err(|e| match e {
-            usvg::Error::InvalidSize => "SVG intrinsic width and height must be positive and finite".into(),
+            usvg::Error::InvalidSize => {
+                "SVG intrinsic width and height must be positive and finite".into()
+            }
             e => format!("SVG: {e}"),
         })?;
         Ok(Self { tree, has_text })
@@ -215,7 +217,10 @@ mod tests {
             let error = Svg::read(source.as_bytes())
                 .err()
                 .expect("non-positive intrinsic size must be refused");
-            assert_eq!(error, "SVG intrinsic width and height must be positive and finite");
+            assert_eq!(
+                error,
+                "SVG intrinsic width and height must be positive and finite"
+            );
         }
     }
 }
