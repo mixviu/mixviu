@@ -392,6 +392,64 @@ mod tests {
 
     const SMALL_AVIF: &[u8] = include_bytes!("../../media/av1/tests/fixtures/solid.avif");
 
+    fn avif_with_colour(primaries: u16, transfer: u16) -> Vec<u8> {
+        // Append a colr property to the fixture's ipco and associate it with
+        // the primary item. The added bytes also move its iloc extent.
+        let mut bytes = SMALL_AVIF.to_vec();
+        let mut colour = Vec::from(b"nclx");
+        colour.extend(primaries.to_be_bytes());
+        colour.extend(transfer.to_be_bytes());
+        colour.extend([0, 6, 0x80]);
+        let mut property = Vec::new();
+        property.extend(19u32.to_be_bytes());
+        property.extend(b"colr");
+        property.extend(colour);
+        for (at, delta) in [(24, 20), (148, 20), (156, 19), (212, 1), (105, 20)] {
+            let old = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+            bytes[at..at + 4].copy_from_slice(&(old + delta).to_be_bytes());
+        }
+        bytes[230] = 4;
+        bytes.insert(234, 4);
+        bytes.splice(212..212, property);
+        bytes
+    }
+
+    #[test]
+    fn avif_non_display_colour_is_refused_with_conversion_help() {
+        for (primaries, transfer, description) in [(9, 16, "PQ"), (9, 18, "HLG"), (12, 13, "primaries")] {
+            let bytes = avif_with_colour(primaries, transfer);
+            let picture = media_av1::avif::decode(&bytes, MAX_PIXELS).unwrap();
+            assert_eq!((picture.cicp.primaries, picture.cicp.transfer), (primaries, transfer));
+            let error = decode_avif(&bytes, MAX_PIXELS).unwrap_err();
+            assert!(error.contains(description) && error.contains("av convert"), "{error}");
+        }
+    }
+
+    #[test]
+    fn open_raster_sniffs_png_and_checks_dimensions_before_decoding() {
+        let dir = dir();
+        for name in ["extensionless", "wrong.jpg", "wrong.avif"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, thumbs::png::blank()).unwrap();
+            assert_eq!(open_raster(&path, 1).unwrap().dimensions(), (1, 1));
+        }
+        let path = dir.path().join("oversized.png");
+        std::fs::write(&path, png_header(1024, 1024)).unwrap();
+        let error = open_raster(&path, 1_000_000).unwrap_err();
+        assert!(error.contains("1000000-pixel limit"), "{error}");
+    }
+
+    #[test]
+    fn thumbnail_pixel_decoder_only_accepts_generated_png_for_avif() {
+        let dir = dir();
+        let original = dir.path().join("original.avif");
+        std::fs::write(&original, SMALL_AVIF).unwrap();
+        assert!(crate::thumbnail::decode(&original).is_none());
+        let cached = dir.path().join("cached.png");
+        std::fs::write(&cached, thumbs::png::blank()).unwrap();
+        assert_eq!(crate::thumbnail::decode(&cached).unwrap().size, [1, 1]);
+    }
+
     #[test]
     fn avif_pixels_reach_wallpaper_and_viewer() {
         let dir = tempfile::tempdir().unwrap();
@@ -442,7 +500,7 @@ mod tests {
         oversized[ispe + 8..ispe + 12].copy_from_slice(&7680u32.to_be_bytes());
         oversized[ispe + 12..ispe + 16].copy_from_slice(&4321u32.to_be_bytes());
         let error = decode_original(&oversized, "oversized.avif").unwrap_err();
-        assert!(error.contains("33-megapixel limit"), "{error}");
+        assert!(error.ends_with("image dimensions exceed the 7680-side or 33-megapixel limit"), "{error}");
     }
     use image::{DynamicImage, Rgb, RgbImage, Rgba};
 
