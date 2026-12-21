@@ -73,7 +73,7 @@ fn verify($root, $tmp, $parser)
     $entry = $parser.parse_entry($installed, $id, "", "MIX")
     check($entry != nil, $f .. ": shipped entry must parse")
     $launcher = "/opt/mix/bin/" .. $app
-    check(contains([$launcher, $launcher .. " %f"], $entry.exec), $f .. ": Exec must name bundle launcher")
+    check(contains([$launcher, $launcher .. " %f", $launcher .. " %F"], $entry.exec), $f .. ": Exec must name bundle launcher")
     check($entry.try_exec == "" or $entry.try_exec == $launcher, $f .. ": TryExec must name bundle launcher when present")
     check(read_file($installed) == read_file($root .. "/" .. $f), $f .. ": bundle changed desktop entry")
     check(is_file($stage .. "/bin/" .. $app), $f .. ": bundle did not produce launcher")

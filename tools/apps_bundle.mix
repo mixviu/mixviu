@@ -100,7 +100,7 @@ mkdir($stage .. "/bin", {parents: true})
 for $f in tracked("apps")
   if not ends_with($f, ".desktop") then continue end
   $app = split($f, "/")[1]
-  if not any(["", " %f"], fn($suffix) = contains(lines(read_file($f)), "Exec=/opt/mix/bin/" .. $app .. $suffix)) then
+  if not any(["", " %f", " %F"], fn($suffix) = contains(lines(read_file($f)), "Exec=/opt/mix/bin/" .. $app .. $suffix)) then
     raise("LAUNCHER", $f .. " must say Exec=/opt/mix/bin/" .. $app)
   end
   if contains($engines, $app) then raise("LAUNCHER", "bin/" .. $app .. " would shadow the " .. $app .. " engine binary") end
