@@ -238,6 +238,7 @@ pub(crate) enum DeferredRequeueFailure {
     Full { job: IndexJob, attempts: usize },
 }
 
+#[allow(clippy::result_large_err, reason = "A failed requeue returns the owned job without allocating.")]
 pub(crate) async fn defer_background_job(
     mut job: IndexJob,
     job_tx: tokio::sync::mpsc::Sender<IndexJob>,

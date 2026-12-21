@@ -204,7 +204,7 @@ fn bus_sweep_record_reference_play_and_decode_build_states() {
             if (frame.t_us as f64 / 1e6 - target).abs() < 0.045 {
                 let rgb: Vec<u8> = frame
                     .pixels
-                    .chunks_exact(4)
+                    .as_chunks::<4>().0.iter()
                     .flat_map(|p| [p[2], p[1], p[0]])
                     .collect();
                 let image = image::RgbImage::from_raw(width, height, rgb).unwrap();

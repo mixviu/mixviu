@@ -974,7 +974,7 @@ pub(crate) fn normalise_orientation_long(exif: &mut [u8]) {
     let Some(count) = ifd.get(..2).map(short) else {
         return;
     };
-    for entry in ifd[2..].chunks_exact_mut(12).take(count as usize) {
+    for entry in ifd[2..].as_chunks_mut::<12>().0.iter_mut().take(count as usize) {
         if short(&entry[..2]) != 274 {
             continue;
         }

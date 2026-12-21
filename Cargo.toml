@@ -25,8 +25,6 @@ wayland-protocols = "=0.32.13"
 wayland-protocols-wlr = "=0.3.12"
 rfd = { version = "=0.17.2", default-features = false, features = ["xdg-portal"] }
 maildoc = { path = "libraries/maildoc" }
-input = { path = "vendor/input" }
-calloop = { path = "vendor/calloop" }
 inputd-core = { path = "libraries/inputd-core" }
 inputd-schema = { path = "libraries/inputd-schema" }
 world = { path = "engines/viud/crates/world" }
@@ -175,7 +173,6 @@ buildinfo = { path = "libraries/buildinfo" }
 bus = { path = "libraries/bus", default-features = false }
 config = { path = "libraries/config" }
 # The Mix lexer is opt-in (ced enables it); a plain-text editor does not need Mix.
-expr = { path = "libraries/expr" }
 logging = { path = "libraries/logging" }
 mix = { path = "libraries/mix", package = "lib-mix" }
 props = { path = "libraries/props" }

@@ -1363,7 +1363,7 @@ fn paint_cluster(
                 }
                 Pixels::Color(data) => {
                     for (src, pixel) in data[source * 4..(source + count) * 4]
-                        .chunks_exact(4)
+                        .as_chunks::<4>().0.iter()
                         .zip(pixels)
                     {
                         if src[3] == 0 {
@@ -2112,8 +2112,8 @@ mod tests {
                 for (native, original) in bytes.chunks_exact(stride).zip(rgba.chunks_exact(stride))
                 {
                     for (p, q) in native[..width as usize * 4]
-                        .chunks_exact(4)
-                        .zip(original[..width as usize * 4].chunks_exact(4))
+                        .as_chunks::<4>().0.iter()
+                        .zip(original[..width as usize * 4].as_chunks::<4>().0)
                     {
                         assert_eq!(p, &[q[2], q[1], q[0], 255]);
                     }

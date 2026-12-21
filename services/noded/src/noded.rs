@@ -4348,7 +4348,7 @@ fn canonicalize_connection_from(message: &mut BusMessage, service_name: Option<&
 fn next_broker_connection(epoch: HexBytes<16>) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let counter = NEXT
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .expect("connection counter exhausted");
     let epoch = epoch
         .0

@@ -115,7 +115,7 @@ fn write_row(primary: &Primary, name: &str, family: &str, weight: u16) {
     }
     let pixels = raster.render(&row);
     assert!(
-        pixels.chunks_exact(4).any(|p| p[..3] != [0, 0, 0]),
+        pixels.as_chunks::<4>().0.iter().any(|p| p[..3] != [0, 0, 0]),
         "empty row"
     );
     let (width, height) = raster.target_size(&row);

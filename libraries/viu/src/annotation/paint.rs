@@ -60,8 +60,8 @@ impl Document {
         let mut pixmap = Pixmap::new(w, h).ok_or("image allocation failed")?;
         for (to, from) in pixmap
             .data_mut()
-            .chunks_exact_mut(4)
-            .zip(self.original.as_raw().chunks_exact(4))
+            .as_chunks_mut::<4>().0.iter_mut()
+            .zip(self.original.as_raw().as_chunks::<4>().0)
         {
             for c in 0..3 {
                 to[c] = ((u16::from(from[c]) * u16::from(from[3]) + 127) / 255) as u8;
@@ -72,7 +72,7 @@ impl Document {
             paint(&mut pixmap, &object.shape, face)?;
         }
         let mut bytes = pixmap.take();
-        for px in bytes.chunks_exact_mut(4) {
+        for px in bytes.as_chunks_mut::<4>().0 {
             if px[3] != 0 {
                 for c in 0..3 {
                     px[c] = ((u32::from(px[c]) * 255 + u32::from(px[3]) / 2) / u32::from(px[3]))

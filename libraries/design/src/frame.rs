@@ -326,11 +326,10 @@ mod tests {
                 let unfocused = shadow_pieces(spec, radius, scale, false, [640, 480]);
                 assert!(tiles.pieces.iter().zip(&unfocused.pieces).all(|(a, b)| {
                     a.argb
-                        .chunks_exact(4)
-                        .zip(b.argb.chunks_exact(4))
+                        .as_chunks::<4>().0.iter()
+                        .zip(b.argb.as_chunks::<4>().0)
                         .all(|(a, b)| {
-                            u32::from_ne_bytes(a.try_into().unwrap()) >> 24
-                                >= u32::from_ne_bytes(b.try_into().unwrap()) >> 24
+                            u32::from_ne_bytes(*a) >> 24 >= u32::from_ne_bytes(*b) >> 24
                         })
                 }));
             }

@@ -329,7 +329,7 @@ pub(super) fn apply(ui: &egui::Ui, node: &str, layer: LayerId, start: ShapeIdx, 
             let egui::epaint::Primitive::Mesh(mesh) = &p.primitive else {
                 unreachable!()
             };
-            for triangle in mesh.indices.chunks_exact(3) {
+            for triangle in mesh.indices.as_chunks::<3>().0 {
                 let mut v = [
                     mesh.vertices[triangle[0] as usize],
                     mesh.vertices[triangle[1] as usize],

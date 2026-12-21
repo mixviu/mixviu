@@ -1119,16 +1119,15 @@ impl Dispatch<XdgToplevel, ()> for State {
             states,
         } = event
         {
-            state.activated = states.chunks_exact(4).any(|bytes| {
-                u32::from_ne_bytes(bytes.try_into().unwrap())
-                    == xdg_toplevel::State::Activated as u32
+            state.activated = states.as_chunks::<4>().0.iter().any(|bytes| {
+                u32::from_ne_bytes(*bytes) == xdg_toplevel::State::Activated as u32
             });
             state.log_scale(ScaleEvent::Configure(
                 width,
                 height,
                 states
-                    .chunks_exact(4)
-                    .map(|b| u32::from_ne_bytes(b.try_into().unwrap()))
+                    .as_chunks::<4>().0.iter()
+                    .copied().map(u32::from_ne_bytes)
                     .collect(),
             ));
             if state.scale_probe {

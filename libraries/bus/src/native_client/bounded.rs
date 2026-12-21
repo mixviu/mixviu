@@ -61,7 +61,7 @@ impl OverflowState {
 }
 
 fn saturating_add(value: &AtomicU64, increment: u64) {
-    let _ = value.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+    let _ = value.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
         Some(current.saturating_add(increment))
     });
 }
