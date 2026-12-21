@@ -50,7 +50,9 @@ impl Cicp {
         }
         let scene = rgb.map(|v| hlg_inverse_oetf(v.clamp(0.0, 1.0)));
         let [r, g, b] = luma_weights(self.primaries);
-        let gain = (r * scene[0] + g * scene[1] + b * scene[2]).max(0.0).powf(0.2);
+        let gain = (r * scene[0] + g * scene[1] + b * scene[2])
+            .max(0.0)
+            .powf(0.2);
         scene.map(|v| v * gain * (1000.0 / WHITE))
     }
 }
