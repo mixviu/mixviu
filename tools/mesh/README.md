@@ -116,14 +116,16 @@ Desk key authoring is available independently of the guarded desk distributor.
 ### Routed members and WireGuard artifacts
 
 A routed member uses its signed `mesh_ip` directly over the routed subnet.
-An active routed Bus member needs a current D2 credential. To enrol a routed
+Every active Bus member needs a current D2 credential. To enrol a routed
 member, pass `-` in place of the WireGuard public key:
 `mix _bin/mesh_join.mix node-a - /home/user/inventory.mix`. Epoch windows and
 closed-key checks apply to credentials that are present.
 
 For meshes that specify a WireGuard overlay, a full seal writes the hub
 interface with peers for active members whose WG credentials are current at
-the signed epoch. Routed and expired members have no WG peer or client config.
+the signed epoch. The hub must have a current WG credential, and each active
+member with a current WG credential must have a `mesh_iface` entry.
+Routed and expired members have no WG peer or client config.
 They still appear in the ordinary Bus rosters when active and Bus-enabled.
 The public sealer writes the hub file; client configuration is managed
 separately. The sealed `[Peer]` stanzas are the deployment comparison point.
@@ -204,14 +206,15 @@ Omit `local_node` in this mode. The controller reads its trust anchor from
 freshness witness and verifies each target's epoch and hash through that
 target's broker. The optional `local.roots` sets the controller's witness
 location through its `var` root. The controller uses the interpreter's system
-roots when `local.roots` is absent. A dry run
-uses the local inventory and configuration files and performs no node probes.
+roots when `local.roots` is absent. A dry run reports read-only signed-endpoint
+findings for system targets when the system inventory specifies a broker
+port. Desk targets are previewed without guest operations.
 
 When the authenticated proposal moves a member to a different `mesh_ip`,
 `mesh_sync` updates the target's `etc/noded/service.env` and
-`etc/node.conf.mix` together before restarting the broker. It preserves which
-address key the node uses (`wg_ip` or `mesh_addr`) and preserves the port in
-the literal `LISTEN=` assignment. The assigned address must already be
+`etc/node.conf.mix` together before restarting the broker. It preserves
+comments, the node's choice of `wg_ip` or `mesh_addr`, and the port in the
+literal `LISTEN=` assignment. The assigned address must already be
 available in the target namespace. The rollout checks the broker's bound
 address as well as the verified epoch and hash. A retry accepts address files
 at either the last completed address or the proposed address, including a
@@ -334,9 +337,10 @@ EXAMPLE_BROKER_ACCOUNT=desktop
 EXAMPLE_NODED_URL=
 ```
 
-The profile environment may also carry the literal address and port the
-broker should listen on, for example `LISTEN=192.0.2.14:4200`. Sync updates
-this assignment together with the profile node config during an address move.
+The profile environment may also carry the authenticated member's literal
+broker endpoint, for example `LISTEN=192.0.2.14:4200`. During a move it may
+still carry the accepted IP before placement. Sync updates the assignment
+together with the profile node config and checks both before restart.
 
 The empty broker URL prevents inherited host/desk overrides; native clients read
 the explicit node configuration. That root-owned0640 config must match the

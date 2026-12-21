@@ -90,6 +90,36 @@ fn stable_text($path,$state)
   return $text
 end
 
+fn rewrite_node_address($text, $config, $old_ip, $new_ip)
+  $key = if has_key($config,"mesh_addr") then "mesh_addr" else "wg_ip" end
+  $config[$key] = $new_ip
+  $field = '(?:' .. $key .. '|"' .. $key .. '"|' .. "'" .. $key .. "')"
+  $ip = replace($old_ip,".","\\.")
+  $pattern = '(?m)(?:^|[,{])[ \t]*' .. $field .. '[ \t\r\n]*:[ \t\r\n]*(?:"' .. $ip .. '"|' .. "'" .. $ip .. "'|" .. $ip .. ")"
+  for $match in re_find($text,$pattern)
+    $field_text = replace_must($match.match,$old_ip,$new_ip,{count:1})
+    $edited = substr($text,0,$match.start) .. $field_text .. substr($text,$match.end)
+    $parsed = nil
+    try
+      $parsed = data_parse($edited)
+    catch $_invalid_edit
+      continue
+    end
+    if deep_eq($parsed,$config) then return $edited end
+  end
+  refuse("cannot replace the node address while preserving the surrounding configuration")
+end
+
+fn listen_assignment($line)
+  if not re_match($line,'^[ \t]*LISTEN[ \t]*=') then return nil end
+  $matches = re_find($line,'^([ \t]*LISTEN[ \t]*=[ \t]*)([0-9.]+):([0-9]{1,5})([ \t\r]*)$')
+  if len($matches) != 1 then refuse("expected a literal LISTEN= IPv4 address and port") end
+  $groups = $matches[0].groups
+  $number = to_number($groups[2])
+  if $number < 1 or $number > 65535 then refuse("invalid LISTEN port") end
+  return {prefix:$groups[0],ip:$groups[1],port:$groups[2],suffix:$groups[3]}
+end
+
 fn address_files($paths, $states, $node, $mesh, $old_ip, $new_ip)
   $config_text = stable_text($paths.node_config,$states.node_config)
   $config = data_parse($config_text)
@@ -97,20 +127,18 @@ fn address_files($paths, $states, $node, $mesh, $old_ip, $new_ip)
   if $config.node != $node or $config.mesh != $mesh or not contains([$old_ip,$new_ip],$address) then
     refuse("node configuration identity or address differs from the accepted and proposed plans")
   end
-  $key = if has_key($config,"mesh_addr") then "mesh_addr" else "wg_ip" end
-  $config[$key] = $new_ip
-  if $address != $new_ip then $config_text = data_encode($config) .. chr(10) end
+  if $address != $new_ip then $config_text = rewrite_node_address($config_text,$config,$address,$new_ip) end
 
   $text = stable_text($paths.service_env,$states.service_env)
   $rows = split($text,chr(10))
   $found = false
   for $i = 0 to len($rows) - 1
-    if not re_match($rows[$i],"^[[:space:]]*LISTEN[[:space:]]*=") then continue end
-    $parts = split(substr($rows[$i],7),":")
-    if $found or not starts_with($rows[$i],"LISTEN=") or len($parts) != 2 or not contains([$old_ip,$new_ip],$parts[0]) or not re_match($parts[1],"^[0-9]{1,5}$") or to_number($parts[1]) == 0 or to_number($parts[1]) > 65535 then
+    $listen = listen_assignment($rows[$i])
+    if $listen == nil then continue end
+    if $found or not contains([$old_ip,$new_ip],$listen.ip) then
       refuse("expected one literal LISTEN= using the accepted or proposed address and a valid port")
     end
-    $rows[$i] = "LISTEN=" .. $new_ip .. ":" .. $parts[1]
+    $rows[$i] = $listen.prefix .. $new_ip .. ":" .. $listen.port .. $listen.suffix
     $found = true
   end
   if not $found then
@@ -138,7 +166,7 @@ end
 
 -- A final, mandatory, root-owned environment file makes the service binding
 -- explicit. The bounded format is literal KEY=value, not arbitrary shell.
-fn validate_service($target, $gid, $s, $properties, $text)
+fn validate_service($target, $gid, $s, $properties, $text, $ip = nil, $port = nil, $old_ip = nil)
   $path = $target.etc .. "/noded/service.env"
   if not $s.present or $s.uid != 0 or $s.gid != $gid or $s.perm != 0o640 then refuse("dedicated service environment is not root-owned 0640") end
   $broker = $target.broker_account ?? $target.account
@@ -158,13 +186,21 @@ fn validate_service($target, $gid, $s, $properties, $text)
   $actual = {}
   for $line in lines($text)
     if trim($line) == "" or starts_with(trim($line),"#") then continue end
+    $listen = listen_assignment($line)
+    if $listen != nil then
+      if has_key($actual,"LISTEN") then refuse("service environment must contain unique literal assignments") end
+      $actual.LISTEN = $listen.ip .. ":" .. $listen.port
+      continue
+    end
     $fields = split($line,"=")
     if len($fields) != 2 or has_key($actual,$fields[0]) then refuse("service environment must contain unique literal assignments") end
     $actual[$fields[0]] = $fields[1]
   end
   if has_key($actual,"LISTEN") then
-    if not re_match($actual.LISTEN,"^[0-9.]+:[0-9]+$") then refuse("invalid literal LISTEN setting") end
-    $expected.LISTEN = $actual.LISTEN
+    $expected.LISTEN = $ip .. ":" .. to_string($port)
+    if $old_ip != nil and $actual.LISTEN == $old_ip .. ":" .. to_string($port) then
+      $expected.LISTEN = $old_ip .. ":" .. to_string($port)
+    end
   end
   if not deep_eq($expected,$actual) then refuse("service environment differs from target plan") end
   for $key in keys($expected)
@@ -180,10 +216,10 @@ fn validate_service($target, $gid, $s, $properties, $text)
   return {environment:$s,command:$parts[0] .. " ; " .. $parts[1] .. " ; " .. $parts[2]}
 end
 
-fn service_binding($target,$gid)
+fn service_binding($target,$gid,$request)
   $path = $target.etc .. "/noded/service.env"
   $state = file_state($path)
-  return validate_service($target,$gid,$state,unit_properties($target.unit),stable_text($path,$state))
+  return validate_service($target,$gid,$state,unit_properties($target.unit),stable_text($path,$state),$request.ip,$request.port,$request.old_ip)
 end
 
 fn namespace_context($request)
@@ -244,7 +280,7 @@ fn namespace_context($request)
     end
   end
   $dirs[$t.var .. "/noded"] = directory($t.var .. "/noded",$uid,$gid,0o700)
-  $binding = service_binding($t,$gid)
+  $binding = service_binding($t,$gid,$request)
   $mix_hash = native_binary($request.mix_bin,$native.prefix,"mix")
   $builtins = lines(run_argv_must([$request.mix_bin,"builtins","--names"],{timeout:10}))
   for $needed in ["fs_watch","fs_wait","fs_unwatch","flock","write_new","stat","hash_sha256","data_encode","run_argv"]

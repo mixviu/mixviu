@@ -81,10 +81,15 @@ fn checked_roots($roots, $node = "local")
   return $roots
 end
 
+fn allow_remote_only_layout()
+  $_mode = _keep_snapshot("remote-only",true)
+end
+
 fn local_roots()
   $cached = _snapshot("local-roots")
   if $cached != nil then return $cached end
-  $settings = node_settings("local",{})
+  $default = if _snapshot("remote-only") == true then {} else nil end
+  $settings = node_settings("local",$default)
   if has_key($settings,"roots") then
     return _keep_snapshot("local-roots",checked_roots($settings.roots,"local"))
   end
@@ -110,7 +115,7 @@ fn remote_roots($node, $transport = nil)
 end
 
 fn broker_unit($node, $default)
-  $settings = if $node == "local" then node_settings("local",{}) else node_settings($node) end
+  $settings = node_settings($node)
   $unit = $settings.unit ?? $default
   if type($unit) != "string" or not re_match($unit,"^[A-Za-z0-9][A-Za-z0-9_.@-]*[.]service$") then
     raise("MESH_LAYOUT", $node .. ": unit must be a literal systemd service name")

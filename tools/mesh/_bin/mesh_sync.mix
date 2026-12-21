@@ -40,15 +40,17 @@ end
 
 -- mesh_lib owns inventory validation and verification, roster derivation,
 -- proposal durability, the single-writer lock, and the freshness witnesses.
+$HUB = $d.hub_root()
+$default_anchor = if $CONF.remote_only == true then nil else $d.etc_root() .. "/noded/genesis.pub" end
+$CONTROL = $planning.control($CONF,$HUB,$default_anchor)
+if $CONTROL.remote_only then $d.allow_remote_only_layout() end
 $m = require("../_lib/mesh_lib.mix")
 
-$HUB = $d.hub_root()
 $SIGN = $d.mix_bin()
 $INV = $HUB .. "/_etc/mesh/inventory.mix"
 $SIGNED = $HUB .. "/_etc/mesh/inventory.signed"
 $PROPOSAL = $HUB .. "/_etc/mesh/inventory.proposal.signed"
 $BASELINE = $HUB .. "/_etc/mesh/epoch.baseline.mix"
-$CONTROL = $planning.control($CONF,$HUB,$m.MESH_GENESIS_PUB)
 $LOCAL = $CONTROL.local_node
 $ANCHOR = $CONTROL.genesis_pub
 $EXPECTED_MESH = $CONF["expected_mesh"]
@@ -485,8 +487,9 @@ $NATIVES = {}
 $endpoint_mesh = $planned
 $endpoint_mesh.members = []
 for $member in $planned.members
-  if $dry or not contains($order,$member.name) then continue end
+  if not $dry and not contains($order,$member.name) then continue end
   if has_key($DESKS,$member.name) then
+    if $dry then continue end
     $native = $d.desk_native($DESKS[$member.name])
     $NATIVES[$member.name] = $native
     $base = $desk.request($DESKS[$member.name],$planned,$pub,$native.mix_bin,$native.prefix,$native.host_mix_bin,($planned_moves[$member.name] ?? {}).from)
@@ -499,7 +502,11 @@ for $member in $planned.members
   end
 end
 $endpoint_findings = $m.signed_endpoint_preflight($endpoint_mesh,$planned_moves)
-if not $dry then
+if $dry then
+  for $finding in $endpoint_findings
+    print("[endpoint] a real run would REFUSE: " .. $finding)
+  end
+else
   $d.die_if(len($endpoint_findings) > 0,
     "signed endpoint preflight failed: " .. join($endpoint_findings, "; "))
 end
