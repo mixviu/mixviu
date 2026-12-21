@@ -782,6 +782,8 @@ fn guest_session_dirs($vt)
     -- The private subfolders below stay 0700.
     {path:"/var/lib/mix",mode:0o755},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},
     {path:"/var/lib/mix/portald",mode:0o700},{path:"/etc/mix/settingsd",mode:0o700},
+    -- apps/ (history) and editd/ hold session data; private now that the root is 0755.
+    {path:"/var/lib/mix/apps",mode:0o700},{path:"/var/lib/mix/editd",mode:0o700},
     {path:$GUEST_HOME .. "/.config",mode:0o700},{path:$GUEST_HOME .. "/.config/mix",mode:0o700},
     {path:$GUEST_HOME .. "/.config/mix/scenes",mode:0o700},{path:$GUEST_HOME .. "/.local",mode:0o700},
     {path:$GUEST_HOME .. "/.local/share",mode:0o700},
