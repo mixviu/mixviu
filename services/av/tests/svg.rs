@@ -158,9 +158,14 @@ fn svg_convert_accepts_colons_in_local_font_paths() {
     let root = tempfile::tempdir().unwrap();
     text_inputs(&root);
     fs::create_dir(root.path().join("fonts")).unwrap();
-    fs::write(root.path().join("fonts/Inter:v2.ttf"), LIBERATION).unwrap();
-    ok(&root, &["convert", "in.svg", "out.png", "--font", "fonts/Inter:v2.ttf"]);
-    assert_lettering(&root, "out.png");
+    for (font, output) in [
+        ("Inter:v2.ttf", "bare.png"),
+        ("fonts/Inter:v2.ttf", "nested.png"),
+    ] {
+        fs::write(root.path().join(font), LIBERATION).unwrap();
+        ok(&root, &["convert", "in.svg", output, "--font", font]);
+        assert_lettering(&root, output);
+    }
 }
 
 #[test]
@@ -271,7 +276,9 @@ fn svg_render_refuses_timeline_font_symlink_outside_the_timeline_dir() {
         "version": 1, "duration_s": 0.1,
         "video": {"width": 96, "height": 48, "fps": 30, "segments": [
             {"still": "in.svg", "fonts": ["escape.ttf"], "at_s": 0, "duration_s": 0.1}
-        ]}
+        ]},
+        "encode": {"speed": 10, "qp": 60, "tile_cols": 1, "tile_rows": 1,
+            "threads": 1, "chunks": 1, "keyint_s": 1}
     });
     fs::write(root.path().join("timeline.json"), timeline.to_string()).unwrap();
     refused(
