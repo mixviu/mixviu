@@ -4,7 +4,12 @@
 //! between brokers is native ABP; the fixture never relays application data.
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use bus::native_client::{BrokerAccount, NodedClient, UnixConnectOptions, UnixConnectOutcome};
+use bus::native_session::{
+    AgentMarker, ORIGIN_ASSERTION_HEADER, PRINCIPAL_HEADER, REMOTE_VERDICT_HEADER, read_principal,
+};
+use bus::wire::BusMessage;
 use ed25519_dalek::{Signer as _, SigningKey};
+use futures_util::{SinkExt, StreamExt};
 use mesh_trust::inventory::{
     ALG_ED25519, CANONICAL_ENCODING_V1, InvSignature, InventoryPayload, KeyStatus, SignedInventory,
     VerifyKey,
@@ -18,6 +23,8 @@ use std::{
     process::{Child, Command, Stdio},
     time::Duration,
 };
+use tokio::net::UnixStream;
+use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 struct Fixture {
     root: PathBuf,
@@ -113,6 +120,154 @@ async fn connect(
     }
 }
 
+type RawCitizen = WebSocketStream<UnixStream>;
+
+async fn send(socket: &mut RawCitizen, message: &BusMessage) {
+    socket.send(Message::Text(message.to_wire().into())).await.unwrap();
+}
+
+async fn receive(socket: &mut RawCitizen) -> BusMessage {
+    loop {
+        if let Message::Text(wire) = socket.next().await.unwrap().unwrap() {
+            return bus::parse(&wire).unwrap();
+        }
+    }
+}
+
+async fn raw_citizen(root: &Path, name: &str) -> RawCitizen {
+    let stream = UnixStream::connect(root.join("run/bus.sock")).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::client_async("ws://localhost/ws", stream).await.unwrap();
+    let registration = request("noded", "noded.register", "register").with_header("from", name);
+    send(&mut socket, &registration).await;
+    let reply = receive(&mut socket).await;
+    assert_eq!(reply.get("id"), Some("register"));
+    assert_eq!(reply.rc(), Some(0));
+    socket
+}
+
+fn request(to: &str, command: &str, id: &str) -> BusMessage {
+    BusMessage::new()
+        .with_header("to", to)
+        .with_header("command", command)
+        .with_header("id", id)
+        .with_header("type", "request")
+}
+
+fn response(delivery: &BusMessage) -> BusMessage {
+    BusMessage::new()
+        .with_header("id", delivery.get("id").unwrap())
+        .with_header("type", "response")
+        .with_header("rc", "0")
+}
+
+fn forged(message: BusMessage) -> BusMessage {
+    message
+        .with_header("Broker_Principal", "fixture-principal")
+        .with_header("BROKER_ACCOUNT", "fixture-account")
+        .with_header("Broker_Remote_Verdict", "fixture-verdict")
+}
+
+fn assert_no_forged_headers(message: &BusMessage) {
+    for (key, value) in &message.headers {
+        assert!(!key.eq_ignore_ascii_case(ORIGIN_ASSERTION_HEADER), "{key}");
+        assert!(!key.eq_ignore_ascii_case(REMOTE_VERDICT_HEADER), "{key}");
+        if key.eq_ignore_ascii_case(PRINCIPAL_HEADER) {
+            assert_eq!(key, PRINCIPAL_HEADER);
+            assert!(!value.contains("fixture-principal"));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v1_refusal_keeps_the_same_lane_and_manifest_can_negotiate_v2() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", true);
+        let origin = connect(&roots[0], "origin", &urls[0], &mut fixture.children[0]).await;
+        let local = connect(&roots[1], "local", &urls[1], &mut fixture.children[1]).await;
+        let mut legacy = raw_citizen(&roots[1], "legacy").await;
+
+        let result = origin.client().call_typed("legacy.beta.bus", "legacy.echo", json!({})).await.unwrap();
+        assert!(matches!(result, bus::PortReply::AppError { rc: 10, message } if message.contains("unsupported_principal_version")));
+
+        let local_service = async {
+            let delivery = receive(&mut legacy).await;
+            assert_eq!(delivery.command_name(), Some("legacy.local"));
+            assert!(read_principal(&delivery).unwrap().is_some());
+            send(&mut legacy, &response(&delivery)).await;
+        };
+        let (reply, ()) = tokio::join!(
+            local.client().call("legacy", "legacy.local", json!({})),
+            local_service,
+        );
+        assert!(reply.is_ok());
+
+        let manifest = request("noded", "noded.commands.set", "manifest")
+            .with_header("principal_versions", "[1,2]")
+            .with_body(r#"["legacy.echo"]"#);
+        send(&mut legacy, &manifest).await;
+        assert_eq!(receive(&mut legacy).await.rc(), Some(0));
+        let remote_service = async {
+            let delivery = receive(&mut legacy).await;
+            assert_eq!(delivery.command_name(), Some("legacy.echo"));
+            assert!(bus::native_session::DeliveryIdentity::read(&delivery).unwrap().is_some());
+            send(&mut legacy, &response(&delivery)).await;
+        };
+        let (reply, ()) = tokio::join!(
+            origin.client().call("legacy.beta.bus", "legacy.echo", json!({})),
+            remote_service,
+        );
+        assert!(reply.is_ok());
+    }).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verified_v2_delivery_is_metadata_and_local_forged_headers_are_stripped() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", true);
+        let _ready = connect(&roots[0], "", &urls[0], &mut fixture.children[0]).await;
+        let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[1]).await;
+        // This name gives the broker no agent information.
+        let mut origin = raw_citizen(&roots[0], "mcp-s-example").await;
+        send(&mut origin, &forged(request("echo.beta.bus", "echo.tag", "remote"))).await;
+        let delivery = service.recv_shared().await.unwrap();
+        let identity = delivery.delivery_identity().unwrap();
+        assert_eq!(identity.node, "alpha");
+        assert_eq!(identity.account.uid, unsafe { libc::geteuid() });
+        assert_eq!(identity.agent, AgentMarker::Unclassified);
+        assert_eq!(identity.service.as_deref(), Some("mcp-s-example"));
+        assert!(delivery.trusted_context().is_none());
+        let command = delivery.command();
+        assert_no_forged_headers(&BusMessage { headers: command.headers.clone(), body: command.body.clone() });
+
+        service.client().send_raw(&forged(
+            BusMessage::new()
+                .with_header("id", command.id.as_deref().unwrap())
+                .with_header("type", "response")
+                .with_header("rc", "0"),
+        )).await.unwrap();
+        let reply = receive(&mut origin).await;
+        assert_eq!(reply.get("id"), Some("remote"));
+        assert_eq!(reply.rc(), Some(0));
+        assert_no_forged_headers(&reply);
+        assert_eq!(reply.get(PRINCIPAL_HEADER), None);
+
+        let mut local = raw_citizen(&roots[1], "local-events").await;
+        let event = forged(BusMessage::new()
+            .with_header("to", "echo")
+            .with_header("type", "event")
+            .with_header("command", "echo.local-event"));
+        send(&mut local, &event).await;
+        let delivery = service.recv_shared().await.unwrap();
+        assert_eq!(delivery.command().command, "echo.local-event");
+        assert!(delivery.trusted_context().is_some());
+        assert!(delivery.delivery_identity().is_none());
+        assert_no_forged_headers(&BusMessage {
+            headers: delivery.command().headers.clone(),
+            body: delivery.command().body.clone(),
+        });
+    }).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_production_brokers_route_verified_native_clients() {
     production_mesh(1, 1, "enforce", false).await;
@@ -133,13 +288,7 @@ async fn native_session_caller_crosses_an_admitted_bridge() {
     production_mesh(1, 1, "enforce", true).await;
 }
 
-async fn production_mesh(
-    dialler_epoch: u64,
-    listener_epoch: u64,
-    frame_policy: &str,
-    session_caller: bool,
-) {
-    tokio::time::timeout(Duration::from_secs(30), async {
+fn spawn_mesh(dialler_epoch: u64, listener_epoch: u64, frame_policy: &str, identity: bool) -> (Fixture, Vec<PathBuf>, Vec<String>) {
         let root = std::env::temp_dir().join(format!(
             "noded-mesh-{}-{:032x}", std::process::id(), rand::random::<u128>()
         ));
@@ -197,10 +346,14 @@ async fn production_mesh(
             fs::write(root.join("etc/noded/d2.seed"), B64.encode([7 + i as u8;32])).unwrap();
             fs::set_permissions(root.join("etc/noded/d2.seed"), fs::Permissions::from_mode(0o600)).unwrap();
             write(&root.join("var/noded/inventory.signed"), &signed);
-            write(&root.join("etc/node.conf.mix"), &json!({
+            let mut config = json!({
                 "node":names[i], "wg_ip":ips[i],
                 "noded":{"port":ports[i],"unix_socket":root.join("run/bus.sock"),"admission":"enforce","frame_policy":frame_policy}
-            }));
+            });
+            if identity {
+                config["noded"]["remote_policy"] = "enforce".into();
+            }
+            write(&root.join("etc/node.conf.mix"), &config);
             write(&root.join("etc/mesh.conf.mix"), &json!({"node_name":names[i],"peers":[]}));
             let log = fs::File::create(root.join("noded.log")).unwrap();
             fixture.children.push(Command::new(env!("CARGO_BIN_EXE_noded"))
@@ -216,6 +369,17 @@ async fn production_mesh(
                 .stdout(Stdio::from(log.try_clone().unwrap()))
                 .stderr(Stdio::from(log)).spawn().unwrap());
         }
+    (fixture, roots, urls)
+}
+
+async fn production_mesh(
+    dialler_epoch: u64,
+    listener_epoch: u64,
+    frame_policy: &str,
+    session_caller: bool,
+) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (mut fixture, roots, urls) = spawn_mesh(dialler_epoch, listener_epoch, frame_policy, false);
         let first = connect(&roots[0], "caller-one", &urls[0], &mut fixture.children[0]).await;
         let second = connect(&roots[0], "caller-two", &urls[0], &mut fixture.children[0]).await;
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[1]).await;

@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The origin account is a snapshot of the Unix peer at upgrade.
+
+use std::collections::HashMap;
+use std::ffi::CStr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bus::BusMessage;
+use bus::native_session::{
+    AssertedAccount, DELIVERY_IDENTITY_VERSION, INVALID_ACCOUNT, PRINCIPAL_VERSIONS_HEADER,
+    valid_account_name,
+};
+use config::node::{AdmissionMode, NodedConfig};
+use tokio::sync::{OnceCell, Semaphore};
+
+pub(super) fn enabled(
+    config: &NodedConfig,
+    admission: AdmissionMode,
+    frame_policy: AdmissionMode,
+) -> anyhow::Result<bool> {
+    match config.extra.get("remote_policy") {
+        None => Ok(false),
+        Some(value) => match value.as_str() {
+            Some("off" | "observe") => Ok(false),
+            Some("enforce") => {
+                anyhow::ensure!(
+                    admission == AdmissionMode::Enforce && frame_policy == AdmissionMode::Enforce,
+                    "noded.remote_policy enforce requires admission and frame_policy enforce"
+                );
+                Ok(true)
+            }
+            _ => anyhow::bail!("noded.remote_policy must be off, observe or enforce"),
+        },
+    }
+}
+
+/// An absent declaration preserves the existing registration default or the
+/// version set already negotiated by a successful registration.
+pub(super) fn supports_v2(message: &BusMessage) -> Result<Option<bool>, &'static str> {
+    let mut fields = message
+        .headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(PRINCIPAL_VERSIONS_HEADER));
+    let Some((key, value)) = fields.next() else {
+        return Ok(None);
+    };
+    if key != PRINCIPAL_VERSIONS_HEADER || fields.next().is_some() || value.len() > 64 {
+        return Err("invalid_principal_versions");
+    }
+    let versions: Vec<u8> = serde_json::from_str(value).map_err(|_| "invalid_principal_versions")?;
+    if versions.is_empty() || versions.contains(&0) || versions.windows(2).any(|v| v[0] >= v[1]) {
+        return Err("invalid_principal_versions");
+    }
+    Ok(Some(versions.contains(&DELIVERY_IDENTITY_VERSION)))
+}
+
+type CachedAccount = Arc<OnceCell<(Instant, AssertedAccount)>>;
+const CACHE_LIMIT: usize = 256;
+const CACHE_TTL: Duration = Duration::from_secs(60);
+
+pub(super) struct AccountCache {
+    entries: Mutex<HashMap<u32, CachedAccount>>,
+    lookups: Arc<Semaphore>,
+}
+
+impl Default for AccountCache {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::default(),
+            lookups: Arc::new(Semaphore::new(4)),
+        }
+    }
+}
+
+impl AccountCache {
+    pub(super) async fn resolve(&self, uid: u32) -> AssertedAccount {
+        let entry = {
+            let mut entries = self.entries.lock().expect("account cache poisoned");
+            entries.retain(|_, entry| {
+                entry.get().is_none_or(|(time, _)| time.elapsed() < CACHE_TTL)
+            });
+            if entries.len() < CACHE_LIMIT || entries.contains_key(&uid) {
+                entries.entry(uid).or_default().clone()
+            } else {
+                Arc::default()
+            }
+        };
+        let (_, account) = entry.get_or_init(|| async {
+            let permit = self.lookups.clone().acquire_owned().await.expect("lookup semaphore");
+            let account = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                match lookup_account(uid) {
+                    Ok(name) => resolved_account(uid, &name),
+                    Err(reason) => unresolved_account(uid, reason),
+                }
+            })
+            .await
+            .unwrap_or_else(|_| unresolved_account(uid, "lookup task failed"));
+            (Instant::now(), account)
+        }).await;
+        account.clone()
+    }
+}
+
+fn resolved_account(uid: u32, name: &str) -> AssertedAccount {
+    if !valid_account_name(name) {
+        return unresolved_account(uid, "unsafe account name");
+    }
+    AssertedAccount { name: name.into(), uid, name_resolved: true }
+}
+
+fn unresolved_account(uid: u32, reason: &'static str) -> AssertedAccount {
+    tracing::warn!(uid, reason, "Using invalid-account for origin assertion");
+    AssertedAccount { name: INVALID_ACCOUNT.into(), uid, name_resolved: false }
+}
+
+fn lookup_account(uid: u32) -> Result<String, &'static str> {
+    let mut size = 16 * 1024;
+    loop {
+        let mut buffer = vec![0u8; size];
+        let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut result = std::ptr::null_mut();
+        // NSS writes the record and strings into storage owned by this call.
+        let rc = unsafe {
+            libc::getpwuid_r(uid, record.as_mut_ptr(), buffer.as_mut_ptr().cast(), size, &mut result)
+        };
+        if rc == libc::ERANGE && size < 1024 * 1024 {
+            size *= 2;
+            continue;
+        }
+        if rc != 0 || result.is_null() {
+            return Err("account lookup failed");
+        }
+        // A successful lookup with a non-null result initialises pw_name;
+        // copy it before the backing buffer is dropped.
+        return unsafe { CStr::from_ptr((*result).pw_name) }
+            .to_str()
+            .map(str::to_owned)
+            .map_err(|_| "account name is not UTF-8");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsafe_account_name_has_explicit_fallback() {
+        for name in ["with.dot", "with space", "", "é", &"a".repeat(65)] {
+            let account = resolved_account(42, name);
+            assert_eq!(account.name, INVALID_ACCOUNT);
+            assert_eq!(account.uid, 42);
+            assert!(!account.name_resolved);
+        }
+        assert!(resolved_account(42, "test_user-1").name_resolved);
+    }
+}

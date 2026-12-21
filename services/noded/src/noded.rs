@@ -28,8 +28,11 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use base64::Engine as _;
 use bus::native_session::{
-    Assurance, BrokerPrincipal, HexBytes, PrincipalVersion, TransportIdentity, stamp_principal,
-    strip_principal,
+    AgentMarker, AssertedAccount, AssertedSession, Assurance, BrokerPrincipal,
+    DELIVERY_IDENTITY_EXTENSION, DELIVERY_IDENTITY_VERSION, DeliveryAssurance, DeliveryIdentity,
+    DeliveryLink, HexBytes, MeshTransport, ORIGIN_ASSERTION_HEADER, OriginAssertion,
+    PRINCIPAL_HEADER, PeerIdentity, PrincipalVersion, TransportIdentity, stamp_principal,
+    strip_identity_headers, strip_principal,
 };
 use bus::wire::{BusMessage, BusTarget};
 use config::node::AdmissionMode;
@@ -49,22 +52,30 @@ mod frame_policy;
 
 #[path = "commands.rs"]
 mod commands;
+#[path = "delivery_identity.rs"]
+mod delivery_identity;
 #[path = "history_projection.rs"]
 pub(crate) mod history_projection;
 
 type FrameRefusalLogs = HashMap<(String, &'static str), mesh::DiagnosticLog>;
 static FRAME_REFUSALS: std::sync::LazyLock<std::sync::Mutex<FrameRefusalLogs>> =
     std::sync::LazyLock::new(Default::default);
+static MALFORMED_VERDICTS: AtomicU64 = AtomicU64::new(0);
 
 fn refusal_totals() -> serde_json::Value {
     let frames = FRAME_REFUSALS
         .lock()
         .expect("frame refusal counters poisoned");
-    serde_json::json!({
+    let mut totals = serde_json::json!({
         "frame_refusals": frames.values().map(mesh::DiagnosticLog::total).sum::<u64>(),
         "challenge_refusals": mesh::challenge_refusal_total(),
         "unauthenticated_frames": mesh::unauthenticated_frame_total(),
-    })
+    });
+    let malformed = MALFORMED_VERDICTS.load(Ordering::Relaxed);
+    if malformed != 0 {
+        totals["malformed_remote_verdicts"] = malformed.into();
+    }
+    totals
 }
 
 /// Startup-only operator policy; independent of D2 admission. Noded owns this
@@ -514,6 +525,9 @@ struct AppState {
     reload_to_drop_ms: Arc<std::sync::Mutex<Option<u64>>>,
     d2_seed: Option<mesh::seed::D2Seed>,
     peer_context: bus::native_session::PeerContext,
+    identity_accounts: Option<Arc<delivery_identity::AccountCache>>,
+    origin_account: Option<AssertedAccount>,
+    identity_connection: Option<HexBytes<16>>,
     manifest_channel: Option<String>,
     sessions: Arc<tokio::sync::Mutex<session::Sessions>>,
     protected_responses: Arc<AtomicBool>,
@@ -815,7 +829,17 @@ async fn mesh_incoming_loop(
         ) {
             continue;
         }
-        strip_principal(&mut msg);
+        let assertion = authenticated_peer.as_deref().map(|peer| OriginAssertion::take(&mut msg, peer));
+        strip_identity_headers(&mut msg);
+        if assertion.is_some_and(|result| result.is_err()) {
+            frame_refused(
+                "invalid-origin-assertion",
+                authenticated_peer.as_deref().unwrap_or_default(),
+                &peer_address,
+                frame_policy,
+            );
+            continue;
+        }
         if broker_only_session_event(&msg) {
             continue;
         }
@@ -1225,6 +1249,8 @@ async fn serve(
         crate::authority::Posture::Unverified { .. } => (false, 0),
     };
     let mut network = network.unwrap_or_default();
+    let identity_accounts = delivery_identity::enabled(&network, admission_mode, frame_policy)?
+        .then(|| Arc::new(delivery_identity::AccountCache::default()));
     network.discovery_domain = crate::discovery::validate_domain(network.discovery_domain)?;
     validate_configured_legacy_listeners(
         network.legacy_transport.unwrap_or_default(),
@@ -1395,6 +1421,9 @@ async fn serve(
         reload_to_drop_ms: Default::default(),
         d2_seed,
         peer_context: Default::default(),
+        identity_accounts,
+        origin_account: None,
+        identity_connection: None,
         manifest_channel: None,
         session_admission: SessionAdmission::default(),
         sessions: Arc::new(tokio::sync::Mutex::new(
@@ -2723,6 +2752,9 @@ async fn unix_ws_handler(
             return axum::http::StatusCode::FORBIDDEN.into_response();
         }
         state.principal = Some(principal);
+        if let Some(accounts) = &state.identity_accounts {
+            state.origin_account = Some(accounts.resolve(*uid).await);
+        }
     }
     ws.max_message_size(WS_MAX_MESSAGE_BYTES)
         .max_frame_size(bus::WS_MAX_FRAME_BYTES)
@@ -2886,6 +2918,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         .as_ref()
         .map(|p| p.connection_id)
         .unwrap_or_else(|| HexBytes(rand::random()));
+    state.identity_connection = state.identity_accounts.as_ref().map(|_| channel_id);
     let notice_wake = Arc::new(tokio::sync::Notify::new());
     state
         .sessions
@@ -3063,6 +3096,15 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         }
         let orphan_reply = bus_msg.is_uncorrelated_reply();
         let one_way_event = bus_msg.message_type() == Some("event");
+        let assertion = if !orphan_reply && bus_msg.message_type() != Some("response") {
+            match state.peer_context.mesh_peer() {
+                Some((peer, _)) => OriginAssertion::take(&mut bus_msg, peer),
+                None => Ok(None),
+            }
+        } else {
+            Ok(None)
+        };
+        strip_identity_headers(&mut bus_msg);
         if !orphan_reply
             && !one_way_event
             && bus_msg.command_name() == Some("noded.identity.challenge")
@@ -3119,7 +3161,22 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 }
             }
         }
-        strip_principal(&mut bus_msg);
+        let assertion = match assertion {
+            Ok(assertion) => assertion,
+            Err(_) => {
+                frame_refused(
+                    "invalid-origin-assertion",
+                    state.peer_context.mesh_peer().map_or("", |(node, _)| node),
+                    &source_ip_str,
+                    state.frame_policy,
+                );
+                if !one_way_event && let Some(id) = bus_msg.get("id") {
+                    let reply = identity_refusal(id, "invalid_origin_assertion");
+                    let _ = tx.try_send(reply.to_wire());
+                }
+                continue;
+            }
+        };
         let response_class = if orphan_reply {
             if state.protected_responses.load(Ordering::Acquire) {
                 TrafficClass::NativeSession
@@ -3836,6 +3893,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                     mesh_from.as_deref(),
                     mesh_connection.as_deref(),
                     mesh_protected,
+                    assertion,
                 )
                 .await;
                 let observed_wire = route_result
@@ -3922,6 +3980,35 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 } else {
                     None
                 };
+                // The assertion consumed at ingress is never forwarded. Only
+                // a Unix connection on this broker can create a new assertion.
+                if let Some(account) = &state.origin_account
+                    && !bus_msg.command_name().is_some_and(|command| {
+                        commands::BROKER_CONTROL_VERBS.contains(&command)
+                    })
+                {
+                    let claim = OriginAssertion {
+                        origin_node: state.node_name.clone(),
+                        broker_epoch: state.broker_epoch,
+                        account: account.clone(),
+                        session: state.principal.as_ref().and_then(|p| p.session.as_ref()).map(|session| AssertedSession {
+                            id: session.instance_id,
+                            role: session.role,
+                        }),
+                        agent: AgentMarker::Unclassified,
+                    };
+                    match claim.encode() {
+                        Ok(encoded) => bus_msg.set(ORIGIN_ASSERTION_HEADER, &encoded),
+                        Err(error) => {
+                            tracing::error!(%error, "Cannot encode origin assertion");
+                            if !one_way_event && let Some(id) = bus_msg.get("id") {
+                                let reply = identity_refusal(id, "origin_assertion_unavailable");
+                                let _ = tx.try_send(reply.to_wire());
+                            }
+                            continue;
+                        }
+                    }
+                }
                 let mesh = state.mesh.clone();
                 let peer = target.into_peer();
                 if one_way_event {
@@ -3944,8 +4031,11 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 let response_node = state.node_name.clone();
                 let msg_id = bus_msg.get("id").map(|s| s.to_string());
                 tokio::spawn(async move {
-                    match mesh.call(peer, bus_msg).await {
-                        Ok(mut resp) => {
+                    match mesh.call_with_verdict(peer, bus_msg).await {
+                        Ok(mesh::MeshReply { message: mut resp, verdict }) => {
+                            if verdict.is_err() {
+                                MALFORMED_VERDICTS.fetch_add(1, Ordering::Relaxed);
+                            }
                             if !mesh_frame_allowed(
                                 &resp,
                                 &response_peer,
@@ -3959,7 +4049,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                                 observation.observe_egress(ObserveOutcome::Delivered);
                             }
                             stamp_broker_origin(&mut resp, BrokerOrigin::Mesh);
-                            strip_principal(&mut resp);
+                            strip_identity_headers(&mut resp);
                             if broker_only_session_event(&resp) {
                                 return;
                             }
@@ -4691,6 +4781,24 @@ struct LocalRouteResult {
     outcome: ObserveOutcome,
 }
 
+fn identity_refusal(id: &str, error: &str) -> BusMessage {
+    BusMessage::new()
+        .with_header("type", "response")
+        .with_header("from", "noded")
+        .with_header("id", id)
+        .with_header("rc", "10")
+        .with_header("error", error)
+        .with_body(&serde_json::json!({"error": error}).to_string())
+}
+
+fn delivery_identity_error(message: &str) -> bus::native_session::SessionError {
+    bus::native_session::SessionError {
+        error_code: bus::native_session::ErrorCode::Unavailable,
+        message: message.into(),
+        details: Default::default(),
+    }
+}
+
 fn session_delivery_error(
     error: &bus::native_session::SessionError,
     verified: bool,
@@ -4755,6 +4863,7 @@ async fn route_local(
     mesh_from: Option<&str>,
     mesh_connection: Option<&str>,
     mesh_protected: bool,
+    assertion: Option<OriginAssertion>,
 ) -> LocalRouteResult {
     let one_way_event = msg.message_type() == Some("event");
     let reply_to_caller = |observe: &ObserveManager, reply: &BusMessage| {
@@ -4778,7 +4887,9 @@ async fn route_local(
             && (state.admission_mode != AdmissionMode::Enforce
                 || caller_service == Some(format!("bridge-{peer}").as_str()))
     });
-    let source_class = if admitted_peer.is_some() && mesh_protected {
+    let source_class = if admitted_peer.is_some()
+        && (mesh_protected || (assertion.is_some() && state.identity_connection.is_some()))
+    {
         TrafficClass::NativeSession
     } else {
         state.observe.traffic_class()
@@ -4890,6 +5001,37 @@ async fn route_local(
                     message: "broker principal cannot be encoded".into(),
                     details: Default::default(),
                 })?;
+                if let (Some(peer), Some(assertion), Some(connection_id)) =
+                    (admitted_peer.as_deref(), assertion.as_ref(), state.identity_connection)
+                    && let PeerIdentity::MeshAdmitted { epoch, fingerprint, .. } =
+                        &state.peer_context.identity
+                {
+                    let recipient = reg.get(service).expect("recipient remains locked");
+                    if !recipient.commands.supports_delivery_identity {
+                        return Err(delivery_identity_error("unsupported_principal_version"));
+                    }
+                    let key_fp = serde_json::from_value(serde_json::Value::String(fingerprint.clone()))
+                        .map_err(|_| delivery_identity_error("delivery_identity_unavailable"))?;
+                    let transport = match state.peer_context.transport {
+                        Some(TransportIdentity::MeshTls { .. }) => MeshTransport::Tls,
+                        _ => MeshTransport::WsD2,
+                    };
+                    let identity = DeliveryIdentity {
+                        version: DELIVERY_IDENTITY_VERSION,
+                        assurance: DeliveryAssurance::PeerAdmitted,
+                        node: peer.into(),
+                        link: DeliveryLink { transport, epoch: *epoch, key_fp },
+                        account: assertion.account.clone(),
+                        service: msg.get(crate::subscription::BROKER_SERVICE_HEADER).map(str::to_owned),
+                        session: assertion.session.clone(),
+                        agent: assertion.agent,
+                        connection_id,
+                        broker_epoch: state.broker_epoch,
+                    };
+                    let encoded = identity.encode(peer)
+                        .map_err(|_| delivery_identity_error("delivery_identity_unavailable"))?;
+                    msg.set(PRINCIPAL_HEADER, &encoded);
+                }
                 let wire = msg.to_wire();
                 // Mark before enqueue: a fast recipient may respond immediately.
                 // Failed enqueue may conservatively protect this connection too.
@@ -4913,13 +5055,19 @@ async fn route_local(
                     Some(ref bid) => pending_responses.take(bid).await.map(|p| p.caller_id),
                     None => None,
                 };
-                let reply = session_delivery_error(
-                    &error,
-                    state.principal.is_some(),
-                    caller_id.as_deref(),
-                    msg.command_name(),
-                );
-                reply_to_caller(observe, &reply);
+                let reply = if error.message == "unsupported_principal_version" {
+                    caller_id.as_deref().map(|id| identity_refusal(id, "unsupported_principal_version"))
+                } else {
+                    Some(session_delivery_error(
+                        &error,
+                        state.principal.is_some(),
+                        caller_id.as_deref(),
+                        msg.command_name(),
+                    ))
+                };
+                if let Some(reply) = reply {
+                    reply_to_caller(observe, &reply);
+                }
                 return LocalRouteResult {
                     traffic_class,
                     target_tx: Some(target_tx),
@@ -5306,6 +5454,15 @@ async fn handle_noded_command(
                 return;
             }
 
+            let supports_delivery_identity = match delivery_identity::supports_v2(msg) {
+                Ok(supports) => supports.unwrap_or(false),
+                Err(error) => {
+                    let mut response = respond("10");
+                    response.set("error", error);
+                    let _ = tx.try_send(response.to_wire());
+                    return;
+                }
+            };
             // Build the registry record from the provenance the citizen
             // supplied in the register body (all optional — absent for an
             // old citizen) plus the broker-stamped binding time.
@@ -5426,7 +5583,10 @@ async fn handle_noded_command(
                     from.clone(),
                     ServiceEntry {
                         origin,
-                        commands: Default::default(),
+                        commands: commands::Manifest {
+                            supports_delivery_identity,
+                            ..Default::default()
+                        },
                         protected_responses: state.protected_responses.clone(),
                         traffic_class: if state.principal.is_some() {
                             TrafficClass::NativeSession
@@ -5461,6 +5621,7 @@ async fn handle_noded_command(
         "noded.commands.set" => {
             debug_assert!(state.manifest_channel.is_some());
             let decoded = commands::decode(&msg.body);
+            let supports_delivery_identity = delivery_identity::supports_v2(msg);
             let mut registry = state.registry.write().await;
             let entry = service_name
                 .as_deref()
@@ -5475,7 +5636,19 @@ async fn handle_noded_command(
                         .unwrap_or_else(|p| p.into_inner())
                         .admit(channel)
                     {
-                        entry.commands.replace_decoded(decoded)
+                        match supports_delivery_identity {
+                            Ok(supports) => {
+                                let rc = entry.commands.replace_decoded(decoded);
+                                if rc == "0" && let Some(supports) = supports {
+                                    entry.commands.supports_delivery_identity = supports;
+                                }
+                                rc
+                            }
+                            Err(_) => {
+                                entry.commands.names.clear();
+                                "20"
+                            }
+                        }
                     } else {
                         entry.commands.names.clear();
                         "25"
@@ -5710,6 +5883,12 @@ async fn handle_noded_command(
             resp.set("command", "noded.ping");
             resp.body =
                 r#"{"pong": true, "extensions": {"core": "1.0", "topic": "1.0", "observe": "1.0"}}"#.to_string();
+            if state.identity_accounts.is_some() {
+                let mut body: serde_json::Value =
+                    serde_json::from_str(&resp.body).expect("static ping JSON");
+                body["extensions"][DELIVERY_IDENTITY_EXTENSION] = DELIVERY_IDENTITY_VERSION.into();
+                resp.body = body.to_string();
+            }
             if let Some(endpoint) = &state.native_session_endpoint {
                 let mut body: serde_json::Value =
                     serde_json::from_str(&resp.body).expect("static ping JSON");
@@ -7498,6 +7677,9 @@ pub(crate) mod tests {
             reload_to_drop_ms: Default::default(),
             d2_seed: None,
             peer_context: Default::default(),
+            identity_accounts: None,
+            origin_account: None,
+            identity_connection: None,
             manifest_channel: Some(super::next_broker_connection(super::HexBytes([1; 16]))),
             session_admission: SessionAdmission::default(),
             sessions: Default::default(),
@@ -9356,6 +9538,7 @@ pub(crate) mod tests {
             None,
             None,
             false,
+            None,
         )
         .await;
         assert_eq!(result.outcome, super::ObserveOutcome::Rejected);
@@ -9379,6 +9562,7 @@ pub(crate) mod tests {
             None,
             None,
             false,
+            None,
         )
         .await;
         assert_eq!(result.outcome, super::ObserveOutcome::Delivered);
@@ -9758,6 +9942,7 @@ pub(crate) mod tests {
             None,
             None,
             false,
+            None,
         )
         .await;
         received.recv().await.unwrap();
@@ -9895,6 +10080,7 @@ pub(crate) mod tests {
                 origin_service,
                 Some("epoch-1"),
                 false,
+                None,
             )
             .await;
             let delivered = bus_mod::parse(&target_rx.recv().await.unwrap()).unwrap();
@@ -9973,6 +10159,7 @@ pub(crate) mod tests {
                 Some("desktop"),
                 Some("epoch-1"),
                 true,
+                None,
             )
             .await;
             assert_eq!(result.outcome, super::ObserveOutcome::Delivered);
@@ -10055,6 +10242,7 @@ pub(crate) mod tests {
         tokio::time::timeout(
             Duration::from_secs(3),
             apply_inventory_reload(&state, revoked_delivery_posture(&state)),
+            None,
         )
         .await
         .unwrap();
@@ -10762,6 +10950,7 @@ pub(crate) mod tests {
                 Some(name),
                 None,
                 false,
+                None,
             )
             .await;
             assert_eq!(result.outcome, super::ObserveOutcome::Rejected);
@@ -10787,6 +10976,7 @@ pub(crate) mod tests {
             Some(name),
             None,
             false,
+            None,
         )
         .await;
         assert_eq!(result.outcome, super::ObserveOutcome::Delivered);

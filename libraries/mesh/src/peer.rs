@@ -20,6 +20,7 @@ use tokio::sync::{RwLock, RwLockReadGuard, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite;
 
 use base64::Engine as _;
+use bus::native_session::{RemoteVerdict, WireError, strip_identity_headers};
 use bus::wire::{BusMessage, BusTarget};
 use mesh_trust::admission::{AdmissionTranscript, sign_admission_transcript};
 pub use mesh_trust::routing::DEFAULT_NODED_PORT;
@@ -456,6 +457,11 @@ pub struct MeshInbound {
     pub peer: String,
     pub connection_generation: uuid::Uuid,
     pub message: BusMessage,
+}
+
+pub struct MeshReply {
+    pub message: BusMessage,
+    pub verdict: Result<Option<RemoteVerdict>, WireError>,
 }
 
 /// Holds the transport read fence through the caller's final local enqueue.
@@ -956,6 +962,12 @@ impl MeshPeers {
     /// policy belongs to noded's routing snapshot; this type owns transport and
     /// connection reuse only.
     pub async fn call(&self, peer: PeerConfig, msg: BusMessage) -> Result<BusMessage> {
+        Ok(self.call_with_verdict(peer, msg).await?.message)
+    }
+
+    /// Bind the verdict to the exact link request before restoring the
+    /// caller's connection-local ID. No identity header leaves this boundary.
+    pub async fn call_with_verdict(&self, peer: PeerConfig, msg: BusMessage) -> Result<MeshReply> {
         let node_name = peer.name.clone();
         let connection = self.ensure_connected(&peer).await?;
 
@@ -990,6 +1002,10 @@ impl MeshPeers {
         // Wait for response with timeout
         match tokio::time::timeout(RESPONSE_TIMEOUT, resp_rx).await {
             Ok(Ok(Ok(mut resp))) => {
+                let verdict = RemoteVerdict::take(&mut resp, &msg_id).map(|verdict| {
+                    verdict.filter(|_| connection.context.mesh_peer().is_some())
+                });
+                strip_identity_headers(&mut resp);
                 if let Some(request_id) = caller_request_id {
                     resp.set("request_id", &request_id);
                 }
@@ -998,7 +1014,7 @@ impl MeshPeers {
                 } else {
                     resp.headers.remove("id");
                 }
-                Ok(resp)
+                Ok(MeshReply { message: resp, verdict })
             }
             Ok(Ok(Err(reason))) => anyhow::bail!("Call to {node_name} failed: {reason}"),
             Ok(Err(_)) => {

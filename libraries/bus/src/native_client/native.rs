@@ -108,6 +108,7 @@ impl NativeIncomingSender {
         &self,
         command: IncomingCommand,
         _principal: Option<crate::native_session::BrokerPrincipal>,
+        _identity: Option<crate::native_session::DeliveryIdentity>,
     ) -> NativeSend {
         match self {
             #[cfg(unix)]
@@ -115,7 +116,7 @@ impl NativeIncomingSender {
                 if tx
                     .send(crate::native_client::unix::VerifiedCommand::new(
                         command, _principal,
-                    ))
+                    ).with_delivery_identity(_identity))
                     .is_ok()
                 {
                     NativeSend::Accepted
@@ -150,7 +151,7 @@ impl NativeIncomingSender {
                         return NativeSend::Accepted;
                     }
                     return match commands.try_send(
-                        crate::native_client::unix::VerifiedCommand::new(command, _principal),
+                        crate::native_client::unix::VerifiedCommand::new(command, _principal).with_delivery_identity(_identity),
                     ) {
                         Ok(()) => NativeSend::Accepted,
                         Err(mpsc::error::TrySendError::Full(_)) => {
@@ -160,7 +161,7 @@ impl NativeIncomingSender {
                         Err(mpsc::error::TrySendError::Closed(_)) => NativeSend::Closed,
                     };
                 }
-                let event = crate::native_client::unix::VerifiedCommand::new(command, _principal);
+                let event = crate::native_client::unix::VerifiedCommand::new(command, _principal).with_delivery_identity(_identity);
                 let refused = if bytes > 65536 {
                     event
                 } else {
@@ -339,6 +340,7 @@ pub struct NodedClient {
     /// for citizens that don't supply it; re-sent on every `register()`
     /// so a reconnect re-publishes it.
     provenance: Option<crate::RegisterProvenance>,
+    delivery_identity: AtomicBool,
 }
 
 /// Compatibility type retained for consumers compiled against 0.4.0.
@@ -792,6 +794,7 @@ impl NodedClient {
             connected,
             reader_handle: Mutex::new(Some(reader)),
             provenance,
+            delivery_identity: AtomicBool::new(false),
         };
         // Authenticate the profile before registering or handing out context.
         let setup = async {
@@ -801,6 +804,12 @@ impl NodedClient {
             if ping["extensions"]["native-session"].as_str() != Some("1") {
                 return Err(crate::native_client::unix::ConnectError::UnsupportedVersion.into());
             }
+            client.delivery_identity.store(
+                ping["extensions"][crate::native_session::DELIVERY_IDENTITY_EXTENSION]
+                    .as_u64()
+                    == Some(u64::from(crate::native_session::DELIVERY_IDENTITY_VERSION)),
+                Ordering::Relaxed,
+            );
             if client.name().is_empty() {
                 Ok(())
             } else {
@@ -899,6 +908,7 @@ impl NodedClient {
             connected,
             reader_handle: Mutex::new(Some(reader_handle)),
             provenance,
+            delivery_identity: AtomicBool::new(false),
         };
 
         if let Some(names) = names {
@@ -962,6 +972,7 @@ impl NodedClient {
             connected,
             reader_handle: Mutex::new(Some(reader_handle)),
             provenance: None,
+            delivery_identity: AtomicBool::new(false),
         })
     }
 
@@ -1554,12 +1565,15 @@ impl NodedClient {
         // so the structured rejection body survives for classification
         // (`call_typed` folds it into a message string). Success semantics
         // are unchanged: any `rc < 10` is a successful register.
-        let message = BusMessage::new()
+        let mut message = BusMessage::new()
             .with_header("from", name)
             .with_header("to", "noded")
             .with_header("type", "request")
             .with_header("command", "noded.register")
             .with_body(request_body);
+        if self.delivery_identity.load(Ordering::Relaxed) {
+            message.set(crate::native_session::PRINCIPAL_VERSIONS_HEADER, "[1,2]");
+        }
         let (rc, reply_body, error_header) =
             self.request_message(message, RESPONSE_TIMEOUT).await?;
         if rc < crate::RC_ERROR {
@@ -1728,13 +1742,18 @@ impl NodedClient {
                     continue;
                 }
             };
-            let principal = if verified {
-                match crate::native_session::read_principal(&msg) {
-                    Ok(principal) => principal,
+            let (principal, identity) = if !verified {
+                (None, None)
+            } else if msg.get("broker_origin") == Some("mesh") {
+                match crate::native_session::DeliveryIdentity::read(&msg) {
+                    Ok(identity) => (None, identity),
                     Err(_) => break,
                 }
             } else {
-                None
+                match crate::native_session::read_principal(&msg) {
+                    Ok(principal) => (principal, None),
+                    Err(_) => break,
+                }
             };
 
             let msg_id = msg.get("id").map(|s| s.to_string());
@@ -1830,7 +1849,7 @@ impl NodedClient {
                     }
                     continue;
                 }
-                match incoming_tx.send(cmd, principal).await {
+                match incoming_tx.send(cmd, principal, identity).await {
                     NativeSend::Accepted => {}
                     NativeSend::Closed => {
                         tracing::debug!("{service_name}: incoming channel closed");
@@ -1980,11 +1999,11 @@ mod verified_bound_tests {
             headers: Default::default(),
         };
         assert!(matches!(
-            sender.send(command(Some("1".into())), None).await,
+            sender.send(command(Some("1".into())), None, None).await,
             NativeSend::Accepted
         ));
         assert!(matches!(
-            sender.send(command(Some("2".into())), None).await,
+            sender.send(command(Some("2".into())), None, None).await,
             NativeSend::Accepted
         ));
         // The reader hands the overflowed request to the receive owner instead
@@ -1999,7 +2018,7 @@ mod verified_bound_tests {
         // A dropped id-less notice is a delivery gap, not a refusal: nothing is
         // queued for reply and the reader still does not block on a full lane.
         assert!(matches!(
-            sender.send(command(None), None).await,
+            sender.send(command(None), None, None).await,
             NativeSend::Accepted
         ));
         assert!(gap.swap(false, Ordering::AcqRel));
@@ -2009,7 +2028,7 @@ mod verified_bound_tests {
             Some("1")
         );
         assert!(matches!(
-            sender.send(command(None), None).await,
+            sender.send(command(None), None, None).await,
             NativeSend::Accepted
         ));
         assert!(commands.recv().await.unwrap().command().id.is_none());
@@ -2434,10 +2453,10 @@ mod native_ingress_regression_tests {
     async fn full_rpc_lane_refuses_only_id_bearing_requests() {
         let (sender, _receiver) = incoming_channel(Some(1), true);
         assert!(matches!(
-            sender.send(lane_command(Some("1"), None), None).await,
+            sender.send(lane_command(Some("1"), None), None, None).await,
             NativeSend::Accepted
         ));
-        match sender.send(lane_command(Some("2"), None), None).await {
+        match sender.send(lane_command(Some("2"), None), None, None).await {
             NativeSend::Refused(refused) => assert_eq!(refused.id.as_deref(), Some("2")),
             _ => panic!("an overfull RPC request must be handed back for BUSY"),
         }
@@ -2445,12 +2464,12 @@ mod native_ingress_regression_tests {
         // overflow the lane.
         assert!(matches!(
             sender
-                .send(lane_command(Some("3"), Some("desk.event")), None)
+                .send(lane_command(Some("3"), Some("desk.event")), None, None)
                 .await,
             NativeSend::Accepted
         ));
         assert!(matches!(
-            sender.send(lane_command(None, None), None).await,
+            sender.send(lane_command(None, None), None, None).await,
             NativeSend::Accepted
         ));
     }
@@ -2563,6 +2582,7 @@ mod native_ingress_regression_tests {
                 connected: Arc::new(AtomicBool::new(true)),
                 reader_handle: Mutex::new(None),
                 provenance: None,
+            delivery_identity: AtomicBool::new(false),
             };
 
             // Hold the sink so `close()` parks on it after its synchronous steps.
@@ -2975,6 +2995,7 @@ mod native_ingress_regression_tests {
             connected: Arc::new(AtomicBool::new(true)),
             reader_handle: Mutex::new(None),
             provenance: None,
+            delivery_identity: AtomicBool::new(false),
         }
     }
 

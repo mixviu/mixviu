@@ -305,6 +305,7 @@ pub enum Delivery {
 pub struct VerifiedCommand {
     command: IncomingCommand,
     principal: Option<BrokerPrincipal>,
+    identity: Option<crate::native_session::DeliveryIdentity>,
     delivery: Delivery,
 }
 impl VerifiedCommand {
@@ -315,8 +316,16 @@ impl VerifiedCommand {
         Self {
             command,
             principal,
+            identity: None,
             delivery: Delivery::Command,
         }
+    }
+    pub(crate) fn with_delivery_identity(
+        mut self,
+        identity: Option<crate::native_session::DeliveryIdentity>,
+    ) -> Self {
+        self.identity = identity;
+        self
     }
     /// Keeps the correlation the reply needs and nothing that could be mistaken
     /// for an admitted request: the delivery itself says it must be refused.
@@ -340,6 +349,7 @@ impl VerifiedCommand {
                 headers: Default::default(),
             },
             principal: None,
+            identity: None,
             delivery: Delivery::Gap,
         }
     }
@@ -354,6 +364,10 @@ impl VerifiedCommand {
     /// None for unverified senders and direct broker control messages.
     pub fn trusted_context(&self) -> Option<&BrokerPrincipal> {
         self.principal.as_ref()
+    }
+    /// Metadata stamped by this broker for a caller on an admitted mesh link.
+    pub fn delivery_identity(&self) -> Option<&crate::native_session::DeliveryIdentity> {
+        self.identity.as_ref()
     }
 }
 
