@@ -55,7 +55,10 @@ fn svg_convert_bounds_gsub_expansion_before_shaping() {
     assert!(!root.path().join("out.png").exists());
     fs::write(root.path().join("in.svg"), TEXT_SVG.replace("Hello", "A")).unwrap();
     ok(&root, &args);
-    ok(&root, &["convert", "in.svg", "plain.png", "--font", "liberation.ttf"]);
+    ok(
+        &root,
+        &["convert", "in.svg", "plain.png", "--font", "liberation.ttf"],
+    );
     assert_ne!(
         fs::read(root.path().join("out.png")).unwrap(),
         fs::read(root.path().join("plain.png")).unwrap()
@@ -149,7 +152,10 @@ fn svg_convert_matches_family_ignoring_ascii_case() {
         TEXT_SVG.replace("Liberation Sans", "liberation sans"),
     )
     .unwrap();
-    ok(&root, &["convert", "in.svg", "out.png", "--font", "liberation.ttf"]);
+    ok(
+        &root,
+        &["convert", "in.svg", "out.png", "--font", "liberation.ttf"],
+    );
     assert_lettering(&root, "out.png");
 }
 
@@ -173,7 +179,14 @@ fn svg_font_option_explains_how_to_pass_a_path_starting_with_dashes() {
     let root = tempfile::tempdir().unwrap();
     for args in [
         &["convert", "in.svg", "out.png", "--font", "--local.ttf"][..],
-        &["render", "timeline.json", "--out", "out.webm", "--font", "--local.ttf"],
+        &[
+            "render",
+            "timeline.json",
+            "--out",
+            "out.webm",
+            "--font",
+            "--local.ttf",
+        ],
         &["render", "timeline.json", "--out", "out.webm", "--font"],
     ] {
         refused(&root, args, &["missing value for --font", "./"]);

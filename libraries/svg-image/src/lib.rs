@@ -241,7 +241,8 @@ mod tests {
 
     #[test]
     fn default_text_refusal_is_consumer_neutral() {
-        let source = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><text>x</text></svg>";
+        let source =
+            b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><text>x</text></svg>";
         assert_eq!(
             Svg::read(&source[..]).err().unwrap(),
             "SVG text needs explicit font files"

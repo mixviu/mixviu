@@ -147,7 +147,9 @@ impl Fonts {
                     FontFamily::Named(name) => {
                         // The pinned fontdb compares names exactly at query time.
                         let Some(canonical) = families.get(name).or_else(|| {
-                            families.iter().find(|loaded| loaded.eq_ignore_ascii_case(name))
+                            families
+                                .iter()
+                                .find(|loaded| loaded.eq_ignore_ascii_case(name))
                         }) else {
                             unknown.push(name.as_str());
                             continue;
@@ -240,7 +242,9 @@ fn validate(doc: &roxmltree::Document<'_>, growth: usize) -> Result<(), String> 
                 "text" | "tspan" | "textPath" => nodes += 1,
                 "font" | "font-face" | "font-face-src" | "font-face-uri" | "font-face-format"
                 | "font-face-name" => {
-                    return Err("SVG embedded fonts are refused. Supply explicit font files.".into());
+                    return Err(
+                        "SVG embedded fonts are refused. Supply explicit font files.".into(),
+                    );
                 }
                 _ => {}
             }
@@ -255,7 +259,10 @@ fn validate(doc: &roxmltree::Document<'_>, growth: usize) -> Result<(), String> 
                 chars += source.chars().count();
                 // Leave headroom for Unicode decomposition and script-specific
                 // insertions before applying a font's substitution growth.
-                shaping_input += source.chars().map(|c| if c.is_ascii() { 1 } else { 16 }).sum::<usize>();
+                shaping_input += source
+                    .chars()
+                    .map(|c| if c.is_ascii() { 1 } else { 16 })
+                    .sum::<usize>();
             }
         }
         if nodes > MAX_TEXT_NODES {

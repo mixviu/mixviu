@@ -119,7 +119,10 @@ pub(crate) fn growth(data: &[u8], index: u32) -> Result<usize, &'static str> {
                     }
                 }
                 SubstitutionSubtable::Context(ContextLookup::Format3 { lookups, .. })
-                | SubstitutionSubtable::ChainContext(ChainedContextLookup::Format3 { lookups, .. }) => {
+                | SubstitutionSubtable::ChainContext(ChainedContextLookup::Format3 {
+                    lookups,
+                    ..
+                }) => {
                     mark_targets(&mut remaining, &mut contextual_targets, lookups)?;
                 }
                 _ => {}
@@ -135,7 +138,9 @@ pub(crate) fn growth(data: &[u8], index: u32) -> Result<usize, &'static str> {
             .zip(contextual_targets)
             .any(|(&length, contextual)| length > 1 && contextual)
     {
-        return Err("font uses contextual or variable glyph expansion outside the SVG shaping budget");
+        return Err(
+            "font uses contextual or variable glyph expansion outside the SVG shaping budget",
+        );
     }
 
     // One pass through a lookup grows each glyph by at most its longest

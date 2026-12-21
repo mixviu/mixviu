@@ -65,7 +65,12 @@ mod tests {
         let doc = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><text x='1' y='14'>x</text></svg>";
         let svg = Svg::parse(doc).unwrap();
         assert!(svg.text);
-        assert!(svg.render(svg.size).unwrap().pixels().all(|p| p.0 == [0; 4]));
+        assert!(
+            svg.render(svg.size)
+                .unwrap()
+                .pixels()
+                .all(|p| p.0 == [0; 4])
+        );
     }
 
     #[test]
