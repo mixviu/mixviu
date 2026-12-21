@@ -612,6 +612,7 @@ impl ObserveManager {
                     event.from = metadata.from.clone();
                     event.to = metadata.to.clone();
                     event.command = metadata.command.clone();
+                    event.caller = metadata.caller.clone();
                     event.class = metadata.class;
                     event.reason = metadata.reason;
                     event.name_len = metadata.name_len;
