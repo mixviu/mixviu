@@ -286,6 +286,7 @@ fn wallpaper_page($s)
     $s.gallery.entered=true
     $s.gallery.adopt_pending=true
     $s.gallery.results={}
+    if $s.gallery.scanning!=nil then $s.gallery.scanning.stale=true end
     $s=scan_gallery($s)
   end
   if $s.gallery.adopt_pending and $s.connected and $s.revision!=nil and not $s.busy and $s.gallery.effect==nil and $s.ui.dialog==nil and not $s.quitting then
@@ -581,6 +582,7 @@ on viu.job.completed
       $state.gallery.effect=nil
       if $effect.op!="adopt" or ($d.body.changed ?? false) then
         $state.gallery.results=delete($state.gallery.results,$state.gallery.personal)
+        if $state.gallery.scanning!=nil and $state.gallery.scanning.folder==$state.gallery.personal then $state.gallery.scanning.stale=true end
       end
       if $d.rc!=0 then
         $state.status=$d.body.message ?? "Wallpaper operation failed";$state.failed=true
@@ -602,7 +604,7 @@ on viu.job.completed
     $scan=$state.gallery.scanning
     if $scan!=nil and $d.tag.owner==$scan.owner then
       $state.gallery.scanning=nil
-      $state.gallery.results[$scan.folder]=if $d.rc==0 then $d.body else {images:[],error:$d.body.message} end
+      if not ($scan.stale ?? false) then $state.gallery.results[$scan.folder]=if $d.rc==0 then $d.body else {images:[],error:$d.body.message} end end
       $state=scan_gallery($state);publish_prefs($state)
     end
     return
@@ -758,12 +760,14 @@ on prefs.intent
       if $row=="display" then $state.nav.output=if $v=="all" then nil else $v end
       elif $row=="gallery.choose" and $v.action=="colour" then $state.nav.drawer="gallery.colour"
       elif $row=="gallery.slides" then
-        if $v=="items" then $state.nav.drawer="gallery.slides"
+        if $v=="items" then $state.nav.drawer="gallery.slides";$state.gallery.slide_page=0
         else $state=gallery_action($state,"folder_slides",nil) end
       elif starts_with($row,"gallery.slide.") then
         $item=filter($pages.wallpaper_slide_rows($state),fn($r)=$r.id==$row)[0]
         $state=gallery_action($state,"slide",{path:$item.path,checked:$v})
-      elif starts_with($row,"gallery.video.") then $state=gallery_action($state,"pick_image",$v)
+      elif $row=="gallery.slide_page" then $state.gallery.slide_page=$v
+      elif $row=="gallery.video" then $state=gallery_action($state,"pick_image",$v)
+      elif $row=="gallery.video_remove" then $state=gallery_action($state,"remove_image",$v)
       else
         $action=if $a.action=="remove" then if $gallery.category($state).kind=="colours" then "remove_colour" else "remove_image" end
         elif $row=="gallery.pick" then if $gallery.category($state).kind=="colours" then "pick_colour" else "pick_image" end

@@ -188,6 +188,17 @@ try
   $webm=path_join($personal,"clip.webm")
   $plan=$wall_gallery.action($wall_state,"slide",{path:$webm,checked:true})
   if not deep_eq($plan.changes["wallpaper.slideshow.images"],[$webm]) or not $wall_media.supported($webm) then raise("SLIDES","Expected a selectable WebM") end
+  $wall_state.nav.page="wallpaper"
+  $wall_state.gallery.category={kind:"personal"}
+  $wall_state.gallery.results[$personal]={images:[$webm,$saved[0]]}
+  $pages=require("pages.mix")
+  $browser=$pages.browser($wall_state)
+  viu_widget_admit({id:"browser",kind:"settings-browser",label:"",initial:$browser},nil,"edit",{row:"gallery.video",value:$webm})
+  $wall_state.nav.drawer="gallery.slides"
+  $browser=$pages.browser($wall_state)
+  viu_widget_admit({id:"browser",kind:"settings-browser",label:"",initial:$browser},nil,"edit",{row:"gallery.slide.0",value:true})
+  $wall_files.remove_item($personal,$saved[1])
+  if exists($saved[1]) or not is_file($clash) then raise("REMOVE","Removal must delete only the personal copy") end
 finally
   remove_dir($wall_tmp)
 end

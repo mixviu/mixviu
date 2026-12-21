@@ -90,9 +90,24 @@ fn removable($root,$path)
   if not local_path($path) or not $media.supported($path) or not starts_with($path,$root.."/") then return false end
   try
     $resolved=realpath($root)
-    return (realpath(dirname($path))== $resolved or starts_with(realpath(dirname($path)),$resolved.."/")) and stat($path,{follow_symlinks:false}).is_file
+    $parent=realpath(dirname($path))
+    return ($parent==$resolved or starts_with($parent,$resolved.."/")) and stat($path,{follow_symlinks:false}).is_file
   catch $message
     return false
+  end
+end
+
+fn remove_item($root,$path)
+  if not removable($root,$path) then raise("WALLPAPER_FILE","Choose a file in Your wallpapers") end
+  $relative=substr($path,len($root)+1)
+  $root=realpath($root)
+  $dir=dir_open($root)
+  try
+    $trash=".removed-wallpaper-"..uuid()
+    dir_rename($dir,$relative,$trash)
+    remove(path_join($root,$trash))
+  finally
+    dir_close($dir)
   end
 end
 

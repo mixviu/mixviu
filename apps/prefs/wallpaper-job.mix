@@ -7,8 +7,7 @@ on job.run
     if $a.op=="add" then
       reply(0,json_encode({paths:$files.copy_items($a.personal,$a.paths)}))
     elif $a.op=="remove" then
-      if not $files.removable($a.personal,$a.path) then raise("WALLPAPER_FILE","Choose a file in Your wallpapers") end
-      remove($a.path)
+      $files.remove_item($a.personal,$a.path)
       reply(0,json_encode({path:$a.path}))
     elif $a.op=="adopt" then
       send "settingsd" "settings.get" body={binding:$a.binding,view:"values",prefix:"wallpaper"} timeout=5
