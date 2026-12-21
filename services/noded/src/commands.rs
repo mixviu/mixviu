@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Broker-held manifests. Validation never retains a partially accepted set.
+use super::remote_policy::Descriptor;
 use serde::de::{DeserializeSeed, SeqAccess, Visitor};
 use std::collections::{HashMap, HashSet, VecDeque};
 use tokio::time::{Duration, Instant};
-use super::remote_policy::Descriptor;
 
 pub(super) const SET_LIMIT: usize = 64;
 pub(super) const SET_WINDOW: Duration = bus::MANIFEST_SET_WINDOW;
@@ -205,7 +205,10 @@ impl Manifest {
     pub fn replace(&mut self, body: &str) -> &'static str {
         self.replace_decoded(decode(body))
     }
-    pub fn replace_decoded(&mut self, decoded: Result<Vec<ManifestEntry>, &'static str>) -> &'static str {
+    pub fn replace_decoded(
+        &mut self,
+        decoded: Result<Vec<ManifestEntry>, &'static str>,
+    ) -> &'static str {
         *self = Self::default();
         let names = match decoded {
             Ok(names) => names,

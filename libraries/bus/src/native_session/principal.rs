@@ -165,6 +165,8 @@ pub(crate) fn is_lab_remote_principal(message: &BusMessage) -> bool {
         value["version"] == 2
             && value["assurance"] == "peer-admitted"
             && value.get("unix_uid").is_none()
-            && value["node"].as_str().is_some_and(|node| Some(node) == message.get("broker_peer"))
+            && value["node"]
+                .as_str()
+                .is_some_and(|node| Some(node) == message.get("broker_peer"))
     })
 }

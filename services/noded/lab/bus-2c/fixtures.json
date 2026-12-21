@@ -1,0 +1,464 @@
+{
+  "A": [
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": null,
+        "allow": null,
+        "assurance": "local-unix",
+        "decision": "free",
+        "kind": "query",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_out",
+      "outcome": "delivered",
+      "privacy": "operator"
+    },
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": null,
+        "allow": null,
+        "assurance": "local-unix",
+        "decision": "refused",
+        "kind": "intent",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_out",
+      "outcome": "delivered",
+      "privacy": "operator"
+    },
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": null,
+        "allow": null,
+        "assurance": "local-unix",
+        "decision": "refused",
+        "kind": "private",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_out",
+      "outcome": "delivered",
+      "privacy": "operator"
+    },
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": null,
+        "allow": "6016c99757befac47e39c1281c9fc142",
+        "assurance": "local-unix",
+        "decision": "allowed",
+        "kind": "intent",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_out",
+      "outcome": "delivered",
+      "privacy": "operator"
+    },
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": "agent-1",
+        "allow": null,
+        "assurance": "local-unix",
+        "decision": "refused",
+        "kind": "intent",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_out",
+      "outcome": "delivered",
+      "privacy": "operator"
+    },
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": "agent-1",
+        "allow": "5a7b799fa6fc567402c30e4628ee4529",
+        "assurance": "local-unix",
+        "decision": "allowed",
+        "kind": "intent",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_out",
+      "outcome": "delivered",
+      "privacy": "operator"
+    },
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": null,
+        "allow": null,
+        "assurance": "local-unix",
+        "decision": "would-refuse",
+        "kind": "intent",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_out",
+      "outcome": "delivered",
+      "privacy": "operator"
+    }
+  ],
+  "B": [
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": null,
+        "allow": null,
+        "assurance": "peer-admitted",
+        "decision": "free",
+        "kind": "query",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_in",
+      "outcome": "delivered",
+      "privacy": "operator"
+    },
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": null,
+        "allow": null,
+        "assurance": null,
+        "decision": "refused",
+        "kind": "intent",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_in",
+      "outcome": "rejected",
+      "privacy": "operator"
+    },
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": null,
+        "allow": null,
+        "assurance": null,
+        "decision": "refused",
+        "kind": "private",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_in",
+      "outcome": "rejected",
+      "privacy": "operator"
+    },
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": null,
+        "allow": "6016c99757befac47e39c1281c9fc142",
+        "assurance": "peer-admitted",
+        "decision": "allowed",
+        "kind": "intent",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_in",
+      "outcome": "delivered",
+      "privacy": "operator"
+    },
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": "agent-1",
+        "allow": null,
+        "assurance": null,
+        "decision": "refused",
+        "kind": "intent",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_in",
+      "outcome": "rejected",
+      "privacy": "operator"
+    },
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": "agent-1",
+        "allow": "5a7b799fa6fc567402c30e4628ee4529",
+        "assurance": "peer-admitted",
+        "decision": "allowed",
+        "kind": "intent",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_in",
+      "outcome": "delivered",
+      "privacy": "operator"
+    }
+  ],
+  "B_observe": [
+    {
+      "caller": {
+        "account": "u1@A",
+        "agent": null,
+        "allow": null,
+        "assurance": null,
+        "decision": "would-refuse",
+        "kind": "intent",
+        "node": "A",
+        "session": null
+      },
+      "direction": "mesh_in",
+      "outcome": "delivered",
+      "privacy": "operator"
+    }
+  ],
+  "frames": [
+    {
+      "deliveries": 1,
+      "error": null,
+      "headers": {
+        "broker_origin": "mesh",
+        "broker_peer": "A",
+        "broker_service": "caller-one",
+        "command": "labsvc.peek",
+        "type": "request"
+      },
+      "kind": null,
+      "principal": {
+        "account": {
+          "name": "u1"
+        },
+        "agent": null,
+        "allow": null,
+        "assurance": "peer-admitted",
+        "kind": "query",
+        "node": "A",
+        "service": "caller-one",
+        "transport": "ws-d2",
+        "version": 2
+      },
+      "rc": 0,
+      "step": "free query"
+    },
+    {
+      "deliveries": null,
+      "error": "remote_not_allowed",
+      "headers": null,
+      "kind": "intent",
+      "principal": null,
+      "rc": 10,
+      "step": "labsvc.poke"
+    },
+    {
+      "deliveries": null,
+      "error": "remote_not_allowed",
+      "headers": null,
+      "kind": "private",
+      "principal": null,
+      "rc": 10,
+      "step": "labsvc.diary"
+    },
+    {
+      "deliveries": null,
+      "error": "remote_not_allowed",
+      "headers": null,
+      "kind": "intent",
+      "principal": null,
+      "rc": 10,
+      "step": "labsvc.mystery"
+    },
+    {
+      "deliveries": null,
+      "error": "remote_not_allowed",
+      "headers": null,
+      "kind": "intent",
+      "principal": null,
+      "rc": 10,
+      "step": "labsvc.execute"
+    },
+    {
+      "deliveries": null,
+      "error": "remote_not_allowed",
+      "headers": null,
+      "kind": "intent",
+      "principal": null,
+      "rc": 10,
+      "step": "non-matching account"
+    },
+    {
+      "deliveries": 2,
+      "error": null,
+      "headers": {
+        "broker_origin": "mesh",
+        "broker_peer": "A",
+        "broker_service": "caller-one",
+        "command": "labsvc.poke",
+        "type": "request"
+      },
+      "kind": null,
+      "principal": {
+        "account": {
+          "name": "u1"
+        },
+        "agent": null,
+        "allow": "6016c99757befac47e39c1281c9fc142",
+        "assurance": "peer-admitted",
+        "kind": "intent",
+        "node": "A",
+        "service": "caller-one",
+        "transport": "ws-d2",
+        "version": 2
+      },
+      "rc": 0,
+      "step": "60 s grant"
+    },
+    {
+      "deliveries": null,
+      "error": "remote_not_allowed",
+      "headers": null,
+      "kind": "intent",
+      "principal": null,
+      "rc": 10,
+      "step": "unbound agent refused"
+    },
+    {
+      "deliveries": 3,
+      "error": null,
+      "headers": {
+        "broker_origin": "mesh",
+        "broker_peer": "A",
+        "broker_service": "mcp-s-lab-agent-1",
+        "command": "labsvc.poke",
+        "type": "request"
+      },
+      "kind": null,
+      "principal": {
+        "account": {
+          "name": "u1"
+        },
+        "agent": {
+          "bound": false,
+          "id": "lab-agent",
+          "issuer": null
+        },
+        "allow": "5a7b799fa6fc567402c30e4628ee4529",
+        "assurance": "peer-admitted",
+        "kind": "intent",
+        "node": "A",
+        "service": "mcp-s-lab-agent-1",
+        "transport": "ws-d2",
+        "version": 2
+      },
+      "rc": 0,
+      "step": "unbound agent allowed"
+    },
+    {
+      "deliveries": 4,
+      "error": null,
+      "headers": {
+        "broker_origin": "mesh",
+        "broker_peer": "A",
+        "broker_service": "caller-one",
+        "command": "labsvc.execute",
+        "type": "request"
+      },
+      "kind": null,
+      "principal": {
+        "account": {
+          "name": "u1"
+        },
+        "agent": null,
+        "allow": "706d63c730a8e072601788c96bf7673b",
+        "assurance": "peer-admitted",
+        "kind": "intent",
+        "node": "A",
+        "service": "caller-one",
+        "transport": "ws-d2",
+        "version": 2
+      },
+      "rc": 0,
+      "step": "selector a allowed"
+    },
+    {
+      "deliveries": null,
+      "error": "remote_not_allowed",
+      "headers": null,
+      "kind": "intent",
+      "principal": null,
+      "rc": 10,
+      "step": "selector refused"
+    },
+    {
+      "deliveries": null,
+      "error": "remote_not_allowed",
+      "headers": null,
+      "kind": "intent",
+      "principal": null,
+      "rc": 10,
+      "step": "selector refused"
+    },
+    {
+      "deliveries": null,
+      "error": "remote_not_allowed",
+      "headers": null,
+      "kind": "intent",
+      "principal": null,
+      "rc": 10,
+      "step": "revoked"
+    },
+    {
+      "deliveries": null,
+      "error": "remote_not_allowed",
+      "headers": null,
+      "kind": "intent",
+      "principal": null,
+      "rc": 10,
+      "step": "expired"
+    },
+    {
+      "deliveries": 6,
+      "error": null,
+      "headers": {
+        "broker_origin": "mesh",
+        "broker_peer": "A",
+        "broker_service": "caller-one",
+        "command": "labsvc.peek",
+        "type": "request"
+      },
+      "kind": null,
+      "principal": {
+        "account": {
+          "name": "u1"
+        },
+        "agent": null,
+        "allow": null,
+        "assurance": "peer-admitted",
+        "kind": "query",
+        "node": "A",
+        "service": "caller-one",
+        "transport": "ws-d2",
+        "version": 2
+      },
+      "rc": 0,
+      "step": "client identity claims replaced"
+    },
+    {
+      "deliveries": 1,
+      "error": null,
+      "headers": {
+        "broker_origin": "mesh",
+        "broker_peer": "A",
+        "broker_service": "caller-one",
+        "command": "labsvc.poke",
+        "type": "request"
+      },
+      "kind": null,
+      "principal": null,
+      "rc": 0,
+      "step": "observe delivers anonymously"
+    }
+  ]
+}

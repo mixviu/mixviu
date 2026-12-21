@@ -51,7 +51,13 @@ impl Account {
             let mut found = std::ptr::null_mut();
             // NSS reads the kernel UID captured for this connection.
             let rc = unsafe {
-                libc::getpwuid_r(uid, entry.as_mut_ptr(), buffer.as_mut_ptr().cast(), size, &mut found)
+                libc::getpwuid_r(
+                    uid,
+                    entry.as_mut_ptr(),
+                    buffer.as_mut_ptr().cast(),
+                    size,
+                    &mut found,
+                )
             };
             if rc == libc::ERANGE && size < 1024 * 1024 {
                 size *= 2;
@@ -60,8 +66,13 @@ impl Account {
             if rc != 0 || found.is_null() {
                 return None;
             }
-            let name = unsafe { std::ffi::CStr::from_ptr((*found).pw_name) }.to_str().ok()?;
-            return valid_account(name).then(|| Self { name: name.into(), uid });
+            let name = unsafe { std::ffi::CStr::from_ptr((*found).pw_name) }
+                .to_str()
+                .ok()?;
+            return valid_account(name).then(|| Self {
+                name: name.into(),
+                uid,
+            });
         }
     }
 }
@@ -69,7 +80,9 @@ impl Account {
 fn valid_account(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -97,8 +110,10 @@ impl Assertion {
 
     pub fn take(msg: &mut BusMessage) -> Option<Self> {
         let encoded = msg.headers.remove(ASSERTION);
-        msg.headers.retain(|header, _| !header.eq_ignore_ascii_case(ASSERTION));
-        encoded.filter(|value| value.len() < 512)
+        msg.headers
+            .retain(|header, _| !header.eq_ignore_ascii_case(ASSERTION));
+        encoded
+            .filter(|value| value.len() < 512)
             .and_then(|value| serde_json::from_str::<Self>(&value).ok())
             .filter(|claim| valid_account(&claim.account.name))
     }
@@ -172,7 +187,11 @@ pub(super) struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { mode: AdmissionMode::Off, allows: Mutex::default(), handles: Mutex::default() }
+        Self {
+            mode: AdmissionMode::Off,
+            allows: Mutex::default(),
+            handles: Mutex::default(),
+        }
     }
 }
 
@@ -200,7 +219,11 @@ pub(super) struct Delivery {
 }
 
 impl Policy {
-    pub fn configured(config: &config::node::NodedConfig, admission: AdmissionMode, frame: AdmissionMode) -> anyhow::Result<Self> {
+    pub fn configured(
+        config: &config::node::NodedConfig,
+        admission: AdmissionMode,
+        frame: AdmissionMode,
+    ) -> anyhow::Result<Self> {
         let mode = match config.extra.get("remote_policy") {
             None => AdmissionMode::Observe,
             Some(value) => match value.as_str() {
@@ -210,9 +233,15 @@ impl Policy {
                 _ => anyhow::bail!("noded.remote_policy must be off, observe or enforce"),
             },
         };
-        anyhow::ensure!(mode != AdmissionMode::Enforce || (admission == AdmissionMode::Enforce && frame == AdmissionMode::Enforce),
-            "remote_policy enforce requires admission and frame_policy enforce");
-        Ok(Self { mode, ..Self::default() })
+        anyhow::ensure!(
+            mode != AdmissionMode::Enforce
+                || (admission == AdmissionMode::Enforce && frame == AdmissionMode::Enforce),
+            "remote_policy enforce requires admission and frame_policy enforce"
+        );
+        Ok(Self {
+            mode,
+            ..Self::default()
+        })
     }
 
     fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Entry>> {
@@ -228,7 +257,12 @@ impl Policy {
         entries
     }
 
-    pub fn operator(&self, command: &str, body: &str, connection: &PeerContext) -> Result<Value, &'static str> {
+    pub fn operator(
+        &self,
+        command: &str,
+        body: &str,
+        connection: &PeerContext,
+    ) -> Result<Value, &'static str> {
         let PeerIdentity::UnixPeer { uid, .. } = connection.identity else {
             return Err("local_only");
         };
@@ -245,9 +279,15 @@ impl Policy {
                     || grant.service == "noded"
                     || super::is_reserved_service_name(&grant.service)
                     || grant.commands.is_empty()
-                    || grant.commands.iter().enumerate().any(|(i, name)| bus::validate_manifest_name(name, i).is_err() || name.starts_with("noded.allow."))
+                    || grant.commands.iter().enumerate().any(|(i, name)| {
+                        bus::validate_manifest_name(name, i).is_err()
+                            || name.starts_with("noded.allow.")
+                    })
                     || !(1..=30 * 24 * 60 * 60).contains(&grant.seconds)
-                    || grant.ids.as_ref().is_some_and(|ids| ids.is_empty() || ids.iter().any(String::is_empty))
+                    || grant
+                        .ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.is_empty() || ids.iter().any(String::is_empty))
                 {
                     return Err("invalid_grant");
                 }
@@ -255,9 +295,11 @@ impl Policy {
                 let entry = Entry {
                     id: format!("{:032x}", rand::random::<u128>()),
                     expires: Instant::now() + Duration::from_secs(grant.seconds),
-                    expires_utc: (now + datetime::Duration::seconds(grant.seconds as i64)).to_rfc3339(),
+                    expires_utc: (now + datetime::Duration::seconds(grant.seconds as i64))
+                        .to_rfc3339(),
                     granted_at: now.to_rfc3339(),
-                    granted_by: Account::resolve(uid).map_or_else(|| "invalid-account".into(), |account| account.name),
+                    granted_by: Account::resolve(uid)
+                        .map_or_else(|| "invalid-account".into(), |account| account.name),
                     grant,
                 };
                 let response = json!(&entry);
@@ -274,12 +316,22 @@ impl Policy {
         }
     }
 
-    pub fn history(&self, node: &str, assertion: Option<&Assertion>, service: Option<&str>, assurance: Option<&str>, verdict: &Verdict) -> Value {
+    pub fn history(
+        &self,
+        node: &str,
+        assertion: Option<&Assertion>,
+        service: Option<&str>,
+        assurance: Option<&str>,
+        verdict: &Verdict,
+    ) -> Value {
         let mut handles = self.handles.lock().unwrap();
         let mut handle = |kind: &str, id: &str| {
             let key = format!("{node}/{kind}/{id}");
             let next = handles.len() + 1;
-            handles.entry(key).or_insert_with(|| format!("{kind}-{next}")).clone()
+            handles
+                .entry(key)
+                .or_insert_with(|| format!("{kind}-{next}"))
+                .clone()
         };
         json!({
             "assurance": assurance,
@@ -294,18 +346,34 @@ impl Policy {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn evaluate(&self, context: &PeerContext, assertion: Option<&Assertion>, service: &str, from: Option<&str>,
-        descriptor: Option<&Descriptor>, msg: &BusMessage, broker_epoch: bus::native_session::HexBytes<16>,
-        connection_id: &str, observing: bool) -> Option<Delivery> {
+    pub fn evaluate(
+        &self,
+        context: &PeerContext,
+        assertion: Option<&Assertion>,
+        service: &str,
+        from: Option<&str>,
+        descriptor: Option<&Descriptor>,
+        msg: &BusMessage,
+        broker_epoch: bus::native_session::HexBytes<16>,
+        connection_id: &str,
+        observing: bool,
+    ) -> Option<Delivery> {
         if self.mode == AdmissionMode::Off {
             return None;
         }
-        let PeerIdentity::MeshAdmitted { node, fingerprint, epoch, .. } = &context.identity else {
+        let PeerIdentity::MeshAdmitted {
+            node,
+            fingerprint,
+            epoch,
+            ..
+        } = &context.identity
+        else {
             return None;
         };
         let command = msg.command_name().unwrap_or("");
         let execute = command.rsplit('.').next() == Some("execute");
-        let selector = execute && descriptor.is_some_and(|desc| desc.selector == Some(Selector::Id));
+        let selector =
+            execute && descriptor.is_some_and(|desc| desc.selector == Some(Selector::Id));
         let kind = if execute || command.starts_with("noded.") || command.ends_with(".history") {
             Kind::Intent
         } else {
@@ -316,25 +384,42 @@ impl Policy {
         } else {
             Transport::WsD2
         };
-        let from = from.filter(|name| super::valid_service_name(name) && !super::is_reserved_infrastructure_name(name));
+        let from = from.filter(|name| {
+            super::valid_service_name(name) && !super::is_reserved_infrastructure_name(name)
+        });
         let agent = agent_id(from);
-        let body = selector.then(|| serde_json::from_str::<Value>(&msg.body).ok()).flatten();
-        let selected = body.as_ref().and_then(|value| value.get("id")).and_then(Value::as_str);
-        let allow = if self.mode == AdmissionMode::Enforce && kind != Kind::Query && (!selector || selected.is_some()) {
-            assertion.and_then(|claim| self.entries().values().find(|entry| {
-                let grant = &entry.grant;
-                grant.node == *node
-                    && (grant.account == "*" || grant.account == claim.account.name)
-                    && match grant.agent {
-                        AgentScope::Deny => agent.is_none(),
-                        AgentScope::Allow => true,
-                        AgentScope::Require => agent.is_some(),
-                    }
-                    && grant.service == service
-                    && grant.commands.iter().any(|name| name == command)
-                    && grant.ids.as_ref().is_none_or(|ids| selected.is_some_and(|id| ids.iter().any(|i| i == id)))
-                    && grant.transport == transport
-            }).map(|entry| entry.id.clone()))
+        let body = selector
+            .then(|| serde_json::from_str::<Value>(&msg.body).ok())
+            .flatten();
+        let selected = body
+            .as_ref()
+            .and_then(|value| value.get("id"))
+            .and_then(Value::as_str);
+        let allow = if self.mode == AdmissionMode::Enforce
+            && kind != Kind::Query
+            && (!selector || selected.is_some())
+        {
+            assertion.and_then(|claim| {
+                self.entries()
+                    .values()
+                    .find(|entry| {
+                        let grant = &entry.grant;
+                        grant.node == *node
+                            && (grant.account == "*" || grant.account == claim.account.name)
+                            && match grant.agent {
+                                AgentScope::Deny => agent.is_none(),
+                                AgentScope::Allow => true,
+                                AgentScope::Require => agent.is_some(),
+                            }
+                            && grant.service == service
+                            && grant.commands.iter().any(|name| name == command)
+                            && grant.ids.as_ref().is_none_or(|ids| {
+                                selected.is_some_and(|id| ids.iter().any(|i| i == id))
+                            })
+                            && grant.transport == transport
+                    })
+                    .map(|entry| entry.id.clone())
+            })
         } else {
             None
         };
@@ -347,7 +432,11 @@ impl Policy {
         } else {
             Decision::Refused
         };
-        let verdict = Verdict { kind, decision, allow };
+        let verdict = Verdict {
+            kind,
+            decision,
+            allow,
+        };
         let principal = assertion.filter(|_| self.mode == AdmissionMode::Enforce && matches!(decision, Decision::Allowed | Decision::Free)).map(|claim| json!({
             "version": 2, "assurance": "peer-admitted", "node": node,
             "link": {"transport": transport, "epoch": epoch, "key_fp": fingerprint},
@@ -367,8 +456,23 @@ impl Policy {
                 "reason":"Grant this account permission on the receiving broker",
             }})
         });
-        let caller = observing.then(|| self.history(node, assertion, from, principal.as_ref().map(|_| "peer-admitted"), &verdict)).unwrap_or(Value::Null);
-        Some(Delivery { verdict, caller, principal, refusal })
+        let caller = observing
+            .then(|| {
+                self.history(
+                    node,
+                    assertion,
+                    from,
+                    principal.as_ref().map(|_| "peer-admitted"),
+                    &verdict,
+                )
+            })
+            .unwrap_or(Value::Null);
+        Some(Delivery {
+            verdict,
+            caller,
+            principal,
+            refusal,
+        })
     }
 }
 

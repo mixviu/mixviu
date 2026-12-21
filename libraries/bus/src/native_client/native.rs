@@ -1737,7 +1737,11 @@ impl NodedClient {
             let principal = if verified {
                 match crate::native_session::read_principal(&msg) {
                     Ok(principal) => principal,
-                    Err(_) if lab_remote && crate::native_session::is_lab_remote_principal(&msg) => None,
+                    Err(_)
+                        if lab_remote && crate::native_session::is_lab_remote_principal(&msg) =>
+                    {
+                        None
+                    }
                     Err(_) => break,
                 }
             } else {
