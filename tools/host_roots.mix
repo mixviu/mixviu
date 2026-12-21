@@ -37,8 +37,14 @@ fn quickstart_host_text($text)
     'fn guest_session_dirs($vt)' .. "\n" ..
       '  $session = "/run/mix/session/" .. to_string($vt)' .. "\n" ..
       '  return [' .. "\n" ..
-      '    {path:"/var/lib/mix",mode:0o700},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},' .. "\n" ..
-      '    {path:"/var/lib/mix/portald",mode:0o700},{path:"/etc/mix/settingsd",mode:0o700},',
+      '    -- /var/lib/mix stays the session user\'s (its daemons create their own' .. "\n" ..
+      '    -- state there at run time) but is traversable: system services such as' .. "\n" ..
+      '    -- webd and maild keep state beside it in folders their installer makes.' .. "\n" ..
+      '    -- The private subfolders below stay 0700.' .. "\n" ..
+      '    {path:"/var/lib/mix",mode:0o755},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},' .. "\n" ..
+      '    {path:"/var/lib/mix/portald",mode:0o700},{path:"/etc/mix/settingsd",mode:0o700},' .. "\n" ..
+      '    -- apps/ (history) and editd/ hold session data; private now that the root is 0755.' .. "\n" ..
+      '    {path:"/var/lib/mix/apps",mode:0o700},{path:"/var/lib/mix/editd",mode:0o700},',
     '  for $pair in [["prefix","/opt/mix"],["run","/run/mix"],["var","/var/lib/mix"],["etc","/etc/mix"],["share","/opt/mix/share"],["lib","/opt/mix/lib"]]',
     'fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale,$container={})' .. "\n" ..
       '  mask_guest_gettys($root)' .. "\n" ..
