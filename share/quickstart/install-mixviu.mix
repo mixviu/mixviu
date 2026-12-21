@@ -266,6 +266,7 @@ fn install_host_devices($opts)
   $hint = "Run " .. install_hint($opts,"plan",{vt:nil})
   $card = nil
   $back = nil
+  $back_ct = nil
   if $vt != nil then
     $active = "/sys/class/tty/tty0/active"
     $back = if is_file($active) then vtnum(strip_prefix(trim(read_file($active)),"tty")) else nil end
@@ -273,6 +274,8 @@ fn install_host_devices($opts)
       refuse("VT","VT" .. $vt .. " is missing, active or cannot be checked. Inspect with sudo fgconsole. For headless, " .. $hint)
     end
     for $path in glob("/etc/pve/lxc/*.conf")
+      -- The VT on screen may be another CT's desk (a shared seat): create must not switch away from it.
+      if re_match(read_file($path),'/dev/tty' .. to_string($back) .. '([, \t\r\n]|$)') then $back_ct = strip_suffix(basename($path),".conf") end
       if re_match(read_file($path),'/dev/tty' .. $vt .. '([, \t\r\n]|$)') then
         refuse("VT","VT" .. $vt .. " is configured for another CT. Inspect with sudo pct config " .. strip_suffix(basename($path),".conf") .. ". For headless, " .. $hint)
       end
@@ -300,8 +303,11 @@ fn install_host_devices($opts)
   end
   $driver_link = "/sys/class/drm/" .. basename($render) .. "/device/driver"
   $driver = if exists($driver_link) then basename(realpath($driver_link)) else "" end
-  return {card:if $card == nil then nil else "/dev/dri/" .. $card end,render:$render,driver:$driver,back:$back}
+  return {card:if $card == nil then nil else "/dev/dri/" .. $card end,render:$render,driver:$driver,back:$back,back_ct:$back_ct}
 end
+
+-- True when the VT on screen is another CT's desk: create leaves the console there.
+fn install_keep_console($view) = ($view.back_ct ?? nil) != nil
 
 fn install_state_dir($path)
   if not exists($path,{follow_symlinks:false}) then return false end
@@ -474,8 +480,11 @@ fn install_provision($p,$run,$state,$stage,$source_dir)
   install_checkpoint($path,$receipt,"desktop ready")
   if $kms then
     -- Switch to the new desk, as try does: a host without a keyboard cannot press Ctrl+Alt+F.
-    $switch = $run(["chvt",to_string($p.vt)],10)
-    if $switch.ok then
+    -- Never switch away from another CT's desk that is on screen now.
+    $switch = if install_keep_console($p.view) then {ok:false,kept:true} else $run(["chvt",to_string($p.vt)],10) end
+    if $switch.kept ?? false then
+      print("The console stays on VT" .. to_string($p.view.back) .. " (CT " .. $p.view.back_ct .. "'s desk). Show MixViu with Ctrl+Alt+F" .. $p.vt .. " or sudo chvt " .. $p.vt)
+    elif $switch.ok then
       print("Switched the host console to VT" .. $p.vt .. ". Ctrl+Alt+F" .. to_string($p.view.back) .. " returns, or sudo chvt " .. to_string($p.view.back))
     else
       print("Could not switch the console. Use Ctrl+Alt+F" .. $p.vt .. " or sudo chvt " .. $p.vt .. " for MixViu, and Ctrl+Alt+F" .. to_string($p.view.back) .. " to return")

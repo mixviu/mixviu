@@ -153,4 +153,7 @@ expect(any($fixture.events,fn($e)=deep_eq($e,["pct","destroy","246","--force","1
 $root = dirname(dirname(dirname(realpath(script_path()))))
 $unit = headless_compositor_unit(read_file($root .. "/engines/viud/units/viud@.service"),"/dev/dri/renderD129")
 expect(contains($unit,"--headless --render-node /dev/dri/renderD129") and not contains($unit,"seatd@%i.service") and not contains($unit,"TTYPath"),"Headless unit still expects a physical seat")
+-- A shared seat: another CT's desk is on screen, so create must not switch the console away from it.
+expect(install_keep_console({back:5,back_ct:"104"}),"Create would switch away from another CT's desk on screen")
+expect(not install_keep_console({back:2,back_ct:nil}),"Create would keep a text console instead of showing the new desk")
 print("mixit install pure tests PASS")
