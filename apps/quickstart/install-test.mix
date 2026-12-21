@@ -33,6 +33,8 @@ rejected(fn()=install_parse(["remove"]),"ID","sudo pct list")
 
 $fixture = {
   resources:[], bridges:[{iface:"vmbr4",active:1,type:"bridge"},{iface:"vmbr5",active:0,type:"bridge"}],
+  zones:[{zone:"site",status:"available"},{zone:"broken",status:"error"}],
+  vnets:[{vnet:"lab",status:"available"},{vnet:"down",status:"error"}],
   template:"", description:"", receipt:nil, answer:nil, replace_on_lock:false, events:[], lines:[]
 }
 fn fake_install_run($argv,$timeout)
@@ -43,6 +45,8 @@ fn fake_install_run($argv,$timeout)
     if $path == "/cluster/resources" then $value = $fixture.resources
     elif $path == "/cluster/nextid" then $value = 247
     elif $path == "/nodes/example.org/network" then $value = $fixture.bridges
+    elif $path == "/nodes/example.org/sdn/zones" then $value = $fixture.zones
+    elif $path == "/nodes/example.org/sdn/zones/site/content" then $value = $fixture.vnets
     elif $path == "/nodes/example.org/storage" then
       $value = if contains($argv,"rootdir") then [{storage:"data",active:1,avail:80*1073741824}]
         else [{storage:"templates",active:1}] end
@@ -111,6 +115,10 @@ expect(any($fixture.events,fn($e)=deep_eq($e,["check-local","/home/user/release 
 
 rejected(fn()=install_execute($parsed,"other.example.org",$io),"NODE","--node example.org --id 246 --vt 6 --scale 2.5 --bridge vmbr4 --storage data --cores 6 --memory 12288 --disk 48 plan on example.org")
 rejected(fn()=install_execute(install_parse(["--id","246","--bridge","vmbr5","plan"]),"example.org",$io),"BRIDGE","--node example.org --id 246 --bridge vmbr4 plan")
+rejected(fn()=install_execute(install_parse(["--id","246","--bridge","down","plan"]),"example.org",$io),"BRIDGE","--node example.org --id 246 --bridge vmbr4 plan")
+$vp = install_plan(install_parse(["--id","246","--bridge","lab","plan"]).opts,"example.org",$io)
+expect($vp.opts.bridge == "lab","An available SDN VNet was refused")
+expect(install_plan(install_parse(["--id","246","plan"]).opts,"example.org",$io).opts.bridge == "vmbr4","An SDN VNet displaced the default bridge")
 rejected(fn()=install_execute(install_parse(["--id","246","--storage","other","plan"]),"example.org",$io),"STORAGE","--storage data plan")
 rejected(fn()=install_execute(install_parse(["--id","246","--scale","2.5"]),"example.org",$io),"CONFIRM","--id 246 --scale 2.5 --bridge vmbr4 --storage data create --yes")
 install_execute(install_parse(["--yes","create"]),"example.org",$io)
@@ -126,7 +134,8 @@ rejected(fn()=install_execute($remove,"example.org",$io),"OWNER","sudo pvesh get
 $fixture.resources[0].type = "lxc"
 $fixture.description = "A different CT"
 rejected(fn()=install_execute($remove,"example.org",$io),"OWNER","sudo pct config 246")
-$fixture.description = $marker
+-- Proxmox returns the description with a trailing newline.
+$fixture.description = $marker .. "\n"
 install_execute(install_parse(["--id","246","status"]),"example.org",$io)
 expect(contains(join($fixture.lines,"\n"),"checkpoint packages installed\nstatus: running"),"Status did not show the receipt checkpoint")
 rejected(fn()=install_execute($remove,"example.org",$io),"CONFIRM","sudo ./mixit install --id 246 remove --yes")
@@ -136,7 +145,8 @@ $fixture.replace_on_lock = true
 rejected(fn()=install_execute(install_parse(["--id","246","--yes","remove"]),"example.org",$io),"OWNER","sudo pct config 246")
 expect(not any($fixture.events,fn($e)=contains($e,"destroy")),"Remove destroyed a CT replaced during confirmation")
 $fixture.replace_on_lock = false
-$fixture.description = $marker
+-- Proxmox returns the description with a trailing newline.
+$fixture.description = $marker .. "\n"
 install_execute(install_parse(["--id","246","--yes","remove"]),"example.org",$io)
 expect(any($fixture.events,fn($e)=deep_eq($e,["pct","destroy","246","--force","1"])) and any($fixture.events,fn($e)=deep_eq($e,["forget","246"])),"Confirmed remove did not destroy exactly the owned CT")
 

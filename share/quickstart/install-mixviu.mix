@@ -130,10 +130,19 @@ fn install_plan($opts,$node,$io)
   $hint = "Run " .. install_hint($opts,"plan")
   $network = install_query($run,$root .. "/network",[],$hint)
   $bridges = sort(map(filter($network,fn($r)=($r.active == 1 or $r.active == true) and contains(["bridge","OVSBridge","vnet"],$r.type)),fn($r)=$r.iface))
+  -- Proxmox SDN VNets are absent from the node network list; each available
+  -- zone lists its VNets and their local status. Plain bridges stay first, so
+  -- the default network does not change when SDN is configured.
+  $vnets = []
+  for $zone in filter(install_query($run,$root .. "/sdn/zones",[],$hint),fn($z)=$z.status == "available")
+    $content = install_query($run,$root .. "/sdn/zones/" .. $zone.zone .. "/content",[],$hint)
+    $vnets = concat($vnets,map(filter($content,fn($v)=$v.status == "available" and $v.vnet != nil),fn($v)=$v.vnet))
+  end
+  $bridges = concat($bridges,filter(sort($vnets),fn($v)=not contains($bridges,$v)))
   $bridge = $opts.bridge ?? $bridges[0]
   if not contains($bridges,$bridge) then
-    $next = if len($bridges) > 0 then "Run " .. install_hint($opts,"plan",{bridge:$bridges[0]}) else "Inspect with sudo pvesh get " .. $root .. "/network" end
-    refuse("BRIDGE","An active bridge with DHCP is required. " .. $next)
+    $next = if len($bridges) > 0 then "Run " .. install_hint($opts,"plan",{bridge:$bridges[0]}) else "Inspect with sudo pvesh get " .. $root .. "/network and sudo pvesh get " .. $root .. "/sdn/zones" end
+    refuse("BRIDGE","The network must be an active bridge or an available SDN VNet on this node, with DHCP for the guest. " .. $next)
   end
   $stores = install_query($run,$root .. "/storage",["--content","rootdir","--enabled","1"],$hint)
   $stores = sort(map(filter($stores,fn($r)=($r.active == 1 or $r.active == true) and ($r.avail ?? 0) >= to_number($disk)*1073741824),fn($r)=$r.storage))
@@ -193,7 +202,8 @@ fn install_owner($opts,$node,$io)
     refuse("OWNER","CT " .. $id .. " is missing or is no longer a local LXC guest. Inspect with sudo pvesh get /cluster/resources --type vm")
   end
   $config = install_query($io.run,"/nodes/" .. $node .. "/lxc/" .. $id .. "/config")
-  if $config.description != $r.marker then
+  -- Proxmox stores the description with a trailing newline.
+  if rtrim(to_string($config.description ?? "")) != $r.marker then
     refuse("OWNER","CT " .. $id .. " does not match the installation marker. Inspect with sudo pct config " .. $id)
   end
   return $r
@@ -330,7 +340,17 @@ fn install_stage_release($p,$stage,$source_dir)
   $local = if $p.opts["release-dir"] != nil then install_local_release($p) else nil end
   $metadata = nil
   if $local == nil then
-    $key = $bootstrap_key ?? read_file($source_dir .. "/../../etc/release/allowed_signers")
+    -- Like try: the bundled key, else allowed_signers beside the script, else the repository copy.
+    $key = $bootstrap_key
+    if $key == nil then
+      $beside = $source_dir .. "/allowed_signers"
+      $repo = $source_dir .. "/../../etc/release/allowed_signers"
+      $found = if is_file($beside) then $beside elif is_file($repo) then $repo else nil end
+      if $found == nil then
+        refuse("TRUST","No release key: put the published allowed_signers beside this script (" .. $beside .. ") or run the bundled sudo ./mixit install")
+      end
+      $key = read_file($found)
+    end
     $metadata = verify_bootstrap_release({state:$stage},$p.version,$key,fn($url,$path)=fetch_verification($url,$path))
     copy($metadata.trust,$stage .. "/allowed_signers")
     copy($metadata.revoked,$stage .. "/revoked_signers")
@@ -395,7 +415,7 @@ fn install_provision($p,$run,$state,$stage,$source_dir)
   install_checkpoint($path,$receipt,"creating")
   $pct(["create",$id,$template,"--hostname","mixviu-" .. $id,"--description",$receipt.marker,
     "--unprivileged",if $kms then "0" else "1" end,"--features","nesting=1","--onboot","0",
-    "--cores",$p.cores,"--memory",$p.memory,"--swap","0","--rootfs",$o.storage .. ":" .. $p.disk,
+    "--cores",$p.cores,"--memory",$p.memory,"--swap","0","--rootfs",$o.storage .. ":" .. $p.disk,"--timezone","host",
     "--net0","name=eth0,bridge=" .. $o.bridge .. ",ip=dhcp,ip6=auto,type=veth"],600)
   if $kms then
     $vt = $p.vt
@@ -461,7 +481,7 @@ fn install_main($argv,$source_dir)
   if $cfg.opts.help then
     print($install_usage)
     print("  Defaults: create, 4 cores, 8192 MiB, 32 GiB and output scale 1. Without --vt the desktop is headless.")
-    print("  --node selects the local Proxmox node. --bridge needs DHCP. Storage and the Arch template are discovered locally.")
+    print("  --node selects the local Proxmox node. --bridge takes a bridge or SDN VNet with DHCP. Storage and the Arch template are discovered locally.")
     print("  status and remove require --id. A failed creation leaves its owned CT available for inspection and removal.")
     return
   end
