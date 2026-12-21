@@ -2021,6 +2021,29 @@ mod tests {
         assert_eq!(stats.frames, 1);
     }
     #[test]
+    fn svg_still_rasterises_at_timeline_size_once() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("a.svg"),
+            include_bytes!("../tests/fixtures/still.svg"),
+        )
+        .unwrap();
+        let mut t = fixture(root.path());
+        t.video.crossfades.clear();
+        t.video.segments = (0..3)
+            .map(|i| serde_json::from_value(json!({"still":"a.svg","at_s":i,"duration_s":1})).unwrap())
+            .collect();
+        let (_, inputs) = t.validate(root.path()).unwrap();
+        let mut stats = ScaleStats::default();
+        let first = Source::new(inputs[0].clone(), 32, 32, &mut stats).unwrap().current.unwrap();
+        for input in inputs {
+            let source = Source::new(input, 32, 32, &mut stats).unwrap();
+            assert!(Arc::ptr_eq(source.current.as_ref().unwrap(), &first));
+        }
+        assert_eq!((first.width(), first.height()), (32, 32));
+        assert_eq!(stats.frames, 0);
+    }
+    #[test]
     fn still_memory_admission_counts_each_cached_source_once() {
         let root = tempfile::tempdir().unwrap();
         let mut t = fixture(root.path());
