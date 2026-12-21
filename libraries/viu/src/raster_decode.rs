@@ -628,7 +628,11 @@ mod tests {
         image::RgbaImage::new(2, 2)
             .save_with_format(&webp, ImageFormat::WebP)
             .unwrap();
-        assert!(load_deck(&webp, &deck).unwrap_err().contains("PNG, JPEG or AVIF"));
+        assert!(
+            load_deck(&webp, &deck)
+                .unwrap_err()
+                .contains("PNG, JPEG or AVIF")
+        );
         let jpeg = dir.path().join("shot.jpg");
         image::RgbImage::new(2, 3).save(&jpeg).unwrap();
         assert_eq!(
