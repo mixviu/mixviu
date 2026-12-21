@@ -55,54 +55,6 @@
       "licence": "CC-BY-SA-4.0",
       "author": "Timothy A. Gonsalves",
       "source": "https://commons.wikimedia.org/wiki/File:Shila_Tsarap_Mountains_Zanskar_Oct22_A7C_04113.jpg"
-    },
-    {
-      "path": "generated/gen-01-deep-ocean.jpg",
-      "bytes": 364987,
-      "sha256": "a5622d46df43be3f985d2315a36500648f1ca802ea0ff36b9cd350a87f707396",
-      "licence": "MIT OR Apache-2.0",
-      "author": "Mark Constable (procedural, ImageMagick plasma)",
-      "source": "generated 2026-10-13"
-    },
-    {
-      "path": "generated/gen-02-blush.jpg",
-      "bytes": 365855,
-      "sha256": "9ee5428f3f38e54cf627901b57c656d09fa54e991ea7835111127e42c6e2aff4",
-      "licence": "MIT OR Apache-2.0",
-      "author": "Mark Constable (procedural, ImageMagick plasma)",
-      "source": "generated 2026-10-13"
-    },
-    {
-      "path": "generated/gen-03-nebula.jpg",
-      "bytes": 387374,
-      "sha256": "1ee51829c162f857e4e505d45fdbc40d9efb6afb8d8131fd9453d8e537550118",
-      "licence": "MIT OR Apache-2.0",
-      "author": "Mark Constable (procedural, ImageMagick plasma)",
-      "source": "generated 2026-10-13"
-    },
-    {
-      "path": "generated/gen-04-sunset.jpg",
-      "bytes": 371943,
-      "sha256": "1fcbd01fc403104b7ed7b29f1ae40b84f25f7669c25cdc33c0485e29c7c477e3",
-      "licence": "MIT OR Apache-2.0",
-      "author": "Mark Constable (procedural, ImageMagick plasma)",
-      "source": "generated 2026-10-13"
-    },
-    {
-      "path": "generated/gen-05-aqua.jpg",
-      "bytes": 359369,
-      "sha256": "44eea17696ba68f5a3482f5a1e68c0a5b90479833237507104891e9cb0b7e3d3",
-      "licence": "MIT OR Apache-2.0",
-      "author": "Mark Constable (procedural, ImageMagick plasma)",
-      "source": "generated 2026-10-13"
-    },
-    {
-      "path": "generated/gen-06-meadow.jpg",
-      "bytes": 354505,
-      "sha256": "2ef32c03ffbb2ccba9e8a1cd91072e2bc87a9a7c070b9693421a0a546c3dbebe",
-      "licence": "MIT OR Apache-2.0",
-      "author": "Mark Constable (procedural, ImageMagick plasma)",
-      "source": "generated 2026-10-13"
     }
   ]
 }

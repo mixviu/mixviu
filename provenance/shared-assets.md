@@ -131,7 +131,7 @@ each pinned URL.
 ## Wallpapers
 
 Pinned in `share/wallpapers/manifest.conf.mix`; credits in
-`share/wallpapers/{photos,generated}/CREDITS.md`. The JPEGs are not committed:
+`share/wallpapers/photos/CREDITS.md`. The JPEGs are not committed:
 the bundle step copies them from an asset store and checks each SHA-256. CC BY-SA
 files must stay with their licence text; the photos CREDITS notes the Nunivak
 author should be named from the source page before a public release.
@@ -144,9 +144,3 @@ author should be named from the source page before a public release.
 | `photos/nunivak-dunes.jpg` | 1337475 | CC0-1.0 | Babelball (own work) | https://commons.wikimedia.org/wiki/File:Sand_Dunes_on_the_Northern_Coast_of_Nunivak_Island.jpg |
 | `photos/yosemite-mirror-lake.jpg` | 3935344 | CC-BY-SA-4.0 | Dietmar Rabich | https://commons.wikimedia.org/wiki/File:Yosemite_National_Park_(CA,_USA),_Yosemite_Valley,_Mirror_Lake_--_2022_--_2814.jpg |
 | `photos/zanskar-shila-tsarap.jpg` | 4661329 | CC-BY-SA-4.0 | Timothy A. Gonsalves | https://commons.wikimedia.org/wiki/File:Shila_Tsarap_Mountains_Zanskar_Oct22_A7C_04113.jpg |
-| `generated/gen-01-deep-ocean.jpg` | 364987 | MIT OR Apache-2.0 | Mark Constable (procedural, ImageMagick plasma) | generated 2026-10-13 |
-| `generated/gen-02-blush.jpg` | 365855 | MIT OR Apache-2.0 | Mark Constable (procedural, ImageMagick plasma) | generated 2026-10-13 |
-| `generated/gen-03-nebula.jpg` | 387374 | MIT OR Apache-2.0 | Mark Constable (procedural, ImageMagick plasma) | generated 2026-10-13 |
-| `generated/gen-04-sunset.jpg` | 371943 | MIT OR Apache-2.0 | Mark Constable (procedural, ImageMagick plasma) | generated 2026-10-13 |
-| `generated/gen-05-aqua.jpg` | 359369 | MIT OR Apache-2.0 | Mark Constable (procedural, ImageMagick plasma) | generated 2026-10-13 |
-| `generated/gen-06-meadow.jpg` | 354505 | MIT OR Apache-2.0 | Mark Constable (procedural, ImageMagick plasma) | generated 2026-10-13 |
