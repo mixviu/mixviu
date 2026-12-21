@@ -357,7 +357,8 @@ impl Dialog {
                     ui.spacing_mut().item_spacing.y = tokens.space_sm as f32;
                     egui::ScrollArea::both()
                         .id_salt(id.with("compact-body"))
-                        .max_size(body_max)
+                        .max_width(body_max.x)
+                        .max_height(body_max.y)
                         .min_scrolled_height(0.0)
                         .min_scrolled_width(0.0)
                         .auto_shrink(resize.is_none())
