@@ -217,6 +217,19 @@ fn progress($p,$action)
     refuse("STATE","Bad progress.json. Clean up with " .. $trial_command .. " remove, then start again")
   end
 end
+-- A prompt nobody can answer (no terminal, or stdin closed) must not look
+-- like success: readline returns nil at end of input, so refuse with the
+-- non-interactive command. An explicit no cancels and exits non-zero.
+fn confirm_or_stop($action)
+  $answer = readline("Continue? Type yes: ")
+  if $answer == nil then
+    refuse("CONFIRM","No answer: there is no terminal to type yes into, so nothing was changed. To go ahead without the prompt, run " .. $trial_command .. " --yes " .. $action)
+  end
+  if trim($answer) != "yes" then
+    print("Cancelled: nothing was changed")
+    exit(1)
+  end
+end
 fn vt_units($vt)
   return map(["getty","autovt"],fn($name)=$name .. "@tty" .. to_string($vt) .. ".service")
 end
@@ -1489,7 +1502,7 @@ try
     if $action == "remove" then for $path in [$p.root,$p.state,$p.config,$p.drop] print("  " .. $path) end end
     print("  Release this trial's runtime getty masks")
     if $g.opts["dry-run"] ?? false then exit(0) end
-    if not ($g.opts.yes ?? false) and readline("Continue? Type yes: ") != "yes" then exit(0) end
+    if not ($g.opts.yes ?? false) then confirm_or_stop($action) end
     check_paths($p)
     if not flock($p.state .. "/lock") then refuse("STATE","A trial operation is in progress. Check with " .. $trial_command .. " status, then retry " .. $command) end
     $saved = progress($p,$action)
@@ -1660,7 +1673,7 @@ try
     print("MixViu is already running. Switch to it with Ctrl+Alt+F" .. to_string($vt))
     exit(0)
   end
-  if not ($g.opts.yes ?? false) and readline("Continue? Type yes: ") != "yes" then exit(0) end
+  if not ($g.opts.yes ?? false) then confirm_or_stop($action) end
 
   -- 6. Reserve our paths and checkpoint each completed phase. Downloads and
   -- partial machine setup stay here for a retry or explicit remove.
