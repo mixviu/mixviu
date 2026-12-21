@@ -483,6 +483,7 @@ impl Images {
                 slot.answered = true;
                 match image {
                     Ok(image) => {
+                        slot.error = None;
                         slot.texture = image.map(|image| {
                             ui.ctx().load_texture(
                                 format!("preview:{id}:{path}"),
@@ -915,54 +916,32 @@ pub fn validate_fill(value: &Value) -> Result<(), String> {
     validate(value)
 }
 pub(crate) fn decode_surface(path: &std::path::Path) -> Result<egui::ColorImage, String> {
+    use crate::raster_decode::{decode_avif, decode_bounded_upright, raster_format};
+    use image::ImageFormat;
+
     const MAX_PIXELS: u64 = 16_777_216;
     let bytes = thumbs::cache::read_regular(path, 32 * 1024 * 1024).map_err(|e| e.to_string())?;
-    if crate::raster_decode::is_avif(&bytes, path) {
-        let rgba = crate::raster_decode::decode_avif(&bytes, MAX_PIXELS)?;
-        return Ok(egui::ColorImage::from_rgba_unmultiplied(
-            [rgba.width() as usize, rgba.height() as usize],
-            rgba.as_raw(),
-        ));
-    }
-    if crate::svg_image::looks_like(&bytes) {
+    let rgba = if crate::svg_image::looks_like(&bytes) {
+        // SVG has its own 8 Mi-pixel cap, checked before rendering.
         let svg = crate::svg_image::Svg::parse(&bytes)?;
-        let rgba = svg.render(svg.size)?;
-        return Ok(egui::ColorImage::from_rgba_unmultiplied(
-            [svg.size[0] as usize, svg.size[1] as usize],
-            rgba.as_raw(),
-        ));
-    }
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
-    if !matches!(
-        reader.format(),
-        Some(
-            image::ImageFormat::Png
-                | image::ImageFormat::Jpeg
-                | image::ImageFormat::WebP
-                | image::ImageFormat::Gif
-        )
-    ) {
-        return Err("unsupported image format".into());
-    }
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    reader.limits(limits);
-    let image = crate::raster_decode::decode_upright(reader)
-        .map_err(|e| e.to_string())?
-        .upright();
-    if u64::from(image.width()) * u64::from(image.height()) > MAX_PIXELS {
-        return Err(format!(
-            "image dimensions exceed the {MAX_PIXELS}-pixel limit"
-        ));
-    }
-    let image = image.to_rgba8();
+        svg.render(svg.size)?
+    } else {
+        match raster_format(&bytes, Some(path)) {
+            Some(ImageFormat::Avif) => decode_avif(&bytes, MAX_PIXELS, Some(path))?,
+            Some(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif)) => {
+                let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(8192);
+                limits.max_image_height = Some(8192);
+                limits.max_alloc = Some(128 * 1024 * 1024);
+                decode_bounded_upright(reader, limits, MAX_PIXELS)?.into_rgba8()
+            }
+            _ => return Err("unsupported image format".into()),
+        }
+    };
     Ok(egui::ColorImage::from_rgba_unmultiplied(
-        [image.width() as usize, image.height() as usize],
-        image.as_raw(),
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
     ))
 }
 

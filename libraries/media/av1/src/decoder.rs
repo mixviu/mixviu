@@ -341,6 +341,35 @@ fn still_picture(p: &Dav1dPicture) -> Result<StillPicture, Error> {
 // Inspect every sequence header before rav1d can allocate reference pictures.
 // Low-overhead OBU streams need explicit sizes, as in WebM temporal units.
 fn validate_obus(bytes: &[u8], still_side: Option<u32>) -> Result<(), Error> {
+    visit_sequence_headers(bytes, |seq| {
+        let valid = seq.max_width > 0
+            && seq.max_height > 0
+            && if let Some(side) = still_side {
+                seq.max_width as u32 <= side
+                    && seq.max_height as u32 <= side
+                    && (seq.max_width as u64) * (seq.max_height as u64) <= u64::from(STILL_PIXELS)
+            } else {
+                seq.max_width <= 8192
+                    && seq.max_height <= 4320
+                    && seq.hbd == 0
+                    && seq.layout == 1
+            };
+        if !valid {
+            let message = if still_side.is_some() {
+                "UNSUPPORTED_AV1_SEQUENCE: exceeds still image limits"
+            } else {
+                "UNSUPPORTED_AV1_SEQUENCE: exceeds 8192x4320 8-bit I420 limits"
+            };
+            return Err(Error(message.into()));
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn visit_sequence_headers(
+    bytes: &[u8],
+    mut visit: impl FnMut(rav1d::include::dav1d::headers::Dav1dSequenceHeader) -> Result<(), Error>,
+) -> Result<(), Error> {
     let mut at = 0usize;
     while at < bytes.len() {
         let start = at;
@@ -389,28 +418,7 @@ fn validate_obus(bytes: &[u8], still_side: Option<u32>) -> Result<(), Error> {
             .0;
             check(code)?;
             // SAFETY: successful parse initialised seq.
-            let seq = unsafe { seq.assume_init() };
-            let valid = seq.max_width > 0
-                && seq.max_height > 0
-                && if let Some(side) = still_side {
-                    seq.max_width as u32 <= side
-                        && seq.max_height as u32 <= side
-                        && (seq.max_width as u64) * (seq.max_height as u64)
-                            <= u64::from(STILL_PIXELS)
-                } else {
-                    seq.max_width <= 8192
-                        && seq.max_height <= 4320
-                        && seq.hbd == 0
-                        && seq.layout == 1
-                };
-            if !valid {
-                let message = if still_side.is_some() {
-                    "UNSUPPORTED_AV1_SEQUENCE: exceeds still image limits"
-                } else {
-                    "UNSUPPORTED_AV1_SEQUENCE: exceeds 8192x4320 8-bit I420 limits"
-                };
-                return Err(Error(message.into()));
-            }
+            visit(unsafe { seq.assume_init() })?;
         }
     }
     Ok(())

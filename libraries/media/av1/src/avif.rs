@@ -6,6 +6,9 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
+#[cfg(not(panic = "unwind"))]
+compile_error!("AVIF decoding requires panic = \"unwind\" for decoder panic containment");
+
 // Adapted from craft-libs crates/image-codecs/src/format.rs @1076f1a27c8b07c367d4f53dac715e18b1a8203a
 // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
 
@@ -27,6 +30,7 @@ pub const MAX_SIDE: u32 = 7680;
 pub const MAX_BYTES: usize = 256 * 1024 * 1024;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type ColourCheck<'a> = &'a dyn Fn(Cicp) -> Result<()>;
 
 /// ISO/IEC 23091-2 colour description of the reconstructed picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -754,6 +758,28 @@ fn decode_av1(c: &Container, id: u32, max_pixels: u32) -> Result<Pic> {
     })
 }
 
+fn check_item_colour(c: &Container, id: u32, check: ColourCheck<'_>) -> Result<()> {
+    if let Some(cicp) = c.nclx(id) {
+        return check(cicp);
+    }
+    let data = c.data(id)?;
+    catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+        for bytes in [c.av1_config(id), &data] {
+            crate::decoder::visit_sequence_headers(bytes, |seq| {
+                check(Cicp {
+                    primaries: seq.pri as u16,
+                    transfer: seq.trc as u16,
+                    matrix: seq.mtrx as u16,
+                    full_range: seq.color_range != 0,
+                })
+                .map_err(|e| crate::Error(e.to_string()))
+            })?;
+        }
+        Ok(())
+    }))
+    .map_err(|_| bad("the AV1 decoder failed on this file"))?
+}
+
 /// Kr, Kb of an H.273 matrix code point; `None` = identity (GBR).
 fn coefficients(matrix: u16, primaries: u16) -> Result<Option<(f32, f32)>> {
     Ok(match matrix {
@@ -916,9 +942,11 @@ fn render(
     id: u32,
     canvas: &mut Canvas,
     put: &mut dyn FnMut(&mut Canvas, &Pic, usize, usize) -> Result<()>,
+    colour_check: Option<ColourCheck<'_>>,
+    max_pixels: u32,
 ) -> Result<(u8, Cicp)> {
     if c.item_type(id) != Some(*b"grid") {
-        let mut p = decode_av1(c, id, MAX_PIXELS as u32)?;
+        let mut p = decode_av1(c, id, max_pixels)?;
         p.cicp = c.nclx(id).unwrap_or(p.cicp);
         if (p.w, p.h) != (canvas.w, canvas.h) {
             return Err(bad("the AV1 picture's size differs from its item's"));
@@ -963,6 +991,9 @@ fn render(
         ));
     }
     let tile_pixels = u64::from(tile_w) * u64::from(tile_h);
+    if tile_pixels > u64::from(max_pixels) {
+        return Err(format!("image dimensions exceed the {max_pixels}-pixel limit").into());
+    }
     if tile_pixels * tile_count as u64 > GRID_PIXEL_FACTOR * canvas.w as u64 * canvas.h as u64 {
         return Err(bad(
             "grid tiles exceed the decoded-pixel budget of four times the canvas area",
@@ -983,6 +1014,11 @@ fn render(
             .checked_sub(c.visit_data(tile, |_| {})?)
             .and_then(|left| left.checked_sub(c.av1_config(tile).len() as u64))
             .ok_or_else(|| bad("grid tiles exceed the coded-byte budget of one file length"))?;
+    }
+    if let Some(check) = colour_check {
+        for &tile in &tiles {
+            check_item_colour(c, tile, check)?;
+        }
     }
     let tile_pixels = u32::try_from(tile_pixels)?;
     let mut first = None;
@@ -1131,6 +1167,20 @@ fn read_metadata(c: &Container) -> (Option<Vec<u8>>, Option<String>) {
 
 /// Decodes the primary image, applying container transforms in association order.
 pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Picture> {
+    decode_impl(bytes, max_pixels, None)
+}
+
+/// Decode after checking the primary image's declared CICP. An nclx property
+/// takes precedence over AV1 sequence headers, matching colour reconstruction.
+pub fn decode_with_colour_check(
+    bytes: &[u8],
+    max_pixels: u64,
+    check: ColourCheck<'_>,
+) -> Result<Picture> {
+    decode_impl(bytes, max_pixels, Some(check))
+}
+
+fn decode_impl(bytes: &[u8], max_pixels: u64, colour_check: Option<ColourCheck<'_>>) -> Result<Picture> {
     let c = parse(bytes)?;
     let id = c.primary;
     let (w, h) = item_size(&c, id)?;
@@ -1155,10 +1205,22 @@ pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Picture> {
     if max_pixels < MAX_PIXELS && u64::from(w) * u64::from(h) > max_pixels {
         return Err(format!("image dimensions exceed the {max_pixels}-pixel limit").into());
     }
+    let colour_check = match (colour_check, c.nclx(id)) {
+        (Some(check), Some(cicp)) => {
+            check(cicp)?;
+            None
+        }
+        (Some(check), None) if c.item_type(id) == Some(*b"av01") => {
+            check_item_colour(&c, id, check)?;
+            None
+        }
+        (check, _) => check,
+    };
     let mut canvas = Canvas::new(w, h, channels)?;
+    let pixel_limit = max_pixels.min(MAX_PIXELS) as u32;
     let (bits, cicp) = render(&c, id, &mut canvas, &mut |cv, p, x, y| {
         cv.put_colour(p, p.cicp, x, y)
-    })?;
+    }, colour_check, pixel_limit)?;
     if let Some(a) = alpha {
         render(&c, a, &mut canvas, &mut |cv, p, x, y| {
             if !p.mono {
@@ -1166,7 +1228,7 @@ pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Picture> {
             }
             cv.put_alpha(p, x, y);
             Ok(())
-        })?;
+        }, None, pixel_limit)?;
         if c.premultiplied(a) {
             unpremultiply(&mut canvas);
         }
@@ -1185,16 +1247,6 @@ pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Picture> {
         exif,
         xmp,
     })
-}
-
-pub fn decode_with_colour_check(
-    bytes: &[u8],
-    max_pixels: u64,
-    check: &dyn Fn(Cicp) -> Result<()>,
-) -> Result<Picture> {
-    let picture = decode(bytes, max_pixels)?;
-    check(picture.cicp)?;
-    Ok(picture)
 }
 
 #[cfg(test)]
@@ -1286,7 +1338,7 @@ mod tests {
         let mut canvas = Canvas::new(w.into(), h.into(), 3)?;
         render(&container, 1, &mut canvas, &mut |cv, p, x, y| {
             cv.put_colour(p, p.cicp, x, y)
-        })?;
+        }, None, MAX_PIXELS as u32)?;
         Ok(canvas)
     }
 

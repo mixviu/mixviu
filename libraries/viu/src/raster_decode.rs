@@ -127,21 +127,29 @@ pub fn decode_bytes(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
 
 /// Bounded full-resolution decode for inspecting original pixels.
 pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
-    if is_avif(bytes, Path::new(shown)) {
-        let rgba = decode_avif(bytes, MAX_PIXELS).map_err(|e| format!("{shown}: {e}"))?;
-        let size = [rgba.width(), rgba.height()];
-        return Ok(Decoded {
-            size,
-            original_size: size,
-            rgba,
-        });
-    }
+    decode_original_with_path(bytes, shown, Some(Path::new(shown)))
+}
+
+pub(crate) fn decode_original_with_path(
+    bytes: &[u8],
+    shown: &str,
+    path: Option<&Path>,
+) -> Result<Decoded, String> {
     if crate::svg_image::looks_like(bytes) {
         let svg = crate::svg_image::Svg::parse(bytes)?;
         return Ok(Decoded {
             size: svg.size,
             original_size: svg.size,
             rgba: svg.render(svg.size)?,
+        });
+    }
+    if raster_format(bytes, path) == Some(ImageFormat::Avif) {
+        let rgba = decode_avif(bytes, MAX_PIXELS, path).map_err(|e| format!("{shown}: {e}"))?;
+        let size = [rgba.width(), rgba.height()];
+        return Ok(Decoded {
+            size,
+            original_size: size,
+            rgba,
         });
     }
     let format = match image::guess_format(bytes) {
@@ -168,7 +176,10 @@ pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
     check_dimensions(width, height).map_err(|e| format!("{shown}: {e}"))?;
     let mut reader = ImageReader::with_format(BufReader::new(Cursor::new(bytes)), format);
     reader.limits(limits());
-    let image = decode_upright(reader).map_err(|e| format!("{shown}: decode: {e}"))?;
+    let image = reader
+        .into_decoder()
+        .and_then(decode_upright)
+        .map_err(|e| format!("{shown}: decode: {e}"))?;
     let stored = image.stored_size();
     if stored != (width, height) {
         return Err(format!("{shown}: the header and the pixels disagree"));
@@ -183,32 +194,54 @@ pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
 }
 
 pub(crate) fn is_avif(bytes: &[u8], path: &Path) -> bool {
-    media_av1::avif::avif_brand(bytes)
-        || path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("avif"))
+    raster_format(bytes, Some(path)) == Some(ImageFormat::Avif)
 }
 
-pub(crate) fn decode_avif(bytes: &[u8], max_pixels: u64) -> Result<RgbaImage, String> {
+pub(crate) fn raster_format(bytes: &[u8], path: Option<&Path>) -> Option<ImageFormat> {
+    if media_av1::avif::avif_brand(bytes) {
+        return Some(ImageFormat::Avif);
+    }
+    image::guess_format(bytes)
+        .ok()
+        .or_else(|| path.and_then(Path::extension).and_then(ImageFormat::from_extension))
+}
+
+fn check_display_colour(cicp: media_av1::avif::Cicp, path: Option<&Path>) -> Result<(), String> {
+    let description = match (cicp.primaries, cicp.transfer) {
+        (_, 16) => "PQ HDR AVIF".into(),
+        (_, 18) => "HLG HDR AVIF".into(),
+        (9 | 12, _) => "wide-gamut AVIF".into(),
+        (1 | 2, 1 | 2 | 13) => return Ok(()),
+        (primaries, transfer) => format!("AVIF with CICP primaries {primaries} and transfer {transfer}"),
+    };
+    let input = path.and_then(Path::to_str).unwrap_or("input.avif");
+    let input = if !input.starts_with('-')
+        && input.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
+    {
+        input.to_owned()
+    } else {
+        let prefix = if input.starts_with('-') { "./" } else { "" };
+        format!("'{prefix}{}'", input.replace('\'', "'\\''"))
+    };
+    Err(format!(
+        "viu cannot display {description}. To convert to an sRGB PNG, run `av convert {input} output.png --srgb`."
+    ))
+}
+
+pub(crate) fn decode_avif(
+    bytes: &[u8],
+    max_pixels: u64,
+    path: Option<&Path>,
+) -> Result<RgbaImage, String> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(format!("AVIF exceeds the {MAX_FILE_BYTES}-byte limit"));
     }
-    let picture = media_av1::avif::decode(bytes, max_pixels).map_err(|e| e.to_string())?;
-    let convert = "Convert to SDR with `av convert input.avif output.png --srgb`.";
-    if picture.cicp.is_hdr() {
-        let transfer = if picture.cicp.transfer == 16 {
-            "PQ"
-        } else {
-            "HLG"
-        };
-        return Err(format!("viu cannot display {transfer} HDR AVIF. {convert}"));
-    }
-    if !matches!(picture.cicp.primaries, 1 | 2) || !matches!(picture.cicp.transfer, 2 | 13) {
-        return Err(format!(
-            "viu cannot display AVIF with CICP primaries {} and transfer {}. {convert}",
-            picture.cicp.primaries, picture.cicp.transfer
-        ));
-    }
+    let check = |cicp| check_display_colour(cicp, path);
+    let picture = media_av1::avif::decode_with_colour_check(bytes, max_pixels, &|cicp| {
+        check(cicp).map_err(Into::into)
+    })
+    .map_err(|e| e.to_string())?;
+    check(picture.cicp)?;
     // viu ignores embedded ICC profiles. Like av, it uses the container's
     // orientation, which the shared decoder has already applied.
     let quantize = |value: u16| ((u32::from(value) + 128) / 257) as u8;
@@ -231,31 +264,35 @@ pub(crate) fn read_avif(
     if !is_avif(reader.fill_buf().map_err(|e| e.to_string())?, path) {
         return Ok(None);
     }
-    decode_avif_reader(reader, max_pixels).map(Some)
+    decode_avif_reader(reader, max_pixels, path).map(Some)
 }
 
-fn decode_avif_reader(reader: impl Read, max_pixels: u64) -> Result<RgbaImage, String> {
+fn decode_avif_reader(reader: impl Read, max_pixels: u64, path: &Path) -> Result<RgbaImage, String> {
     let mut bytes = Vec::new();
     reader
         .take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    decode_avif(&bytes, max_pixels)
+    decode_avif(&bytes, max_pixels, Some(path))
 }
 
 /// Open a raster file, preferring the format detected from its contents.
 pub fn open_raster(path: &Path, max_pixels: u64) -> Result<RgbaImage, String> {
     let mut reader = BufReader::new(std::fs::File::open(path).map_err(|e| e.to_string())?);
-    let avif = media_av1::avif::avif_brand(reader.fill_buf().map_err(|e| e.to_string())?);
-    let mut reader = ImageReader::new(reader);
-    if let Some(format) = path.extension().and_then(ImageFormat::from_extension) {
-        reader.set_format(format);
+    let format = raster_format(reader.fill_buf().map_err(|e| e.to_string())?, Some(path))
+        .ok_or("unsupported image format")?;
+    if format == ImageFormat::Avif {
+        return decode_avif_reader(reader, max_pixels, path);
     }
-    let mut reader = reader.with_guessed_format().map_err(|e| e.to_string())?;
-    if avif || reader.format() == Some(ImageFormat::Avif) {
-        return decode_avif_reader(reader.into_inner(), max_pixels);
-    }
-    let mut limits = limits();
+    let reader = ImageReader::with_format(reader, format);
+    Ok(decode_bounded_upright(reader, limits(), max_pixels)?.into_rgba8())
+}
+
+pub(crate) fn decode_bounded_upright(
+    mut reader: ImageReader<impl BufRead + std::io::Seek>,
+    mut limits: image::Limits,
+    max_pixels: u64,
+) -> Result<image::DynamicImage, String> {
     reader.limits(limits.clone());
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let (width, height) = decoder.dimensions();
@@ -269,9 +306,9 @@ pub fn open_raster(path: &Path, max_pixels: u64) -> Result<RgbaImage, String> {
         .reserve(decoder.total_bytes())
         .map_err(|e| e.to_string())?;
     decoder.set_limits(limits).map_err(|e| e.to_string())?;
-    Ok(image::DynamicImage::from_decoder(decoder)
+    Ok(decode_upright(decoder)
         .map_err(|e| e.to_string())?
-        .into_rgba8())
+        .upright())
 }
 
 /// A decoded image and the EXIF orientation it was stored with.
@@ -298,11 +335,7 @@ impl Oriented {
 /// `eXIf`, WebP), so phone photos are not shown on their side. A missing or
 /// unreadable tag means upright, as does a PNG `eXIf` after the first `IDAT`
 /// (the decoder reads only the chunks before the pixels).
-pub(crate) fn decode_upright<R: std::io::BufRead + std::io::Seek>(
-    reader: ImageReader<R>,
-) -> image::ImageResult<Oriented> {
-    use image::ImageDecoder;
-    let mut decoder = reader.into_decoder()?;
+pub(crate) fn decode_upright(mut decoder: impl ImageDecoder) -> image::ImageResult<Oriented> {
     let mut orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);

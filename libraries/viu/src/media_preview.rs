@@ -15,6 +15,7 @@ pub fn decode(path: &Path, mime: &str) -> Result<egui::ColorImage, String> {
         image::DynamicImage::ImageRgba8(crate::raster_decode::decode_avif(
             &bytes,
             crate::raster_decode::MAX_PIXELS,
+            Some(path),
         )?)
     } else {
         let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), kind);
@@ -23,7 +24,9 @@ pub fn decode(path: &Path, mime: &str) -> Result<egui::ColorImage, String> {
         limits.max_image_height = Some(8192);
         limits.max_alloc = Some(256 * 1024 * 1024);
         reader.limits(limits);
-        crate::raster_decode::decode_upright(reader)
+        reader
+            .into_decoder()
+            .and_then(crate::raster_decode::decode_upright)
             .map_err(|e| e.to_string())?
             .upright()
     };
