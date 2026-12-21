@@ -2,43 +2,27 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
 $schedule=require("schedule.mix")
-$media=require("../../share/scenes/lib/wallpaper-media.mix")
 $scan=require("../../share/scenes/lib/wallpaper-scan.mix")
 $decode=require("slide-decode.mix")
-
-fn folder_items($folder)
-  $listing=viu_files("entries",{path:$folder,limit:4096})
-  if $listing.truncated then raise("IMAGE","Slideshow folder has more than 4096 entries") end
-  $canonical=viu_files("canonical",{path:$folder})
-  $files=[]
-  for $entry in $listing.entries
-    $path=$entry.path
-    if starts_with($entry.name,".") or not ($media.supported($path) or contains(["gif","svg"],$media.extension($path))) then continue end
-    try $meta=viu_files("stat",{path:$path,follow:false}) catch $message continue end
-    if $scan.contained_file($path,$meta,$canonical) then
-      push($files,$path)
-    end
-  end
-  return sort($files)
-end
 
 on job.run
   $a=$event.args;$job=$a.job
   $load=fn($path)=viu_raster("load",$path,$a.scope)
+  $path=$job.path ?? $job.fill.slideshow.folder
   try
-    if $job.kind=="load" then
+    if $job.kind!="resolve" then
       $image=$decode.load_item($job.path,$load)
-      reply(0,json_encode({kind:"load",path:$job.path,image:$image}))
+      reply(0,json_encode({kind:$job.kind,path:$job.path,image:$image}))
     else
       $s=$job.schedule;$now=monotonic()
       if $s==nil then
         $slides=$job.fill.slideshow
-        $files=if $slides.folder!=nil then folder_items($slides.folder) else $slides.images end
+        $files=if $slides.folder!=nil then $scan.slideshow_items($slides.folder) else $slides.images end
         $s=$schedule.schedule($files,$slides.interval_s,$slides.shuffle,$now)
       end
-      reply(0,json_encode(merge({kind:"resolve",key:$job.key},$decode.resolve($s,$now,$load))))
+      reply(0,json_encode(merge({kind:"resolve",key:$job.key},$decode.resolve($s,$now,$load,$a.images,$a.attempts))))
     end
   catch $message
-    reply(10,json_encode({error_code:"IMAGE",message:$message,path:$job.path}))
+    reply(10,json_encode({error_code:"IMAGE",message:$message,path:$path}))
   end
 end

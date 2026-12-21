@@ -144,6 +144,17 @@ print("prefs appearance: mode selection and palette inputs share every model upd
 $wall_files=require("wallpaper-files.mix")
 $wall_gallery=require("gallery.mix")
 $wall_media=require("../../share/scenes/lib/wallpaper-media.mix")
+$reading=$c.initial("desktop")
+$reading.nav.page="wallpaper"
+$reading.wallpaper_refresh=true
+$reading.values={"appearance.mode":"dark","wallpaper.fit":"fill"}
+$request=$c.tick_read($reading)
+$read=$c.read_values($reading.values,{prefix:$request.prefix,read:{values:{"appearance.mode":"light","wallpaper.fit":"fit"}}})
+if $request.prefix!=nil or $read["appearance.mode"]!="light" then raise("PREFS_READ","A full tick read on Wallpaper must refresh appearance") end
+$reading.needs_read=false
+$request=$c.tick_read($reading)
+$read=$c.read_values($reading.values,{prefix:$request.prefix,read:{values:{"wallpaper.fit":"fit"}}})
+if $request.prefix!="wallpaper" or $read["appearance.mode"]!="dark" or $read["wallpaper.fit"]!="fit" then raise("PREFS_READ","The wallpaper tick must target wallpaper and preserve other settings") end
 $wall_tmp=trim(run_argv_must(["mktemp","-d"]))
 try
   $personal=path_join($wall_tmp,"personal")
@@ -163,7 +174,8 @@ try
   if read_file($saved[1])!="second" or read_file($clash)!="second" then raise("COPY","Copy changed bytes or source") end
 
   $old_photo=path_join($bundle,"photos/nested/Photo.jpg")
-  $gone=path_join($bundle,"photos/Gone.jpg")
+  $gone=path_join($bundle,"photos/etang-de-thau.jpg")
+  write_file(path_join($personal,basename($gone)),"different bytes")
   $old_folder=dirname($old_photo)
   $personal_photo=path_join($personal,"Photo.jpg")
   write_file($personal_photo,"personal photo")
@@ -173,7 +185,10 @@ try
   $old={"wallpaper.custom_images":[$first,$missing],"wallpaper.image":$first,"wallpaper.outputs.DP-1.image":$old_photo,"wallpaper.outputs.DP-2.image":$gone,"wallpaper.slideshow.folder":$old_folder,"wallpaper.slideshow.enabled":true}
   $adopted=$wall_files.adopt($personal,$bundle,$old)
   $repointed=$adopted.changes["wallpaper.outputs.DP-1.image"]
-  if $adopted.changes["wallpaper.image"]!=$saved[0] or $repointed!=path_join($personal,"Photo-2.jpg") or $adopted.changes["wallpaper.outputs.DP-2.image"]!=$welcome then raise("ADOPT","Nested bundle photos must use hash dedupe and suffix a basename clash") end
+  if $adopted.changes["wallpaper.image"]!=$saved[0] or $repointed!=path_join($personal,"Photo-2.jpg") then raise("ADOPT","Nested bundle photos must use hash dedupe and suffix a basename clash") end
+  if has_key($adopted.changes,"wallpaper.outputs.DP-2.image") or contains($adopted.reset,"wallpaper.outputs.DP-2.image") or not deep_eq($adopted.unadopted,[$gone]) then raise("ADOPT","A different same-name personal file must leave the legacy reference unadopted") end
+  $colour=$wall_files.adopt($personal,$bundle,{"wallpaper.color":"#123456","wallpaper.slideshow.folder":$old_folder,"wallpaper.slideshow.enabled":true})
+  if has_key($colour.changes,"wallpaper.image") or $colour.changes["wallpaper.slideshow.enabled"]!=false then raise("ADOPT","Disabling a missing folder must preserve the explicit colour") end
   if read_file($repointed)!="bundle photo" or read_file($personal_photo)!="personal photo" then raise("ADOPT","Adoption changed wallpaper bytes") end
   if not deep_eq($adopted.reset,["wallpaper.custom_images","wallpaper.slideshow.folder"]) or $adopted.changes["wallpaper.slideshow.enabled"]!=false or not deep_eq($adopted.missing,[$missing]) then raise("ADOPT","Expected nested folder reset, deprecated key reset and missing file receipt") end
   write_file($personal_photo,"bundle photo")
@@ -184,6 +199,7 @@ try
   if not deep_eq($adopted,$interrupted) or not deep_eq($before,sort(ls($personal))) then raise("ADOPT","A retry before apply must reuse the same copies") end
   $updated=merge($old,$adopted.changes)
   for $key in $adopted.reset $updated=delete($updated,$key) end
+  $updated=delete($updated,"wallpaper.outputs.DP-2.image")
   $again=$wall_files.adopt($personal,$bundle,$updated)
   if len(keys($again.changes))+len($again.reset)+len($again.missing)!=0 or not deep_eq($before,sort(ls($personal))) then raise("ADOPT","A committed adoption must be a no-op on the next run") end
 
@@ -244,6 +260,10 @@ try
     if $hint==nil or not contains($hint.command,"My clip.mp4") then raise("MP4","List validation must identify the file and give a command") end
   end
   $worker=require("wallpaper-operation.mix")
+  $unmatched=$worker.perform({op:"adopt",personal:$personal,system:$bundle,values:{"wallpaper.image":$gone}})
+  $wall_state.gallery.last_operation=$wall_gallery.outcome({op:"adopt",token:"unmatched"},$unmatched)
+  $receipt=$c.info($wall_state).gallery.last_operation.result
+  if $unmatched.rc!=0 or $receipt.changed or not deep_eq($receipt.unadopted,[$gone]) or not contains($receipt.note,"SHA-256") then raise("ADOPT","prefs.info must report a legacy reference with no matching digest") end
   $effect={token:"copy-operation",op:"add"}
   $completion=$worker.perform({op:"add",personal:$personal,paths:[$missing]})
   $wall_state.gallery.last_operation=$wall_gallery.outcome($effect,$completion)
@@ -263,8 +283,24 @@ try
   try $wall_files.remove_item($personal,$saved[1]) catch $message $refused=true end
   if not $refused or not exists($saved[1]) then raise("REMOVE","Removal must acquire the same lock as copy") end
   remove_dir($lock)
+  $interrupted_remove=path_join($personal,".removed-wallpaper-"..uuid())
+  write_file($interrupted_remove,"interrupted removal")
+  $wall_files.copy_items($personal,[$first])
+  if exists($interrupted_remove) then raise("REMOVE","The next locked copy must clean up an interrupted removal") end
+  write_file($interrupted_remove,"interrupted removal")
   $wall_files.remove_item($personal,$saved[1])
-  if exists($saved[1]) or not is_file($clash) then raise("REMOVE","Removal must delete only the personal copy") end
+  if exists($saved[1]) or exists($interrupted_remove) or not is_file($clash) then raise("REMOVE","Removal must delete the personal copy and clean up an interrupted removal") end
+
+  $folder=path_join($wall_tmp,"slides")
+  mkdir(path_join($folder,"a/b/c"),{parents:true})
+  $nested=path_join($folder,"a/b/nested.JPG")
+  write_file($nested,"fixture")
+  for $leaf in ["a/b/c/too-deep.jpg","a/b/.hidden.jpg","a/b/excluded.gif","a/b/excluded.svg"]
+    write_file(path_join($folder,$leaf),"fixture")
+  end
+  for $i=1 to 4097 write_file(path_join($folder,to_string($i)..".txt"),"") end
+  $gallery_items=$scan.scan_folder($folder,500).images
+  if not deep_eq($gallery_items,[$nested]) or not deep_eq($scan.slideshow_items($folder),$gallery_items) then raise("SCAN","Slideshow and gallery must share depth and media filters, and count only wallpaper candidates") end
 finally
   remove_dir($wall_tmp)
 end

@@ -33,12 +33,37 @@ $decode=require("slide-decode.mix")
 $tmp=trim(run_argv_must(["mktemp","-d"]))
 try
   $plain=$project.model($engine.fresh(),0).values.root
+  $startup={schema:1,default:{colour:"#123456"}}
+  $empty=$engine.stage($engine.fresh(),$c.follow_settings({},$startup,$tmp),{op:"settings",token:nil})
+  if not deep_eq($engine.apply($empty,0).config,$startup) then raise("DEFAULT","Empty settings without the welcome still must stage the startup document") end
   if not $plain.theme or $plain.phase!="none" or not $c.settings_empty($c.settings_document({},$tmp)) then raise("DEFAULT","Absent welcome must show the plain theme colour") end
   mkdir(path_join($tmp,"mixart"))
   $welcome=path_join($tmp,"mixart/welcome-ailien.avif")
   write_file($welcome,"fixture")
   if $c.settings_document({},$tmp).default.image!=$welcome then raise("DEFAULT","Unset wallpaper must resolve to the bundled still") end
   if $c.settings_document({"wallpaper.color":"#123456"},$tmp).default.colour!="#123456" then raise("DEFAULT","An explicit colour must win over the welcome still") end
+  $missing=path_join($tmp,"missing")
+  for $values in [{"wallpaper.image":$missing..".png"},{"wallpaper.image":$missing..".webm"},{"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.folder":$missing}]
+    for $colour in [nil,"#123456"]
+      if $colour!=nil then $values["wallpaper.color"]=$colour end
+      $doc=$c.follow_settings($values,$startup,$tmp)
+      $state=$engine.stage($engine.fresh(),$doc,{op:"settings",token:nil})
+      $job=$state.pending.jobs[0];$state.pending.jobs=[]
+      $path=$job.path ?? $job.fill.slideshow.folder
+      $state=$engine.recover_wallpaper($state,$job,$welcome)
+      if not contains($engine.broken_notice($path),$path) or not contains($engine.broken_notice($path),"Prefs → Wallpaper") then raise("FALLBACK","Log must name the broken path and adoption step") end
+      if $colour==nil then
+        if $state.pending.jobs[0].path!=$welcome then raise("FALLBACK","A broken reference must queue the welcome still") end
+        $state.pending.jobs=[]
+        $state=$engine.received($state,$state.pending.revision,{kind:"fallback",path:$welcome,image:{handle:"welcome"}})
+      elif len($state.pending.jobs)!=0 then raise("FALLBACK","An explicit colour should need no fallback decode") end
+      $state=$engine.apply($state,0)
+      $visible=$project.model($state,0).values.root
+      if $state.error!=nil or not deep_eq($state.config,require("document.mix").document($doc)) then raise("FALLBACK","Playback fallback must preserve the configured reference and clear errors") end
+      if $colour==nil and $visible.handle!="welcome" then raise("FALLBACK","Expected the welcome wallpaper") end
+      if $colour!=nil and ($visible.theme or not deep_eq($visible.colour,[18,52,86])) then raise("FALLBACK","Expected the configured colour") end
+    end
+  end
 
   $video=path_join($tmp,"clip.webm")
   $poster=path_join($tmp,"clip.avif")

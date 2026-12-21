@@ -608,7 +608,16 @@ fn slideshow(b: &mut Builder, show: &BackdropSlideshow) {
                 "the legacy slideshow used the folder when both sources were present",
             );
         }
-    } else if let Some(images) = show.images.as_ref().filter(|items| !items.is_empty()) {
+    } else if let Some(images) = &show.images {
+        if images.is_empty() {
+            b.dropped(
+                "backdrop.default.slideshow.images",
+                json!(images),
+                NO_V2_KEY,
+                "the legacy slideshow list is empty",
+            );
+            return;
+        }
         b.set("wallpaper.slideshow.source", json!("items"));
         b.set("wallpaper.slideshow.images", json!(images));
     } else {

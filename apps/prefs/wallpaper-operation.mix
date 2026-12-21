@@ -14,7 +14,8 @@ fn perform($a)
         send "settingsd" "settings.apply" body={binding:$a.binding,expected_incarnation:$a.incarnation,expected_revision:$a.revision,operation_id:$a.token,changes:$plan.changes,reset:$plan.reset} timeout=8
         if $rc!=0 then raise("SETTINGS",($reply ?? {}).message ?? "Wallpaper settings changed. Run Adopt wallpapers again.") end
       end
-      return {rc:0,body:{changed:$changed,missing:$plan.missing}}
+      $note=if len($plan.unadopted)>0 then "No personal wallpaper matched the shipped SHA-256 for these legacy references." else nil end
+      return {rc:0,body:{changed:$changed,missing:$plan.missing,unadopted:$plan.unadopted,note:$note}}
     end
   catch $message,$error
     return {rc:10,body:{message:$message,hint:($error.details ?? {}).hint}}

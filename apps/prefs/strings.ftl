@@ -522,6 +522,7 @@ gallery-previous = Previous items
 gallery-next = Next items
 gallery-slide-folder = Play this folder
 gallery-missing = Missing legacy wallpapers:
+gallery-unadopted = No personal copy matched these legacy wallpapers:
 wallpaper-remove-title = Remove wallpaper?
 wallpaper-remove-body = Delete { $name } from Your wallpapers?
 wallpaper-remove-confirm = Delete wallpaper

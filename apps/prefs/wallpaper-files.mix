@@ -53,19 +53,34 @@ fn lock_folder($root)
 end
 
 fn copy_items($root,$paths)
+  return import_items($root,$paths,{}).copies
+end
+
+fn clean_interrupted_removals($root,$entries)
+  for $entry in $entries
+    if re_match($entry,"^\\.removed-wallpaper-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$") then
+      $path=path_join($root,$entry)
+      if stat($path,{follow_symlinks:false}).is_file then remove($path) end
+    end
+  end
+end
+
+fn import_items($root,$paths,$wanted)
   for $path in $paths
     check_media($path)
     if not is_file($path) then raise("WALLPAPER_FILE","Wallpaper is missing: "..$path) end
   end
-  if len($paths)==0 then return [] end
-  mkdir($root,{parents:true})
+  if len($paths)==0 and (len(keys($wanted))==0 or not is_dir($root)) then return {copies:[],matches:{}} end
+  if len($paths)>0 then mkdir($root,{parents:true}) end
   $requested=$root
   $root=realpath($root)
   $lock=lock_folder($root)
   try
     $saved=[]
     $hashes={};$digests={}
-    for $entry in sort(ls($root))
+    $entries=sort(ls($root))
+    clean_interrupted_removals($root,$entries)
+    for $entry in $entries
       $path=path_join($root,$entry)
       if $media.supported($path) and stat($path,{follow_symlinks:false}).is_file then
         $digest=hash_file($path,"sha256")
@@ -106,7 +121,12 @@ fn copy_items($root,$paths)
     finally
       dir_close($dir)
     end
-    return $saved
+    $matches={}
+    for $path in keys($wanted)
+      $match=$hashes[$wanted[$path]]
+      if $match!=nil then $matches[$path]=path_join($requested,basename($match)) end
+    end
+    return {copies:$saved,matches:$matches}
   finally
     funlock($lock)
   end
@@ -129,9 +149,11 @@ fn remove_item($root,$path)
   $canonical=realpath($root)
   $lock=lock_folder($canonical)
   try
+    clean_interrupted_removals($canonical,ls($canonical))
     if not removable($canonical,path_join($canonical,$relative)) then raise("WALLPAPER_FILE","Choose a file in Your wallpapers") end
     $dir=dir_open($canonical)
     try
+      -- Retain dir_rename's containment checks when a parent is replaced.
       $trash=".removed-wallpaper-"..uuid()
       dir_rename($dir,$relative,$trash)
       remove(path_join($canonical,$trash))
@@ -166,33 +188,51 @@ fn needs_adopt($system,$values)
 end
 
 fn adopt($root,$system,$values)
-  $adopted={};$missing=[];$changes={};$reset=[]
+  $adopted={};$missing=[];$unadopted=[];$changes={};$reset=[]
   $legacy=$values["wallpaper.custom_images"] ?? []
+  $photo_dir=path_join($system,"photos")
+  $old=$values["wallpaper.slideshow.images"] ?? []
+  $paths=concat($legacy,concat(map(wallpaper_keys($values),fn($key)=$values[$key]),$old))
   $present=[]
-  for $path in $legacy
+  $wanted={}
+  -- Digests pinned by the shipped assets-wallpapers-2026-10-14 manifest.
+  $legacy_hashes={
+    "etang-de-thau.jpg":"c285675e7a2337a3ed7d27b426dbd5466458eba82e55cdfca1056c963915467a",
+    "ijen-banyuwangi.jpg":"43118bcf7f19584a2b396478c8a5e16878c00873861c7c51af99818b7f87c6c1",
+    "nepal-chola-lake.jpg":"c3ae66371ac48b9fe568187b2aa3623ca11b8e2b5523a20cd7d055f7c9d4e33a",
+    "nunivak-dunes.jpg":"3fed44639d705a9c1d6e4b2178854c4f984d0fd33105d8367dc70b47dded5716",
+    "yosemite-mirror-lake.jpg":"0032c4e7e907c0cb9d84c0462528b4686065db654d91cffc0cecd1760dfed036",
+    "zanskar-shila-tsarap.jpg":"041db9a9fb893a348a51942db9dfa8aa9097d47283da225e64e51d68b1a17e05"}
+  for $path in unique($paths)
+    $bundled=bundle_photo($photo_dir,$path)
+    if not $bundled and not contains($legacy,$path) then continue end
     if is_file($path) then
       push($present,$path)
+    elif $bundled then
+      $digest=$legacy_hashes[substr($path,len($photo_dir)+1)]
+      if $digest!=nil then $wanted[$path]=$digest end
+      push($unadopted,$path)
     else
       push($missing,$path)
-      $adopted[$path]=$media.welcome($system)
+      $adopted[$path]=if $values["wallpaper.color"]==nil then $media.welcome($system) else nil end
     end
   end
-  $copies=copy_items($root,$present)
-  for $i=0 to len($copies)-1 $adopted[$present[$i]]=$copies[$i] end
+  $imported=import_items($root,$present,$wanted)
+  $adopted=merge($adopted,$imported.matches)
+  $unadopted=filter($unadopted,fn($path)=not has_key($adopted,$path))
+  for $i=0 to len($present)-1 $adopted[$present[$i]]=$imported.copies[$i] end
   if len($legacy)>0 then push($reset,"wallpaper.custom_images") end
 
-  $photo_dir=path_join($system,"photos")
   for $key in wallpaper_keys($values)
     $path=$values[$key]
     if $path==nil then continue end
-    $replacement=adopt_path($root,$system,$photo_dir,$adopted,$path)
+    $replacement=if has_key($adopted,$path) then $adopted[$path] else $path end
     if $replacement==nil then push($reset,$key)
     elif $replacement!=$path then $changes[$key]=$replacement end
   end
-  $old=$values["wallpaper.slideshow.images"] ?? []
   $items=[]
   for $path in $old
-    $replacement=adopt_path($root,$system,$photo_dir,$adopted,$path)
+    $replacement=if has_key($adopted,$path) then $adopted[$path] else $path end
     if $replacement!=nil and not contains($items,$replacement) then push($items,$replacement) end
   end
   if not deep_eq($items,$old) then
@@ -207,18 +247,7 @@ fn adopt($root,$system,$values)
   $empty=if $values["wallpaper.slideshow.source"]=="items" then len($items)==0 else $folder_removed end
   if $values["wallpaper.slideshow.enabled"] and $empty then
     $changes["wallpaper.slideshow.enabled"]=false
-    if $values["wallpaper.image"]==nil and $media.welcome($system)!=nil then $changes["wallpaper.image"]=$media.welcome($system) end
+    if $values["wallpaper.image"]==nil and $values["wallpaper.color"]==nil and $media.welcome($system)!=nil then $changes["wallpaper.image"]=$media.welcome($system) end
   end
-  return {changes:$changes,reset:$reset,missing:$missing}
-end
-
-fn adopt_path($root,$system,$photo_dir,$adopted,$path)
-  if bundle_photo($photo_dir,$path) then
-    if is_file($path) then return copy_items($root,[$path])[0] end
-    -- Removed bundle files have no bytes left to compare with the user's copy.
-    $personal=path_join($root,basename($path))
-    if is_file($personal) then return $personal end
-    return $media.welcome($system)
-  end
-  return if has_key($adopted,$path) then $adopted[$path] else $path end
+  return {changes:$changes,reset:$reset,missing:$missing,unadopted:$unadopted}
 end

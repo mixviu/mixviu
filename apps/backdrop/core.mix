@@ -76,3 +76,8 @@ fn settings_document($v,$root=$media.system_folder())
   return $doc
 end
 fn settings_empty($doc) = $doc.default==nil and len(keys($doc.outputs ?? {}))==0
+
+fn follow_settings($values,$startup_document,$root=$media.system_folder())
+  $doc=settings_document($values,$root)
+  return if settings_empty($doc) then $startup_document else $doc end
+end

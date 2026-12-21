@@ -10,14 +10,15 @@ try
   if $options.probe then raise("PROBE_RUNTIME","Probe rendering is not yet ported") end
   $dirs=viu_app_dirs("backdrop")
   $store=$options.config ?? if $dirs!=nil then path_join($dirs.config,"backdrop.mx") else nil end
-  $document={schema:1}
+  $startup_document={schema:1}
   if $store!=nil then
     $file=viu_read_optional($store)
-    if $file.found then $document=data_parse($file.text)
+    if $file.found then $startup_document=data_parse($file.text)
     elif $options.config!=nil then raise("CONFIG","Required document is missing: "..$store) end
   end
-  $document=$launch.override($document,$options)
-  $s=$engine.fresh();$running=nil
+  $startup_document=$launch.override($startup_document,$options)
+  $s=$engine.fresh();$running=nil;$logged_broken={}
+  $media=require("../../share/scenes/lib/wallpaper-media.mix")
   $views=require("views.mix");$live=$views.fresh();$live.train_available=false
   $s.view_availability=$views.availability($live,{})
   $train=require("train.mix");$reader_module=require("reader.mix")
@@ -176,20 +177,27 @@ try
     $s.pending.scope=viu_raster("begin","");return $s
   end
   fn pump($s,$running)
-    if $s.pending==nil then arm($s);return {state:$s,running:$running} end
-    if len($s.pending.jobs)==0 and ($running==nil or $running.revision!=$s.pending.revision) then
-      $s=commit($s);return {state:$s,running:$running}
+    while $s.pending!=nil
+      if len($s.pending.jobs)==0 and ($running==nil or $running.revision!=$s.pending.revision) then
+        $s=commit($s);break
+      end
+      if $running!=nil then break end
+      $job=$s.pending.jobs[0];$s.pending.jobs=slice($s.pending.jobs,1)
+      $cached=$engine.cached_answer($s.pending,$job)
+      if $cached!=nil then
+        $s=$engine.received($s,$s.pending.revision,$cached);continue
+      end
+      $path=path_join(dirname(script_path()),"decode-job.mix")
+      $id="backdrop-decode-"..to_string($s.pending.revision)
+      send "viu-local" "jobs.start" id=$id owner=$s.pending.revision path=$path source=read_file($path) command="job.run" args={job:$job,scope:$s.pending.scope,images:$s.pending.images,attempts:$s.pending.attempts}
+      if $rc!=0 then $s=refuse($s,"IMAGE","decoder worker could not start",nil)
+      else $running={id:$id,revision:$s.pending.revision,job:$job} end
+      break
     end
-    if $running!=nil then return {state:$s,running:$running} end
-    $job=$s.pending.jobs[0];$s.pending.jobs=slice($s.pending.jobs,1)
-    $path=path_join(dirname(script_path()),"decode-job.mix")
-    $id="backdrop-decode-"..to_string($s.pending.revision)
-    send "viu-local" "jobs.start" id=$id owner=$s.pending.revision path=$path source=read_file($path) command="job.run" args={job:$job,scope:$s.pending.scope}
-    if $rc!=0 then $s=refuse($s,"IMAGE","decoder worker could not start",nil)
-    else $running={id:$id,revision:$s.pending.revision,job:$job} end
+    if $s.pending==nil then arm($s) end
     return {state:$s,running:$running}
   end
-  $s=stage($s,$document,{op:"startup",token:nil});show_state($s)
+  $s=stage($s,$startup_document,{op:"startup",token:nil});show_state($s)
   $p=pump($s,$running);$s=$p.state;$running=$p.running;show_state($s)
   on backdrop.ping
     reply(0,json_encode({schema:"backdrop.v1",service:$ctx.citizen}))
@@ -264,8 +272,7 @@ try
       elif $got==nil or $got.rc!=0 then $settings.error="settingsd: "..($got.message ?? json_encode($got.body ?? "settings.get failed"))
       else
         try
-          $doc=$core.settings_document($got.body.values ?? {})
-          if $core.settings_empty($doc) then $doc=$document end
+          $doc=$core.follow_settings($got.body.values ?? {},$startup_document)
           if not deep_eq($doc,$settings.applied) and not deep_eq($doc,$s.config) then
             $wire.check($doc)
             $settings.applied=$doc;$settings.error=nil
@@ -293,12 +300,29 @@ try
       end
     end
     if $running!=nil and $d.tag.id==$running.id then
+      $job=$running.job
       $running=nil
       if $s.pending!=nil and $d.tag.owner==$s.pending.revision then
-        if $d.rc!=0 then $s=refuse($s,"IMAGE",$d.body.message ?? "decoder failed",$d.body.path)
+        if $d.rc!=0 and (not $s.pending.recover or $d.body.path==nil) then
+          $s=refuse($s,"IMAGE",$d.body.message ?? "decoder failed",$d.body.path)
         else
-          if $s.pending.images[$d.body.path]!=nil then viu_raster("release",$s.pending.images[$d.body.path].handle) end
-          $s=$engine.received($s,$d.tag.owner,$d.body)
+          $broken=if $d.rc==0 then $d.body.broken ?? [] else [$d.body.path] end
+          if $d.rc==0 then
+            $s=$engine.received($s,$d.tag.owner,$d.body)
+            if $d.body.image!=nil then $logged_broken=delete($logged_broken,$d.body.path) end
+          else
+            $s.pending.attempts[$d.body.path]="broken"
+          end
+          if $s.pending.recover then
+            for $path in $broken
+              if not $logged_broken[$path] then
+                eprint($engine.broken_notice($path));$logged_broken[$path]=true
+              end
+            end
+            if len($broken)>0 and $d.body.image==nil and $job.kind!="fallback" then
+              $s=$engine.recover_wallpaper($s,$job,$media.welcome($media.system_folder()))
+            end
+          end
         end
       end
       $p=pump($s,$running);$s=$p.state;$running=$p.running;show_state($s)

@@ -277,6 +277,9 @@ fn wallpaper_sections($s,$sections)
   if len($s.gallery.missing ?? [])>0 then
     push($rows,{id:"gallery.missing",title:"",kind:"info",shown:true,value:$n.text_for("gallery-missing").." "..join($s.gallery.missing,", ")})
   end
+  if len($s.gallery.unadopted ?? [])>0 then
+    push($rows,{id:"gallery.unadopted",title:"",kind:"info",shown:true,value:$n.text_for("gallery-unadopted").." "..join($s.gallery.unadopted,", ")})
+  end
   $sections[2]={id:"choose",title:nil,native_plain:true,shown:true,rows:$rows}
   return $sections
 end
