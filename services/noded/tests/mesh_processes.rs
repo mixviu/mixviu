@@ -268,6 +268,8 @@ async fn verified_v2_delivery_is_metadata_and_local_forged_headers_are_stripped(
         assert_eq!(identity.account.uid, unsafe { libc::geteuid() });
         assert_eq!(identity.agent, AgentMarker::Unclassified);
         assert_eq!(identity.service.as_deref(), Some("mcp-s-example"));
+        assert!(identity.kind.is_none());
+        assert!(identity.allow.is_none());
         assert!(delivery.trusted_context().is_none());
         let command = delivery.command();
         assert_no_forged_headers(&BusMessage { headers: command.headers.clone(), body: command.body.clone() });

@@ -5022,6 +5022,8 @@ async fn route_local(
                         service: msg.get(crate::subscription::BROKER_SERVICE_HEADER).map(str::to_owned),
                         session: assertion.session.clone(),
                         agent: assertion.agent,
+                        kind: None,
+                        allow: None,
                         connection_id,
                         broker_epoch: state.broker_epoch,
                     };

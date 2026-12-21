@@ -143,6 +143,10 @@ pub struct DeliveryIdentity {
     #[serde(deserialize_with = "present_nullable")]
     pub session: Option<AssertedSession>,
     pub agent: AgentMarker,
+    #[serde(deserialize_with = "present_nullable")]
+    pub kind: Option<RemoteKind>,
+    #[serde(deserialize_with = "present_nullable")]
+    pub allow: Option<String>,
     pub connection_id: HexBytes<16>,
     pub broker_epoch: HexBytes<16>,
 }
@@ -175,6 +179,7 @@ impl DeliveryIdentity {
             || self.link.epoch == 0
             || !self.account.valid()
             || self.service.as_deref().is_some_and(|s| !valid_service(s))
+            || self.allow.as_deref().is_some_and(|id| self.kind.is_none() || !valid_account_name(id))
         {
             return Err(WireError("invalid delivery identity"));
         }
@@ -329,6 +334,7 @@ mod tests {
             "link": {"transport": "ws-d2", "epoch": 7, "key_fp": "ab".repeat(32)},
             "account": {"name": "example_user", "uid": 1000, "name_resolved": true},
             "service": "echo", "session": null, "agent": "unclassified",
+            "kind": null, "allow": null,
             "connection_id": "01".repeat(16), "broker_epoch": "02".repeat(16)
         })
     }
