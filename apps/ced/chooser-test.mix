@@ -71,6 +71,14 @@ end
   $deadline=json_parse(read_file(path_join($dir,"timer.json")))
   verify($deadline.id=="file-chooser-deadline" and $deadline.delay==90000 and $deadline.value.correlation==$job.payload.correlation,"Open arms the overall deadline before the acknowledgement")
   verify($job.payload.mode=="open" and $job.payload.multiple and $job.payload.current_folder=="/tmp/ced active/","Open allows multiple files from the active directory")
+  $blank=merge($s,{tabs:[],serial:0,queue:[]})
+  $none=$actions.do_action($blank,"file.open",{}).state
+  $home=env("HOME",cwd())
+  $home=if ends_with($home,"/") then $home else $home.."/" end
+  verify(not has_key($none.queue[0].payload,"current_folder") and $none.chooser.path==$home,"With no file open, Open lets files choose the folder and falls back to HOME, not the cwd")
+  $nosave=merge($s,{tabs:[{document:"1",path:nil,idle:true,phase:"live"}],serial:0,queue:[]})
+  $nosave=$actions.do_action($nosave,"file.save_as",{}).state.queue[0].payload
+  verify(not has_key($nosave,"current_folder") and $nosave.mode=="save" and $nosave.current_name=="untitled-1","With only an untitled tab, Save As lets files choose the folder")
   $save=$actions.do_action($s,"file.save_as",{}).state.queue[0].payload
   verify($save.mode=="save" and $save.current_name=="note.txt" and $save.current_folder=="/tmp/ced active/","Save As sends the active directory and name")
   $event={request:"1a-1",correlation:$job.payload.correlation}
