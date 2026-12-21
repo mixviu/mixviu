@@ -202,10 +202,12 @@ async fn v1_refusal_keeps_the_same_lane_and_manifest_can_negotiate_v2() {
         assert!(reply.is_ok());
 
         let manifest = request("noded", "noded.commands.set", "manifest")
-            .with_header("principal_versions", "[1,2]")
+            .with_header("principal_versions", "[2]")
             .with_body(r#"["legacy.echo"]"#);
         send(&mut legacy, &manifest).await;
         assert_eq!(receive(&mut legacy).await.rc(), Some(0));
+        let result = local.client().call_typed("legacy", "legacy.local", json!({})).await.unwrap();
+        assert!(matches!(result, bus::PortReply::AppError { rc: 10, message } if message.contains("unsupported_principal_version")));
         let remote_service = async {
             let delivery = receive(&mut legacy).await;
             assert_eq!(delivery.command_name(), Some("legacy.echo"));
@@ -270,22 +272,27 @@ async fn verified_v2_delivery_is_metadata_and_local_forged_headers_are_stripped(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_production_brokers_route_verified_native_clients() {
-    production_mesh(1, 1, "enforce", false).await;
+    production_mesh(1, 1, "enforce", false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admission_enforce_routes_to_newer_inventory_with_frame_observe() {
-    production_mesh(7, 8, "observe", false).await;
+    production_mesh(7, 8, "observe", false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admission_enforce_routes_to_older_inventory_with_frame_observe() {
-    production_mesh(7, 6, "observe", false).await;
+    production_mesh(7, 6, "observe", false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_session_caller_crosses_an_admitted_bridge() {
-    production_mesh(1, 1, "enforce", true).await;
+    production_mesh(1, 1, "enforce", true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn asserted_session_crosses_an_admitted_bridge_as_v2_metadata() {
+    production_mesh(1, 1, "enforce", true, true).await;
 }
 
 fn spawn_mesh(dialler_epoch: u64, listener_epoch: u64, frame_policy: &str, identity: bool) -> (Fixture, Vec<PathBuf>, Vec<String>) {
@@ -377,18 +384,19 @@ async fn production_mesh(
     listener_epoch: u64,
     frame_policy: &str,
     session_caller: bool,
+    identity: bool,
 ) {
     tokio::time::timeout(Duration::from_secs(30), async {
-        let (mut fixture, roots, urls) = spawn_mesh(dialler_epoch, listener_epoch, frame_policy, false);
+        let (mut fixture, roots, urls) = spawn_mesh(dialler_epoch, listener_epoch, frame_policy, identity);
         let first = connect(&roots[0], "caller-one", &urls[0], &mut fixture.children[0]).await;
         let second = connect(&roots[0], "caller-two", &urls[0], &mut fixture.children[0]).await;
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[1]).await;
-        let session_name = if session_caller {
+        let session = if session_caller {
             let key = SigningKey::from_bytes(&rand::random::<[u8; 32]>());
             let record = first.session_allocate(&key, bus::native_session::Policy::DefaultOpen)
                 .await.unwrap().record;
             assert!(record.name.starts_with(&format!("t{}-", record.owner_uid)));
-            Some(record.name)
+            Some(record)
         } else {
             None
         };
@@ -410,10 +418,18 @@ async fn production_mesh(
                     checked = true;
                     // These are produced by the real alpha sender and beta
                     // receiver, not supplied by this fixture's request.
-                    assert_eq!(command.header("broker_service"), Some(session_name.as_deref().unwrap_or("caller-one")));
+                    assert_eq!(command.header("broker_service"), Some(session.as_ref().map_or("caller-one", |session| session.name.as_str())));
                     assert_eq!(command.header("broker_peer"), Some("alpha"));
                     assert_eq!(command.header("broker_origin"), Some("mesh"));
                     assert!(delivery.trusted_context().is_none(), "remote session is not a local principal");
+                    if identity {
+                        let actual = delivery.delivery_identity().unwrap().session.as_ref().unwrap();
+                        let expected = session.as_ref().unwrap();
+                        assert_eq!(actual.id, expected.instance_id);
+                        assert_eq!(actual.role, expected.role);
+                    } else {
+                        assert!(delivery.delivery_identity().is_none());
+                    }
                 }
                 service.client().respond(command, 0, &value.to_string()).await.unwrap();
             }

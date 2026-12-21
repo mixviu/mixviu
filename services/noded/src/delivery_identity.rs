@@ -35,9 +35,21 @@ pub(super) fn enabled(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct PrincipalVersions {
+    pub v1: bool,
+    pub v2: bool,
+}
+
+impl Default for PrincipalVersions {
+    fn default() -> Self {
+        Self { v1: true, v2: false }
+    }
+}
+
 /// An absent declaration preserves the existing registration default or the
 /// version set already negotiated by a successful registration.
-pub(super) fn supports_v2(message: &BusMessage) -> Result<Option<bool>, &'static str> {
+pub(super) fn declared_versions(message: &BusMessage) -> Result<Option<PrincipalVersions>, &'static str> {
     let mut fields = message
         .headers
         .iter()
@@ -49,10 +61,13 @@ pub(super) fn supports_v2(message: &BusMessage) -> Result<Option<bool>, &'static
         return Err("invalid_principal_versions");
     }
     let versions: Vec<u8> = serde_json::from_str(value).map_err(|_| "invalid_principal_versions")?;
-    if versions.is_empty() || versions.contains(&0) || versions.windows(2).any(|v| v[0] >= v[1]) {
+    if versions.is_empty() || versions.contains(&0) {
         return Err("invalid_principal_versions");
     }
-    Ok(Some(versions.contains(&DELIVERY_IDENTITY_VERSION)))
+    Ok(Some(PrincipalVersions {
+        v1: versions.contains(&1),
+        v2: versions.contains(&DELIVERY_IDENTITY_VERSION),
+    }))
 }
 
 type CachedAccount = Arc<OnceCell<(Instant, AssertedAccount)>>;

@@ -829,17 +829,7 @@ async fn mesh_incoming_loop(
         ) {
             continue;
         }
-        let assertion = authenticated_peer.as_deref().map(|peer| OriginAssertion::take(&mut msg, peer));
         strip_identity_headers(&mut msg);
-        if assertion.is_some_and(|result| result.is_err()) {
-            frame_refused(
-                "invalid-origin-assertion",
-                authenticated_peer.as_deref().unwrap_or_default(),
-                &peer_address,
-                frame_policy,
-            );
-            continue;
-        }
         if broker_only_session_event(&msg) {
             continue;
         }
@@ -4996,6 +4986,10 @@ async fn route_local(
                     reg.get(service)
                         .is_some_and(|e| e.traffic_class.protected())
                 });
+                let recipient = reg.get(service).expect("recipient remains locked");
+                if principal.is_some() && !recipient.commands.principal_versions.v1 {
+                    return Err(delivery_identity_error("unsupported_principal_version"));
+                }
                 stamp_principal(msg, principal).map_err(|_| bus::native_session::SessionError {
                     error_code: bus::native_session::ErrorCode::Unavailable,
                     message: "broker principal cannot be encoded".into(),
@@ -5003,15 +4997,13 @@ async fn route_local(
                 })?;
                 if let (Some(peer), Some(assertion), Some(connection_id)) =
                     (admitted_peer.as_deref(), assertion.as_ref(), state.identity_connection)
-                    && let PeerIdentity::MeshAdmitted { epoch, fingerprint, .. } =
+                    && let PeerIdentity::MeshAdmitted { epoch, key, .. } =
                         &state.peer_context.identity
                 {
-                    let recipient = reg.get(service).expect("recipient remains locked");
-                    if !recipient.commands.supports_delivery_identity {
+                    if !recipient.commands.principal_versions.v2 {
                         return Err(delivery_identity_error("unsupported_principal_version"));
                     }
-                    let key_fp = serde_json::from_value(serde_json::Value::String(fingerprint.clone()))
-                        .map_err(|_| delivery_identity_error("delivery_identity_unavailable"))?;
+                    let key_fp = HexBytes(*blake3::hash(key).as_bytes());
                     let transport = match state.peer_context.transport {
                         Some(TransportIdentity::MeshTls { .. }) => MeshTransport::Tls,
                         _ => MeshTransport::WsD2,
@@ -5454,8 +5446,8 @@ async fn handle_noded_command(
                 return;
             }
 
-            let supports_delivery_identity = match delivery_identity::supports_v2(msg) {
-                Ok(supports) => supports.unwrap_or(false),
+            let principal_versions = match delivery_identity::declared_versions(msg) {
+                Ok(versions) => versions.unwrap_or_default(),
                 Err(error) => {
                     let mut response = respond("10");
                     response.set("error", error);
@@ -5584,7 +5576,7 @@ async fn handle_noded_command(
                     ServiceEntry {
                         origin,
                         commands: commands::Manifest {
-                            supports_delivery_identity,
+                            principal_versions,
                             ..Default::default()
                         },
                         protected_responses: state.protected_responses.clone(),
@@ -5621,7 +5613,7 @@ async fn handle_noded_command(
         "noded.commands.set" => {
             debug_assert!(state.manifest_channel.is_some());
             let decoded = commands::decode(&msg.body);
-            let supports_delivery_identity = delivery_identity::supports_v2(msg);
+            let principal_versions = delivery_identity::declared_versions(msg);
             let mut registry = state.registry.write().await;
             let entry = service_name
                 .as_deref()
@@ -5636,11 +5628,11 @@ async fn handle_noded_command(
                         .unwrap_or_else(|p| p.into_inner())
                         .admit(channel)
                     {
-                        match supports_delivery_identity {
-                            Ok(supports) => {
+                        match principal_versions {
+                            Ok(versions) => {
                                 let rc = entry.commands.replace_decoded(decoded);
-                                if rc == "0" && let Some(supports) = supports {
-                                    entry.commands.supports_delivery_identity = supports;
+                                if rc == "0" && let Some(versions) = versions {
+                                    entry.commands.principal_versions = versions;
                                 }
                                 rc
                             }

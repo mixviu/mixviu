@@ -764,6 +764,7 @@ impl SubscriptionBroker {
         ) {
             return Err(PublishError::ReservedName);
         }
+        bus::native_session::strip_identity_headers(&mut inner);
         bus::native_session::stamp_principal(&mut inner, principal)
             .map_err(|_| PublishError::MalformedPayload)?;
         let traffic_class = if principal.is_some() {

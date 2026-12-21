@@ -304,19 +304,28 @@ pub enum Delivery {
 /// ```
 pub struct VerifiedCommand {
     command: IncomingCommand,
-    principal: Option<BrokerPrincipal>,
-    identity: Option<crate::native_session::DeliveryIdentity>,
+    context: VerifiedContext,
     delivery: Delivery,
 }
+
+enum VerifiedContext {
+    Anonymous,
+    Local(BrokerPrincipal),
+    Remote(crate::native_session::DeliveryIdentity),
+}
+
 impl VerifiedCommand {
     pub(crate) fn into_parts(self) -> (IncomingCommand, Option<BrokerPrincipal>) {
-        (self.command, self.principal)
+        let principal = match self.context {
+            VerifiedContext::Local(principal) => Some(principal),
+            _ => None,
+        };
+        (self.command, principal)
     }
     pub(crate) fn new(command: IncomingCommand, principal: Option<BrokerPrincipal>) -> Self {
         Self {
             command,
-            principal,
-            identity: None,
+            context: principal.map_or(VerifiedContext::Anonymous, VerifiedContext::Local),
             delivery: Delivery::Command,
         }
     }
@@ -324,7 +333,9 @@ impl VerifiedCommand {
         mut self,
         identity: Option<crate::native_session::DeliveryIdentity>,
     ) -> Self {
-        self.identity = identity;
+        if let Some(identity) = identity {
+            self.context = VerifiedContext::Remote(identity);
+        }
         self
     }
     /// Keeps the correlation the reply needs and nothing that could be mistaken
@@ -348,8 +359,7 @@ impl VerifiedCommand {
                 body: String::new(),
                 headers: Default::default(),
             },
-            principal: None,
-            identity: None,
+            context: VerifiedContext::Anonymous,
             delivery: Delivery::Gap,
         }
     }
@@ -363,11 +373,17 @@ impl VerifiedCommand {
     }
     /// None for unverified senders and direct broker control messages.
     pub fn trusted_context(&self) -> Option<&BrokerPrincipal> {
-        self.principal.as_ref()
+        match &self.context {
+            VerifiedContext::Local(principal) => Some(principal),
+            _ => None,
+        }
     }
     /// Metadata stamped by this broker for a caller on an admitted mesh link.
     pub fn delivery_identity(&self) -> Option<&crate::native_session::DeliveryIdentity> {
-        self.identity.as_ref()
+        match &self.context {
+            VerifiedContext::Remote(identity) => Some(identity),
+            _ => None,
+        }
     }
 }
 
