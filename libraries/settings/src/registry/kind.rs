@@ -148,8 +148,8 @@ pub fn check(kind: &Kind, path: &str, value: &Value) -> Result<Value, Diagnostic
             {
                 return Err(error(path, "Expected an absolute path"));
             }
-            if images && !directory && !image(given) {
-                return Err(error(path, "Expected a PNG, JPEG or WebP image"));
+            if images && !directory && !wallpaper_media(given) {
+                return Err(error(path, "Expected an AVIF, PNG, JPEG, WebP or WebM wallpaper"));
             }
             Ok(given.into())
         }
@@ -239,11 +239,11 @@ fn startup_placement(path: &str, value: &Value) -> Result<Value, Diagnostic> {
     Ok(Value::Object(normal))
 }
 
-fn image(path: &str) -> bool {
+fn wallpaper_media(path: &str) -> bool {
     let Some((_, ext)) = path.rsplit_once('.') else {
         return false;
     };
-    ["png", "jpg", "jpeg", "webp"]
+    ["avif", "png", "jpg", "jpeg", "webp", "webm"]
         .iter()
         .any(|e| ext.eq_ignore_ascii_case(e))
 }

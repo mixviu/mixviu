@@ -225,7 +225,7 @@ pub enum Kind {
     ConnectorOr(&'static [&'static str]),
     /// A string of at most so many bytes, in the grammar.
     Str(Grammar, usize),
-    /// An absolute path; `images` limits it to PNG, JPEG or WebP.
+    /// An absolute path; `images` limits it to supported wallpaper media.
     Path {
         directory: bool,
         images: bool,

@@ -10,8 +10,8 @@
 -- store is rebuilt from the pins whenever something is missing:
 -- - fonts: share/assets/install.mix --root DIR/assets downloads each pinned
 --   upstream URL at its revision and checks BLAKE3 and SHA-256 before storing;
--- - wallpapers: downloaded from the pinned GitHub release named in
---   share/wallpapers/manifest.conf.mix (asset name = path with / as --),
+-- - wallpapers: downloaded from the per-file URLs pinned in
+--   share/wallpapers/manifest.conf.mix,
 --   following at most 3 redirects, and stored only when size and SHA-256 match
 --   the pin; the gold install (/opt/mix/share/wallpapers, read only) is the
 --   last resort. They are not rebuilt from Commons: the photos are 3840x2160
@@ -220,9 +220,8 @@ fn wall_ok($path, $file)
 end
 -- One pinned wallpaper from the release: at most 3 redirects, then size and
 -- SHA-256 against the pin; the URL is never trusted. Returns "release" or nil.
-fn fetch_wallpaper($release, $file, $dest)
-  if $release == nil then return nil end
-  $url = $release.base_url .. "/" .. replace($file.path, "/", "--")
+fn fetch_wallpaper($file, $dest)
+  $url = $file.url
   $tmp = $dest .. ".fetch-" .. to_string(pid())
   $hops = 0
   while $hops <= 3
@@ -247,7 +246,7 @@ for $file in $walls.files
   $src = $store .. "/wallpapers/" .. $file.path
   if not wall_ok($src, $file) then
     mkdir(dirname($src), {parents: true})
-    $via = fetch_wallpaper($walls.release, $file, $src)
+    $via = fetch_wallpaper($file, $src)
     if $via == nil then
       $gpath = $gold .. "/wallpapers/" .. $file.path
       if not wall_ok($gpath, $file) then raise("WALLPAPER_HASH", "neither the release, the store nor gold has the pinned " .. $file.path) end
