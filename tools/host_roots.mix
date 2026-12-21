@@ -76,8 +76,9 @@ fn install_host_text($text)
   ]
   $source_lines = lines($text)
   for $fragment in $guest_reads
-    if len(filter($source_lines, fn($l) = $l == $fragment)) != 1 then
-      raise("HOST_ROOT", "install-mixviu.mix guest-read line must occur exactly once: " .. trim($fragment))
+    $found = len(filter($source_lines, fn($l) = $l == $fragment))
+    if $found != 1 then
+      raise("HOST_ROOT", "install-mixviu.mix guest-read line must occur exactly once (found " .. to_string($found) .. "; edited or copied?): " .. trim($fragment))
     end
   end
   $text = "\n" .. $text .. "\n"
