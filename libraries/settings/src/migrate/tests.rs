@@ -759,7 +759,10 @@ fn backdrop_slideshow_of_images_maps_to_the_ordered_list() {
         stored(&m, "wallpaper.slideshow.images"),
         Some(&json!(["/home/user/walls/a.png"]))
     );
-    assert_eq!(stored(&m, "wallpaper.slideshow.source"), Some(&json!("items")));
+    assert_eq!(
+        stored(&m, "wallpaper.slideshow.source"),
+        Some(&json!("items"))
+    );
     assert_eq!(
         stored(&m, "wallpaper.slideshow.enabled"),
         Some(&json!(true))

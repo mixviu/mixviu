@@ -650,11 +650,13 @@ fn c3_a_slideshow_needs_its_selected_source() {
         &["wallpaper.slideshow.folder".into()],
     );
     assert_eq!(codes(refused)[0].0, "constraint_failed");
-    assert!(set(&[
-        ("wallpaper.slideshow.enabled", json!(true)),
-        ("wallpaper.slideshow.images", json!(["/srv/a.avif"])),
-    ])
-    .is_err());
+    assert!(
+        set(&[
+            ("wallpaper.slideshow.enabled", json!(true)),
+            ("wallpaper.slideshow.images", json!(["/srv/a.avif"])),
+        ])
+        .is_err()
+    );
     let items = set(&[
         ("wallpaper.slideshow.enabled", json!(true)),
         ("wallpaper.slideshow.source", json!("items")),
@@ -679,7 +681,10 @@ fn c3_a_slideshow_needs_its_selected_source() {
         &[],
     )
     .unwrap();
-    assert_eq!(folder["wallpaper.slideshow.images"], items["wallpaper.slideshow.images"]);
+    assert_eq!(
+        folder["wallpaper.slideshow.images"],
+        items["wallpaper.slideshow.images"]
+    );
     assert!(set(&[("wallpaper.image", json!("/srv/a.mp4"))]).is_err());
 }
 
