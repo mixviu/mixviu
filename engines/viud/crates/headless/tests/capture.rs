@@ -5177,7 +5177,7 @@ fn bus_capture_completes_on_idle_output() {
             let (x, y) = (i % 1280, i / 1280);
             if !cursor || !(160..184).contains(&x) || !(160..184).contains(&y) {
                 assert_eq!(
-                    pixel,
+                    *pixel,
                     [18, 20, 25],
                     "empty desktop colour cursor={cursor} at {x},{y}"
                 );

@@ -442,7 +442,8 @@ fn coalescing_merges_a_typing_run() {
     let u = b.undo(LaneSel::Own, &a, via(), 0).unwrap();
     assert_eq!(u.kind, EntryKind::Undo { of: 1..=3 });
     assert_eq!(text(&b), "");
-    assert_eq!(b.lane_stacks(&a), (vec![], Vec::from([4..=4])));
+    let redo = std::iter::once(4..=4).collect::<Vec<_>>();
+    assert_eq!(b.lane_stacks(&a), (vec![], redo));
     let r = b.redo(LaneSel::Own, &a, via(), 0).unwrap();
     assert_eq!(r.kind, EntryKind::Redo { of: 4..=4 });
     assert_eq!(text(&b), "abc");
@@ -476,7 +477,7 @@ fn undo_runs_restore_original_order() {
     }
     assert_eq!(
         (text(&b).as_str(), b.lane_stacks(&a).0),
-        ("aef", Vec::from([1..=3]))
+        ("aef", std::iter::once(1..=3).collect::<Vec<_>>())
     );
     b.undo(LaneSel::Own, &a, via(), 0).unwrap();
     assert_eq!(text(&b), "abcdef");
@@ -487,7 +488,7 @@ fn undo_runs_restore_original_order() {
     }
     assert_eq!(
         (text(&b).as_str(), b.lane_stacks(&a).0),
-        ("aef", Vec::from([1..=3]))
+        ("aef", std::iter::once(1..=3).collect::<Vec<_>>())
     );
     b.undo(LaneSel::Own, &a, via(), 0).unwrap();
     assert_eq!(text(&b), "abcdef");
