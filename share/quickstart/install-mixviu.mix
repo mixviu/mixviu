@@ -11,6 +11,7 @@ catch $message,$error
 end
 if $guest_source == nil then
   $quickstart_library = true
+  -- lint: ignore MIX-W2401
   include "try-mixviu.mix"
 end
 

@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Pure Proxmox policy with fake commands, receipts and confirmation.
 $install_library = true
+-- lint: ignore MIX-W2401
 include "../../share/quickstart/install-mixviu.mix"
 $install_command = "sudo ./mixit install"
 
