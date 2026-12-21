@@ -206,7 +206,9 @@ fn open_still(base: &Path, relative: &Path, _canvas: (usize, usize)) -> Result<(
         Ok((reader.info().width, reader.info().height))
     };
     #[cfg(feature = "image-svg")]
-    let svg = relative.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+    let svg = relative
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
     #[cfg(feature = "image-svg")]
     let (w, h) = if svg {
         if file.metadata()?.len() > crate::svg::MAX_BYTES {
@@ -2076,11 +2078,16 @@ mod tests {
         let mut t = fixture(root.path());
         t.video.crossfades.clear();
         t.video.segments = (0..3)
-            .map(|i| serde_json::from_value(json!({"still":"a.svg","at_s":i,"duration_s":1})).unwrap())
+            .map(|i| {
+                serde_json::from_value(json!({"still":"a.svg","at_s":i,"duration_s":1})).unwrap()
+            })
             .collect();
         let (_, inputs) = t.validate(root.path()).unwrap();
         let mut stats = ScaleStats::default();
-        let first = Source::new(inputs[0].clone(), 32, 32, &mut stats).unwrap().current.unwrap();
+        let first = Source::new(inputs[0].clone(), 32, 32, &mut stats)
+            .unwrap()
+            .current
+            .unwrap();
         for input in inputs {
             let source = Source::new(input, 32, 32, &mut stats).unwrap();
             assert!(Arc::ptr_eq(source.current.as_ref().unwrap(), &first));

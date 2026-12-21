@@ -2,7 +2,11 @@
 //! The bounded SVG profile from libraries/viu/src/svg_image.rs.
 
 use resvg::{tiny_skia, usvg, usvg::roxmltree};
-use std::{collections::HashSet, io::Read, sync::atomic::{AtomicBool, Ordering}};
+use std::{
+    collections::HashSet,
+    io::Read,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 pub const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_NODES: usize = 4096;
@@ -23,7 +27,11 @@ fn references(s: &str) -> Result<(), String> {
     while let Some(i) = rest.find("url(") {
         rest = &rest[i + 4..];
         let end = rest.find(')').ok_or("SVG invalid URL")?;
-        if !rest[..end].trim().trim_matches(['\'', '"']).starts_with('#') {
+        if !rest[..end]
+            .trim()
+            .trim_matches(['\'', '"'])
+            .starts_with('#')
+        {
             return Err("SVG external URL is refused".into());
         }
         rest = &rest[end + 1..];
@@ -43,9 +51,17 @@ fn validate_xml(doc: &roxmltree::Document<'_>) -> Result<(), String> {
                 return Err("SVG depth limit exceeded".into());
             }
             match node.tag_name().name() {
-                "text" => return Err("SVG text is unsupported. To export it, convert text to paths first.".into()),
+                "text" => {
+                    return Err(
+                        "SVG text is unsupported. To export it, convert text to paths first."
+                            .into(),
+                    );
+                }
                 "use" | "filter" | "marker" | "script" | "foreignObject" => {
-                    return Err("SVG use/filter/marker/script/foreignObject is outside the bounded profile".into());
+                    return Err(
+                        "SVG use/filter/marker/script/foreignObject is outside the bounded profile"
+                            .into(),
+                    );
                 }
                 _ => {}
             }
@@ -53,7 +69,9 @@ fn validate_xml(doc: &roxmltree::Document<'_>) -> Result<(), String> {
                 let value = attr.value();
                 references(value)?;
                 if attr.name() == "href" && !value.starts_with('#') && !value.starts_with("data:") {
-                    return Err("SVG external href is refused. Embed the image in the SVG first.".into());
+                    return Err(
+                        "SVG external href is refused. Embed the image in the SVG first.".into(),
+                    );
                 }
             }
         } else if node.is_text() {
@@ -110,7 +128,10 @@ pub(crate) fn check_size((width, height): (u32, u32)) -> Result<(), String> {
 impl Svg {
     pub fn read(reader: impl Read) -> Result<Self, String> {
         let mut bytes = Vec::new();
-        reader.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        reader
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err("SVG input exceeds 1 MiB limit".into());
         }
@@ -163,7 +184,10 @@ impl Svg {
         check_size((width, height))?;
         let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or("SVG allocation refused")?;
         let size = self.0.size();
-        let scale = tiny_skia::Transform::from_scale(width as f32 / size.width(), height as f32 / size.height());
+        let scale = tiny_skia::Transform::from_scale(
+            width as f32 / size.width(),
+            height as f32 / size.height(),
+        );
         resvg::render(&self.0, scale, &mut pixmap.as_mut());
         let mut rgba = pixmap.take();
         for p in rgba.chunks_exact_mut(4) {

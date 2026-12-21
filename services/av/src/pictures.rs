@@ -416,7 +416,9 @@ fn convert(args: &Args) -> Result<u8> {
             {
                 let svg = av::svg::Svg::read(fs::File::open(input)?)?;
                 let (w, h) = svg.size();
-                let target = size.or_else(|| max.map(|cap| still::fit(w, h, cap))).unwrap_or((w, h));
+                let target = size
+                    .or_else(|| max.map(|cap| still::fit(w, h, cap)))
+                    .unwrap_or((w, h));
                 still::Picture {
                     image: still::rgba(target.0, target.1, svg.render(target)?)?,
                     depth: 8,
