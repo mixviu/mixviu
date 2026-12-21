@@ -50,6 +50,11 @@ try
       $state=$engine.stage($engine.fresh(),$doc,{op:"settings",token:nil})
       $job=$state.pending.jobs[0];$state.pending.jobs=[]
       $path=$job.path ?? $job.fill.slideshow.folder
+      if $job.kind=="load" then
+        $failed=false
+        try $decode.load_item($path,fn($p)={handle:$p}) catch $message $failed=contains($message,$path) end
+        if not $failed then raise("FALLBACK","A missing image or video must be reported as broken") end
+      end
       $state=$engine.recover_wallpaper($state,$job,$welcome)
       if not contains($engine.broken_notice($path),$path) or not contains($engine.broken_notice($path),"Prefs → Wallpaper") then raise("FALLBACK","Log must name the broken path and adoption step") end
       if $colour==nil then
@@ -77,6 +82,7 @@ try
   $root=$project.model($s,0).values.root
   if $root.phase!="none" or not deep_eq($root.colour,[18,52,86]) then raise("POSTER","Posterless video must show its fallback colour") end
   $broken=path_join($tmp,"broken.jpg")
+  write_file($broken,"fixture")
   $load=fn($path)
     if $path==$broken then raise("DECODE","Broken fixture") end
     return {handle:$path}

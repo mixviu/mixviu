@@ -722,7 +722,10 @@ on viu.job.completed
       $wallpaper_only=all(keys($state.inflight_changes),fn($key)=starts_with($key,"wallpaper."))
       if $wallpaper_only then $state.values=merge($state.values,$state.inflight_changes) end
       $state.inflight_changes={};$state.dirty=false;$state.status="Write accepted; reading authoritative values"
-      $state=refresh_prefs($state,if $wallpaper_only then "wallpaper" else nil end)
+      if $wallpaper_only and $state.nav.page=="wallpaper" then
+        $state.wallpaper_refresh=true
+        $state=start_read($state,$core.tick_read($state))
+      else $state=refresh_prefs($state) end
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
       $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
     else
