@@ -955,7 +955,9 @@ pub(crate) fn decode_surface(path: &std::path::Path) -> Result<egui::ColorImage,
         .map_err(|e| e.to_string())?
         .upright();
     if u64::from(image.width()) * u64::from(image.height()) > MAX_PIXELS {
-        return Err(format!("image dimensions exceed the {MAX_PIXELS}-pixel limit"));
+        return Err(format!(
+            "image dimensions exceed the {MAX_PIXELS}-pixel limit"
+        ));
     }
     let image = image.to_rgba8();
     Ok(egui::ColorImage::from_rgba_unmultiplied(

@@ -216,8 +216,16 @@ impl Image {
         let profile = if let Some(icc) = &self.icc {
             Profile::parse(icc)?
         } else if let Some(cicp) = self.cicp.filter(|_| space == ColorSpace::Rgb) {
-            let primaries = if cicp.primaries == 2 { 1 } else { cicp.primaries };
-            let transfer = if cicp.transfer == 2 { 13 } else { cicp.transfer };
+            let primaries = if cicp.primaries == 2 {
+                1
+            } else {
+                cicp.primaries
+            };
+            let transfer = if cicp.transfer == 2 {
+                13
+            } else {
+                cicp.transfer
+            };
             rgb_profiles::profile(primaries, transfer, cicp.is_hdr())?
         } else {
             return Ok(self.to_rgba8());

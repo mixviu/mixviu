@@ -184,7 +184,9 @@ pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
 
 pub(crate) fn is_avif(bytes: &[u8], path: &Path) -> bool {
     media_av1::avif::avif_brand(bytes)
-        || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("avif"))
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("avif"))
 }
 
 pub(crate) fn decode_avif(bytes: &[u8], max_pixels: u64) -> Result<RgbaImage, String> {
@@ -194,7 +196,11 @@ pub(crate) fn decode_avif(bytes: &[u8], max_pixels: u64) -> Result<RgbaImage, St
     let picture = media_av1::avif::decode(bytes, max_pixels).map_err(|e| e.to_string())?;
     let convert = "Convert to SDR with `av convert input.avif output.png --srgb`.";
     if picture.cicp.is_hdr() {
-        let transfer = if picture.cicp.transfer == 16 { "PQ" } else { "HLG" };
+        let transfer = if picture.cicp.transfer == 16 {
+            "PQ"
+        } else {
+            "HLG"
+        };
         return Err(format!("viu cannot display {transfer} HDR AVIF. {convert}"));
     }
     if !matches!(picture.cicp.primaries, 1 | 2) || !matches!(picture.cicp.transfer, 2 | 13) {
@@ -254,10 +260,14 @@ pub fn open_raster(path: &Path, max_pixels: u64) -> Result<RgbaImage, String> {
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let (width, height) = decoder.dimensions();
     if u64::from(width) * u64::from(height) > max_pixels {
-        return Err(format!("{width} × {height} is over the {max_pixels}-pixel limit"));
+        return Err(format!(
+            "{width} × {height} is over the {max_pixels}-pixel limit"
+        ));
     }
     // Mirror ImageReader::decode's reservation before allocating the output.
-    limits.reserve(decoder.total_bytes()).map_err(|e| e.to_string())?;
+    limits
+        .reserve(decoder.total_bytes())
+        .map_err(|e| e.to_string())?;
     decoder.set_limits(limits).map_err(|e| e.to_string())?;
     Ok(image::DynamicImage::from_decoder(decoder)
         .map_err(|e| e.to_string())?
@@ -442,12 +452,20 @@ mod tests {
 
     #[test]
     fn avif_non_display_colour_is_refused_with_conversion_help() {
-        for (primaries, transfer, description) in [(9, 16, "PQ"), (9, 18, "HLG"), (12, 13, "primaries")] {
+        for (primaries, transfer, description) in
+            [(9, 16, "PQ"), (9, 18, "HLG"), (12, 13, "primaries")]
+        {
             let bytes = avif_with_colour(primaries, transfer);
             let picture = media_av1::avif::decode(&bytes, MAX_PIXELS).unwrap();
-            assert_eq!((picture.cicp.primaries, picture.cicp.transfer), (primaries, transfer));
+            assert_eq!(
+                (picture.cicp.primaries, picture.cicp.transfer),
+                (primaries, transfer)
+            );
             let error = decode_avif(&bytes, MAX_PIXELS).unwrap_err();
-            assert!(error.contains(description) && error.contains("av convert"), "{error}");
+            assert!(
+                error.contains(description) && error.contains("av convert"),
+                "{error}"
+            );
         }
     }
 
@@ -461,17 +479,24 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut worker = Runtime::with_services(
             4,
-            Arc::new(move || { let _ = tx.send(()); }),
+            Arc::new(move || {
+                let _ = tx.send(());
+            }),
             None,
-            Services { rasters: Some(crate::raster::Rasters::default()), ..Services::default() },
+            Services {
+                rasters: Some(crate::raster::Rasters::default()),
+                ..Services::default()
+            },
         );
         let job = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus/viewer/job.mix");
-        worker.load(Program {
-            source: std::fs::read_to_string(&job).unwrap(),
-            path: job,
-            scene: "viewer-job".into(),
-            citizen: "viewer".into(),
-        }).unwrap();
+        worker
+            .load(Program {
+                source: std::fs::read_to_string(&job).unwrap(),
+                path: job,
+                scene: "viewer-job".into(),
+                citizen: "viewer".into(),
+            })
+            .unwrap();
         let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
         next();
         assert!(worker.try_completion().unwrap().error.is_none());
@@ -486,7 +511,11 @@ mod tests {
 
         let dir = dir();
         for (bytes, surface_error, viewer_error) in [
-            (SMALL_AVIF[..24].to_vec(), "malformed AVIF", "malformed AVIF"),
+            (
+                SMALL_AVIF[..24].to_vec(),
+                "malformed AVIF",
+                "malformed AVIF",
+            ),
             (avif_with_colour(9, 16), "PQ HDR AVIF", "PQ HDR AVIF"),
             (unsupported, "unsupported AVIF", "unsupported AVIF"),
             (oversized, "16777216-pixel limit", "33-megapixel limit"),
@@ -495,14 +524,23 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             let surface = crate::image_view::decode_surface(&path).unwrap_err();
             assert!(surface.contains(surface_error), "{surface}");
-            worker.event("job.run".into(), json!({"path":path,"paths":[path]})).unwrap();
+            worker
+                .event("job.run".into(), json!({"path":path,"paths":[path]}))
+                .unwrap();
             next();
             let done = worker.try_completion().unwrap();
             assert!(done.error.is_none(), "{:?}", done.error);
             let reply = done.reply.unwrap();
             assert_eq!(reply.rc, 0, "{}", reply.body);
             assert!(reply.body["image"].is_null(), "{}", reply.body);
-            assert!(reply.body["message"].as_str().unwrap().contains(viewer_error), "{}", reply.body);
+            assert!(
+                reply.body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(viewer_error),
+                "{}",
+                reply.body
+            );
         }
     }
 
@@ -556,7 +594,10 @@ mod tests {
         let viewer = crate::image_view::decode_surface(&path).unwrap();
         assert_eq!(viewer.size, [16, 16]);
         assert_eq!(viewer.pixels[0].to_array(), decoded.rgba.get_pixel(0, 0).0);
-        assert_eq!(crate::media_preview::decode(&path, "image/avif").unwrap(), viewer);
+        assert_eq!(
+            crate::media_preview::decode(&path, "image/avif").unwrap(),
+            viewer
+        );
     }
 
     #[test]
@@ -578,7 +619,10 @@ mod tests {
         oversized[ispe + 8..ispe + 12].copy_from_slice(&7680u32.to_be_bytes());
         oversized[ispe + 12..ispe + 16].copy_from_slice(&4321u32.to_be_bytes());
         let error = decode_original(&oversized, "oversized.avif").unwrap_err();
-        assert!(error.ends_with("image dimensions exceed the 7680-side or 33-megapixel limit"), "{error}");
+        assert!(
+            error.ends_with("image dimensions exceed the 7680-side or 33-megapixel limit"),
+            "{error}"
+        );
     }
     use image::{DynamicImage, Rgb, RgbImage, Rgba};
 

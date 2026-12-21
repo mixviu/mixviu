@@ -414,7 +414,8 @@ pub(crate) fn image_file() -> mix::evaluator::ExtFn {
         {
             return Err(fail("invalid image operation arguments".into()));
         }
-        let image = crate::image_view::decode_surface(std::path::Path::new(source)).map_err(fail)?;
+        let image =
+            crate::image_view::decode_surface(std::path::Path::new(source)).map_err(fail)?;
         if op == "export" {
             let Value::String(destination) = &rest[0] else {
                 return Err(fail("destination must be a path".into()));
