@@ -63,8 +63,24 @@ fn quickstart_host_text($text)
   end
   return $text
 end
+fn install_host_text($text)
+  -- install-mixviu.mix reads these guest files through `pct exec` (`$in`)
+  -- in install_upgrade_session; they are never host paths. Whole lines are
+  -- matched, so editing either line turns the gate red (fail closed):
+  -- re-check it is still a guest-only read, then update the fragment here.
+  $guest_reads = [
+    '  $env = "/etc/mix/session/" .. $vt .. ".env"',
+    '  if $scale == nil or not contains(lines($text),"MIX_RUN=/run/mix/session/" .. $vt) then'
+  ]
+  $text = "\n" .. $text .. "\n"
+  for $fragment in $guest_reads
+    $text = replace($text, "\n" .. $fragment .. "\n", "\n\n")
+  end
+  return $text
+end
 fn check_text($path, $text)
   if $path == "share/quickstart/try-mixviu.mix" then $text = quickstart_host_text($text) end
+  if $path == "share/quickstart/install-mixviu.mix" then $text = install_host_text($text) end
   if len(violations($text)) > 0 then raise("HOST_ROOT", "root outside the prefix in " .. $path) end
 end
 fn check_sources()
