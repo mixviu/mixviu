@@ -84,7 +84,7 @@ if len(args()) > 0 then
       $inventory.members[0].credentials = []
       $mesh.validate_inventory($inventory)
     elif $case == "wg-d2-required" then
-      $inventory.members[1].credentials = [$inventory.members[1].credentials[1]]
+      $inventory.members[1].credentials = filter($inventory.members[1].credentials,fn($credential)=$credential.kind == "wg")
       $mesh.validate_inventory($inventory)
     else
       $overlay = {mesh_iface:{"node-b":"tunnel","node-c":"remote-tunnel"},hub_listen_port:51820,hub_mtu:1420,keepalive:25}
