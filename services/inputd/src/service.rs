@@ -153,8 +153,26 @@ fn guard_injection(cmd: &IncomingCommand, apply: impl FnOnce() -> (u8, String)) 
     // in services/noded/src/noded.rs.
     match cmd.header("broker_origin") {
         Some("local") => apply(),
-        _ => error("input injection requires a local broker-stamped caller (broker_origin local)"),
+        _ => injection_refusal(&cmd.command),
     }
+}
+
+/// The refusal for a mesh or unstamped injection, with a `hint` naming the
+/// two working alternatives (helpful refusals): send the same command from a
+/// Bus client on the desk itself, or drive the desk through the compositor's
+/// `comp.input.*` commands.
+fn injection_refusal(command: &str) -> (u8, String) {
+    (
+        10,
+        json!({
+            "error": "input injection requires a local broker-stamped caller (broker_origin local)",
+            "hint": {
+                "reason": "key and pointer injection is local-only: a mesh caller cannot type into another host's desk through inputd",
+                "command": format!("send `{command}` from a Bus client on the desk itself (for example `mix -c 'send(\"input\", \"{command}\", ARGS)'` run there), or drive that desk's compositor with `comp.input.key` / `comp.input.pointer.*`"),
+            },
+        })
+        .to_string(),
+    )
 }
 
 fn devices(store: &Store) -> (u8, String) {
@@ -510,6 +528,13 @@ mod tests {
                 );
                 assert_eq!(rc, 10, "{name} {origin:?}: {reply}");
                 assert!(reply.contains("broker_origin local"));
+                let parsed: serde_json::Value = serde_json::from_str(&reply).unwrap();
+                let hint = &parsed["hint"]["command"];
+                assert!(
+                    hint.as_str().is_some_and(|h| h.contains(name) && h.contains("comp.input.")),
+                    "{name} {origin:?}: refusal hint names the command and comp.input.*: {reply}"
+                );
+                assert!(parsed["hint"]["reason"].is_string(), "{reply}");
                 assert_eq!(
                     reader.read(&mut [0; 24]).unwrap_err().kind(),
                     std::io::ErrorKind::WouldBlock
