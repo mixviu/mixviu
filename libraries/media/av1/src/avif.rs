@@ -714,6 +714,11 @@ struct Pic {
     cicp: Cicp,
 }
 
+#[cfg(test)]
+thread_local! {
+    static AV1_DECODE_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Decodes the image item, keeping subsampled planes until colour reconstruction.
 fn decode_av1(c: &Container, id: u32, max_pixels: u32) -> Result<Pic> {
     if c.item_type(id) != Some(*b"av01") {
@@ -724,6 +729,8 @@ fn decode_av1(c: &Container, id: u32, max_pixels: u32) -> Result<Pic> {
     }
     let data = c.data(id)?;
     let config = c.av1_config(id);
+    #[cfg(test)]
+    AV1_DECODE_CALLS.with(|calls| calls.set(calls.get() + 1));
     // Containment relies on panic = "unwind" in viu's release and release-fast profiles.
     let p = catch_unwind(AssertUnwindSafe(|| {
         crate::decode_still(config, &data, MAX_SIDE, max_pixels)
@@ -1180,9 +1187,39 @@ pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Picture> {
     })
 }
 
+pub fn decode_with_colour_check(
+    bytes: &[u8],
+    max_pixels: u64,
+    check: &dyn Fn(Cicp) -> Result<()>,
+) -> Result<Picture> {
+    let picture = decode(bytes, max_pixels)?;
+    check(picture.cicp)?;
+    Ok(picture)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avif_refuses_sequence_header_colour_before_pixel_decode() {
+        let mut bytes = include_bytes!("../tests/fixtures/solid.avif").to_vec();
+        // Change the sequence header's transfer from sRGB (13) to PQ (16).
+        assert_eq!(&bytes[251..253], &[0x43, 0x41]);
+        bytes[251..253].copy_from_slice(&[0x44, 0x01]);
+        assert_eq!(decode(&bytes, MAX_PIXELS).unwrap().cicp.transfer, 16);
+        AV1_DECODE_CALLS.with(|calls| calls.set(0));
+        let error = decode_with_colour_check(&bytes, MAX_PIXELS, &|cicp| {
+            if cicp.is_hdr() {
+                return Err("HDR refused".into());
+            }
+            Ok(())
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), "HDR refused");
+        assert_eq!(AV1_DECODE_CALLS.with(std::cell::Cell::get), 0);
+    }
 
     fn render_grid(
         rows: u8,

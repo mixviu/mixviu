@@ -1046,6 +1046,36 @@ mod retained_tests {
     use super::*;
 
     #[test]
+    fn successful_surface_retry_clears_previous_decode_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retry.png");
+        std::fs::write(&path, b"broken").unwrap();
+        let mut images = Images::surface();
+        let ctx = egui::Context::default();
+        let value = serde_json::json!({"phase": "ready", "path": path});
+        let draw_until = |images: &mut Images, ready: fn(&Slot) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                ctx.run_ui(Default::default(), |ui| {
+                    images.draw(ui, "retry", &value);
+                })
+                .drop_without_applying_deltas();
+                if ready(&images.slots["retry"]) {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        draw_until(&mut images, |slot| slot.error.is_some());
+        std::fs::write(&path, thumbs::png::blank()).unwrap();
+        let key = ("retry".into(), path.to_str().unwrap().to_owned());
+        assert!(images.decoder.ask(&key, &path, &ctx));
+        draw_until(&mut images, |slot| slot.texture.is_some());
+        assert!(images.slots["retry"].error.is_none());
+    }
+
+    #[test]
     fn checkerboard_texture_changes_sampling_at_one_physical_pixel() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("checkerboard.png");

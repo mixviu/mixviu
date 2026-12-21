@@ -428,19 +428,17 @@ mod tests {
 
     const SMALL_AVIF: &[u8] = include_bytes!("../../media/av1/tests/fixtures/solid.avif");
 
-    fn avif_with_colour(primaries: u16, transfer: u16) -> Vec<u8> {
-        // Append a colr property to the fixture's ipco and associate it with
+    fn avif_with_property(fixture: &[u8], kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        // Append a property to the fixture's ipco and associate it with
         // the primary item. The added bytes also move its iloc extent.
-        let mut bytes = SMALL_AVIF.to_vec();
-        let mut colour = Vec::from(b"nclx");
-        colour.extend(primaries.to_be_bytes());
-        colour.extend(transfer.to_be_bytes());
-        colour.extend([0, 6, 0x80]);
+        let mut bytes = fixture.to_vec();
+        let property_size = 8 + payload.len() as u32;
         let mut property = Vec::new();
-        property.extend(19u32.to_be_bytes());
-        property.extend(b"colr");
-        property.extend(colour);
-        for (at, delta) in [(24, 20), (148, 20), (156, 19), (212, 1), (105, 20)] {
+        property.extend(property_size.to_be_bytes());
+        property.extend(kind);
+        property.extend(payload);
+        let added = property_size + 1;
+        for (at, delta) in [(24, added), (148, added), (156, property_size), (212, 1), (105, added)] {
             let old = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
             bytes[at..at + 4].copy_from_slice(&(old + delta).to_be_bytes());
         }
@@ -450,10 +448,25 @@ mod tests {
         bytes
     }
 
+    fn avif_with_colour(primaries: u16, transfer: u16) -> Vec<u8> {
+        let mut colour = Vec::from(b"nclx");
+        colour.extend(primaries.to_be_bytes());
+        colour.extend(transfer.to_be_bytes());
+        colour.extend([0, 6, 0x80]);
+        avif_with_property(SMALL_AVIF, b"colr", &colour)
+    }
+
+    #[test]
+    fn avif_bt709_transfer_displays_as_srgb() {
+        let srgb = decode_original(&avif_with_colour(1, 13), "srgb.avif").unwrap();
+        let bt709 = decode_original(&avif_with_colour(1, 1), "bt709.avif").unwrap();
+        assert_eq!(bt709.rgba, srgb.rgba);
+    }
+
     #[test]
     fn avif_non_display_colour_is_refused_with_conversion_help() {
         for (primaries, transfer, description) in
-            [(9, 16, "PQ"), (9, 18, "HLG"), (12, 13, "primaries")]
+            [(9, 16, "PQ HDR"), (9, 18, "HLG HDR"), (9, 13, "wide-gamut"), (12, 13, "wide-gamut")]
         {
             let bytes = avif_with_colour(primaries, transfer);
             let picture = media_av1::avif::decode(&bytes, MAX_PIXELS).unwrap();
@@ -461,12 +474,32 @@ mod tests {
                 (picture.cicp.primaries, picture.cicp.transfer),
                 (primaries, transfer)
             );
-            let error = decode_avif(&bytes, MAX_PIXELS).unwrap_err();
-            assert!(
-                error.contains(description) && error.contains("av convert"),
-                "{error}"
-            );
+            let error = decode_original(&bytes, "picture.avif").unwrap_err();
+            assert!(error.contains(description), "{error}");
+            assert!(error.contains("convert to an sRGB PNG"), "{error}");
+            assert!(error.contains("`av convert picture.avif output.png --srgb`"), "{error}");
         }
+    }
+
+    #[test]
+    fn avif_container_colour_is_refused_without_a_decodable_frame() {
+        let mut bytes = avif_with_colour(9, 16);
+        // Damage the frame OBU while preserving the container and sequence header.
+        bytes[254 + 20] = 0xff;
+        assert!(media_av1::avif::decode(&bytes, MAX_PIXELS).is_err());
+        let error = decode_original(&bytes, "pq.avif").unwrap_err();
+        assert!(error.contains("PQ HDR AVIF"), "{error}");
+    }
+
+    #[test]
+    fn avif_irot_is_applied_by_viu() {
+        let fixture = include_bytes!("../../media/av1/tests/fixtures/solid-4k.avif");
+        let rotated = avif_with_property(fixture, b"irot", &[1]);
+        let dir = dir();
+        let path = dir.path().join("rotated.avif");
+        std::fs::write(&path, rotated).unwrap();
+        let surface = crate::image_view::decode_surface(&path).unwrap();
+        assert_eq!(surface.size, [2160, 3840]);
     }
 
     #[test]
@@ -556,6 +589,44 @@ mod tests {
         std::fs::write(&path, png_header(1024, 1024)).unwrap();
         let error = open_raster(&path, 1_000_000).unwrap_err();
         assert!(error.contains("1000000-pixel limit"), "{error}");
+    }
+
+    #[test]
+    fn surface_sniffs_png_over_a_wrong_or_missing_extension() {
+        let dir = dir();
+        for name in ["extensionless", "wrong.jpg", "wrong.avif"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, thumbs::png::blank()).unwrap();
+            assert_eq!(crate::image_view::decode_surface(&path).unwrap().size, [1, 1]);
+        }
+    }
+
+    #[test]
+    fn surface_refuses_over_budget_png_before_decoding_pixels() {
+        let dir = dir();
+        let path = dir.path().join("oversized.png");
+        std::fs::write(&path, png_header(4097, 4096)).unwrap();
+        let error = crate::image_view::decode_surface(&path).unwrap_err();
+        assert!(error.contains("16777216-pixel limit"), "{error}");
+    }
+
+    #[test]
+    fn open_raster_applies_jpeg_exif_orientation_6() {
+        let dir = dir();
+        let path = dir.path().join("portrait.jpg");
+        let pixels = RgbImage::from_fn(16, 8, |x, _| Rgb([x as u8 * 16, 0, 0]));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&pixels)
+            .unwrap();
+        std::fs::write(&path, &jpeg).unwrap();
+        let plain = open_raster(&path, 128).unwrap();
+        let mut tagged = jpeg[..2].to_vec();
+        tagged.extend(b"\xff\xe1\x00\x22Exif\0\0");
+        tagged.extend(EXIF_ORIENTATION_6);
+        tagged.extend(&jpeg[2..]);
+        std::fs::write(&path, tagged).unwrap();
+        assert_eq!(open_raster(&path, 128).unwrap(), image::imageops::rotate90(&plain));
     }
 
     #[test]
@@ -706,14 +777,8 @@ mod tests {
         stored
             .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
             .unwrap();
-        let exif: &[u8] = &[
-            b'I', b'I', 42, 0, 8, 0, 0, 0, // TIFF header, IFD at 8
-            1, 0, // one entry
-            0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, // Orientation = 6
-            0, 0, 0, 0, // no next IFD
-        ];
         let mut tagged = png[..33].to_vec(); // signature + IHDR
-        chunk(&mut tagged, b"eXIf", exif);
+        chunk(&mut tagged, b"eXIf", EXIF_ORIENTATION_6);
         tagged.extend_from_slice(&png[33..]);
         let decoded = decode_original(&tagged, "portrait").unwrap();
         assert_eq!(decoded.size, [3, 2]);
@@ -724,6 +789,13 @@ mod tests {
         assert_eq!(plain.size, [2, 3]);
         assert_eq!(plain.rgba, stored);
     }
+
+    const EXIF_ORIENTATION_6: &[u8] = &[
+        b'I', b'I', 42, 0, 8, 0, 0, 0, // TIFF header, IFD at 8
+        1, 0, // one entry
+        0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, // Orientation = 6
+        0, 0, 0, 0, // no next IFD
+    ];
 
     #[test]
     fn a_wide_image_is_downscaled_to_the_texture_target() {
