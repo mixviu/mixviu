@@ -1509,7 +1509,7 @@
           "mono": false,
           "mono_font": "Noto Sans Mono",
           "size": 24,
-          "text": "THIS VIDEO'S FIRST LIVE TAKE, DESK7",
+          "text": "THIS VIDEO'S FIRST LIVE TAKE, example.com",
           "weight": 500,
           "widget": "text",
           "wrap": true
