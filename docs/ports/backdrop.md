@@ -12,7 +12,7 @@ this file; earlier checkpoints are retained as historical evidence.
 |---|---|
 | Background layer, all outputs, fractional scale, output hotplug | Ported through shared retained layer backend; native single-output headless capture verified |
 | Solid RGB and fallback colour | Ported in Mix document projection |
-| PNG/JPEG/WebP images; fill/fit/centre/tile/stretch | Ported through shared bounded image-fill; all five modes captured and inspected against original |
+| PNG/JPEG/WebP/AVIF images; fill/fit/centre/tile/stretch | Ported through shared bounded image-fill; all five modes captured and inspected against original |
 | Per-output document override with default fallback | Ported in Mix; actual headless-output override captured; simultaneous multi-output acceptance deferred (reference headless backend exposes one output) |
 | `backdrop.ping`, `.state`, `.set` | Ported, model-ready replies; original wire envelope differs |
 | Settings wallpaper image, colour, fit, same_on_all, outputs | Ported Mix follower; native Bus settings witness change captured and inspected |
@@ -50,8 +50,8 @@ Corrections to the round-one inventory (gold wins):
 
 - Resident and texture budgets are **512 MiB each**, not 256 MiB. Inputs are
   32 MiB, headers at most 16384 per side and 32 Mpx, retained sides at most
-  3840. PNG, JPEG and WebP are accepted by the pinned decoder; older prose
-  saying PNG/JPEG only is stale.
+  3840. Backdrop accepts PNG, JPEG, WebP, GIF, SVG and AVIF. AVIF shares
+  the media-av1 pixel budget with `av`.
 - A present fill requires exactly one source; an omitted default is theme.
   An empty fill, colour with fit/fallback, invalid slideshow options and wrong
   types refuse. Four resident sources count static paths once and each

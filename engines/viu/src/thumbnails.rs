@@ -132,8 +132,9 @@ pub(crate) fn start(client: Arc<bus::SupervisedClient>, comp: String, shared: Sh
                         (f64::from(bound.0) * scale).floor() as u32,
                         (f64::from(bound.1) * scale).floor() as u32,
                     );
-                    if let Ok(image) = image::open(&path) {
-                        let image = image.to_rgba8();
+                    if let Ok(image) = viu::raster_decode::open_raster(
+                        &path, u64::from(physical.0) * u64::from(physical.1),
+                    ) {
                         if image.width() <= physical.0 && image.height() <= physical.1 {
                             revision += 1;
                             let pixels = egui::ColorImage::from_rgba_unmultiplied(

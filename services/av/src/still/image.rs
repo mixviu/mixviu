@@ -114,13 +114,7 @@ impl Cicp {
     }
 }
 
-pub fn luma_weights(primaries: u16) -> [f32; 3] {
-    match primaries {
-        1 | 2 => [0.2126, 0.7152, 0.0722],
-        12 => [0.2290, 0.6917, 0.0793],
-        _ => [0.2627, 0.6780, 0.0593],
-    }
-}
+pub use media_av1::avif::luma_weights;
 
 #[derive(Default)]
 pub struct Metadata {

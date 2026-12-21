@@ -23,7 +23,7 @@ native GPU readback. The viewport may be omitted when exactly one is open.
 Fit is the default; double-click toggles 1:1, Ctrl+wheel or +/- zooms, and
 dragging pans. Left/Right and Home/End navigate; Enter or the toolbar button
 toggles fullscreen and Escape leaves it. No function key is bound.
-PNG, JPEG, WebP, GIF and SVG use the existing decoders. GIF playback follows file
+The viewer opens PNG, JPEG, WebP, GIF, SVG and AVIF. GIF playback follows file
 delays (zero delay uses 100 ms), pauses when unfocused or minimised, and
 refuses more than 256 frames or 64 MiB of decoded pixels.
 SVG uses the existing resvg raster-images build, without text/fonts. Its
@@ -38,7 +38,7 @@ The same bounded renderer supplies Dopus previews.
 
 Opening a supported image from a lister or its preview button calls this
 provider. `mix apps/viewer/viewer.mix [--fullscreen] FILE|FOLDER` is a thin
-Bus client; `mix.viewer.desktop` keeps the PNG/JPEG/WebP/GIF/SVG open-with
+Bus client; `mix.viewer.desktop` keeps the PNG/JPEG/WebP/GIF/SVG/AVIF open-with
 registration. If the provider is absent, the launcher reports an error.
 It does not start another image implementation.
 

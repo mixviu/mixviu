@@ -272,6 +272,7 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(feature = "encode")]
     fn emitted_headers_determine_slots_and_sequence() {
         fn packets(width: usize) -> Vec<crate::Packet> {
             let mut e = crate::Encoder::new_repeats(crate::Settings {

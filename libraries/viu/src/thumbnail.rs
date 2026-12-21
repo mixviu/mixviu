@@ -3,7 +3,8 @@
 //! Showing file thumbnails: a cached thumbnail (a small PNG a thumbnailer
 //! made, never the user's file) decoded under explicit limits on a
 //! [`Decoder`] thread, ready to upload as a texture. Making thumbnails is
-//! the headless `thumbs` library's part.
+//! the headless `thumbs` library's part. SVG and AVIF sources also have a
+//! native thumbnail path.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,21 @@ const DECODE_MAX_ALLOC: u64 = 32 * 1024 * 1024;
 /// runs under explicit limits. `None` when it is anything but a small,
 /// whole PNG.
 pub fn decode(path: &Path) -> Option<egui::ColorImage> {
+    if crate::raster_decode::avif_extension(path) {
+        let bytes = crate::raster_decode::read_bounded(path).ok()?;
+        let rgba = crate::raster_decode::decode_avif(&bytes, crate::raster_decode::MAX_PIXELS).ok()?;
+        let max = thumbs::Size::XLarge.px();
+        let image = image::DynamicImage::ImageRgba8(rgba);
+        let rgba = if image.width().max(image.height()) > max {
+            image.thumbnail(max, max).into_rgba8()
+        } else {
+            image.into_rgba8()
+        };
+        return Some(egui::ColorImage::from_rgba_unmultiplied(
+            [rgba.width() as usize, rgba.height() as usize],
+            rgba.as_raw(),
+        ));
+    }
     if path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"))

@@ -901,6 +901,13 @@ pub fn validate_fill(value: &Value) -> Result<(), String> {
 }
 pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage> {
     let bytes = thumbs::cache::read_regular(path, 32 * 1024 * 1024).ok()?;
+    if crate::raster_decode::is_avif(&bytes, path) {
+        let rgba = crate::raster_decode::decode_avif(&bytes, 16_777_216).ok()?;
+        return Some(egui::ColorImage::from_rgba_unmultiplied(
+            [rgba.width() as usize, rgba.height() as usize],
+            rgba.as_raw(),
+        ));
+    }
     if crate::svg_image::looks_like(&bytes) {
         let svg = crate::svg_image::Svg::parse(&bytes).ok()?;
         let rgba = svg.render(svg.size).ok()?;

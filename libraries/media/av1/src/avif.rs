@@ -6,8 +6,70 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-use super::image::{ChannelLayout, Cicp, Metadata, SampleType, check_buffer, luma_weights};
-use super::{Image, MAX_PIXELS, MAX_SIDE, Result};
+// Adapted from craft-libs crates/image-codecs/src/format.rs @1076f1a27c8b07c367d4f53dac715e18b1a8203a
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+
+pub fn avif_brand(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.first_chunk::<12>().filter(|h| &h[4..8] == b"ftyp") else {
+        return false;
+    };
+    let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+    bytes[8..size.clamp(12, bytes.len())]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .any(|(i, brand)| i != 1 && matches!(brand, b"avif" | b"avis"))
+}
+
+pub const MAX_PIXELS: u64 = 7680 * 4320;
+pub const MAX_SIDE: u32 = 7680;
+pub const MAX_BYTES: usize = 256 * 1024 * 1024;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// ISO/IEC 23091-2 colour description of the reconstructed picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cicp {
+    pub primaries: u16,
+    pub transfer: u16,
+    pub matrix: u16,
+    pub full_range: bool,
+}
+
+pub fn luma_weights(primaries: u16) -> [f32; 3] {
+    match primaries {
+        1 | 2 => [0.2126, 0.7152, 0.0722],
+        12 => [0.2290, 0.6917, 0.0793],
+        _ => [0.2627, 0.6780, 0.0593],
+    }
+}
+
+/// A primary AVIF image in RGB or RGBA order, with samples normalised
+/// to 0..=65535 and the container transforms already applied.
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub channels: usize,
+    pub samples: Vec<u16>,
+    pub depth: u8,
+    pub cicp: Cicp,
+    pub icc: Option<Vec<u8>>,
+    pub exif: Option<Vec<u8>>,
+    pub xmp: Option<String>,
+}
+
+fn check_buffer(width: u32, height: u32, channels: usize) -> Result<()> {
+    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
+        return Err("image dimensions exceed av's 7680-side or 33-megapixel limit".into());
+    }
+    if width as usize * height as usize * channels * size_of::<u16>() > MAX_BYTES {
+        return Err("image exceeds av's 256 MiB allocation limit".into());
+    }
+    Ok(())
+}
 
 /// Deepest box nesting followed (meta → iprp → ipco → property is 4).
 const MAX_DEPTH: u32 = 8;
@@ -617,15 +679,15 @@ fn decode_av1(c: &Container, id: u32, max_pixels: u32) -> Result<Pic> {
         return Err(unsupported("an image tile is not an AV1 image"));
     }
     if let Some((w, h)) = c.ispe(id) {
-        check_buffer(w, h, ChannelLayout::Rgb, SampleType::U16)?;
+        check_buffer(w, h, 3)?;
     }
     let data = c.data(id)?;
     let config = c.av1_config(id);
     let p = catch_unwind(AssertUnwindSafe(|| {
-        media_av1::decode_still(config, &data, MAX_SIDE, max_pixels)
+        crate::decode_still(config, &data, MAX_SIDE, max_pixels)
     }))
     .map_err(|_| bad("the AV1 decoder failed on this file"))??;
-    check_buffer(p.width, p.height, ChannelLayout::Rgb, SampleType::U16)?;
+    check_buffer(p.width, p.height, 3)?;
     Ok(Pic {
         w: p.width as usize,
         h: p.height as usize,
@@ -736,9 +798,9 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn new(w: u32, h: u32, layout: ChannelLayout) -> Result<Self> {
-        check_buffer(w, h, layout, SampleType::U16)?;
-        let (w, h, ch) = (w as usize, h as usize, layout.channels());
+    fn new(w: u32, h: u32, ch: usize) -> Result<Self> {
+        check_buffer(w, h, ch)?;
+        let (w, h) = (w as usize, h as usize);
         let len = w
             .checked_mul(h)
             .and_then(|n| n.checked_mul(ch))
@@ -840,7 +902,7 @@ fn render(
         }
     }
     let (tile_w, tile_h) = item_size(c, tiles[0])?;
-    check_buffer(tile_w, tile_h, ChannelLayout::Rgb, SampleType::U16)?;
+    check_buffer(tile_w, tile_h, 3)?;
     let (tw, th) = (tile_w as usize, tile_h as usize);
     let (rows, cols) = (rows as usize, cols as usize);
     if tw * cols < canvas.w || th * rows < canvas.h {
@@ -1019,7 +1081,7 @@ fn read_metadata(c: &Container) -> (Option<Vec<u8>>, Option<String>) {
 }
 
 /// Decodes the primary image, applying container transforms in association order.
-pub fn decode(bytes: &[u8]) -> Result<(Image, u8)> {
+pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Picture> {
     let c = parse(bytes)?;
     let id = c.primary;
     let (w, h) = item_size(&c, id)?;
@@ -1039,14 +1101,13 @@ pub fn decode(bytes: &[u8]) -> Result<(Image, u8)> {
             ));
         }
     }
-    let layout = if alpha.is_some() {
-        ChannelLayout::Rgba
-    } else {
-        ChannelLayout::Rgb
-    };
+    let channels = if alpha.is_some() { 4 } else { 3 };
     // The declared size, before any picture is decoded.
-    let mut canvas = Canvas::new(w, h, layout)?;
-    let (bits, mut cicp) = render(&c, id, &mut canvas, &mut |cv, p, x, y| {
+    if max_pixels < MAX_PIXELS && u64::from(w) * u64::from(h) > max_pixels {
+        return Err(format!("image dimensions exceed the {max_pixels}-pixel limit").into());
+    }
+    let mut canvas = Canvas::new(w, h, channels)?;
+    let (bits, cicp) = render(&c, id, &mut canvas, &mut |cv, p, x, y| {
         cv.put_colour(p, p.cicp, x, y)
     })?;
     if let Some(a) = alpha {
@@ -1063,62 +1124,11 @@ pub fn decode(bytes: &[u8]) -> Result<(Image, u8)> {
     }
     canvas = apply_transforms(canvas, &transforms);
     let (w, h) = (canvas.w as u32, canvas.h as u32);
-    let mut icc = c.icc(id);
-    let (sample, pixels) = if cicp.is_hdr() {
-        check_buffer(w, h, layout, SampleType::F32)?;
-        let mut pixels = Vec::with_capacity(canvas.data.len() * 4);
-        for pixel in canvas.data.chunks_exact(canvas.ch) {
-            let rgb = [pixel[0], pixel[1], pixel[2]].map(|v| f32::from(v) / 65535.0);
-            let rgb = if bits == 8 {
-                rgb.map(|v| (v * 255.0).round() / 255.0)
-            } else {
-                rgb
-            };
-            pixels.extend(cicp.linear_rgb(rgb).into_iter().flat_map(f32::to_ne_bytes));
-            if canvas.ch == 4 {
-                let alpha = f32::from(pixel[3]) / 65535.0;
-                let alpha = if bits == 8 {
-                    (alpha * 255.0).round() / 255.0
-                } else {
-                    alpha
-                };
-                pixels.extend(alpha.to_ne_bytes());
-            }
-        }
-        cicp = Cicp {
-            transfer: 8,
-            matrix: 0,
-            full_range: true,
-            ..cicp
-        };
-        icc = None;
-        (SampleType::F32, pixels)
-    } else if bits > 8 {
-        (
-            SampleType::U16,
-            canvas.data.into_iter().flat_map(u16::to_ne_bytes).collect(),
-        )
-    } else {
-        (
-            SampleType::U8,
-            canvas
-                .data
-                .into_iter()
-                .map(|v| ((u32::from(v) + 128) / 257) as u8)
-                .collect(),
-        )
-    };
-    let mut image = Image::new(w, h, layout, sample, pixels)?;
-    image.icc = icc;
-    image.cicp = Some(cicp);
     let (exif, xmp) = read_metadata(&c);
-    image.meta = Metadata {
-        exif,
-        xmp,
-        ..Metadata::default()
-    };
-    image.upright(false);
-    Ok((image, bits))
+    Ok(Picture {
+        width: w, height: h, channels: canvas.ch, samples: canvas.data, depth: bits,
+        cicp, icc: c.icc(id), exif, xmp,
+    })
 }
 
 #[cfg(test)]
@@ -1187,7 +1197,7 @@ mod tests {
                 ));
             }
         }
-        let mut canvas = Canvas::new(w.into(), h.into(), ChannelLayout::Rgb)?;
+        let mut canvas = Canvas::new(w.into(), h.into(), 3)?;
         render(&container, 1, &mut canvas, &mut |cv, p, x, y| {
             cv.put_colour(p, p.cicp, x, y)
         })?;
@@ -1262,16 +1272,9 @@ mod tests {
     }
 
     fn tile_payload() -> Vec<u8> {
-        super::super::av1_image(
-            16,
-            16,
-            false,
-            80,
-            |_, plane| {
-                if plane == 0 { 100 } else { 128 }
-            },
-        )
-        .unwrap()
+        let bytes = include_bytes!("../tests/fixtures/solid.avif");
+        let c = parse(bytes).unwrap();
+        c.data(c.primary).unwrap()
     }
 
     #[test]

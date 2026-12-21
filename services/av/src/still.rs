@@ -1,8 +1,6 @@
 #[cfg(feature = "image-avif")]
 mod avif_metadata;
 
-#[cfg(feature = "image-avif")]
-mod avif_decode;
 #[cfg(feature = "image-gif")]
 pub mod gif_image;
 mod image;
@@ -22,9 +20,7 @@ use std::{
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-pub const MAX_PIXELS: u64 = 7680 * 4320;
-pub const MAX_SIDE: u32 = 7680;
-pub const MAX_BYTES: usize = 256 * 1024 * 1024;
+pub use media_av1::avif::{MAX_BYTES, MAX_PIXELS, MAX_SIDE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -56,7 +52,7 @@ impl Format {
             Some(Self::Webp)
         } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
             Some(Self::Gif)
-        } else if avif_brand(bytes) {
+        } else if media_av1::avif::avif_brand(bytes) {
             Some(Self::Avif)
         } else {
             None
@@ -82,22 +78,6 @@ impl Format {
             Self::Gif => "gif",
         }
     }
-}
-
-// Adapted from craft-libs crates/image-codecs/src/format.rs @1076f1a27c8b07c367d4f53dac715e18b1a8203a
-// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
-
-fn avif_brand(bytes: &[u8]) -> bool {
-    let Some(header) = bytes.first_chunk::<12>().filter(|h| &h[4..8] == b"ftyp") else {
-        return false;
-    };
-    let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
-    bytes[8..size.clamp(12, bytes.len())]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .enumerate()
-        .any(|(i, brand)| i != 1 && matches!(brand, b"avif" | b"avis"))
 }
 
 fn jpeg_ls(bytes: &[u8]) -> bool {
@@ -183,7 +163,7 @@ pub fn decode(format: Format, bytes: &[u8]) -> Result<Picture> {
         Format::Jpeg => jpeg::decode(bytes),
         #[cfg(feature = "image-avif")]
         Format::Avif => {
-            let (image, depth) = avif_decode::decode(bytes)?;
+            let (image, depth) = decode_avif(bytes)?;
             Ok(Picture {
                 image,
                 depth,
@@ -460,6 +440,75 @@ pub fn encode(
     }
     #[allow(unreachable_code)]
     Ok(())
+}
+
+#[cfg(feature = "image-avif")]
+fn decode_avif(bytes: &[u8]) -> Result<(Image, u8)> {
+    use image::{Metadata, check_buffer};
+    let media_av1::avif::Picture {
+        width: w, height: h, channels, samples, depth: bits,
+        cicp, mut icc, exif, xmp,
+    } = media_av1::avif::decode(bytes, MAX_PIXELS)?;
+    let layout = if channels == 4 { ChannelLayout::Rgba } else { ChannelLayout::Rgb };
+    let mut cicp = Cicp {
+        primaries: cicp.primaries,
+        transfer: cicp.transfer,
+        matrix: cicp.matrix,
+        full_range: cicp.full_range,
+    };
+    let (sample, pixels) = if cicp.is_hdr() {
+        check_buffer(w, h, layout, SampleType::F32)?;
+        let mut pixels = Vec::with_capacity(samples.len() * 4);
+        for pixel in samples.chunks_exact(channels) {
+            let rgb = [pixel[0], pixel[1], pixel[2]].map(|v| f32::from(v) / 65535.0);
+            let rgb = if bits == 8 {
+                rgb.map(|v| (v * 255.0).round() / 255.0)
+            } else {
+                rgb
+            };
+            pixels.extend(cicp.linear_rgb(rgb).into_iter().flat_map(f32::to_ne_bytes));
+            if channels == 4 {
+                let alpha = f32::from(pixel[3]) / 65535.0;
+                let alpha = if bits == 8 {
+                    (alpha * 255.0).round() / 255.0
+                } else {
+                    alpha
+                };
+                pixels.extend(alpha.to_ne_bytes());
+            }
+        }
+        cicp = Cicp {
+            transfer: 8,
+            matrix: 0,
+            full_range: true,
+            ..cicp
+        };
+        icc = None;
+        (SampleType::F32, pixels)
+    } else if bits > 8 {
+        (
+            SampleType::U16,
+            samples.into_iter().flat_map(u16::to_ne_bytes).collect(),
+        )
+    } else {
+        (
+            SampleType::U8,
+            samples
+                .into_iter()
+                .map(|v| ((u32::from(v) + 128) / 257) as u8)
+                .collect(),
+        )
+    };
+    let mut image = Image::new(w, h, layout, sample, pixels)?;
+    image.icc = icc;
+    image.cicp = Some(cicp);
+    image.meta = Metadata {
+        exif,
+        xmp,
+        ..Metadata::default()
+    };
+    image.upright(false);
+    Ok((image, bits))
 }
 
 #[cfg(feature = "image-avif")]

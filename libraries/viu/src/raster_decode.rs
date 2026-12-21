@@ -24,7 +24,7 @@
 
 use image::{ImageFormat, ImageReader, RgbaImage, imageops::FilterType};
 use std::fs::OpenOptions;
-use std::io::{BufReader, Cursor, Read};
+use std::io::{BufRead, BufReader, Cursor, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -115,8 +115,8 @@ pub fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Decode PNG, JPEG, WebP or GIF `bytes` under the limits, downscaled to the texture
-/// target. `shown` names the source in errors.
+/// Decode an image under the limits, downscaled to the texture target.
+/// `shown` names the source in errors and can supply the AVIF extension.
 pub fn decode_bytes(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
     decode_original(bytes, shown).map(|mut decoded| {
         decoded.rgba = downscale(decoded.rgba);
@@ -127,6 +127,11 @@ pub fn decode_bytes(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
 
 /// Bounded full-resolution decode for inspecting original pixels.
 pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
+    if is_avif(bytes, Path::new(shown)) {
+        let rgba = decode_avif(bytes, MAX_PIXELS).map_err(|e| format!("{shown}: {e}"))?;
+        let size = [rgba.width(), rgba.height()];
+        return Ok(Decoded { size, original_size: size, rgba });
+    }
     if crate::svg_image::looks_like(bytes) {
         let svg = crate::svg_image::Svg::parse(bytes)?;
         return Ok(Decoded {
@@ -139,8 +144,8 @@ pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
         Ok(
             format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif),
         ) => format,
-        Ok(other) => return Err(format!("{shown} is {other:?}, not PNG, JPEG, WebP or GIF")),
-        Err(_) => return Err(format!("{shown} is not a PNG, JPEG, WebP or GIF image")),
+        Ok(other) => return Err(format!("{shown} is {other:?}, not PNG, JPEG, WebP, GIF or AVIF")),
+        Err(_) => return Err(format!("{shown} is not a PNG, JPEG, WebP, GIF or AVIF image")),
     };
     // The header first: the dimensions are checked before any pixel buffer.
     let mut header = ImageReader::with_format(Cursor::new(bytes), format);
@@ -163,6 +168,57 @@ pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
         original_size: [rgba.width(), rgba.height()],
         rgba,
     })
+}
+
+pub(crate) fn avif_extension(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("avif"))
+}
+
+pub(crate) fn is_avif(bytes: &[u8], path: &Path) -> bool {
+    avif_extension(path) || media_av1::avif::avif_brand(bytes)
+}
+
+pub(crate) fn decode_avif(bytes: &[u8], max_pixels: u64) -> Result<RgbaImage, String> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(format!("AVIF exceeds the {MAX_FILE_BYTES}-byte limit"));
+    }
+    let picture = media_av1::avif::decode(bytes, max_pixels).map_err(|e| e.to_string())?;
+    let quantize = |value: u16| ((u32::from(value) + 128) / 257) as u8;
+    let mut rgba = Vec::with_capacity(picture.samples.len() / picture.channels * 4);
+    for pixel in picture.samples.chunks_exact(picture.channels) {
+        rgba.extend(pixel.iter().copied().map(quantize));
+        if picture.channels == 3 {
+            rgba.push(255);
+        }
+    }
+    RgbaImage::from_raw(picture.width, picture.height, rgba).ok_or("invalid AVIF pixel buffer".into())
+}
+
+pub(crate) fn read_avif(
+    reader: &mut impl BufRead,
+    path: &Path,
+    max_pixels: u64,
+) -> Result<Option<RgbaImage>, String> {
+    if !is_avif(reader.fill_buf().map_err(|e| e.to_string())?, path) {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    reader.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    decode_avif(&bytes, max_pixels).map(Some)
+}
+
+/// Open a raster file using the AVIF decoder or the image crate's extension
+/// lookup for its other formats.
+pub fn open_raster(path: &Path, max_pixels: u64) -> Result<RgbaImage, String> {
+    let mut reader = BufReader::new(std::fs::File::open(path).map_err(|e| e.to_string())?);
+    if let Some(image) = read_avif(&mut reader, path, max_pixels)? {
+        return Ok(image);
+    }
+    let mut reader = ImageReader::new(reader);
+    if let Some(format) = path.extension().and_then(ImageFormat::from_extension) {
+        reader.set_format(format);
+    }
+    Ok(reader.decode().map_err(|e| e.to_string())?.into_rgba8())
 }
 
 /// A decoded image and the EXIF orientation it was stored with.
@@ -282,7 +338,7 @@ pub fn list_folder(path: &Path) -> Result<Vec<PathBuf>, String> {
             .is_some_and(|ext| {
                 matches!(
                     ext.to_ascii_lowercase().as_str(),
-                    "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg"
+                    "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "avif"
                 )
             });
         if supported {
@@ -292,7 +348,7 @@ pub fn list_folder(path: &Path) -> Result<Vec<PathBuf>, String> {
     paths.sort();
     if paths.is_empty() {
         return Err(format!(
-            "{}: no PNG, JPEG, WebP or GIF images",
+            "{}: no PNG, JPEG, WebP, GIF, SVG or AVIF images",
             path.display()
         ));
     }
@@ -314,6 +370,53 @@ fn downscale(rgba: RgbaImage) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SMALL_AVIF: &[u8] =
+        include_bytes!("../../media/av1/tests/fixtures/solid.avif");
+
+    #[test]
+    fn avif_pixels_reach_wallpaper_and_viewer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallpaper");
+        std::fs::write(&path, SMALL_AVIF).unwrap();
+        let decoded = load(&path).unwrap();
+        assert_eq!(decoded.size, [16, 16]);
+        assert_eq!(decoded.original_size, [16, 16]);
+        for (x, y) in [(0, 0), (8, 8), (15, 15)] {
+            for (actual, expected) in decoded.rgba.get_pixel(x, y).0.into_iter().zip([80, 128, 176, 255]) {
+                assert!(actual.abs_diff(expected) <= 3, "pixel ({x}, {y}): {actual} vs {expected}");
+            }
+        }
+        let viewer = crate::image_view::decode_surface(&path).unwrap();
+        assert_eq!(viewer.size, [16, 16]);
+        assert_eq!(viewer.pixels[0].to_array(), decoded.rgba.get_pixel(0, 0).0);
+        let avif_path = path.with_extension("AVIF");
+        std::fs::rename(path, &avif_path).unwrap();
+        let thumbnail = crate::thumbnail::decode(&avif_path).unwrap();
+        assert_eq!(thumbnail, viewer);
+    }
+
+    #[test]
+    fn avif_4k_wallpaper_fits_the_av_pixel_budget() {
+        let bytes = include_bytes!("../../media/av1/tests/fixtures/solid-4k.avif");
+        let decoded = decode_bytes(bytes, "4K AVIF fixture").unwrap();
+        assert_eq!(decoded.original_size, [3840, 2160]);
+        assert_eq!(decoded.size, [3840, 2160]);
+    }
+
+    #[test]
+    fn avif_malformed_and_over_budget_return_errors() {
+        let malformed = decode_original(&SMALL_AVIF[..24], "malformed.avif").unwrap_err();
+        assert!(malformed.contains("malformed AVIF"), "{malformed}");
+
+        let mut oversized = SMALL_AVIF.to_vec();
+        let ispe = oversized.windows(4).position(|b| b == b"ispe").unwrap();
+        // Both sides are legal; together they exceed av's decoded-pixel limit.
+        oversized[ispe + 8..ispe + 12].copy_from_slice(&7680u32.to_be_bytes());
+        oversized[ispe + 12..ispe + 16].copy_from_slice(&4321u32.to_be_bytes());
+        let error = decode_original(&oversized, "oversized.avif").unwrap_err();
+        assert!(error.contains("33-megapixel limit"), "{error}");
+    }
     use image::{DynamicImage, Rgb, RgbImage, Rgba};
 
     fn dir() -> tempfile::TempDir {
@@ -463,7 +566,7 @@ mod tests {
         assert!(
             load(&corrupt)
                 .unwrap_err()
-                .contains("PNG, JPEG, WebP or GIF")
+                .contains("PNG, JPEG, WebP, GIF or AVIF")
         );
         assert!(load(&dir.path().join("missing.png")).is_err());
         let big = dir.path().join("big.png");
