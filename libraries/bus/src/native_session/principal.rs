@@ -148,3 +148,23 @@ pub fn read_principal(message: &BusMessage) -> Result<Option<BrokerPrincipal>, W
     principal.validate()?;
     Ok(Some(principal))
 }
+
+/// Compatibility lane used only by the Phase 2c lab citizen, after Unix
+/// broker verification and the raw header uniqueness check.
+pub(crate) fn is_lab_remote_principal(message: &BusMessage) -> bool {
+    let Some(value) = message.get(PRINCIPAL_HEADER) else {
+        return false;
+    };
+    if value.len() > MAX_PRINCIPAL_BYTES
+        || message.get("broker_origin") != Some("mesh")
+        || validate_json(value.as_bytes()).is_err()
+    {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(value).is_ok_and(|value| {
+        value["version"] == 2
+            && value["assurance"] == "peer-admitted"
+            && value.get("unix_uid").is_none()
+            && value["node"].as_str().is_some_and(|node| Some(node) == message.get("broker_peer"))
+    })
+}

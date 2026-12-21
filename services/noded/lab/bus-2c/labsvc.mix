@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$deliveries = 0
+
+fn received($frame, $count)
+  $principal = nil
+  if $frame.headers.broker_principal != nil then
+    $principal = json_parse($frame.headers.broker_principal)
+  end
+  return {deliveries: $count, principal: $principal, frame: $frame.headers}
+end
+
+on "labsvc.install"
+  $manifest = [
+    {name: "labsvc.peek", kind: "query"},
+    {name: "labsvc.diary", kind: "private"},
+    {name: "labsvc.poke", kind: "intent"},
+    {name: "labsvc.execute", kind: "intent", selector: "id"}
+  ]
+  send noded "noded.commands.set" body=$manifest
+  reply({rc: $rc})
+end
+
+on "labsvc.counter"
+  reply({deliveries: $deliveries})
+end
+
+on "labsvc.peek"
+  $deliveries = $deliveries + 1
+  reply(received($event, $deliveries))
+end
+
+on "labsvc.diary"
+  $deliveries = $deliveries + 1
+  reply(received($event, $deliveries))
+end
+
+on "labsvc.poke"
+  $deliveries = $deliveries + 1
+  reply(received($event, $deliveries))
+end
+
+on "labsvc.execute"
+  $deliveries = $deliveries + 1
+  reply(received($event, $deliveries))
+end
+
+on "labsvc.mystery"
+  $deliveries = $deliveries + 1
+  reply(received($event, $deliveries))
+end

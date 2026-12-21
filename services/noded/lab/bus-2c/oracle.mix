@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Invoked by the two-broker fixture after its actual request/reply sequence.
+-- Captures stay in the fixture root because node-local stamps are diagnostic.
+fn read_rows($path, $direction)
+  $rows = []
+  for $line in split(trim(read_file($path)), "\n")
+    $row = json_parse($line)
+    if $row.direction == $direction and $row.caller != nil then
+      push($rows, $row)
+    end
+  end
+  return $rows
+end
+
+$frames = json_parse(read_file($1))
+$outbound = read_rows($2, "mesh_out")
+$inbound = read_rows($3, "mesh_in")
+$observed = read_rows($4, "mesh_in")
+if length($outbound) == 0 or length($inbound) == 0 or length($observed) == 0 then
+  die("Missing caller rows in captured history")
+end
+write_file($5, json_encode({frames: $frames, A: $outbound, B: $inbound, B_observe: $observed}))
+print(json_encode({frames: length($frames), A: length($outbound), B: length($inbound), B_observe: length($observed)}))

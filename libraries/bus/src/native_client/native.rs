@@ -1701,6 +1701,12 @@ impl NodedClient {
         );
         #[cfg(not(unix))]
         let verified = false;
+        // Lab citizen only. A v2 envelope reaches Mix as Bus metadata and
+        // cannot populate the v1 local authority API.
+        let lab_remote = verified
+            && service_name == "labsvc"
+            && std::env::var_os("MIX_BUS_LAB_REMOTE_PRINCIPAL").as_deref()
+                == Some(std::ffi::OsStr::new("1"));
         while let Some(result) = stream.next().await {
             let data = match result {
                 Ok(Message::Text(text)) => text.to_string(),
@@ -1731,6 +1737,7 @@ impl NodedClient {
             let principal = if verified {
                 match crate::native_session::read_principal(&msg) {
                     Ok(principal) => principal,
+                    Err(_) if lab_remote && crate::native_session::is_lab_remote_principal(&msg) => None,
                     Err(_) => break,
                 }
             } else {

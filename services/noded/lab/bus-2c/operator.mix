@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$operation = $1
+if not contains(["grant", "revoke", "list"], $operation) then
+  die("Usage: mix operator.mix grant JSON | revoke ID | list")
+end
+
+$request = {}
+if $operation == "grant" then
+  $request = json_parse($2)
+else if $operation == "revoke" then
+  $request = {id: $2}
+end
+
+$command = "noded.allow." .. $operation
+send noded $command body=$request
+print(json_encode($result))
+exit($rc)
