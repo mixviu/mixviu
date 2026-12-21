@@ -750,18 +750,17 @@ fn backdrop_slideshow_maps_to_the_folder_form() {
 }
 
 #[test]
-fn backdrop_slideshow_of_images_without_a_folder_is_dropped() {
+fn backdrop_slideshow_of_images_maps_to_the_ordered_list() {
     let m = backdrop(json!({
         "schema": 1,
         "default": {"slideshow": {"images": ["/home/user/walls/a.png"]}}
     }));
-    assert!(
-        m.values
-            .keys()
-            .all(|k| !k.starts_with("wallpaper.slideshow"))
+    assert_eq!(
+        stored(&m, "wallpaper.slideshow.images"),
+        Some(&json!(["/home/user/walls/a.png"]))
     );
-    assert_eq!(m.report.dropped.len(), 1);
-    assert_eq!(m.report.dropped[0].from, "backdrop.default.slideshow");
+    assert_eq!(stored(&m, "wallpaper.slideshow.enabled"), Some(&json!(true)));
+    assert!(m.report.dropped.is_empty());
 }
 
 #[test]

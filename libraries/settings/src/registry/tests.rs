@@ -341,7 +341,7 @@ fn the_counts_match_the_design() {
         ("terminal", (14, 0)),
         ("time+", (9, 0)),
         ("tune", (2, 0)),
-        ("wallpaper", (13, 0)),
+        ("wallpaper", (14, 0)),
         ("window", (23, 0)),
         ("workspaces", (4, 0)),
     ]);

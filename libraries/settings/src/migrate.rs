@@ -107,7 +107,6 @@ const PER_OUTPUT_COLOUR: &str = "a per-output colour has no v2 key (F10)";
 const PER_OUTPUT_FIT: &str = "a per-output fit has no v2 key (F10)";
 const PER_OUTPUT_SLIDESHOW: &str = "a per-output slideshow has no v2 key (F10)";
 const NO_FALLBACK: &str = "a fallback colour has no v2 key";
-const NO_IMAGE_LIST: &str = "a slideshow image list has no v2 key: the folder form is kept";
 
 /// The backdrop document's schema, the only one this build reads.
 const BACKDROP_SCHEMA: u32 = 1;
@@ -599,46 +598,39 @@ fn default_fill(b: &mut Builder, fill: &BackdropFill) {
 }
 
 fn slideshow(b: &mut Builder, show: &BackdropSlideshow) {
-    match (&show.folder, &show.images) {
-        (Some(folder), images) => {
-            b.set("wallpaper.slideshow.folder", json!(folder));
-            b.set("wallpaper.slideshow.enabled", json!(true));
-            let interval = snap_interval(show.interval_s);
-            if interval != show.interval_s {
-                b.changed(
-                    "backdrop.default.slideshow.interval_s",
-                    json!(show.interval_s),
-                    Some("wallpaper.slideshow.interval_s"),
-                    SNAPPED,
-                    format!(
-                        "interval {}s snapped to {interval}s (nearest allowed, ties up)",
-                        show.interval_s
-                    ),
-                );
-            }
-            b.set("wallpaper.slideshow.interval_s", json!(interval));
-            b.set("wallpaper.slideshow.shuffle", json!(show.shuffle));
-            if images.is_some() {
-                b.dropped(
-                    "backdrop.default.slideshow.images",
-                    json!(images),
-                    NO_V2_KEY,
-                    NO_IMAGE_LIST,
-                );
-            }
+    if let Some(folder) = &show.folder {
+        b.set("wallpaper.slideshow.folder", json!(folder));
+        if let Some(images) = &show.images {
+            b.dropped(
+                "backdrop.default.slideshow.images",
+                json!(images),
+                NO_V2_KEY,
+                "the legacy slideshow used the folder when both sources were present",
+            );
         }
-        (None, Some(_)) => b.dropped(
-            "backdrop.default.slideshow",
-            json!(show),
-            NO_V2_KEY,
-            "a slideshow of images has no v2 key without a folder",
-        ),
-        (None, None) => b.errors.push(Diagnostic::new(
+    } else if let Some(images) = show.images.as_ref().filter(|items| !items.is_empty()) {
+        b.set("wallpaper.slideshow.images", json!(images));
+    } else {
+        b.errors.push(Diagnostic::new(
             "validation_failed",
             "backdrop.default.slideshow",
             "A slideshow needs a folder or images",
-        )),
+        ));
+        return;
     }
+    b.set("wallpaper.slideshow.enabled", json!(true));
+    let interval = snap_interval(show.interval_s);
+    if interval != show.interval_s {
+        b.changed(
+            "backdrop.default.slideshow.interval_s",
+            json!(show.interval_s),
+            Some("wallpaper.slideshow.interval_s"),
+            SNAPPED,
+            format!("interval {}s snapped to {interval}s (nearest allowed, ties up)", show.interval_s),
+        );
+    }
+    b.set("wallpaper.slideshow.interval_s", json!(interval));
+    b.set("wallpaper.slideshow.shuffle", json!(show.shuffle));
 }
 
 /// Reports a field that is present and has no v2 key.
