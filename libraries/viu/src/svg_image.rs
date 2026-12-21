@@ -120,7 +120,9 @@ impl Svg {
             if failed.load(Ordering::Acquire) || looks_like(&bytes) {
                 return None;
             }
-            let decoded = match crate::raster_decode::decode_original(&bytes, "embedded SVG image")
+            let decoded = match crate::raster_decode::decode_original_with_path(
+                &bytes, "embedded SVG image", None,
+            )
             {
                 Ok(decoded) => decoded,
                 Err(_) => {
