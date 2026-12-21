@@ -134,7 +134,7 @@ async fn receive(socket: &mut RawCitizen) -> BusMessage {
     }
 }
 
-async fn raw_citizen(root: &Path, name: &str) -> RawCitizen {
+async fn register_raw_citizen(root: &Path, name: &str) -> (RawCitizen, BusMessage) {
     let stream = UnixStream::connect(root.join("run/bus.sock")).await.unwrap();
     let (mut socket, _) = tokio_tungstenite::client_async("ws://localhost/ws", stream).await.unwrap();
     let registration = request("noded", "noded.register", "register").with_header("from", name);
@@ -142,7 +142,11 @@ async fn raw_citizen(root: &Path, name: &str) -> RawCitizen {
     let reply = receive(&mut socket).await;
     assert_eq!(reply.get("id"), Some("register"));
     assert_eq!(reply.rc(), Some(0));
-    socket
+    (socket, reply)
+}
+
+async fn raw_citizen(root: &Path, name: &str) -> RawCitizen {
+    register_raw_citizen(root, name).await.0
 }
 
 fn request(to: &str, command: &str, id: &str) -> BusMessage {
@@ -179,15 +183,37 @@ fn assert_no_forged_headers(message: &BusMessage) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v1_refusal_keeps_the_same_lane_and_manifest_can_negotiate_v2() {
+async fn v1_receives_unstamped_delivery_and_manifest_can_negotiate_v2() {
     tokio::time::timeout(Duration::from_secs(20), async {
-        let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", true);
+        let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", true, false);
         let origin = connect(&roots[0], "origin", &urls[0], &mut fixture.children[0]).await;
         let local = connect(&roots[1], "local", &urls[1], &mut fixture.children[1]).await;
-        let mut legacy = raw_citizen(&roots[1], "legacy").await;
+        let (mut legacy, registration) = register_raw_citizen(&roots[1], "legacy").await;
+        let registered: Value = serde_json::from_str(&registration.body).unwrap();
+        assert_eq!(registered["principal_version"], 1);
+        let listed_version = async || {
+            let services = local.client().call("noded", "noded.list", json!({})).await.unwrap();
+            services.as_array().unwrap().iter()
+                .find(|entry| entry["name"] == "legacy").unwrap()["meta"]["noded.principal_version"].clone()
+        };
+        assert_eq!(listed_version().await, 1);
 
-        let result = origin.client().call_typed("legacy.beta.bus", "legacy.echo", json!({})).await.unwrap();
-        assert!(matches!(result, bus::PortReply::AppError { rc: 10, message } if message.contains("unsupported_principal_version")));
+        for _ in 0..2 {
+            let legacy_delivery = async {
+                let delivery = receive(&mut legacy).await;
+                assert_eq!(delivery.command_name(), Some("legacy.echo"));
+                assert_eq!(delivery.get("broker_peer"), Some("alpha"));
+                assert!(delivery.get(PRINCIPAL_HEADER).is_none());
+                assert_no_forged_headers(&delivery);
+                send(&mut legacy, &response(&delivery)).await;
+            };
+            let (reply, ()) = tokio::join!(
+                origin.client().call("legacy.beta.bus", "legacy.echo", json!({})),
+                legacy_delivery,
+            );
+            assert!(reply.is_ok());
+        }
+        assert_eq!(listed_version().await, 1);
 
         let local_service = async {
             let delivery = receive(&mut legacy).await;
@@ -205,7 +231,11 @@ async fn v1_refusal_keeps_the_same_lane_and_manifest_can_negotiate_v2() {
             .with_header("principal_versions", "[2]")
             .with_body(r#"["legacy.echo"]"#);
         send(&mut legacy, &manifest).await;
-        assert_eq!(receive(&mut legacy).await.rc(), Some(0));
+        let reply = receive(&mut legacy).await;
+        assert_eq!(reply.rc(), Some(0));
+        let result: Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(result["principal_version"], 2);
+        assert_eq!(listed_version().await, 2);
         let result = local.client().call_typed("legacy", "legacy.local", json!({})).await.unwrap();
         assert!(matches!(result, bus::PortReply::AppError { rc: 10, message } if message.contains("unsupported_principal_version")));
         let remote_service = async {
@@ -225,7 +255,7 @@ async fn v1_refusal_keeps_the_same_lane_and_manifest_can_negotiate_v2() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verified_v2_delivery_is_metadata_and_local_forged_headers_are_stripped() {
     tokio::time::timeout(Duration::from_secs(20), async {
-        let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", true);
+        let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", true, false);
         let _ready = connect(&roots[0], "", &urls[0], &mut fixture.children[0]).await;
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[1]).await;
         // This name gives the broker no agent information.
@@ -233,6 +263,7 @@ async fn verified_v2_delivery_is_metadata_and_local_forged_headers_are_stripped(
         send(&mut origin, &forged(request("echo.beta.bus", "echo.tag", "remote"))).await;
         let delivery = service.recv_shared().await.unwrap();
         let identity = delivery.delivery_identity().unwrap();
+        assert_eq!(delivery.caller(), bus::native_session::Caller::Remote(identity));
         assert_eq!(identity.node, "alpha");
         assert_eq!(identity.account.uid, unsafe { libc::geteuid() });
         assert_eq!(identity.agent, AgentMarker::Unclassified);
@@ -295,7 +326,82 @@ async fn asserted_session_crosses_an_admitted_bridge_as_v2_metadata() {
     production_mesh(1, 1, "enforce", true, true).await;
 }
 
-fn spawn_mesh(dialler_epoch: u64, listener_epoch: u64, frame_policy: &str, identity: bool) -> (Fixture, Vec<PathBuf>, Vec<String>) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn absent_remote_policy_preserves_legacy_delivery_and_history_bytes() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", false, true);
+        let ready = connect(&roots[0], "", &urls[0], &mut fixture.children[0]).await;
+        let _receiver_ready = connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
+        let mut origin = raw_citizen(&roots[0], "maild").await;
+        let mut citizen = raw_citizen(&roots[1], "maild").await;
+        while !fs::read_to_string(roots[0].join("noded.log")).unwrap()
+            .contains("Logger observer connection subscribed")
+        {
+            assert!(ready.client().is_connected());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let manifest = request("noded", "noded.commands.set", "manifest")
+            .with_body(r#"["maild.status"]"#);
+        send(&mut origin, &manifest).await;
+        assert_eq!(receive(&mut origin).await.rc(), Some(0));
+
+        let call = request("maild.beta.bus", "maild.status", "default-off")
+            .with_header("request_id", "wire-proof")
+            .with_header("deadline", "4102444800000")
+            .with_body("{}");
+        send(&mut origin, &call).await;
+        let delivery = receive(&mut citizen).await;
+        let connection = delivery.get("broker_connection").unwrap();
+        let caller_connection = connection.strip_prefix("alpha/").unwrap();
+        let delivery_id = delivery.get("id").unwrap();
+        // Legacy wire layout from the pre-2c route. Substitute only the
+        // connection and request IDs generated by the fixture brokers.
+        assert_eq!(delivery.to_wire(), format!(
+            "---\nbroker_connection: {connection}\nbroker_origin: mesh\nbroker_peer: alpha\nbroker_service: maild\ncommand: maild.status\ndeadline: 4102444800000\nfrom: bridge-alpha\nhop_limit: 0\nid: {delivery_id}\nrequest_id: wire-proof\nto: maild.beta.bus\ntype: request\n---\n{{}}\n"
+        ));
+        send(&mut citizen, &response(&delivery)).await;
+        assert_eq!(receive(&mut origin).await.rc(), Some(0));
+
+        let history = roots[0].join("log/bus.jsonl");
+        let (line, row) = loop {
+            let log = fs::read_to_string(&history).unwrap();
+            if let Some(record) = log.lines().find_map(|line| {
+                let row: Value = serde_json::from_str(line).ok()?;
+                (row["direction"] == "mesh_out" && row["correlation_id"] == "default-off")
+                    .then(|| (line.to_owned(), row))
+            }) {
+                break record;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let legacy_egress = call
+            .with_header("broker_connection", caller_connection)
+            .with_header("broker_protected", "true")
+            .with_header("from", "maild")
+            .with_header("mesh_from", "maild");
+        let expected = json!({
+            "command": "maild.status",
+            "correlation_id": "default-off",
+            "direction": "mesh_out",
+            "dropped_count": 0,
+            "from": "maild",
+            "kind": "message",
+            "message_type": "request",
+            "node": "alpha",
+            "outcome": "delivered",
+            "peer": "beta",
+            "rc": null,
+            "seq": row["seq"],
+            "size": legacy_egress.to_wire().len(),
+            "to": "maild.beta.bus",
+            "ts_utc": row["ts_utc"],
+            "v": 1,
+        });
+        assert_eq!(line, serde_json::to_string(&expected).unwrap());
+    }).await.unwrap();
+}
+
+fn spawn_mesh(dialler_epoch: u64, listener_epoch: u64, frame_policy: &str, identity: bool, history: bool) -> (Fixture, Vec<PathBuf>, Vec<String>) {
         let root = std::env::temp_dir().join(format!(
             "noded-mesh-{}-{:032x}", std::process::id(), rand::random::<u128>()
         ));
@@ -346,7 +452,7 @@ fn spawn_mesh(dialler_epoch: u64, listener_epoch: u64, frame_policy: &str, ident
             signed.payload.epoch = if i == 0 { dialler_epoch } else { listener_epoch };
             signed.signatures[0].sig = B64.encode(signing_key.sign(&signed.payload.canonical_bytes()).to_bytes());
             let root = &roots[i];
-            for dir in ["etc/noded", "var/noded", "run", "home"] {
+            for dir in ["etc/noded", "var/noded", "run", "home", "log"] {
                 fs::create_dir_all(root.join(dir)).unwrap();
             }
             fs::write(root.join("etc/noded/genesis.pub"), &pubkey).unwrap();
@@ -363,8 +469,12 @@ fn spawn_mesh(dialler_epoch: u64, listener_epoch: u64, frame_policy: &str, ident
             write(&root.join("etc/node.conf.mix"), &config);
             write(&root.join("etc/mesh.conf.mix"), &json!({"node_name":names[i],"peers":[]}));
             let log = fs::File::create(root.join("noded.log")).unwrap();
-            fixture.children.push(Command::new(env!("CARGO_BIN_EXE_noded"))
-                .args(["serve", "--no-monitor", "--no-log"])
+            let mut broker = Command::new(env!("CARGO_BIN_EXE_noded"));
+            broker.args(["serve", "--no-monitor"]);
+            if !history {
+                broker.arg("--no-log");
+            }
+            fixture.children.push(broker
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
                 .env("HOME", root.join("home"))
@@ -372,6 +482,7 @@ fn spawn_mesh(dialler_epoch: u64, listener_epoch: u64, frame_policy: &str, ident
                 .env("MIX_VAR", root.join("var"))
                 .env("MIX_RUN", root.join("run"))
                 .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
+                .env("LOGS_DIRECTORY", root.join("log"))
                 .env("RUST_LOG", "info")
                 .stdout(Stdio::from(log.try_clone().unwrap()))
                 .stderr(Stdio::from(log)).spawn().unwrap());
@@ -387,7 +498,7 @@ async fn production_mesh(
     identity: bool,
 ) {
     tokio::time::timeout(Duration::from_secs(30), async {
-        let (mut fixture, roots, urls) = spawn_mesh(dialler_epoch, listener_epoch, frame_policy, identity);
+        let (mut fixture, roots, urls) = spawn_mesh(dialler_epoch, listener_epoch, frame_policy, identity, false);
         let first = connect(&roots[0], "caller-one", &urls[0], &mut fixture.children[0]).await;
         let second = connect(&roots[0], "caller-two", &urls[0], &mut fixture.children[0]).await;
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[1]).await;

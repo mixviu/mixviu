@@ -385,6 +385,15 @@ impl VerifiedCommand {
             _ => None,
         }
     }
+
+    pub fn caller(&self) -> crate::native_session::Caller<'_> {
+        use crate::native_session::Caller;
+        match (self.trusted_context(), self.delivery_identity()) {
+            (Some(principal), _) => Caller::Local(principal),
+            (_, Some(identity)) => Caller::Remote(identity),
+            _ => Caller::Anonymous,
+        }
+    }
 }
 
 impl NodedClient {

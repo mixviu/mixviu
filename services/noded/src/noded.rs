@@ -526,6 +526,7 @@ struct AppState {
     d2_seed: Option<mesh::seed::D2Seed>,
     peer_context: bus::native_session::PeerContext,
     identity_accounts: Option<Arc<delivery_identity::AccountCache>>,
+    remote_identity_mode: AdmissionMode,
     origin_account: Option<AssertedAccount>,
     identity_connection: Option<HexBytes<16>>,
     manifest_channel: Option<String>,
@@ -1239,7 +1240,8 @@ async fn serve(
         crate::authority::Posture::Unverified { .. } => (false, 0),
     };
     let mut network = network.unwrap_or_default();
-    let identity_accounts = delivery_identity::enabled(&network, admission_mode, frame_policy)?
+    let remote_identity_mode = delivery_identity::configured_mode(&network, admission_mode, frame_policy)?;
+    let identity_accounts = (remote_identity_mode != AdmissionMode::Off)
         .then(|| Arc::new(delivery_identity::AccountCache::default()));
     network.discovery_domain = crate::discovery::validate_domain(network.discovery_domain)?;
     validate_configured_legacy_listeners(
@@ -1412,6 +1414,7 @@ async fn serve(
         d2_seed,
         peer_context: Default::default(),
         identity_accounts,
+        remote_identity_mode,
         origin_account: None,
         identity_connection: None,
         manifest_channel: None,
@@ -2908,7 +2911,8 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         .as_ref()
         .map(|p| p.connection_id)
         .unwrap_or_else(|| HexBytes(rand::random()));
-    state.identity_connection = state.identity_accounts.as_ref().map(|_| channel_id);
+    state.identity_connection =
+        (state.remote_identity_mode == AdmissionMode::Enforce).then_some(channel_id);
     let notice_wake = Arc::new(tokio::sync::Notify::new());
     state
         .sessions
@@ -3086,7 +3090,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         }
         let orphan_reply = bus_msg.is_uncorrelated_reply();
         let one_way_event = bus_msg.message_type() == Some("event");
-        let assertion = if !orphan_reply && bus_msg.message_type() != Some("response") {
+        let assertion = if state.remote_identity_mode != AdmissionMode::Off
+            && !orphan_reply
+            && bus_msg.message_type() != Some("response")
+        {
             match state.peer_context.mesh_peer() {
                 Some((peer, _)) => OriginAssertion::take(&mut bus_msg, &text, peer),
                 None => Ok(None),
@@ -4999,10 +5006,8 @@ async fn route_local(
                     (admitted_peer.as_deref(), assertion.as_ref(), state.identity_connection)
                     && let PeerIdentity::MeshAdmitted { epoch, key, .. } =
                         &state.peer_context.identity
+                    && recipient.commands.principal_versions.v2
                 {
-                    if !recipient.commands.principal_versions.v2 {
-                        return Err(delivery_identity_error("unsupported_principal_version"));
-                    }
                     let key_fp = HexBytes(*blake3::hash(key).as_bytes());
                     let transport = match state.peer_context.transport {
                         Some(TransportIdentity::MeshTls { .. }) => MeshTransport::Tls,
@@ -5047,17 +5052,17 @@ async fn route_local(
                     Some(ref bid) => pending_responses.take(bid).await.map(|p| p.caller_id),
                     None => None,
                 };
-                let reply = if error.message == "unsupported_principal_version" {
-                    caller_id.as_deref().map(|id| identity_refusal(id, "unsupported_principal_version"))
+                if error.message == "unsupported_principal_version" {
+                    if let Some(id) = &caller_id {
+                        reply_to_caller(observe, &identity_refusal(id, "unsupported_principal_version"));
+                    }
                 } else {
-                    Some(session_delivery_error(
+                    let reply = session_delivery_error(
                         &error,
                         state.principal.is_some(),
                         caller_id.as_deref(),
                         msg.command_name(),
-                    ))
-                };
-                if let Some(reply) = reply {
+                    );
                     reply_to_caller(observe, &reply);
                 }
                 return LocalRouteResult {
@@ -5446,8 +5451,8 @@ async fn handle_noded_command(
                 return;
             }
 
-            let principal_versions = match delivery_identity::declared_versions(msg) {
-                Ok(versions) => versions.unwrap_or_default(),
+            let declared_versions = match delivery_identity::declared_versions(msg) {
+                Ok(versions) => versions,
                 Err(error) => {
                     let mut response = respond("10");
                     response.set("error", error);
@@ -5455,6 +5460,7 @@ async fn handle_noded_command(
                     return;
                 }
             };
+            let principal_versions = declared_versions.unwrap_or_default();
             // Build the registry record from the provenance the citizen
             // supplied in the register body (all optional — absent for an
             // old citizen) plus the broker-stamped binding time.
@@ -5605,6 +5611,10 @@ async fn handle_noded_command(
 
             let mut resp = respond("0");
             resp.body = format!(r#"{{"registered": "{}"}}"#, from);
+            if state.remote_identity_mode != AdmissionMode::Off || declared_versions.is_some() {
+                let version = principal_versions.negotiated();
+                resp.body = serde_json::json!({"registered": from, "principal_version": version}).to_string();
+            }
             let _ = tx.try_send(resp.to_wire());
 
             emit_props_change(state, &format!("register:{from}")).await;
@@ -5619,6 +5629,7 @@ async fn handle_noded_command(
                 .as_deref()
                 .and_then(|name| registry.get_mut(name))
                 .filter(|entry| entry.same_channel(tx));
+            let mut negotiated = None;
             let rc = match (entry, state.manifest_channel.as_deref()) {
                 // Decode outside the lock, but report ownership then budget then decode errors.
                 (Some(entry), Some(channel)) => {
@@ -5633,6 +5644,7 @@ async fn handle_noded_command(
                                 let rc = entry.commands.replace_decoded(decoded);
                                 if rc == "0" && let Some(versions) = versions {
                                     entry.commands.principal_versions = versions;
+                                    negotiated = Some(versions.negotiated());
                                 }
                                 rc
                             }
@@ -5654,6 +5666,9 @@ async fn handle_noded_command(
             };
             let mut response = respond(rc);
             response.set("command", "noded.commands.set");
+            if let Some(version) = negotiated {
+                response.body = serde_json::json!({"principal_version": version}).to_string();
+            }
             let _ = tx.try_send(response.to_wire());
         }
 
@@ -5762,11 +5777,16 @@ async fn handle_noded_command(
                 entries
                     .into_iter()
                     .map(|name| {
-                        sessions
+                        let mut service = sessions
                             .discovery(name, state.principal.as_ref().map(|p| p.unix_uid), now)
                             .unwrap_or_else(|| {
                                 serde_json::to_value(&reg[name].info).expect("service info")
-                            })
+                            });
+                        let version = reg.get(name).map_or(1, |entry| entry.commands.principal_versions.negotiated());
+                        if state.remote_identity_mode != AdmissionMode::Off || version == DELIVERY_IDENTITY_VERSION {
+                            service["meta"]["noded.principal_version"] = version.into();
+                        }
+                        service
                     })
                     .collect()
             };
@@ -5875,10 +5895,11 @@ async fn handle_noded_command(
             resp.set("command", "noded.ping");
             resp.body =
                 r#"{"pong": true, "extensions": {"core": "1.0", "topic": "1.0", "observe": "1.0"}}"#.to_string();
-            if state.identity_accounts.is_some() {
+            if state.remote_identity_mode != AdmissionMode::Off {
                 let mut body: serde_json::Value =
                     serde_json::from_str(&resp.body).expect("static ping JSON");
                 body["extensions"][DELIVERY_IDENTITY_EXTENSION] = DELIVERY_IDENTITY_VERSION.into();
+                body["remote_policy"] = serde_json::json!(state.remote_identity_mode);
                 resp.body = body.to_string();
             }
             if let Some(endpoint) = &state.native_session_endpoint {
@@ -7670,6 +7691,7 @@ pub(crate) mod tests {
             d2_seed: None,
             peer_context: Default::default(),
             identity_accounts: None,
+            remote_identity_mode: AdmissionMode::Off,
             origin_account: None,
             identity_connection: None,
             manifest_channel: Some(super::next_broker_connection(super::HexBytes([1; 16]))),

@@ -14,21 +14,22 @@ use bus::native_session::{
 use config::node::{AdmissionMode, NodedConfig};
 use tokio::sync::{OnceCell, Semaphore};
 
-pub(super) fn enabled(
+pub(super) fn configured_mode(
     config: &NodedConfig,
     admission: AdmissionMode,
     frame_policy: AdmissionMode,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<AdmissionMode> {
     match config.extra.get("remote_policy") {
-        None => Ok(false),
+        None => Ok(AdmissionMode::Off),
         Some(value) => match value.as_str() {
-            Some("off" | "observe") => Ok(false),
+            Some("off") => Ok(AdmissionMode::Off),
+            Some("observe") => Ok(AdmissionMode::Observe),
             Some("enforce") => {
                 anyhow::ensure!(
                     admission == AdmissionMode::Enforce && frame_policy == AdmissionMode::Enforce,
                     "noded.remote_policy enforce requires admission and frame_policy enforce"
                 );
-                Ok(true)
+                Ok(AdmissionMode::Enforce)
             }
             _ => anyhow::bail!("noded.remote_policy must be off, observe or enforce"),
         },
@@ -39,6 +40,12 @@ pub(super) fn enabled(
 pub(super) struct PrincipalVersions {
     pub v1: bool,
     pub v2: bool,
+}
+
+impl PrincipalVersions {
+    pub fn negotiated(self) -> u8 {
+        if self.v2 { DELIVERY_IDENTITY_VERSION } else { 1 }
+    }
 }
 
 impl Default for PrincipalVersions {
@@ -64,10 +71,14 @@ pub(super) fn declared_versions(message: &BusMessage) -> Result<Option<Principal
     if versions.is_empty() || versions.contains(&0) {
         return Err("invalid_principal_versions");
     }
-    Ok(Some(PrincipalVersions {
+    let supported = PrincipalVersions {
         v1: versions.contains(&1),
         v2: versions.contains(&DELIVERY_IDENTITY_VERSION),
-    }))
+    };
+    if !supported.v1 && !supported.v2 {
+        return Err("unsupported_principal_version");
+    }
+    Ok(Some(supported))
 }
 
 type CachedAccount = Arc<OnceCell<(Instant, AssertedAccount)>>;

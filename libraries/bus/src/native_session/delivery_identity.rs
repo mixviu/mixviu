@@ -3,7 +3,7 @@
 //! broker connection. Local Unix authority lives in `BrokerPrincipal`.
 
 use super::{
-    HexBytes, MAX_PRINCIPAL_BYTES, PRINCIPAL_HEADER, Role, WireError, present_nullable,
+    BrokerPrincipal, HexBytes, MAX_PRINCIPAL_BYTES, PRINCIPAL_HEADER, Role, WireError, present_nullable,
     validate_json,
 };
 use crate::BusMessage;
@@ -16,6 +16,15 @@ pub const DELIVERY_IDENTITY_EXTENSION: &str = "delivery-identity";
 pub const DELIVERY_IDENTITY_VERSION: u8 = 2;
 const MAX_ASSERTION_BYTES: usize = 1024;
 const MAX_VERDICT_BYTES: usize = 1024;
+
+/// The caller on a verified delivery. Remote metadata stays separate from
+/// the kernel-backed principal of a local caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller<'a> {
+    Local(&'a BrokerPrincipal),
+    Remote(&'a DeliveryIdentity),
+    Anonymous,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]

@@ -213,7 +213,10 @@ async fn default_off_preserves_mesh_wire_and_history_bytes() {
     let (mut state, _incoming, _) = policy_mesh_state(listener.local_addr().unwrap()).await;
     state.frame_policy = AdmissionMode::Enforce;
     let config = config::node::NodedConfig::default();
-    assert!(!super::delivery_identity::enabled(&config, AdmissionMode::Enforce, state.frame_policy).unwrap());
+    assert_eq!(
+        super::delivery_identity::configured_mode(&config, AdmissionMode::Enforce, state.frame_policy).unwrap(),
+        AdmissionMode::Off,
+    );
     assert!(state.identity_accounts.is_none());
     state.observe.set_projector(super::history_projection::Projector {
         registry: state.registry.clone(),
@@ -315,6 +318,7 @@ async fn accepted_mesh_strips_client_headers_and_refuses_transit_assertion() {
     };
     let mut state = mesh_delivery_test_state().await;
     state.frame_policy = AdmissionMode::Observe;
+    state.remote_identity_mode = AdmissionMode::Observe;
     let transport = state.peer_context.transport.clone().unwrap();
     let (target, mut delivered) = mpsc::channel(8);
     state.registry.write().await.insert(
