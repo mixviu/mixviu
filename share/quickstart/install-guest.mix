@@ -24,9 +24,10 @@ end
 
 fn guest_install_session($vt,$scale,$render,$version)
   repair_guest_release("",$version)
-  if not run_argv(["id","-u","mix"],{timeout:10}).ok then
-    guest_install_run(["useradd","--create-home","--user-group","--shell","/opt/mix/bin/mix","mix"],30)
+  if run_argv(["getent","passwd","mix"],{timeout:10}).ok then
+    raise("ACCOUNT","The template already has a mix account. Inspect with getent passwd mix inside the CT and recreate from a fresh Arch appliance")
   end
+  guest_install_run(["useradd","--create-home","--user-group","--shell","/opt/mix/bin/mix","mix"],30)
   $render_gid = split(trim(guest_install_run(["getent","group","render"],10)),":")[2]
   $video_gid = split(trim(guest_install_run(["getent","group","video"],10)),":")[2]
   $graphics = unique(concat([to_number($render_gid),to_number($video_gid)],device_gids(["/dev/input/*","/dev/tty0","/dev/tty" .. $vt])))
