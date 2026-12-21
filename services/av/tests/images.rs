@@ -244,6 +244,42 @@ fn svg_convert_writes_one_gif_frame() {
 
 #[cfg(feature = "image-svg")]
 #[test]
+fn svg_convert_accepts_embedded_raster_formats() {
+    use std::fmt::Write as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("in.svg");
+    fs::write(
+        &source,
+        "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8' fill='red'/></svg>",
+    )
+    .unwrap();
+    for (raster, format, extra) in [
+        ("a.png", "png", &[][..]),
+        ("a.jpg", "jpeg", &[][..]),
+        ("a.gif", "gif", &[][..]),
+        ("a.webp", "webp", &[][..]),
+        ("lossless.webp", "webp", &["--lossless"][..]),
+    ] {
+        let mut args = vec!["convert", "in.svg", raster];
+        args.extend_from_slice(extra);
+        ok(&root, &args);
+        let mut svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><image href='data:image/{format},");
+        for byte in fs::read(root.path().join(raster)).unwrap() {
+            write!(svg, "%{byte:02X}").unwrap();
+        }
+        svg.push_str("'/></svg>");
+        fs::write(root.path().join("embedded.svg"), svg).unwrap();
+        ok(&root, &["convert", "embedded.svg", "out.png"]);
+        let [red, green, blue, alpha] = pixel(&root.path().join("out.png"));
+        assert!(red >= 240 && green <= 15 && blue <= 15, "{raster}: {red}, {green}, {blue}");
+        assert_eq!(alpha, 255, "{raster}");
+        fs::remove_file(root.path().join("out.png")).unwrap();
+    }
+}
+
+#[cfg(feature = "image-svg")]
+#[test]
 fn svg_convert_preserves_straight_alpha_and_refuses_text_and_external_hrefs() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("in.svg");

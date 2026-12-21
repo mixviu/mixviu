@@ -110,7 +110,9 @@ fn composite_channel(channel: u8, alpha: u8) -> u8 {
 #[cfg(feature = "image-svg")]
 fn decode_svg(file: std::fs::File, width: usize, height: usize) -> Result<Bgra> {
     let svg = crate::svg::Svg::read(file)?;
-    let mut pixels = svg.render((width as u32, height as u32))?;
+    let (w, h) = svg.size();
+    let (sw, sh) = fit_frame(w as usize, h as usize, width, height);
+    let mut pixels = svg.render((sw as u32, sh as u32))?;
     for p in pixels.chunks_exact_mut(4) {
         p.swap(0, 2);
         let alpha = p[3];
@@ -119,7 +121,7 @@ fn decode_svg(file: std::fs::File, width: usize, height: usize) -> Result<Bgra> 
         }
         p[3] = 255;
     }
-    Ok(Bgra::new(width, height, pixels)?)
+    pad_frame(Bgra::new(sw, sh, pixels)?, width, height)
 }
 
 /// Decode a PNG to BGRA, compositing any transparency onto black.
@@ -205,23 +207,24 @@ fn open_still(base: &Path, relative: &Path, _canvas: (usize, usize)) -> Result<(
         let reader = png_reader(&file)?;
         Ok((reader.info().width, reader.info().height))
     };
-    #[cfg(feature = "image-svg")]
     let svg = relative
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
     #[cfg(feature = "image-svg")]
     let (w, h) = if svg {
-        if file.metadata()?.len() > crate::svg::MAX_BYTES {
-            return Err("SVG input exceeds 1 MiB limit".into());
-        }
         let size = (_canvas.0 as u32, _canvas.1 as u32);
         crate::svg::check_size(size)?;
+        crate::svg::Svg::read(&file)?;
         size
     } else {
         png_size()?
     };
     #[cfg(not(feature = "image-svg"))]
-    let (w, h) = png_size()?;
+    let (w, h) = if svg {
+        return Err("SVG stills require the image-svg build feature".into());
+    } else {
+        png_size()?
+    };
     Ok((
         Input::Still(Arc::new(Still {
             file,
@@ -923,18 +926,29 @@ fn scale_frame(b: Bgra, width: usize, height: usize, stats: &mut ScaleStats) -> 
     if w == width && h == height {
         return Ok(b);
     }
-    let ratio = (width as f64 / w as f64).min(height as f64 / h as f64);
-    let sw = ((w as f64 * ratio).round() as usize).clamp(1, width);
-    let sh = ((h as f64 * ratio).round() as usize).clamp(1, height);
+    let (sw, sh) = fit_frame(w, h, width, height);
     let start = Instant::now();
     let scaled = b.resample(sw, sh)?;
     stats.frames += 1;
     stats.wall_s += start.elapsed().as_secs_f64();
-    Ok(scaled.pad(
+    pad_frame(scaled, width, height)
+}
+fn fit_frame(w: usize, h: usize, width: usize, height: usize) -> (usize, usize) {
+    let ratio = (width as f64 / w as f64).min(height as f64 / h as f64);
+    let sw = ((w as f64 * ratio).round() as usize).clamp(1, width);
+    let sh = ((h as f64 * ratio).round() as usize).clamp(1, height);
+    (sw, sh)
+}
+fn pad_frame(b: Bgra, width: usize, height: usize) -> Result<Bgra> {
+    let (w, h) = (b.width(), b.height());
+    if w == width && h == height {
+        return Ok(b);
+    }
+    Ok(b.pad(
         width,
         height,
-        (width - sw) / 2,
-        (height - sh) / 2,
+        (width - w) / 2,
+        (height - h) / 2,
         [0, 0, 0, 255],
     )?)
 }
@@ -2070,9 +2084,12 @@ mod tests {
     #[test]
     fn svg_still_rasterises_at_timeline_size_once() {
         let root = tempfile::tempdir().unwrap();
+        let svg = include_str!("../tests/fixtures/still.svg");
+        // Keep the 16:9 viewBox while making the intrinsic raster too large.
+        let svg = svg.replace("width=\"160\" height=\"90\" viewBox", "width=\"20000\" height=\"11250\" viewBox");
         std::fs::write(
             root.path().join("a.svg"),
-            include_bytes!("../tests/fixtures/still.svg"),
+            svg,
         )
         .unwrap();
         let mut t = fixture(root.path());

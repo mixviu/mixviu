@@ -173,8 +173,9 @@ Vorbis implementations.
 
 The episode pipeline uses Mix to prepare a JSON timeline and calls `av render`
 to assemble captured VFL frames, PNG or SVG stills and solid colours at 30 fps.
-For example, `{"still":"logo.svg","at_s":0,"duration_s":2}` draws the SVG once at
-the timeline's frame dimensions and reuses the result.
+For example, `{"still":"logo.svg","at_s":0,"duration_s":2}` draws the SVG once,
+centred on the timeline's black canvas with its aspect ratio preserved, and
+reuses the result. PNG stills use the same framing.
 The timeline carries trims, fades, chapters and 48 kHz stereo audio with
 loudness and true-peak targets. `av` renders to WebM or fast-start MP4 and
 returns a JSON receipt. See the [render fixture](tests/mp4.rs) for a complete

@@ -2,4 +2,6 @@
 pub mod render;
 #[cfg(feature = "image-svg")]
 #[doc(hidden)]
-pub mod svg;
+pub use svg_image as svg;
+#[cfg(all(test, feature = "image-svg"))]
+mod svg_tests;
