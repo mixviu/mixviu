@@ -264,8 +264,8 @@ impl Dialog {
             max: tokens.dialog_max_width as f32,
         });
         let compact = ctx.content_rect().width() < 640.0 || ctx.content_rect().height() < 480.0;
-        if compact {
-            let available = (ctx.content_rect().width() - 32.0).max(0.0);
+        let compact_width = compact.then(|| (ctx.content_rect().width() - 32.0).max(0.0));
+        if let Some(available) = compact_width {
             width.max = width.max.min(available);
             width.min = width.min.min(width.max);
         }
@@ -336,9 +336,7 @@ impl Dialog {
                 let title_height = (design::family::style::DIALOG_TITLE_HEIGHT
                     * scale.density as f32)
                     .max(line_height + f32::from(pad));
-                let (_, title_slot) = ui.allocate_space(egui::vec2(0.0, title_height));
                 let region_gap = (tokens.space_md + tokens.space_sm) as f32;
-                ui.add_space(region_gap - ui.spacing().item_spacing.y);
                 // Reserve the title, wrapped footer and modal margins before sizing the body.
                 let footer = if choices.is_empty() {
                     0.0
@@ -348,6 +346,13 @@ impl Dialog {
                 let vertical = title_height + region_gap + footer + f32::from(pad);
                 let body_max =
                     (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0)).max(Vec2::ZERO);
+                if resize.is_none() {
+                    // The modal starts with its previous height. Offer the body's
+                    // full budget so it can grow immediately when its content changes.
+                    ui.set_max_height(vertical + body_max.y);
+                }
+                let (_, title_slot) = ui.allocate_space(egui::vec2(0.0, title_height));
+                ui.add_space(region_gap - ui.spacing().item_spacing.y);
                 let body = |ui: &mut Ui| {
                     let mut font = egui::TextStyle::Body.resolve(ui.style());
                     font.size = design::family::style::DIALOG_BODY_SIZE * scale.text_scale as f32;
@@ -362,7 +367,12 @@ impl Dialog {
                         .min_scrolled_height(0.0)
                         .min_scrolled_width(0.0)
                         .auto_shrink(resize.is_none())
-                        .show(ui, |ui| body(ui, &mut choices))
+                        .show(ui, |ui| {
+                            if let Some(available) = compact_width {
+                                ui.set_max_width(available);
+                            }
+                            body(ui, &mut choices)
+                        })
                         .inner
                 };
                 let inner = match resize {
@@ -379,12 +389,7 @@ impl Dialog {
                             .max_size(max)
                             .show(ui, body)
                     }
-                    None => {
-                        // The modal starts with its previous height. Offer the body's
-                        // full budget so it can grow immediately when its content changes.
-                        ui.set_max_height(vertical + body_max.y);
-                        body(ui)
-                    }
+                    None => body(ui),
                 };
                 if !choices.is_empty() {
                     ui.add_space(region_gap - ui.spacing().item_spacing.y);
