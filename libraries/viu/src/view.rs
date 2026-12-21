@@ -509,7 +509,7 @@ impl SceneView {
         if !evaluated.diagnostics.is_empty() {
             // The detail goes to the log; whoever shows the error (an app's
             // status bar, a Bus reply) gets one readable line, never a Rust
-            // Debug dump (ced status bar, desk7 2026-12-16).
+            // Debug dump (ced status bar, example.com 2026-12-16).
             if self.last_refused.as_ref() == Some(&evaluated.diagnostics) {
                 tracing::debug!("scene model refused again, same diagnostics");
             } else {
