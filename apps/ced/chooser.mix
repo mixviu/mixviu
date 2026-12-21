@@ -8,7 +8,10 @@ fn request($s,$mode,$tab,$args,$caller,$call)
   $dir=$dialogs.dialog_directory($s)
   $path=$tab?.path
   $correlation="ced-"..uuid()
-  $body={mode:$mode,current_folder:$dir,correlation:$correlation}
+  $body={mode:$mode,correlation:$correlation}
+  -- With no file open, let the files service choose: the folder this caller
+  -- last used, else $HOME. ced runs from a service whose cwd is /.
+  if len($s.tabs)>0 and $core.current($s).path!=nil then $body.current_folder=$dir end
   if $mode=="open" then
     $body.title="Open"
     $body.multiple=true
