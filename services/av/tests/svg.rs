@@ -2,10 +2,116 @@
 
 mod common;
 
-#[cfg(feature = "image-avif")]
-use common::png_rgba;
-use common::{ok, pixel, run};
+use common::{ok, pixel, png_rgba, run};
+use serde_json::json;
 use std::fs;
+
+const TEXT_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='96' height='48'>
+    <style>.title { font-family: 'Liberation Sans'; font-size: 20px }</style>
+    <rect width='96' height='48' fill='white'/>
+    <text class='title' x='10' y='30'><tspan>Hello</tspan></text>
+</svg>";
+const LIBERATION: &[u8] = include_bytes!("../../../share/fonts/LiberationSans-Regular.ttf");
+const NOTO: &[u8] = include_bytes!("../../../share/fonts/NotoSans-Regular.ttf");
+
+fn text_inputs(root: &tempfile::TempDir) {
+    fs::write(root.path().join("in.svg"), TEXT_SVG).unwrap();
+    fs::write(root.path().join("liberation.ttf"), LIBERATION).unwrap();
+    fs::write(root.path().join("noto.ttf"), NOTO).unwrap();
+}
+
+fn assert_lettering(root: &tempfile::TempDir, output: &str) {
+    let pixels = png_rgba(&fs::read(root.path().join(output)).unwrap());
+    assert!(pixels[0..3].iter().all(|&c| c > 240));
+    assert!((10..30).any(|y| (10..60).any(|x| pixels[(y * 96 + x) * 4] < 64)));
+}
+
+fn refused(root: &tempfile::TempDir, args: &[&str], expected: &[&str]) {
+    let out = run(root, args);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{args:?}");
+    for reason in expected {
+        assert!(error.contains(reason), "{args:?}: {error}");
+    }
+}
+
+#[test]
+fn svg_convert_outlines_text_with_repeatable_fonts() {
+    let root = tempfile::tempdir().unwrap();
+    text_inputs(&root);
+    ok(&root, &["convert", "in.svg", "out.png", "--font", "noto.ttf", "--font", "liberation.ttf"]);
+    assert_lettering(&root, "out.png");
+    refused(
+        &root,
+        &["convert", "in.svg", "no-font.png"],
+        &["av convert in.svg out.avif --font /path/Inter.ttf"],
+    );
+    let unknown = TEXT_SVG.replace("'Liberation Sans'", "'Missing Family', 'Liberation Sans'");
+    fs::write(root.path().join("in.svg"), unknown).unwrap();
+    refused(
+        &root,
+        &["convert", "in.svg", "unknown.png", "--font", "liberation.ttf", "--font", "noto.ttf"],
+        &["Missing Family", "Loaded families: Liberation Sans, Noto Sans"],
+    );
+}
+
+#[test]
+fn svg_text_refuses_font_and_text_limits() {
+    let root = tempfile::tempdir().unwrap();
+    text_inputs(&root);
+    let convert = ["convert", "in.svg", "out.png"];
+    let mut many_files = convert.to_vec();
+    many_files.extend(["--font", "liberation.ttf"].repeat(9));
+    refused(&root, &many_files, &["8 font files"]);
+
+    let large = fs::File::create(root.path().join("large.ttf")).unwrap();
+    large.set_len(32 * 1024 * 1024 + 1).unwrap();
+    fs::write(root.path().join("bad.ttf"), b"this is not a font").unwrap();
+    for (file, reason) in [
+        ("large.ttf", "32 MiB limit"),
+        ("bad.ttf", "could not parse font"),
+        ("https://example.com/font.ttf", "local file path"),
+        ("data:font/ttf;base64,AAAA", "local file path"),
+    ] {
+        let args = [&convert[..], &["--font", file]].concat();
+        refused(&root, &args, &[reason]);
+    }
+
+    let args = [&convert[..], &["--font", "liberation.ttf"]].concat();
+    for (body, reason) in [
+        ("<tspan/>".repeat(256), "text node limit"),
+        ("a".repeat(4097), "glyph limit"),
+        ("Hi</tspan></text><style>@font-face {font-family: Other;src: local(Other)}</style><text><tspan>".into(), "SVG @font-face is refused"),
+    ] {
+        fs::write(root.path().join("in.svg"), TEXT_SVG.replace("Hello", &body)).unwrap();
+        refused(&root, &args, &[reason]);
+    }
+    assert!(!root.path().join("out.png").exists());
+}
+
+#[test]
+fn svg_render_outlines_text_from_timeline_and_cli_fonts() {
+    let root = tempfile::tempdir().unwrap();
+    text_inputs(&root);
+    let mut timeline = json!({
+        "version": 1, "duration_s": 0.1,
+        "video": {"width": 96, "height": 48, "fps": 30, "segments": [
+            {"still": "in.svg", "fonts": ["liberation.ttf"], "at_s": 0, "duration_s": 0.1}
+        ]},
+        "encode": {"speed": 10, "qp": 60, "tile_cols": 1, "tile_rows": 1,
+            "threads": 1, "chunks": 1, "keyint_s": 1}
+    });
+    let path = root.path().join("timeline.json");
+    fs::write(&path, timeline.to_string()).unwrap();
+    ok(&root, &["render", "timeline.json", "--out", "timeline.webm"]);
+    timeline["video"]["segments"][0].as_object_mut().unwrap().remove("fonts");
+    fs::write(path, timeline.to_string()).unwrap();
+    ok(&root, &["render", "timeline.json", "--out", "cli.webm", "--font", "noto.ttf", "--font", "liberation.ttf"]);
+    for (video, png) in [("timeline.webm", "timeline.png"), ("cli.webm", "cli.png")] {
+        ok(&root, &["frame", video, png, "--at", "0"]);
+        assert_lettering(&root, png);
+    }
+}
 
 #[cfg(feature = "image-avif")]
 #[test]
