@@ -136,7 +136,7 @@ fn execute_direct($s,$id,$params)
   catch $message,$error
     $code=$error.code
     if $id!="appearance.set" and ($code=="FAILED" or ($id=="set" and not contains(["ARGUMENT","DISABLED"],$code))) then $code="REFUSED" end
-    reply(10,json_encode({error_code:$code,message:$message,hint:$error.details.hint ?? $actions.execute_hint($s,$id)}))
+    reply(10,json_encode({error_code:$code,message:$message,hint:($error.details ?? {}).hint ?? $actions.execute_hint($s,$id)}))
   end
   return $s
 end

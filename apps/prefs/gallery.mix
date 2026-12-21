@@ -26,7 +26,7 @@ fn folder($s)
 end
 fn images($s)
   $folder=folder($s)
-  return if $folder==nil then [] else $s.gallery.results[$folder].images ?? [] end
+  return if $folder==nil then [] else ($s.gallery.results[$folder] ?? {}).images ?? [] end
 end
 fn output($s)
   $outputs=$s.live.outputs ?? []
@@ -41,7 +41,8 @@ fn shown_image($s)
   if value_of($s,"wallpaper.slideshow.enabled") then
     $slides=value_of($s,"wallpaper.slideshow.images") ?? []
     $folder=value_of($s,"wallpaper.slideshow.folder")
-    return $slides[0] ?? if $folder!=nil then $s.gallery.results[$folder].images[0] else nil end
+    $scanned=if $folder==nil then [] else ($s.gallery.results[$folder] ?? {}).images ?? [] end
+    return $slides[0] ?? $scanned[0]
   end
   return value_of($s,"wallpaper.image") ?? if value_of($s,"wallpaper.color")==nil then $media.welcome($s.gallery.system) else nil end
 end

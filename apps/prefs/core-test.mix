@@ -180,6 +180,8 @@ try
 
   $mp4=$wall_files.refusal(path_join($wall_tmp,"My clip.mp4"))
   if not contains($mp4.hint.command,"My clip.mp4.av1.webm") or not starts_with($mp4.hint.still,"av frame ") then raise("MP4","Expected copyable conversion and frame hints") end
+  $tiff=$wall_files.refusal(path_join($wall_tmp,"My photo.tiff"))
+  if not contains($tiff.hint.command," -frames:v 1 ") or not contains($tiff.hint.command," && av convert ") then raise("TIFF","Expected a working path to av convert") end
   $wall_state=$c.initial("desktop")
   $wall_state.gallery.system=$bundle
   $wall_state.gallery.personal=$personal

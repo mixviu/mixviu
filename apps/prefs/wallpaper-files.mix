@@ -12,8 +12,18 @@ fn refusal($path)
   $out=shell_quote($path..".av1.webm")
   $frame="av frame "..$in.." "..shell_quote($path..".avif").." --at 0"
   $mp4=$media.extension($path)=="mp4"
-  $reason=if $mp4 then "MP4 video is not a wallpaper format. Use external ffmpeg for AV1/Opus WebM or av frame for a still from a supported MP4." else "Wallpapers use AVIF, JPEG, PNG, WebP or AV1/Opus WebM. av convert accepts supported image inputs. For other video, use external ffmpeg." end
-  $command=if $mp4 then "ffmpeg -i "..$in.." -c:v libaom-av1 -c:a libopus "..$out.." && av probe "..$out.." --json" else "av convert "..$in.." "..shell_quote($path..".avif") end
+  $reason="Wallpapers use AVIF, JPEG, PNG, WebP or AV1/Opus WebM."
+  $target=shell_quote($path..".avif")
+  if $mp4 then
+    $reason="MP4 is not a wallpaper format. Use external ffmpeg for AV1/Opus WebM or av frame for a still from a supported MP4."
+    $command="ffmpeg -i "..$in.." -c:v libaom-av1 -c:a libopus "..$out.." && av probe "..$out.." --json"
+  elif $media.extension($path)=="gif" then
+    $command="av convert "..$in.." "..$target
+  else
+    $reason=$reason.." av does not support this image input extension. Use external ffmpeg first."
+    $png=shell_quote($path..".png")
+    $command="ffmpeg -i "..$in.." -frames:v 1 "..$png.." && av convert "..$png.." "..$target
+  end
   return {message:$reason,hint:{reason:$reason,command:$command,still:if $mp4 then $frame else nil end}}
 end
 
@@ -23,7 +33,7 @@ fn check_media($path)
     $hint=$bad.hint
     $message=$bad.message
     if $hint!=nil then $message=$message.." Try: "..$hint.command end
-    if $hint.still!=nil then $message=$message.." Still: "..$hint.still end
+    if $hint!=nil and $hint.still!=nil then $message=$message.." Still: "..$hint.still end
     raise("WALLPAPER_MEDIA",$message,{hint:$hint})
   end
 end
