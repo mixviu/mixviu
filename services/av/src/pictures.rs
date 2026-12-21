@@ -125,7 +125,11 @@ fn args_without_option(
     for (key, value) in args.options {
         retry.extend([key.into(), value]);
     }
-    retry.extend(args.fonts.into_iter().flat_map(|path| ["--font".into(), path.into_os_string()]));
+    retry.extend(
+        args.fonts
+            .into_iter()
+            .flat_map(|path| ["--font".into(), path.into_os_string()]),
+    );
     retry.extend(args.switches.into_iter().map(OsString::from));
     if retry.is_empty() && index == 0 {
         return vec![OsString::from("--help")];
@@ -203,7 +207,11 @@ impl Args {
             }
         }
         if extension(input).eq_ignore_ascii_case("svg") {
-            argv.extend(self.fonts.iter().flat_map(|path| ["--font".into(), path.as_os_str().to_owned()]));
+            argv.extend(
+                self.fonts
+                    .iter()
+                    .flat_map(|path| ["--font".into(), path.as_os_str().to_owned()]),
+            );
         }
         for name in ["--lossless", "--strip", "--srgb"] {
             if self.has(name) && !omit.contains(&name) {
@@ -300,7 +308,11 @@ fn convert(args: &Args) -> Result<u8> {
         let (input, output) = args.pair()?;
         vec![(input, output.to_owned())]
     };
-    if !args.fonts.is_empty() && !jobs.iter().any(|(input, _)| extension(input).eq_ignore_ascii_case("svg")) {
+    if !args.fonts.is_empty()
+        && !jobs
+            .iter()
+            .any(|(input, _)| extension(input).eq_ignore_ascii_case("svg"))
+    {
         return Err("--font requires SVG input".into());
     }
     #[cfg(feature = "image-svg")]

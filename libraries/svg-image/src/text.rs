@@ -4,8 +4,11 @@ use resvg::usvg::{self, roxmltree};
 use std::{
     collections::{BTreeSet, HashSet},
     fs::File,
-    io::Read,
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    io::{self, Read, Seek},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::OpenOptionsExt,
+    },
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -49,11 +52,13 @@ impl Fonts {
             let error = |reason: &str| format!("SVG font {}: {reason}", path.display());
             if name.split_once(':').is_some_and(|(scheme, _)| {
                 scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-                    && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+                    && scheme
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
             }) {
                 return Err(error("expected a local file path"));
             }
-            let mut file = open(path).map_err(|e| error(&e))?;
+            let file = open(path).map_err(|e| error(&e))?;
             let meta = file.metadata().map_err(|e| error(&e.to_string()))?;
             if !meta.is_file() {
                 return Err(error("expected a regular file"));
@@ -61,8 +66,14 @@ impl Fonts {
             if meta.len() > MAX_FONT_BYTES {
                 return Err(error("file exceeds 32 MiB limit"));
             }
+            // Keep fontdb's later reads on the same bounded, immutable bytes.
+            let (mut file, size) = snapshot_font(file).map_err(|e| error(&e.to_string()))?;
+            if size > MAX_FONT_BYTES {
+                return Err(error("file exceeds 32 MiB limit"));
+            }
             let mut header = [0; 12];
-            file.read_exact(&mut header).map_err(|_| error("could not parse font"))?;
+            file.read_exact(&mut header)
+                .map_err(|_| error("could not parse font"))?;
             let faces = if header.starts_with(b"ttcf") {
                 u32::from_be_bytes(header[8..12].try_into().expect("four bytes"))
             } else {
@@ -79,7 +90,10 @@ impl Fonts {
             }
             files.push(file);
         }
-        Ok(Self { db: Arc::new(db), _files: Arc::new(files) })
+        Ok(Self {
+            db: Arc::new(db),
+            _files: Arc::new(files),
+        })
     }
 
     pub(crate) fn configure<'a>(
@@ -87,28 +101,46 @@ impl Fonts {
         mut options: usvg::Options<'a>,
         error: &'a Mutex<Option<String>>,
     ) -> usvg::Options<'a> {
-        let families: BTreeSet<_> = self.db.faces().flat_map(|face| {
-            face.families.iter().map(|(name, _)| name.clone())
-        }).collect();
+        let families: BTreeSet<_> = self
+            .db
+            .faces()
+            .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
+            .collect();
         let first_face = self.db.faces().next().expect("loaded font face");
         options.font_family = first_face.families[0].0.clone();
         options.fontdb = self.db.clone();
         let select = usvg::FontResolver::default_font_selector();
         options.font_resolver.select_font = Box::new(move |font, db| {
-            let unknown: Vec<_> = font.families().iter().filter_map(|family| {
-                match family {
-                    usvg::FontFamily::Named(name) if !families.contains(name) => Some(name.as_str()),
+            let unknown: Vec<_> = font
+                .families()
+                .iter()
+                .filter_map(|family| match family {
+                    usvg::FontFamily::Named(name) if !families.contains(name) => {
+                        Some(name.as_str())
+                    }
                     _ => None,
-                }
-            }).collect();
-            let id = if unknown.is_empty() { select(font, db) } else { None };
+                })
+                .collect();
+            let id = if unknown.is_empty() {
+                select(font, db)
+            } else {
+                None
+            };
             if id.is_none() {
                 let names = if unknown.is_empty() {
-                    font.families().iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+                    font.families()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 } else {
                     unknown.join(", ")
                 };
-                let loaded = families.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
+                let loaded = families
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 if let Ok(mut slot) = error.lock() {
                     slot.get_or_insert_with(|| {
                         format!("SVG font family {names} is unavailable. Loaded families: {loaded}")
@@ -119,6 +151,26 @@ impl Fonts {
         });
         options
     }
+}
+
+fn snapshot_font(file: File) -> io::Result<(File, u64)> {
+    // SAFETY: the name is a NUL-terminated static C string.
+    let fd = unsafe {
+        libc::memfd_create(c"svg-font".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: memfd_create returned a new owned descriptor.
+    let mut snapshot = unsafe { File::from_raw_fd(fd) };
+    let size = io::copy(&mut file.take(MAX_FONT_BYTES + 1), &mut snapshot)?;
+    let seals = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+    // SAFETY: fd is the live memfd and F_ADD_SEALS takes an integer mask.
+    if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    snapshot.rewind()?;
+    Ok((snapshot, size))
 }
 
 pub(crate) fn validate(doc: &roxmltree::Document<'_>) -> Result<(), String> {
@@ -134,7 +186,8 @@ pub(crate) fn validate(doc: &roxmltree::Document<'_>) -> Result<(), String> {
                 _ => {}
             }
         } else if let Some(source) = node.text() {
-            if node.is_text() && node.parent().is_some_and(|p| p.has_tag_name("style"))
+            if node.is_text()
+                && node.parent().is_some_and(|p| p.has_tag_name("style"))
                 && source.to_ascii_lowercase().contains("@font-face")
             {
                 return Err("SVG @font-face is refused. Supply --font files.".into());
@@ -168,7 +221,11 @@ pub(crate) fn check_glyphs(root: &usvg::Group) -> Result<(), String> {
                 count(child, seen, glyphs)?;
             }
             if let usvg::Node::Text(text) = node {
-                *glyphs += text.layouted().iter().map(|span| span.positioned_glyphs.len()).sum::<usize>();
+                *glyphs += text
+                    .layouted()
+                    .iter()
+                    .map(|span| span.positioned_glyphs.len())
+                    .sum::<usize>();
                 if *glyphs > MAX_GLYPHS {
                     return Err("SVG glyph limit exceeded (shaped text)".into());
                 }

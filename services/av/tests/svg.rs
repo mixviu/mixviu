@@ -39,7 +39,18 @@ fn refused(root: &tempfile::TempDir, args: &[&str], expected: &[&str]) {
 fn svg_convert_outlines_text_with_repeatable_fonts() {
     let root = tempfile::tempdir().unwrap();
     text_inputs(&root);
-    ok(&root, &["convert", "in.svg", "out.png", "--font", "noto.ttf", "--font", "liberation.ttf"]);
+    ok(
+        &root,
+        &[
+            "convert",
+            "in.svg",
+            "out.png",
+            "--font",
+            "noto.ttf",
+            "--font",
+            "liberation.ttf",
+        ],
+    );
     assert_lettering(&root, "out.png");
     refused(
         &root,
@@ -50,8 +61,19 @@ fn svg_convert_outlines_text_with_repeatable_fonts() {
     fs::write(root.path().join("in.svg"), unknown).unwrap();
     refused(
         &root,
-        &["convert", "in.svg", "unknown.png", "--font", "liberation.ttf", "--font", "noto.ttf"],
-        &["Missing Family", "Loaded families: Liberation Sans, Noto Sans"],
+        &[
+            "convert",
+            "in.svg",
+            "unknown.png",
+            "--font",
+            "liberation.ttf",
+            "--font",
+            "noto.ttf",
+        ],
+        &[
+            "Missing Family",
+            "Loaded families: Liberation Sans, Noto Sans",
+        ],
     );
 }
 
@@ -103,10 +125,28 @@ fn svg_render_outlines_text_from_timeline_and_cli_fonts() {
     });
     let path = root.path().join("timeline.json");
     fs::write(&path, timeline.to_string()).unwrap();
-    ok(&root, &["render", "timeline.json", "--out", "timeline.webm"]);
-    timeline["video"]["segments"][0].as_object_mut().unwrap().remove("fonts");
+    ok(
+        &root,
+        &["render", "timeline.json", "--out", "timeline.webm"],
+    );
+    timeline["video"]["segments"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("fonts");
     fs::write(path, timeline.to_string()).unwrap();
-    ok(&root, &["render", "timeline.json", "--out", "cli.webm", "--font", "noto.ttf", "--font", "liberation.ttf"]);
+    ok(
+        &root,
+        &[
+            "render",
+            "timeline.json",
+            "--out",
+            "cli.webm",
+            "--font",
+            "noto.ttf",
+            "--font",
+            "liberation.ttf",
+        ],
+    );
     for (video, png) in [("timeline.webm", "timeline.png"), ("cli.webm", "cli.png")] {
         ok(&root, &["frame", video, png, "--at", "0"]);
         assert_lettering(&root, png);
