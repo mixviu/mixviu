@@ -218,8 +218,8 @@ mod tests {
         // IHDR declares 65535×65535. There is no compressed pixel data.
         let png = "%89PNG%0D%0A%1A%0A%00%00%00%0DIHDR%00%00%FF%FF%00%00%FF%FF%01%00%00%00%00%00%00%00%00";
         assert_eq!(
-            svg_error(&format!("<image href='data:image/png,{png}'/>")),
-            "SVG embedded image over side limit"
+            svg_error(&format!("<image width='0' href='data:image/png,{png}'/>")),
+            "SVG embedded image header exceeds side limit"
         );
     }
 
