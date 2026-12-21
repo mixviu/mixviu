@@ -831,8 +831,11 @@ end
 fn read_session_scale($root,$vt)
   $path = session_env_path($root,$vt)
   if not is_file($path) then return nil end
+  return session_scale(read_file($path))
+end
+fn session_scale($text)
   $scale = nil
-  for $line in lines(read_file($path))
+  for $line in lines($text)
     $row = re_find($line,'^\s*MIX_VIUD_OUTPUT_SCALE\s*=\s*(.*?)\s*$')
     if len($row) != 0 then $scale = normalise_scale(trim($row[0].groups[0],"'\"")) end
   end
@@ -872,11 +875,58 @@ fn headless_compositor_unit($template,$render)
   end
   return $template
 end
+fn session_unit_templates($source,$graphics_groups,$audio_groups,$container)
+  $audio_services = ["pipewire@.service","pipewire-pulse@.service","wireplumber@.service"]
+  $audio_units = $container.audio_units ?? {}
+  $files = {}
+  $target = $source("session@.target")
+  $skips = session_skips()
+  if $container.render != nil then $skips["seatd@%i.service"] = "headless rendering needs no seat" end
+  $wants = session_unit_members($target,"Wants")
+  if len($wants) == 0 then refuse("SESSION_RELEASE","The desktop target has no Wants=. Recheck the release with sha256sum -c SHA256SUMS") end
+  $units = filter($wants,fn($unit)=not has_key($skips,$unit))
+  for $unit in $units
+    if not re_match($unit,'^[a-zA-Z0-9_-]+(@%i)?\.(service|socket|target)$') then
+      refuse("SESSION_RELEASE","Invalid desktop unit " .. $unit .. ". Recheck the release with sha256sum -c SHA256SUMS")
+    end
+    $name = replace($unit,"@%i.","@.")
+    $template = render_session_template($source($name))
+    if contains($template,"@{") then refuse("TEMPLATE","Unresolved paths in " .. $name .. ". Recheck the release with sha256sum -c SHA256SUMS") end
+    if $name == "viud@.service" and $container.render != nil then
+      $template = headless_compositor_unit($template,$container.render)
+      if $container.viud_groups != nil then
+        $template = replace($template,"SupplementaryGroups=render video","SupplementaryGroups=" .. join($container.viud_groups," "))
+      end
+    elif $name == "viud@.service" then
+      $groups = $container.viud_groups ?? unique(concat(["video"],concat($graphics_groups,$audio_groups)))
+      $template = replace($template,"SupplementaryGroups=seat","SupplementaryGroups=" .. join($groups," "))
+    elif $name == "seatd@.service" then
+      $template = replace($template,"seatd -g seat","seatd -g video")
+    elif contains($audio_services,$name) then
+      $groups = $audio_units[$name] ?? $audio_groups
+      if len($groups) != 0 then
+        $template = replace($template,"User=mix\n","User=mix\nSupplementaryGroups=" .. join($groups," ") .. "\n")
+      end
+    elif $name == "portald@.service" then
+      $template = replace($template,"[Unit]\n","[Unit]\nRequires=session-dbus@%i.service\nAfter=session-dbus@%i.service\n")
+    end
+    $files[$name] = $template
+  end
+  $target = re_replace($target,'(?m)^Wants=.*$',"Wants=" .. join($units," "))
+  $upholds = filter(session_unit_members($target,"Upholds"),fn($unit)=contains($units,$unit))
+  $target = re_replace($target,'(?m)^Upholds=.*$',"Upholds=" .. join($upholds," "))
+  -- The shipped viud@ unit requires, orders after and binds to seatd@%i.service.
+  -- A trial needs its app registry, settings and shell to start successfully.
+  $target = replace($target,"[Unit]\n","[Unit]\nRequires=noded@%i.service viud@%i.service settingsd@%i.service apps@%i.service viu-host@%i.service\n")
+  if $container.node != nil and not contains($target,"[Install]") then $target = $target .. "\n[Install]\nWantedBy=multi-user.target\n" end
+  $files["session@.target"] = $target
+  return $files
+end
+
 fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale,$container={})
   mask_guest_gettys($root)
   $session = "/run/mix/session/" .. to_string($vt)
   $audio = $session .. "/audio"
-  $audio_services = ["pipewire@.service","pipewire-pulse@.service","wireplumber@.service"]
   mkdir(guest_path($root,"/etc/mix/session"),{parents:true})
   if $container.node == nil then write_file(guest_path($root,"/etc/hostname"),"mixviu-try\n") end
   write_file(guest_path($root,"/etc/mix/node.conf.mix"),data_encode({node:$container.node ?? "try",mesh:"example.internal",noded:{account:"mix",listen:[],unix_socket:$session .. "/noded/bus.sock"}},true))
@@ -889,42 +939,10 @@ fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale,$container={})
     "DBUS_SESSION_BUS_ADDRESS=unix:path=" .. $session .. "/dbus/bus", "SEATD_SOCK=/run/seatd.sock",
     "PIPEWIRE_RUNTIME_DIR=" .. $audio, "PULSE_SERVER=unix:" .. $audio .. "/pulse-native", ""],"\n")
   write_file(session_env_path($root,$vt),$envtext)
-
-  $target = guest_unit_source($root,"session@.target")
-  $skips = session_skips()
-  if $container.render != nil then $skips["seatd@%i.service"] = "headless rendering needs no seat" end
-  $wants = session_unit_members($target,"Wants")
-  if len($wants) == 0 then refuse("SESSION_RELEASE","The desktop target has no Wants=. Recheck the release with sha256sum -c SHA256SUMS") end
-  $units = filter($wants,fn($unit)=not has_key($skips,$unit))
-  for $unit in $units
-    if not re_match($unit,'^[a-zA-Z0-9_-]+(@%i)?\.(service|socket|target)$') then
-      refuse("SESSION_RELEASE","Invalid desktop unit " .. $unit .. ". Recheck the release with sha256sum -c SHA256SUMS")
-    end
-    $name = replace($unit,"@%i.","@.")
-    $template = render_session_template(guest_unit_source($root,$name))
-    if contains($template,"@{") then refuse("TEMPLATE","Unresolved paths in " .. $name .. ". Recheck the release with sha256sum -c SHA256SUMS") end
-    if $name == "viud@.service" and $container.render != nil then
-      $template = headless_compositor_unit($template,$container.render)
-    elif $name == "viud@.service" then
-      $groups = unique(concat(["video"],concat($graphics_groups,$audio_groups)))
-      $template = replace($template,"SupplementaryGroups=seat","SupplementaryGroups=" .. join($groups," "))
-    elif $name == "seatd@.service" then
-      $template = replace($template,"seatd -g seat","seatd -g video")
-    elif contains($audio_services,$name) and len($audio_groups) != 0 then
-      $template = replace($template,"User=mix\n","User=mix\nSupplementaryGroups=" .. join($audio_groups," ") .. "\n")
-    elif $name == "portald@.service" then
-      $template = replace($template,"[Unit]\n","[Unit]\nRequires=session-dbus@%i.service\nAfter=session-dbus@%i.service\n")
-    end
-    write_file(guest_path($root,"/etc/systemd/system/" .. $name),$template)
+  $files = session_unit_templates(fn($name)=guest_unit_source($root,$name),$graphics_groups,$audio_groups,$container)
+  for $name in keys($files)
+    write_file(guest_path($root,"/etc/systemd/system/" .. $name),$files[$name])
   end
-  $target = re_replace($target,'(?m)^Wants=.*$',"Wants=" .. join($units," "))
-  $upholds = filter(session_unit_members($target,"Upholds"),fn($unit)=contains($units,$unit))
-  $target = re_replace($target,'(?m)^Upholds=.*$',"Upholds=" .. join($upholds," "))
-  -- The shipped viud@ unit requires, orders after and binds to seatd@%i.service.
-  -- A trial needs its app registry, settings and shell to start successfully.
-  $target = replace($target,"[Unit]\n","[Unit]\nRequires=noded@%i.service viud@%i.service settingsd@%i.service apps@%i.service viu-host@%i.service\n")
-  if $container.node != nil and not contains($target,"[Install]") then $target = $target .. "\n[Install]\nWantedBy=multi-user.target\n" end
-  write_file(guest_path($root,"/etc/systemd/system/session@.target"),$target)
 
   mkdir(guest_path($root,"/etc/mix/dbus-1/services"),{parents:true})
   write_file(guest_path($root,"/etc/mix/dbus-1/session.conf"),render_session_template(guest_unit_source($root,"session-dbus.conf")))
