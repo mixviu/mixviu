@@ -35,7 +35,7 @@ To see it running, start with
 [Meet MixViu: a tour of the Solstice Alpha](https://youtu.be/WpbvnX5S3uk),
 a four-minute introduction recorded on the v1.0.0-preview.1 release. The
 [MixViu channel on YouTube](https://www.youtube.com/channel/UCQnAzIaRydbPasYv38OI0KA)
-has more demos and tutorials, and a short Changelog episode each day shows
+has more demos, and a short Changelog episode each day shows
 what changed, with live demos on a real MixViu desktop.
 
 ## The four engines
