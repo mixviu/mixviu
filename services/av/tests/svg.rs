@@ -20,6 +20,69 @@ fn text_inputs(root: &tempfile::TempDir) {
     fs::write(root.path().join("noto.ttf"), NOTO).unwrap();
 }
 
+fn liberation_table_record<'a>(font: &'a mut [u8], tag: &[u8; 4]) -> &'a mut [u8] {
+    let count = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    font[12..12 + 16 * count]
+        .chunks_exact_mut(16)
+        .find(|record| &record[..4] == tag)
+        .unwrap()
+}
+
+#[test]
+fn svg_convert_bounds_gsub_expansion_before_shaping() {
+    let root = tempfile::tempdir().unwrap();
+    text_inputs(&root);
+    let mut font = LIBERATION.to_vec();
+    // Replace the existing GSUB table with one default ccmp lookup, A -> A B.
+    let mut gsub = vec![0, 1, 0, 0, 0, 10, 0, 30, 0, 44];
+    gsub.extend_from_slice(b"\0\x01DFLT\0\x08\0\x04\0\0\0\0\xff\xff\0\x01\0\0");
+    gsub.extend_from_slice(b"\0\x01ccmp\0\x08\0\0\0\x01\0\0");
+    let lookup = [1u16, 4, 2, 0, 1, 8, 1, 8, 1, 14, 1, 1, 36, 2, 36, 37];
+    gsub.extend(lookup.into_iter().flat_map(u16::to_be_bytes));
+    let offset = u32::try_from(font.len()).unwrap();
+    let record = liberation_table_record(&mut font, b"GSUB");
+    record[8..12].copy_from_slice(&offset.to_be_bytes());
+    record[12..16].copy_from_slice(&u32::try_from(gsub.len()).unwrap().to_be_bytes());
+    font.extend(gsub);
+    fs::write(root.path().join("expanded.ttf"), font).unwrap();
+    let args = ["convert", "in.svg", "out.png", "--font", "expanded.ttf"];
+    fs::write(
+        root.path().join("in.svg"),
+        TEXT_SVG.replace("Hello", &"A".repeat(2049)),
+    )
+    .unwrap();
+    refused(&root, &args, &["glyph limit exceeded before shaping"]);
+    assert!(!root.path().join("out.png").exists());
+    fs::write(root.path().join("in.svg"), TEXT_SVG.replace("Hello", "A")).unwrap();
+    ok(&root, &args);
+    ok(&root, &["convert", "in.svg", "plain.png", "--font", "liberation.ttf"]);
+    assert_ne!(
+        fs::read(root.path().join("out.png")).unwrap(),
+        fs::read(root.path().join("plain.png")).unwrap()
+    );
+}
+
+#[test]
+fn svg_convert_refuses_a_font_without_family_records() {
+    let root = tempfile::tempdir().unwrap();
+    text_inputs(&root);
+    let mut font = LIBERATION.to_vec();
+    let record = liberation_table_record(&mut font, b"name");
+    let offset = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
+    let count = u16::from_be_bytes([font[offset + 2], font[offset + 3]]);
+    for name in font[offset + 6..][..12 * usize::from(count)].chunks_exact_mut(12) {
+        if matches!(u16::from_be_bytes([name[6], name[7]]), 1 | 16) {
+            name[6..8].copy_from_slice(&0u16.to_be_bytes());
+        }
+    }
+    fs::write(root.path().join("unnamed.ttf"), font).unwrap();
+    refused(
+        &root,
+        &["convert", "in.svg", "out.png", "--font", "unnamed.ttf"],
+        &["expected 1 face", "fontdb loaded 0"],
+    );
+}
+
 fn assert_lettering(root: &tempfile::TempDir, output: &str) {
     let pixels = png_rgba(&fs::read(root.path().join(output)).unwrap());
     assert!(pixels[0..3].iter().all(|&c| c > 240));
@@ -78,6 +141,41 @@ fn svg_convert_outlines_text_with_repeatable_fonts() {
 }
 
 #[test]
+fn svg_convert_matches_family_ignoring_ascii_case() {
+    let root = tempfile::tempdir().unwrap();
+    text_inputs(&root);
+    fs::write(
+        root.path().join("in.svg"),
+        TEXT_SVG.replace("Liberation Sans", "liberation sans"),
+    )
+    .unwrap();
+    ok(&root, &["convert", "in.svg", "out.png", "--font", "liberation.ttf"]);
+    assert_lettering(&root, "out.png");
+}
+
+#[test]
+fn svg_convert_accepts_colons_in_local_font_paths() {
+    let root = tempfile::tempdir().unwrap();
+    text_inputs(&root);
+    fs::create_dir(root.path().join("fonts")).unwrap();
+    fs::write(root.path().join("fonts/Inter:v2.ttf"), LIBERATION).unwrap();
+    ok(&root, &["convert", "in.svg", "out.png", "--font", "fonts/Inter:v2.ttf"]);
+    assert_lettering(&root, "out.png");
+}
+
+#[test]
+fn svg_font_option_explains_how_to_pass_a_path_starting_with_dashes() {
+    let root = tempfile::tempdir().unwrap();
+    for args in [
+        &["convert", "in.svg", "out.png", "--font", "--local.ttf"][..],
+        &["render", "timeline.json", "--out", "out.webm", "--font", "--local.ttf"],
+        &["render", "timeline.json", "--out", "out.webm", "--font"],
+    ] {
+        refused(&root, args, &["missing value for --font", "./"]);
+    }
+}
+
+#[test]
 fn svg_text_refuses_font_and_text_limits() {
     let root = tempfile::tempdir().unwrap();
     text_inputs(&root);
@@ -133,7 +231,12 @@ fn svg_render_outlines_text_from_timeline_and_cli_fonts() {
         .as_object_mut()
         .unwrap()
         .remove("fonts");
-    fs::write(path, timeline.to_string()).unwrap();
+    fs::write(&path, timeline.to_string()).unwrap();
+    refused(
+        &root,
+        &["render", "timeline.json", "--out", "no-font.webm"],
+        &["av render timeline.json --out out.webm --font /path/Inter.ttf"],
+    );
     ok(
         &root,
         &[
@@ -151,6 +254,29 @@ fn svg_render_outlines_text_from_timeline_and_cli_fonts() {
         ok(&root, &["frame", video, png, "--at", "0"]);
         assert_lettering(&root, png);
     }
+}
+
+#[test]
+fn svg_render_refuses_timeline_font_symlink_outside_the_timeline_dir() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    text_inputs(&root);
+    let target = outside.path().join("outside.ttf");
+    fs::write(&target, LIBERATION).unwrap();
+    std::os::unix::fs::symlink(&target, root.path().join("escape.ttf")).unwrap();
+    let timeline = json!({
+        "version": 1, "duration_s": 0.1,
+        "video": {"width": 96, "height": 48, "fps": 30, "segments": [
+            {"still": "in.svg", "fonts": ["escape.ttf"], "at_s": 0, "duration_s": 0.1}
+        ]}
+    });
+    fs::write(root.path().join("timeline.json"), timeline.to_string()).unwrap();
+    refused(
+        &root,
+        &["render", "timeline.json", "--out", "out.webm"],
+        &["SVG font escape.ttf", "segment_path_escape"],
+    );
+    assert!(!root.path().join("out.webm").exists());
 }
 
 #[cfg(feature = "image-avif")]

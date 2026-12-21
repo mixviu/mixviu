@@ -237,6 +237,15 @@ mod tests {
     use super::Svg;
 
     #[test]
+    fn default_text_refusal_is_consumer_neutral() {
+        let source = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><text>x</text></svg>";
+        assert_eq!(
+            Svg::read(&source[..]).err().unwrap(),
+            "SVG text needs explicit font files"
+        );
+    }
+
+    #[test]
     fn refuses_non_positive_intrinsic_size() {
         for (width, height) in [("0", "0"), ("0", "16"), ("16", "-1"), ("0%", "100%")] {
             let source = format!(
