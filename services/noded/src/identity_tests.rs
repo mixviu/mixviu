@@ -455,7 +455,7 @@ async fn unauthenticated_dialled_frame_cannot_supply_connection_stamp() {
 async fn real_unix_registration_survives_reload_and_tcp_loopback_is_refused() {
     let mut state = mesh_delivery_test_state().await;
     state.frame_policy = AdmissionMode::Observe;
-    state.wg_bound = true;
+    state.mesh_bound = true;
     let root = std::env::temp_dir().join(format!("identity-local-{:032x}", rand::random::<u128>()));
     std::fs::create_dir(&root).unwrap();
     use std::os::unix::fs::PermissionsExt;
