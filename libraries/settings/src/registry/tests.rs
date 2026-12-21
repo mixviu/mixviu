@@ -652,7 +652,10 @@ fn c3_a_slideshow_needs_a_folder_or_item_list() {
     assert_eq!(codes(refused)[0].0, "constraint_failed");
     let items = set(&[
         ("wallpaper.slideshow.enabled", json!(true)),
-        ("wallpaper.slideshow.images", json!(["/srv/a.avif", "/srv/b.WEBM"])),
+        (
+            "wallpaper.slideshow.images",
+            json!(["/srv/a.avif", "/srv/b.WEBM"]),
+        ),
         ("wallpaper.image", json!("/srv/b.WEBM")),
         ("wallpaper.outputs.DP-1.image", json!("/srv/a.avif")),
     ])

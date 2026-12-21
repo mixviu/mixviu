@@ -626,7 +626,10 @@ fn slideshow(b: &mut Builder, show: &BackdropSlideshow) {
             json!(show.interval_s),
             Some("wallpaper.slideshow.interval_s"),
             SNAPPED,
-            format!("interval {}s snapped to {interval}s (nearest allowed, ties up)", show.interval_s),
+            format!(
+                "interval {}s snapped to {interval}s (nearest allowed, ties up)",
+                show.interval_s
+            ),
         );
     }
     b.set("wallpaper.slideshow.interval_s", json!(interval));

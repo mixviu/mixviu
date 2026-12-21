@@ -149,7 +149,10 @@ pub fn check(kind: &Kind, path: &str, value: &Value) -> Result<Value, Diagnostic
                 return Err(error(path, "Expected an absolute path"));
             }
             if images && !directory && !wallpaper_media(given) {
-                return Err(error(path, "Expected an AVIF, PNG, JPEG, WebP or WebM wallpaper"));
+                return Err(error(
+                    path,
+                    "Expected an AVIF, PNG, JPEG, WebP or WebM wallpaper",
+                ));
             }
             Ok(given.into())
         }
