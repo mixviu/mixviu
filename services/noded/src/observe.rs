@@ -72,6 +72,7 @@ impl BodyMode {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Observation<'a> {
+    caller: Option<&'a Value>,
     registration_refusal: Option<&'a crate::noded::RegistrationRefusal>,
     class: TrafficClass,
     pub direction: Direction,
@@ -95,6 +96,7 @@ impl<'a> Observation<'a> {
     ) -> Self {
         Self {
             class: TrafficClass::command(message),
+            caller: None,
             registration_refusal: None,
             direction,
             outcome,
@@ -116,6 +118,7 @@ impl<'a> Observation<'a> {
     ) -> Self {
         Self {
             class: TrafficClass::command(message),
+            caller: None,
             registration_refusal: None,
             direction,
             outcome,
@@ -128,6 +131,11 @@ impl<'a> Observation<'a> {
 
     pub(crate) fn with_peer(mut self, peer: &'a str) -> Self {
         self.peer = Some(peer);
+        self
+    }
+
+    pub(crate) fn with_caller(mut self, caller: Option<&'a Value>) -> Self {
+        self.caller = caller;
         self
     }
 
@@ -183,6 +191,8 @@ struct StartResponse<'a> {
 
 #[derive(Clone, Debug, Serialize)]
 struct EventBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caller: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     registration_refusal: Option<crate::noded::RegistrationRefusal>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -927,6 +937,7 @@ fn projected_metadata_event(
         ),
     };
     EventBody {
+        caller: projected.as_ref().and(observation.caller).cloned(),
         registration_refusal: observation.registration_refusal.cloned(),
         class: projected.as_ref().and_then(|p| {
             if p.unlisted_identity {

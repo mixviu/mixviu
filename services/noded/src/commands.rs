@@ -3,6 +3,7 @@
 use serde::de::{DeserializeSeed, SeqAccess, Visitor};
 use std::collections::{HashMap, HashSet, VecDeque};
 use tokio::time::{Duration, Instant};
+use super::remote_policy::Descriptor;
 
 pub(super) const SET_LIMIT: usize = 64;
 pub(super) const SET_WINDOW: Duration = bus::MANIFEST_SET_WINDOW;
@@ -62,7 +63,23 @@ impl Drop for ConnectionBudget {
 pub(super) const MAX_BODY_BYTES: usize =
     bus::MAX_MANIFEST_NAMES * (bus::MAX_MANIFEST_NAME_BYTES * 6 + 3) + 1;
 
-pub(super) fn decode(body: &str) -> Result<Vec<String>, &'static str> {
+#[derive(Debug, PartialEq, serde::Deserialize)]
+#[serde(untagged)]
+pub(super) enum ManifestEntry {
+    Name(String),
+    Descriptor(Descriptor),
+}
+
+impl ManifestEntry {
+    fn name(&self) -> &str {
+        match self {
+            Self::Name(name) => name,
+            Self::Descriptor(descriptor) => &descriptor.name,
+        }
+    }
+}
+
+pub(super) fn decode(body: &str) -> Result<Vec<ManifestEntry>, &'static str> {
     if body.len() > MAX_BODY_BYTES {
         return Err("21");
     }
@@ -74,14 +91,14 @@ pub(super) fn decode(body: &str) -> Result<Vec<String>, &'static str> {
     let failure = std::cell::Cell::new(DecodeError::Malformed);
     struct Names<'a>(&'a std::cell::Cell<DecodeError>);
     impl<'de> Visitor<'de> for Names<'_> {
-        type Value = Vec<String>;
+        type Value = Vec<ManifestEntry>;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
             f.write_str("command name array")
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut names = Vec::new();
             while names.len() < bus::MAX_MANIFEST_NAMES {
-                match seq.next_element::<String>()? {
+                match seq.next_element::<ManifestEntry>()? {
                     Some(name) => names.push(name),
                     None => return Ok(names),
                 }
@@ -130,6 +147,9 @@ pub(super) const BROKER_CONTROL_VERBS: &[&str] = &[
     "noded.register",
     "noded.deregister",
     "noded.commands.set",
+    "noded.allow.list",
+    "noded.allow.grant",
+    "noded.allow.revoke",
     "noded.history.identities",
     "noded.ping",
     "noded.list",
@@ -177,6 +197,7 @@ pub(super) const DEFAULT_ALLOWLIST: &[&str] = &[
 #[derive(Clone, Default)]
 pub(super) struct Manifest {
     pub names: HashSet<String>,
+    pub descriptors: HashMap<String, Descriptor>,
 }
 
 impl Manifest {
@@ -184,8 +205,8 @@ impl Manifest {
     pub fn replace(&mut self, body: &str) -> &'static str {
         self.replace_decoded(decode(body))
     }
-    pub fn replace_decoded(&mut self, decoded: Result<Vec<String>, &'static str>) -> &'static str {
-        self.names.clear();
+    pub fn replace_decoded(&mut self, decoded: Result<Vec<ManifestEntry>, &'static str>) -> &'static str {
+        *self = Self::default();
         let names = match decoded {
             Ok(names) => names,
             Err(rc) => return rc,
@@ -193,12 +214,22 @@ impl Manifest {
         if let Some(error) = names
             .iter()
             .enumerate()
-            .filter_map(|(index, name)| bus::validate_manifest_name(name, index).err())
+            .filter_map(|(index, entry)| bus::validate_manifest_name(entry.name(), index).err())
             .min()
         {
             return error.rc();
         }
-        self.names.extend(names);
+        for entry in names {
+            self.names.insert(entry.name().to_owned());
+            match entry {
+                ManifestEntry::Name(name) => {
+                    self.descriptors.remove(&name);
+                }
+                ManifestEntry::Descriptor(descriptor) => {
+                    self.descriptors.insert(descriptor.name.clone(), descriptor);
+                }
+            }
+        }
         "0"
     }
 }

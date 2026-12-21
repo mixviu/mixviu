@@ -46,6 +46,8 @@ use crate::protection::TrafficClass;
 
 #[path = "frame_policy.rs"]
 mod frame_policy;
+#[path = "remote_policy.rs"]
+pub(crate) mod remote_policy;
 
 #[path = "commands.rs"]
 mod commands;
@@ -286,6 +288,7 @@ type TapSubscribers = Arc<RwLock<Vec<mpsc::Sender<String>>>>;
 /// response wire before delivering it back. SPEC 18 Phase 2 WS5
 /// uncovered this against concurrent `mix -c` fan-outs.
 struct PendingResponse {
+    remote_verdict: Option<Arc<std::sync::OnceLock<remote_policy::Verdict>>>,
     caller_verified: bool,
     traffic_class: TrafficClass,
     caller_tx: mpsc::Sender<String>,
@@ -352,6 +355,7 @@ impl PendingResponseTable {
             responder_tx,
             TrafficClass::Legacy,
             false,
+            None,
         )
         .await
     }
@@ -365,6 +369,7 @@ impl PendingResponseTable {
         responder_tx: &mpsc::Sender<String>,
         traffic_class: TrafficClass,
         caller_verified: bool,
+        remote_verdict: Option<Arc<std::sync::OnceLock<remote_policy::Verdict>>>,
     ) -> Option<String> {
         let caller_id = msg.get("id")?.to_string();
         // §14 class from the Bus `type` (request/unset → rpc; the table only
@@ -386,6 +391,7 @@ impl PendingResponseTable {
         self.map.write().await.insert(
             broker_id.clone(),
             PendingResponse {
+                remote_verdict,
                 caller_verified,
                 traffic_class,
                 caller_tx: caller_tx.clone(),
@@ -520,6 +526,8 @@ struct AppState {
     native_session_endpoint: Option<PathBuf>,
     broker_epoch: HexBytes<16>,
     principal: Option<BrokerPrincipal>,
+    account: Option<remote_policy::Account>,
+    remote_policy: Arc<remote_policy::Policy>,
     session_admission: SessionAdmission,
     registry: Registry,
     pending_responses: PendingResponses,
@@ -588,6 +596,7 @@ struct PendingMeshObservation {
     canonical_wire: String,
     correlation_id: Option<String>,
     peer: String,
+    caller: Option<serde_json::Value>,
 }
 
 impl PendingMeshObservation {
@@ -600,7 +609,8 @@ impl PendingMeshObservation {
                 &self.canonical_wire,
                 self.correlation_id.as_deref(),
             )
-            .with_peer(&self.peer),
+            .with_peer(&self.peer)
+            .with_caller(self.caller.as_ref()),
         );
     }
 }
@@ -760,6 +770,7 @@ async fn mesh_incoming_loop(
         observe: observe_for_mesh,
         node_name: node_for_mesh,
         frame_policy,
+        remote_policy,
         change_bus,
         ..
     } = state;
@@ -816,6 +827,12 @@ async fn mesh_incoming_loop(
             continue;
         }
         strip_principal(&mut msg);
+        remote_policy::Assertion::take(&mut msg);
+        // This lane carries unsolicited deliveries. Correlated routed calls
+        // use the peer's accepted bridge and its reply table.
+        if remote_policy.mode == AdmissionMode::Enforce && msg.message_type() != Some("event") {
+            continue;
+        }
         if broker_only_session_event(&msg) {
             continue;
         }
@@ -1225,6 +1242,7 @@ async fn serve(
         crate::authority::Posture::Unverified { .. } => (false, 0),
     };
     let mut network = network.unwrap_or_default();
+    let remote_policy = Arc::new(remote_policy::Policy::configured(&network, admission_mode, frame_policy)?);
     network.discovery_domain = crate::discovery::validate_domain(network.discovery_domain)?;
     validate_configured_legacy_listeners(
         network.legacy_transport.unwrap_or_default(),
@@ -1403,6 +1421,8 @@ async fn serve(
         protected_responses: Default::default(),
         broker_epoch: HexBytes(rand::random()),
         principal: None,
+        account: None,
+        remote_policy,
         native_session_endpoint: unix_listener
             .as_ref()
             .map(|(_, guard)| guard.endpoint().to_owned()),
@@ -2723,6 +2743,9 @@ async fn unix_ws_handler(
             return axum::http::StatusCode::FORBIDDEN.into_response();
         }
         state.principal = Some(principal);
+        if state.remote_policy.mode != AdmissionMode::Off {
+            state.account = remote_policy::Account::resolve(*uid);
+        }
     }
     ws.max_message_size(WS_MAX_MESSAGE_BYTES)
         .max_frame_size(bus::WS_MAX_FRAME_BYTES)
@@ -3120,6 +3143,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             }
         }
         strip_principal(&mut bus_msg);
+        bus_msg.headers.retain(|header, _| !header.eq_ignore_ascii_case(remote_policy::VERDICT));
+        if state.peer_context.mesh_peer().is_none() || bus_msg.message_type() == Some("response") {
+            remote_policy::Assertion::take(&mut bus_msg);
+        }
         let response_class = if orphan_reply {
             if state.protected_responses.load(Ordering::Acquire) {
                 TrafficClass::NativeSession
@@ -3402,13 +3429,17 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                     if let Some(request_id) = &pending.caller_request_id {
                         bus_msg.set("request_id", request_id);
                     }
+                    let response_principal = principal.as_ref().filter(|_| pending.caller_verified);
+                    if let Some(verdict) = pending.remote_verdict.as_ref().and_then(|value| value.get()) {
+                        bus_msg.set(remote_policy::VERDICT, &serde_json::to_string(verdict).expect("remote verdict"));
+                    }
                     let wire = canonicalize_correlated_response(
                         &mut bus_msg,
                         &pending.caller_id,
                         service_name.as_deref(),
                         pending.caller_service.as_deref(),
                         broker_origin_from_context(&state.peer_context),
-                        principal.as_ref().filter(|_| pending.caller_verified),
+                        response_principal,
                     );
                     if observe.is_active() {
                         let outcome = match pending.caller_tx.try_send(wire.clone()) {
@@ -3608,6 +3639,32 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         }
         match route {
             Route::LocalNoded => {
+                let assertion = remote_policy::Assertion::take(&mut bus_msg);
+                let command = bus_msg.command_name().unwrap_or("");
+                if state.remote_policy.mode != AdmissionMode::Off
+                    && state.peer_context.mesh_peer().is_some()
+                    && !matches!(command, "noded.register" | "noded.deregister")
+                    && !command.starts_with("noded.allow.")
+                {
+                    let (_fence, _) = fenced_registry_read(&state).await;
+                    if let Some(delivery) = state.remote_policy.evaluate(
+                        &state.peer_context, assertion.as_ref(), "noded", None, None, &bus_msg,
+                        state.broker_epoch, &broker_connection, state.observe.is_active(),
+                    ) {
+                        let outcome = if let Some(refusal) = &delivery.refusal {
+                            send_remote_refusal(&tx, bus_msg.get("id"), refusal, &delivery.verdict);
+                            ObserveOutcome::Rejected
+                        } else {
+                            ObserveOutcome::BrokerHandled
+                        };
+                        state.observe.observe(Observation::canonical(
+                            ObserveDirection::MeshIn, outcome, &bus_msg, bus_msg.get("id"),
+                        ).with_caller((!delivery.caller.is_null()).then_some(&delivery.caller)));
+                        if delivery.refusal.is_some() {
+                            continue;
+                        }
+                    }
+                }
                 // SPEC 13 §9a (2-c-2b) — the register-time enforce gate. Per
                 // register (a connection can re-register / alias), and ONLY
                 // under `enforce`: off/observe never refuse. The gate lives HERE
@@ -3804,6 +3861,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 }
             }
             Route::LocalService(local_service) => {
+                let assertion = remote_policy::Assertion::take(&mut bus_msg);
                 let mesh_connection = bus_msg.get("broker_connection").map(str::to_owned);
                 let mesh_protected = bus_msg.get("broker_protected") == Some("true");
                 let mesh_from = bus_msg
@@ -3827,6 +3885,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 // saw — not the caller's pre-rewrite id, which would
                 // disagree with the response wire the broker emits.
                 let route_result = route_local(
+                    assertion.as_ref(),
                     &state,
                     local_service,
                     &mut bus_msg,
@@ -3918,6 +3977,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                         canonical_wire: bus_msg.to_wire(),
                         correlation_id: bus_msg.get("id").map(ToString::to_string),
                         peer: target.name().to_owned(),
+                        caller: None,
                     })
                 } else {
                     None
@@ -3938,6 +3998,25 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                     continue;
                 }
                 let tx_clone = tx.clone();
+                let request_assertion = if state.remote_policy.mode == AdmissionMode::Off {
+                    None
+                } else {
+                    state.account.as_ref().map(|account| {
+                        remote_policy::Assertion::from_local(account, state.principal.as_ref())
+                    })
+                };
+                if let Some(assertion) = &request_assertion {
+                    bus_msg.set(remote_policy::ASSERTION, &serde_json::to_string(assertion).expect("remote assertion"));
+                }
+                let remote_policy = state.remote_policy.clone();
+                let origin_node = state.node_name.clone();
+                let origin_service = service_name.clone();
+                let local_assurance = if state.principal.as_ref().is_some_and(|p| p.session.is_some()) {
+                    "session-bound"
+                } else {
+                    "local-unix"
+                };
+                let mut pending_observation = pending_observation;
                 let response_peer = peer.name.clone();
                 let response_address = peer.noded_addr().to_string();
                 let response_mode = state.frame_policy;
@@ -3955,7 +4034,14 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                             ) {
                                 return;
                             }
-                            if let Some(observation) = pending_observation.as_ref() {
+                            let verdict = resp.headers.remove(remote_policy::VERDICT)
+                                .and_then(|encoded| serde_json::from_str::<remote_policy::Verdict>(&encoded).ok());
+                            if let Some(observation) = pending_observation.as_mut() {
+                                if let (Some(assertion), Some(verdict)) = (&request_assertion, &verdict) {
+                                    observation.caller = Some(remote_policy.history(
+                                        &origin_node, Some(assertion), origin_service.as_deref(), Some(local_assurance), verdict,
+                                    ));
+                                }
                                 observation.observe_egress(ObserveOutcome::Delivered);
                             }
                             stamp_broker_origin(&mut resp, BrokerOrigin::Mesh);
@@ -4691,6 +4777,24 @@ struct LocalRouteResult {
     outcome: ObserveOutcome,
 }
 
+fn send_remote_refusal(
+    tx: &mpsc::Sender<String>,
+    id: Option<&str>,
+    refusal: &serde_json::Value,
+    verdict: &remote_policy::Verdict,
+) {
+    if let Some(id) = id {
+        let response = BusMessage::new()
+            .with_header("type", "response")
+            .with_header("from", "noded")
+            .with_header("rc", "10")
+            .with_header("id", id)
+            .with_header(remote_policy::VERDICT, &serde_json::to_string(verdict).expect("remote verdict"))
+            .with_body(&refusal.to_string());
+        let _ = tx.try_send(response.to_wire());
+    }
+}
+
 fn session_delivery_error(
     error: &bus::native_session::SessionError,
     verified: bool,
@@ -4746,6 +4850,7 @@ fn unavailable_service_reply(
 
 #[allow(clippy::too_many_arguments)]
 async fn route_local(
+    assertion: Option<&remote_policy::Assertion>,
     state: &AppState,
     service: &str,
     msg: &mut BusMessage,
@@ -4790,6 +4895,7 @@ async fn route_local(
     );
     let scoped_observe = state.observe.for_class(traffic_class);
     let observe = &scoped_observe;
+    let mesh_correlation = observe.is_active().then(|| msg.get("id").map(str::to_owned)).flatten();
     // Sessions are broker-issued client identities and retain mesh forwarding.
     // Only infrastructure identities are forbidden as forwarded callers.
     if admitted_peer.is_some() && mesh_from.is_some_and(is_reserved_infrastructure_name) {
@@ -4819,6 +4925,8 @@ async fn route_local(
         // forwarded wire. `register` is a no-op (returns `None`) for
         // id-less messages — fire-and-forget skips the correlation table
         // entirely.
+        let verdict = (admitted_peer.is_some() && !one_way_event && state.remote_policy.mode != AdmissionMode::Off)
+            .then(|| Arc::new(std::sync::OnceLock::new()));
         let broker_id = pending_responses
             .register_classified(
                 msg,
@@ -4827,8 +4935,10 @@ async fn route_local(
                 &target_tx,
                 traffic_class,
                 state.principal.is_some(),
+                verdict.clone(),
             )
             .await;
+        let mut remote_delivery = None;
         let (traffic_class, attempt) = {
             let (_fence, reg, mut sessions) =
                 fenced_delivery_read(state, service, traffic_class.protected()).await;
@@ -4890,6 +5000,32 @@ async fn route_local(
                     message: "broker principal cannot be encoded".into(),
                     details: Default::default(),
                 })?;
+                if !one_way_event && !state.peer_context.is_local() && state.remote_policy.mode != AdmissionMode::Off {
+                    if admitted_peer.is_none() && state.remote_policy.mode == AdmissionMode::Enforce {
+                        return Err(bus::native_session::SessionError::forbidden());
+                    }
+                    if admitted_peer.is_some() {
+                        remote_delivery = state.remote_policy.evaluate(
+                            &state.peer_context, assertion, service, mesh_from,
+                            reg.get(service).and_then(|entry| {
+                                entry.commands.descriptors.get(msg.command_name().unwrap_or(""))
+                            }),
+                            msg, state.broker_epoch, state.manifest_channel.as_deref().unwrap_or(""),
+                            observe.is_active(),
+                        );
+                    }
+                    if let Some(remote) = &remote_delivery {
+                        if remote.refusal.is_some() {
+                            return Err(bus::native_session::SessionError::forbidden());
+                        }
+                        if let Some(verdict) = &verdict {
+                            let _ = verdict.set(remote.verdict.clone());
+                        }
+                        if let Some(principal) = &remote.principal {
+                            msg.set(bus::native_session::PRINCIPAL_HEADER, principal);
+                        }
+                    }
+                }
                 let wire = msg.to_wire();
                 // Mark before enqueue: a fast recipient may respond immediately.
                 // Failed enqueue may conservatively protect this connection too.
@@ -4906,6 +5042,18 @@ async fn route_local(
         };
         let scoped_observe = state.observe.for_class(traffic_class);
         let observe = &scoped_observe;
+        if let Some(remote) = &remote_delivery {
+            observe.observe(Observation::canonical(
+                ObserveDirection::MeshIn,
+                if attempt.as_ref().is_ok_and(|(_, sent)| sent.is_ok()) {
+                    ObserveOutcome::Delivered
+                } else {
+                    ObserveOutcome::Rejected
+                },
+                msg, mesh_correlation.as_deref(),
+            ).with_peer(admitted_peer.as_deref().unwrap_or(""))
+                .with_caller((!remote.caller.is_null()).then_some(&remote.caller)));
+        }
         let (wire, delivery) = match attempt {
             Ok(delivery) => delivery,
             Err(error) => {
@@ -4913,6 +5061,17 @@ async fn route_local(
                     Some(ref bid) => pending_responses.take(bid).await.map(|p| p.caller_id),
                     None => None,
                 };
+                if let Some(remote) = &remote_delivery
+                    && let Some(refusal) = &remote.refusal
+                {
+                    send_remote_refusal(caller_tx, caller_id.as_deref(), refusal, &remote.verdict);
+                    return LocalRouteResult {
+                        traffic_class,
+                        target_tx: None,
+                        forwarded_wire: None,
+                        outcome: ObserveOutcome::Rejected,
+                    };
+                }
                 let reply = session_delivery_error(
                     &error,
                     state.principal.is_some(),
@@ -5208,6 +5367,15 @@ async fn handle_noded_command(
     };
 
     match command {
+        "noded.allow.list" | "noded.allow.grant" | "noded.allow.revoke" => {
+            let (rc, body) = match state.remote_policy.operator(command, &msg.body, connection) {
+                Ok(body) => ("0", body),
+                Err(error) => ("10", serde_json::json!({"error": error})),
+            };
+            let mut reply = respond(rc);
+            reply.body = body.to_string();
+            let _ = tx.try_send(reply.to_wire());
+        }
         "noded.register" => {
             // Every answer, refusals included, names its command: a mesh
             // link registers without an ID, so the command is how the link
@@ -5477,12 +5645,12 @@ async fn handle_noded_command(
                     {
                         entry.commands.replace_decoded(decoded)
                     } else {
-                        entry.commands.names.clear();
+                        entry.commands = Default::default();
                         "25"
                     }
                 }
                 (Some(entry), None) => {
-                    entry.commands.names.clear();
+                    entry.commands = Default::default();
                     "26"
                 }
                 (None, _) => "26",
@@ -7504,6 +7672,8 @@ pub(crate) mod tests {
             protected_responses: Default::default(),
             broker_epoch: super::HexBytes([1; 16]),
             principal: None,
+            account: None,
+            remote_policy: Default::default(),
             native_session_endpoint: None,
             registry: Arc::new(super::history_projection::HistoryRegistry::new(
                 HashMap::new(),
@@ -9346,7 +9516,7 @@ pub(crate) mod tests {
             },
         );
         let mut request = BusMessage::new().with_header("id", "oversized");
-        let result = super::route_local(
+        let result = super::route_local(None,
             &state,
             "recipient",
             &mut request,
@@ -9369,7 +9539,7 @@ pub(crate) mod tests {
         assert!(!state.delivery_fence.is_poisoned());
         assert!(state.pending_responses.map.read().await.is_empty());
         state.principal = None;
-        let result = super::route_local(
+        let result = super::route_local(None,
             &state,
             "recipient",
             &mut BusMessage::new(),
@@ -9400,7 +9570,7 @@ pub(crate) mod tests {
         let (caller, mut replies) = mpsc::channel(8);
         let mut request = BusMessage::new().with_header("id", "reclassify");
         let pending = state.pending_responses.map.write().await;
-        let route = super::route_local(
+        let route = super::route_local(None,
             &state,
             &name,
             &mut request,
@@ -9458,7 +9628,7 @@ pub(crate) mod tests {
             .with_header("id", "original")
             .with_header("command", "probe.echo");
         let pending_guard = state.pending_responses.map.write().await;
-        let route = super::route_local(
+        let route = super::route_local(None,
             &state,
             "recipient",
             &mut request,
@@ -9748,7 +9918,7 @@ pub(crate) mod tests {
             .with_header("id", "request")
             .with_header("command", "probe.echo")
             .with_header("to", "responder");
-        super::route_local(
+        super::route_local(None,
             &state,
             "responder",
             &mut request,
@@ -9885,7 +10055,7 @@ pub(crate) mod tests {
                 "bad-source" => Some("nested.beta.bus"),
                 _ => Some("desktopctl"),
             };
-            super::route_local(
+            super::route_local(None,
                 &state,
                 "desktop",
                 &mut request,
@@ -9963,7 +10133,7 @@ pub(crate) mod tests {
                 .with_header("id", "protected-mesh")
                 .with_header("command", "probe.echo")
                 .with_body("private payload");
-            let result = super::route_local(
+            let result = super::route_local(None,
                 &state,
                 "recipient",
                 &mut msg,
@@ -10031,7 +10201,7 @@ pub(crate) mod tests {
             "the old authority must permit the stamp before the reload"
         );
         let next_id = state.pending_responses.next_id.load(Ordering::Relaxed);
-        let route = super::route_local(
+        let route = super::route_local(None,
             &state,
             "desktop",
             &mut request,
@@ -10752,7 +10922,7 @@ pub(crate) mod tests {
             let mut request = BusMessage::new()
                 .with_header("id", "request")
                 .with_header("command", "probe");
-            let result = super::route_local(
+            let result = super::route_local(None,
                 &state,
                 "recipient",
                 &mut request,
@@ -10777,7 +10947,7 @@ pub(crate) mod tests {
         // bridge, without becoming a local trusted principal.
         let name = "c1000-aaaaaaaaaaaaaaaaaaaaaa";
         let mut request = BusMessage::new().with_header("command", "probe");
-        let result = super::route_local(
+        let result = super::route_local(None,
             &state,
             "recipient",
             &mut request,

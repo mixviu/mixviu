@@ -31,6 +31,8 @@ use crate::log_props::{LogPropsSnapshot, LogStats};
 #[derive(serde::Deserialize)]
 struct ObserveEvent {
     #[serde(default)]
+    caller: Option<serde_json::Value>,
+    #[serde(default)]
     registration_refusal: Option<crate::noded::RegistrationRefusal>,
     #[serde(default)]
     class: Option<String>,
@@ -925,6 +927,10 @@ impl History {
         });
         if let Some(peer) = event.peer {
             row["peer"] = peer.into();
+        }
+        if let Some(caller) = event.caller {
+            row["caller"] = caller;
+            row["privacy"] = "operator".into();
         }
         if let Some(refusal) = event.registration_refusal {
             row["registration_refusal"] = serde_json::to_value(refusal)?;
