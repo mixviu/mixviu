@@ -414,10 +414,7 @@ pub(crate) fn image_file() -> mix::evaluator::ExtFn {
         {
             return Err(fail("invalid image operation arguments".into()));
         }
-        let image =
-            crate::image_view::decode_surface(std::path::Path::new(source)).ok_or_else(|| {
-                fail("image refused by regular-file/format/byte/pixel budgets".into())
-            })?;
+        let image = crate::image_view::decode_surface(std::path::Path::new(source)).map_err(fail)?;
         if op == "export" {
             let Value::String(destination) = &rest[0] else {
                 return Err(fail("destination must be a path".into()));
@@ -777,20 +774,6 @@ pub(crate) fn thumbnail(stop: Arc<AtomicBool>) -> mix::evaluator::ExtFn {
             {
                 Ok(_) => serde_json::json!({"phase":"ready","path":path}),
                 Err(error) => serde_json::json!({"phase":"failed","message":error}),
-            };
-            return crate::runtime::from_json(value);
-        }
-        if crate::raster_decode::avif_extension(&path) {
-            static MOUNTS: OnceLock<thumbs::mounts::Mounts> = OnceLock::new();
-            let mounts = MOUNTS.get_or_init(thumbs::mounts::Mounts::proc);
-            let value = if stop.load(Ordering::Acquire) {
-                serde_json::json!({"phase":"skipped","message":"cancelled"})
-            } else if !remote && (mounts.is_remote(&path) || !thumbs::generate::is_local(&path)) {
-                serde_json::json!({"phase":"skipped","message":"on a remote filesystem"})
-            } else if path.is_file() {
-                serde_json::json!({"phase":"ready","path":path})
-            } else {
-                serde_json::json!({"phase":"skipped","message":"not a file"})
             };
             return crate::runtime::from_json(value);
         }

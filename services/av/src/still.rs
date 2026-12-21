@@ -451,7 +451,7 @@ fn decode_avif(bytes: &[u8]) -> Result<(Image, u8)> {
         channels,
         samples,
         depth: bits,
-        cicp,
+        mut cicp,
         mut icc,
         exif,
         xmp,
@@ -460,12 +460,6 @@ fn decode_avif(bytes: &[u8]) -> Result<(Image, u8)> {
         ChannelLayout::Rgba
     } else {
         ChannelLayout::Rgb
-    };
-    let mut cicp = Cicp {
-        primaries: cicp.primaries,
-        transfer: cicp.transfer,
-        matrix: cicp.matrix,
-        full_range: cicp.full_range,
     };
     let (sample, pixels) = if cicp.is_hdr() {
         check_buffer(w, h, layout, SampleType::F32)?;

@@ -37,6 +37,42 @@ pub struct Cicp {
     pub full_range: bool,
 }
 
+impl Cicp {
+    pub fn is_hdr(self) -> bool {
+        matches!(self.transfer, 16 | 18)
+    }
+
+    /// Linearise HDR RGB samples relative to the 203 cd/m² reference white.
+    pub fn linear_rgb(self, rgb: [f32; 3]) -> [f32; 3] {
+        const WHITE: f32 = 203.0;
+        if self.transfer == 16 {
+            return rgb.map(|v| pq_eotf(v.clamp(0.0, 1.0)) * (10_000.0 / WHITE));
+        }
+        let scene = rgb.map(|v| hlg_inverse_oetf(v.clamp(0.0, 1.0)));
+        let [r, g, b] = luma_weights(self.primaries);
+        let gain = (r * scene[0] + g * scene[1] + b * scene[2]).max(0.0).powf(0.2);
+        scene.map(|v| v * gain * (1000.0 / WHITE))
+    }
+}
+
+// Transfer functions adapted from craft-libs crates/color/src/lib.rs
+// at 1076f1a27c8b07c367d4f53dac715e18b1a8203a (MIT OR Apache-2.0).
+fn pq_eotf(e: f32) -> f32 {
+    let (m1, m2) = (0.159_301_76_f32, 78.84375_f32);
+    let (c1, c2, c3) = (0.835_937_5_f32, 18.851_563_f32, 18.6875_f32);
+    let p = e.max(0.0).powf(1.0 / m2);
+    ((p - c1).max(0.0) / (c2 - c3 * p)).powf(1.0 / m1)
+}
+
+fn hlg_inverse_oetf(e: f32) -> f32 {
+    let (a, b, c) = (0.178_832_77_f32, 0.284_668_92_f32, 0.559_910_7_f32);
+    if e <= 0.5 {
+        e * e / 3.0
+    } else {
+        (((e - c) / a).exp() + b) / 12.0
+    }
+}
+
 pub fn luma_weights(primaries: u16) -> [f32; 3] {
     match primaries {
         1 | 2 => [0.2126, 0.7152, 0.0722],
@@ -66,10 +102,10 @@ fn check_buffer(width: u32, height: u32, channels: usize) -> Result<()> {
         || height > MAX_SIDE
         || u64::from(width) * u64::from(height) > MAX_PIXELS
     {
-        return Err("image dimensions exceed av's 7680-side or 33-megapixel limit".into());
+        return Err("image dimensions exceed the 7680-side or 33-megapixel limit".into());
     }
     if width as usize * height as usize * channels * size_of::<u16>() > MAX_BYTES {
-        return Err("image exceeds av's 256 MiB allocation limit".into());
+        return Err("image exceeds the 256 MiB allocation limit".into());
     }
     Ok(())
 }
@@ -686,6 +722,7 @@ fn decode_av1(c: &Container, id: u32, max_pixels: u32) -> Result<Pic> {
     }
     let data = c.data(id)?;
     let config = c.av1_config(id);
+    // Containment relies on panic = "unwind" in viu's release and release-fast profiles.
     let p = catch_unwind(AssertUnwindSafe(|| {
         crate::decode_still(config, &data, MAX_SIDE, max_pixels)
     }))

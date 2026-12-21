@@ -3,8 +3,8 @@
 //! Showing file thumbnails: a cached thumbnail (a small PNG a thumbnailer
 //! made, never the user's file) decoded under explicit limits on a
 //! [`Decoder`] thread, ready to upload as a texture. Making thumbnails is
-//! the headless `thumbs` library's part. SVG and AVIF sources also have a
-//! native thumbnail path.
+//! the headless `thumbs` library's part. SVG sources also have a native
+//! thumbnail path.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -20,22 +20,6 @@ const DECODE_MAX_ALLOC: u64 = 32 * 1024 * 1024;
 /// runs under explicit limits. `None` when it is anything but a small,
 /// whole PNG.
 pub fn decode(path: &Path) -> Option<egui::ColorImage> {
-    if crate::raster_decode::avif_extension(path) {
-        let bytes = crate::raster_decode::read_bounded(path).ok()?;
-        let rgba =
-            crate::raster_decode::decode_avif(&bytes, crate::raster_decode::MAX_PIXELS).ok()?;
-        let max = thumbs::Size::XLarge.px();
-        let image = image::DynamicImage::ImageRgba8(rgba);
-        let rgba = if image.width().max(image.height()) > max {
-            image.thumbnail(max, max).into_rgba8()
-        } else {
-            image.into_rgba8()
-        };
-        return Some(egui::ColorImage::from_rgba_unmultiplied(
-            [rgba.width() as usize, rgba.height() as usize],
-            rgba.as_raw(),
-        ));
-    }
     if path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
@@ -76,7 +60,7 @@ pub fn decode(path: &Path) -> Option<egui::ColorImage> {
 
 /// A finished decode: the caller's key, and the image, or `None` when the
 /// cache entry would not decode.
-pub type Decoded<K> = (K, Option<egui::ColorImage>);
+pub type Decoded<K, T = Option<egui::ColorImage>> = (K, T);
 
 /// One request: its identity (unique per decoder), the caller's key, the
 /// cache entry, and the context to repaint.
@@ -99,13 +83,13 @@ struct Shared<K> {
 /// (stepping through a folder never queues a decode per file); one that
 /// shows many asks with [`Decoder::ask`]. Each finished decode repaints the
 /// context it was asked with.
-pub struct Decoder<K> {
+pub struct Decoder<K, T = Option<egui::ColorImage>> {
     shared: Arc<Shared<K>>,
-    tx: mpsc::Sender<(u64, Decoded<K>)>,
-    rx: mpsc::Receiver<(u64, Decoded<K>)>,
+    tx: mpsc::Sender<(u64, Decoded<K, T>)>,
+    rx: mpsc::Receiver<(u64, Decoded<K, T>)>,
     /// The thread's name.
     name: String,
-    decode: fn(&Path) -> Option<egui::ColorImage>,
+    decode: fn(&Path) -> T,
     started: bool,
     thread: Option<std::thread::JoinHandle<()>>,
     /// The next request's identity.
@@ -115,7 +99,7 @@ pub struct Decoder<K> {
     /// the same key) is dropped when it arrives.
     asked: Vec<(K, u64)>,
     /// Decodes arrived and not yet taken.
-    done: Vec<Decoded<K>>,
+    done: Vec<Decoded<K, T>>,
 }
 
 impl<K: Clone + PartialEq + Send + 'static> Decoder<K> {
@@ -123,7 +107,10 @@ impl<K: Clone + PartialEq + Send + 'static> Decoder<K> {
     pub fn new(name: &str) -> Self {
         Self::with_decoder(name, decode)
     }
-    pub fn with_decoder(name: &str, decode: fn(&Path) -> Option<egui::ColorImage>) -> Self {
+}
+
+impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Decoder<K, T> {
+    pub fn with_decoder(name: &str, decode: fn(&Path) -> T) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
             shared: Arc::new(Shared {
@@ -204,14 +191,14 @@ impl<K: Clone + PartialEq + Send + 'static> Decoder<K> {
     }
 
     /// The decode of `key`, once it is done.
-    pub fn take(&mut self, key: &K) -> Option<Option<egui::ColorImage>> {
+    pub fn take(&mut self, key: &K) -> Option<T> {
         self.collect();
         let at = self.done.iter().position(|(k, _)| k == key)?;
         Some(self.done.swap_remove(at).1)
     }
 
     /// Every decode done so far.
-    pub fn drain(&mut self) -> Vec<Decoded<K>> {
+    pub fn drain(&mut self) -> Vec<Decoded<K, T>> {
         self.collect();
         std::mem::take(&mut self.done)
     }
@@ -252,7 +239,7 @@ impl<K: Clone + PartialEq + Send + 'static> Decoder<K> {
     }
 }
 
-impl<K> Drop for Decoder<K> {
+impl<K, T> Drop for Decoder<K, T> {
     fn drop(&mut self) {
         let mut inbox = self.shared.inbox.lock().unwrap_or_else(|e| e.into_inner());
         inbox.closed = true;
@@ -267,10 +254,10 @@ impl<K> Drop for Decoder<K> {
 
 /// The decoder thread: take the next request, decode it, reply, repaint;
 /// stop when the owner is gone.
-fn decode_requests<K>(
+fn decode_requests<K, T>(
     shared: &Shared<K>,
-    tx: &mpsc::Sender<(u64, Decoded<K>)>,
-    decode: fn(&Path) -> Option<egui::ColorImage>,
+    tx: &mpsc::Sender<(u64, Decoded<K, T>)>,
+    decode: fn(&Path) -> T,
 ) {
     loop {
         let (id, key, path, ctx) = {
