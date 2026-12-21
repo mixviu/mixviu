@@ -232,7 +232,7 @@ end
 fn dp_action($s,$contract,$id,$params)
   if type($params)!="map" then raise("INVALID_ARGUMENT","Action params must be a map") end
   for $key in keys($params)
-    if not (contains(["pane","ctrl","shift"],$key) or ($key=="path" and $id=="place.open") or ($key=="name" and contains(["file.new-folder","file.rename"],$id)) or ($key=="from" and $id=="file.rename") or ($key=="confirm" and $id=="file.delete")) then raise("INVALID_ARGUMENT","Unknown action parameter: "..$key) end
+    if not (contains(["pane","ctrl","shift"],$key) or ($key=="path" and contains(["place.open","nav.go"],$id)) or ($key=="name" and contains(["file.new-folder","file.rename"],$id)) or ($key=="from" and $id=="file.rename") or ($key=="confirm" and $id=="file.delete")) then raise("INVALID_ARGUMENT","Unknown action parameter: "..$key) end
   end
   for $key in ["ctrl","shift"] if $params[$key]!=nil and type($params[$key])!="bool" then raise("INVALID_ARGUMENT","Selection modifier must be bool") end end
   $i=$s.active
@@ -267,6 +267,12 @@ fn dp_action($s,$contract,$id,$params)
   elif $id=="nav.back" or $id=="nav.forward" then $s.panes[$i]=$dp.dp_history($p,$id=="nav.back");$s.locations[$i]=$s.panes[$i].path
   elif $id=="nav.parent" then return dp_go($s,$i,$dp.dp_parent($p.path),false)
   elif $id=="nav.home" then return dp_go($s,$i,env("HOME","/"),false)
+  elif $id=="nav.go" then
+    if type($params.path)!="string" or $params.path=="" then raise("INVALID_ARGUMENT","nav.go needs path: an absolute folder path, ~/folder or a file:// URI, for example {id: \"nav.go\", params: {path: \"/home/user/Pictures\"}}") end
+    if not (starts_with($params.path,"/") or starts_with($params.path,"~") or starts_with($params.path,"file://")) then raise("INVALID_ARGUMENT","nav.go path must be absolute, ~/folder or a file:// URI, not "..json_encode($params.path)) end
+    $target=$dp.dp_path($params.path)
+    if $dp.dp_lstat($target)==nil then raise("NOT_FOUND","No such folder: "..$dp.dp_display($target)..". Check the path, or use nav.home for the home folder.") end
+    return dp_go($s,$i,$target,false)
   elif $id=="location.focus" then $s.focus={id:if $i==0 then "left-location" else "right-location" end,selection:[0,len($s.locations[$i])]}
   elif $id=="view.toggle-places" then $s.places_open=not $s.places_open
   elif $id=="view.toggle-properties" then $s.properties_open=not $s.properties_open
