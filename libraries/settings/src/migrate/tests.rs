@@ -759,6 +759,7 @@ fn backdrop_slideshow_of_images_maps_to_the_ordered_list() {
         stored(&m, "wallpaper.slideshow.images"),
         Some(&json!(["/home/user/walls/a.png"]))
     );
+    assert_eq!(stored(&m, "wallpaper.slideshow.source"), Some(&json!("items")));
     assert_eq!(
         stored(&m, "wallpaper.slideshow.enabled"),
         Some(&json!(true))
@@ -771,6 +772,21 @@ fn a_slideshow_with_neither_folder_nor_images_is_refused() {
     let failed = migrate_backdrop(&json!({"schema": 1, "default": {"slideshow": {}}})).unwrap_err();
     assert_eq!(failed.errors.len(), 1);
     assert_eq!(failed.errors[0].path, "backdrop.default.slideshow");
+}
+
+#[test]
+fn an_empty_legacy_slideshow_list_fails_validation() {
+    // An explicitly empty list used to yield a dropped entry. With no source,
+    // the migration report now returns a validation failure.
+    let failed = migrate_backdrop(&json!({
+        "schema": 1,
+        "default": {"slideshow": {"images": []}}
+    }))
+    .unwrap_err();
+    assert_eq!(failed.errors.len(), 1);
+    assert_eq!(failed.errors[0].path, "backdrop.default.slideshow");
+    assert_eq!(failed.errors[0].code, "validation_failed");
+    assert!(failed.report.dropped.is_empty());
 }
 
 #[test]

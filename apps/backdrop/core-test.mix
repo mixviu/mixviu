@@ -54,7 +54,10 @@ try
   if $media.still($video)!=$poster then raise("POSTER","Video sidecar not found") end
 
   $items=[$video,$welcome,$poster]
-  $doc=$c.settings_document({"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.images":$items,"wallpaper.slideshow.folder":$tmp},$tmp)
+  $values={"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.images":$items,"wallpaper.slideshow.folder":$tmp}
+  if $c.settings_document($values,$tmp).default.slideshow.folder!=$tmp then raise("SOURCE","Folder is the default slideshow source") end
+  $values["wallpaper.slideshow.source"]="items"
+  $doc=$c.settings_document($values,$tmp)
   $slides=require("document.mix").document($doc).default.slideshow
   $order=$schedule.schedule($slides.images,$slides.interval_s,false,0)
   if $schedule.current($order)!=$video or $schedule.current($schedule.advance($order,600))!=$welcome then raise("ORDER","Explicit slideshow order was lost") end

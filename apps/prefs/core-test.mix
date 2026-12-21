@@ -162,14 +162,18 @@ try
   if not deep_eq($saved,[path_join($personal,"A.jpg"),path_join($personal,"A-2.jpg"),path_join($personal,"A.jpg")]) then raise("COPY","Expected copy-on-add, suffix and hash dedupe") end
   if read_file($saved[1])!="second" or read_file($clash)!="second" then raise("COPY","Copy changed bytes or source") end
 
-  $old_photo=path_join($bundle,"photos/Photo.jpg")
+  $old_photo=path_join($bundle,"photos/nested/Photo.jpg")
   $gone=path_join($bundle,"photos/Gone.jpg")
   $personal_photo=path_join($personal,"Photo.jpg")
   write_file($personal_photo,"personal photo")
+  mkdir(dirname($old_photo),{parents:true})
+  write_file($old_photo,"bundle photo")
   $missing=path_join($wall_tmp,"missing.jpg")
   $old={"wallpaper.custom_images":[$first,$missing],"wallpaper.image":$first,"wallpaper.outputs.DP-1.image":$old_photo,"wallpaper.outputs.DP-2.image":$gone}
   $adopted=$wall_files.adopt($personal,$bundle,$old)
-  if $adopted.changes["wallpaper.image"]!=$saved[0] or $adopted.changes["wallpaper.outputs.DP-1.image"]!=$personal_photo or $adopted.changes["wallpaper.outputs.DP-2.image"]!=$welcome then raise("ADOPT","Legacy image and both bundle photo branches must be repointed") end
+  $repointed=$adopted.changes["wallpaper.outputs.DP-1.image"]
+  if $adopted.changes["wallpaper.image"]!=$saved[0] or $repointed!=path_join($personal,"Photo-2.jpg") or $adopted.changes["wallpaper.outputs.DP-2.image"]!=$welcome then raise("ADOPT","Nested bundle photos must use hash dedupe and suffix a basename clash") end
+  if read_file($repointed)!="bundle photo" or read_file($personal_photo)!="personal photo" then raise("ADOPT","Adoption changed wallpaper bytes") end
   if not deep_eq($adopted.reset,["wallpaper.custom_images"]) or not deep_eq($adopted.missing,[$missing]) then raise("ADOPT","Expected deprecated key reset and missing file receipt") end
   $before=sort(ls($personal))
   $interrupted=$wall_files.adopt($personal,$bundle,$old)
