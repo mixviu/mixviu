@@ -264,6 +264,9 @@ fn install_execute($cfg,$node,$io)
       $io.lock()
       $current = install_owner($o,$node,$io)
       if $current.marker != $owner.marker then refuse("OWNER","The CT changed during confirmation. Run " .. $status) end
+      -- Known gap: pct destroy takes only an ID, so the recheck above and the
+      -- destroy are two Proxmox calls. The lock excludes other mixit runs; a
+      -- root actor that recreates this ID in between could already destroy it.
       install_command_checked($io.run,["pct","destroy",$o.id,"--force","1"],300,"REMOVE","Run " .. $status)
       $io.forget($o.id)
       $io.say("Removed CT " .. $o.id)
