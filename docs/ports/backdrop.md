@@ -50,8 +50,11 @@ Corrections to the round-one inventory (gold wins):
 
 - Resident and texture budgets are **512 MiB each**, not 256 MiB. Inputs are
   32 MiB, headers at most 16384 per side and 32 Mpx, retained sides at most
-  3840. Backdrop accepts PNG, JPEG, WebP, GIF, SVG and AVIF. AVIF shares
-  the media-av1 pixel budget with `av`.
+  3840. Backdrop accepts PNG, JPEG, WebP, GIF, SVG and AVIF. AVIF has a
+  7680-pixel side limit and a 33 MP cap (33,177,600 pixels). viu ignores
+  embedded AVIF ICC profiles and uses the AVIF container transforms for
+  orientation. Convert HDR or wide-gamut AVIF to sRGB PNG with
+  `av convert input.avif output.png --srgb`.
 - A present fill requires exactly one source; an omitted default is theme.
   An empty fill, colour with fit/fallback, invalid slideshow options and wrong
   types refuse. Four resident sources count static paths once and each
