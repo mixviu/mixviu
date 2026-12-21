@@ -37,7 +37,6 @@ Substitute your own filenames and adjust the timestamps and sizes for your media
 | --- | --- |
 | Inspect a photo | `av probe holiday.jpg` |
 | Convert PNG to AVIF | `av convert harbour.png harbour.avif` |
-| Rasterise an SVG to 4K AVIF | `av convert wallpaper.svg wallpaper.avif --size 3840x2160` |
 | Make a lossless WebP preview and remove EXIF and XMP | `av convert holiday.jpg holiday-preview.webp --lossless --max-size 1920 --strip` |
 | Batch-convert JPEGs to AVIF in sRGB | `av convert holiday.jpg headland.jpg --srgb --strip --to avif --out photos-avif` |
 | Make a slideshow from two pictures | `av slideshow holiday.jpg harbour.png holiday.webm --each 3s --size 1920x1080` |
@@ -60,6 +59,9 @@ SVG conversion uses the document's width and height by default, with the
 viewBox supplying missing dimensions. The default `image-svg` feature enables
 SVG input. Convert text to paths and embed any referenced images before
 rasterising an SVG.
+
+To rasterise a 4K wallpaper, run
+`av convert wallpaper.svg wallpaper.avif --size 3840x2160`.
 
 `av frames` and `av thumbs` publish numbered PNGs in batches of 64, with a
 final batch for any remaining frames. If decoding, encoding or publication
