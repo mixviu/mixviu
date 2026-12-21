@@ -280,6 +280,7 @@ on dopus.execute
     reply(10,json_encode($error));return
   end
   $params=if contains($operations.dp_file_actions,$a.id) then $raw elif $raw.pane==nil then {} else {pane:$raw.pane} end
+  if $a.id=="nav.go" and has_key($raw,"path") then $params.path=$raw.path end
   dp_request({command:"dopus.execute",token:$event.headers["viu-call"],args:{id:$a.id,params:$params}})
 end
 
