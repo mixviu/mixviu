@@ -157,6 +157,8 @@ body. A row with `"passthrough": true` re-emits its stroke instead.
 Bindings are written through to the keymap file. Both local and mesh
 callers can change the keymap; mutations require the broker's origin stamp.
 Key and pointer injection (`input.key`, `input.pointer.*`) is local-only: it
-needs `broker_origin: local`, so a mesh caller is refused with a `hint` field
-naming the alternatives (send it from a Bus client on the desk itself, or use
-the compositor's `comp.input.*` commands on that desk).
+needs `broker_origin: local`, which the broker stamps from the connection
+(callers cannot set it). A mesh or unstamped caller is refused with a `hint`
+whose `command` is the compositor's matching command (`comp.input.key`,
+`comp.input.pointer.*`) for that desk; the other route is to send the same
+`input.*` command from a Bus client on the desk itself.

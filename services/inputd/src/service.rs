@@ -157,18 +157,18 @@ fn guard_injection(cmd: &IncomingCommand, apply: impl FnOnce() -> (u8, String)) 
     }
 }
 
-/// The refusal for a mesh or unstamped injection, with a `hint` naming the
-/// two working alternatives (helpful refusals): send the same command from a
-/// Bus client on the desk itself, or drive the desk through the compositor's
-/// `comp.input.*` commands.
+/// The refusal for a mesh or unstamped injection, with a `hint` (helpful
+/// refusals): `command` is the compositor's matching `comp.input.*` command,
+/// which drives that desk instead; `reason` also names the other route, the
+/// same command sent from a Bus client on the desk itself.
 fn injection_refusal(command: &str) -> (u8, String) {
     (
         10,
         json!({
             "error": "input injection requires a local broker-stamped caller (broker_origin local)",
             "hint": {
-                "reason": "key and pointer injection is local-only: a mesh caller cannot type into another host's desk through inputd",
-                "command": format!("send `{command}` from a Bus client on the desk itself (for example `mix -c 'send(\"input\", \"{command}\", ARGS)'` run there), or drive that desk's compositor with `comp.input.key` / `comp.input.pointer.*`"),
+                "reason": format!("key and pointer injection is local-only: the broker stamps the origin from the connection, so a mesh or unstamped caller cannot inject through inputd. Send `comp.{command}` to that desk's compositor, or send `{command}` from a Bus client on the desk itself"),
+                "command": format!("comp.{command}"),
             },
         })
         .to_string(),
@@ -531,7 +531,7 @@ mod tests {
                 let parsed: serde_json::Value = serde_json::from_str(&reply).unwrap();
                 let hint = &parsed["hint"]["command"];
                 assert!(
-                    hint.as_str().is_some_and(|h| h.contains(name) && h.contains("comp.input.")),
+                    hint.as_str() == Some(format!("comp.{name}").as_str()),
                     "{name} {origin:?}: refusal hint names the command and comp.input.*: {reply}"
                 );
                 assert!(parsed["hint"]["reason"].is_string(), "{reply}");
