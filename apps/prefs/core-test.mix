@@ -243,7 +243,7 @@ try
     catch $message,$error $hint=$error.details.hint end
     if $hint==nil or not contains($hint.command,"My clip.mp4") then raise("MP4","List validation must identify the file and give a command") end
   end
-  $worker=require("wallpaper-job.mix")
+  $worker=require("wallpaper-operation.mix")
   $effect={token:"copy-operation",op:"add"}
   $completion=$worker.perform({op:"add",personal:$personal,paths:[$missing]})
   $wall_state.gallery.last_operation=$wall_gallery.outcome($effect,$completion)

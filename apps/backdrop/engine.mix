@@ -55,7 +55,7 @@ fn advance($state,$keys,$owed,$now)
   $schedules=$state.schedules;$jobs=[]
   for $key in $keys
     $schedules[$key]=$schedule.advance($schedules[$key],$now)
-    push($jobs,{kind:"resolve",key:$key,schedule:$schedules[$key]})
+    push($jobs,{kind:"resolve",key:$key,path:$schedule.current($schedules[$key]),schedule:$schedules[$key]})
   end
   $unchanged=$state.display
   for $key in $keys

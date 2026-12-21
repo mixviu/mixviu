@@ -117,7 +117,7 @@ fn execute_direct($s,$id,$params)
       $pages.check_params($params,keys($actions.direct_args[$id]),keys($actions.direct_args[$id]))
       $value=if $action=="images" then $params.paths elif contains(["remove_image","pick_image"],$action) then $params.path else $params end
       $s=gallery_action($s,$action,$value)
-      publish_prefs($s)
+      if $action!="adopt" or $s.gallery.effect!=nil then publish_prefs($s) end
       $answer={executed:$id,gallery:$gallery.view($s),dialog:$s.ui.dialog}
       if contains(["images","adopt"],$action) then $answer.operation=($s.gallery.effect ?? {}).token end
       reply(0,json_encode($answer))
@@ -718,7 +718,7 @@ on viu.job.completed
       end
     elif $d.rc==0 then
       $wallpaper_only=all(keys($state.inflight_changes),fn($key)=starts_with($key,"wallpaper."))
-      $state.values=merge($state.values,$state.inflight_changes)
+      if $wallpaper_only then $state.values=merge($state.values,$state.inflight_changes) end
       $state.inflight_changes={};$state.dirty=false;$state.status="Write accepted; reading authoritative values"
       $state=refresh_prefs($state,if $wallpaper_only then "wallpaper" else nil end)
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then

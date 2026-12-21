@@ -5,7 +5,7 @@ if len($manifest.files)!=2 then raise("MANIFEST","Expected the two welcome asset
 for $schema in [nil,1,99]
   $refused=false
   try $validator.check_schema({schema:$schema})
-  catch $message $refused=contains($message,"Unsupported wallpaper manifest schema") and contains($message,"expected 2") end
+  catch $message $refused=contains($message,"Unsupported wallpaper manifest schema") and contains($message,"Expected 2") end
   if not $refused then raise("MANIFEST","Expected a helpful refusal for schema "..json_encode($schema)) end
 end
 for $entry in $manifest.files

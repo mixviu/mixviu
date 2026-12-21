@@ -1,27 +1,7 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$files=require("wallpaper-files.mix")
-fn perform($a)
-  try
-    if $a.op=="add" then
-      return {rc:0,body:{paths:$files.copy_items($a.personal,$a.paths)}}
-    elif $a.op=="remove" then
-      $files.remove_item($a.personal,$a.path)
-      return {rc:0,body:{path:$a.path}}
-    elif $a.op=="adopt" then
-      $plan=$files.adopt($a.personal,$a.system,$a.values)
-      $changed=len(keys($plan.changes))+len($plan.reset)>0
-      if $changed then
-        send "settingsd" "settings.apply" body={binding:$a.binding,expected_incarnation:$a.incarnation,expected_revision:$a.revision,operation_id:$a.token,changes:$plan.changes,reset:$plan.reset} timeout=8
-        if $rc!=0 then raise("SETTINGS",($reply ?? {}).message ?? "Wallpaper settings changed. Run Adopt wallpapers again.") end
-      end
-      return {rc:0,body:{changed:$changed,missing:$plan.missing}}
-    end
-  catch $message,$error
-    return {rc:10,body:{message:$message,hint:($error.details ?? {}).hint}}
-  end
-end
+$operation=require("wallpaper-operation.mix")
 on job.run
-  $result=perform($event.args)
+  $result=$operation.perform($event.args)
   reply($result.rc,json_encode($result.body))
 end
