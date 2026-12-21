@@ -108,6 +108,10 @@ CMS responses own their headers. Existing response headers win. Header syntax
 is validated; framing, hop-by-hop, content-encoding and content-range overrides
 are refused. Unknown vhost fields remain forward compatible.
 
+Webd serves static text as UTF-8 on every vhost. Static `text/*` responses
+carry `charset=utf-8` unless their media type already declares a charset.
+Convert legacy-encoded files to UTF-8 or declare their charset in a Mix handler.
+
 Docroot files negotiate adjacent `.br` and `.gz` representations using
 `Accept-Encoding`; no compression runs at request time. Responses vary on
 `accept-encoding`, including identity and conditional responses. Shared assets

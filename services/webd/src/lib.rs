@@ -4643,7 +4643,7 @@ async fn serve_static(
     let path = req.uri().path().to_owned();
     match serve.oneshot(req).await {
         Ok(mut resp) => {
-            static_site::text_types(&path, resp.headers_mut());
+            static_site::set_static_text_charset(&path, resp.headers_mut());
             // Defence-in-depth on every static asset (CSS/JS and the
             // `/img/*` uploaded images): stop the browser second-guessing
             // the declared content-type. Uploads are already MIME-validated
@@ -5526,7 +5526,7 @@ async fn serve_assets(
     let path = req.uri().path().to_owned();
     match serve.oneshot(req).await {
         Ok(mut resp) => {
-            static_site::text_types(&path, resp.headers_mut());
+            static_site::set_static_text_charset(&path, resp.headers_mut());
             // Defence-in-depth: `/assets/*` (the chrome CSS/JS) bypasses serve_static, so
             // add the same `nosniff` here — stop the browser second-guessing the declared
             // content-type. (serve_static's comment claims to cover "CSS/JS"; docs assets

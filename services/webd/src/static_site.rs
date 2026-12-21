@@ -85,30 +85,65 @@ pub(crate) fn apply(response: &mut HeaderMap, defaults: &HeaderMap) {
     }
 }
 
-/// MixViu's own text formats, unknown to the generic MIME guess, which
-/// labels them `application/octet-stream` so browsers download them.
-/// Serve them as UTF-8 plain text instead, so a published script reads in
-/// the browser. Only an octet-stream answer is changed (a precompressed
-/// sibling keeps its `content-encoding`; the type is the original file's).
-pub(crate) fn text_types(path: &str, response: &mut HeaderMap) {
-    let generic = response
-        .get(axum::http::header::CONTENT_TYPE)
-        .is_some_and(|v| {
-            v.as_bytes()
-                .eq_ignore_ascii_case(b"application/octet-stream")
-        });
-    if !generic {
+/// Static text is UTF-8 across all vhosts, including precompressed files.
+/// Convert legacy text to UTF-8 or declare its charset in a Mix handler.
+/// The generic MIME guess leaves `.mix` and `.mx` as octet-stream, so serve
+/// those files as plain text.
+pub(crate) fn set_static_text_charset(path: &str, response: &mut HeaderMap) {
+    let Some(value) = response.get_mut(axum::http::header::CONTENT_TYPE) else {
         return;
+    };
+    if value
+        .as_bytes()
+        .eq_ignore_ascii_case(b"application/octet-stream")
+        && is_mix_source(path)
+    {
+        *value = HeaderValue::from_static("text/plain");
     }
+    let Ok(content_type) = value.to_str() else {
+        return;
+    };
+    // Only semicolons outside quoted parameter values start a new parameter.
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut parts = content_type.split(|ch| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        match ch {
+            '"' => quoted = !quoted,
+            '\\' if quoted => escaped = true,
+            ';' => return !quoted,
+            _ => {}
+        }
+        false
+    });
+    let is_text = parts
+        .next()
+        .and_then(|media_type| media_type.trim().split_once('/'))
+        .is_some_and(|(kind, subtype)| kind.eq_ignore_ascii_case("text") && !subtype.is_empty());
+    if is_text
+        && !parts.any(|param| {
+            param
+                .split_once('=')
+                .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("charset"))
+        })
+        && let Ok(with_charset) = HeaderValue::from_str(&format!("{content_type}; charset=utf-8"))
+    {
+        *value = with_charset;
+    }
+}
+
+fn is_mix_source(path: &str) -> bool {
     // ServeDir resolves the decoded UTF-8 path. Skip malformed escapes.
     let decoded;
     let path = if path.contains('%') {
         let Ok(bytes) = files::chooser::percent_decode(path) else {
-            return;
+            return false;
         };
         decoded = bytes;
         let Ok(path) = std::str::from_utf8(&decoded) else {
-            return;
+            return false;
         };
         path
     } else {
@@ -116,12 +151,7 @@ pub(crate) fn text_types(path: &str, response: &mut HeaderMap) {
     };
     let file = path.rsplit('/').next().unwrap_or("");
     let ext = file.rsplit_once('.').map(|(_, e)| e);
-    if ext.is_some_and(|e| e.eq_ignore_ascii_case("mix") || e.eq_ignore_ascii_case("mx")) {
-        response.insert(
-            axum::http::header::CONTENT_TYPE,
-            HeaderValue::from_static("text/plain; charset=utf-8"),
-        );
-    }
+    ext.is_some_and(|e| e.eq_ignore_ascii_case("mix") || e.eq_ignore_ascii_case("mx"))
 }
 
 pub(crate) fn ensure_vary(headers: &mut HeaderMap, token: &str) {
