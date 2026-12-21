@@ -2134,6 +2134,10 @@ mod tests {
                 "convert text to paths first",
             ),
             (" ".repeat(1024 * 1024 + 1), "SVG input exceeds 1 MiB limit"),
+            (
+                "<svg xmlns='http://www.w3.org/2000/svg' width='0' height='0'/>".into(),
+                "SVG intrinsic width and height must be positive and finite",
+            ),
         ] {
             std::fs::write(&path, source).unwrap();
             let error = t.validate(root.path()).unwrap_err().to_string();

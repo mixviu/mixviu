@@ -168,7 +168,10 @@ impl Svg {
         let tree = usvg::Tree::from_xmltree(&doc, &options);
         drop(options);
         budget.into_inner().map_err(|e| e.to_string())??;
-        let tree = tree.map_err(|e| format!("SVG: {e}"))?;
+        let tree = tree.map_err(|e| match e {
+            usvg::Error::InvalidSize => "SVG intrinsic width and height must be positive and finite".into(),
+            e => format!("SVG: {e}"),
+        })?;
         Ok(Self { tree, has_text })
     }
 
@@ -196,5 +199,23 @@ impl Svg {
             }
         }
         Ok(rgba)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Svg;
+
+    #[test]
+    fn refuses_non_positive_intrinsic_size() {
+        for (width, height) in [("0", "0"), ("0", "16"), ("16", "-1"), ("0%", "100%")] {
+            let source = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='{height}'/>"
+            );
+            let error = Svg::read(source.as_bytes())
+                .err()
+                .expect("non-positive intrinsic size must be refused");
+            assert_eq!(error, "SVG intrinsic width and height must be positive and finite");
+        }
     }
 }
