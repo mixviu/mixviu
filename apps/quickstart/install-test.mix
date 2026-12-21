@@ -1,0 +1,146 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Pure Proxmox policy with fake commands, receipts and confirmation.
+$install_library = true
+include "../../share/quickstart/install-mixviu.mix"
+$install_command = "sudo ./mixit install"
+
+fn expect($ok,$detail)
+  if not $ok then raise("TEST",$detail) end
+end
+
+fn rejected($call,$code,$hint)
+  try
+    $call()
+  catch $message,$error
+    expect($error.code == "QUICKSTART_REFUSAL" and starts_with($message,$code .. ":") and contains($message,$hint),$message)
+    return
+  end
+  raise("TEST","Expected " .. $code .. " refusal")
+end
+
+$parsed = install_parse(["--node","example.org","--id","246","--vt","6","--scale","2.5","--bridge","vmbr4",
+  "--storage","data","--cores","6","--memory","12288","--disk","48","create","--dry-run"])
+expect($parsed.action == "plan" and $parsed.opts.scale == "2.5" and $parsed.opts.id == "246","Create dry run did not parse")
+expect(install_parse([]).action == "create","Default action changed")
+expect(install_parse(["--help"]).opts.help,"Help did not parse")
+rejected(fn()=install_parse(["unknown"]),"USAGE","sudo ./mixit install --help")
+rejected(fn()=install_parse(["--vt","64","--id","246"]),"USAGE","--id 246 --vt 6 plan")
+rejected(fn()=install_parse(["--scale","9","--id","246"]),"SCALE","--id 246 --scale 1 create")
+rejected(fn()=install_parse(["--version","-invalid","--node","example.org"]),"VERSION","--version 1.0.0-preview.1 --node example.org create")
+rejected(fn()=install_parse(["--bridge","wrong,ip=manual","--id","246"]),"USAGE","sudo ./mixit install --id 246 plan")
+rejected(fn()=install_parse(["--release-dir","/home/user/release","--id","246"]),"USAGE","--id 246 create")
+rejected(fn()=install_parse(["remove"]),"ID","sudo pct list")
+
+$fixture = {
+  resources:[], bridges:[{iface:"vmbr4",active:1,type:"bridge"},{iface:"vmbr5",active:0,type:"bridge"}],
+  template:"", description:"", receipt:nil, answer:nil, replace_on_lock:false, events:[], lines:[]
+}
+fn fake_install_run($argv,$timeout)
+  $fixture.events = push($fixture.events,$argv)
+  if $argv[0] == "pvesh" then
+    $path = $argv[2]
+    $value = nil
+    if $path == "/cluster/resources" then $value = $fixture.resources
+    elif $path == "/cluster/nextid" then $value = 247
+    elif $path == "/nodes/example.org/network" then $value = $fixture.bridges
+    elif $path == "/nodes/example.org/storage" then
+      $value = if contains($argv,"rootdir") then [{storage:"data",active:1,avail:80*1073741824}]
+        else [{storage:"templates",active:1}] end
+    elif $path == "/nodes/example.org/lxc/246/config" then $value = {description:$fixture.description}
+    else raise("TEST","Unexpected API call " .. join($argv," ")) end
+    return {ok:true,stdout:json_encode($value)}
+  end
+  if $argv[0] == "pveam" then
+    if $argv[1] == "list" then return {ok:true,stdout:$fixture.template} end
+    if $argv[1] == "available" then
+      return {ok:true,stdout:"system archlinux-base_20260201-1_arm64.tar.zst\nsystem archlinux-base_20260101-1_amd64.tar.zst\nsystem amd64 archlinux-base_20260301-1_amd64.tar.zst"}
+    end
+  end
+  if deep_eq($argv,["pct","status","246"]) then return {ok:true,stdout:"status: running\n"} end
+  if deep_eq($argv,["pct","destroy","246","--force","1"]) then return {ok:true,stdout:""} end
+  raise("TEST","Unexpected command " .. join($argv," "))
+end
+
+fn fake_install_say($line)
+  $fixture.lines = push($fixture.lines,$line)
+  return nil
+end
+fn fake_install_lock()
+  $fixture.events = push($fixture.events,["lock"])
+  if $fixture.replace_on_lock then $fixture.description = "Replacement CT" end
+  return nil
+end
+fn fake_install_forget($id)
+  $fixture.events = push($fixture.events,["forget",$id])
+  return nil
+end
+fn fake_install_create($p)
+  $fixture.events = push($fixture.events,["create",$p.opts.id])
+  return nil
+end
+fn fake_check_local($p)
+  $fixture.events = push($fixture.events,["check-local",$p.opts["release-dir"],$p.opts["trust-file"]])
+  return nil
+end
+fn fake_owner($id)
+  return $fixture.receipt
+end
+fn fake_confirm()
+  return $fixture.answer
+end
+$io = {
+  run:fn($argv,$timeout)=fake_install_run($argv,$timeout),say:fn($l)=fake_install_say($l),
+  devices:fn($opts)={render:"/dev/dri/renderD129",back:2},check_local:fn($p)=fake_check_local($p),
+  lock:fn()=fake_install_lock(),forget:fn($id)=fake_install_forget($id),create:fn($p)=fake_install_create($p),
+  receipt:fn($id)=fake_owner($id),confirm:fn()=fake_confirm()
+}
+
+install_execute($parsed,"example.org",$io)
+$plan = join($fixture.lines,"\n")
+expect(contains($plan,"Create CT 246 on example.org (KMS on VT6, privileged") and contains($plan,"scale 2.5"),"KMS plan lost VT or scale")
+expect(contains($plan,"48 GiB on data") and contains($plan,"Network vmbr4") and contains($plan,"12288 MiB"),"Plan lost supplied resources")
+expect(contains($plan,"templates:vztmpl/archlinux-base_20260301-1_amd64.tar.zst (download)"),"Plan did not choose the newest amd64 template")
+expect(contains($plan,"Dry run: no changes made") and not any($fixture.events,fn($e)=contains(["lock","create","pct"],$e[0])),"Plan used a mutation path")
+$fixture.template = "VOLID SIZE\ntemplates:vztmpl/archlinux-base_20260101-1_amd64.tar.zst 1024"
+$local_args = ["--release-dir","/home/user/release set","--trust-file","/home/user/allowed_signers"]
+$p = install_plan(install_parse(["plan"]).opts,"example.org",$io)
+expect(not $p.download and $p.opts.id == "247" and $p.template == "archlinux-base_20260101-1_amd64.tar.zst","Cached template or cluster ID lost")
+expect(contains(join(install_plan_lines($p),"\n"),"headless, unprivileged"),"Missing headless plan")
+install_execute(install_parse(concat($local_args,["plan"])),"example.org",$io)
+expect(any($fixture.events,fn($e)=deep_eq($e,["check-local","/home/user/release set","/home/user/allowed_signers"])),"Local plan did not request verification")
+
+rejected(fn()=install_execute($parsed,"other.example.org",$io),"NODE","--node example.org --id 246 --vt 6 --scale 2.5 --bridge vmbr4 --storage data --cores 6 --memory 12288 --disk 48 plan on example.org")
+rejected(fn()=install_execute(install_parse(["--id","246","--bridge","vmbr5","plan"]),"example.org",$io),"BRIDGE","--node example.org --id 246 --bridge vmbr4 plan")
+rejected(fn()=install_execute(install_parse(["--id","246","--storage","other","plan"]),"example.org",$io),"STORAGE","--storage data plan")
+rejected(fn()=install_execute(install_parse(["--id","246","--scale","2.5"]),"example.org",$io),"CONFIRM","--id 246 --scale 2.5 --bridge vmbr4 --storage data create --yes")
+install_execute(install_parse(["--yes","create"]),"example.org",$io)
+expect(any($fixture.events,fn($e)=deep_eq($e,["create","247"])),"Confirmed create did not pass the selected ID")
+
+$fixture.resources = [{vmid:246,node:"example.org",type:"qemu"}]
+rejected(fn()=install_execute(install_parse(["--id","246","plan"]),"example.org",$io),"ID","--node example.org plan")
+$remove = install_parse(["--id","246","remove"])
+rejected(fn()=install_execute($remove,"example.org",$io),"OWNER","sudo pct config 246")
+$marker = "mixviu-install-v1 11111111-1111-4111-8111-111111111111"
+$fixture.receipt = {id:"246",node:"example.org",marker:$marker,phase:"packages installed"}
+rejected(fn()=install_execute($remove,"example.org",$io),"OWNER","sudo pvesh get /cluster/resources --type vm")
+$fixture.resources[0].type = "lxc"
+$fixture.description = "A different CT"
+rejected(fn()=install_execute($remove,"example.org",$io),"OWNER","sudo pct config 246")
+$fixture.description = $marker
+install_execute(install_parse(["--id","246","status"]),"example.org",$io)
+expect(contains(join($fixture.lines,"\n"),"checkpoint packages installed\nstatus: running"),"Status did not show the receipt checkpoint")
+rejected(fn()=install_execute($remove,"example.org",$io),"CONFIRM","sudo ./mixit install --id 246 remove --yes")
+install_execute(install_parse(["--id","246","--dry-run","--yes","remove"]),"example.org",$io)
+expect(not any($fixture.events,fn($e)=contains($e,"destroy")),"Unconfirmed remove destroyed a guest")
+$fixture.replace_on_lock = true
+rejected(fn()=install_execute(install_parse(["--id","246","--yes","remove"]),"example.org",$io),"OWNER","sudo pct config 246")
+expect(not any($fixture.events,fn($e)=contains($e,"destroy")),"Remove destroyed a CT replaced during confirmation")
+$fixture.replace_on_lock = false
+$fixture.description = $marker
+install_execute(install_parse(["--id","246","--yes","remove"]),"example.org",$io)
+expect(any($fixture.events,fn($e)=deep_eq($e,["pct","destroy","246","--force","1"])) and any($fixture.events,fn($e)=deep_eq($e,["forget","246"])),"Confirmed remove did not destroy exactly the owned CT")
+
+$root = dirname(dirname(dirname(realpath(script_path()))))
+$unit = headless_compositor_unit(read_file($root .. "/engines/viud/units/viud@.service"),"/dev/dri/renderD129")
+expect(contains($unit,"--headless --render-node /dev/dri/renderD129") and not contains($unit,"seatd@%i.service") and not contains($unit,"TTYPath"),"Headless unit still expects a physical seat")
+print("mixit install pure tests PASS")

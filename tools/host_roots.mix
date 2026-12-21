@@ -40,12 +40,12 @@ fn quickstart_host_text($text)
       '    {path:"/var/lib/mix",mode:0o700},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},' .. "\n" ..
       '    {path:"/var/lib/mix/portald",mode:0o700},{path:"/etc/mix/settingsd",mode:0o700},',
     '  for $pair in [["prefix","/opt/mix"],["run","/run/mix"],["var","/var/lib/mix"],["etc","/etc/mix"],["share","/opt/mix/share"],["lib","/opt/mix/lib"]]',
-    'fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale)' .. "\n" ..
+    'fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale,$container={})' .. "\n" ..
       '  mask_guest_gettys($root)' .. "\n" ..
       '  $session = "/run/mix/session/" .. to_string($vt)',
     $guest_env,
     '  $runtime = ["d /run/mix 0755 root root -","d /run/mix/session 0755 root root -"]',
-    '  inside($p.root,["runuser","-u","mix","--","env","MIX_ETC=/etc/mix","/opt/mix/bin/settingsd","seed","--instance","mixviu-try","--allow-create"])',
+    '  return ["runuser","-u","mix","--","env","MIX_ETC=/etc/mix","/opt/mix/bin/settingsd","seed","--instance",$instance,"--allow-create"]',
     -- Fixture paths and the expected property in the readiness self-test.
     '  $env = read_file($p.root .. "/etc/mix/session/3.env")',
     '  symlink("/state",$p.root .. "/var/lib/mix")',

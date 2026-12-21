@@ -3,6 +3,10 @@
 if which("ssh-keygen") == nil then raise("TEST","ssh-keygen is required for the signed release fixture") end
 print(run_argv_must(["mix","tools/release_static.mix"],{timeout:7200,stdout:"inherit",stderr:"inherit"}))
 $static = realpath("target/release/mixit")
+for $file in ["share/quickstart/install-mixviu.mix","share/quickstart/install-guest.mix","apps/quickstart/install-test.mix"]
+  print(run_argv_must([$static,"lint",$file],{timeout:10}))
+end
+print(run_argv_must([$static,"apps/quickstart/install-test.mix"],{timeout:5,stdout:"inherit",stderr:"inherit"}))
 for $file in ["share/quickstart/try-mixviu.mix","apps/quickstart/policy-test.mix","tools/try_check.mix","tools/try_download_size.mix","tools/release_static.mix","tools/release_deps.mix","tools/release_stage.mix","tools/release_stage_check.mix","tools/release_stage_test.mix","tools/install.mix","tools/bundle_units.mix",
   "engines/viud/scripts/desktop_scenes.mix","engines/viud/scripts/lib/desktop_scenes.mix","engines/viud/scripts/lib/scenes.mix","engines/viud/tests/desktop-scenes.mix",
   "engines/viud/scripts/desktop_ready.mix","engines/viud/scripts/lib/desktop_readiness.mix","engines/viud/tests/desktop-readiness.mix"]

@@ -1,10 +1,17 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version-flag: script
--- lint: globals quickstart_exe quickstart_allowed_signers
+-- lint: globals quickstart_exe quickstart_allowed_signers quickstart_library
 -- Try MixViu on a spare VT of an x86_64 systemd Wayland desktop.
 -- Host: one Arch machine, one nspawn file, one unit drop-in and a state
 -- directory. No host packages, user files, boot services or firewall changes.
 -- Downloaded files must pass the signed release checks before running this.
+
+$library = false
+try
+  $library = $quickstart_library
+catch $message,$error
+  if $error.code != "NAME_UNDEFINED" then raise($error.code,$message) end
+end
 
 $bootstrap_exe = nil
 $bootstrap_key = nil
@@ -740,9 +747,15 @@ fn session_journal($machine,$vt)
 end
 
 fn desktop_probe($machine,$vt,$query)
-  return $query(["systemd-run","-M",$machine,"--quiet","--wait","--pipe","--collect","--property=User=mix",
+  $argv = if $machine == nil then ["systemd-run"] else ["systemd-run","-M",$machine] end
+  $name = if $machine == nil then "install-readiness-" else "try-readiness-" end
+  return $query(concat($argv,["--quiet","--wait","--pipe","--collect","--property=User=mix",
     "--property=RuntimeMaxSec=45s","--property=EnvironmentFile=/etc/mix/session/" .. to_string($vt) .. ".env",
-    "/opt/mix/bin/mix","--serve","/opt/mix/share/viud/scripts/desktop_ready.mix","--name","try-readiness-" .. substr(uuid(),0,8)])
+    "/opt/mix/bin/mix","--serve","/opt/mix/share/viud/scripts/desktop_ready.mix","--name",$name .. substr(uuid(),0,8)]))
+end
+
+fn settings_seed_argv($instance)
+  return ["runuser","-u","mix","--","env","MIX_ETC=/etc/mix","/opt/mix/bin/settingsd","seed","--instance",$instance,"--allow-create"]
 end
 
 fn desktop_probe_error($r,$machine,$vt)
@@ -841,14 +854,32 @@ fn rewrite_session_scale($root,$vt,$scale)
   end
   write_atomic($path,$env,{durability:"full",mode:stat($path).perm})
 end
-fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale)
+fn headless_compositor_unit($template,$render)
+  $changes = [
+    ["Requires=seatd@%i.service\n",""],
+    ["After=noded@%i.service noded.service seatd@%i.service","After=noded@%i.service noded.service"],
+    ["BindsTo=seatd@%i.service\n",""],
+    ["SupplementaryGroups=seat","SupplementaryGroups=render video"],
+    ["LIBSEAT_BACKEND=seatd ",""],
+    ["Environment=MIX_VT=%i\n",""],
+    ["viud kms-live ","viud --headless --render-node " .. $render .. " --size 1920x1080 "],
+    ["TTYPath=/dev/tty%i\n",""],["StandardInput=tty","StandardInput=null"],
+    ["TTYReset=yes\n",""],["TTYVHangup=yes\n",""]
+  ]
+  for $pair in $changes
+    if not contains($template,$pair[0]) then refuse("SESSION_RELEASE","Unexpected headless compositor template. Check the release with sha256sum -c SHA256SUMS") end
+    $template = replace($template,$pair[0],$pair[1])
+  end
+  return $template
+end
+fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale,$container={})
   mask_guest_gettys($root)
   $session = "/run/mix/session/" .. to_string($vt)
   $audio = $session .. "/audio"
   $audio_services = ["pipewire@.service","pipewire-pulse@.service","wireplumber@.service"]
   mkdir(guest_path($root,"/etc/mix/session"),{parents:true})
-  write_file(guest_path($root,"/etc/hostname"),"mixviu-try\n")
-  write_file(guest_path($root,"/etc/mix/node.conf.mix"),data_encode({node:"try",mesh:"example.internal",noded:{account:"mix",listen:[],unix_socket:$session .. "/noded/bus.sock"}},true))
+  if $container.node == nil then write_file(guest_path($root,"/etc/hostname"),"mixviu-try\n") end
+  write_file(guest_path($root,"/etc/mix/node.conf.mix"),data_encode({node:$container.node ?? "try",mesh:"example.internal",noded:{account:"mix",listen:[],unix_socket:$session .. "/noded/bus.sock"}},true))
   $envtext = join(["PATH=/opt/mix/bin:/usr/bin", "HOME=" .. $GUEST_HOME, "MIX_PREFIX=/opt/mix", "MIX_ETC=/etc/mix", "MIX_VAR=/var/lib/mix", "MIX_RUN=" .. $session,
     "MIX_SHARE=/opt/mix/share", "MIX_NODE_CONFIG=/etc/mix/node.conf.mix", "MIX_NODED_URL=unix://" .. $session .. "/noded/bus.sock",
     "XDG_RUNTIME_DIR=" .. $session .. "/desktop", "XDG_SESSION_TYPE=wayland", "XDG_CURRENT_DESKTOP=MixViu",
@@ -861,6 +892,7 @@ fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale)
 
   $target = guest_unit_source($root,"session@.target")
   $skips = session_skips()
+  if $container.render != nil then $skips["seatd@%i.service"] = "headless rendering needs no seat" end
   $wants = session_unit_members($target,"Wants")
   if len($wants) == 0 then refuse("SESSION_RELEASE","The desktop target has no Wants=. Recheck the release with sha256sum -c SHA256SUMS") end
   $units = filter($wants,fn($unit)=not has_key($skips,$unit))
@@ -871,7 +903,9 @@ fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale)
     $name = replace($unit,"@%i.","@.")
     $template = render_session_template(guest_unit_source($root,$name))
     if contains($template,"@{") then refuse("TEMPLATE","Unresolved paths in " .. $name .. ". Recheck the release with sha256sum -c SHA256SUMS") end
-    if $name == "viud@.service" then
+    if $name == "viud@.service" and $container.render != nil then
+      $template = headless_compositor_unit($template,$container.render)
+    elif $name == "viud@.service" then
       $groups = unique(concat(["video"],concat($graphics_groups,$audio_groups)))
       $template = replace($template,"SupplementaryGroups=seat","SupplementaryGroups=" .. join($groups," "))
     elif $name == "seatd@.service" then
@@ -889,6 +923,7 @@ fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale)
   -- The shipped viud@ unit requires, orders after and binds to seatd@%i.service.
   -- A trial needs its app registry, settings and shell to start successfully.
   $target = replace($target,"[Unit]\n","[Unit]\nRequires=noded@%i.service viud@%i.service settingsd@%i.service apps@%i.service viu-host@%i.service\n")
+  if $container.node != nil and not contains($target,"[Install]") then $target = $target .. "\n[Install]\nWantedBy=multi-user.target\n" end
   write_file(guest_path($root,"/etc/systemd/system/session@.target"),$target)
 
   mkdir(guest_path($root,"/etc/mix/dbus-1/services"),{parents:true})
@@ -1303,6 +1338,7 @@ end
 
 -- The public command prints expected refusals once on stderr. Unexpected
 -- faults retain Mix's error reporting so they can be diagnosed.
+if not $library then
 $start_paths = nil
 try
   -- 2. A test invocation touches only a supplied disposable root, and never
@@ -1744,7 +1780,7 @@ try
   prepare_session_dirs($p.root,$vt,$session_uid,$session_gid)
   -- Same first-install seed as a desk. Automatic settingsd startup validates
   -- the existing profile and never creates a replacement.
-  inside($p.root,["runuser","-u","mix","--","env","MIX_ETC=/etc/mix","/opt/mix/bin/settingsd","seed","--instance","mixviu-try","--allow-create"])
+  inside($p.root,settings_seed_argv("mixviu-try"))
   $saved = progress($p,"start")
   $saved.device_groups = $groups
   $saved.device_membership = true
@@ -1777,4 +1813,5 @@ catch $message,$error
     exit(1)
   end
   raise($error.code,$message)
+end
 end

@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Appended to the shared quickstart functions. Runs inside the new Arch CT.
+-- lint: ignore-file MIX-E1102
+
+fn guest_install_run($argv,$timeout)
+  return run_argv_must($argv,{timeout:$timeout})
+end
+
+fn guest_install_packages($driver)
+  guest_install_run(["pacman-key","--init"],300)
+  guest_install_run(["pacman-key","--populate","archlinux"],300)
+  guest_install_run(["pacman","-Sy","--noconfirm","--disable-sandbox","archlinux-keyring"],600)
+  $packages = ["base","dbus","seatd","mesa","libinput","libxkbcommon","xkeyboard-config","pixman","libdisplay-info",
+    "libpulse","libxcb","wayland","pipewire","pipewire-pulse","wireplumber","openssh","curl","zstd","ttf-dejavu",
+    "ca-certificates","wl-clipboard","gtk3","alsa-lib"]
+  if $driver == "amdgpu" then push($packages,"vulkan-radeon") end
+  if contains(["i915","xe"],$driver) then push($packages,"vulkan-intel") end
+  print(guest_install_run(concat(["pacman","-Syu","--noconfirm","--needed","--disable-sandbox"],$packages),2400))
+  -- logind reads these settings at boot. Write them before the device reboot.
+  mkdir("/etc/systemd/logind.conf.d",{parents:true})
+  write_file("/etc/systemd/logind.conf.d/50-mixviu.conf","[Login]\nNAutoVTs=0\nReserveVT=0\n")
+  mask_guest_units("",["getty.target","getty@.service","autovt@.service","console-getty.service","container-getty@.service"])
+end
+
+fn guest_install_session($vt,$scale,$render,$version)
+  repair_guest_release("",$version)
+  if not run_argv(["id","-u","mix"],{timeout:10}).ok then
+    guest_install_run(["useradd","--create-home","--user-group","--shell","/opt/mix/bin/mix","mix"],30)
+  end
+  $render_gid = split(trim(guest_install_run(["getent","group","render"],10)),":")[2]
+  $video_gid = split(trim(guest_install_run(["getent","group","video"],10)),":")[2]
+  $graphics = unique(concat([to_number($render_gid),to_number($video_gid)],device_gids(["/dev/input/*","/dev/tty0","/dev/tty" .. $vt])))
+  $audio = device_gids(["/dev/snd/*"])
+  $groups = ensure_device_groups("",concat($graphics,$audio),
+    fn($name,$gid)=guest_install_run(["groupadd","--gid",$gid,$name],30))
+  ensure_device_membership($groups,fn()=re_split(trim(guest_install_run(["id","-G","mix"],10)),'\s+'),
+    fn($names)=guest_install_run(["usermod","--append","--groups",join($names,","),"mix"],30))
+  $params = {node:hostname(),render:if $render == "" then nil else $render end}
+  render_units("",$vt,map($graphics,fn($gid)=$groups[to_string($gid)]),map($audio,fn($gid)=$groups[to_string($gid)]),$scale,$params)
+  if $render == "" then
+    write_file("/etc/systemd/system/run-udev.mount","[Unit]\nDescription=Host udev database\n[Mount]\nWhat=/dev/host-udev\nWhere=/run/udev\nType=none\nOptions=bind,ro\n")
+    $drop = "/etc/systemd/system/viud@.service.d"
+    mkdir($drop,{parents:true})
+    write_file($drop .. "/udev.conf","[Unit]\nRequires=run-udev.mount\nAfter=run-udev.mount\n")
+  end
+  $uid = to_number(trim(guest_install_run(["id","-u","mix"],10)))
+  $gid = to_number(trim(guest_install_run(["id","-g","mix"],10)))
+  prepare_session_dirs("",$vt,$uid,$gid)
+  guest_install_run(settings_seed_argv(hostname()),120)
+  guest_install_run(["systemctl","daemon-reload"],30)
+  guest_install_run(["systemctl","enable","--now","session@" .. $vt .. ".target"],180)
+  $probe = desktop_probe(nil,$vt,fn($argv)=run_argv($argv,{timeout:50}))
+  if not desktop_probe_ready($probe) then
+    raise("DESKTOP",trim($probe.stdout .. "\n" .. $probe.stderr) .. ". Inspect with journalctl -b -u viud@" .. $vt .. ".service --no-pager inside the CT")
+  end
+  print(trim($probe.stdout))
+end
+
+$virt = run_argv(["systemd-detect-virt","--container"],{timeout:10})
+if not $virt.ok or trim($virt.stdout) != "lxc" then
+  raise("HOST","The guest setup requires an LXC container. Start on the Proxmox node with sudo ./mixit install --help")
+end
+$guest_args = args()
+if $guest_args[0] == "packages" then
+  guest_install_packages($guest_args[1])
+elif $guest_args[0] == "session" then
+  guest_install_session($guest_args[1],$guest_args[2],$guest_args[3],$guest_args[4])
+else
+  raise("USAGE","Run the Proxmox host entry with sudo ./mixit install --help")
+end
