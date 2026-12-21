@@ -1170,8 +1170,8 @@ pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Picture> {
     decode_impl(bytes, max_pixels, None)
 }
 
-/// Decode after checking the primary image's declared CICP. An nclx property
-/// takes precedence over AV1 sequence headers, matching colour reconstruction.
+/// Decode after checking the primary image's declared CICP and all colour grid
+/// tiles. Each item's own nclx takes precedence over its AV1 sequence headers.
 pub fn decode_with_colour_check(
     bytes: &[u8],
     max_pixels: u64,
@@ -1212,7 +1212,7 @@ fn decode_impl(
     let colour_check = match (colour_check, c.nclx(id)) {
         (Some(check), Some(cicp)) => {
             check(cicp)?;
-            None
+            (c.item_type(id) == Some(*b"grid")).then_some(check)
         }
         (Some(check), None) if c.item_type(id) == Some(*b"av01") => {
             check_item_colour(&c, id, check)?;
@@ -1269,12 +1269,17 @@ fn decode_impl(
 mod tests {
     use super::*;
 
-    #[test]
-    fn avif_refuses_sequence_header_colour_before_pixel_decode() {
+    fn solid_with_pq_header() -> Vec<u8> {
         let mut bytes = include_bytes!("../tests/fixtures/solid.avif").to_vec();
         // Change the sequence header's transfer from sRGB (13) to PQ (16).
         assert_eq!(&bytes[251..253], &[0x43, 0x41]);
         bytes[251..253].copy_from_slice(&[0x44, 0x01]);
+        bytes
+    }
+
+    #[test]
+    fn avif_refuses_sequence_header_colour_before_pixel_decode() {
+        let bytes = solid_with_pq_header();
         assert_eq!(decode(&bytes, MAX_PIXELS).unwrap().cicp.transfer, 16);
         AV1_DECODE_CALLS.with(|calls| calls.set(0));
         let error = decode_with_colour_check(&bytes, MAX_PIXELS, &|cicp| {
@@ -1287,6 +1292,79 @@ mod tests {
         .unwrap();
         assert_eq!(error.to_string(), "HDR refused");
         assert_eq!(AV1_DECODE_CALLS.with(std::cell::Cell::get), 0);
+    }
+
+    fn grid_with_pq_tile(pq_nclx: bool) -> Vec<u8> {
+        fn bmff_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let size = (8 + payload.len() as u32).to_be_bytes();
+            [size.as_slice(), kind, payload].concat()
+        }
+
+        let solid = tile_payload();
+        let pq = solid_with_pq_header();
+        let pq_item = parse(&pq).unwrap();
+        let pq_payload = pq_item.data(pq_item.primary).unwrap();
+        let second_tile = if pq_nclx { &solid } else { &pq_payload };
+        let grid_header = [0, 0, 0, 1, 0, 32, 0, 16];
+
+        // Item IDs 1–3 are the grid, the sRGB tile and the PQ tile.
+        let mut iinf = vec![0, 0, 0, 0, 0, 3];
+        for (id, kind) in [(1, b"grid"), (2, b"av01"), (3, b"av01")] {
+            let info = [&[2, 0, 0, 0, 0, id, 0, 0], kind.as_slice(), &[0]].concat();
+            iinf.extend(bmff_box(b"infe", &info));
+        }
+        let mut idat = Vec::new();
+        let mut iloc = vec![1, 0, 0, 0, 0x22, 0, 0, 3];
+        for (id, data) in [(1, grid_header.as_slice()), (2, solid.as_slice()), (3, second_tile)] {
+            iloc.extend([0, id, 0, 1, 0, 0, 0, 1]);
+            iloc.extend((idat.len() as u16).to_be_bytes());
+            iloc.extend((data.len() as u16).to_be_bytes());
+            idat.extend_from_slice(data);
+        }
+
+        let props = [
+            bmff_box(b"ispe", &[0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 16]),
+            bmff_box(b"colr", b"nclx\0\x01\0\x0d\0\x01\0"),
+            bmff_box(b"colr", b"nclx\0\x01\0\x10\0\x01\0"),
+        ];
+        let mut ipma = vec![0, 0, 0, 0, 0, 0, 0, 3, 0, 1, 1, 2, 0, 2, 1, 1, 0, 3];
+        ipma.extend(if pq_nclx { [2, 1, 3].as_slice() } else { &[1, 1] });
+        let iprp = [bmff_box(b"ipco", &props.concat()), bmff_box(b"ipma", &ipma)].concat();
+        let mut iref = vec![0; 4];
+        iref.extend(bmff_box(b"dimg", &[0, 1, 0, 2, 0, 2, 0, 3]));
+        let meta = [
+            vec![0; 4],
+            bmff_box(b"pitm", &[0, 0, 0, 0, 0, 1]),
+            bmff_box(b"iinf", &iinf),
+            bmff_box(b"iloc", &iloc),
+            bmff_box(b"iref", &iref),
+            bmff_box(b"iprp", &iprp),
+            bmff_box(b"idat", &idat),
+        ];
+        [bmff_box(b"ftyp", b"avif\0\0\0\0avif"), bmff_box(b"meta", &meta.concat())].concat()
+    }
+
+    #[test]
+    fn grid_with_srgb_nclx_refuses_pq_tile_before_pixel_decode() {
+        let refusal = "viu cannot display PQ HDR AVIF. To convert to an sRGB PNG, run `av convert input.avif output.png --srgb`.";
+        for pq_nclx in [true, false] {
+            let bytes = grid_with_pq_tile(pq_nclx);
+            AV1_DECODE_CALLS.with(|calls| calls.set(0));
+            let error = decode_with_colour_check(&bytes, MAX_PIXELS, &|cicp| {
+                if cicp.transfer == 16 {
+                    return Err(refusal.into());
+                }
+                Ok(())
+            })
+            .err()
+            .unwrap();
+            assert_eq!(error.to_string(), refusal, "tile has nclx: {pq_nclx}");
+            assert_eq!(
+                AV1_DECODE_CALLS.with(std::cell::Cell::get),
+                0,
+                "tile has nclx: {pq_nclx}"
+            );
+        }
     }
 
     fn render_grid(

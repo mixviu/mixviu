@@ -53,8 +53,9 @@ Corrections to the round-one inventory (gold wins):
   3840. Backdrop accepts PNG, JPEG, WebP, GIF, SVG and AVIF. AVIF has a
   7680-pixel side limit and a 33 MP cap (33,177,600 pixels). viu ignores
   embedded AVIF ICC profiles and uses the AVIF container transforms for
-  orientation. It displays BT.709 transfer (CICP 1) as sRGB. To display PQ
-  HDR, HLG HDR or wide-gamut AVIF, convert to an sRGB PNG with
+  orientation. It displays BT.709 transfer (CICP 1) and unspecified transfer
+  or primaries (CICP 2) as sRGB. To display PQ HDR, HLG HDR or wide-gamut AVIF,
+  convert to an sRGB PNG with
   `av convert input.avif output.png --srgb`.
 - A present fill requires exactly one source; an omitted default is theme.
   An empty fill, colour with fit/fallback, invalid slideshow options and wrong
