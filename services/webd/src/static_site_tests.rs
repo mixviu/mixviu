@@ -725,6 +725,55 @@ async fn static_site_tls_alpn_serves_h2_and_http1() {
 }
 
 #[tokio::test]
+async fn static_site_serves_text_files_as_utf8() {
+    let td = TempDir::new().unwrap();
+    let node = static_site_node(&td, None);
+    let root = node.vhosts.load().primaries[0].state.www_dir.clone();
+    let app = build_router(node);
+    let content = "Text — UTF-8\n".as_bytes();
+    for (file, content_type) in [
+        ("example.txt", "text/plain; charset=utf-8"),
+        ("example.md", "text/markdown; charset=utf-8"),
+        ("example.css", "text/css; charset=utf-8"),
+        ("example.js", "text/javascript; charset=utf-8"),
+        ("example.html", "text/html; charset=utf-8"),
+    ] {
+        std::fs::write(root.join(file), content).unwrap();
+        let response = app
+            .clone()
+            .oneshot(req("site-a.example", &format!("/{file}")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{file}");
+        assert_eq!(response.headers()["content-type"], content_type, "{file}");
+        assert_eq!(body_bytes(response).await, content, "{file}");
+    }
+}
+
+#[tokio::test]
+async fn static_site_serves_precompressed_text_as_utf8() {
+    let td = TempDir::new().unwrap();
+    let node = static_site_node(&td, None);
+    let root = node.vhosts.load().primaries[0].state.www_dir.clone();
+    std::fs::write(root.join("example.txt"), "Text — UTF-8\n").unwrap();
+    let app = build_router(node);
+
+    for (suffix, encoding) in [("br", "br"), ("gz", "gzip")] {
+        // ServeDir forwards the sibling's bytes as stored.
+        std::fs::write(root.join(format!("example.txt.{suffix}")), encoding).unwrap();
+        let mut request = req("site-a.example", "/example.txt");
+        request
+            .headers_mut()
+            .insert("accept-encoding", encoding.parse().unwrap());
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{encoding}");
+        assert_eq!(response.headers()["content-encoding"], encoding);
+        assert_eq!(response.headers()["content-type"], "text/plain; charset=utf-8");
+        assert_eq!(body_bytes(response).await, encoding.as_bytes());
+    }
+}
+
+#[tokio::test]
 async fn static_site_serves_mix_sources_as_utf8_text() {
     let td = TempDir::new().unwrap();
     let node = static_site_node(&td, None);
@@ -796,23 +845,27 @@ async fn static_site_serves_percent_encoded_mix_extensions_as_utf8_text() {
 }
 
 #[tokio::test]
-async fn static_site_serves_mix_assets_as_utf8_text() {
+async fn static_site_serves_docs_assets_as_utf8_text() {
     let td = TempDir::new().unwrap();
     let node = static_site_node(&td, None);
     let assets = td.path().join("docs/assets");
     std::fs::create_dir_all(&assets).unwrap();
-    std::fs::write(assets.join("shot.mix"), b"print(1)\n").unwrap();
-    let response = build_router(node)
-        .oneshot(req("site-a.example", "/assets/shot.mix"))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers()["content-type"],
-        "text/plain; charset=utf-8"
-    );
-    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
-    assert_eq!(body_bytes(response).await, b"print(1)\n");
+    let app = build_router(node);
+    for (file, content, content_type) in [
+        ("shot.mix", "print(1)\n", "text/plain; charset=utf-8"),
+        ("site.css", "/* — */\n", "text/css; charset=utf-8"),
+    ] {
+        std::fs::write(assets.join(file), content).unwrap();
+        let response = app
+            .clone()
+            .oneshot(req("site-a.example", &format!("/assets/{file}")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{file}");
+        assert_eq!(response.headers()["content-type"], content_type, "{file}");
+        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(body_bytes(response).await, content.as_bytes(), "{file}");
+    }
 }
 
 #[test]
@@ -831,20 +884,36 @@ fn static_site_text_types_only_rewrites_generic_mix_answers() {
         ("/a.mix/readme", "application/octet-stream"),
         ("/a/mix", "application/octet-stream"),
         ("/a/x.mixer", "application/octet-stream"),
+        ("/a/blob.bin", "application/octet-stream"),
         ("/a%ZZ/x.mix", "application/octet-stream"),
         ("/a/x.mix%", "application/octet-stream"),
     ] {
         let mut h = octet();
-        static_site::text_types(path, &mut h);
+        static_site::set_static_text_charset(path, &mut h);
         assert_eq!(h["content-type"], want, "{path}");
     }
-    // A type the guess already knows is left alone.
-    let mut h = HeaderMap::new();
-    h.insert("content-type", "text/html; charset=utf-8".parse().unwrap());
-    static_site::text_types("/x.mix", &mut h);
-    assert_eq!(h["content-type"], "text/html; charset=utf-8");
     // No content-type (a 404) gets none.
     let mut h = HeaderMap::new();
-    static_site::text_types("/x.mix", &mut h);
+    static_site::set_static_text_charset("/x.mix", &mut h);
     assert!(h.get("content-type").is_none());
+}
+
+#[test]
+fn static_site_charset_preserves_media_type_and_parameters() {
+    for (content_type, want) in [
+        ("text/plain; charset=iso-8859-1", "text/plain; charset=iso-8859-1"),
+        ("Text/Plain; CHARSET=\"ISO-8859-1\"", "Text/Plain; CHARSET=\"ISO-8859-1\""),
+        ("text/html; charset=utf-8", "text/html; charset=utf-8"),
+        ("image/svg+xml", "image/svg+xml"),
+        ("application/json", "application/json"),
+        (
+            r#"Text/Plain; note="quote\"; charset=example""#,
+            r#"Text/Plain; note="quote\"; charset=example"; charset=utf-8"#,
+        ),
+    ] {
+        let mut h = HeaderMap::new();
+        h.insert("content-type", content_type.parse().unwrap());
+        static_site::set_static_text_charset("/x.mix", &mut h);
+        assert_eq!(h["content-type"], want, "{content_type}");
+    }
 }
