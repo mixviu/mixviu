@@ -748,6 +748,39 @@ mod tests {
     }
 
     #[test]
+    fn a_long_body_line_wraps_at_the_dialog_width() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let sentence = "This sentence is long enough to wrap. ".repeat(12);
+        for frame in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let dialog = Dialog::new(Id::unique("long-line"), "Confirm")
+                        .buttons(choices())
+                        .show(ui.ctx(), |ui| {
+                            ui.label(sentence.as_str());
+                        });
+                    if frame == 2 {
+                        // The short body's dialog is 458 wide (dialog_max_width
+                        // plus padding); a long line wraps inside that width.
+                        assert!(
+                            dialog.rect.width() <= 458.0,
+                            "dialog is {} wide",
+                            dialog.rect.width()
+                        );
+                        assert!(dialog.rect.height() > 144.0);
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn footer_and_hit_targets_fit_a_dialog_narrower_than_one_button() {
         let ctx = Context::default();
         let mut rects = Vec::new();
