@@ -2,15 +2,20 @@
 //! The bounded, self-contained SVG profile used by viu and av.
 
 mod raster;
-#[cfg(feature = "text")]
+#[cfg(all(feature = "text", not(target_os = "linux")))]
+compile_error!("svg-image's text feature requires Linux");
+#[cfg(all(feature = "text", target_os = "linux"))]
+mod shaping;
+#[cfg(all(feature = "text", target_os = "linux"))]
 mod text;
-#[cfg(feature = "text")]
+#[cfg(all(feature = "text", target_os = "linux"))]
 pub use text::{Fonts, MAX_FONT_FILES};
 
 use resvg::{tiny_skia, usvg, usvg::roxmltree};
 use std::{io::Read, sync::Mutex};
 
 pub const MAX_BYTES: usize = 1024 * 1024;
+pub const TEXT_NEEDS_FONTS: &str = "SVG text needs explicit font files";
 pub const MAX_NODES: usize = 4096;
 const MAX_DEPTH: usize = 128;
 pub const MAX_PIXELS: u64 = 8 * 1024 * 1024;
@@ -26,7 +31,7 @@ pub struct Svg {
 #[derive(Clone)]
 pub enum Text {
     Refuse,
-    #[cfg(feature = "text")]
+    #[cfg(all(feature = "text", target_os = "linux"))]
     Fonts(Fonts),
     Ignore,
 }
@@ -66,9 +71,7 @@ fn validate_xml(doc: &roxmltree::Document<'_>, text: &Text) -> Result<bool, Stri
             }
             match node.tag_name().name() {
                 "text" if matches!(text, Text::Refuse) => {
-                    return Err(
-                        "SVG text needs explicit font files. Supply --font (e.g. av convert in.svg out.avif --font /path/Inter.ttf), or convert text to paths first.".into(),
-                    );
+                    return Err(TEXT_NEEDS_FONTS.into());
                 }
                 "text" => has_text = true,
                 "use" | "filter" | "marker" | "script" | "foreignObject" => {
@@ -175,19 +178,19 @@ impl Svg {
             },
             ..Default::default()
         };
-        #[cfg(feature = "text")]
+        #[cfg(all(feature = "text", target_os = "linux"))]
         let font_error = Mutex::new(None);
-        #[cfg(feature = "text")]
+        #[cfg(all(feature = "text", target_os = "linux"))]
         let options = match &text {
             Text::Fonts(fonts) => {
-                text::validate(&doc)?;
-                fonts.configure(options, &font_error)
+                fonts.validate(&doc)?;
+                fonts.configure(options, &font_error)?
             }
             _ => options,
         };
         let tree = usvg::Tree::from_xmltree(&doc, &options);
         drop(options);
-        #[cfg(feature = "text")]
+        #[cfg(all(feature = "text", target_os = "linux"))]
         if let Some(error) = font_error.into_inner().map_err(|e| e.to_string())? {
             return Err(error);
         }
@@ -198,7 +201,7 @@ impl Svg {
             }
             e => format!("SVG: {e}"),
         })?;
-        #[cfg(feature = "text")]
+        #[cfg(all(feature = "text", target_os = "linux"))]
         if matches!(text, Text::Fonts(_)) {
             text::check_glyphs(tree.root())?;
         }

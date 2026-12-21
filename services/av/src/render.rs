@@ -139,7 +139,13 @@ fn read_svg(
     } else {
         Text::Fonts(Fonts::load(fonts)?)
     };
-    Ok(Svg::read_with_text(file, text)?)
+    Ok(Svg::read_with_text(file, text).map_err(|error| {
+        if error == crate::svg::TEXT_NEEDS_FONTS {
+            format!("{error}. Supply --font (e.g. av render timeline.json --out out.webm --font /path/Inter.ttf), or convert text to paths first.")
+        } else {
+            error
+        }
+    })?)
 }
 
 #[cfg(feature = "image-svg")]
@@ -1637,16 +1643,23 @@ fn run_inner(
     let mut limits = Limits::default();
     let mut i = 1;
     while i < args.len() {
-        let value = args.get(i + 1).ok_or("missing_option_value")?;
-        match args[i].to_str() {
+        let option = args[i].to_str();
+        let value = args.get(i + 1);
+        if option == Some("--font") {
+            let value = value
+                .filter(|value| !value.to_string_lossy().starts_with("--"))
+                .ok_or("missing value for --font. Prefix paths starting with -- with ./")?;
+            cli_fonts.push(value.into());
+            i += 2;
+            continue;
+        }
+        let value = value.ok_or("missing_option_value")?;
+        match option {
             Some("--out") if out.is_none() => out = Some(Path::new(value)),
             Some("--cpu") if limits.cpu.is_none() => {
                 limits.cpu = Some(media_audio::cli::cpu_limit(value)?)
             }
             Some("--mem") if limits.mem.is_none() => limits.mem = Some(memory_limit(value)?),
-            Some("--font") if !value.to_string_lossy().starts_with("--") => {
-                cli_fonts.push(value.into())
-            }
             _ => return Err("unknown_or_duplicate_option".into()),
         }
         i += 2;

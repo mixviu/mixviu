@@ -202,6 +202,9 @@ fn svg_text_refuses_font_and_text_limits() {
         ("<tspan/>".repeat(256), "text node limit"),
         ("a".repeat(4097), "glyph limit"),
         ("Hi</tspan></text><style>@font-face {font-family: Other;src: local(Other)}</style><text><tspan>".into(), "SVG @font-face is refused"),
+        (r"Hi</tspan></text><style>@\66 ont-face {font-family: Other;src: local(Other)}</style><text><tspan>".into(), "SVG external/CSS references are refused"),
+        ("<font-face-format/>".into(), "SVG embedded fonts are refused"),
+        ("<font-face-name/>".into(), "SVG embedded fonts are refused"),
     ] {
         fs::write(root.path().join("in.svg"), TEXT_SVG.replace("Hello", &body)).unwrap();
         refused(&root, &args, &[reason]);

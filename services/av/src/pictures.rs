@@ -56,7 +56,7 @@ fn parse(command: &str, args: &[OsString]) -> Result<Args> {
             let (_, path) = args
                 .next()
                 .filter(|(_, v)| !v.to_string_lossy().starts_with("--"))
-                .ok_or("missing value for --font")?;
+                .ok_or("missing value for --font. Prefix paths starting with -- with ./")?;
             parsed.fonts.push(path.into());
         } else if allowed.contains(&name) {
             let value = args
@@ -453,7 +453,14 @@ fn convert(args: &Args) -> Result<u8> {
         } else {
             #[cfg(feature = "image-svg")]
             {
-                let svg = av::svg::Svg::read_with_text(fs::File::open(input)?, text.clone())?;
+                let svg = av::svg::Svg::read_with_text(fs::File::open(input)?, text.clone())
+                    .map_err(|error| {
+                        if error == av::svg::TEXT_NEEDS_FONTS {
+                            format!("{error}. Supply --font (e.g. av convert in.svg out.avif --font /path/Inter.ttf), or convert text to paths first.")
+                        } else {
+                            error
+                        }
+                    })?;
                 let (w, h) = svg.size();
                 let target = size
                     .or_else(|| max.map(|cap| still::fit(w, h, cap)))

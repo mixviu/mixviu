@@ -22,6 +22,7 @@ const MAX_FONT_FACES: u32 = 256;
 #[derive(Clone)]
 pub struct Fonts {
     db: Arc<fontdb::Database>,
+    growth: usize,
     // fontdb reopens font sources as it shapes and outlines text.
     _files: Arc<Vec<File>>,
 }
@@ -46,15 +47,20 @@ impl Fonts {
             return Err(format!("SVG expects 1 to {MAX_FONT_FILES} font files"));
         }
         let mut db = fontdb::Database::new();
+        let mut growth = 1;
         let mut files = Vec::new();
         for path in paths {
             let name = path.to_string_lossy();
             let error = |reason: &str| format!("SVG font {}: {reason}", path.display());
-            if name.split_once(':').is_some_and(|(scheme, _)| {
+            if name.split_once(':').is_some_and(|(scheme, rest)| {
                 scheme.starts_with(|c: char| c.is_ascii_alphabetic())
                     && scheme
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+                    && (rest.starts_with("//")
+                        || ["data", "http", "https", "file"]
+                            .iter()
+                            .any(|known| scheme.eq_ignore_ascii_case(known)))
             }) {
                 return Err(error("expected a local file path"));
             }
@@ -85,13 +91,29 @@ impl Fonts {
             let previous = db.len();
             db.load_font_file(format!("/proc/self/fd/{}", file.as_raw_fd()))
                 .map_err(|e| error(&e.to_string()))?;
-            if db.len() - previous != faces as usize {
-                return Err(error("could not parse font"));
+            // fontdb enumerates the declared collection indices and inserts one
+            // FaceInfo per accepted face, without enumerating fvar instances.
+            let loaded = db.len() - previous;
+            if loaded != faces as usize {
+                return Err(error(&format!(
+                    "could not parse font: expected {faces} face(s), fontdb loaded {loaded}"
+                )));
+            }
+            for face in db.faces().skip(previous) {
+                if face.families.is_empty() {
+                    return Err(error("font face has no family records"));
+                }
+                let face_growth = db
+                    .with_face_data(face.id, super::shaping::growth)
+                    .ok_or_else(|| error("could not read font face"))?
+                    .map_err(error)?;
+                growth = growth.max(face_growth);
             }
             files.push(file);
         }
         Ok(Self {
             db: Arc::new(db),
+            growth,
             _files: Arc::new(files),
         })
     }
@@ -100,29 +122,57 @@ impl Fonts {
         &self,
         mut options: usvg::Options<'a>,
         error: &'a Mutex<Option<String>>,
-    ) -> usvg::Options<'a> {
+    ) -> Result<usvg::Options<'a>, String> {
         let families: BTreeSet<_> = self
             .db
             .faces()
             .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
             .collect();
-        let first_face = self.db.faces().next().expect("loaded font face");
-        options.font_family = first_face.families[0].0.clone();
+        options.font_family = self
+            .db
+            .faces()
+            .next()
+            .and_then(|face| face.families.first())
+            .ok_or("SVG font face has no family records")?
+            .0
+            .clone();
         options.fontdb = self.db.clone();
-        let select = usvg::FontResolver::default_font_selector();
         options.font_resolver.select_font = Box::new(move |font, db| {
-            let unknown: Vec<_> = font
-                .families()
-                .iter()
-                .filter_map(|family| match family {
-                    usvg::FontFamily::Named(name) if !families.contains(name) => {
-                        Some(name.as_str())
+            use fontdb::Family;
+            use usvg::{FontFamily, FontStyle};
+            let mut unknown = Vec::new();
+            let mut requested = Vec::new();
+            for family in font.families() {
+                requested.push(match family {
+                    FontFamily::Named(name) => {
+                        // The pinned fontdb compares names exactly at query time.
+                        let Some(canonical) = families.get(name).or_else(|| {
+                            families.iter().find(|loaded| loaded.eq_ignore_ascii_case(name))
+                        }) else {
+                            unknown.push(name.as_str());
+                            continue;
+                        };
+                        Family::Name(canonical)
                     }
-                    _ => None,
-                })
-                .collect();
+                    FontFamily::Serif => Family::Serif,
+                    FontFamily::SansSerif => Family::SansSerif,
+                    FontFamily::Cursive => Family::Cursive,
+                    FontFamily::Fantasy => Family::Fantasy,
+                    FontFamily::Monospace => Family::Monospace,
+                });
+            }
             let id = if unknown.is_empty() {
-                select(font, db)
+                requested.push(Family::Serif);
+                db.query(&fontdb::Query {
+                    families: &requested,
+                    weight: fontdb::Weight(font.weight()),
+                    stretch: font.stretch().into(),
+                    style: match font.style() {
+                        FontStyle::Normal => fontdb::Style::Normal,
+                        FontStyle::Italic => fontdb::Style::Italic,
+                        FontStyle::Oblique => fontdb::Style::Oblique,
+                    },
+                })
             } else {
                 None
             };
@@ -149,7 +199,11 @@ impl Fonts {
             }
             id
         });
-        options
+        Ok(options)
+    }
+
+    pub(crate) fn validate(&self, doc: &roxmltree::Document<'_>) -> Result<(), String> {
+        validate(doc, self.growth)
     }
 }
 
@@ -176,15 +230,17 @@ fn snapshot_font(file: File) -> io::Result<(File, u64)> {
     Ok((snapshot, size))
 }
 
-pub(crate) fn validate(doc: &roxmltree::Document<'_>) -> Result<(), String> {
+fn validate(doc: &roxmltree::Document<'_>, growth: usize) -> Result<(), String> {
     let mut nodes = 0;
     let mut chars = 0;
+    let mut shaping_input: usize = 0;
     for node in doc.descendants() {
         if node.is_element() {
             match node.tag_name().name() {
                 "text" | "tspan" | "textPath" => nodes += 1,
-                "font" | "font-face" | "font-face-src" | "font-face-uri" => {
-                    return Err("SVG embedded fonts are refused. Supply --font files.".into());
+                "font" | "font-face" | "font-face-src" | "font-face-uri" | "font-face-format"
+                | "font-face-name" => {
+                    return Err("SVG embedded fonts are refused. Supply explicit font files.".into());
                 }
                 _ => {}
             }
@@ -193,10 +249,13 @@ pub(crate) fn validate(doc: &roxmltree::Document<'_>) -> Result<(), String> {
                 && node.parent().is_some_and(|p| p.has_tag_name("style"))
                 && source.to_ascii_lowercase().contains("@font-face")
             {
-                return Err("SVG @font-face is refused. Supply --font files.".into());
+                return Err("SVG @font-face is refused. Supply explicit font files.".into());
             }
             if node.is_text() && node.ancestors().any(|n| n.has_tag_name("text")) {
                 chars += source.chars().count();
+                // Leave headroom for Unicode decomposition and script-specific
+                // insertions before applying a font's substitution growth.
+                shaping_input += source.chars().map(|c| if c.is_ascii() { 1 } else { 16 }).sum::<usize>();
             }
         }
         if nodes > MAX_TEXT_NODES {
@@ -205,6 +264,9 @@ pub(crate) fn validate(doc: &roxmltree::Document<'_>) -> Result<(), String> {
         // Bound input to the shaper before checking its actual glyph output.
         if chars > MAX_GLYPHS {
             return Err("SVG glyph limit exceeded (text input)".into());
+        }
+        if growth > 1 && shaping_input.saturating_mul(growth) > MAX_GLYPHS {
+            return Err("SVG glyph limit exceeded before shaping (font substitutions)".into());
         }
     }
     Ok(())
