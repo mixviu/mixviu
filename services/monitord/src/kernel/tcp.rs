@@ -72,7 +72,9 @@ fn sockstat_section(text: &str, section: &str) -> Sockstat {
         .split_whitespace()
         .collect();
     let fields: HashMap<_, _> = fields
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .filter_map(|p| Some((p[0], p[1].parse::<u64>().ok()?)))
         .collect();
     Sockstat {

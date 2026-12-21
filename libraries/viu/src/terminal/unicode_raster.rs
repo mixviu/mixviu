@@ -978,14 +978,21 @@ mod tests {
             };
             for c in 0..4 {
                 let mean = |pixels: &[u8]| {
-                    pixels.as_chunks::<4>().0.iter().map(|p| f64::from(p[c])).sum::<f64>()
+                    pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| f64::from(p[c]))
+                        .sum::<f64>()
                         / (pixels.len() / 4) as f64
                 };
                 assert!((mean(&source) - mean(&result)).abs() <= 0.51, "channel {c}");
             }
             assert!(
                 result
-                    .as_chunks::<4>().0.iter()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .all(|p| p[..3].iter().all(|c| *c <= p[3]))
             );
         }

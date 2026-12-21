@@ -93,8 +93,11 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Feedback {
                 assert_eq!(indices.len() % 2, 0);
                 state.tranche.extend(
                     indices
-                        .as_chunks::<2>().0.iter()
-                        .copied().map(u16::from_ne_bytes),
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(u16::from_ne_bytes),
                 );
             }
             Event::TrancheDone => state.tranches.push(std::mem::take(&mut state.tranche)),

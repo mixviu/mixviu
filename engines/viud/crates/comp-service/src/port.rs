@@ -565,7 +565,10 @@ pub struct LongAdmission {
 }
 
 impl LongAdmission {
-    #[allow(clippy::result_unit_err, reason = "The caller treats a dropped reply and a timeout as the same failure.")]
+    #[allow(
+        clippy::result_unit_err,
+        reason = "The caller treats a dropped reply and a timeout as the same failure."
+    )]
     pub async fn receive(self) -> Result<ControlReply, ()> {
         match tokio::time::timeout(self.timeout, self.receive).await {
             Ok(Ok(reply)) => Ok(reply),
@@ -580,7 +583,10 @@ impl LongAdmission {
 }
 
 impl<T> Admission<T> {
-    #[allow(clippy::result_unit_err, reason = "The caller treats a dropped reply and a timeout as the same failure.")]
+    #[allow(
+        clippy::result_unit_err,
+        reason = "The caller treats a dropped reply and a timeout as the same failure."
+    )]
     pub async fn receive(self) -> Result<T, ()> {
         let Self { receive, depth } = self;
         let result = match tokio::time::timeout(SNAPSHOT_TIMEOUT, receive).await {
@@ -595,7 +601,10 @@ impl<T> Admission<T> {
 pub struct SnapshotAdmission(Admission<Arc<CompSnapshot>>);
 
 impl SnapshotAdmission {
-    #[allow(clippy::result_unit_err, reason = "This wrapper preserves the underlying admission result.")]
+    #[allow(
+        clippy::result_unit_err,
+        reason = "This wrapper preserves the underlying admission result."
+    )]
     pub async fn receive(self) -> Result<Arc<CompSnapshot>, ()> {
         self.0.receive().await
     }

@@ -327,8 +327,11 @@ impl VectorDb {
                     );
                 }
                 let emb: Vec<f32> = blob
-                    .as_chunks::<4>().0.iter()
-                    .copied().map(f32::from_le_bytes)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(f32::from_le_bytes)
                     .collect();
                 let before = index.len();
                 index.upsert(id, &emb).map_err(|e| anyhow::anyhow!(e))?;

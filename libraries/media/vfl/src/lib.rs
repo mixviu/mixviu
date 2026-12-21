@@ -367,7 +367,12 @@ impl Writer {
                         .take(h as usize)
                         .zip(out.chunks_exact_mut(self.width as usize * 4))
                     {
-                        for (rgb, bgra) in src.as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
+                        for (rgb, bgra) in src
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .zip(dst.as_chunks_mut::<4>().0)
+                        {
                             bgra.copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
                         }
                     }

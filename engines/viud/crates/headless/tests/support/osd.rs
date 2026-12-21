@@ -434,7 +434,9 @@ fn bounds(before: &[u8], after: &[u8], width: usize, region: [usize; 4]) -> Opti
 
 fn decoded_rgb(frame: &[u8]) -> Vec<u8> {
     frame
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[2], p[1], p[0]])
         .collect()
 }

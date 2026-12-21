@@ -88,7 +88,9 @@ fn clipped_window_thumbnail_scales_the_visual_crop() {
     drop(fb);
     let pixels = renderer.map_texture(&mapping).unwrap();
     let red: Vec<_> = pixels
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .filter(|(_, p)| p[0] > 240 && p[1] < 10 && p[2] < 10)
         .map(|(i, _)| (i % 128, i / 128))

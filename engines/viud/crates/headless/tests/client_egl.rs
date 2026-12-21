@@ -132,11 +132,15 @@ fn egl_client_buffer_type_and_rendered_frame() {
     // does not establish that the compositor has applied a full-output size.
     let pixels = &bytes[header.len()..];
     let dark = pixels
-        .as_chunks::<3>().0.iter()
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter(|px| px.iter().all(|c| *c < 5))
         .count();
     let bright = pixels
-        .as_chunks::<3>().0.iter()
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter(|px| px.iter().any(|c| *c > 200))
         .count();
     assert!(

@@ -314,7 +314,11 @@ fn capture_admission_record_started_while_locked_is_black() {
     let mut frames = 0;
     vfl_visit(&path, |pixels| {
         assert!(
-            pixels.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]),
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [0, 0, 0, 255]),
             "locked recording leaked pixels"
         );
         frames += 1;
@@ -839,7 +843,9 @@ fn agent_cursor_fractional_scale_and_independent_output() {
         assert!(on.starts_with(header));
         let mut changed = 0;
         for (i, (a, b)) in blank[header.len()..]
-            .as_chunks::<3>().0.iter()
+            .as_chunks::<3>()
+            .0
+            .iter()
             .zip(on[header.len()..].as_chunks::<3>().0)
             .enumerate()
         {
@@ -1551,7 +1557,9 @@ fn vfl_first(path: &Path) -> (Vec<u8>, u64) {
     let (bgra, count) = vfl_visit(path, |_| {});
     // The reader exposes BGRA; the older first-image assertions use RGB.
     (
-        bgra.as_chunks::<4>().0.iter()
+        bgra.as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [p[2], p[1], p[0]])
             .collect(),
         count,
@@ -1668,7 +1676,9 @@ fn vfl_scan(
             if count == 0 {
                 assert_eq!(h[16], 0);
                 first = pixels
-                    .as_chunks::<4>().0.iter()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .flat_map(|p| [p[2], p[1], p[0]])
                     .collect();
             }
@@ -2067,7 +2077,8 @@ fn record_listed_output_excludes_occluders_and_tracks_popup_and_close() {
         assert!(
             !frame
                 .pixels
-                .as_chunks::<4>().0
+                .as_chunks::<4>()
+                .0
                 .contains(&0xffff00ff_u32.to_le_bytes())
         );
     }
@@ -2430,7 +2441,8 @@ fn record_privacy_cursor_enter_epoch_and_listed_children() {
             assert_ne!(own[0], default, "new listed cursor must be honoured");
             assert!(
                 own[0]
-                    .as_chunks::<4>().0
+                    .as_chunks::<4>()
+                    .0
                     .contains(&0xff11eecc_u32.to_le_bytes())
             );
             all_equal(&own, &own[0], "listed custom cursor");
@@ -2550,7 +2562,8 @@ fn record_privacy_cursor_enter_epoch_and_listed_children() {
         assert_ne!(custom[0], child_default, "child cursor must be authorised");
         assert!(
             custom[0]
-                .as_chunks::<4>().0
+                .as_chunks::<4>()
+                .0
                 .contains(&0xff11eecc_u32.to_le_bytes())
         );
         all_equal(&custom, &custom[0], "child cursor");
@@ -2728,7 +2741,8 @@ fn record_privacy_window_output_membership_and_marker_order() {
     while let Some(f) = reader.read().unwrap() {
         let present = f
             .pixels
-            .as_chunks::<4>().0
+            .as_chunks::<4>()
+            .0
             .contains(&0xff11eecc_u32.to_le_bytes());
         if f.slot >= left && f.slot < outside_frames {
             assert!(!present);
@@ -2743,7 +2757,8 @@ fn record_privacy_window_output_membership_and_marker_order() {
     let mut saw = false;
     vfl_visit(&path, |pixels| {
         let present = pixels
-            .as_chunks::<4>().0
+            .as_chunks::<4>()
+            .0
             .contains(&0xff11eecc_u32.to_le_bytes());
         saw |= present;
         if index > frame {
@@ -2856,7 +2871,11 @@ fn record_privacy_lock_is_blank_and_stops_callbacks() {
     while let Some(f) = reader.read().unwrap() {
         if f.slot >= locked && f.slot < quiet2["frames"].as_u64().unwrap() {
             assert!(
-                f.pixels.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]),
+                f.pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| *p == [0, 0, 0, 255]),
                 "locked frame leaked content"
             );
             blank += 1;
@@ -2864,7 +2883,8 @@ fn record_privacy_lock_is_blank_and_stops_callbacks() {
         if f.slot >= unlocked {
             returned |= f
                 .pixels
-                .as_chunks::<4>().0
+                .as_chunks::<4>()
+                .0
                 .contains(&0xff11eecc_u32.to_le_bytes());
         }
     }
@@ -2904,12 +2924,14 @@ fn record_privacy_generation_change_and_start_refusals() {
     let mut last = false;
     vfl_visit(&path, |pixels| {
         last = pixels
-            .as_chunks::<4>().0
+            .as_chunks::<4>()
+            .0
             .contains(&0xff11eecc_u32.to_le_bytes());
         saw |= last;
         assert!(
             !pixels
-                .as_chunks::<4>().0
+                .as_chunks::<4>()
+                .0
                 .contains(&0xffee9911_u32.to_le_bytes())
         );
     });
@@ -2974,7 +2996,8 @@ fn record_privacy_missing_unchanged_answer_fails_without_pending_drain() {
         recovery,
         |pixels| {
             found |= pixels
-                .as_chunks::<4>().0
+                .as_chunks::<4>()
+                .0
                 .contains(&0xff11eecc_u32.to_le_bytes());
         },
         false,
@@ -4573,7 +4596,9 @@ fn review_popup_outside_parent_is_drawn_without_clip_in_both_capture_paths() {
     let before = ppm(&bus, &process, "before", Some(target(&row)));
     let (w, _, pixels) = ppm(&bus, &process, "output-before", None);
     let right = pixels
-        .as_chunks::<3>().0.iter()
+        .as_chunks::<3>()
+        .0
+        .iter()
         .enumerate()
         .filter(|(_, rgb)| COLOURS.iter().any(|c| **rgb == crate::rgb(*c)))
         .map(|(i, _)| i % w)
@@ -4584,7 +4609,9 @@ fn review_popup_outside_parent_is_drawn_without_clip_in_both_capture_paths() {
     let (w, _, pixels) = ppm(&bus, &process, "output-popup", None);
     assert!(
         pixels
-            .as_chunks::<3>().0.iter()
+            .as_chunks::<3>()
+            .0
+            .iter()
             .enumerate()
             .any(|(i, rgb)| i % w > right && *rgb == [255, 0, 255]),
         "popup pixels extend beyond parent in presentation capture"
@@ -4597,7 +4624,9 @@ fn review_popup_outside_parent_is_drawn_without_clip_in_both_capture_paths() {
     assert!(
         after
             .2
-            .as_chunks::<3>().0.iter()
+            .as_chunks::<3>()
+            .0
+            .iter()
             .enumerate()
             .any(|(i, rgb)| i % after.0 >= before.0 && *rgb == [255, 0, 255]),
         "extending popup pixels survive window capture"
@@ -4766,7 +4795,9 @@ fn moved_window_clip_is_local_to_surface_origin() {
     );
     let (w, _, original) = ppm(&bus, &process, "origin", None);
     let red = original
-        .as_chunks::<3>().0.iter()
+        .as_chunks::<3>()
+        .0
+        .iter()
         .enumerate()
         .filter(|(_, rgb)| **rgb == crate::rgb(COLOURS[0]))
         .map(|(i, _)| (i % w, i / w))
@@ -5138,7 +5169,9 @@ fn bus_capture_completes_on_idle_output() {
         // frames::scene paints the empty desktop with BACKGROUND_COLOR
         // [0.07, 0.08, 0.10, 1.0], covering the framebuffer's GL clear colour.
         for (i, pixel) in ppm[b"P6\n1280 720\n255\n".len()..]
-            .as_chunks::<3>().0.iter()
+            .as_chunks::<3>()
+            .0
+            .iter()
             .enumerate()
         {
             let (x, y) = (i % 1280, i / 1280);

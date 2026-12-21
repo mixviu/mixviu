@@ -29,7 +29,9 @@ fn content(
     let first = image[0];
     Some((0..height).any(|y| {
         image[y * stride..y * stride + row]
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|pixel| pixel[..3].iter().any(|v| *v != first))
     }))
 }

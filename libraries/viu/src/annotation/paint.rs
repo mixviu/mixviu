@@ -60,7 +60,9 @@ impl Document {
         let mut pixmap = Pixmap::new(w, h).ok_or("image allocation failed")?;
         for (to, from) in pixmap
             .data_mut()
-            .as_chunks_mut::<4>().0.iter_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .zip(self.original.as_raw().as_chunks::<4>().0)
         {
             for c in 0..3 {

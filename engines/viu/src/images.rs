@@ -1130,7 +1130,9 @@ icon: {widget: "image", src: "", w: 31, h: 31}
         assert!(
             raster
                 .rgba
-                .as_chunks::<4>().0.iter()
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|pixel| pixel[0] > 0 && pixel[3] > 0),
             "blank decoded PNG"
         );
