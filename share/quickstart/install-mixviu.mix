@@ -472,7 +472,15 @@ fn install_provision($p,$run,$state,$stage,$source_dir)
   $out = $in(concat($guest_argv,["session",$p.vt,to_string($p.scale),$render,$p.version]),420)
   print(trim($out))
   install_checkpoint($path,$receipt,"desktop ready")
-  if $kms then print("On the host console use Ctrl+Alt+F" .. $p.vt .. " for MixViu and Ctrl+Alt+F" .. to_string($p.view.back) .. " to return") end
+  if $kms then
+    -- Switch to the new desk, as try does: a host without a keyboard cannot press Ctrl+Alt+F.
+    $switch = $run(["chvt",to_string($p.vt)],10)
+    if $switch.ok then
+      print("Switched the host console to VT" .. $p.vt .. ". Ctrl+Alt+F" .. to_string($p.view.back) .. " returns, or sudo chvt " .. to_string($p.view.back))
+    else
+      print("Could not switch the console. Use Ctrl+Alt+F" .. $p.vt .. " or sudo chvt " .. $p.vt .. " for MixViu, and Ctrl+Alt+F" .. to_string($p.view.back) .. " to return")
+    end
+  end
   print($status)
 end
 
