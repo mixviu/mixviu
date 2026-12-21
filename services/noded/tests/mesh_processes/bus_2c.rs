@@ -132,9 +132,10 @@ async fn legacy_refuses(caller: &NodedClient, legacy: VerifiedConnection) {
         "noded", "noded.commands.set", &BTreeMap::new(), r#"[{"name":"legacy.read","kind":"query"}]"#,
     ).await.unwrap();
     assert_eq!(rc, 0);
+    let headers = BTreeMap::new();
     let (reply, received) = tokio::join!(
         caller.call_with_headers_raw_within(
-            "legacy-reader.beta.bus", "legacy.read", &BTreeMap::new(), "{}", Duration::from_millis(700),
+            "legacy-reader.beta.bus", "legacy.read", &headers, "{}", Duration::from_millis(700),
         ),
         tokio::time::timeout(Duration::from_millis(500), legacy.recv_shared()),
     );
