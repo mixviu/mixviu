@@ -211,6 +211,39 @@ fn svg_convert_uses_intrinsic_size_and_fits_max_size() {
 
 #[cfg(feature = "image-svg")]
 #[test]
+fn svg_convert_fits_a_large_intrinsic_size() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("in.svg"),
+        "<svg xmlns='http://www.w3.org/2000/svg' width='20000' height='10000'><rect width='20000' height='10000'/></svg>",
+    )
+    .unwrap();
+    ok(&root, &["convert", "in.svg", "fitted.png", "--max-size", "512"]);
+    let info = ok(&root, &["probe", "fitted.png"]);
+    assert_eq!((info["width"].as_u64(), info["height"].as_u64()), (Some(512), Some(256)));
+    let output = run(&root, &["convert", "in.svg", "intrinsic.png"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("SVG raster target side limit"));
+}
+
+#[cfg(feature = "image-svg")]
+#[test]
+fn svg_convert_writes_one_gif_frame() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("in.svg"), include_bytes!("fixtures/still.svg")).unwrap();
+    ok(&root, &["convert", "in.svg", "out.gif"]);
+    let bytes = fs::read(root.path().join("out.gif")).unwrap();
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut gif = options.read_info(bytes.as_slice()).unwrap();
+    assert_eq!((gif.width(), gif.height()), (160, 90));
+    let frame = gif.read_next_frame().unwrap().unwrap();
+    assert_eq!(&frame.buffer[..4], &[255, 0, 0, 255]);
+    assert!(gif.read_next_frame().unwrap().is_none());
+}
+
+#[cfg(feature = "image-svg")]
+#[test]
 fn svg_convert_preserves_straight_alpha_and_refuses_text_and_external_hrefs() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("in.svg");

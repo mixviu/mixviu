@@ -2093,10 +2093,40 @@ mod tests {
             assert!(Arc::ptr_eq(source.current.as_ref().unwrap(), &first));
         }
         assert_eq!((first.width(), first.height()), (32, 32));
-        assert_eq!(&first.pixels()[..4], &[0, 0, 255, 255]);
+        assert_eq!(&first.pixels()[..4], &[0, 0, 0, 255]);
+        let artwork_top = 7 * 32 * 4;
+        assert_eq!(&first.pixels()[artwork_top..artwork_top + 4], &[0, 0, 255, 255]);
         let centre = (16 * 32 + 16) * 4;
         assert_eq!(&first.pixels()[centre..centre + 4], &[255, 0, 0, 255]);
         assert_eq!(stats.frames, 0);
+    }
+    #[test]
+    fn svg_still_validation_checks_the_profile_and_input_size() {
+        let root = tempfile::tempdir().unwrap();
+        let mut t = fixture(root.path());
+        t.video.crossfades.clear();
+        t.video.segments = vec![
+            serde_json::from_value(json!({"still":"a.svg","at_s":0,"duration_s":3})).unwrap(),
+        ];
+        let path = root.path().join("a.svg");
+        #[cfg(feature = "image-svg")]
+        for (source, reason) in [
+            (
+                "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><text>label</text></svg>".into(),
+                "convert text to paths first",
+            ),
+            (" ".repeat(1024 * 1024 + 1), "SVG input exceeds 1 MiB limit"),
+        ] {
+            std::fs::write(&path, source).unwrap();
+            let error = t.validate(root.path()).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+        #[cfg(not(feature = "image-svg"))]
+        {
+            std::fs::write(path, include_bytes!("../tests/fixtures/still.svg")).unwrap();
+            let error = t.validate(root.path()).unwrap_err().to_string();
+            assert!(error.contains("image-svg"), "{error}");
+        }
     }
     #[test]
     fn still_memory_admission_counts_each_cached_source_once() {
