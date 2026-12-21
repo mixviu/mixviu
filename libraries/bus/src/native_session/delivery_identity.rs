@@ -99,9 +99,12 @@ impl OriginAssertion {
     }
 
     /// Always consumes every spelling. The peer must come from admission.
-    pub fn take(message: &mut BusMessage, peer: &str) -> Result<Option<Self>, WireError> {
+    pub fn take(message: &mut BusMessage, wire: &str, peer: &str) -> Result<Option<Self>, WireError> {
         let value = take_header(message, ORIGIN_ASSERTION_HEADER, true)?;
         let Some(value) = value else { return Ok(None) };
+        if repeated_header(wire, ORIGIN_ASSERTION_HEADER) {
+            return Err(WireError("repeated origin assertion"));
+        }
         let assertion: Self = decode(&value, MAX_ASSERTION_BYTES)?;
         assertion.validate(peer)?;
         Ok(Some(assertion))
@@ -218,9 +221,16 @@ impl RemoteVerdict {
         encode(self, MAX_VERDICT_BYTES)
     }
 
-    pub fn take(message: &mut BusMessage, expected_id: &str) -> Result<Option<Self>, WireError> {
+    pub fn take(
+        message: &mut BusMessage,
+        wire: &str,
+        expected_id: &str,
+    ) -> Result<Option<Self>, WireError> {
         let value = take_header(message, REMOTE_VERDICT_HEADER, false)?;
         let Some(value) = value else { return Ok(None) };
+        if repeated_header(wire, REMOTE_VERDICT_HEADER) {
+            return Err(WireError("repeated remote verdict"));
+        }
         let verdict: Self = decode(&value, MAX_VERDICT_BYTES)?;
         verdict.validate(expected_id)?;
         Ok(Some(verdict))
@@ -247,6 +257,18 @@ pub fn strip_identity_headers(message: &mut BusMessage) {
             .iter()
             .any(|name| key.eq_ignore_ascii_case(name))
     });
+}
+
+/// The compatibility parser keeps only the last exact spelling in its map.
+fn repeated_header(wire: &str, name: &str) -> bool {
+    wire.strip_prefix("---\n").is_some_and(|rest| {
+        rest.lines()
+            .take_while(|line| *line != "---")
+            .filter_map(|line| line.split_once(": "))
+            .filter(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+            .nth(1)
+            .is_some()
+    })
 }
 
 fn take_header(
@@ -353,10 +375,12 @@ mod tests {
         };
         let encoded = assertion.encode().unwrap();
         let mut forwarded = BusMessage::new().with_header(ORIGIN_ASSERTION_HEADER, &encoded);
-        assert!(OriginAssertion::take(&mut forwarded, "beta").is_err());
+        let wire = forwarded.to_wire();
+        assert!(OriginAssertion::take(&mut forwarded, &wire, "beta").is_err());
         assert!(forwarded.headers.is_empty());
         let mut direct = BusMessage::new().with_header(ORIGIN_ASSERTION_HEADER, &encoded);
-        assert_eq!(OriginAssertion::take(&mut direct, "alpha").unwrap(), Some(assertion));
+        let wire = direct.to_wire();
+        assert_eq!(OriginAssertion::take(&mut direct, &wire, "alpha").unwrap(), Some(assertion));
         assert!(direct.headers.is_empty());
     }
 
@@ -370,12 +394,18 @@ mod tests {
         };
         let encoded = verdict.encode().unwrap();
         let mut reply = BusMessage::new().with_header("Broker_Remote_Verdict", &encoded);
-        assert_eq!(RemoteVerdict::take(&mut reply, "mesh-id").unwrap(), Some(verdict));
+        let wire = reply.to_wire();
+        assert_eq!(RemoteVerdict::take(&mut reply, &wire, "mesh-id").unwrap(), Some(verdict));
         assert!(reply.headers.is_empty());
         for value in [encoded.as_str(), "{"] {
             let mut reply = BusMessage::new().with_header("BROKER_REMOTE_VERDICT", value);
-            assert!(RemoteVerdict::take(&mut reply, "different-id").is_err());
+            let wire = reply.to_wire();
+            assert!(RemoteVerdict::take(&mut reply, &wire, "different-id").is_err());
             assert!(reply.headers.is_empty());
         }
+        let wire = format!("---\n{REMOTE_VERDICT_HEADER}: {encoded}\n{REMOTE_VERDICT_HEADER}: {encoded}\n---\n");
+        let mut reply = crate::parse(&wire).unwrap();
+        assert!(RemoteVerdict::take(&mut reply, &wire, "mesh-id").is_err());
+        assert!(reply.headers.is_empty());
     }
 }

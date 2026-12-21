@@ -3088,7 +3088,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         let one_way_event = bus_msg.message_type() == Some("event");
         let assertion = if !orphan_reply && bus_msg.message_type() != Some("response") {
             match state.peer_context.mesh_peer() {
-                Some((peer, _)) => OriginAssertion::take(&mut bus_msg, peer),
+                Some((peer, _)) => OriginAssertion::take(&mut bus_msg, &text, peer),
                 None => Ok(None),
             }
         } else {

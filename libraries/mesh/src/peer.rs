@@ -459,6 +459,7 @@ pub struct MeshInbound {
     pub message: BusMessage,
 }
 
+#[derive(Debug)]
 pub struct MeshReply {
     pub message: BusMessage,
     pub verdict: Result<Option<RemoteVerdict>, WireError>,
@@ -509,7 +510,7 @@ struct PendingCall {
     peer: String,
     connection_generation: uuid::Uuid,
     class: String,
-    response: oneshot::Sender<std::result::Result<BusMessage, String>>,
+    response: oneshot::Sender<std::result::Result<MeshReply, String>>,
 }
 
 /// A call future can be dropped at any await. Removing its entry synchronously
@@ -1001,20 +1002,16 @@ impl MeshPeers {
 
         // Wait for response with timeout
         match tokio::time::timeout(RESPONSE_TIMEOUT, resp_rx).await {
-            Ok(Ok(Ok(mut resp))) => {
-                let verdict = RemoteVerdict::take(&mut resp, &msg_id).map(|verdict| {
-                    verdict.filter(|_| connection.context.mesh_peer().is_some())
-                });
-                strip_identity_headers(&mut resp);
+            Ok(Ok(Ok(mut reply))) => {
                 if let Some(request_id) = caller_request_id {
-                    resp.set("request_id", &request_id);
+                    reply.message.set("request_id", &request_id);
                 }
                 if let Some(caller_id) = caller_id {
-                    resp.set("id", &caller_id);
+                    reply.message.set("id", &caller_id);
                 } else {
-                    resp.headers.remove("id");
+                    reply.message.headers.remove("id");
                 }
-                Ok(MeshReply { message: resp, verdict })
+                Ok(reply)
             }
             Ok(Ok(Err(reason))) => anyhow::bail!("Call to {node_name} failed: {reason}"),
             Ok(Err(_)) => {
@@ -1052,7 +1049,7 @@ impl MeshPeers {
         wire: String,
         message_id: String,
         class: String,
-        response: oneshot::Sender<std::result::Result<BusMessage, String>>,
+        response: oneshot::Sender<std::result::Result<MeshReply, String>>,
     ) -> Result<()> {
         let state = self.state.read().await;
         self.validate_outbound_locked(&state, peer, connection)?;
@@ -1725,7 +1722,7 @@ async fn connect_and_publish(
                 _ => continue,
             };
 
-            let Ok(bus_msg) = bus::parse(&text) else {
+            let Ok(mut bus_msg) = bus::parse(&text) else {
                 continue;
             };
 
@@ -1820,8 +1817,11 @@ async fn connect_and_publish(
                     .get(id)
                     .is_some_and(|call| call.connection_generation == generation)
                 {
-                    let call = calls.remove(id).expect("pending call checked above");
-                    let _ = call.response.send(Ok(bus_msg));
+                    let (id, call) = calls.remove_entry(id).expect("pending call checked above");
+                    let verdict = RemoteVerdict::take(&mut bus_msg, &text, &id)
+                        .map(|verdict| verdict.filter(|_| permitted));
+                    strip_identity_headers(&mut bus_msg);
+                    let _ = call.response.send(Ok(MeshReply { message: bus_msg, verdict }));
                     continue;
                 }
             }
