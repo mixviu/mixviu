@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn check_schema($manifest)
+  if $manifest.schema!=2 then
+    raise("MANIFEST","Unsupported wallpaper manifest schema "..json_encode($manifest.schema).."; expected 2")
+  end
+  return $manifest
+end

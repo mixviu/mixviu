@@ -29,6 +29,7 @@ $media=require("../../share/scenes/lib/wallpaper-media.mix")
 $engine=require("engine.mix")
 $project=require("projection.mix")
 $schedule=require("schedule.mix")
+$decode=require("slide-decode.mix")
 $tmp=trim(run_argv_must(["mktemp","-d"]))
 try
   $plain=$project.model($engine.fresh(),0).values.root
@@ -50,6 +51,23 @@ try
   $s=$engine.apply($s,0)
   $root=$project.model($s,0).values.root
   if $root.phase!="none" or not deep_eq($root.colour,[18,52,86]) then raise("POSTER","Posterless video must show its fallback colour") end
+  $broken=path_join($tmp,"broken.jpg")
+  $load=fn($path)
+    if $path==$broken then raise("DECODE","Broken fixture") end
+    return {handle:$path}
+  end
+  $order=$schedule.schedule([$video,$broken,$welcome],600,false,0)
+  $decoded=$decode.resolve($order,0,$load)
+  if $decoded.path!=$welcome or $decoded.image.handle!=$welcome then raise("POSTER","Slideshow must skip a posterless video and decode the next usable still") end
+  $order=$schedule.schedule([$video,$broken],600,false,0)
+  if $decode.resolve($order,0,$load).image!=nil then raise("POSTER","Use the fallback when no slide decodes") end
+  $show={schema:1,default:{slideshow:{images:[$welcome,$video,$broken]},fallback:"#123456"}}
+  $s=$engine.stage($engine.fresh(),$show,{op:"settings"});$s.pending.jobs=[]
+  $order=$schedule.schedule([$welcome,$video,$broken],600,false,0)
+  $s=$engine.received($s,$s.pending.revision,merge({kind:"resolve",key:""},$decode.resolve($order,0,$load)))
+  $s=$engine.advance($engine.apply($s,0),[""],{op:"timer"},600)
+  $job=$s.pending.jobs[0]
+  if $job.kind!="resolve" or $decode.resolve($job.schedule,600,$load).path!=$welcome then raise("POSTER","Timed advance must also skip unusable slides") end
   write_file($poster,"fixture")
   if $media.still($video)!=$poster then raise("POSTER","Video sidecar not found") end
 

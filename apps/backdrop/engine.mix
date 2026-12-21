@@ -52,15 +52,19 @@ fn advance($state,$keys,$owed,$now)
   if $state.pending!=nil then raise("BUSY","a set or advance is pending") end
   if len(keys($state.schedules))==0 then raise("NON_SLIDESHOW","the applied backdrop has no slideshow") end
   $state.previous=nil;$state.fade=nil
-  $schedules=$state.schedules;$refresh=[]
+  $schedules=$state.schedules;$jobs=[]
   for $key in $keys
     $schedules[$key]=$schedule.advance($schedules[$key],$now)
-    $path=$schedule.current($schedules[$key]);if not contains($refresh,$path) then push($refresh,$path) end
+    push($jobs,{kind:"resolve",key:$key,schedule:$schedules[$key]})
   end
-  $display=resolved($state.config,$schedules);$images={};$jobs=[]
-  for $path in paths($display)
-    if $state.images[$path]!=nil and not contains($refresh,$path) then $images[$path]=$state.images[$path]
-    else push($jobs,{kind:"load",path:$path}) end
+  $unchanged=$state.display
+  for $key in $keys
+    if $key=="" then $unchanged=delete($unchanged,"default")
+    else $unchanged.outputs=delete($unchanged.outputs,$key) end
+  end
+  $images={}
+  for $path in paths($unchanged)
+    if $state.images[$path]!=nil then $images[$path]=$state.images[$path] end
   end
   $state.requested=$state.requested+1
   $state.pending={revision:$state.requested,config:$state.config,images:$images,schedules:$schedules,advancing:$keys,jobs:$jobs,owed:$owed}

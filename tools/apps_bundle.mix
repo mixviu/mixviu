@@ -14,9 +14,7 @@
 --   share/wallpapers/manifest.conf.mix,
 --   following at most 3 redirects, and stored only when size and SHA-256 match
 --   the pin; the gold install (/opt/mix/share/wallpapers, read only) is the
---   last resort. They are not rebuilt from Commons: the photos are 3840x2160
---   crops re-encoded at JPEG quality 92 and the generated ones plasma fields
---   with unrecorded seeds.
+--   last resort.
 -- Gold /opt/mix/share/assets is the last resort for fonts too. Every byte is
 -- checked against share/assets/core.conf.mix and share/wallpapers/
 -- manifest.conf.mix before it is stored and again before it is packed.
@@ -37,6 +35,8 @@ $g = getopt(args(), {mix: {arg: true}, assets: {arg: true}})
 if len($g.errors) != 0 or len($g.rest) != 1 or $g.opts.mix == nil or $g.opts.assets == nil then
   raise("USAGE", "apps_bundle.mix OUT.tar --mix MIX --assets DIR")
 end
+$wall_manifest = require("wallpaper_manifest.mix")
+$walls = $wall_manifest.check_schema(load_data("share/wallpapers/manifest.conf.mix"))
 $out = $g.rest[0]
 $mix = realpath($g.opts.mix) ?? raise("USAGE", "no such mix: " .. $g.opts.mix)
 $viu = path_join(dirname($mix), "viu")
@@ -214,7 +214,6 @@ end
 symlink("sets/" .. $core.set_id, $stage .. "/share/assets/current")
 
 -- Wallpapers, pinned by hash.
-$walls = load_data("share/wallpapers/manifest.conf.mix")
 fn wall_ok($path, $file)
   return is_file($path) and stat($path).size == $file.bytes and hash_file($path, "sha256") == $file.sha256
 end

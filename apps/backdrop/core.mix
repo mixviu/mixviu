@@ -43,7 +43,6 @@ fn document_model($doc)
   return $model
 end
 -- settingsd's wallpaper.* values (prefs writes them) as a backdrop document.
--- The ordered list takes precedence when both slideshow sources are set.
 fn settings_document($v,$root=$media.system_folder())
   $fill={}
   $fit=$v["wallpaper.fit"] ?? "fill"
@@ -51,9 +50,10 @@ fn settings_document($v,$root=$media.system_folder())
   if $colour!=nil and starts_with($colour,"gradient:") then $colour=split(substr($colour,9),",")[0] end
   $items=$v["wallpaper.slideshow.images"] ?? []
   $folder=$v["wallpaper.slideshow.folder"]
-  if $v["wallpaper.slideshow.enabled"]==true and (len($items)>0 or $folder!=nil) then
+  $use_items=$v["wallpaper.slideshow.source"]=="items"
+  if $v["wallpaper.slideshow.enabled"]==true and (if $use_items then len($items)>0 else $folder!=nil end) then
     $slides={interval_s:$v["wallpaper.slideshow.interval_s"] ?? 600,shuffle:$v["wallpaper.slideshow.shuffle"] ?? false}
-    if len($items)>0 then $slides.images=$items else $slides.folder=$folder end
+    if $use_items then $slides.images=$items else $slides.folder=$folder end
     $fill={slideshow:$slides,fit:$fit,fallback:$colour}
   elif $v["wallpaper.image"]!=nil then $fill={image:$v["wallpaper.image"],fit:$fit,fallback:$colour}
   elif $colour!=nil then $fill={colour:$colour}

@@ -183,7 +183,12 @@ fn bus_actions($s)
   end
   for $id in keys($gallery_actions)
     $on=enabled($s,$id)
-    push($rows,$io.row({id:$id,label:$gallery_labels[$id],enabled:$on,reason:if $on then nil else "disabled" end},$direct_args[$id],{command:"prefs.execute"}))
+    $row={id:$id,label:$gallery_labels[$id],enabled:$on,reason:if $on then nil else "disabled" end}
+    if contains(["wallpaper.add","wallpaper.adopt"],$id) then
+      $row.description="Returns an operation token. Match it to prefs.info gallery.last_operation for the result and rc."
+      if $id=="wallpaper.adopt" then $row.description=$row.description.." A null token means there was nothing to adopt." end
+    end
+    push($rows,$io.row($row,$direct_args[$id],{command:"prefs.execute"}))
   end
   return {actions:$rows}
 end

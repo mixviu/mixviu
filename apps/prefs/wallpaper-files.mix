@@ -38,6 +38,20 @@ fn check_media($path)
   end
 end
 
+fn check_setting($key,$value)
+  if $value==nil then return end
+  if image_key($key) then check_media($value)
+  elif contains(["wallpaper.slideshow.images","wallpaper.custom_images"],$key) and type($value)=="list" then
+    for $path in $value check_media($path) end
+  end
+end
+
+fn lock_folder($root)
+  $lock=path_join($root,".mixviu-wallpapers.lock")
+  if not flock($lock,{wait:3}) then raise("BUSY","The personal wallpaper folder is in use") end
+  return $lock
+end
+
 fn copy_items($root,$paths)
   for $path in $paths
     check_media($path)
@@ -47,15 +61,15 @@ fn copy_items($root,$paths)
   mkdir($root,{parents:true})
   $requested=$root
   $root=realpath($root)
-  $lock=path_join($root,".mixviu-wallpapers.lock")
-  if not flock($lock,{wait:3}) then raise("BUSY","The personal wallpaper folder is in use") end
+  $lock=lock_folder($root)
   try
     $saved=[]
-    $hashes={}
+    $hashes={};$digests={}
     for $entry in sort(ls($root))
       $path=path_join($root,$entry)
       if $media.supported($path) and stat($path,{follow_symlinks:false}).is_file then
         $digest=hash_file($path,"sha256")
+        $digests[$path]=$digest
         if $hashes[$digest]==nil then $hashes[$digest]=$path end
       end
     end
@@ -63,7 +77,8 @@ fn copy_items($root,$paths)
     try
       for $src in $paths
         $digest=hash_file($src,"sha256")
-        $dest=$hashes[$digest]
+        $same_name=path_join($root,basename($src))
+        $dest=if $digests[$same_name]==$digest then $same_name else $hashes[$digest] end
         if $dest==nil then
           $name=basename($src)
           $stem=$media.stem($src)
@@ -84,6 +99,7 @@ fn copy_items($root,$paths)
           end
           $dest=path_join($root,$name)
           $hashes[$digest]=$dest
+          $digests[$dest]=$digest
         end
         push($saved,path_join($requested,basename($dest)))
       end
@@ -110,19 +126,43 @@ end
 fn remove_item($root,$path)
   if not removable($root,$path) then raise("WALLPAPER_FILE","Choose a file in Your wallpapers") end
   $relative=substr($path,len($root)+1)
-  $root=realpath($root)
-  $dir=dir_open($root)
+  $canonical=realpath($root)
+  $lock=lock_folder($canonical)
   try
-    $trash=".removed-wallpaper-"..uuid()
-    dir_rename($dir,$relative,$trash)
-    remove(path_join($root,$trash))
+    if not removable($canonical,path_join($canonical,$relative)) then raise("WALLPAPER_FILE","Choose a file in Your wallpapers") end
+    $dir=dir_open($canonical)
+    try
+      $trash=".removed-wallpaper-"..uuid()
+      dir_rename($dir,$relative,$trash)
+      remove(path_join($canonical,$trash))
+    finally
+      dir_close($dir)
+    end
   finally
-    dir_close($dir)
+    funlock($lock)
   end
 end
 
+fn image_key($key)
+  return $key=="wallpaper.image" or (starts_with($key,"wallpaper.outputs.") and ends_with($key,".image"))
+end
+
 fn wallpaper_keys($values)
-  return filter(keys($values),fn($key)=$key=="wallpaper.image" or (starts_with($key,"wallpaper.outputs.") and ends_with($key,".image")))
+  return filter(keys($values),fn($key)=image_key($key))
+end
+
+fn bundle_photo($photo_dir,$path)
+  return type($path)=="string" and ($path==$photo_dir or starts_with($path,$photo_dir.."/"))
+end
+
+fn needs_adopt($system,$values)
+  if len($values["wallpaper.custom_images"] ?? [])>0 then return true end
+  $photo_dir=path_join($system,"photos")
+  for $key in concat(wallpaper_keys($values),["wallpaper.slideshow.folder","wallpaper.folders.current"])
+    if bundle_photo($photo_dir,$values[$key]) then return true end
+  end
+  $paths=concat($values["wallpaper.slideshow.images"] ?? [],$values["wallpaper.folders.recent"] ?? [])
+  return any($paths,fn($path)=bundle_photo($photo_dir,$path))
 end
 
 fn adopt($root,$system,$values)
@@ -157,23 +197,27 @@ fn adopt($root,$system,$values)
   end
   if not deep_eq($items,$old) then
     $changes["wallpaper.slideshow.images"]=$items
-    if len($items)==0 and $values["wallpaper.slideshow.folder"]==nil and $values["wallpaper.slideshow.enabled"] then $changes["wallpaper.slideshow.enabled"]=false end
   end
-  if $values["wallpaper.slideshow.folder"]==$photo_dir then
-    push($reset,"wallpaper.slideshow.folder")
-    if len($items)==0 then
-      $changes["wallpaper.slideshow.enabled"]=false
-      if $values["wallpaper.slideshow.enabled"] and $values["wallpaper.image"]==nil and $media.welcome($system)!=nil then $changes["wallpaper.image"]=$media.welcome($system) end
-    end
+  $folder_removed=bundle_photo($photo_dir,$values["wallpaper.slideshow.folder"])
+  if $folder_removed then push($reset,"wallpaper.slideshow.folder") end
+  if bundle_photo($photo_dir,$values["wallpaper.folders.current"]) then push($reset,"wallpaper.folders.current") end
+  $recent=$values["wallpaper.folders.recent"] ?? []
+  $kept=filter($recent,fn($path)=not bundle_photo($photo_dir,$path))
+  if len($kept)!=len($recent) then $changes["wallpaper.folders.recent"]=$kept end
+  $empty=if $values["wallpaper.slideshow.source"]=="items" then len($items)==0 else $folder_removed end
+  if $values["wallpaper.slideshow.enabled"] and $empty then
+    $changes["wallpaper.slideshow.enabled"]=false
+    if $values["wallpaper.image"]==nil and $media.welcome($system)!=nil then $changes["wallpaper.image"]=$media.welcome($system) end
   end
   return {changes:$changes,reset:$reset,missing:$missing}
 end
 
 fn adopt_path($root,$system,$photo_dir,$adopted,$path)
-  if dirname($path)==$photo_dir then
+  if bundle_photo($photo_dir,$path) then
+    if is_file($path) then return copy_items($root,[$path])[0] end
+    -- Removed bundle files have no bytes left to compare with the user's copy.
     $personal=path_join($root,basename($path))
     if is_file($personal) then return $personal end
-    if is_file($path) then return copy_items($root,[$path])[0] end
     return $media.welcome($system)
   end
   return if has_key($adopted,$path) then $adopted[$path] else $path end

@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$media=require("../../share/scenes/lib/wallpaper-media.mix")
+$schedule=require("schedule.mix")
+
+-- Playback will enter here for both single wallpapers and slides.
+fn load_item($path,$decode)
+  $still=$media.still($path)
+  return if $still==nil then nil else $decode($still) end
+end
+
+fn resolve($start,$now,$decode)
+  $s=$start
+  for $i=1 to len($s.files)
+    $path=$schedule.current($s)
+    $image=nil
+    try $image=load_item($path,$decode) catch $message $image=nil end
+    if $image!=nil then return {path:$path,image:$image,schedule:$s} end
+    -- Walk this permutation once, even if the candidate began mid-cycle.
+    $s=$schedule.advance($s,$now,false)
+  end
+  return {path:$schedule.current($start),image:nil,schedule:$start}
+end

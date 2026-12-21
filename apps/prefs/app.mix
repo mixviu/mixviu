@@ -118,7 +118,9 @@ fn execute_direct($s,$id,$params)
       $value=if $action=="images" then $params.paths elif contains(["remove_image","pick_image"],$action) then $params.path else $params end
       $s=gallery_action($s,$action,$value)
       publish_prefs($s)
-      reply(0,json_encode({executed:$id,gallery:$gallery.view($s),dialog:$s.ui.dialog}))
+      $answer={executed:$id,gallery:$gallery.view($s),dialog:$s.ui.dialog}
+      if contains(["images","adopt"],$action) then $answer.operation=($s.gallery.effect ?? {}).token end
+      reply(0,json_encode($answer))
     elif $id=="appearance.set" then
       $blocked=$actions.appearance_blocked($s)
       if $blocked!=nil then
@@ -154,7 +156,7 @@ fn execute_origin($s,$id,$params,$origin)
   elif $id=="set" then
     $pages.check_params($params,["key","value"],["key","value"])
     if type($params.key)!="string" then raise("ARGUMENT","key must be a string") end
-    $c=$pages.control_for($s,$params.key);$s=set_prefs($s,$params.key,$params.value,$c.page.id)
+    $s=set_prefs($s,$params.key,$params.value,nil,true)
   elif $id=="item" then $pages.item_action($s,$params)
   elif $id=="view.refresh" then
     if $s.ui.section=="software" then $s=release_request($s,"releases.list",{})
@@ -225,7 +227,8 @@ fn queue_keys($s,$changes)
   $changes=$s.queue_changes;$s.queue_changes=$waiting
   $reset=[];$values={}
   for $key in keys($changes) if $changes[$key]==nil then push($reset,$key) else $values[$key]=$changes[$key] end end
-  $checked=viu_settings("admit",$s.values,$values,$reset)
+  $base=if all(keys($changes),fn($key)=starts_with($key,"wallpaper.")) then $gallery.effective_values($s) else $s.values end
+  $checked=viu_settings("admit",$base,$values,$reset)
   if not $checked.ok then raise("FAILED",join(map($checked.diagnostics,fn($d)=$d.path..": "..$d.message),"; ")) end
   $s.queue_changes=merge($s.queue_changes,$changes)
   return queued_prefs($s)
@@ -254,7 +257,10 @@ fn gallery_action($s,$action,$value)
   end
   if $action=="adopt" then
     $s.gallery.adopt_pending=false
-    return gallery_effect($s,"adopt",{})
+    $request=$gallery.adopt_request($s)
+    if $request==nil then return $s end
+    if not $gallery.adopt_ready($s) then raise("BUSY","Wait for wallpaper settings to settle before adopting") end
+    return gallery_effect($s,"adopt",$request)
   end
   $plan=$gallery.action($s,$action,$value);$s=$plan.state
   if len(keys($plan.changes))>0 then $s=queue_keys($s,$plan.changes) end
@@ -278,7 +284,6 @@ fn enter_page($s)
 end
 fn wallpaper_page($s)
   if $s.nav.page!="wallpaper" then
-    if $s.gallery.entered then $s.needs_read=true end
     $s.gallery.entered=false
     return $s
   end
@@ -289,7 +294,7 @@ fn wallpaper_page($s)
     if $s.gallery.scanning!=nil then $s.gallery.scanning.stale=true end
     $s=scan_gallery($s)
   end
-  if $s.gallery.adopt_pending and $s.connected and $s.revision!=nil and not $s.busy and $s.gallery.effect==nil and $s.ui.dialog==nil and not $s.quitting then
+  if $s.gallery.adopt_pending and $s.connected and $s.revision!=nil and $gallery.adopt_ready($s) and $s.gallery.effect==nil and $s.ui.dialog==nil and not $s.quitting then
     $s=gallery_action($s,"adopt",{})
   end
   return $s
@@ -303,7 +308,7 @@ fn scan_gallery($s)
   if $folder==nil then return $s end
   $s.gallery.serial=$s.gallery.serial+1;$s.gallery.scanning={owner:$s.gallery.serial,folder:$folder}
   $path=path_join(dirname(script_path()),"gallery-job.mix")
-  send "viu-local" "jobs.start" id="prefs-gallery" owner=$s.gallery.serial path=$path source=read_file($path) command="job.run" args={folder:$folder,optional:contains([$s.gallery.personal,$s.gallery.system],$folder)}
+  send "viu-local" "jobs.start" id="prefs-gallery" owner=$s.gallery.serial path=$path source=read_file($path) command="job.run" args={folder:$folder,optional:contains([$s.gallery.personal,$s.gallery.system],$folder),personal:$folder==$s.gallery.personal}
   if $rc!=0 then
     $s.gallery.scanning=nil
     $s.gallery.results[$folder]={images:[],error:"Folder scan could not start"}
@@ -328,8 +333,9 @@ fn confirm_dialog($s,$answer)
   elif $d.forget_password!=nil then $s=email_task($s,"forget",$d.forget_password,"email.account.password.set",{id:$d.forget_password,password:""},true,nil) end
   return $s
 end
-fn set_prefs($s,$key,$value,$page=nil)
-  if $value!=nil and ($key=="wallpaper.image" or (starts_with($key,"wallpaper.outputs.") and ends_with($key,".image"))) then $wallpaper_files.check_media($value) end
+fn set_prefs($s,$key,$value,$page=nil,$require_control=false)
+  $wallpaper_files.check_setting($key,$value)
+  if $require_control then $page=$pages.control_for($s,$key).page.id end
   $admission=$s
   -- Stored writes queue while busy; synchronous scene commands cannot queue.
   if not $panel.supports($key) then $admission.busy=false end
@@ -580,6 +586,7 @@ on viu.job.completed
     $effect=$state.gallery.effect
     if $effect!=nil and $effect.token==$d.tag.owner then
       $state.gallery.effect=nil
+      $state.gallery.last_operation=$gallery.outcome($effect,$d)
       if $effect.op!="adopt" or ($d.body.changed ?? false) then
         $state.gallery.results=delete($state.gallery.results,$state.gallery.personal)
         if $state.gallery.scanning!=nil and $state.gallery.scanning.folder==$state.gallery.personal then $state.gallery.scanning.stale=true end
@@ -711,6 +718,7 @@ on viu.job.completed
       end
     elif $d.rc==0 then
       $wallpaper_only=all(keys($state.inflight_changes),fn($key)=starts_with($key,"wallpaper."))
+      $state.values=merge($state.values,$state.inflight_changes)
       $state.inflight_changes={};$state.dirty=false;$state.status="Write accepted; reading authoritative values"
       $state=refresh_prefs($state,if $wallpaper_only then "wallpaper" else nil end)
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
@@ -754,17 +762,23 @@ on prefs.intent
     elif $a.action=="focus.done" then $state.nav.focus=nil
     elif $a.action=="problem" then $state.status=$a.value.message;$state.failed=true
     elif $state.nav.page=="wallpaper" and ($a.action=="remove" or starts_with($a.value.row ?? "","gallery.") or $a.value.row=="display") then
+      $row=$a.value.row;$v=$a.value.value
+      $slide=if starts_with($row ?? "","gallery.slide.") then $pages.wallpaper_slide_edit($state,$row) else nil end
+      if starts_with($row ?? "","gallery.slide.") and $slide==nil then
+        $state.status=$nav.text_for("gallery-slide-missing")
+        publish_prefs($state);reply(0,json_encode({message:$state.status}));return
+      end
       $browser=$pages.browser($state)
       viu_widget_admit({id:"browser",kind:"settings-browser",label:"",initial:$browser},nil,$a.action,$a.value)
-      $row=$a.value.row;$v=$a.value.value
       if $row=="display" then $state.nav.output=if $v=="all" then nil else $v end
       elif $row=="gallery.choose" and $v.action=="colour" then $state.nav.drawer="gallery.colour"
       elif $row=="gallery.slides" then
-        if $v=="items" then $state.nav.drawer="gallery.slides";$state.gallery.slide_page=0
+        if $v=="items" then
+          $state=gallery_action($state,"item_slides",nil)
+          $state.nav.drawer="gallery.slides";$state.gallery.slide_page=0
         else $state=gallery_action($state,"folder_slides",nil) end
       elif starts_with($row,"gallery.slide.") then
-        $item=filter($pages.wallpaper_slide_rows($state),fn($r)=$r.id==$row)[0]
-        $state=gallery_action($state,"slide",{path:$item.path,checked:$v})
+        $state=gallery_action($state,"slide",{path:$slide.path,checked:$v})
       elif $row=="gallery.slide_page" then $state.gallery.slide_page=$v
       elif $row=="gallery.video" then $state=gallery_action($state,"pick_image",$v)
       elif $row=="gallery.video_remove" then $state=gallery_action($state,"remove_image",$v)

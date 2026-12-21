@@ -6,7 +6,6 @@ $look=require("look.mix")
 $custom=require("custom.mix")
 $gallery=require("gallery.mix")
 $media=require("../../share/scenes/lib/wallpaper-media.mix")
-$wallpaper_files=require("wallpaper-files.mix")
 $panel=require("panel.mix")
 $catalog=require("catalog.mix")
 fn page_definition($s,$id)
@@ -251,7 +250,8 @@ fn wallpaper_sections($s,$sections)
   $choices=[{value:{kind:"wallpapers"},label:"MixViu"},{value:{kind:"personal"},label:"Yours"},{value:{kind:"colours"},label:$n.text_for("gallery-colours")}]
   $choices=concat($choices,map($g.recent,fn($folder)={value:{kind:"folder",folder:$folder},label:basename($folder)}))
   $picker={id:"gallery.images",title:$n.text_for("gallery-add-image"),kind:"file-pick",blocked:nil,shown:contains(["wallpapers","personal"],$category.kind),request:{mode:"open",multiple:true,title:$n.text_for("gallery-add-image"),accept_label:$n.text_for("gallery-choose-add"),current_folder:$g.folder ?? env("HOME"),filters:[{name:$n.text_for("gallery-images"),patterns:["*.png","*.jpg","*.jpeg","*.webp","*.avif","*.webm"],mime_types:["image/png","image/jpeg","image/webp","image/avif","video/webm"]}]}}
-  $tiles=if $category.kind=="colours" then map($g.colours,fn($v)={value:$v,label:$v,colour:$v,removable:contains($g.custom_colours,$v)}) else map($g.images,fn($v)=wallpaper_tile($s,$v)) end
+  $removable=if $category.kind=="personal" then ($s.gallery.results[$g.folder] ?? {}).removable ?? {} else {} end
+  $tiles=if $category.kind=="colours" then map($g.colours,fn($v)={value:$v,label:$v,colour:$v,removable:contains($g.custom_colours,$v)}) else map($g.images,fn($v)=wallpaper_tile($v,$removable[$v]==true)) end
   $posterless=filter($tiles,fn($t)=$t.colour==nil and $t.path==nil)
   $tilesrow={id:"gallery.pick",title:"",kind:"tiles",embedded:true,shown:true,blocked:nil,choices:filter($tiles,fn($t)=$t.colour!=nil or $t.path!=nil),value:if $category.kind=="colours" then stored($s,"wallpaper.color") else $gallery.shown_image($s) end,remove_label:$n.text_for("remove")}
   $chooser={id:"gallery.choose",title:"",kind:"media-chooser",shown:true,blocked:nil,value:$category,categories:$choices,tiles:$tilesrow,
@@ -280,8 +280,8 @@ fn wallpaper_sections($s,$sections)
   $sections[2]={id:"choose",title:nil,native_plain:true,shown:true,rows:$rows}
   return $sections
 end
-fn wallpaper_tile($s,$path)
-  return {value:$path,label:basename($path),path:$media.still($path),removable:$gallery.category($s).kind=="personal" and $wallpaper_files.removable($s.gallery.personal,$path)}
+fn wallpaper_tile($path,$removable)
+  return {value:$path,label:basename($path),path:$media.still($path),removable:$removable}
 end
 fn wallpaper_slide_rows($s)
   $view=$gallery.view($s)
@@ -290,7 +290,7 @@ fn wallpaper_slide_rows($s)
   $from=$page*40
   $rows=[]
   for $path in slice($paths,$from,min(len($paths),$from+40))
-    push($rows,{id:"gallery.slide."..to_string(len($rows)),title:basename($path),path:$path,kind:"toggle",inline:true,shown:true,value:contains($view.slides,$path)})
+    push($rows,{id:"gallery.slide."..hash_sha256($path),title:basename($path),path:$path,kind:"toggle",inline:true,shown:true,value:contains($view.slides,$path)})
   end
   if len($paths)>40 then
     push($rows,{id:"gallery.slide_page",title:"",kind:"buttons",shown:true,choices:[
@@ -298,6 +298,10 @@ fn wallpaper_slide_rows($s)
       {value:$page+1,label:$n.text_for("gallery-next"),enabled:$from+40<len($paths)}]})
   end
   return $rows
+end
+fn wallpaper_slide_edit($s,$row)
+  if $s.nav.drawer!="gallery.slides" then return nil end
+  return filter(wallpaper_slide_rows($s),fn($r)=$r.id==$row)[0]
 end
 fn search_groups($s)
   $hits=$n.search_view($s,$s.nav.query).hits;$out=[]

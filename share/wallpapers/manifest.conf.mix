@@ -1,6 +1,6 @@
 -- The bundle verifies the size and SHA-256 of each release asset.
 {
-  "schema": 1,
+  "schema": 2,
   "files": [
     {
       "path": "mixart/welcome-ailien.avif",

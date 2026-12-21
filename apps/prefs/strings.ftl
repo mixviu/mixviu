@@ -517,6 +517,7 @@ gallery-remove = Remove { $name }
 gallery-empty = No wallpapers in this folder.
 gallery-videos = Videos without a poster
 gallery-slide-items = Choose slideshow items
+gallery-slide-missing = That slideshow item is no longer shown.
 gallery-previous = Previous items
 gallery-next = Next items
 gallery-slide-folder = Play this folder

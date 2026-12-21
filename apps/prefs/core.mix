@@ -93,7 +93,8 @@ fn admitted($s,$key,$value,$page=nil)
     $writes=$gallery.writes($s,$key,$value);$changes={};$reset=[]
     for $path in keys($writes) if $writes[$path]==nil then push($reset,$path) else $changes[$path]=$writes[$path] end end
   end
-  $validation=viu_settings("admit",$s.values,$changes,$reset)
+  $base=if starts_with($key,"wallpaper.") then $gallery.effective_values($s) else $s.values end
+  $validation=viu_settings("admit",$base,$changes,$reset)
   if not $validation.ok then raise("FAILED",join(map($validation.diagnostics,fn($d)=$d.path..": "..$d.message),"; ")) end
   return {bindings:{},binding:$s.binding,expected_incarnation:$s.incarnation,expected_revision:$s.revision,operation_id:viu_token(),changes:$changes,reset:$reset}
 end

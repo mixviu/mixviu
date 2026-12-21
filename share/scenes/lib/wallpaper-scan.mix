@@ -1,0 +1,13 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn contained_file($path,$meta,$canonical)
+  if $meta.is_file then return true end
+  if not $meta.is_symlink then return false end
+  try
+    $real=viu_files("canonical",{path:$path})
+    $prefix=if $canonical=="/" then "/" else $canonical.."/" end
+    return starts_with($real,$prefix) and viu_files("stat",{path:$real}).is_file
+  catch $message
+    return false
+  end
+end
