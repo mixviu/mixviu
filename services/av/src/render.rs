@@ -41,6 +41,8 @@ const FRAMES_LIMIT: usize = 10800 * 30;
 #[derive(Debug)]
 struct Still {
     file: std::fs::File,
+    #[cfg(feature = "image-svg")]
+    svg: bool,
     scaled: std::sync::Mutex<HashMap<(usize, usize), Arc<Bgra>>>,
     #[cfg(test)]
     decodes: std::sync::atomic::AtomicUsize,
@@ -81,9 +83,9 @@ fn png_reader(
     }
     Ok(reader)
 }
-/// Open a PNG inside the canonical `base`: a regular file, no symlink escape,
+/// Open a still inside the canonical `base`: a regular file, no symlink escape,
 /// within the per-file size cap.
-fn open_confined_png(base: &Path, path: &Path) -> Result<std::fs::File> {
+fn open_confined_image(base: &Path, path: &Path) -> Result<std::fs::File> {
     let file = std::fs::File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -101,6 +103,25 @@ fn open_confined_png(base: &Path, path: &Path) -> Result<std::fs::File> {
     }
     Ok(file)
 }
+fn composite_channel(channel: u8, alpha: u8) -> u8 {
+    ((u16::from(channel) * u16::from(alpha) + 127) / 255) as u8
+}
+
+#[cfg(feature = "image-svg")]
+fn decode_svg(file: std::fs::File, width: usize, height: usize) -> Result<Bgra> {
+    let svg = crate::svg::Svg::read(file)?;
+    let mut pixels = svg.render((width as u32, height as u32))?;
+    for p in pixels.chunks_exact_mut(4) {
+        p.swap(0, 2);
+        let alpha = p[3];
+        for channel in &mut p[..3] {
+            *channel = composite_channel(*channel, alpha);
+        }
+        p[3] = 255;
+    }
+    Ok(Bgra::new(width, height, pixels)?)
+}
+
 /// Decode a PNG to BGRA, compositing any transparency onto black.
 fn decode_png(file: &std::fs::File) -> Result<Bgra> {
     let mut r = png_reader(file)?;
@@ -122,7 +143,7 @@ fn decode_png(file: &std::fs::File) -> Result<Bgra> {
         };
         // Composite transparency onto the programme's black canvas.
         for c in [blue, green, red] {
-            bgra.push(((u16::from(c) * u16::from(alpha) + 127) / 255) as u8);
+            bgra.push(composite_channel(c, alpha));
         }
         bgra.push(255);
     }
@@ -162,7 +183,7 @@ fn open_frames(base: &Path, relative: &Path) -> Result<(Input, u64, u64)> {
         ));
     }
     names.sort_unstable();
-    let first = open_confined_png(&base, &dir.join(&names[0]))?;
+    let first = open_confined_image(&base, &dir.join(&names[0]))?;
     let reader = png_reader(&first)?;
     let (width, height) = (reader.info().width, reader.info().height);
     Ok((
@@ -177,14 +198,33 @@ fn open_frames(base: &Path, relative: &Path) -> Result<(Input, u64, u64)> {
         u64::from(height),
     ))
 }
-fn open_still(base: &Path, relative: &Path) -> Result<(Input, u64, u64)> {
+fn open_still(base: &Path, relative: &Path, _canvas: (usize, usize)) -> Result<(Input, u64, u64)> {
     let base = std::fs::canonicalize(base)?;
-    let file = open_confined_png(&base, &base.join(relative))?;
-    let reader = png_reader(&file)?;
-    let (w, h) = (reader.info().width, reader.info().height);
+    let file = open_confined_image(&base, &base.join(relative))?;
+    let png_size = || -> Result<(u32, u32)> {
+        let reader = png_reader(&file)?;
+        Ok((reader.info().width, reader.info().height))
+    };
+    #[cfg(feature = "image-svg")]
+    let svg = relative.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+    #[cfg(feature = "image-svg")]
+    let (w, h) = if svg {
+        if file.metadata()?.len() > crate::svg::MAX_BYTES {
+            return Err("SVG input exceeds 1 MiB limit".into());
+        }
+        let size = (_canvas.0 as u32, _canvas.1 as u32);
+        crate::svg::check_size(size)?;
+        size
+    } else {
+        png_size()?
+    };
+    #[cfg(not(feature = "image-svg"))]
+    let (w, h) = png_size()?;
     Ok((
         Input::Still(Arc::new(Still {
             file,
+            #[cfg(feature = "image-svg")]
+            svg,
             scaled: Default::default(),
             #[cfg(test)]
             decodes: Default::default(),
@@ -743,7 +783,7 @@ impl Timeline {
                 if let Some(source) = catalog.stills.get(&relative) {
                     source.clone()
                 } else {
-                    let source = open_still(base, &relative)?;
+                    let source = open_still(base, &relative, (v.width, v.height))?;
                     catalog.stills.insert(relative, source.clone());
                     source
                 }
@@ -935,12 +975,16 @@ impl Source {
                 // Each chunk has an independent open file description: cloned FDs share offsets.
                 let independent =
                     std::fs::File::open(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-                let image = Arc::new(scale_frame(
-                    decode_png(&independent)?,
-                    width,
-                    height,
-                    stats,
-                )?);
+                let mut decoded = || scale_frame(decode_png(&independent)?, width, height, stats);
+                #[cfg(feature = "image-svg")]
+                let image = if still.svg {
+                    decode_svg(independent, width, height)?
+                } else {
+                    decoded()?
+                };
+                #[cfg(not(feature = "image-svg"))]
+                let image = decoded()?;
+                let image = Arc::new(image);
                 #[cfg(test)]
                 still
                     .decodes
@@ -971,7 +1015,7 @@ impl Source {
             if *shown == Some(k) {
                 return Ok((self.current.as_ref().ok_or("missing_frame")?.clone(), true));
             }
-            let file = open_confined_png(&seq.base, &seq.dir.join(&seq.names[k]))?;
+            let file = open_confined_image(&seq.base, &seq.dir.join(&seq.names[k]))?;
             let b = decode_png(&file)?;
             if b.width() != seq.width as usize || b.height() != seq.height as usize {
                 return refuse(&format!(
@@ -2020,6 +2064,7 @@ mod tests {
         assert_eq!(still.decodes.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert_eq!(stats.frames, 1);
     }
+    #[cfg(feature = "image-svg")]
     #[test]
     fn svg_still_rasterises_at_timeline_size_once() {
         let root = tempfile::tempdir().unwrap();
@@ -2041,6 +2086,9 @@ mod tests {
             assert!(Arc::ptr_eq(source.current.as_ref().unwrap(), &first));
         }
         assert_eq!((first.width(), first.height()), (32, 32));
+        assert_eq!(&first.pixels()[..4], &[0, 0, 255, 255]);
+        let centre = (16 * 32 + 16) * 4;
+        assert_eq!(&first.pixels()[centre..centre + 4], &[255, 0, 0, 255]);
         assert_eq!(stats.frames, 0);
     }
     #[test]

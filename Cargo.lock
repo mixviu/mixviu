@@ -759,6 +759,7 @@ dependencies = [
  "media-webm",
  "png 0.18.1",
  "rav1e",
+ "resvg",
  "serde",
  "serde_json",
  "tempfile",

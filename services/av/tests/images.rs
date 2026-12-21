@@ -140,6 +140,7 @@ fn png_rgba(bytes: &[u8]) -> Vec<u8> {
     }
 }
 
+#[cfg(feature = "image-svg")]
 #[test]
 fn svg_convert_rasterises_at_4k() {
     let root = tempfile::tempdir().unwrap();
@@ -163,6 +164,7 @@ fn svg_convert_rasterises_at_4k() {
     }
 }
 
+#[cfg(feature = "image-svg")]
 #[test]
 fn svg_convert_uses_intrinsic_size_and_fits_max_size() {
     let root = tempfile::tempdir().unwrap();
@@ -183,6 +185,7 @@ fn svg_convert_uses_intrinsic_size_and_fits_max_size() {
     }
 }
 
+#[cfg(feature = "image-svg")]
 #[test]
 fn svg_convert_preserves_straight_alpha_and_refuses_text_and_external_hrefs() {
     let root = tempfile::tempdir().unwrap();
