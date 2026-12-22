@@ -131,10 +131,12 @@ fn add($state, $args, $now, $now_iso)
     $deadline = $now + $t / 1000
   end
   if len($actions) > 0 and open_actionable($state) >= $OPEN_ACTIONABLE_MAX then
-    raise("TOO_MANY_OPEN", to_string($OPEN_ACTIONABLE_MAX) .. " notifications are already waiting for an answer")
+    raise("TOO_MANY_OPEN", to_string($OPEN_ACTIONABLE_MAX) .. " notifications are already waiting for an answer",
+      {hint: "if no answer is needed, send it without actions: with urgency critical it stays on screen until closed. Else answer or close one from notify.list first"})
   end
   if len(filter($state.records, fn($r) = is_open($r))) >= $RECORDS_MAX then
-    raise("TOO_MANY_OPEN", to_string($RECORDS_MAX) .. " notifications are open")
+    raise("TOO_MANY_OPEN", to_string($RECORDS_MAX) .. " notifications are open",
+      {hint: "notify.close_all closes every one without buttons; notify.close {id} closes one"})
   end
   $state.seq = $state.seq + 1
   $rec = {id: $state.seq, summary: $summary, body: $body, app: $app, source: $source,
