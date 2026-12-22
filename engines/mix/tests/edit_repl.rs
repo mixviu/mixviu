@@ -92,7 +92,9 @@ fn a_refusal_in_the_repl_sets_status_and_leaves_the_file_alone() {
 }
 
 /// `remote`, `lint`, `try` and `install` had the same gap as `edit`. The last
-/// two are asked for help only, so nothing is installed.
+/// two are asked for help only, so nothing is installed. The general help the
+/// prompt used to print for some of them leaves `$status` alone, so it is set
+/// first: it changes only if the command ran.
 #[test]
 fn the_other_reserved_commands_are_dispatched_too() {
     let temp = workdir("reserved");
@@ -118,7 +120,9 @@ fn the_other_reserved_commands_are_dispatched_too() {
             .stdin
             .as_mut()
             .expect("stdin")
-            .write_all(format!("{line}\nprint(\"status=${{status}}\")\nexit\n").as_bytes())
+            .write_all(
+                format!("$status = 77\n{line}\nprint(\"status=${{status}}\")\nexit\n").as_bytes(),
+            )
             .expect("write script");
         let out = child.wait_with_output().expect("wait");
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -126,6 +130,10 @@ fn the_other_reserved_commands_are_dispatched_too() {
         assert!(
             !stderr.contains("unknown meta-command"),
             "the prompt did not route `{line}`: {stderr}"
+        );
+        assert!(
+            stdout.contains("status=") && !stdout.contains("status=77"),
+            "`{line}` should set $status; stdout: {stdout} stderr: {stderr}"
         );
         if let Some(status) = status {
             assert!(

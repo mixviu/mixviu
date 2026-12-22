@@ -3041,15 +3041,13 @@ mod reserved_command_tests {
     use super::{RESERVED_COMMANDS, reserved_cli};
 
     /// `edit`, then `remote`, `lint`, `try` and `install`, each worked on the
-    /// command line and printed the general help at the prompt.
+    /// command line and not at the prompt. That the prompt uses this table is
+    /// tested in `engines/mix/tests/edit_repl.rs`.
     #[test]
-    fn the_prompt_can_run_every_reserved_command() {
-        for name in RESERVED_COMMANDS {
-            assert_eq!(
-                reserved_cli(name).is_some(),
-                *name != "stats",
-                "mix {name} at the prompt"
-            );
+    fn every_reserved_command_has_something_for_the_prompt_to_run() {
+        // The prompt gives `stats` its own arm.
+        for name in RESERVED_COMMANDS.iter().filter(|name| **name != "stats") {
+            assert!(reserved_cli(name).is_some(), "mix {name} at the prompt");
         }
     }
 }

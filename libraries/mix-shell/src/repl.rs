@@ -1014,22 +1014,19 @@ pub fn run_repl() -> i32 {
                                                 stats_io::cmd_stats_dispatch(&meta_args[1..], None);
                                         }
                                     },
-                                    // These own an exit code, so like the
-                                    // one-shot CLI they cannot ride
-                                    // `meta::dispatch`. The rc lands in
-                                    // `$status` like any other command.
-                                    Some(name) if crate::reserved_cli(name).is_some() => {
-                                        let owned: Vec<String> = meta_args[1..]
-                                            .iter()
-                                            .map(|s| (*s).to_string())
-                                            .collect();
-                                        if let Some(run) = crate::reserved_cli(name) {
+                                    name => {
+                                        // These own an exit code, so like the
+                                        // one-shot CLI they cannot ride
+                                        // `meta::dispatch`. The rc lands in
+                                        // `$status` like any other command.
+                                        if let Some(run) = name.and_then(crate::reserved_cli) {
+                                            let owned: Vec<String> = meta_args[1..]
+                                                .iter()
+                                                .map(|s| (*s).to_string())
+                                                .collect();
                                             let rc = run(&owned);
                                             eval.set_global("status", Value::Number(f64::from(rc)));
-                                        }
-                                    }
-                                    _ => {
-                                        if let Some(exec_path) =
+                                        } else if let Some(exec_path) =
                                             meta::dispatch(&meta_args, &eval, VERSION)
                                         {
                                             // Save stats and history before exec'ing into new binary
