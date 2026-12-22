@@ -96,20 +96,20 @@ end
 fn wire_stop_selecting($id)
   selection_cancel($id)
 end
--- A deleted mailbox cannot be listed again. If it is on screen, clear it and
--- open the inbox, unless another list is already on its way.
--- Returns true when the inbox was asked for, so no refresh is needed.
+-- A deleted mailbox cannot be listed again: forget it, with any list of it still
+-- on its way, and open the inbox if it was on screen.
+-- Returns true when it was, as there is then nothing to refresh.
 fn wire_leave_mailbox($id,$gone)
   global $wire_list_targets,$wire_data,$box,$mailbox,$rows,$mail_emails,$message,$selected,$mail_selection,$mail_focus,$mail_everything,$total,$offset,$revision
   $job=$wire_pending[$wire_list_targets[$id] ?? ""]
-  if $job!=nil and $job.args.mailbox==$gone then $wire_list_targets=delete($wire_list_targets,$id);$job=nil end
-  if ($wire_data[$id] ?? {}).box==$gone then $wire_data[$id]=merge($wire_data[$id],{box:"",message:nil,emails:[],total:0,offset:0}) end
+  if $job!=nil and $job.args.mailbox==$gone then $wire_list_targets=delete($wire_list_targets,$id) end
+  if ($wire_data[$id] ?? {}).box==$gone then $wire_data[$id]=merge($wire_data[$id],{box:"",message:nil,emails:[],total:0,offset:0,list_args:{}}) end
   if $id!=$active or $box!=$gone then return false end
   wire_stop_selecting($id)
   $box="";$mailbox="";$rows=[];$mail_emails=[];$message=nil;$selected=nil;$mail_selection=[];$mail_focus=nil;$mail_everything=false;$total=0;$offset=0;$revision=$revision+1
   $inbox=filter($boxes,fn($b)=$b.role=="inbox" and $b.id!=$gone)[0]
-  if $job!=nil or $inbox==nil then return false end
-  return wire_start("email.list",{account:$id,mailbox:$inbox.id},nil,"list").rc==0
+  if $inbox!=nil then wire_start("email.list",{account:$id,mailbox:$inbox.id},nil,"list") end
+  return true
 end
 -- A live-update catch-up waits for two requests. One that is refused, or not
 -- needed, counts as finished at once.

@@ -87,17 +87,21 @@ delete_box("other")
 equal([$box,$message.id,wanted().purpose,wanted().args.mailbox],["in","n","refresh-list","in"],"the mailbox on screen is only refreshed")
 finish($wire_list_targets.local,[{id:"n"}])
 -- The deleted mailbox was still opening: its list is dropped.
-wire_start("email.list",{mailbox:"work"},nil,"list");$late=$wire_list_targets.local
+$box="work";$rows=[];wire_start("email.list",{mailbox:"work"},nil,"list");$late=$wire_list_targets.local
 delete_box("work")
-finish($late)
-equal([$box,wanted().args.mailbox],["in","in"],"a late list does not bring it back")
+finish($late,[{id:"x"}])
+equal([$box,$rows,wanted().args.mailbox],["",[],"in"],"a late list does not bring it back")
 finish($wire_list_targets.local,[{id:"n"}])
--- Another mailbox was already opening: it opens, not the inbox.
-wire_start("email.list",{mailbox:"work"},nil,"list")
+-- Another account shows the deleted mailbox: its kept view is cleared.
+$wire_data.other={box:"gone",message:{id:"x"},emails:[{id:"x"}],total:1,offset:0,list_args:{mailbox:"gone"}}
+equal(wire_leave_mailbox("other","gone"),false,"no list is asked for")
+equal($wire_data.other,{box:"",message:nil,emails:[],total:0,offset:0,list_args:{}},"nothing of it is kept")
+equal([$box,len($rows)],["in",1],"the account on screen is left alone")
+-- With no inbox to open, nothing is shown and nothing is asked for.
+$boxes=[{id:"work",name:"Work",role:nil}]
 delete_box("in")
-equal([$box,wanted().args.mailbox],["","work"],"the chosen mailbox still opens")
-finish($wire_list_targets.local)
-equal($box,"work","and is shown")
+equal([$box,wanted()],["",nil],"no list is asked for")
+wire_start("email.list",{mailbox:"work"},nil,"list");finish($wire_list_targets.local)
 $message=nil
 
 -- A live-update catch-up ends whichever of its two requests is left out.
@@ -123,4 +127,4 @@ equal($push.phase,"idle","so the mailboxes alone end the catch-up")
 $wire_sessions={}
 push_catchup()
 equal([$push.phase,$wire_pending],["idle",{}],"a refused catch-up ends at once")
-print("email refresh: start-up, mailbox change, search, sort, page, failure and catch-up pass")
+print("email refresh: start-up, mailbox change, search, sort, page, failure, deleted folder and catch-up pass")
