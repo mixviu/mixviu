@@ -797,7 +797,10 @@ fn an_empty_legacy_slideshow_list_is_dropped() {
         Some(&json!(true))
     );
     assert_eq!(m.report.dropped.len(), 1);
-    assert_eq!(m.report.dropped[0].from, "backdrop.default.slideshow.images");
+    assert_eq!(
+        m.report.dropped[0].from,
+        "backdrop.default.slideshow.images"
+    );
 }
 
 #[test]

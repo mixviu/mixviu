@@ -267,8 +267,7 @@ pub fn command(command: &str, args: &Value) -> Result<Value, String> {
             let mut rows = Vec::new();
             for entry in entries.by_ref().take(limit) {
                 let Ok(entry) = entry else { continue };
-                let mut row =
-                    json!({"path":token(&entry.path())?,"name":entry.file_name().to_string_lossy()});
+                let mut row = json!({"path":token(&entry.path())?,"name":entry.file_name().to_string_lossy()});
                 if args["directory_type"] == true {
                     row["is_dir"] = json!(entry.file_type().ok().map(|kind| kind.is_dir()));
                 }
