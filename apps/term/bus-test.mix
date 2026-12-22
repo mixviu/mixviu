@@ -17,6 +17,7 @@ for $args in [{text:"x"},{pane:1,text:"x",instance:8}]
   $body=json_parse($refused.body)
   check($refused.rc==10 and $body.error_code=="INVALID_ARGUMENT" and $body.hint.command=="term.tabs" and $body.hint.reason!="" and len($refused.state.replies)==0,"a target refusal says how to find one and stays retryable: "..json_encode($args))
   check($b.dispatch($s,$body.hint.command,{},$n).rc==0,"the hinted command works")
+  check($args.instance==nil or contains($body.message,"is not this term process"),"mix-mcp recognises a restarted Term by these words")
 end
 $out=$b.dispatch($out.state,"term.type",{pane:1,text:"x",request_id:"retry"},$n);$s=$out.state
 check($out.rc==0 and contains($out.body,"tab=1 pane=1 revision=1"),"type resolves explicit pane")
