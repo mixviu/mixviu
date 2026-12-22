@@ -42,6 +42,39 @@ use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
 
 #[test]
+fn second_wayland_window_steps_aside() {
+    let bus = Bus::start("second-wayland-window");
+    let mut process = process::spawn_size("second-wayland-window", &bus.url, "1536x864");
+    let mut first = Pattern::sized(connect(&mut process), "first-window", (900, 560), false);
+    first.wait_callback(0);
+    bus.ready();
+    let first_row = bus.window_for("first-window", &mut [&mut first]);
+    let mut second = Pattern::sized(connect(&mut process), "second-window", (900, 560), false);
+    second.wait_callback(0);
+    let second_row = bus.window_for("second-window", &mut [&mut second]);
+
+    let position = |row: &Value| (row["x"].as_f64().unwrap(), row["y"].as_f64().unwrap());
+    let (x, y) = position(&first_row);
+    let (next_x, next_y) = position(&second_row);
+    for row in [&first_row, &second_row] {
+        let (x, y) = position(row);
+        assert_eq!(
+            (row["width"].as_f64(), row["height"].as_f64()),
+            (Some(900.0), Some(560.0))
+        );
+        assert!(
+            x >= 0.0 && y >= 0.0 && x + 900.0 <= 1536.0 && y + 560.0 <= 864.0,
+            "{row}"
+        );
+    }
+    assert_eq!(
+        (next_x, next_y),
+        (x + 48.0, y + 48.0),
+        "first window at ({x}, {y})"
+    );
+}
+
+#[test]
 fn window_outlines_follow_recorded_keyboard_focus_in_both_directions() {
     if !process::record_available() {
         return;
