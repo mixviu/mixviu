@@ -67,6 +67,7 @@ fn flip_report($status, $identity, $services, $accounts, $agent_nodes=[], $unrea
     blocking_allows:$blocking_allows, "agent-reachable":$reachable, unreachable_origins:$unreachable_origins,
     delivery_identity_links:$identity.links,
     blocking_links:$blocked_links, identity_counters:$identity.counters, identity_errors:$identity_errors,
-    ready:len($blocked) == 0 and len($blocking_allows) == 0 and len($blocked_links) == 0 and
+    ready:len($status.links) > 0 and len($identity.links) > 0 and
+      len($blocked) == 0 and len($blocking_allows) == 0 and len($blocked_links) == 0 and
       len($identity_errors) == 0 and len($invalid) == 0 and len($unreachable_origins) == 0})
 end

@@ -1406,7 +1406,16 @@ async fn production_probe_ring_and_printed_grant_command() {
     let test_exe = std::env::current_exe().unwrap();
     let bin = test_exe.parent().unwrap().parent().unwrap();
     let mix = std::env::var_os("MIX_TEST_MIX_EXE").map_or_else(|| bin.join("mix"), PathBuf::from);
-    if !mix.is_file() || !mix.with_file_name("mixd").is_file() {
+    let mixd = std::env::var_os("MIX_TEST_MIXD_EXE")
+        .map_or_else(|| mix.with_file_name("mixd"), PathBuf::from);
+    if !mix.is_file() || !mixd.is_file() {
+        assert!(
+            std::env::var_os("MIX_TEST_MIX_EXE").is_none()
+                && std::env::var_os("MIX_TEST_MIXD_EXE").is_none(),
+            "explicit fixture binaries are missing: mix={}, mixd={}",
+            mix.display(),
+            mixd.display()
+        );
         eprintln!("production probe fixture requires the mix and mixd engines");
         return;
     }
@@ -1425,15 +1434,17 @@ async fn production_probe_ring_and_printed_grant_command() {
         )
         .unwrap();
     }
+    let engine_path = format!(
+        "{}:{}:/usr/bin:/bin",
+        mix.parent().unwrap().display(),
+        mixd.parent().unwrap().display()
+    );
     let mix_cmd = |root: &Path| {
         let mut command = Command::new(&mix);
         let endpoint = root.join("run/bus.sock");
         command
             .env_clear()
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", mix.parent().unwrap().display()),
-            )
+            .env("PATH", &engine_path)
             .env("HOME", root.join("home"))
             .env("MIX_PREFIX", &prefix)
             .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
@@ -1675,11 +1686,7 @@ async fn production_probe_ring_and_printed_grant_command() {
     let output = mix_cmd(&roots[0])
         .env(
             "PATH",
-            format!(
-                "{}:{}:/usr/bin:/bin",
-                fixture.root.display(),
-                mix.parent().unwrap().display()
-            ),
+            format!("{}:{engine_path}", fixture.root.display()),
         )
         .args(["remote", "readiness"])
         .arg(&catalogue)

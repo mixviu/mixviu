@@ -52,7 +52,10 @@ fn readiness($inventory)
     try
       $row = readiness_node($node)
       $sha = ($row.build ?? {}).git_sha
-      if type($sha) == "string" and $sha != "" then $builds[$sha] = true else $ready = false end
+      if type($sha) != "string" or trim($sha) == "" then
+        raise("READINESS", "Broker " .. $node.name .. " must report a non-empty git_sha")
+      end
+      $builds[$sha] = true
       if $row.remote_policy != "observe" or $row.unadvertised_origin_assertion_total != 0 or $row.invalid_origin_assertion_total != 0 then
         $ready = false
       end
