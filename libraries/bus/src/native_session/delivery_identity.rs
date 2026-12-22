@@ -3,8 +3,8 @@
 //! broker connection. Local Unix authority lives in `BrokerPrincipal`.
 
 use super::{
-    BrokerPrincipal, HexBytes, MAX_PRINCIPAL_BYTES, PRINCIPAL_HEADER, Role, WireError, present_nullable,
-    validate_json,
+    BrokerPrincipal, HexBytes, MAX_PRINCIPAL_BYTES, PRINCIPAL_HEADER, Role, WireError,
+    present_nullable, validate_json,
 };
 use crate::BusMessage;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -108,7 +108,11 @@ impl OriginAssertion {
     }
 
     /// Always consumes every spelling. The peer must come from admission.
-    pub fn take(message: &mut BusMessage, wire: &str, peer: &str) -> Result<Option<Self>, WireError> {
+    pub fn take(
+        message: &mut BusMessage,
+        wire: &str,
+        peer: &str,
+    ) -> Result<Option<Self>, WireError> {
         let value = take_header(message, ORIGIN_ASSERTION_HEADER, true)?;
         let Some(value) = value else { return Ok(None) };
         if repeated_header(wire, ORIGIN_ASSERTION_HEADER) {
@@ -179,7 +183,10 @@ impl DeliveryIdentity {
             || self.link.epoch == 0
             || !self.account.valid()
             || self.service.as_deref().is_some_and(|s| !valid_service(s))
-            || self.allow.as_deref().is_some_and(|id| self.kind.is_none() || !valid_account_name(id))
+            || self
+                .allow
+                .as_deref()
+                .is_some_and(|id| self.kind.is_none() || !valid_account_name(id))
         {
             return Err(WireError("invalid delivery identity"));
         }
@@ -256,7 +263,10 @@ impl RemoteVerdict {
             || self.correlation_id != expected_id
             || !self.correlation_id.bytes().all(|b| b.is_ascii_graphic())
             || (self.decision == RemoteDecision::Allowed) != self.allow.is_some()
-            || self.allow.as_deref().is_some_and(|id| !valid_account_name(id))
+            || self
+                .allow
+                .as_deref()
+                .is_some_and(|id| !valid_account_name(id))
         {
             return Err(WireError("invalid remote verdict"));
         }
@@ -267,9 +277,13 @@ impl RemoteVerdict {
 /// Remove all three broker-owned identity headers from an untrusted frame.
 pub fn strip_identity_headers(message: &mut BusMessage) {
     message.headers.retain(|key, _| {
-        ![PRINCIPAL_HEADER, ORIGIN_ASSERTION_HEADER, REMOTE_VERDICT_HEADER]
-            .iter()
-            .any(|name| key.eq_ignore_ascii_case(name))
+        ![
+            PRINCIPAL_HEADER,
+            ORIGIN_ASSERTION_HEADER,
+            REMOTE_VERDICT_HEADER,
+        ]
+        .iter()
+        .any(|name| key.eq_ignore_ascii_case(name))
     });
 }
 
@@ -357,10 +371,19 @@ mod tests {
             ("node", json!("beta")),
             ("version", json!(1)),
             ("assurance", json!("local-unix")),
-            ("link", json!({"epoch":0,"transport":"tls","key_fp":"ab".repeat(32)})),
-            ("link", json!({"epoch":7,"transport":"tls","key_fp":"AA".repeat(32)})),
+            (
+                "link",
+                json!({"epoch":0,"transport":"tls","key_fp":"ab".repeat(32)}),
+            ),
+            (
+                "link",
+                json!({"epoch":7,"transport":"tls","key_fp":"AA".repeat(32)}),
+            ),
             ("link", json!({"epoch":7,"key_fp":"ab".repeat(32)})),
-            ("link", json!({"epoch":7,"transport":"tcp","key_fp":"ab".repeat(32)})),
+            (
+                "link",
+                json!({"epoch":7,"transport":"tcp","key_fp":"ab".repeat(32)}),
+            ),
         ] {
             let mut value_to_test = envelope();
             value_to_test[field] = value;
@@ -370,7 +393,10 @@ mod tests {
         for wire in [
             delivery(PRINCIPAL_HEADER, &" ".repeat(MAX_PRINCIPAL_BYTES + 1)),
             delivery(PRINCIPAL_HEADER, "{"),
-            delivery(PRINCIPAL_HEADER, &valid.replacen("\"version\":2", "\"version\":2,\"version\":2", 1)),
+            delivery(
+                PRINCIPAL_HEADER,
+                &valid.replacen("\"version\":2", "\"version\":2,\"version\":2", 1),
+            ),
             delivery("Broker_Principal", &valid),
             message.clone().with_header("Broker_Principal", &valid),
             message.with_header("broker_peer", ""),
@@ -384,7 +410,11 @@ mod tests {
         let assertion = OriginAssertion {
             origin_node: "alpha".into(),
             broker_epoch: HexBytes([1; 16]),
-            account: AssertedAccount { name: "example_user".into(), uid: 1000, name_resolved: true },
+            account: AssertedAccount {
+                name: "example_user".into(),
+                uid: 1000,
+                name_resolved: true,
+            },
             session: None,
             agent: AgentMarker::Unclassified,
         };
@@ -395,7 +425,10 @@ mod tests {
         assert!(forwarded.headers.is_empty());
         let mut direct = BusMessage::new().with_header(ORIGIN_ASSERTION_HEADER, &encoded);
         let wire = direct.to_wire();
-        assert_eq!(OriginAssertion::take(&mut direct, &wire, "alpha").unwrap(), Some(assertion));
+        assert_eq!(
+            OriginAssertion::take(&mut direct, &wire, "alpha").unwrap(),
+            Some(assertion)
+        );
         assert!(direct.headers.is_empty());
     }
 
@@ -410,7 +443,10 @@ mod tests {
         let encoded = verdict.encode().unwrap();
         let mut reply = BusMessage::new().with_header("Broker_Remote_Verdict", &encoded);
         let wire = reply.to_wire();
-        assert_eq!(RemoteVerdict::take(&mut reply, &wire, "mesh-id").unwrap(), Some(verdict));
+        assert_eq!(
+            RemoteVerdict::take(&mut reply, &wire, "mesh-id").unwrap(),
+            Some(verdict)
+        );
         assert!(reply.headers.is_empty());
         for value in [encoded.as_str(), "{"] {
             let mut reply = BusMessage::new().with_header("BROKER_REMOTE_VERDICT", value);
@@ -418,7 +454,9 @@ mod tests {
             assert!(RemoteVerdict::take(&mut reply, &wire, "different-id").is_err());
             assert!(reply.headers.is_empty());
         }
-        let wire = format!("---\n{REMOTE_VERDICT_HEADER}: {encoded}\n{REMOTE_VERDICT_HEADER}: {encoded}\n---\n");
+        let wire = format!(
+            "---\n{REMOTE_VERDICT_HEADER}: {encoded}\n{REMOTE_VERDICT_HEADER}: {encoded}\n---\n"
+        );
         let mut reply = crate::parse(&wire).unwrap();
         assert!(RemoteVerdict::take(&mut reply, &wire, "mesh-id").is_err());
         assert!(reply.headers.is_empty());

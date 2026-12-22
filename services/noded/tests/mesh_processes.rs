@@ -123,7 +123,10 @@ async fn connect(
 type RawCitizen = WebSocketStream<UnixStream>;
 
 async fn send(socket: &mut RawCitizen, message: &BusMessage) {
-    socket.send(Message::Text(message.to_wire().into())).await.unwrap();
+    socket
+        .send(Message::Text(message.to_wire().into()))
+        .await
+        .unwrap();
 }
 
 async fn receive(socket: &mut RawCitizen) -> BusMessage {
@@ -135,8 +138,12 @@ async fn receive(socket: &mut RawCitizen) -> BusMessage {
 }
 
 async fn register_raw_citizen(root: &Path, name: &str) -> (RawCitizen, BusMessage) {
-    let stream = UnixStream::connect(root.join("run/bus.sock")).await.unwrap();
-    let (mut socket, _) = tokio_tungstenite::client_async("ws://localhost/ws", stream).await.unwrap();
+    let stream = UnixStream::connect(root.join("run/bus.sock"))
+        .await
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::client_async("ws://localhost/ws", stream)
+        .await
+        .unwrap();
     let registration = request("noded", "noded.register", "register").with_header("from", name);
     send(&mut socket, &registration).await;
     let reply = receive(&mut socket).await;
@@ -260,10 +267,17 @@ async fn verified_v2_delivery_is_metadata_and_local_forged_headers_are_stripped(
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[1]).await;
         // This name gives the broker no agent information.
         let mut origin = raw_citizen(&roots[0], "mcp-s-example").await;
-        send(&mut origin, &forged(request("echo.beta.bus", "echo.tag", "remote"))).await;
+        send(
+            &mut origin,
+            &forged(request("echo.beta.bus", "echo.tag", "remote")),
+        )
+        .await;
         let delivery = service.recv_shared().await.unwrap();
         let identity = delivery.delivery_identity().unwrap();
-        assert_eq!(delivery.caller(), bus::native_session::Caller::Remote(identity));
+        assert_eq!(
+            delivery.caller(),
+            bus::native_session::Caller::Remote(identity)
+        );
         assert_eq!(identity.node, "alpha");
         assert_eq!(identity.account.uid, unsafe { libc::geteuid() });
         assert_eq!(identity.agent, AgentMarker::Unclassified);
@@ -272,14 +286,21 @@ async fn verified_v2_delivery_is_metadata_and_local_forged_headers_are_stripped(
         assert!(identity.allow.is_none());
         assert!(delivery.trusted_context().is_none());
         let command = delivery.command();
-        assert_no_forged_headers(&BusMessage { headers: command.headers.clone(), body: command.body.clone() });
+        assert_no_forged_headers(&BusMessage {
+            headers: command.headers.clone(),
+            body: command.body.clone(),
+        });
 
-        service.client().send_raw(&forged(
-            BusMessage::new()
-                .with_header("id", command.id.as_deref().unwrap())
-                .with_header("type", "response")
-                .with_header("rc", "0"),
-        )).await.unwrap();
+        service
+            .client()
+            .send_raw(&forged(
+                BusMessage::new()
+                    .with_header("id", command.id.as_deref().unwrap())
+                    .with_header("type", "response")
+                    .with_header("rc", "0"),
+            ))
+            .await
+            .unwrap();
         let reply = receive(&mut origin).await;
         assert_eq!(reply.get("id"), Some("remote"));
         assert_eq!(reply.rc(), Some(0));
@@ -287,10 +308,12 @@ async fn verified_v2_delivery_is_metadata_and_local_forged_headers_are_stripped(
         assert_eq!(reply.get(PRINCIPAL_HEADER), None);
 
         let mut local = raw_citizen(&roots[1], "local-events").await;
-        let event = forged(BusMessage::new()
-            .with_header("to", "echo")
-            .with_header("type", "event")
-            .with_header("command", "echo.local-event"));
+        let event = forged(
+            BusMessage::new()
+                .with_header("to", "echo")
+                .with_header("type", "event")
+                .with_header("command", "echo.local-event"),
+        );
         send(&mut local, &event).await;
         let delivery = service.recv_shared().await.unwrap();
         assert_eq!(delivery.command().command, "echo.local-event");
@@ -300,7 +323,9 @@ async fn verified_v2_delivery_is_metadata_and_local_forged_headers_are_stripped(
             headers: delivery.command().headers.clone(),
             body: delivery.command().body.clone(),
         });
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -403,80 +428,124 @@ async fn absent_remote_policy_preserves_legacy_delivery_and_history_bytes() {
     }).await.unwrap();
 }
 
-fn spawn_mesh(dialler_epoch: u64, listener_epoch: u64, frame_policy: &str, identity: bool, history: bool) -> (Fixture, Vec<PathBuf>, Vec<String>) {
-        let root = std::env::temp_dir().join(format!(
-            "noded-mesh-{}-{:032x}", std::process::id(), rand::random::<u128>()
-        ));
-        fs::create_dir(&root).unwrap();
-        // Native ingress serves separate UIDs and refuses non-traversable
-        // existing ancestors. No directory listing or write access is granted.
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o711)).unwrap();
-        let mut fixture = Fixture { root, children: Vec::new() };
-        let names = ["alpha", "beta"];
-        let ips = ["127.0.0.2", "127.0.0.3"];
-        let reservations: Vec<_> = ips.iter().map(|ip| TcpListener::bind((*ip, 0)).unwrap()).collect();
-        let ports: Vec<_> = reservations.iter().map(|listener| listener.local_addr().unwrap().port()).collect();
-        let signing_key = SigningKey::from_bytes(&rand::random::<[u8; 32]>());
-        let pubkey = B64.encode(signing_key.verifying_key().to_bytes());
-        let payload = InventoryPayload {
-            schema_version: 1,
-            canonical_encoding: CANONICAL_ENCODING_V1.into(),
-            mesh: "example.test".into(),
-            subnet: "127.0.0.0/24".into(),
-            epoch: 1,
-            signed_at: datetime::Utc::now().to_rfc3339(),
-            valid_until: (datetime::Utc::now() + datetime::Duration::minutes(10)).to_rfc3339(),
-            hub: vec!["alpha".into()],
-            verify_keys: vec![VerifyKey {
-                key_id: "genesis".into(), pubkey: pubkey.clone(),
-                key_type: ALG_ED25519.into(), status: KeyStatus::Active,
-            }],
-            members: json!([
-                {"name":"alpha", "mesh_ip":ips[0], "bus":true, "status":"active", "noded_port":ports[0],
-                 "credentials":[{"kind":"d2","pubkey":B64.encode(SigningKey::from_bytes(&[7;32]).verifying_key().to_bytes()),"from_epoch":1,"until_epoch":null}]},
-                {"name":"beta", "mesh_ip":ips[1], "bus":true, "status":"active", "noded_port":ports[1],
-                 "credentials":[{"kind":"d2","pubkey":B64.encode(SigningKey::from_bytes(&[8;32]).verifying_key().to_bytes()),"from_epoch":1,"until_epoch":null}]}
-            ]),
-            recovery: None,
-            recovery_generation: None,
+fn spawn_mesh(
+    dialler_epoch: u64,
+    listener_epoch: u64,
+    frame_policy: &str,
+    identity: bool,
+    history: bool,
+) -> (Fixture, Vec<PathBuf>, Vec<String>) {
+    let root = std::env::temp_dir().join(format!(
+        "noded-mesh-{}-{:032x}",
+        std::process::id(),
+        rand::random::<u128>()
+    ));
+    fs::create_dir(&root).unwrap();
+    // Native ingress serves separate UIDs and refuses non-traversable
+    // existing ancestors. No directory listing or write access is granted.
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o711)).unwrap();
+    let mut fixture = Fixture {
+        root,
+        children: Vec::new(),
+    };
+    let names = ["alpha", "beta"];
+    let ips = ["127.0.0.2", "127.0.0.3"];
+    let reservations: Vec<_> = ips
+        .iter()
+        .map(|ip| TcpListener::bind((*ip, 0)).unwrap())
+        .collect();
+    let ports: Vec<_> = reservations
+        .iter()
+        .map(|listener| listener.local_addr().unwrap().port())
+        .collect();
+    let signing_key = SigningKey::from_bytes(&rand::random::<[u8; 32]>());
+    let pubkey = B64.encode(signing_key.verifying_key().to_bytes());
+    let payload = InventoryPayload {
+        schema_version: 1,
+        canonical_encoding: CANONICAL_ENCODING_V1.into(),
+        mesh: "example.test".into(),
+        subnet: "127.0.0.0/24".into(),
+        epoch: 1,
+        signed_at: datetime::Utc::now().to_rfc3339(),
+        valid_until: (datetime::Utc::now() + datetime::Duration::minutes(10)).to_rfc3339(),
+        hub: vec!["alpha".into()],
+        verify_keys: vec![VerifyKey {
+            key_id: "genesis".into(),
+            pubkey: pubkey.clone(),
+            key_type: ALG_ED25519.into(),
+            status: KeyStatus::Active,
+        }],
+        members: json!([
+            {"name":"alpha", "mesh_ip":ips[0], "bus":true, "status":"active", "noded_port":ports[0],
+             "credentials":[{"kind":"d2","pubkey":B64.encode(SigningKey::from_bytes(&[7;32]).verifying_key().to_bytes()),"from_epoch":1,"until_epoch":null}]},
+            {"name":"beta", "mesh_ip":ips[1], "bus":true, "status":"active", "noded_port":ports[1],
+             "credentials":[{"kind":"d2","pubkey":B64.encode(SigningKey::from_bytes(&[8;32]).verifying_key().to_bytes()),"from_epoch":1,"until_epoch":null}]}
+        ]),
+        recovery: None,
+        recovery_generation: None,
+    };
+    let mut signed = SignedInventory {
+        signatures: vec![InvSignature {
+            key_id: "genesis".into(),
+            alg: ALG_ED25519.into(),
+            sig: B64.encode(signing_key.sign(&payload.canonical_bytes()).to_bytes()),
+        }],
+        payload,
+    };
+    let roots: Vec<_> = names.iter().map(|name| fixture.root.join(name)).collect();
+    let urls: Vec<_> = ips
+        .iter()
+        .zip(&ports)
+        .map(|(ip, port)| format!("ws://{ip}:{port}/ws"))
+        .collect();
+    drop(reservations);
+    for i in 0..2 {
+        signed.payload.epoch = if i == 0 {
+            dialler_epoch
+        } else {
+            listener_epoch
         };
-        let mut signed = SignedInventory {
-            signatures: vec![InvSignature {
-                key_id: "genesis".into(), alg: ALG_ED25519.into(),
-                sig: B64.encode(signing_key.sign(&payload.canonical_bytes()).to_bytes()),
-            }],
-            payload,
-        };
-        let roots: Vec<_> = names.iter().map(|name| fixture.root.join(name)).collect();
-        let urls: Vec<_> = ips.iter().zip(&ports).map(|(ip, port)| format!("ws://{ip}:{port}/ws")).collect();
-        drop(reservations);
-        for i in 0..2 {
-            signed.payload.epoch = if i == 0 { dialler_epoch } else { listener_epoch };
-            signed.signatures[0].sig = B64.encode(signing_key.sign(&signed.payload.canonical_bytes()).to_bytes());
-            let root = &roots[i];
-            for dir in ["etc/noded", "var/noded", "run", "home", "log"] {
-                fs::create_dir_all(root.join(dir)).unwrap();
-            }
-            fs::write(root.join("etc/noded/genesis.pub"), &pubkey).unwrap();
-            fs::write(root.join("etc/noded/d2.seed"), B64.encode([7 + i as u8;32])).unwrap();
-            fs::set_permissions(root.join("etc/noded/d2.seed"), fs::Permissions::from_mode(0o600)).unwrap();
-            write(&root.join("var/noded/inventory.signed"), &signed);
-            let mut config = json!({
-                "node":names[i], "wg_ip":ips[i],
-                "noded":{"port":ports[i],"unix_socket":root.join("run/bus.sock"),"admission":"enforce","frame_policy":frame_policy}
-            });
-            if identity {
-                config["noded"]["remote_policy"] = "enforce".into();
-            }
-            write(&root.join("etc/node.conf.mix"), &config);
-            write(&root.join("etc/mesh.conf.mix"), &json!({"node_name":names[i],"peers":[]}));
-            let log = fs::File::create(root.join("noded.log")).unwrap();
-            let mut broker = Command::new(env!("CARGO_BIN_EXE_noded"));
-            broker.args(["serve", "--no-monitor"]);
-            if !history {
-                broker.arg("--no-log");
-            }
-            fixture.children.push(broker
+        signed.signatures[0].sig = B64.encode(
+            signing_key
+                .sign(&signed.payload.canonical_bytes())
+                .to_bytes(),
+        );
+        let root = &roots[i];
+        for dir in ["etc/noded", "var/noded", "run", "home", "log"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("etc/noded/genesis.pub"), &pubkey).unwrap();
+        fs::write(
+            root.join("etc/noded/d2.seed"),
+            B64.encode([7 + i as u8; 32]),
+        )
+        .unwrap();
+        fs::set_permissions(
+            root.join("etc/noded/d2.seed"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        write(&root.join("var/noded/inventory.signed"), &signed);
+        let mut config = json!({
+            "node":names[i], "wg_ip":ips[i],
+            "noded":{"port":ports[i],"unix_socket":root.join("run/bus.sock"),"admission":"enforce","frame_policy":frame_policy}
+        });
+        if identity {
+            config["noded"]["remote_policy"] = "enforce".into();
+        }
+        write(&root.join("etc/node.conf.mix"), &config);
+        write(
+            &root.join("etc/mesh.conf.mix"),
+            &json!({"node_name":names[i],"peers":[]}),
+        );
+        let log = fs::File::create(root.join("noded.log")).unwrap();
+        let mut broker = Command::new(env!("CARGO_BIN_EXE_noded"));
+        broker.args(["serve", "--no-monitor"]);
+        if !history {
+            broker.arg("--no-log");
+        }
+        fixture.children.push(
+            broker
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
                 .env("HOME", root.join("home"))
@@ -487,8 +556,11 @@ fn spawn_mesh(dialler_epoch: u64, listener_epoch: u64, frame_policy: &str, ident
                 .env("LOGS_DIRECTORY", root.join("log"))
                 .env("RUST_LOG", "info")
                 .stdout(Stdio::from(log.try_clone().unwrap()))
-                .stderr(Stdio::from(log)).spawn().unwrap());
-        }
+                .stderr(Stdio::from(log))
+                .spawn()
+                .unwrap(),
+        );
+    }
     (fixture, roots, urls)
 }
 
@@ -500,25 +572,41 @@ async fn production_mesh(
     identity: bool,
 ) {
     tokio::time::timeout(Duration::from_secs(30), async {
-        let (mut fixture, roots, urls) = spawn_mesh(dialler_epoch, listener_epoch, frame_policy, identity, false);
+        let (mut fixture, roots, urls) =
+            spawn_mesh(dialler_epoch, listener_epoch, frame_policy, identity, false);
         let first = connect(&roots[0], "caller-one", &urls[0], &mut fixture.children[0]).await;
         let second = connect(&roots[0], "caller-two", &urls[0], &mut fixture.children[0]).await;
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[1]).await;
         let session = if session_caller {
             let key = SigningKey::from_bytes(&rand::random::<[u8; 32]>());
-            let record = first.session_allocate(&key, bus::native_session::Policy::DefaultOpen)
-                .await.unwrap().record;
+            let record = first
+                .session_allocate(&key, bus::native_session::Policy::DefaultOpen)
+                .await
+                .unwrap()
+                .record;
             assert!(record.name.starts_with(&format!("t{}-", record.owner_uid)));
             Some(record)
         } else {
             None
         };
         for client in [first.client(), second.client(), service.client()] {
-            let inventory = client.call("noded", "noded.inventory", json!({})).await.unwrap();
+            let inventory = client
+                .call("noded", "noded.inventory", json!({}))
+                .await
+                .unwrap();
             assert_eq!(inventory["posture"], "verified", "{inventory}");
-            let peers = client.call("noded", "noded.peers", json!({})).await.unwrap();
+            let peers = client
+                .call("noded", "noded.peers", json!({}))
+                .await
+                .unwrap();
             assert_eq!(peers["source"], "signed-inventory", "{peers}");
-            assert!(peers["peers"].as_array().unwrap().iter().any(|peer| peer["name"] == "beta" || peer["name"] == "alpha"));
+            assert!(
+                peers["peers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|peer| peer["name"] == "beta" || peer["name"] == "alpha")
+            );
         }
         let responder = async {
             let mut checked = false;
@@ -531,12 +619,27 @@ async fn production_mesh(
                     checked = true;
                     // These are produced by the real alpha sender and beta
                     // receiver, not supplied by this fixture's request.
-                    assert_eq!(command.header("broker_service"), Some(session.as_ref().map_or("caller-one", |session| session.name.as_str())));
+                    assert_eq!(
+                        command.header("broker_service"),
+                        Some(
+                            session
+                                .as_ref()
+                                .map_or("caller-one", |session| session.name.as_str())
+                        )
+                    );
                     assert_eq!(command.header("broker_peer"), Some("alpha"));
                     assert_eq!(command.header("broker_origin"), Some("mesh"));
-                    assert!(delivery.trusted_context().is_none(), "remote session is not a local principal");
+                    assert!(
+                        delivery.trusted_context().is_none(),
+                        "remote session is not a local principal"
+                    );
                     if identity {
-                        let actual = delivery.delivery_identity().unwrap().session.as_ref().unwrap();
+                        let actual = delivery
+                            .delivery_identity()
+                            .unwrap()
+                            .session
+                            .as_ref()
+                            .unwrap();
                         let expected = session.as_ref().unwrap();
                         assert_eq!(actual.id, expected.instance_id);
                         assert_eq!(actual.role, expected.role);
@@ -544,7 +647,11 @@ async fn production_mesh(
                         assert!(delivery.delivery_identity().is_none());
                     }
                 }
-                service.client().respond(command, 0, &value.to_string()).await.unwrap();
+                service
+                    .client()
+                    .respond(command, 0, &value.to_string())
+                    .await
+                    .unwrap();
             }
             if session_caller {
                 assert!(checked, "session caller delivery assertions must run");
@@ -553,8 +660,12 @@ async fn production_mesh(
         // Both fresh connections use the same call counter. The mesh must
         // restore each caller's correlation ID without exchanging their replies.
         let (one, two, ()) = tokio::join!(
-            first.client().call("echo.beta.bus", "echo.tag", json!({"tag":"one"})),
-            second.client().call("echo.beta.bus", "echo.tag", json!({"tag":"two"})),
+            first
+                .client()
+                .call("echo.beta.bus", "echo.tag", json!({"tag":"one"})),
+            second
+                .client()
+                .call("echo.beta.bus", "echo.tag", json!({"tag":"two"})),
             responder
         );
         assert_eq!(one.unwrap(), json!({"tag":"one"}));
@@ -562,9 +673,15 @@ async fn production_mesh(
         // Alpha's outgoing transport is registered on beta as bridge-alpha.
         // It is visible in discovery but is not a command-serving endpoint.
         for command in ["HELP", "x.ping"] {
-            let reply = tokio::time::timeout(Duration::from_millis(250),
-                service.client().call_typed("bridge-alpha", command, json!({})))
-                .await.expect("link refusal must be immediate").unwrap();
+            let reply = tokio::time::timeout(
+                Duration::from_millis(250),
+                service
+                    .client()
+                    .call_typed("bridge-alpha", command, json!({})),
+            )
+            .await
+            .expect("link refusal must be immediate")
+            .unwrap();
             match reply {
                 bus::PortReply::AppError { rc, message } => {
                     assert_eq!(rc, 10);
@@ -577,11 +694,16 @@ async fn production_mesh(
             let delivery = service.recv_shared().await.unwrap();
             let command = delivery.command();
             service.client().deregister().await.unwrap();
-            service.client().respond(command, 16,
-                r#"{"error_code":"HANDLER_CANCELLED"}"#).await.unwrap();
+            service
+                .client()
+                .respond(command, 16, r#"{"error_code":"HANDLER_CANCELLED"}"#)
+                .await
+                .unwrap();
         };
         let (cancelled, ()) = tokio::join!(
-            first.client().call_typed("echo.beta.bus", "echo.tag", json!({"tag":"shutdown"})),
+            first
+                .client()
+                .call_typed("echo.beta.bus", "echo.tag", json!({"tag":"shutdown"})),
             drain,
         );
         match cancelled.unwrap() {
@@ -591,8 +713,21 @@ async fn production_mesh(
             }
             reply => panic!("expected shutdown refusal, got {reply:?}"),
         }
-        assert!(first.client().call("echo.unknown.bus", "echo.tag", json!({})).await.is_err());
-        assert_eq!(first.client().call("noded", "noded.ping", json!({})).await.unwrap()["pong"], true);
+        assert!(
+            first
+                .client()
+                .call("echo.unknown.bus", "echo.tag", json!({}))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            first
+                .client()
+                .call("noded", "noded.ping", json!({}))
+                .await
+                .unwrap()["pong"],
+            true
+        );
         if session_caller {
             // Deregistration refuses an attached session; close disconnects its binding.
             first.client().close().await;
@@ -601,5 +736,7 @@ async fn production_mesh(
         }
         second.client().deregister().await.unwrap();
         service.client().close().await;
-    }).await.expect("native two-process mesh acceptance deadline");
+    })
+    .await
+    .expect("native two-process mesh acceptance deadline");
 }

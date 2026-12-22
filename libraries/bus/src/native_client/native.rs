@@ -114,9 +114,10 @@ impl NativeIncomingSender {
             #[cfg(unix)]
             Self::Verified(tx) => {
                 if tx
-                    .send(crate::native_client::unix::VerifiedCommand::new(
-                        command, _principal,
-                    ).with_delivery_identity(_identity))
+                    .send(
+                        crate::native_client::unix::VerifiedCommand::new(command, _principal)
+                            .with_delivery_identity(_identity),
+                    )
                     .is_ok()
                 {
                     NativeSend::Accepted
@@ -151,7 +152,8 @@ impl NativeIncomingSender {
                         return NativeSend::Accepted;
                     }
                     return match commands.try_send(
-                        crate::native_client::unix::VerifiedCommand::new(command, _principal).with_delivery_identity(_identity),
+                        crate::native_client::unix::VerifiedCommand::new(command, _principal)
+                            .with_delivery_identity(_identity),
                     ) {
                         Ok(()) => NativeSend::Accepted,
                         Err(mpsc::error::TrySendError::Full(_)) => {
@@ -161,7 +163,8 @@ impl NativeIncomingSender {
                         Err(mpsc::error::TrySendError::Closed(_)) => NativeSend::Closed,
                     };
                 }
-                let event = crate::native_client::unix::VerifiedCommand::new(command, _principal).with_delivery_identity(_identity);
+                let event = crate::native_client::unix::VerifiedCommand::new(command, _principal)
+                    .with_delivery_identity(_identity);
                 let refused = if bytes > 65536 {
                     event
                 } else {
@@ -805,8 +808,7 @@ impl NodedClient {
                 return Err(crate::native_client::unix::ConnectError::UnsupportedVersion.into());
             }
             client.delivery_identity.store(
-                ping["extensions"][crate::native_session::DELIVERY_IDENTITY_EXTENSION]
-                    .as_u64()
+                ping["extensions"][crate::native_session::DELIVERY_IDENTITY_EXTENSION].as_u64()
                     == Some(u64::from(crate::native_session::DELIVERY_IDENTITY_VERSION)),
                 Ordering::Relaxed,
             );
@@ -2582,7 +2584,7 @@ mod native_ingress_regression_tests {
                 connected: Arc::new(AtomicBool::new(true)),
                 reader_handle: Mutex::new(None),
                 provenance: None,
-            delivery_identity: AtomicBool::new(false),
+                delivery_identity: AtomicBool::new(false),
             };
 
             // Hold the sink so `close()` parks on it after its synchronous steps.

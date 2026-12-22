@@ -44,19 +44,28 @@ pub(super) struct PrincipalVersions {
 
 impl PrincipalVersions {
     pub fn negotiated(self) -> u8 {
-        if self.v2 { DELIVERY_IDENTITY_VERSION } else { 1 }
+        if self.v2 {
+            DELIVERY_IDENTITY_VERSION
+        } else {
+            1
+        }
     }
 }
 
 impl Default for PrincipalVersions {
     fn default() -> Self {
-        Self { v1: true, v2: false }
+        Self {
+            v1: true,
+            v2: false,
+        }
     }
 }
 
 /// An absent declaration preserves the existing registration default or the
 /// version set already negotiated by a successful registration.
-pub(super) fn declared_versions(message: &BusMessage) -> Result<Option<PrincipalVersions>, &'static str> {
+pub(super) fn declared_versions(
+    message: &BusMessage,
+) -> Result<Option<PrincipalVersions>, &'static str> {
     let mut fields = message
         .headers
         .iter()
@@ -67,7 +76,8 @@ pub(super) fn declared_versions(message: &BusMessage) -> Result<Option<Principal
     if key != PRINCIPAL_VERSIONS_HEADER || fields.next().is_some() || value.len() > 64 {
         return Err("invalid_principal_versions");
     }
-    let versions: Vec<u8> = serde_json::from_str(value).map_err(|_| "invalid_principal_versions")?;
+    let versions: Vec<u8> =
+        serde_json::from_str(value).map_err(|_| "invalid_principal_versions")?;
     if versions.is_empty() || versions.contains(&0) {
         return Err("invalid_principal_versions");
     }
@@ -104,7 +114,9 @@ impl AccountCache {
         let entry = {
             let mut entries = self.entries.lock().expect("account cache poisoned");
             entries.retain(|_, entry| {
-                entry.get().is_none_or(|(time, _)| time.elapsed() < CACHE_TTL)
+                entry
+                    .get()
+                    .is_none_or(|(time, _)| time.elapsed() < CACHE_TTL)
             });
             if entries.len() < CACHE_LIMIT || entries.contains_key(&uid) {
                 entries.entry(uid).or_default().clone()
@@ -112,19 +124,26 @@ impl AccountCache {
                 Arc::default()
             }
         };
-        let (_, account) = entry.get_or_init(|| async {
-            let permit = self.lookups.clone().acquire_owned().await.expect("lookup semaphore");
-            let account = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                match lookup_account(uid) {
-                    Ok(name) => resolved_account(uid, &name),
-                    Err(reason) => unresolved_account(uid, reason),
-                }
+        let (_, account) = entry
+            .get_or_init(|| async {
+                let permit = self
+                    .lookups
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("lookup semaphore");
+                let account = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    match lookup_account(uid) {
+                        Ok(name) => resolved_account(uid, &name),
+                        Err(reason) => unresolved_account(uid, reason),
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| unresolved_account(uid, "lookup task failed"));
+                (Instant::now(), account)
             })
-            .await
-            .unwrap_or_else(|_| unresolved_account(uid, "lookup task failed"));
-            (Instant::now(), account)
-        }).await;
+            .await;
         account.clone()
     }
 }
@@ -133,12 +152,20 @@ fn resolved_account(uid: u32, name: &str) -> AssertedAccount {
     if !valid_account_name(name) {
         return unresolved_account(uid, "unsafe account name");
     }
-    AssertedAccount { name: name.into(), uid, name_resolved: true }
+    AssertedAccount {
+        name: name.into(),
+        uid,
+        name_resolved: true,
+    }
 }
 
 fn unresolved_account(uid: u32, reason: &'static str) -> AssertedAccount {
     tracing::warn!(uid, reason, "Using invalid-account for origin assertion");
-    AssertedAccount { name: INVALID_ACCOUNT.into(), uid, name_resolved: false }
+    AssertedAccount {
+        name: INVALID_ACCOUNT.into(),
+        uid,
+        name_resolved: false,
+    }
 }
 
 fn lookup_account(uid: u32) -> Result<String, &'static str> {
@@ -149,7 +176,13 @@ fn lookup_account(uid: u32) -> Result<String, &'static str> {
         let mut result = std::ptr::null_mut();
         // NSS writes the record and strings into storage owned by this call.
         let rc = unsafe {
-            libc::getpwuid_r(uid, record.as_mut_ptr(), buffer.as_mut_ptr().cast(), size, &mut result)
+            libc::getpwuid_r(
+                uid,
+                record.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                size,
+                &mut result,
+            )
         };
         if rc == libc::ERANGE && size < 1024 * 1024 {
             size *= 2;

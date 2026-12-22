@@ -1240,7 +1240,8 @@ async fn serve(
         crate::authority::Posture::Unverified { .. } => (false, 0),
     };
     let mut network = network.unwrap_or_default();
-    let remote_identity_mode = delivery_identity::configured_mode(&network, admission_mode, frame_policy)?;
+    let remote_identity_mode =
+        delivery_identity::configured_mode(&network, admission_mode, frame_policy)?;
     let identity_accounts = (remote_identity_mode != AdmissionMode::Off)
         .then(|| Arc::new(delivery_identity::AccountCache::default()));
     network.discovery_domain = crate::discovery::validate_domain(network.discovery_domain)?;
@@ -3980,18 +3981,22 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 // The assertion consumed at ingress is never forwarded. Only
                 // a Unix connection on this broker can create a new assertion.
                 if let Some(account) = &state.origin_account
-                    && !bus_msg.command_name().is_some_and(|command| {
-                        commands::BROKER_CONTROL_VERBS.contains(&command)
-                    })
+                    && !bus_msg
+                        .command_name()
+                        .is_some_and(|command| commands::BROKER_CONTROL_VERBS.contains(&command))
                 {
                     let claim = OriginAssertion {
                         origin_node: state.node_name.clone(),
                         broker_epoch: state.broker_epoch,
                         account: account.clone(),
-                        session: state.principal.as_ref().and_then(|p| p.session.as_ref()).map(|session| AssertedSession {
-                            id: session.instance_id,
-                            role: session.role,
-                        }),
+                        session: state
+                            .principal
+                            .as_ref()
+                            .and_then(|p| p.session.as_ref())
+                            .map(|session| AssertedSession {
+                                id: session.instance_id,
+                                role: session.role,
+                            }),
                         agent: AgentMarker::Unclassified,
                     };
                     match claim.encode() {
@@ -4029,7 +4034,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 let msg_id = bus_msg.get("id").map(|s| s.to_string());
                 tokio::spawn(async move {
                     match mesh.call_with_verdict(peer, bus_msg).await {
-                        Ok(mesh::MeshReply { message: mut resp, verdict }) => {
+                        Ok(mesh::MeshReply {
+                            message: mut resp,
+                            verdict,
+                        }) => {
                             if verdict.is_err() {
                                 MALFORMED_VERDICTS.fetch_add(1, Ordering::Relaxed);
                             }
@@ -5002,10 +5010,12 @@ async fn route_local(
                     message: "broker principal cannot be encoded".into(),
                     details: Default::default(),
                 })?;
-                if let (Some(peer), Some(assertion), Some(connection_id)) =
-                    (admitted_peer.as_deref(), assertion.as_ref(), state.identity_connection)
-                    && let PeerIdentity::MeshAdmitted { epoch, key, .. } =
-                        &state.peer_context.identity
+                if let (Some(peer), Some(assertion), Some(connection_id)) = (
+                    admitted_peer.as_deref(),
+                    assertion.as_ref(),
+                    state.identity_connection,
+                ) && let PeerIdentity::MeshAdmitted { epoch, key, .. } =
+                    &state.peer_context.identity
                     && recipient.commands.principal_versions.v2
                 {
                     let key_fp = HexBytes(*blake3::hash(key).as_bytes());
@@ -5017,9 +5027,15 @@ async fn route_local(
                         version: DELIVERY_IDENTITY_VERSION,
                         assurance: DeliveryAssurance::PeerAdmitted,
                         node: peer.into(),
-                        link: DeliveryLink { transport, epoch: *epoch, key_fp },
+                        link: DeliveryLink {
+                            transport,
+                            epoch: *epoch,
+                            key_fp,
+                        },
                         account: assertion.account.clone(),
-                        service: msg.get(crate::subscription::BROKER_SERVICE_HEADER).map(str::to_owned),
+                        service: msg
+                            .get(crate::subscription::BROKER_SERVICE_HEADER)
+                            .map(str::to_owned),
                         session: assertion.session.clone(),
                         agent: assertion.agent,
                         kind: None,
@@ -5027,7 +5043,8 @@ async fn route_local(
                         connection_id,
                         broker_epoch: state.broker_epoch,
                     };
-                    let encoded = identity.encode(peer)
+                    let encoded = identity
+                        .encode(peer)
                         .map_err(|_| delivery_identity_error("delivery_identity_unavailable"))?;
                     msg.set(PRINCIPAL_HEADER, &encoded);
                 }
@@ -5056,7 +5073,10 @@ async fn route_local(
                 };
                 if error.message == "unsupported_principal_version" {
                     if let Some(id) = &caller_id {
-                        reply_to_caller(observe, &identity_refusal(id, "unsupported_principal_version"));
+                        reply_to_caller(
+                            observe,
+                            &identity_refusal(id, "unsupported_principal_version"),
+                        );
                     }
                 } else {
                     let reply = session_delivery_error(
@@ -5615,7 +5635,8 @@ async fn handle_noded_command(
             resp.body = format!(r#"{{"registered": "{}"}}"#, from);
             if state.remote_identity_mode != AdmissionMode::Off || declared_versions.is_some() {
                 let version = principal_versions.negotiated();
-                resp.body = serde_json::json!({"registered": from, "principal_version": version}).to_string();
+                resp.body = serde_json::json!({"registered": from, "principal_version": version})
+                    .to_string();
             }
             let _ = tx.try_send(resp.to_wire());
 
@@ -5644,7 +5665,9 @@ async fn handle_noded_command(
                         match principal_versions {
                             Ok(versions) => {
                                 let rc = entry.commands.replace_decoded(decoded);
-                                if rc == "0" && let Some(versions) = versions {
+                                if rc == "0"
+                                    && let Some(versions) = versions
+                                {
                                     entry.commands.principal_versions = versions;
                                     negotiated = Some(versions.negotiated());
                                 }
@@ -5784,8 +5807,12 @@ async fn handle_noded_command(
                             .unwrap_or_else(|| {
                                 serde_json::to_value(&reg[name].info).expect("service info")
                             });
-                        let version = reg.get(name).map_or(1, |entry| entry.commands.principal_versions.negotiated());
-                        if state.remote_identity_mode != AdmissionMode::Off || version == DELIVERY_IDENTITY_VERSION {
+                        let version = reg
+                            .get(name)
+                            .map_or(1, |entry| entry.commands.principal_versions.negotiated());
+                        if state.remote_identity_mode != AdmissionMode::Off
+                            || version == DELIVERY_IDENTITY_VERSION
+                        {
                             service["meta"]["noded.principal_version"] = version.into();
                         }
                         service

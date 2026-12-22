@@ -1821,7 +1821,10 @@ async fn connect_and_publish(
                     let verdict = RemoteVerdict::take(&mut bus_msg, &text, &id)
                         .map(|verdict| verdict.filter(|_| permitted));
                     strip_identity_headers(&mut bus_msg);
-                    let _ = call.response.send(Ok(MeshReply { message: bus_msg, verdict }));
+                    let _ = call.response.send(Ok(MeshReply {
+                        message: bus_msg,
+                        verdict,
+                    }));
                     continue;
                 }
             }
