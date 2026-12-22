@@ -70,6 +70,8 @@ try
       end
     end
   end
+  -- The per-host units take their state directories from this one file.
+  place($server, "share/layout/host.tmpfiles.conf", "share/layout/host.tmpfiles.conf")
   place($indexd, "services/indexd/examples/config.conf.mix", "share/indexd/examples/config.conf.mix")
   for $f in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"] place($server, $f, "share/mixviu/" .. $f) end
   $env_mx = require("env_mx.mix")

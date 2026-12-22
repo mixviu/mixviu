@@ -93,6 +93,10 @@ try
         raise("TEST",$profile .. " archive does not carry " .. $path .. " as " .. $name)
       end
     end
+    $layout = "share/layout/host.tmpfiles.conf"
+    if $profile == "server" and (not is_file($unpacked .. "/" .. $layout) or read_file($unpacked .. "/" .. $layout) != read_file($layout)) then
+      raise("TEST","server archive does not carry " .. $layout)
+    end
     for $name in ["sysusers.conf","tmpfiles.conf"]
       if exists($shipped .. $name) then raise("TEST",$profile .. " archive has an unowned " .. $name) end
     end
