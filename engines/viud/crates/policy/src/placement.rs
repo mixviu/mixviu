@@ -17,9 +17,9 @@ pub fn step_aside(
     occupied: &[(i32, i32)],
 ) -> (i32, i32) {
     let taken = |(x, y): (i32, i32)| {
-        occupied
-            .iter()
-            .any(|&(ox, oy)| x.abs_diff(ox) < OCCUPIED_DISTANCE && y.abs_diff(oy) < OCCUPIED_DISTANCE)
+        occupied.iter().any(|&(ox, oy)| {
+            x.abs_diff(ox) < OCCUPIED_DISTANCE && y.abs_diff(oy) < OCCUPIED_DISTANCE
+        })
     };
     if !taken(base) {
         return base;
@@ -35,7 +35,10 @@ pub fn step_aside(
                 break;
             };
             let (x, y) = (f64::from(slot.0), f64::from(slot.1));
-            if x < left || y < top || x + f64::from(size.0) > right || y + f64::from(size.1) > bottom
+            if x < left
+                || y < top
+                || x + f64::from(size.0) > right
+                || y + f64::from(size.1) > bottom
             {
                 break;
             }

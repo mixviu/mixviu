@@ -261,7 +261,10 @@ pub fn initial_geometry(placement: InitialPlacement) -> InitialGeometry {
     } else {
         let slot = (placement.cascade_index % CASCADE_SLOTS) as f32;
         let step = slot * crate::placement::CASCADE_STEP as f32;
-        (usable.x + CASCADE_ORIGIN + step, usable.y + CASCADE_ORIGIN + step)
+        (
+            usable.x + CASCADE_ORIGIN + step,
+            usable.y + CASCADE_ORIGIN + step,
+        )
     };
     if placement.extents.is_some() {
         x = x.max(usable.x + chrome.left);
