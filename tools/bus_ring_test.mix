@@ -18,7 +18,7 @@ fn fake_call($origin,$destination,$verb,$body,$options)
   elif $verb == "noded.info" then
     return {rc:0,body:{node:$origin.name,meta:$state.identity}}
   elif $verb == "history" then
-    return {rc:0,cursor:{device:"a",inode:"1",offset:0},body:[{seq:1,command:"probe.poke",caller:{decision:"would-refuse"}}]}
+    return {rc:0,cursor:{device:"a",inode:"1",offset:0},body:[{seq:1,caller:{decision:"would-refuse"}}]}
   elif $verb == "noded.execute" then
     if $body.id == "allow.grant" then
       $state.allow = $body.params

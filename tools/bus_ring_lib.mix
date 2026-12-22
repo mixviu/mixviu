@@ -110,16 +110,17 @@ fn pair($call, $source, $target, $mode, $options={})
   $intent = $call($source, $destination, "probe.poke", {}, {})
   if $mode == "observe" then
     demand($intent.rc == 0 and $intent.body.caller == nil, "observe intent delivered anonymously")
+    demand($intent.body.pokes == $initial.pokes + 1, "observe intent incremented the counter")
     $recorded = false
     for $attempt = 1 to 10
       $rows = $call($target, "", "history", {origin:$source.name, after:$cursor}, {})
-      if any($rows.body, fn($r) = $r.command == "probe.poke" and $r.caller.decision == "would-refuse") then
+      if any($rows.body, fn($r) = $r.caller.decision == "would-refuse") then
         $recorded = true
         break
       end
       sleep(0.2)
     end
-    demand($recorded, "observe requires a would-refuse row for probe.poke")
+    demand($recorded, "observe requires a would-refuse row")
     $forged = $call($source, $destination, "probe.whoami", {}, {broker_account:$claimed})
     demand($forged.rc == 0 and $forged.body == nil, "T9 observe caller stays anonymous")
     return {outcome:"observed", p50_ms:$p50, p99_ms:$p99, checks:["observe","T9"]}

@@ -1420,7 +1420,10 @@ async fn ready_probe(connection: &bus::native_client::VerifiedConnection) {
 }
 
 async fn ready_probe_links(connections: &[bus::native_client::VerifiedConnection], observe: bool) {
-    for (connection, destination) in connections.iter().zip(["probe.beta.bus", "probe.alpha.bus"]) {
+    for (connection, destination) in connections
+        .iter()
+        .zip(["probe.beta.bus", "probe.alpha.bus"])
+    {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let reply = connection
@@ -1548,6 +1551,13 @@ async fn production_probe_ring_and_printed_grant_command() {
     assert_eq!(reply.rc(), Some(0), "{}", reply.body);
     let receipt: Value = serde_json::from_str(&reply.body).unwrap();
     assert_eq!(receipt["caller"]["allow"], entry["id"]);
+    let allowed = wait_for_history(&roots[1], "beta", |row| {
+        row["direction"] == "mesh_in"
+            && row["caller"]["decision"] == "allowed"
+            && row["caller"]["allow"] == entry["id"]
+    })
+    .await;
+    let allowed_seq = allowed["seq"].as_u64().unwrap();
     let result = mix_cmd(&roots[1])
         .args(["remote", "revoke", entry["id"].as_str().unwrap()])
         .output()
@@ -1565,8 +1575,8 @@ async fn production_probe_ring_and_printed_grant_command() {
     .await;
     wait_for_history(&roots[1], "beta", |row| {
         row["direction"] == "mesh_in"
-            && row["correlation_id"] == "hint-revoked"
             && row["caller"]["decision"] == "refused"
+            && row["seq"].as_u64().is_some_and(|seq| seq > allowed_seq)
     })
     .await;
     send(
