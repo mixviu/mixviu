@@ -492,8 +492,8 @@ gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
         };
         use std::sync::Arc;
 
-        let signature = sign_with_config(&rsa_cfg("example.org", "2026a", true), TEST_MESSAGE)
-            .unwrap();
+        let signature =
+            sign_with_config(&rsa_cfg("example.org", "2026a", true), TEST_MESSAGE).unwrap();
         let signed = [signature.as_slice(), TEST_MESSAGE].concat();
         let parsed = AuthenticatedMessage::parse(&signed).unwrap();
         let dns = OfflineDns {
