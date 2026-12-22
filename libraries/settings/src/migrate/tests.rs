@@ -781,10 +781,21 @@ fn a_slideshow_with_neither_folder_nor_images_is_refused() {
 fn an_empty_legacy_slideshow_list_is_dropped() {
     let m = backdrop(json!({
         "schema": 1,
-        "default": {"colour": "#123456", "slideshow": {"images": []}}
+        "default": {
+            "colour": "#123456",
+            "slideshow": {"images": [], "interval_s": 300, "shuffle": true}
+        }
     }));
     assert_eq!(stored(&m, "wallpaper.color"), Some(&json!("#123456")));
     assert_eq!(stored(&m, "wallpaper.slideshow.enabled"), None);
+    assert_eq!(
+        stored(&m, "wallpaper.slideshow.interval_s"),
+        Some(&json!(300))
+    );
+    assert_eq!(
+        stored(&m, "wallpaper.slideshow.shuffle"),
+        Some(&json!(true))
+    );
     assert_eq!(m.report.dropped.len(), 1);
     assert_eq!(m.report.dropped[0].from, "backdrop.default.slideshow.images");
 }

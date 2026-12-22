@@ -17,7 +17,14 @@ on job.run
       $s=$job.schedule;$now=monotonic()
       if $s==nil then
         $slides=$job.fill.slideshow
-        $files=if $slides.folder!=nil then $scan.slideshow_items($slides.folder) else $slides.images end
+        $files=$slides.images
+        if $slides.folder!=nil then
+          try $files=$scan.slideshow_items($slides.folder)
+          catch $message
+            reply(10,json_encode({error_code:"IMAGE",message:$message,path:$slides.folder,folder_scan:true}))
+            return
+          end
+        end
         $s=$schedule.schedule($files,$slides.interval_s,$slides.shuffle,$now)
       end
       reply(0,json_encode(merge({kind:"resolve",key:$job.key},$decode.resolve($s,$now,$load,$a.images,$a.attempts))))

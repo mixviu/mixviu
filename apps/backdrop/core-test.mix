@@ -50,13 +50,14 @@ try
       $state=$engine.stage($engine.fresh(),$doc,{op:"settings",token:nil})
       $job=$state.pending.jobs[0];$state.pending.jobs=[]
       $path=$job.path ?? $job.fill.slideshow.folder
+      if $job.path==nil and $engine.cached_answer($state.pending,$job)!=nil then raise("CACHE","An unresolved folder has no cached image") end
       if $job.kind=="load" then
         $failed=false
         try $decode.load_item($path,fn($p)={handle:$p}) catch $message $failed=contains($message,$path) end
         if not $failed then raise("FALLBACK","A missing image or video must be reported as broken") end
+        if not contains($engine.broken_notice($path),$path) or not contains($engine.broken_notice($path),"Prefs → Wallpaper") then raise("FALLBACK","Log must name the broken file and adoption step") end
       end
       $state=$engine.recover_wallpaper($state,$job,$welcome)
-      if not contains($engine.broken_notice($path),$path) or not contains($engine.broken_notice($path),"Prefs → Wallpaper") then raise("FALLBACK","Log must name the broken path and adoption step") end
       if $colour==nil then
         if $state.pending.jobs[0].path!=$welcome then raise("FALLBACK","A broken reference must queue the welcome still") end
         $state.pending.jobs=[]

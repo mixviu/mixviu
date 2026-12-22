@@ -303,6 +303,9 @@ try
       $job=$running.job
       $running=nil
       if $s.pending!=nil and $d.tag.owner==$s.pending.revision then
+        if $d.rc!=0 and $d.body.folder_scan and not $logged_broken[$d.body.path] then
+          eprint("backdrop: "..$d.body.message);$logged_broken[$d.body.path]=true
+        end
         if $d.rc!=0 and (not $s.pending.recover or $d.body.path==nil) then
           $s=refuse($s,"IMAGE",$d.body.message ?? "decoder failed",$d.body.path)
         else

@@ -60,10 +60,12 @@ fn advance($state,$keys,$owed,$now)
     push($jobs,{kind:"resolve",key:$key,path:$schedule.current($schedules[$key]),schedule:$schedules[$key]})
   end
   $state.requested=$state.requested+1
+  -- Timer advances inherit recovery. On recovery, error stays nil and stderr carries the failure notice.
   $state.pending={revision:$state.requested,config:$state.config,images:$state.images,schedules:$schedules,fallbacks:$state.fallbacks,attempts:{},recover:$state.recover,advancing:$keys,jobs:$jobs,owed:$owed}
   return $state
 end
 fn cached_answer($pending,$job)
+  if $job.path==nil then return nil end
   $image=$pending.images[$job.path]
   if $image==nil then return nil end
   return {kind:$job.kind,path:$job.path,key:$job.key,schedule:$job.schedule,image:$image}

@@ -192,7 +192,7 @@ fn adopt($root,$system,$values)
   $legacy=$values["wallpaper.custom_images"] ?? []
   $photo_dir=path_join($system,"photos")
   $old=$values["wallpaper.slideshow.images"] ?? []
-  $paths=concat($legacy,concat(map(wallpaper_keys($values),fn($key)=$values[$key]),$old))
+  $paths=filter(concat($legacy,concat(map(wallpaper_keys($values),fn($key)=$values[$key]),$old)),fn($path)=$path!=nil)
   $present=[]
   $wanted={}
   -- Digests pinned by the shipped assets-wallpapers-2026-10-14 manifest.

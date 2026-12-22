@@ -182,7 +182,7 @@ try
   mkdir(dirname($old_photo),{parents:true})
   write_file($old_photo,"bundle photo")
   $missing=path_join($wall_tmp,"missing.jpg")
-  $old={"wallpaper.custom_images":[$first,$missing],"wallpaper.image":$first,"wallpaper.outputs.DP-1.image":$old_photo,"wallpaper.outputs.DP-2.image":$gone,"wallpaper.slideshow.folder":$old_folder,"wallpaper.slideshow.enabled":true}
+  $old={"wallpaper.custom_images":[$first,$missing],"wallpaper.image":$first,"wallpaper.outputs.DP-1.image":$old_photo,"wallpaper.outputs.DP-2.image":$gone,"wallpaper.outputs.DP-3.image":nil,"wallpaper.slideshow.folder":$old_folder,"wallpaper.slideshow.enabled":true}
   $adopted=$wall_files.adopt($personal,$bundle,$old)
   $repointed=$adopted.changes["wallpaper.outputs.DP-1.image"]
   if $adopted.changes["wallpaper.image"]!=$saved[0] or $repointed!=path_join($personal,"Photo-2.jpg") then raise("ADOPT","Nested bundle photos must use hash dedupe and suffix a basename clash") end
@@ -298,9 +298,31 @@ try
   for $leaf in ["a/b/c/too-deep.jpg","a/b/.hidden.jpg","a/b/excluded.gif","a/b/excluded.svg"]
     write_file(path_join($folder,$leaf),"fixture")
   end
+  write_file(path_join($folder,"notes.txt"),"")
+  $entries=viu_files("entries",{path:$folder,limit:10,directory_type:true}).entries
+  if not any($entries,fn($entry)=$entry.name=="a" and $entry.is_dir==true) or not any($entries,fn($entry)=$entry.name=="notes.txt" and $entry.is_dir==false) then raise("SCAN","Listing must distinguish directories from non-media files") end
   for $i=1 to 4097 write_file(path_join($folder,to_string($i)..".txt"),"") end
-  $gallery_items=$scan.scan_folder($folder,500).images
+  $gallery_items=$scan.scan_folder($folder).images
   if not deep_eq($gallery_items,[$nested]) or not deep_eq($scan.slideshow_items($folder),$gallery_items) then raise("SCAN","Slideshow and gallery must share depth and media filters, and count only wallpaper candidates") end
+  $many_folders=path_join($wall_tmp,"many-folders")
+  mkdir($many_folders)
+  write_file(path_join($many_folders,"wallpaper.jpg"),"fixture")
+  for $i=1 to 128 mkdir(path_join($many_folders,to_string($i))) end
+  for $case in [{folder:$folder,limit:4097,reason:"4097-entry"},{folder:$many_folders,limit:100000,reason:"128-folder"}]
+    $result=$scan.scan_folder($case.folder,false,$case.limit)
+    $refusal=nil
+    try $scan.slideshow_items($case.folder,$case.limit) catch $message $refusal=$message end
+    $wall_state.gallery.category={kind:"folder",folder:$case.folder}
+    $wall_state.gallery.results[$case.folder]=$result
+    $chooser=$pages.browser($wall_state).sections[2].rows[0]
+    if not $result.truncated or len($result.images)!=0 or not contains($result.error,$case.folder) or not contains($result.error,$case.reason) or $refusal!=$result.error or $chooser.empty_label!=$result.error then
+      raise("SCAN","Gallery and slideshow must refuse an incomplete scan with the same folder and limit: "..json_encode({result:$result,refusal:$refusal}))
+    end
+  end
+  $unreadable=path_join($wall_tmp,"unreadable")
+  $refusal=nil
+  try $scan.slideshow_items($unreadable) catch $message $refusal=$message end
+  if not contains($refusal ?? "",$unreadable) or not contains($refusal,"No such file") or contains($refusal,"adopt") then raise("SCAN","A missing folder must report its path and reason without adoption advice") end
 finally
   remove_dir($wall_tmp)
 end

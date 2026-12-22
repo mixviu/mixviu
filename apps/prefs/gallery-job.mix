@@ -9,7 +9,11 @@ on job.run
     $root=$event.args.folder
     if not starts_with($root,"/") then raise("PATH","Wallpaper folder must be absolute") end
     if $event.args.optional and not exists($root) then reply(0,json_encode({images:[],truncated:false}));return end
-    $result=$scan.scan_folder($root,500,$event.args.personal)
-    reply(0,json_encode(delete($result,"candidate_overflow")))
+    $result=$scan.scan_folder($root,$event.args.personal)
+    if len($result.images)>500 then
+      $result.images=slice($result.images,0,500)
+      $result.truncated=true
+    end
+    reply(0,json_encode($result))
   catch $message reply(10,json_encode({message:$message})) end
 end

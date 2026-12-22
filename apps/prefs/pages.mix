@@ -260,7 +260,7 @@ fn wallpaper_sections($s,$sections)
     add_label:if $category.kind=="folder" then "" else $n.text_for(if $category.kind=="colours" then "gallery-add-colour" else "gallery-add-image" end) end,
     add_request:if $picker.shown then $picker.request else nil end,
     folder_request:{mode:"open",directory:true,title:$n.text_for("gallery-open-folder"),accept_label:$n.text_for("gallery-choose-open"),current_folder:$g.folder ?? env("HOME")},
-    empty_label:if len($posterless)>0 then "" else $n.text_for(if $g.error!=nil then "gallery-unreadable" elif $g.reading then "gallery-reading" else "gallery-empty" end) end}
+    empty_label:if $g.truncated and $g.error!=nil then $g.error elif len($posterless)>0 then "" else $n.text_for(if $g.error!=nil then "gallery-unreadable" elif $g.reading then "gallery-reading" else "gallery-empty" end) end}
   $rows=[$chooser,$tilesrow]
   if $category.kind!="colours" then
     push($rows,{id:"gallery.slides",title:"",kind:"buttons",inline:true,shown:true,choices:[

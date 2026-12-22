@@ -598,7 +598,7 @@ fn default_fill(b: &mut Builder, fill: &BackdropFill) {
 }
 
 fn slideshow(b: &mut Builder, show: &BackdropSlideshow) {
-    if let Some(folder) = &show.folder {
+    let enabled = if let Some(folder) = &show.folder {
         b.set("wallpaper.slideshow.folder", json!(folder));
         if let Some(images) = &show.images {
             b.dropped(
@@ -608,6 +608,7 @@ fn slideshow(b: &mut Builder, show: &BackdropSlideshow) {
                 "the legacy slideshow used the folder when both sources were present",
             );
         }
+        true
     } else if let Some(images) = &show.images {
         if images.is_empty() {
             b.dropped(
@@ -616,10 +617,12 @@ fn slideshow(b: &mut Builder, show: &BackdropSlideshow) {
                 NO_V2_KEY,
                 "the legacy slideshow list is empty",
             );
-            return;
+            false
+        } else {
+            b.set("wallpaper.slideshow.source", json!("items"));
+            b.set("wallpaper.slideshow.images", json!(images));
+            true
         }
-        b.set("wallpaper.slideshow.source", json!("items"));
-        b.set("wallpaper.slideshow.images", json!(images));
     } else {
         b.errors.push(Diagnostic::new(
             "validation_failed",
@@ -627,8 +630,10 @@ fn slideshow(b: &mut Builder, show: &BackdropSlideshow) {
             "A slideshow needs a folder or images",
         ));
         return;
+    };
+    if enabled {
+        b.set("wallpaper.slideshow.enabled", json!(true));
     }
-    b.set("wallpaper.slideshow.enabled", json!(true));
     let interval = snap_interval(show.interval_s);
     if interval != show.interval_s {
         b.changed(
