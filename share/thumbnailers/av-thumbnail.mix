@@ -1,0 +1,34 @@
+#!/usr/bin/env mix
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- av-thumbnail.mix: the freedesktop thumbnailer for AVIF stills and AV1
+-- WebM videos, made with MixViu's own av (no glycin, libheif or ffmpeg).
+-- Exec from share/thumbnailers/mixviu-av.thumbnailer:
+--   mix /opt/mix/share/thumbnailers/av-thumbnail.mix %i %o %s
+-- A video's thumbnail is its first frame, scaled like a still.
+$a = args()
+if len($a) != 3 then
+  eprint("usage: av-thumbnail.mix INPUT OUTPUT.png SIZE")
+  exit(2)
+end
+$input = $a[0]
+$output = $a[1]
+$size = $a[2]
+$av = path_join(env("MIX_PREFIX", "/opt/mix"), "bin/av")
+$name = lower(basename($input))
+if ends_with($name, ".webm") then
+  $tmp = $output .. ".frame.png"
+  $f = run_argv([$av, "frame", $input, $tmp, "--at", "0"], {timeout: 60})
+  if $f.exit_code != 0 then
+    eprint("av frame: " .. trim($f.stderr))
+    exit(1)
+  end
+  $c = run_argv([$av, "convert", $tmp, $output, "--max-size", $size], {timeout: 60})
+  run_argv(["rm", "-f", "--", $tmp])
+else
+  $c = run_argv([$av, "convert", $input, $output, "--max-size", $size], {timeout: 60})
+end
+if $c.exit_code != 0 then
+  eprint("av convert: " .. trim($c.stderr))
+  exit(1)
+end
+exit(0)

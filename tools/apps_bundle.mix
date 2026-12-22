@@ -29,7 +29,8 @@
 --   share/applications/mixviu-mimeapps.list     the desktop's default handlers
 --   share/scenes/, share/viud/scripts/
 --   lib/<owner>/                     every desk service's tracked scripts
---   share/icons/, share/assets/, share/wallpapers/, share/layout/, share/daylight/
+--   share/icons/, share/assets/, share/wallpapers/, share/layout/, share/daylight/,
+--   share/thumbnailers/ (the av thumbnailer for AVIF and WebM)
 --   env.mx                               setting defaults (tools/env_mx.mix), 0644
 $g = getopt(args(), {mix: {arg: true}, assets: {arg: true}})
 if len($g.errors) != 0 or len($g.rest) != 1 or $g.opts.mix == nil or $g.opts.assets == nil then
@@ -152,7 +153,7 @@ place($stage, "services/webd/vhosts/apps/tools_registry.mix", "lib/toolsd/lib/to
 $layout = require("../share/layout/files.mix")
 $unit_bundle = require("bundle_units.mix")
 $unit_bundle.install($stage, filter(tracked("."), fn($f) = not starts_with($f, "services/indexd/units/")))
-for $dir in ["share/layout", "share/daylight"]
+for $dir in ["share/layout", "share/daylight", "share/thumbnailers"]
   for $f in tracked($dir)
     if $dir == "share/layout" and ($f == "share/layout/templates.mx" or starts_with($f, "share/layout/manifests/")) then continue end
     place($stage, $f, $f)
