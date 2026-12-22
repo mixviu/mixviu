@@ -182,10 +182,7 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
 fn a_tip_by_the_right_edge_keeps_its_whole_card() {
     let present = |edge: &str, x: f32| {
         let mut state = with_top_bar(PanelMode::Docked);
-        state
-            .panel("o", "bottom")
-            .restore_thickness(52.0)
-            .unwrap();
+        state.panel("o", "bottom").restore_thickness(52.0).unwrap();
         state.tips.insert(
             "o".into(),
             (
