@@ -525,36 +525,49 @@ fn quitting_after_typing_keeps_the_scratch_in_editd_and_the_session() {
 
 #[test]
 fn text_typed_while_the_placeholder_closes_moves_to_a_new_tab() {
-    for quitting in [false, true] {
+    for (opening, quitting, quit_first) in [
+        (true, false, false),
+        (false, true, true),
+        (true, true, false),
+    ] {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("session.json");
         let mut app = load_session(&[], &path, None);
         attach_placeholder(&mut app);
-        let mut receipt = if quitting {
-            app.command("app.quit", json!({}))
-        } else {
-            let receipt = app.command("ced.open", json!({"paths":["/tmp/one.txt"]}));
+        if opening {
+            let mut receipt = app.command("ced.open", json!({"paths":["/tmp/one.txt"]}));
             let open = app.job("open");
             app.attach(&open);
-            receipt
-        };
+            assert_eq!(receipt.try_recv().unwrap().0, 0);
+        }
+        let mut quit = quit_first.then(|| app.command("app.quit", json!({})));
         // The close job has looked at the placeholder; the key lands after that.
         let close = app.job("close");
         let (rc, _) = app.answered("ced.type", json!({"tab":0,"text":"late"}));
         assert_eq!(rc, 0);
+        if quitting && !quit_first {
+            quit = Some(app.command("app.quit", json!({})));
+        }
+        if let Some(quit) = quit.as_mut() {
+            assert!(quit.try_recv().is_err(), "quit waits for the close");
+        }
         app.complete_job(&close, 0, json!({}));
         let open = app.job("open");
         assert_eq!(open["payload"]["args"]["text"], "late");
-        if quitting {
-            assert!(receipt.try_recv().is_err());
+        if let Some(quit) = quit.as_mut() {
+            assert!(quit.try_recv().is_err(), "quit waits for the new tab");
             let (_, state) = app.answered("ced.specimen", json!({}));
             assert_eq!(state["window_close"], false);
         }
         app.attach(&open);
-        assert_eq!(receipt.try_recv().unwrap().0, 0);
-        let tab = if quitting { 1 } else { 2 };
+        if let Some(quit) = quit.as_mut() {
+            assert_eq!(quit.try_recv().unwrap().0, 0);
+        }
+        let tab = if opening { 2 } else { 1 };
         let (_, kept) = app.answered("ced.state", json!({"tab":tab,"text":true}));
         assert_eq!(kept["text"], "late");
+        let state = app.docs.call("state", &tab.to_string(), json!({})).unwrap();
+        assert_eq!(state["selection"]["head"]["offset"], 4, "caret after the text");
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved["tabs"].as_array().unwrap().len(), tab);
         let (_, state) = app.answered("ced.specimen", json!({}));

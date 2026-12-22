@@ -97,7 +97,7 @@ fn reopen_late_text($s,$document)
   -- has already dropped that buffer, so its text moves to a new untitled tab.
   $t=viu_document("state",$document,{})
   if $session.pristine($t) then return $s end
-  $text=viu_document("read",$document,{}).text
+  $text=viu_document("read",$document,{max_bytes:4194304}).text
   if $text=="" then return $s end
   $s.queue=filter($s.queue,fn($j)=not ($j.kind=="io" and $j.payload.document==$document))
   $s.next_tab=$s.next_tab+1;$key=to_string($s.next_tab)
@@ -114,7 +114,9 @@ fn begin_exit($s)
   $s=refresh_tabs($s)
   $s.exit_after_save=true
   $s=$ced_session.save_session($ced_session.session_changed($s))
-  if $s.exit_after_save and $s.placeholder!=nil and $s.placeholder_exit_wait==nil then
+  -- After a late key the tab is an ordinary one while its close is still running.
+  $closing=any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="close" and $j.payload.placeholder==true)
+  if $s.exit_after_save and ($s.placeholder!=nil or $closing) and $s.placeholder_exit_wait==nil then
     -- Give editd a brief chance to clean up, even if its open is in flight.
     $s.placeholder_exit_wait=true
     viu_timer("placeholder-exit",500,{kind:"placeholder-exit"})
