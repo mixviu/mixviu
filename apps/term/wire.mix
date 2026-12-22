@@ -112,6 +112,9 @@ fn type_args($a)
   if byte_length(json_encode($a))>8192 then return "request body exceeds 8192 bytes" end
   return nil
 end
+fn pending_refusal($pane)
+  return json_encode({error_code:"PENDING",message:"pane "..to_string($pane).." has no shell yet; Term's first pane starts one when a person types or clicks in its window",hint:{command:"term.tab.new",reason:"A tab opened over the Bus gets its shell at once: type into the pane id it returns. Or send this again once term.panes shows a child_pid."}})
+end
 fn request_digest($command,$a)
   return request_digest_fields($command,$a,{})
 end
