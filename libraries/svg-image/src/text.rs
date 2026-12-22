@@ -281,7 +281,13 @@ fn validate(doc: &roxmltree::Document<'_>, growth: usize) -> Result<(), String> 
                 chars += source.chars().count();
                 shaping_input += source
                     .chars()
-                    .map(|c| if c.is_ascii() { 1 } else { NON_ASCII_SHAPING_HEADROOM })
+                    .map(|c| {
+                        if c.is_ascii() {
+                            1
+                        } else {
+                            NON_ASCII_SHAPING_HEADROOM
+                        }
+                    })
                     .sum::<usize>();
             }
         }

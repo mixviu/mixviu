@@ -53,7 +53,10 @@ fn feature_growth(
     let mut seen = HashSet::new();
     let mut growth = 1usize;
     for index in 0..features.len() {
-        let Some(feature) = substitutions.get(&index).copied().or_else(|| features.get(index))
+        let Some(feature) = substitutions
+            .get(&index)
+            .copied()
+            .or_else(|| features.get(index))
         else {
             continue;
         };
@@ -140,7 +143,12 @@ fn variations_growth(
                 return Err(MALFORMED_VARIATIONS);
             }
         }
-        growth = growth.max(feature_growth(features, &substitutions, lengths, remaining)?);
+        growth = growth.max(feature_growth(
+            features,
+            &substitutions,
+            lengths,
+            remaining,
+        )?);
     }
     Ok(growth)
 }

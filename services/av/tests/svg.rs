@@ -88,7 +88,22 @@ fn variation_gsub(alternate_lookups: &[u16]) -> Vec<u8> {
     assert_eq!(gsub.len(), 182);
     // One FeatureVariations record with an empty condition set replaces rvrn.
     let variation = [
-        1u16, 0, 0, 1, 0, 16, 0, 18, 0, 1, 0, 1, 2, 0, 12, 0,
+        1u16,
+        0,
+        0,
+        1,
+        0,
+        16,
+        0,
+        18,
+        0,
+        1,
+        0,
+        1,
+        2,
+        0,
+        12,
+        0,
         u16::try_from(alternate_lookups.len()).unwrap(),
     ];
     gsub.extend(
@@ -135,10 +150,20 @@ fn svg_convert_names_the_refused_font_and_suggests_a_static_instance() {
     let mut gsub = variation_gsub(&[2]);
     // Make the FeatureTableSubstitution offset point beyond the table.
     gsub[194..198].fill(0xff);
-    fs::write(root.path().join("broken-variable.ttf"), liberation_with_gsub(gsub)).unwrap();
+    fs::write(
+        root.path().join("broken-variable.ttf"),
+        liberation_with_gsub(gsub),
+    )
+    .unwrap();
     refused(
         &root,
-        &["convert", "in.svg", "out.png", "--font", "broken-variable.ttf"],
+        &[
+            "convert",
+            "in.svg",
+            "out.png",
+            "--font",
+            "broken-variable.ttf",
+        ],
         &[
             "SVG font broken-variable.ttf: glyph expansion cannot be bounded: malformed GSUB FeatureVariations",
             "Use a static instance of the same family, for example --font Inter-SemiBold.ttf",
@@ -252,7 +277,10 @@ fn svg_convert_suggests_the_loaded_family_name() {
     refused(
         &root,
         &["convert", "in.svg", "out.png", "--font", "liberation.ttf"],
-        &["SVG font family liberation is unavailable", "Use font-family: \"Liberation Sans\"."],
+        &[
+            "SVG font family liberation is unavailable",
+            "Use font-family: \"Liberation Sans\".",
+        ],
     );
 }
 
@@ -260,7 +288,10 @@ fn svg_convert_suggests_the_loaded_family_name() {
 fn svg_convert_shapes_long_text_with_noto_and_liberation() {
     let root = tempfile::tempdir().unwrap();
     text_inputs(&root);
-    for (font, family) in [("noto.ttf", "Noto Sans"), ("liberation.ttf", "Liberation Sans")] {
+    for (font, family) in [
+        ("noto.ttf", "Noto Sans"),
+        ("liberation.ttf", "Liberation Sans"),
+    ] {
         fs::write(
             root.path().join("in.svg"),
             TEXT_SVG
