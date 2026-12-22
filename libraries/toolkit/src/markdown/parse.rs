@@ -20,7 +20,10 @@ use std::sync::Arc;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-use super::{Align, Block, Document, Inline, Item, Link, MAX_BYTES, MAX_DEPTH, MAX_NODES, Marks, ParseOptions};
+use super::{
+    Align, Block, Document, Inline, Item, Link, MAX_BYTES, MAX_DEPTH, MAX_NODES, Marks,
+    ParseOptions,
+};
 
 pub fn parse(source: &str) -> Document {
     parse_with_options(source, ParseOptions::default())

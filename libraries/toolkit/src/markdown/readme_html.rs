@@ -65,7 +65,8 @@ impl<'a> Events<'a> {
         {
             self.ready.extend(translated);
         } else {
-            self.ready.extend(original.into_iter().map(|(event, _)| event));
+            self.ready
+                .extend(original.into_iter().map(|(event, _)| event));
         }
     }
 }
@@ -309,24 +310,39 @@ fn inline_events<'a>(
     let mut markdown_depth = 0usize;
     let mut code = None;
     for (event, range) in original {
-        if let Some((name, start)) = code {
+        if let Some((name, start, mut depth)) = code {
             if let Event::InlineHtml(raw) = event
                 && let Some((Token::Element(tag), "")) = token(raw)
-                && tag.closing && tag.name == name
+                && tag.closing
+                && tag.name == name
             {
+                if depth != 0 {
+                    return None;
+                }
                 events.push(Event::Code(code_text(&source[start..range.start])));
                 code = None;
+            } else {
+                match event {
+                    Event::Start(_) => depth += 1,
+                    Event::End(_) if depth == 0 => return None,
+                    Event::End(_) => depth -= 1,
+                    _ => {}
+                }
+                code = Some((name, start, depth));
             }
             continue;
         }
-        if let Event::InlineHtml(raw) = event {
+        if matches!(event, Event::InlineHtml(_)) {
             let (token, "") = token(&source[range.clone()])? else {
                 return None;
             };
             let Token::Element(tag) = token else { continue };
             match tag.kind {
                 Kind::Unknown => {
-                    if matches!(tag.name.to_ascii_lowercase().as_str(), "script" | "style" | "table" | "ul" | "ol" | "li") {
+                    if matches!(
+                        tag.name.to_ascii_lowercase().as_str(),
+                        "script" | "style" | "table" | "ul" | "ol" | "li"
+                    ) {
                         return None;
                     }
                     events.push(event.clone());
@@ -340,7 +356,7 @@ fn inline_events<'a>(
                 }
                 kind if kind.is_void() => tag.emit(&mut events)?,
                 _ if tag.self_closing || open.len() >= MAX_DEPTH => return None,
-                Kind::Code => code = Some((tag.name, range.end)),
+                Kind::Code => code = Some((tag.name, range.end, 0)),
                 _ => {
                     tag.emit(&mut events)?;
                     open.push((tag.name, markdown_depth));
@@ -350,7 +366,10 @@ fn inline_events<'a>(
             match event {
                 Event::Start(_) => markdown_depth += 1,
                 Event::End(_) => {
-                    if open.last().is_some_and(|(_, depth)| *depth >= markdown_depth) {
+                    if open
+                        .last()
+                        .is_some_and(|(_, depth)| *depth >= markdown_depth)
+                    {
                         return None;
                     }
                     markdown_depth = markdown_depth.saturating_sub(1);
@@ -458,7 +477,10 @@ fn block_events(mut raw: &str) -> Option<Vec<Event<'static>>> {
                 out.end_paragraph();
             }
         } else if matches!(kind, Kind::Rule | Kind::Heading(_)) {
-            if open.iter().any(|(_, kind): &(_, Kind)| !kind.is_transparent()) {
+            if open
+                .iter()
+                .any(|(_, kind): &(_, Kind)| !kind.is_transparent())
+            {
                 return None;
             }
             out.end_paragraph();
@@ -474,7 +496,11 @@ fn block_events(mut raw: &str) -> Option<Vec<Event<'static>>> {
             if tag.self_closing || open.len() >= MAX_DEPTH {
                 return None;
             }
-            let close = if tag.name == "code" { "</code>" } else { "</kbd>" };
+            let close = if tag.name == "code" {
+                "</code>"
+            } else {
+                "</kbd>"
+            };
             let (text, tail) = raw.split_once(close)?;
             raw = tail;
             out.inline();
@@ -527,10 +553,16 @@ mod tests {
             ("<code>**x**</code>", "`**x**`"),
             ("<kbd>x</kbd>", "`x`"),
             ("x<br>y", "x  \ny"),
-            ("<a href='https://example.invalid'>x</a>", "[x](https://example.invalid)"),
+            (
+                "<a href='https://example.invalid'>x</a>",
+                "[x](https://example.invalid)",
+            ),
             ("<img src=/logo.png alt=Logo>", "![Logo](/logo.png)"),
             ("<hr />", "---"),
-            ("<picture><source srcset='/large.png'><img src='/logo.png' alt='Logo'></picture>", "![Logo](/logo.png)"),
+            (
+                "<picture><source srcset='/large.png'><img src='/logo.png' alt='Logo'></picture>",
+                "![Logo](/logo.png)",
+            ),
             ("<p align='center'>x</p>", "x"),
             ("<div>x</div>", "x"),
             ("<center>x</center>", "x"),
@@ -567,7 +599,9 @@ mod tests {
         );
         assert_eq!(
             readme(fixture),
-            Document::parse("![Pine](logo.svg)\n\n# Pine\n\n[![Checks](checks.svg)](https://example.invalid/checks) [![Docs](docs.svg)](https://example.invalid/docs)  \nProject notes")
+            Document::parse(
+                "![Pine](logo.svg)\n\n# Pine\n\n[![Checks](checks.svg)](https://example.invalid/checks) [![Docs](docs.svg)](https://example.invalid/docs)  \nProject notes"
+            )
         );
     }
 
@@ -576,6 +610,7 @@ mod tests {
         for source in [
             "Types Vec<String>, Vec<S>, Box<B> and fn f<s>() all remain.",
             "a <b>bold <i>italic</b> tail</i>",
+            "**a <code>x** y</code>",
             "a <b>first\n\nsecond</b>",
             "<div><b>wrong</div></b>",
             "<p>unclosed",
@@ -600,7 +635,10 @@ mod tests {
         ] {
             let img = format!(r#"<img src="logo.svg" alt="{alt}">"#);
             assert_eq!(readme(&format!("<p>{img}</p>")), Document::parse(markdown));
-            assert_eq!(readme(&format!("x {img}")), Document::parse(&format!("x {markdown}")));
+            assert_eq!(
+                readme(&format!("x {img}")),
+                Document::parse(&format!("x {markdown}"))
+            );
         }
     }
 
@@ -615,16 +653,25 @@ mod tests {
         ] {
             assert_eq!(readme(source), Document::parse(markdown), "{source}");
         }
-        for source in ["a <!-- never closes", "<!-- never closes\n\nkeep <b>all</b> of this"] {
+        for source in [
+            "a <!-- never closes",
+            "<!-- never closes\n\nkeep <b>all</b> of this",
+        ] {
             assert_eq!(readme(source), Document::parse(source), "{source}");
         }
     }
 
     #[test]
     fn urls_keep_their_values_and_use_the_existing_open_policy() {
-        for url in ["javascript:alert(1)", "data:text/html,x", "file:///home/user/a"] {
+        for url in [
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "file:///home/user/a",
+        ] {
             let doc = readme(&format!("<p><a href='{url}'>x</a></p>"));
-            let Block::Paragraph(text) = &doc.blocks[0] else { panic!("{doc:?}") };
+            let Block::Paragraph(text) = &doc.blocks[0] else {
+                panic!("{doc:?}")
+            };
             let link = text.spans[0].link.as_ref().unwrap();
             assert_eq!(&*link.url, url);
             assert!(!openable(&link.url));
@@ -648,7 +695,9 @@ mod tests {
             let elapsed = started.elapsed();
             eprintln!("{} bytes in {elapsed:?}", source.len());
             assert!(elapsed < Duration::from_millis(700), "{elapsed:?}");
-            let [Block::Paragraph(text)] = doc.blocks.as_slice() else { panic!("expected one paragraph") };
+            let [Block::Paragraph(text)] = doc.blocks.as_slice() else {
+                panic!("expected one paragraph")
+            };
             assert!(text.spans.len() < MAX_NODES);
             assert_eq!(text.text(), source);
             assert!(source.len() < MAX_BYTES);

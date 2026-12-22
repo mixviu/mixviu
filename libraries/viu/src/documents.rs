@@ -17,7 +17,7 @@ use std::{
 };
 
 struct Document {
-    previews: [Option<(u64, Arc<toolkit::markdown::Document>)>; 2],
+    previews: [Option<CachedPreview>; 2],
     diagnostics: editor_model::diag::Diagnostics,
     matches: Vec<std::ops::Range<usize>>,
     resyncs: u64,
@@ -28,6 +28,11 @@ struct Document {
     out: VecDeque<Outgoing>,
     notices: Vec<String>,
     layout: editor::LayoutReport,
+}
+
+struct CachedPreview {
+    generation: u64,
+    document: Arc<toolkit::markdown::Document>,
 }
 struct State {
     counters: BTreeMap<&'static str, u64>,
@@ -351,7 +356,9 @@ impl Documents {
                 (text, doc.mirror.view_gen())
             };
             let options = toolkit::markdown::ParseOptions { readme_html };
-            let preview = Arc::new(toolkit::markdown::Document::parse_with_options(&text, options));
+            let preview = Arc::new(toolkit::markdown::Document::parse_with_options(
+                &text, options,
+            ));
             let mut state = self.0.lock().map_err(|_| "document owner poisoned")?;
             let doc = state
                 .documents
@@ -360,7 +367,10 @@ impl Documents {
             if doc.mirror.view_gen() != generation {
                 return Err("document changed while parsing".into());
             }
-            doc.previews[usize::from(readme_html)] = Some((generation, preview));
+            doc.previews[usize::from(readme_html)] = Some(CachedPreview {
+                generation,
+                document: preview,
+            });
             return Ok(json!({"view_gen":generation}));
         }
         let mut state = self.0.lock().map_err(|_| "document owner poisoned")?;
@@ -784,8 +794,8 @@ impl Documents {
             key.and_then(|key| state.documents.get(key)).and_then(|d| {
                 d.previews[usize::from(readme_html)]
                     .as_ref()
-                    .filter(|(generation, _)| *generation == d.mirror.view_gen())
-                    .map(|(_, preview)| preview.clone())
+                    .filter(|preview| preview.generation == d.mirror.view_gen())
+                    .map(|preview| preview.document.clone())
             })
         };
         let palette = crate::editor::native_palette(ui, widget);
