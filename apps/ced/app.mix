@@ -128,6 +128,7 @@ on viu.job.completed
         end
         if $t.path!=nil then $state.recent=slice(concat([$t.path],filter($state.recent,fn($p)=$p!=$t.path)),0,20) end
       elif $job.kind=="close" then
+        if $job.payload.placeholder then $state=$ced_core.reopen_late_text($state,$job.payload.document) end
         $v=viu_document("close",$job.payload.document,{})
         $state=$ced_core.closed_tab($state,$job.payload.document,$job.payload.placeholder ?? false)
         $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document)

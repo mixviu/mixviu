@@ -309,7 +309,8 @@ end
             fixture::seed(&self.docs, key, path, "file\n");
         } else {
             let mut server = editor_model::fake::FakeEditd::new("12345678");
-            let open = server.handle("ced", "edit.open", &json!({"text":""}));
+            let text = job["payload"]["args"]["text"].as_str().unwrap_or("");
+            let open = server.handle("ced", "edit.open", &json!({"text":text}));
             assert_eq!(open.rc, 0);
             self.docs.call("open", key, open.body).unwrap();
             fixture::settle(&self.docs, key, &mut server);
@@ -520,6 +521,45 @@ fn quitting_after_typing_keeps_the_scratch_in_editd_and_the_session() {
     assert!(saved["tabs"][0]["path"].is_null());
     assert!(saved["tabs"][0]["recovery_id"].is_string());
     assert_eq!(saved["active"], 0);
+}
+
+#[test]
+fn text_typed_while_the_placeholder_closes_moves_to_a_new_tab() {
+    for quitting in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.json");
+        let mut app = load_session(&[], &path, None);
+        attach_placeholder(&mut app);
+        let mut receipt = if quitting {
+            app.command("app.quit", json!({}))
+        } else {
+            let receipt = app.command("ced.open", json!({"paths":["/tmp/one.txt"]}));
+            let open = app.job("open");
+            app.attach(&open);
+            receipt
+        };
+        // The close job has looked at the placeholder; the key lands after that.
+        let close = app.job("close");
+        let (rc, _) = app.answered("ced.type", json!({"tab":0,"text":"late"}));
+        assert_eq!(rc, 0);
+        app.complete_job(&close, 0, json!({}));
+        let open = app.job("open");
+        assert_eq!(open["payload"]["args"]["text"], "late");
+        if quitting {
+            assert!(receipt.try_recv().is_err());
+            let (_, state) = app.answered("ced.specimen", json!({}));
+            assert_eq!(state["window_close"], false);
+        }
+        app.attach(&open);
+        assert_eq!(receipt.try_recv().unwrap().0, 0);
+        let tab = if quitting { 1 } else { 2 };
+        let (_, kept) = app.answered("ced.state", json!({"tab":tab,"text":true}));
+        assert_eq!(kept["text"], "late");
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["tabs"].as_array().unwrap().len(), tab);
+        let (_, state) = app.answered("ced.specimen", json!({}));
+        assert_eq!(state["window_close"], quitting);
+    }
 }
 
 #[test]
