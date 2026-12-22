@@ -228,11 +228,9 @@ impl Widget {
     fn number_range(&self) -> Result<std::ops::RangeInclusive<f64>, String> {
         let number = |key: &str, fallback| {
             self.properties.get(key).map_or(Ok(fallback), |v| {
-                v.as_f64()
-                    .filter(|n| n.is_finite())
-                    .ok_or_else(|| {
-                        format!("{} {}: {key} must be a finite number", self.kind, self.id)
-                    })
+                v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                    format!("{} {}: {key} must be a finite number", self.kind, self.id)
+                })
             })
         };
         let min = number("min", 0.0)?;
@@ -2853,8 +2851,14 @@ mod unit_slider_tests {
             assert!(port.admit(&json!({}), "set", &json!(value)).is_err());
         }
         for (properties, reason) in [
-            (json!({"max":"9"}), "number port: max must be a finite number"),
-            (json!({"min":60,"max":50}), "number port: min must be below max"),
+            (
+                json!({"max":"9"}),
+                "number port: max must be a finite number",
+            ),
+            (
+                json!({"min":60,"max":50}),
+                "number port: min must be below max",
+            ),
         ] {
             let error = Widget::decode(&definition(properties)).unwrap_err();
             assert!(error.contains(reason), "{error}");
