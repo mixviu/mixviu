@@ -442,7 +442,9 @@ fn inline_events<'a>(
                     Event::SoftBreak => continue,
                     Event::Text(text) => {
                         let text = text.trim_start_matches(whitespace);
-                        events.push(Event::Text(text.to_owned().into()));
+                        if !text.is_empty() {
+                            events.push(Event::Text(text.to_owned().into()));
+                        }
                         continue;
                     }
                     _ => {}
@@ -639,6 +641,9 @@ mod tests {
             ("x<br>y", "x  \ny"),
             ("x<br>\ny", "x  \ny"),
             ("x<br> y", "x  \ny"),
+            ("x<br> <!-- c --> y", "x  \ny"),
+            ("x<br><code>y</code>", "x  \n`y`"),
+            ("x<br>&nbsp;y", "x  \n&nbsp;y"),
             ("<p>x<br>\n  y</p>", "x  \ny"),
             ("<p>x<br> <b>y</b></p>", "x  \n**y**"),
             ("<p>x<br>\n  <a href=\"/y\">y</a></p>", "x  \n[y](/y)"),
