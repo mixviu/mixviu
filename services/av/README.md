@@ -62,7 +62,7 @@ SVG input. Embed referenced images before rasterising an SVG.
 SVG text requires explicit local font files. Repeat `--font FILE` for each
 file, up to eight files of 32 MiB each. SVG text is limited to seven text
 elements (`text`, `tspan` and `textPath` combined), 4,096 input characters and
-4,096 shaped glyphs. av never reads system fonts or
+4,096 shaped glyphs in total across the document. av never reads system fonts or
 fontconfig. Name a family provided by the supplied files in the SVG.
 SVG font URLs, embedded fonts and `@font-face` are refused. Without font
 files, convert the text to paths before rasterising the SVG.

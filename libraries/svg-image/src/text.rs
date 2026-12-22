@@ -17,7 +17,11 @@ use std::{
 pub const MAX_FONT_FILES: usize = 8;
 const MAX_FONT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_GLYPHS: usize = 4096;
-// Budget each node at the full input cap. Seven nodes × max(64 × 4,096,
+// MAX_GLYPHS caps the document totals: input characters across all text
+// (check before shaping) and shaped glyphs across all text elements (after).
+// The memory bound below is pessimistic: it budgets every node at the full
+// input cap. av does not set max_len; rustybuzz derives it per run from the
+// input length (64 × input, floor 16,384). Seven nodes × max(64 × 4,096,
 // 16,384) gives 1,835,008 glyph slots. At 20 bytes each for info and position,
 // that's 70 MiB of transient native buffer contents (10 MiB per full run),
 // before Vec spare capacity and usvg's separate layout allocations.
