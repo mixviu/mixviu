@@ -394,16 +394,18 @@ mod tests {
             DmarcOutcome::None
         ));
 
-        let malformed = AuthenticatedMessage::parse(
-            b"From: a@example.org\r\nFrom: b@example.org\r\n\r\nhello\r\n",
-        )
-        .unwrap();
-        let dmarc = DmarcParameters::new(&malformed, &[], spf.domain(), spf.output());
-        let output = verifier
-            .auth()
-            .verify_dmarc(Parameters::new(dmarc).with_cache(&dns))
-            .await;
-        assert_eq!(output.result(), mail_auth::DmarcResult::None);
-        assert!(output.domain().is_empty());
+        for raw in [
+            b"From: a@example.org\r\nFrom: b@other.example\r\n\r\nhello\r\n".as_slice(),
+            b"From: <a@[192.0.2.1]>\r\n\r\nhello\r\n",
+        ] {
+            let malformed = AuthenticatedMessage::parse(raw).unwrap();
+            let dmarc = DmarcParameters::new(&malformed, &[], spf.domain(), spf.output());
+            let output = verifier
+                .auth()
+                .verify_dmarc(Parameters::new(dmarc).with_cache(&dns))
+                .await;
+            assert_eq!(output.result(), mail_auth::DmarcResult::None);
+            assert!(output.domain().is_empty());
+        }
     }
 }
