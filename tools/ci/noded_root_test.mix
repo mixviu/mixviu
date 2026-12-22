@@ -16,11 +16,11 @@ expect($broken.status == "fail", "an unrelated Cargo error must fail")
 $present = $noded.discovery({ok: true, stdout: $noded.test_name .. ": test\n\n1 test, 0 benchmarks\n"})
 expect($present.status == "present", "the named ignored test must run")
 
--- The listing names the test, so only the timeout or the truncation can fail it.
-for $cut in ["timed_out", "stdout_truncated"]
-  $r = {ok: true, stdout: $noded.test_name .. ": test\n\n1 test, 0 benchmarks\n"}
-  $r[$cut] = true
-  expect($noded.discovery($r).status == "fail", $cut .. " must fail even when the test is listed")
+-- The listing names the test, but it did not finish. As run_argv reports them:
+-- a timeout is not ok, a truncation is.
+for $cut in [{ok: false, timed_out: true}, {ok: true, stdout_truncated: true}]
+  $r = merge({stdout: $noded.test_name .. ": test\n"}, $cut)
+  expect($noded.discovery($r).status == "fail", json_encode($cut) .. " must fail even when the test is listed")
 end
 
 $marker = "operator refusal proven with a second kernel UID in both postures\n"

@@ -21,7 +21,7 @@ fn listing($exe, $markers)
   $r = run_argv([$exe, "--list"], {timeout: 5})
   if not $r.ok then return "broken" end
   for $marker in $markers
-    if not contains($r.stdout, $marker) then return "other" end
+    if not contains($r.stdout, $marker) then return if $r.stdout_truncated then "broken" else "other" end end
   end
   return "match"
 end
@@ -42,7 +42,9 @@ end
 fn prebuilt_harness($bin, $name, $package, $pattern, $markers)
   $named = $bin .. "/" .. $name
   if is_file($named) then
-    if listing($named, $markers) != "match" then raise("ENGINES", $named .. ": missing executable test contract " .. json_encode($markers)) end
+    $state = listing($named, $markers)
+    if $state == "broken" then raise("ENGINES", $named .. ": could not list its tests") end
+    if $state != "match" then raise("ENGINES", $named .. ": missing executable test contract " .. json_encode($markers)) end
     return $named
   end
   $in_deps = matching_candidates($bin .. "/deps/" .. $pattern, $markers)
@@ -52,7 +54,7 @@ fn prebuilt_harness($bin, $name, $package, $pattern, $markers)
   $found = concat($deps, $build)
   $broken = concat($in_deps.broken, $in_build.broken)
   -- A newer build that cannot start must not hide behind an older one.
-  if len($broken) > 0 then print("prebuilt " .. $name .. ": passed over, --list failed or timed out: " .. json_encode($broken)) end
+  if len($broken) > 0 then print("prebuilt " .. $name .. ": passed over, could not list its tests: " .. json_encode($broken)) end
   if len($found) == 1 then return $found[0].path end
   if len($deps) == 1 and len($build) == 1 then
     $a = $deps[0]
@@ -63,7 +65,7 @@ fn prebuilt_harness($bin, $name, $package, $pattern, $markers)
       return $newer.path
     end
   end
-  raise("ENGINES", "need one prebuilt " .. $name .. " in " .. $bin .. "; matching harnesses with modification times: " .. json_encode($found) .. "; --list failed or timed out: " .. json_encode($broken))
+  raise("ENGINES", "need one prebuilt " .. $name .. " in " .. $bin .. "; matching harnesses with modification times: " .. json_encode($found) .. "; could not list their tests: " .. json_encode($broken))
 end
 
 fn capture_harness($bin)

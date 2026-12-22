@@ -77,8 +77,18 @@ try
   $r = run_argv([$mix, $probe])
   assert(not $r.ok and contains($r.stderr, "need one prebuilt ci-paths-tests") and contains($r.stderr, $bad), $r.stdout .. $r.stderr)
   fixture($good, [$marker], "123")
+  -- One that names the test and then hangs, and one cut off before the name.
+  $hangs = $bin .. "/deps/paths-cc"
+  write_file($hangs, "#!" .. $mix .. "\nprint(" .. json_encode($marker) .. ")\nsleep(30)\n")
+  $long = $bin .. "/deps/paths-dd"
+  write_file($long, "#!" .. $mix .. "\nfor \$i in range(1, 400)\n  print(repeat(\"x\", 65536))\nend\nprint(" .. json_encode($marker) .. ")\n")
+  chmod($hangs, 0o755)
+  chmod($long, 0o755)
   $r = run_argv([$mix, $probe])
-  assert($r.ok and contains($r.stdout, "FOUND " .. $good) and contains($r.stdout, "passed over") and contains($r.stdout, $bad), $r.stdout .. $r.stderr)
+  assert($r.ok and contains($r.stdout, "FOUND " .. $good) and contains($r.stdout, "passed over"), $r.stdout .. $r.stderr)
+  for $path in [$bad, $hangs, $long]
+    assert(contains($r.stdout, $path), $path .. " must be named: " .. $r.stdout)
+  end
 finally
   remove_dir($root)
 end
