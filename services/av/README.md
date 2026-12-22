@@ -24,6 +24,7 @@ It runs locally without the MixViu Bus, a desktop session or ffmpeg.
 | Still image | AVIF | Still AVIF with alpha support | Still AVIF with alpha support | Lossy output |
 | Still image | WebP | Lossy, lossless and animated WebP | Lossy VP8 or lossless VP8L stills | Lossy or lossless |
 | Still image or animation | GIF | Still and animated GIF | Still and animated GIF | Lossless for indexed pixels. Encoding can lose colour when choosing the palette. |
+| Vector image | SVG | Convert inputs and render timeline stills | — | Rasterised at the requested size |
 
 `av audio` also accepts the `.opus` output extension and writes Opus in WebM
 under that name. Use `.ogg` for Ogg Vorbis.
@@ -53,6 +54,14 @@ conversion, `--max-size` fits within a square without upscaling and `--size`
 sets exact dimensions. `--strip` keeps the colour profile and `--srgb` converts
 to sRGB and drops the original profile. GIF conversions and slideshows use
 the image track only. Set `--loop 0` to repeat a GIF indefinitely.
+
+SVG conversion uses the document's width and height by default, with the
+viewBox supplying missing dimensions. The default `image-svg` feature enables
+SVG input. Convert text to paths and embed any referenced images before
+rasterising an SVG.
+
+To rasterise a 4K wallpaper, run
+`av convert wallpaper.svg wallpaper.avif --size 3840x2160`.
 
 `av frames` and `av thumbs` publish numbered PNGs in batches of 64, with a
 final batch for any remaining frames. If decoding, encoding or publication
@@ -100,6 +109,10 @@ ffmpeg -i 'phone clip.mp4' -c:v libaom-av1 -c:a libopus 'phone clip.mp4.av1.webm
 | WAV (probe) | 256 MiB |
 | PNG, JPEG, AVIF, WebP and GIF | 64 MiB |
 | PNG stills used by a render timeline | 64 MiB per still |
+| SVG for conversion or a render timeline | 1 MiB per SVG |
+
+SVG rasterisation uses viu's limits of 4,096 elements, 128 levels of nesting,
+8,192 pixels per side and 8 Mi pixels per raster, within av's image limits.
 
 MP4 preflight checks
 sample tables against the file and caps the scan at 250,000 boxes
@@ -159,7 +172,10 @@ Vorbis implementations.
 ## Inside MixViu
 
 The episode pipeline uses Mix to prepare a JSON timeline and calls `av render`
-to assemble captured VFL frames, still PNGs and solid colours at 30 fps.
+to assemble captured VFL frames, PNG or SVG stills and solid colours at 30 fps.
+For example, `{"still":"logo.svg","at_s":0,"duration_s":2}` draws the SVG once,
+centred on the timeline's black canvas with its aspect ratio preserved, and
+reuses the result. PNG stills use the same framing.
 The timeline carries trims, fades, chapters and 48 kHz stereo audio with
 loudness and true-peak targets. `av` renders to WebM or fast-start MP4 and
 returns a JSON receipt. See the [render fixture](tests/mp4.rs) for a complete
