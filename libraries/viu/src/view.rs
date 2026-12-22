@@ -4559,11 +4559,11 @@ mod motion_identity_tests;
 #[path = "view_binding_tests.rs"]
 mod binding_tests;
 #[cfg(test)]
-#[path = "view_list_scroll_tests.rs"]
-mod list_scroll_tests;
-#[cfg(test)]
 #[path = "view_icon_colour_tests.rs"]
 mod icon_colour_tests;
+#[cfg(test)]
+#[path = "view_list_scroll_tests.rs"]
+mod list_scroll_tests;
 fn image_extent(node: &Node) -> egui::Vec2 {
     // Share the image painter's sizing contract with intrinsic layout.
     let default = if text(node, "src").starts_with("raster:") {
