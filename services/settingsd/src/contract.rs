@@ -296,15 +296,16 @@ mod tests {
         // One line per topic, "TOPIC<TAB>JSON", so a wire change shows in the diff.
         let golden: BTreeMap<_, _> = include_str!("../tests/wire_bodies.golden")
             .lines()
-            .map(|line| line.split_once('\t').unwrap())
+            .map(|line| line.split_once('\t').expect("golden: TOPIC<TAB>JSON"))
             .collect();
-        assert!(
-            bodies.keys().eq(golden.keys()),
-            "topics changed: {:?}",
-            bodies.keys()
+        let hint = "if intended, update services/settingsd/tests/wire_bodies.golden";
+        assert_eq!(
+            bodies.keys().map(String::as_str).collect::<Vec<_>>(),
+            golden.keys().copied().collect::<Vec<_>>(),
+            "topics changed; {hint}"
         );
         for (topic, body) in &bodies {
-            assert_eq!(body, golden[topic.as_str()], "{topic}");
+            assert_eq!(body, golden[topic.as_str()], "{topic} changed; {hint}");
         }
     }
 
