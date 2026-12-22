@@ -679,7 +679,12 @@ impl ManifestPublisher {
         state.generation += 1;
         state.identity = identity;
         state.dirty = false;
-        self.enqueue(&state);
+        // Registration installs an empty broker manifest. Only publish an
+        // authored declaration here, so an initial empty update cannot
+        // overwrite a manifest the citizen publishes after registration.
+        if state.entries.is_some() || !state.names.is_empty() {
+            self.enqueue(&state);
+        }
     }
 
     fn set_names(&self, mut names: Vec<String>) {
@@ -2718,7 +2723,13 @@ mod native_ingress_regression_tests {
             request.body
         }
         publisher.registered(Some("example".into()));
-        assert_eq!(answer(&client, &mut received, "25").await, "[]");
+        tokio::task::yield_now().await;
+        assert!(received.try_recv().is_err(), "registration is already empty");
+        publisher.set_names(vec!["example.initial".into()]);
+        assert_eq!(
+            answer(&client, &mut received, "25").await,
+            r#"["example.initial"]"#
+        );
         tokio::time::advance(Duration::from_secs(30)).await;
         publisher.set_names(vec!["example.newest".into()]);
         assert_eq!(
@@ -2772,6 +2783,7 @@ mod native_ingress_regression_tests {
             .as_ref()
             .unwrap()
             .registered(Some("example".into()));
+        client.set_command_names(vec!["example.read".into()]);
         tokio::time::timeout(Duration::from_secs(1), async {
             while !client
                 .manifest
@@ -2795,7 +2807,7 @@ mod native_ingress_regression_tests {
             .lock()
             .unwrap()
             .generation;
-        client.set_commands(vec![]);
+        client.set_command_names(vec!["example.read".into()]);
         assert!(
             client
                 .manifest

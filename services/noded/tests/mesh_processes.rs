@@ -1053,6 +1053,38 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
             (0, json!({"id":entry["id"]})),
         );
 
+        let discovery_commands = ["noded.list", "noded.inventory"];
+        for command in discovery_commands {
+            let body = remote_refused(&mut origin, &request("beta.bus", command, command)).await;
+            assert!(body.get("hint").is_some(), "{body}");
+        }
+        let mut discovery_grant = grant(&account, &discovery_commands);
+        discovery_grant["service"] = "noded".into();
+        let (rc, discovery_grant) =
+            operator(&mut admin, "noded.allow.grant", discovery_grant).await;
+        assert_eq!(rc, 0, "{discovery_grant}");
+        for command in discovery_commands {
+            send(&mut origin, &request("beta.bus", command, command)).await;
+            let reply = receive(&mut origin).await;
+            assert_eq!(reply.rc(), Some(0), "{}", reply.body);
+            let body: Value = serde_json::from_str(&reply.body).unwrap();
+            match command {
+                "noded.list" => assert!(body.as_array().unwrap().iter().any(|row| row["name"] == "probe")),
+                "noded.inventory" => assert_eq!(body["posture"], "verified"),
+                _ => unreachable!(),
+            }
+        }
+        let history = remote_refused(
+            &mut origin,
+            &request("beta.bus", "noded.history.identities", "identity-map"),
+        )
+        .await;
+        assert!(history.get("hint").is_none(), "{history}");
+        assert_eq!(
+            operator(&mut admin, "noded.allow.revoke", json!({"id":discovery_grant["id"]})).await.0,
+            0
+        );
+
         for (command, kind) in [
             ("probe.diary", "private"),
             ("probe.execute", "intent"),
