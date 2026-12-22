@@ -2,11 +2,19 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
 $schedule=require("schedule.mix")
+fn still($path)
+  if not ends_with(lower($path),".webm") then return $path end
+  $stem=substr($path,0,len($path)-5)
+  for $ext in [".png",".jpg",".jpeg",".webp"]
+    if is_file($stem..$ext) then return $stem..$ext end
+  end
+  raise("IMAGE","AV1 wallpaper "..$path.." needs a same-stem PNG, JPEG or WebP poster")
+end
 on job.run
   $a=$event.args;$job=$a.job
   try
     if $job.kind=="load" then
-      $image=viu_raster("load",$job.path,$a.scope)
+      $image=viu_raster("load",still($job.path),$a.scope)
       reply(0,json_encode({kind:"load",path:$job.path,image:$image}))
     else
       $slides=$job.fill.slideshow
@@ -14,7 +22,7 @@ on job.run
       $s=$schedule.schedule($files,$slides.interval_s,$slides.shuffle,monotonic())
       $image=nil;$first_error=nil
       for $i=1 to len($s.files)
-        try $image=viu_raster("load",$schedule.current($s),$a.scope);break
+        try $image=viu_raster("load",still($schedule.current($s)),$a.scope);break
         catch $message
           if $first_error==nil then $first_error=$message end
           $s=$schedule.advance($s,monotonic())

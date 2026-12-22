@@ -5,6 +5,7 @@
 use crate::{
     raster::{Pixels, Rasters, TextureLease},
     raster_fit::{self, Fit},
+    wallpaper_video::Source,
 };
 use egui::{
     Color32, ColorImage, Rect, TextureHandle, TextureOptions, TextureWrapMode, Ui, pos2, vec2,
@@ -29,7 +30,13 @@ pub struct Fill {
     previous: Option<Slot>,
     transition: Value,
     started: Option<Instant>,
+    video: Option<Video>,
     pub status: Value,
+}
+struct Video {
+    path: String,
+    source: Source,
+    texture: Option<(u64, TextureHandle)>,
 }
 fn base(ui: &Ui, value: &Value) -> Color32 {
     if value["theme"] == true {
@@ -99,6 +106,55 @@ fn paint(ui: &Ui, slot: &Slot, rect: Rect, alpha: f32) {
     );
 }
 impl Fill {
+    fn video(&mut self, ui: &Ui, path: Option<&str>, rect: Rect, fit: Fit) -> Result<bool, String> {
+        let Some(path) = path else {
+            self.video = None;
+            return Ok(false);
+        };
+        if self.video.as_ref().is_none_or(|v| v.path != path) {
+            self.video = Some(Video {
+                path: path.into(),
+                source: Source::start(ui.ctx(), path.into()),
+                texture: None,
+            });
+            // Always submit the poster pass first.
+            return Ok(false);
+        }
+        let video = self.video.as_mut().unwrap();
+        let Some((serial, image)) = video.source.image()? else {
+            return Ok(false);
+        };
+        let [width, height] = image.size();
+        let limit = ui.input(|i| i.max_texture_side);
+        if width > limit || height > limit {
+            return Err(format!("backdrop: video texture {width} × {height} exceeds GPU limit {limit}"));
+        }
+        match &mut video.texture {
+            Some((last, texture)) if *last != serial => {
+                texture.set(image, options(fit));
+                *last = serial;
+            }
+            None => {
+                let texture = ui.ctx().load_texture("lab-wallpaper-video", image, options(fit));
+                video.texture = Some((serial, texture));
+            }
+            _ => {}
+        }
+        let p = raster_fit::placement(
+            [width as u32, height as u32],
+            [rect.width(), rect.height()],
+            ui.ctx().pixels_per_point(),
+            fit,
+        );
+        let dest = Rect::from_min_max(
+            rect.min + vec2(p.min[0], p.min[1]),
+            rect.min + vec2(p.max[0], p.max[1]),
+        );
+        let uv = Rect::from_min_max(pos2(p.uv.min[0], p.uv.min[1]), pos2(p.uv.max[0], p.uv.max[1]));
+        ui.painter().image(video.texture.as_ref().unwrap().1.id(), dest, uv, Color32::WHITE);
+        Ok(true)
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, value: &Value, rasters: &Rasters) -> egui::Response {
         if self.observer.is_none() {
             self.observer = Some(rasters.observe(ui.ctx()));
@@ -212,6 +268,14 @@ impl Fill {
                 "theme"
             } else {
                 "colour"
+            }
+        };
+        let shows = match self.video(ui, value["video"].as_str(), rect, fit) {
+            Ok(true) => "video",
+            Ok(false) => shows,
+            Err(message) => {
+                error = Some(message);
+                shows
             }
         };
         self.status =

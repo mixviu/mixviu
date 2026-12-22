@@ -6,6 +6,7 @@ fn value($fill,$images)
   $value={retained:true,theme:$theme,phase:"none",colour:if $theme then [0,0,0] else $d.rgb($fill.colour ?? $fill.fallback) end,fit:if $fill==nil then "fill" else $fill.fit ?? "fill" end}
   if $fill!=nil and $fill.image!=nil and $images[$fill.image]!=nil then
     $value.phase="ready";$value.handle=$images[$fill.image].handle
+    if ends_with(lower($fill.image),".webm") then $value.video=$fill.image end
   end
   return $value
 end

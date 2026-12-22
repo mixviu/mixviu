@@ -58,6 +58,7 @@ pub mod raster;
 pub mod raster_decode;
 pub mod raster_fill;
 pub mod raster_fit;
+pub mod wallpaper_video;
 #[cfg(test)]
 mod registry_tests;
 mod sse;

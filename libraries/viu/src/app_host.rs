@@ -3809,6 +3809,7 @@ impl crate::layer::LayerProgram for LayerHost {
         )
     }
     fn visibility(&mut self, ctx: &egui::Context, visible: bool) {
+        crate::wallpaper_video::set_visible(ctx, visible);
         if let (Some(host), Some(output)) = (
             &mut self.host,
             ctx.data(|d| d.get_temp::<String>(egui::Id::unique("viu-layer-output"))),
