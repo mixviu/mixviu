@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Broker-owned allows. The delivery fence serialises changes with enqueue.
 
-use bus::native_session::{AgentMarker, MeshTransport, valid_account_name};
+use bus::native_session::{AgentMarker, INVALID_ACCOUNT, MeshTransport, valid_account_name};
 use datetime::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -52,6 +52,14 @@ fn default_lifetime() -> u64 {
 }
 
 impl Grant {
+    pub fn validate_named_account(&self) -> Result<(), &'static str> {
+        if self.account != INVALID_ACCOUNT && valid_account_name(&self.account) {
+            Ok(())
+        } else {
+            Err("standing allow requires one named account")
+        }
+    }
+
     fn index_keys(&self) -> usize {
         self.commands.len()
             * self.ids.as_ref().map_or(1, Vec::len)
@@ -236,10 +244,7 @@ impl Store {
         let mut configured = BTreeMap::new();
         for grant in standing {
             let mut grant = grant.clone();
-            anyhow::ensure!(
-                grant.account != "*",
-                "standing allow requires one named account"
-            );
+            grant.validate_named_account().map_err(anyhow::Error::msg)?;
             anyhow::ensure!(
                 grant.valid()
                     && grant.agent == AgentScope::Deny
@@ -380,11 +385,11 @@ impl Store {
     }
 
     pub fn grant(&self, grant: Grant, granted_by: String) -> anyhow::Result<Entry> {
+        grant.validate_named_account().map_err(anyhow::Error::msg)?;
         let mut index = self
             .index
             .write()
             .unwrap_or_else(|error| error.into_inner());
-        anyhow::ensure!(grant.account != "*", "grant requires one named account");
         anyhow::ensure!(
             index.entries.len() + index.removed_standing.len() < MAX_GRANTS,
             "allow limit reached"
@@ -610,6 +615,12 @@ mod tests {
             ),
             Some(ordinary.id)
         );
+        assertion.account.name_resolved = false;
+        assert_eq!(
+            find(&assertion, "probe.execute", Some("read"), MeshTransport::Tls),
+            None
+        );
+        assertion.account.name_resolved = true;
         assert_eq!(
             find(
                 &assertion,

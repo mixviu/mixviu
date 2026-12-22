@@ -5312,14 +5312,11 @@ async fn operator_allow_command(
     if !identity_map_readable(connection) {
         return (Err("local_only"), None);
     }
-    if command == "noded.allow.list" {
-        return match &state.remote_gate {
-            Some(gate) => (Ok(serde_json::json!(gate.store.list())), None),
-            None => (Err("remote_policy_off"), None),
-        };
-    }
-    if state.remote_gate.is_none() {
+    let Some(gate) = &state.remote_gate else {
         return (Err("remote_policy_off"), None);
+    };
+    if command == "noded.allow.list" {
+        return (Ok(serde_json::json!(gate.store.list())), None);
     }
     if body.len() > 64 * 1024 {
         return (Err("invalid_allow"), None);
@@ -5352,7 +5349,10 @@ async fn operator_allow_command(
             let Ok(mut grant) = serde_json::from_str::<allows::Grant>(&body) else {
                 return (Err("invalid_grant"), None);
             };
-            if grant.account == "*" || !grant.valid() {
+            if let Err(error) = grant.validate_named_account() {
+                return (Err(error), None);
+            }
+            if !grant.valid() {
                 return (Err("invalid_grant"), None);
             }
             let authority = state.authority.load();
@@ -9503,6 +9503,46 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn non_operator_citizen_cannot_read_off_policy() {
+        use bus::native_session::{PeerContext, TransportIdentity};
+        let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
+        let connection = PeerContext {
+            transport: Some(TransportIdentity::LegacyTcp {
+                source_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+            }),
+            ..Default::default()
+        };
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut service = None;
+        for (command, rc) in [
+            ("noded.register", "0"),
+            ("noded.allow.grant", "10"),
+            ("noded.allow.revoke", "10"),
+            ("noded.allow.list", "10"),
+        ] {
+            let request = BusMessage::new()
+                .with_header("command", command)
+                .with_header("from", "citizen");
+            super::handle_noded_command(
+                &request,
+                &tx,
+                &state,
+                &mut service,
+                "anon-citizen",
+                &connection,
+                &mut super::ObserveOutcome::BrokerHandled,
+            )
+            .await;
+            let reply = bus::parse(&rx.recv().await.unwrap()).unwrap();
+            assert_eq!(reply.get("rc"), Some(rc), "{command}");
+            if rc == "10" {
+                let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+                assert_eq!(body["error"], "local_only", "{command}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn manifests_follow_honoured_registration_lifetime() {
         let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
         for (identity, honoured) in [("maild", true), ("example", false)] {
@@ -9534,6 +9574,12 @@ pub(crate) mod tests {
                 .await;
                 let response = bus::parse(&rx.recv().await.unwrap()).unwrap();
                 assert_eq!(response.get("rc"), Some(expected_rc));
+                if command == "noded.register" {
+                    let registry = state.registry.read().await;
+                    let manifest = &registry.get(identity).unwrap().commands;
+                    assert!(manifest.names.is_empty());
+                    assert!(manifest.permissions.is_empty());
+                }
                 let read = honoured
                     && command == "noded.commands.set"
                     && expected_rc == "0"

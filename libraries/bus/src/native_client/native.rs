@@ -658,7 +658,8 @@ impl ManifestPublisher {
     fn enqueue(&self, state: &ManifestState) {
         // The broker starts a new registration with an empty manifest. Only
         // publish a configured manifest so startup cannot overwrite an
-        // acknowledged declaration made by the service over the Bus.
+        // acknowledged declaration made by the service over the Bus. Brokers
+        // predating noded.commands.set hold no manifest state.
         if let (Some(identity), Some(names)) = (&state.identity, &state.names) {
             let _ = self.tx.send((
                 state.generation,

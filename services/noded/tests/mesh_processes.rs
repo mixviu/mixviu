@@ -1336,6 +1336,16 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
                 remote_refused(&mut origin, &request("probe.beta.bus", command, command)).await;
             assert_eq!(body["kind"], kind);
         }
+        for account in ["*", "alice*", "a?ice", "[a]lice", "invalid-account"] {
+            let (rc, body) = operator(
+                &mut admin,
+                "noded.allow.grant",
+                grant(account, &["probe.poke"]),
+            )
+            .await;
+            assert_eq!(rc, 10, "{account}");
+            assert_eq!(body["error"], "standing allow requires one named account");
+        }
         let mut wrong_transport = grant(&account, &["probe.poke"]);
         wrong_transport["transport"] = "tls".into();
         let (rc, _) = operator(&mut admin, "noded.allow.grant", wrong_transport).await;
@@ -1471,6 +1481,52 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enforce_refuses_undeclared_verb_after_manifest_owner_disconnects() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [true; 2], false);
+        let _origin_ready = connect(&roots[0], "", &urls[0], &mut fixture.children[0]).await;
+        let target = connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
+        let mut origin = raw_citizen(&roots[0], "origin").await;
+        let mut service = raw_citizen(&roots[1], "probe").await;
+        send(
+            &mut service,
+            &request("noded", "noded.commands.set", "manifest")
+                .with_body(r#"[{"name":"probe.peek","kind":"query"}]"#),
+        )
+        .await;
+        assert_eq!(receive(&mut service).await.rc(), Some(0));
+        echo_probe(
+            &mut origin,
+            &mut service,
+            &request("probe.beta.bus", "probe.peek", "declared"),
+        )
+        .await;
+        drop(service);
+
+        loop {
+            let services = target
+                .client()
+                .call("noded", "noded.list", json!({}))
+                .await
+                .unwrap();
+            if !services.as_array().unwrap().iter().any(|entry| entry["name"] == "probe") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _service = raw_citizen(&roots[1], "probe").await;
+        let refusal = remote_refused(
+            &mut origin,
+            &request("probe.beta.bus", "probe.peek", "undeclared"),
+        )
+        .await;
+        assert_eq!(refusal["kind"], "intent");
+    })
+    .await
+    .expect("manifest disconnect regression timed out");
 }
 
 fn stop_broker(child: &mut Child) {
@@ -1895,6 +1951,14 @@ async fn production_mesh(
                 .unwrap()["pong"],
             true
         );
+        if identity {
+            phase = "check both brokers' identity refusal counters";
+            for client in [first.client(), service.client()] {
+                let info = client.call("noded", "noded.info", json!({})).await.unwrap();
+                assert_eq!(info["meta"]["unadvertised_origin_assertion_total"], 0);
+                assert_eq!(info["meta"]["invalid-origin-assertion"], 0);
+            }
+        }
         phase = "close fixture clients";
         if session_caller {
             // Deregistration refuses an attached session; close disconnects its binding.

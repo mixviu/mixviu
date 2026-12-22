@@ -1866,25 +1866,28 @@ async fn connect_and_publish(
                 // sweep. A response must acquire that same fence before it
                 // can consume a call, so a retired route cannot win the race.
                 let transport = state_read.read().await;
-                let current = transport
+                let Some(connection) = transport
                     .connections
                     .get(&peer_name)
-                    .is_some_and(|connection| {
+                    .filter(|connection| {
                         connection.generation == generation
                             && connection.connected.load(Ordering::Acquire)
                             && transport.desired.get(&peer_name) == Some(&connection.target)
-                    });
-                if !current {
+                    })
+                else {
                     continue;
-                }
+                };
                 let mut calls = pending.lock().expect("pending calls lock poisoned");
                 if calls
                     .get(id)
                     .is_some_and(|call| call.connection_generation == generation)
                 {
                     let (id, call) = calls.remove_entry(id).expect("pending call checked above");
-                    let verdict = RemoteVerdict::take(&mut bus_msg, &text, &id)
-                        .map(|verdict| verdict.filter(|_| permitted));
+                    let verdict = if permitted && connection.delivery_identity {
+                        RemoteVerdict::take(&mut bus_msg, &text, &id)
+                    } else {
+                        Ok(None)
+                    };
                     strip_identity_headers(&mut bus_msg);
                     let _ = call.response.send(Ok(MeshReply {
                         message: bus_msg,
@@ -3190,7 +3193,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inbound_events_and_unsolicited_responses_strip_identity_headers() {
+    async fn unadvertised_link_strips_identity_headers_and_ignores_verdicts() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let beta = peer("beta", listener.local_addr().unwrap());
         let (mesh, mut incoming) = test_mesh_with_peer(beta.clone());
@@ -3259,11 +3262,13 @@ mod tests {
         let request = BusMessage::new().with_header("command", "probe.echo");
         for count in [false, true] {
             mesh.set_count_malformed_verdicts(count);
-            assert_eq!(
-                mesh.call(beta.clone(), request.clone()).await.unwrap().rc(),
-                Some(0)
-            );
-            assert_eq!(mesh.malformed_verdict_total(), u64::from(count));
+            let reply = mesh
+                .call_with_verdict(beta.clone(), request.clone())
+                .await
+                .unwrap();
+            assert_eq!(reply.message.rc(), Some(0));
+            assert_eq!(reply.verdict.unwrap(), None);
+            assert_eq!(mesh.malformed_verdict_total(), 0);
         }
         server.await.unwrap();
     }
