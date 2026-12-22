@@ -1278,7 +1278,7 @@ fn grant(account: &str, commands: &[&str]) -> Value {
     json!({"node":"alpha","account":account,"service":"probe","commands":commands,"seconds":120})
 }
 
-fn second_kernel_account(root: &Path) -> bool {
+fn second_kernel_account(root: &Path, child_test: &str) -> bool {
     use std::os::unix::process::CommandExt;
     // CBC commonly runs Cargo unprivileged. The same subprocess fixture is
     // used by native_session_tests; use the existing isolated nobody account.
@@ -1291,12 +1291,7 @@ fn second_kernel_account(root: &Path) -> bool {
     let (uid, gid) = unsafe { ((*account).pw_uid, (*account).pw_gid) };
     assert_ne!(uid, 0);
     let output = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "remote_gate_second_uid_child",
-            "--nocapture",
-        ])
+        .args(["--ignored", "--exact", child_test, "--nocapture"])
         .env_clear()
         .env("NODED_TEST_FIXTURE_ROOT", root)
         .env("NODED_TEST_FIXTURE_UID", uid.to_string())
@@ -1453,7 +1448,7 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
             .unwrap()
             .unwrap();
         assert_eq!(identity.allow.as_deref(), granted["id"].as_str());
-        if !second_kernel_account(&roots[0]) {
+        if !second_kernel_account(&roots[0], "remote_gate_second_uid_child") {
             let (rc, _) = operator(
                 &mut admin,
                 "noded.allow.revoke",
@@ -1682,6 +1677,60 @@ async fn allow_commands_reply_with_an_error_when_remote_policy_is_off() {
         assert_eq!(rc, 10, "{command}");
         assert_eq!(body["error"], "remote_policy_off", "{command}");
     }
+}
+
+#[tokio::test]
+async fn authenticated_non_operator_cannot_list_or_grant_allows() {
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("second UID unavailable: test runner has no setuid authority");
+        return;
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [false, true], false);
+        for (i, root) in roots.iter().enumerate() {
+            let _ready = connect(root, "", &urls[i], &mut fixture.children[i]).await;
+        }
+        let mut admin = raw_citizen(&roots[1], "operator").await;
+        let seeded = grant("root", &["probe.poke"]);
+        let (rc, entry) = operator(&mut admin, "noded.allow.grant", seeded).await;
+        assert_eq!(rc, 0, "{entry}");
+        let (rc, before) = operator(&mut admin, "noded.allow.list", json!({})).await;
+        assert_eq!(rc, 0);
+        assert_eq!(before, json!([entry]));
+
+        for root in &roots {
+            assert!(second_kernel_account(root, "non_operator_allow_child"));
+        }
+
+        let (rc, after) = operator(&mut admin, "noded.allow.list", json!({})).await;
+        assert_eq!(rc, 0);
+        assert_eq!(after, before);
+        eprintln!("operator refusal proven with a second kernel UID in both postures");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "child of the privileged operator refusal process fixture"]
+async fn non_operator_allow_child() {
+    let root = PathBuf::from(std::env::var_os("NODED_TEST_FIXTURE_ROOT").unwrap());
+    let uid: u32 = std::env::var("NODED_TEST_FIXTURE_UID").unwrap().parse().unwrap();
+    assert_eq!(unsafe { libc::geteuid() }, uid);
+    assert_ne!(uid, 0);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut caller = raw_citizen(&root, "second-uid").await;
+        for (command, args) in [
+            ("noded.allow.list", json!({})),
+            ("noded.allow.grant", grant("root", &["probe.other"])),
+        ] {
+            let (rc, body) = operator(&mut caller, command, args).await;
+            assert_eq!(rc, 10, "{command}");
+            assert_eq!(body, json!({"error":"local_only"}), "{command}");
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
