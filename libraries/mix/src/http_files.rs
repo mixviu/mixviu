@@ -622,17 +622,20 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
                 break response;
             };
             let location = response.header("Location");
-            code = "HTTP_PROTOCOL";
-            let Some((next, _)) = http_async::redirect_hop(
+            let hop = http_async::redirect_hop(
                 response.status(),
                 location,
                 &current,
                 &mut method,
                 &mut headers,
-            )
-            .map_err(io::Error::other)?
-            else {
-                break response;
+            );
+            let next = match hop {
+                Ok(Some((next, _))) => next,
+                Ok(None) => break response,
+                Err(e) => {
+                    code = "HTTP_PROTOCOL";
+                    return Err(io::Error::other(e));
+                }
             };
             if followed == limit {
                 http_redirect_limit(&mut map, location.unwrap_or_default());
@@ -766,7 +769,10 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
         failure(&mut map, code, e);
     }
     // As for the buffered calls: an explicit chain names the hop that failed.
-    if limit.is_some() && matches!(map["status"], Value::Number(n) if n == 0.0) {
+    // A local file error is not the hop's fault.
+    let local =
+        matches!(&map["error_code"], Value::String(s) if s == "FILE_IO" || s == "FILE_EXISTS");
+    if limit.is_some() && !local && matches!(map["status"], Value::Number(n) if n == 0.0) {
         map.insert("failed_url".into(), Value::String(current.clone()));
         map.insert("final_url".into(), Value::String(current));
     }
@@ -1211,6 +1217,15 @@ mod tests {
         assert!(!result.contains_key("failed_url"));
         assert_eq!(std::fs::read(&path).unwrap(), b"hello");
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+        // The file is there now. That is a local refusal: no hop is to blame.
+        let (url, srv) = server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+            Duration::ZERO,
+        );
+        let result = download(url, &path, limited(1.0));
+        srv.join().unwrap();
+        assert!(matches!(&result["error_code"], Value::String(s) if s == "FILE_EXISTS"));
+        assert!(!result.contains_key("failed_url"));
     }
 
     #[test]

@@ -169,8 +169,9 @@ preserving its current permission bits. Symlink replacement is refused.
 Options are `overwrite`, `append`, `expect_blake3` (64 lowercase hex digits),
 `max_bytes`, `max_redirects`, `headers`, and the upload timeout/TLS options
 below. Redirects are returned unless `max_redirects` allows that many hops,
-under the rules in "Redirect limits and failed hops"; `append` asks the final
-target for the range, and `deadline` covers the whole chain. Only a 200 or 204 installs a fresh file. HTTP error bodies may
+under the rules in "Redirect limits and failed hops"; `append` asks each hop for
+the range, `deadline` covers the whole chain, and a local file error
+(`FILE_IO`, `FILE_EXISTS`) sets no `failed_url`. Only a 200 or 204 installs a fresh file. HTTP error bodies may
 be returned in `body`/`bytes` (64 MiB cap), but never become the destination.
 Successful file bodies stay on disk; `body` is nil and `bytes` empty.
 From 0.97.0, 200/206 downloads require identity framing with Content-Length.
