@@ -42,7 +42,7 @@ end
 fn refuse_scene($slide,$text)
   $details={slide:$slide.id,field:"scene"}
   -- A local send failure puts the validator text in $result.
-  $diagnostic=re_find($text,'(?:\[|, )Diagnostic \{ severity: Error, code: "([a-z0-9-]+)", line: [0-9]+, message: ("(?:[^"\\]|\\.)*") \}')[0]
+  $diagnostic=re_find($text,"(?:\\[|, )Diagnostic \\{ severity: Error, code: \"([a-z0-9-]+)\", line: [0-9]+, message: (\"(?:[^\"\\\\]|\\\\.)*\") \\}")[0]
   if $diagnostic!=nil then
     $details.code=$diagnostic.groups[0]
     -- Keep the original diagnostic if its Rust string escapes differ from JSON.
