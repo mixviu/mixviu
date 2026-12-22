@@ -22,8 +22,10 @@ the paths test harness. Provide these as `ci-app-mix-tests` and
 or `DIR/build/<package>/<unit>/out/`. The locator checks the test list.
 With one match per layout it selects the newer executable and reports both
 paths and modification times. An ambiguity reports every matching path and
-modification time. An executable whose `--list` fails, times out or is cut
-short is passed over and named. Missing helpers fail without invoking Cargo.
+modification time. A match that cannot list its tests (`--list` fails, times
+out, or is cut short before the expected ones) is reported and skipped; a
+`ci-app-mix-tests` or `ci-paths-tests` that cannot is refused. Missing helpers
+fail without invoking Cargo.
 
 The serial capture suite runs only when changed paths select `headless`
 through `outside-consumers.conf.mix` and the workspace consumer graph.

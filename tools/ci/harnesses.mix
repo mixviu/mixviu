@@ -53,7 +53,7 @@ fn prebuilt_harness($bin, $name, $package, $pattern, $markers)
   $build = $in_build.found
   $found = concat($deps, $build)
   $broken = concat($in_deps.broken, $in_build.broken)
-  -- A newer build that cannot start must not hide behind an older one.
+  -- Say so when a build that cannot start is passed over for an older one.
   if len($broken) > 0 then print("prebuilt " .. $name .. ": passed over, could not list its tests: " .. json_encode($broken)) end
   if len($found) == 1 then return $found[0].path end
   if len($deps) == 1 and len($build) == 1 then

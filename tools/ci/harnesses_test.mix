@@ -89,6 +89,11 @@ try
   for $path in [$bad, $hangs, $long]
     assert(contains($r.stdout, $path), $path .. " must be named: " .. $r.stdout)
   end
+  -- Under its own name there is nothing to pass over to.
+  write_file($bin .. "/ci-paths-tests", read_file($bad))
+  chmod($bin .. "/ci-paths-tests", 0o755)
+  $r = run_argv([$mix, $probe])
+  assert(not $r.ok and contains($r.stderr, "/ci-paths-tests: could not list its tests"), $r.stdout .. $r.stderr)
 finally
   remove_dir($root)
 end
