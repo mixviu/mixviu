@@ -129,6 +129,19 @@ catch $m, $err
   check("the refusal says how to send it instead", contains($err.details.hint, "without actions"))
 end
 check("an urgent note without buttons still fits", $n.add($full, {summary: "urgent", urgency: "critical"}, 1, $T).record.id == 9)
+for $i = 9 to 200
+  $full = $n.add($full, {summary: "note"}, 1, $T).state
+end
+for each $extra in [{summary: "one more"}, {summary: "q9", actions: $yes_no}]
+  try
+    $n.add($full, $extra, 1, $T)
+    check("the 201st open notification is refused", false)
+  catch $m, $err
+    check("the 201st open notification is refused, with what to close", $err.code == "TOO_MANY_OPEN" and contains($err.details.hint, "notify.close_all"))
+  end
+end
+$full.records = slice($full.records, 0, 8)
+$full.seq = 8
 check("a passive note still fits", $n.add($full, {summary: "fyi"}, 1, $T).record.id == 9)
 $full = $n.settle($full, 1, "dismissed", nil, $T).state
 check("answering one makes room", $n.add($full, {summary: "q9", actions: $yes_no}, 1, $T).record.id == 9)
