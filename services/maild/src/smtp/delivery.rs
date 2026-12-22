@@ -1505,15 +1505,9 @@ byAbwh4+HiZ5JISoRZpiZqy67aJNVoXmdtb/E9mi7ozzytpxMNql\n\
         };
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let kp = write_test_key(dir.path());
-        let cfg = legacy_only_cfg("mail.example.org", kp, "k1");
+        let key_path = dir.path().join("dkim.pem");
+        let cfg = legacy_only_cfg("mail.example.org", key_path.to_string_lossy().into_owned(), "k1");
         let msg = sample_message("alice@example.org");
-
-        let signed = dkim_sign(&cfg, &msg).await.expect("legacy signs");
-        assert_eq!(dkim_tag(&signed, "d"), Some("mail.example.org"));
-        assert_eq!(dkim_tag(&signed, "s"), Some("k1"));
-        // Sanity: ends with the original body.
-        assert!(signed.ends_with(b"hello world\r\n"));
 
         let txt = include_str!("../../crates/maild-auth/tests/fixtures/ring-rsa-dkim.txt");
         let dns = OfflineDns {
@@ -1526,13 +1520,21 @@ byAbwh4+HiZ5JISoRZpiZqy67aJNVoXmdtb/E9mi7ozzytpxMNql\n\
             .into(),
             fallback: None,
         };
-        let parsed = AuthenticatedMessage::parse(&signed).unwrap();
         let auth = MessageAuthenticator::new_cloudflare().unwrap();
-        let output = auth
-            .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
-            .await;
-        assert_eq!(output.len(), 1);
-        assert_eq!(output[0].result(), &DkimResult::Pass);
+        let pkcs8_pem = include_str!("../../crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8.pem.txt");
+        for pem in [RSA_TEST_PEM, pkcs8_pem] {
+            std::fs::write(&key_path, pem).unwrap();
+            let signed = dkim_sign(&cfg, &msg).await.expect("legacy signs");
+            assert_eq!(dkim_tag(&signed, "d"), Some("mail.example.org"));
+            assert_eq!(dkim_tag(&signed, "s"), Some("k1"));
+            assert!(signed.ends_with(&msg));
+            let parsed = AuthenticatedMessage::parse(&signed).unwrap();
+            let output = auth
+                .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
+                .await;
+            assert_eq!(output.len(), 1);
+            assert_eq!(output[0].result(), &DkimResult::Pass);
+        }
     }
 
     // ---------- Bucket B — new signer happy path ----------

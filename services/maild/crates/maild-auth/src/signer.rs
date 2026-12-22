@@ -426,13 +426,14 @@ gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
         cfg.private_key_pem = pem.to_vec();
         let signature = sign_with_config(&cfg, TEST_MESSAGE).unwrap();
         let signed = [signature.as_slice(), TEST_MESSAGE].concat();
-        assert_eq!(result_for_printed_record(txt, &signed).await, DkimResult::Pass);
+        assert_eq!(
+            result_for_printed_record(txt, &signed).await,
+            DkimResult::Pass
+        );
     }
 
     #[tokio::test]
     async fn ring_signature_and_new_signatures_verify_against_published_rsa_txt() {
-        use rsa::{PrivateKey, pkcs1::DecodeRsaPrivateKey, pkcs8::EncodePrivateKey};
-
         let txt = RING_RSA_TXT.trim_end();
         assert_eq!(public_record(RSA_TEST_PEM).unwrap(), txt);
         let old_header =
@@ -443,17 +444,14 @@ gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
             DkimResult::Pass
         );
 
-        let pkcs8 = PrivateKey::from_pkcs1_pem(std::str::from_utf8(RSA_TEST_PEM).unwrap())
-            .unwrap()
-            .to_pkcs8_der()
-            .unwrap();
-        let pkcs8_pem = pkcs8_der_to_pem(pkcs8.as_bytes());
+        // The same upstream test key re-encoded as PKCS#8.
+        let pkcs8_pem = include_bytes!("../tests/fixtures/ring-rsa-test-pkcs8.pem.txt");
 
         let message = b"From: alice@example.org\r\nTo: bob@example.org\r\n\
                         Subject: long\r\n\tfolded header\r\n\
                         Content-Type: text/plain; charset=iso-8859-1\r\n\r\n\
                         ol\xe9\r\n";
-        for pem in [RSA_TEST_PEM, pkcs8_pem.as_bytes()] {
+        for pem in [RSA_TEST_PEM, pkcs8_pem.as_slice()] {
             assert_eq!(public_record(pem).unwrap(), txt);
             let mut cfg = rsa_cfg("example.org", "2026a", true);
             cfg.private_key_pem = pem.to_vec();
