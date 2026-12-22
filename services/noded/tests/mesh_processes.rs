@@ -2047,7 +2047,7 @@ async fn production_mesh(
             for client in [first.client(), service.client()] {
                 let info = client.call("noded", "noded.info", json!({})).await.unwrap();
                 assert_eq!(info["meta"]["unadvertised_origin_assertion_total"], 0);
-                assert_eq!(info["meta"]["invalid-origin-assertion"], 0);
+                assert_eq!(info["meta"]["invalid_origin_assertion_total"], 0);
             }
         }
         phase = "close fixture clients";

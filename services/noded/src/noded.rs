@@ -141,6 +141,9 @@ fn frame_refused_at(
     posture: AdmissionMode,
     now: Instant,
 ) {
+    if reason == UNADVERTISED_ORIGIN && posture == AdmissionMode::Off {
+        return;
+    }
     tracing::debug!(
         event = "frame.refused",
         reason,
@@ -161,17 +164,21 @@ fn frame_refused_at(
     if let Some((count, total)) = count {
         match reason {
             UNADVERTISED_ORIGIN => tracing::warn!(
+                event = "frame.refused",
                 reason,
                 peer,
                 peer_address = address,
+                posture = admission_mode_str(posture),
                 count,
                 total,
                 "Stripped origin assertion from an unadvertised link (coalesced)"
             ),
             INVALID_ORIGIN if posture == AdmissionMode::Observe => tracing::info!(
+                event = "frame.refused",
                 reason,
                 peer,
                 peer_address = address,
+                posture = admission_mode_str(posture),
                 count,
                 total,
                 verdict = "would-refuse",
@@ -7680,6 +7687,13 @@ pub(crate) mod tests {
             }
         }
         let now = std::time::Instant::now();
+        super::frame_refused_at(
+            super::UNADVERTISED_ORIGIN,
+            "identity-off",
+            "192.0.2.1",
+            config::node::AdmissionMode::Off,
+            now,
+        );
         for second in 0..180 {
             for peer in ["coalesce-alpha", "coalesce-beta"] {
                 for reason in reasons {
@@ -7696,6 +7710,10 @@ pub(crate) mod tests {
         let logs = super::FRAME_REFUSALS.lock().unwrap();
         let text = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
         assert_eq!(text.lines().count(), 18, "{text}");
+        for line in text.lines() {
+            assert!(line.contains(r#"event="frame.refused""#), "{line}");
+            assert!(line.contains(r#"posture="observe""#), "{line}");
+        }
         for peer in ["coalesce-alpha", "coalesce-beta"] {
             for reason in reasons {
                 assert_eq!(logs[&(peer.to_owned(), reason)].total(), 180);

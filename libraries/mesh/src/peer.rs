@@ -255,6 +255,7 @@ pub fn build_bound_admit_response(
         "client_ephemeral": b64.encode([0u8; 32]),
         "channel_binding_hash": b64.encode(binding),
     });
+    // An identity-off listener ignores this field, and the dialler never attaches assertions on an unflagged link.
     if advertise_delivery_identity {
         response_body[DELIVERY_IDENTITY_ADVERTISEMENT] = DELIVERY_IDENTITY_VERSION.into();
     }
