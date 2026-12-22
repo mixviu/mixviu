@@ -13,6 +13,7 @@ pub const ORIGIN_ASSERTION_HEADER: &str = "broker_account";
 pub const REMOTE_VERDICT_HEADER: &str = "broker_remote_verdict";
 pub const PRINCIPAL_VERSIONS_HEADER: &str = "principal_versions";
 pub const DELIVERY_IDENTITY_EXTENSION: &str = "delivery-identity";
+pub const DELIVERY_IDENTITY_ADVERTISEMENT: &str = "delivery_identity";
 pub const DELIVERY_IDENTITY_VERSION: u8 = 2;
 const MAX_ASSERTION_BYTES: usize = 1024;
 const MAX_VERDICT_BYTES: usize = 1024;
@@ -67,7 +68,7 @@ pub fn valid_account_name(name: &str) -> bool {
 impl AssertedAccount {
     fn valid(&self) -> bool {
         if self.name_resolved {
-            valid_account_name(&self.name)
+            self.name != INVALID_ACCOUNT && valid_account_name(&self.name)
         } else {
             self.name == INVALID_ACCOUNT
         }
@@ -430,6 +431,18 @@ mod tests {
             Some(assertion)
         );
         assert!(direct.headers.is_empty());
+    }
+
+    #[test]
+    fn invalid_account_label_requires_unresolved_name() {
+        let mut account = AssertedAccount {
+            name: INVALID_ACCOUNT.into(),
+            uid: 1000,
+            name_resolved: true,
+        };
+        assert!(!account.valid());
+        account.name_resolved = false;
+        assert!(account.valid());
     }
 
     #[test]

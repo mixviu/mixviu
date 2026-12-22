@@ -318,7 +318,7 @@ async fn mutual_proof_orders_listener_challenge_client_proof_then_reverse_answer
             Some(&issued.id),
         )
         .await;
-        let Some(super::AdmitOutcome::Admit(node, identity)) = outcome else {
+        let Some(super::AdmitOutcome::Admit(node, identity, _)) = outcome else {
             panic!("client proof must precede reverse challenge");
         };
         assert_eq!(node, "alpha");
