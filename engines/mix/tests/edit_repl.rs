@@ -90,3 +90,54 @@ fn a_refusal_in_the_repl_sets_status_and_leaves_the_file_alone() {
         "$status should be 2 after an ambiguous refusal; stdout: {stdout:?}"
     );
 }
+
+/// `remote`, `lint`, `try` and `install` had the same gap as `edit`. The last
+/// two are asked for help only, so nothing is installed.
+#[test]
+fn the_other_reserved_commands_are_dispatched_too() {
+    let temp = workdir("reserved");
+    let script = temp.path().join("bad.mix");
+    fs::write(&script, "if true then\n").unwrap();
+    for (line, status) in [
+        (format!("mix lint {}", script.display()), Some("status=1")),
+        // Not installed under this prefix, which is rc 1 by name.
+        ("mix remote list".to_owned(), Some("status=1")),
+        ("mix try --help".to_owned(), None),
+        ("mix install --help".to_owned(), None),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mix"))
+            .arg("-i")
+            .env("MIX_STATS", "off")
+            .env("MIX_PREFIX", temp.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn mix -i");
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(format!("{line}\nprint(\"status=${{status}}\")\nexit\n").as_bytes())
+            .expect("write script");
+        let out = child.wait_with_output().expect("wait");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("unknown meta-command"),
+            "the prompt did not route `{line}`: {stderr}"
+        );
+        if let Some(status) = status {
+            assert!(
+                stdout.contains(status),
+                "`{line}` should end with {status}; stdout: {stdout} stderr: {stderr}"
+            );
+        }
+        if line.starts_with("mix remote") {
+            assert!(
+                stderr.contains("mix remote:") && stderr.contains("not installed"),
+                "`{line}` should name what is missing: {stderr}"
+            );
+        }
+    }
+}
