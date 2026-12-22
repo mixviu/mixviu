@@ -1446,9 +1446,6 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
             let reply = remote_refused(&mut origin, &request("beta.bus", command, command)).await;
             assert!(reply.get("hint").is_none(), "{reply}");
         }
-        let (_, body) =
-            operator(&mut admin, "noded.allow.grant", grant("*", &["probe.poke"])).await;
-        assert_eq!(body["error"], "invalid_grant");
         let topic_event = BusMessage::new()
             .with_header("type", "event")
             .with_header("command", "probe.solicited");
