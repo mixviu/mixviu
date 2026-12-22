@@ -4004,7 +4004,7 @@ fn not_ready(error: &str) -> Value {
     if error.is_empty() {
         json!({"error_code":"NOT_READY"})
     } else {
-        json!({"error_code":"NOT_READY","message":error})
+        json!({"error_code":"NOT_READY","message":crate::runtime::brief(error)})
     }
 }
 
@@ -4020,6 +4020,10 @@ mod tests {
             super::not_ready("core.mix:13: cannot access field language on nil"),
             serde_json::json!({"error_code":"NOT_READY","message":"core.mix:13: cannot access field language on nil"})
         );
+        let long = super::not_ready(&"é".repeat(5000));
+        let message = long["message"].as_str().unwrap();
+        assert_eq!(message.chars().count(), 1001);
+        assert!(message.ends_with('…'));
     }
 
     #[test]

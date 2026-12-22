@@ -163,17 +163,27 @@ pub struct Completion {
     pub answers: Vec<(u64, Reply)>,
 }
 
+/// An error as repeated in refusals. A script can raise a message of any
+/// length, so keep the start and mark the cut.
+pub(crate) fn brief(error: &str) -> String {
+    let mut chars = error.chars();
+    let mut brief: String = chars.by_ref().take(1000).collect();
+    if chars.next().is_some() {
+        brief.push('…');
+    }
+    brief
+}
+
 enum RunFailure {
     Evaluation(String),
     Deadline,
     OwnerDropped,
 }
 impl RunFailure {
-    /// Why the behaviour stopped, kept for every later refusal. Bounded: a
-    /// script can raise a message of any length.
+    /// Why the behaviour stopped, kept for every later refusal.
     fn cause(&self) -> String {
         match self {
-            Self::Evaluation(message) => message.chars().take(1000).collect(),
+            Self::Evaluation(message) => brief(message),
             Self::Deadline => "load or callback deadline exceeded".into(),
             Self::OwnerDropped => "owner dropped".into(),
         }
