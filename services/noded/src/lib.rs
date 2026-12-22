@@ -163,7 +163,7 @@ async fn async_main() -> Result<()> {
             "noded.remote.allow requires a root-owned config without group/other write access"
         );
     }
-    if node_cfg
+    if !no_log && node_cfg
         .noded
         .extra
         .get("remote_policy")

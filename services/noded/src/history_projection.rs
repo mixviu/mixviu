@@ -57,6 +57,8 @@ impl Names {
 /// All registry mutation paths (including session expiry) publish on guard
 /// drop, before unlocking. A closed channel stops vouching without a sweep.
 pub(crate) struct HistoryRegistry {
+    // Append-only up to handle_cap. The size supplies the next serial for
+    // both services and callers, even after a service unregisters.
     handles: std::sync::Mutex<HashMap<String, String>>,
     handle_cap: usize,
     registry: RwLock<HashMap<String, ServiceEntry>>,

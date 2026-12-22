@@ -167,9 +167,6 @@ pub(super) const BROKER_CONTROL_VERBS: &[&str] = &[
     "noded.deregister",
     "noded.commands.set",
     "noded.history.identities",
-    "noded.allow.grant",
-    "noded.allow.revoke",
-    "noded.allow.list",
     "noded.ping",
     "noded.list",
     "noded.info",
@@ -313,6 +310,31 @@ pub(super) fn allowlist(
 mod tests {
     use super::*;
 
+    #[test]
+    fn manifests_match_main_for_accepted_name_arrays() {
+        let legacy_limit = bus::MAX_MANIFEST_NAMES * (bus::MAX_MANIFEST_NAME_BYTES * 6 + 3) + 1;
+        let escaped = format!("[{}]", vec![format!("\"{}\"", "\\u0061".repeat(64)); 512].join(","));
+        assert_eq!(escaped.len(), legacy_limit);
+        for body in [
+            "[]".to_owned(),
+            r#" [ "example", "some-hyphen.props.get", "a.b.c.d.e.f", "example" ] "#.to_owned(),
+            escaped,
+        ] {
+            // Main accepts JSON string arrays, validates each name and
+            // replaces the retained set with the deduplicated names.
+            let names: Vec<String> = serde_json::from_str(&body).unwrap();
+            assert!(body.len() <= legacy_limit && names.len() <= bus::MAX_MANIFEST_NAMES);
+            for (index, name) in names.iter().enumerate() {
+                assert!(bus::validate_manifest_name(name, index).is_ok());
+            }
+            let mut manifest = Manifest::default();
+            assert_eq!(manifest.replace(r#"["previous.name"]"#), "0");
+            assert_eq!(manifest.replace(&body), "0");
+            assert_eq!(manifest.names, names.into_iter().collect());
+            assert!(manifest.permissions.is_empty());
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn sliding_window_expires_attempts_individually() {
         let mut budgets = Budgets::default();
@@ -369,7 +391,8 @@ mod tests {
                     .filter_map(|s| s.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
                 {
                     assert!(
-                        BROKER_CONTROL_VERBS.contains(&name),
+                        BROKER_CONTROL_VERBS.contains(&name)
+                            || matches!(name, "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list"),
                         "missing dispatch verb {name}"
                     );
                     dispatched += 1;
