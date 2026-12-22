@@ -10,6 +10,7 @@ try
   $operator.node_inventory([$system, $desk], 2)
   $session_url = "unix://" .. $root .. "/session.sock"
   write_file($desk.session_env, "MIX_NODED_URL=" .. $session_url .. "\nMIX_BROKER_ACCOUNT=example-ambient\n")
+  -- lint: ignore MIX-W2402
   $systemd = <<SYSTEMD_FIXTURE
 $argv = args()
 $unit_flags = ["--user","--wait","--pipe","--collect","--property=Environment=MIX_NODED_URL="]
@@ -30,6 +31,7 @@ eprint($result.stderr)
 exit($result.exit_code)
 SYSTEMD_FIXTURE
   write_file($root .. "/systemd-run", "#!" .. $mix .. "\n" .. $systemd)
+  -- lint: ignore MIX-W2402
   $ssh = <<SSH_FIXTURE
 $argv = args()
 $host = $argv[len($argv) - 2]

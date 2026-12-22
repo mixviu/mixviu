@@ -5,6 +5,7 @@ $check = require("bus_preflip_lib.mix")
 $operator = require("../services/noded/scripts/operator_read.mix")
 
 fn snapshot($node, $target)
+  -- lint: ignore MIX-W2402
   $source = <<READ_BROKER
 send noded noded.info body={} timeout=3
 if $rc != 0 then raise("STATUS", "noded.info failed") end

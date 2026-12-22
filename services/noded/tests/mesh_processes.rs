@@ -1401,6 +1401,50 @@ async fn history_ready(conn: &bus::native_client::VerifiedConnection) {
     .expect("logger did not subscribe");
 }
 
+async fn ready_probe(connection: &bus::native_client::VerifiedConnection) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if connection
+                .client()
+                .call("probe", "probe.count", json!({}))
+                .await
+                .is_ok_and(|value| value["pokes"].is_number())
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("probe did not answer its local counter command");
+}
+
+async fn ready_probe_links(connections: &[bus::native_client::VerifiedConnection], observe: bool) {
+    for (connection, destination) in connections
+        .iter()
+        .zip(["probe.beta.bus", "probe.alpha.bus"])
+    {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let reply = connection
+                    .client()
+                    .call(destination, "probe.whoami", json!({}))
+                    .await;
+                let delivered = match reply {
+                    Ok(value) => observe && value.is_null(),
+                    Err(error) => !observe && error.to_string() == "remote_not_allowed",
+                };
+                if delivered {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("probe route did not become ready: {destination}"));
+    }
+}
+
 #[tokio::test]
 async fn production_probe_ring_and_printed_grant_command() {
     let test_exe = std::env::current_exe().unwrap();
@@ -1466,44 +1510,24 @@ async fn production_probe_ring_and_printed_grant_command() {
         "{}",
         String::from_utf8_lossy(&lint.stdout)
     );
-    let mut ready = Vec::new();
-    for (i, root) in roots.iter().enumerate() {
-        let connection = connect(root, "", &urls[i], &mut fixture.children[i]).await;
-        history_ready(&connection).await;
+    let spawn_probe = |root: &Path| {
         let mut probe = mix_cmd(root);
         probe
             .arg("--serve")
             .arg(&probe_script)
             .args(["--name", "probe", "--no-prelude"])
             .stderr(fs::File::create(root.join("probe.err")).unwrap());
-        fixture.children.push(probe.spawn().unwrap());
+        probe.spawn().unwrap()
+    };
+    let mut ready = Vec::new();
+    for (i, root) in roots.iter().enumerate() {
+        let connection = connect(root, "", &urls[i], &mut fixture.children[i]).await;
+        history_ready(&connection).await;
+        fixture.children.push(spawn_probe(root));
+        ready_probe(&connection).await;
         ready.push(connection);
     }
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if ready[0]
-                .client()
-                .call("probe.beta.bus", "probe.whoami", json!({}))
-                .await
-                .is_ok()
-                && ready[1]
-                    .client()
-                    .call("probe.alpha.bus", "probe.whoami", json!({}))
-                    .await
-                    .is_ok()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| {
-        for root in &roots {
-            eprintln!("{}", fs::read_to_string(root.join("probe.err")).unwrap());
-        }
-        panic!("probe did not publish its native query");
-    });
+    ready_probe_links(&ready, false).await;
     ready[1]
         .client()
         .call("probe", "probe.publish", json!({}))
@@ -1540,6 +1564,13 @@ async fn production_probe_ring_and_printed_grant_command() {
     assert_eq!(reply.rc(), Some(0), "{}", reply.body);
     let receipt: Value = serde_json::from_str(&reply.body).unwrap();
     assert_eq!(receipt["caller"]["allow"], entry["id"]);
+    let allowed = wait_for_history(&roots[1], "beta", |row| {
+        row["direction"] == "mesh_in"
+            && row["caller"]["decision"] == "allowed"
+            && row["caller"]["allow"] == entry["id"]
+    })
+    .await;
+    let allowed_seq = allowed["seq"].as_u64().unwrap();
     let result = mix_cmd(&roots[1])
         .args(["remote", "revoke", entry["id"].as_str().unwrap()])
         .output()
@@ -1555,24 +1586,12 @@ async fn production_probe_ring_and_printed_grant_command() {
         row["direction"] == "mesh_out" && row["correlation_id"] == "hint-revoked"
     })
     .await;
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let log = fs::read_to_string(roots[1].join("log/beta/bus.jsonl")).unwrap();
-            let refused = log
-                .lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .filter(|row| {
-                    row["direction"] == "mesh_in" && row["caller"]["decision"] == "refused"
-                })
-                .count();
-            if refused >= 2 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+    wait_for_history(&roots[1], "beta", |row| {
+        row["direction"] == "mesh_in"
+            && row["caller"]["decision"] == "refused"
+            && row["seq"].as_u64().is_some_and(|seq| seq > allowed_seq)
     })
-    .await
-    .expect("grant proof history flushed before starting the ring");
+    .await;
     send(
         &mut origin,
         &request("noded", "noded.deregister", "hint-origin-deregister"),
@@ -1596,32 +1615,6 @@ async fn production_probe_ring_and_printed_grant_command() {
         })
         .collect::<Vec<_>>();
     write(&catalogue, &inventory);
-    let receipts = fixture.root.join("ring-receipts");
-    let output = mix_cmd(&roots[0])
-        .arg(repo.join("tools/bus_ring.mix"))
-        .arg(&catalogue)
-        .arg(&receipts)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "stdout: {} stderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let summary: Value =
-        serde_json::from_slice(&fs::read(receipts.join("summary.json")).unwrap()).unwrap();
-    assert_eq!(summary["passed"], true, "{summary}");
-    assert_eq!(summary["pairs"].as_array().unwrap().len(), 2);
-    for pair in summary["pairs"].as_array().unwrap() {
-        assert!(pair["checks"].as_array().unwrap().contains(&json!("T9")));
-    }
-    for name in ["alpha", "beta"] {
-        let zero =
-            json!({"unadvertised_origin_assertion_total":0, "invalid_origin_assertion_total":0});
-        assert_eq!(summary["identity_counters"][name]["before"], zero);
-        assert_eq!(summary["identity_counters"][name]["after"], zero);
-    }
     let output = mix_cmd(&roots[0])
         .args(["remote", "readiness"])
         .arg(&catalogue)
@@ -1668,6 +1661,53 @@ async fn production_probe_ring_and_printed_grant_command() {
     assert_eq!(status["remote_policy"], "enforce");
     assert_eq!(status["ready"], true, "{status}");
 
+    // The post-gold follow-up restores handler kinds and the enforce ring.
+    // A name-only probe manifest defaults to intents, which observe delivers.
+    ready.clear();
+    for (i, root) in roots.iter().enumerate() {
+        let probe = &mut fixture.children[i + roots.len()];
+        probe.kill().unwrap();
+        probe.wait().unwrap();
+        stop_broker(&mut fixture.children[i]);
+        set_remote_mode(root, "observe");
+    }
+    for (i, root) in roots.iter().enumerate() {
+        fixture.children[i] = spawn_broker(root, true);
+        let connection = connect(root, "", &urls[i], &mut fixture.children[i]).await;
+        history_ready(&connection).await;
+        fixture.children[i + roots.len()] = spawn_probe(root);
+        ready_probe(&connection).await;
+        ready.push(connection);
+    }
+    ready_probe_links(&ready, true).await;
+    let receipts = fixture.root.join("ring-receipts");
+    let output = mix_cmd(&roots[0])
+        .arg(repo.join("tools/bus_ring.mix"))
+        .arg(&catalogue)
+        .arg(&receipts)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: Value =
+        serde_json::from_slice(&fs::read(receipts.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["passed"], true, "{summary}");
+    assert_eq!(summary["pairs"].as_array().unwrap().len(), 2);
+    for pair in summary["pairs"].as_array().unwrap() {
+        assert_eq!(pair["outcome"], "observed");
+        assert!(pair["checks"].as_array().unwrap().contains(&json!("T9")));
+    }
+    for name in ["alpha", "beta"] {
+        let zero =
+            json!({"unadvertised_origin_assertion_total":0, "invalid_origin_assertion_total":0});
+        assert_eq!(summary["identity_counters"][name]["before"], zero);
+        assert_eq!(summary["identity_counters"][name]["after"], zero);
+    }
+
     // Model an SSH login whose Unix peer UID gets the public noded.info view.
     let ssh = fixture.root.join("ssh");
     fs::write(
@@ -1684,10 +1724,7 @@ async fn production_probe_ring_and_printed_grant_command() {
         "socket": roots[1].join("run/bus.sock")});
     write(&catalogue, &redacted);
     let output = mix_cmd(&roots[0])
-        .env(
-            "PATH",
-            format!("{}:{engine_path}", fixture.root.display()),
-        )
+        .env("PATH", format!("{}:{engine_path}", fixture.root.display()))
         .args(["remote", "readiness"])
         .arg(&catalogue)
         .output()

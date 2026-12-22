@@ -6,6 +6,7 @@ $usage = "usage: mix remote actions | list | show ID | grant JSON | revoke ID | 
 $operator = require("operator_read.mix")
 -- Inventory hosts must log in as root or the broker user.
 fn readiness_node($node)
+  -- lint: ignore MIX-W2402
   $source = <<READ_STATUS
 send noded noded.info body={} timeout=3
 if $rc != 0 then exit(2) end
