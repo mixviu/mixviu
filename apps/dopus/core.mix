@@ -37,6 +37,15 @@ end
 fn dp_is_dir($path)
   try return dp_stat($path,true).is_dir catch $error return false end
 end
+-- A remembered folder may be gone at the next start. Open Home then, and say
+-- so. A folder that exists but cannot be read keeps its place and its error.
+fn dp_restore_folder($path)
+  $home=env("HOME","/");$path=dp_path($path)
+  $gone=false
+  try dp_stat($path,true) catch $message $gone=ends_with($message,"(os error 2)") end
+  if not $gone or $path==$home then return {path:$path,notice:""} end
+  return {path:$home,notice:dp_display($path).." no longer exists, so Home is shown instead"}
+end
 fn dp_names($path,$limit=100000)
   try return viu_files("names",{path:$path,limit:$limit})
   catch $message,$error

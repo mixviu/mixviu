@@ -35,6 +35,12 @@ fn dp_initialise($a)
   $config_path=path_join($a.profile,"config.conf.mix")
   $loaded=$configuration.dp_load_config($config_path)
   $config=$loaded.value;$save=$loaded.save_allowed;$warning=$loaded.warning
+  for $i=0 to 1
+    $side=if $i==0 then "left" else "right" end
+    $restored=$dp.dp_restore_folder($config[$side].path)
+    $config[$side].path=$restored.path
+    if $restored.notice!="" and $warning=="" and $i>=len($a.paths ?? []) then $warning=$restored.notice end
+  end
   $original_paths=[$config.left.path,$config.right.path]
   for $i=0 to min(1,len($a.paths ?? [])-1)
     $path=$dp.dp_path($a.paths[$i])
