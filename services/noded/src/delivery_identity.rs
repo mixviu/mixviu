@@ -155,7 +155,11 @@ impl AccountCache {
                     || Arc::strong_count(entry) > 1 || entry.created.elapsed() < EMPTY_CACHE_TTL,
                     |(time, account)| {
                         time.elapsed()
-                            < if account.name_resolved { CACHE_TTL } else { EMPTY_CACHE_TTL }
+                            < if account.name_resolved {
+                                CACHE_TTL
+                            } else {
+                                EMPTY_CACHE_TTL
+                            }
                     },
                 )
             });
@@ -355,7 +359,14 @@ mod tests {
 
     #[test]
     fn unsafe_account_name_has_explicit_fallback() {
-        for name in [INVALID_ACCOUNT, "with.dot", "with space", "", "é", &"a".repeat(65)] {
+        for name in [
+            INVALID_ACCOUNT,
+            "with.dot",
+            "with space",
+            "",
+            "é",
+            &"a".repeat(65),
+        ] {
             let account = resolved_account(42, name);
             assert_eq!(account.name, INVALID_ACCOUNT);
             assert_eq!(account.uid, 42);

@@ -6,7 +6,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use bus::native_client::{BrokerAccount, NodedClient, UnixConnectOptions, UnixConnectOutcome};
 use bus::native_session::{
     AgentMarker, AssertedAccount, Caller, DELIVERY_IDENTITY_ADVERTISEMENT, HexBytes,
-    ORIGIN_ASSERTION_HEADER, OriginAssertion, PRINCIPAL_HEADER, REMOTE_VERDICT_HEADER, read_principal,
+    ORIGIN_ASSERTION_HEADER, OriginAssertion, PRINCIPAL_HEADER, REMOTE_VERDICT_HEADER,
+    read_principal,
 };
 use bus::wire::BusMessage;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -24,8 +25,8 @@ use std::{
     process::{Child, Command, Stdio},
     time::Duration,
 };
-use tokio::net::UnixStream;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::UnixStream;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 struct Fixture {
@@ -70,11 +71,18 @@ fn unknown_remote_policy_is_refused_at_startup() {
 fn identity_link_observe_requires_enforced_admission() {
     for admission in ["off", "observe"] {
         let stderr = startup_refusal_stderr(Some("observe"), admission, "off");
-        assert!(stderr.contains("noded.remote_policy observe requires admission enforce"), "{stderr}");
+        assert!(
+            stderr.contains("noded.remote_policy observe requires admission enforce"),
+            "{stderr}"
+        );
     }
 }
 
-fn startup_refusal_stderr(remote_policy: Option<&str>, admission: &str, frame_policy: &str) -> String {
+fn startup_refusal_stderr(
+    remote_policy: Option<&str>,
+    admission: &str,
+    frame_policy: &str,
+) -> String {
     let root = std::env::temp_dir().join(format!(
         "noded-no-authority-{:032x}",
         rand::random::<u128>()
@@ -146,7 +154,10 @@ async fn connect(
 
 type RawCitizen = WebSocketStream<UnixStream>;
 
-async fn send<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>, message: &BusMessage) {
+async fn send<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: &mut WebSocketStream<S>,
+    message: &BusMessage,
+) {
     socket
         .send(Message::Text(message.to_wire().into()))
         .await
@@ -439,8 +450,8 @@ async fn fixture_dial(
     let body: Value = serde_json::from_str(&challenge.body).unwrap();
     assert_eq!(body[DELIVERY_IDENTITY_ADVERTISEMENT], 2);
     let seed = Some(mesh::seed::D2Seed::new([7; 32]));
-    let wire = mesh::build_admit_response(&challenge, "alpha", &seed, "beta", "example.test", 1)
-        .unwrap();
+    let wire =
+        mesh::build_admit_response(&challenge, "alpha", &seed, "beta", "example.test", 1).unwrap();
     let mut proof = bus::parse(&wire).unwrap();
     if advertised {
         let mut body: Value = serde_json::from_str(&proof.body).unwrap();
@@ -491,7 +502,11 @@ async fn identity_link_enforce_requires_current_advertisement() {
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[0]).await;
         for advertised in [true, false] {
             let mut link = fixture_dial(&urls[1], advertised).await;
-            send(&mut link, &fixture_call("root", &fixture_assertion("alpha"))).await;
+            send(
+                &mut link,
+                &fixture_call("root", &fixture_assertion("alpha")),
+            )
+            .await;
             let delivery = service.recv_shared().await.unwrap();
             assert_eq!(delivery.command().header("broker_peer"), Some("alpha"));
             assert!(delivery.command().header(ORIGIN_ASSERTION_HEADER).is_none());
@@ -502,24 +517,43 @@ async fn identity_link_enforce_requires_current_advertisement() {
             } else {
                 assert_eq!(delivery.caller(), Caller::Anonymous);
             }
-            service.client().respond(delivery.command(), 0, "{}").await.unwrap();
+            service
+                .client()
+                .respond(delivery.command(), 0, "{}")
+                .await
+                .unwrap();
             assert_eq!(receive(&mut link).await.rc(), Some(0));
-            let info = service.client().call("noded", "noded.info", json!({})).await.unwrap();
-            assert_eq!(info["meta"]["unadvertised_origin_assertion_total"], u8::from(!advertised));
+            let info = service
+                .client()
+                .call("noded", "noded.info", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(
+                info["meta"]["unadvertised_origin_assertion_total"],
+                u8::from(!advertised)
+            );
             assert_eq!(
                 info["meta"]["delivery_identity_links"],
                 json!([{"peer":"alpha","direction":"inbound","advertised":advertised}])
             );
 
             if advertised {
-                send(&mut link, &fixture_call("transit", &fixture_assertion("gamma"))).await;
+                send(
+                    &mut link,
+                    &fixture_call("transit", &fixture_assertion("gamma")),
+                )
+                .await;
                 let refused = receive(&mut link).await;
                 assert_eq!(refused.rc(), Some(10));
                 assert_eq!(refused.get("error"), Some("invalid_origin_assertion"));
             }
             link.close(None).await.unwrap();
             loop {
-                let info = service.client().call("noded", "noded.info", json!({})).await.unwrap();
+                let info = service
+                    .client()
+                    .call("noded", "noded.info", json!({}))
+                    .await
+                    .unwrap();
                 if info["meta"]["delivery_identity_links"] == json!([]) {
                     break;
                 }
@@ -527,8 +561,15 @@ async fn identity_link_enforce_requires_current_advertisement() {
             }
         }
         let log = fs::read_to_string(roots[1].join("noded.log")).unwrap();
-        assert!(log.lines().any(|line| line.contains("unadvertised-origin-assertion") && line.contains("alpha")), "{log}");
-    }).await.unwrap();
+        assert!(
+            log.lines().any(
+                |line| line.contains("unadvertised-origin-assertion") && line.contains("alpha")
+            ),
+            "{log}"
+        );
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -540,8 +581,10 @@ async fn identity_link_observe_delivers_invalid_repeated_and_transit_assertions(
         let mut link = fixture_dial(&urls[1], true).await;
         let direct = fixture_assertion("alpha");
         let header = format!("{ORIGIN_ASSERTION_HEADER}: {direct}\n");
-        let repeated = fixture_call("repeated", &direct).to_wire()
-            .replacen(&header, &header.repeat(2), 1);
+        let repeated =
+            fixture_call("repeated", &direct)
+                .to_wire()
+                .replacen(&header, &header.repeat(2), 1);
         for wire in [
             fixture_call("invalid", "{").to_wire(),
             repeated,
@@ -553,33 +596,62 @@ async fn identity_link_observe_delivers_invalid_repeated_and_transit_assertions(
             assert_eq!(delivery.command().header("broker_peer"), Some("alpha"));
             assert!(delivery.command().header(ORIGIN_ASSERTION_HEADER).is_none());
             assert_eq!(delivery.caller(), Caller::Anonymous);
-            service.client().respond(delivery.command(), 0, "{}").await.unwrap();
+            service
+                .client()
+                .respond(delivery.command(), 0, "{}")
+                .await
+                .unwrap();
             assert_eq!(receive(&mut link).await.rc(), Some(0));
         }
-        let info = service.client().call("noded", "noded.info", json!({})).await.unwrap();
+        let info = service
+            .client()
+            .call("noded", "noded.info", json!({}))
+            .await
+            .unwrap();
         assert_eq!(info["meta"]["invalid-origin-assertion"], 3);
         assert_eq!(info["meta"]["unadvertised_origin_assertion_total"], 0);
         let log = fs::read_to_string(roots[1].join("noded.log")).unwrap();
-        assert_eq!(log.lines().filter(|line| line.contains("invalid-origin-assertion")
-            && line.contains("would-refuse") && line.contains("alpha")).count(), 1, "{log}");
-    }).await.unwrap();
+        assert_eq!(
+            log.lines()
+                .filter(|line| line.contains("invalid-origin-assertion")
+                    && line.contains("would-refuse")
+                    && line.contains("alpha"))
+                .count(),
+            1,
+            "{log}"
+        );
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn identity_link_dialler_interoperates_with_main_and_gates_outbound_assertions() {
     tokio::time::timeout(Duration::from_secs(20), async {
         for advertised in [false, true] {
-            let (mut fixture, roots, urls, listener) =
-                spawn_mesh_with_policies([1, 1], "enforce", [Some("enforce"), None], false, Some(1));
+            let (mut fixture, roots, urls, listener) = spawn_mesh_with_policies(
+                [1, 1],
+                "enforce",
+                [Some("enforce"), None],
+                false,
+                Some(1),
+            );
             let listener = listener.unwrap();
             listener.set_nonblocking(true).unwrap();
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             let origin = connect(&roots[0], "caller", &urls[0], &mut fixture.children[0]).await;
             let inventory: SignedInventory = serde_json::from_slice(
-                &fs::read(roots[0].join("var/noded/inventory.signed")).unwrap()
-            ).unwrap();
-            let members = inventory.payload.members.as_array().unwrap().iter()
-                .map(|member| (member["name"].as_str().unwrap().to_owned(), member.clone())).collect();
+                &fs::read(roots[0].join("var/noded/inventory.signed")).unwrap(),
+            )
+            .unwrap();
+            let members = inventory
+                .payload
+                .members
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|member| (member["name"].as_str().unwrap().to_owned(), member.clone()))
+                .collect();
             let authority = mesh_trust::identity::KeyAuthority::new(&members, 1, 0);
             let listener = async {
                 let (stream, _) = listener.accept().await.unwrap();
@@ -608,12 +680,18 @@ async fn identity_link_dialler_interoperates_with_main_and_gates_outbound_assert
                 assert_eq!(proof.get("id"), Some("adm-0"));
                 let proof_body: Value = serde_json::from_str(&proof.body).unwrap();
                 assert_eq!(proof_body[DELIVERY_IDENTITY_ADVERTISEMENT], 2);
-                assert!(authority.authenticate_response(&body, &proof_body, "alpha").is_some());
+                assert!(
+                    authority
+                        .authenticate_response(&body, &proof_body, "alpha")
+                        .is_some()
+                );
 
                 let reverse = receive(&mut link).await;
                 assert_eq!(reverse.command_name(), Some("noded.identity.challenge"));
                 let seed = Some(mesh::seed::D2Seed::new([8; 32]));
-                let wire = mesh::build_admit_response(&reverse, "beta", &seed, "alpha", "example.test", 1).unwrap();
+                let wire =
+                    mesh::build_admit_response(&reverse, "beta", &seed, "alpha", "example.test", 1)
+                        .unwrap();
                 let mut proof = bus::parse(&wire).unwrap();
                 proof.set("command", "noded.identity.response");
                 send(&mut link, &proof).await;
@@ -623,21 +701,35 @@ async fn identity_link_dialler_interoperates_with_main_and_gates_outbound_assert
                 let call = receive(&mut link).await;
                 assert_eq!(call.command_name(), Some("echo.identity"));
                 assert_eq!(call.get(ORIGIN_ASSERTION_HEADER).is_some(), advertised);
-                send(&mut link, &response(&call).with_header("from", "beta.bus").with_body("{}")).await;
+                send(
+                    &mut link,
+                    &response(&call)
+                        .with_header("from", "beta.bus")
+                        .with_body("{}"),
+                )
+                .await;
                 link
             };
             let (result, _link) = tokio::join!(
-                origin.client().call("echo.beta.bus", "echo.identity", json!({})),
+                origin
+                    .client()
+                    .call("echo.beta.bus", "echo.identity", json!({})),
                 listener,
             );
             assert_eq!(result.unwrap(), json!({}));
-            let info = origin.client().call("noded", "noded.info", json!({})).await.unwrap();
+            let info = origin
+                .client()
+                .call("noded", "noded.info", json!({}))
+                .await
+                .unwrap();
             assert_eq!(
                 info["meta"]["delivery_identity_links"],
                 json!([{"peer":"beta","direction":"outbound","advertised":advertised}])
             );
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

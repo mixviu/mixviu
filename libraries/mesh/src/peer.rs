@@ -1493,14 +1493,19 @@ async fn connect_and_publish(
                         )
                     }) {
                         if advertise_delivery_identity {
-                            peer_advertised = serde_json::from_str::<serde_json::Value>(&bus_msg.body)
-                                .ok()
-                                .and_then(|body| body[DELIVERY_IDENTITY_ADVERTISEMENT].as_u64())
-                                == Some(u64::from(DELIVERY_IDENTITY_VERSION));
-                            let mut response = bus::parse(&resp_wire).expect("built admission response");
+                            peer_advertised =
+                                serde_json::from_str::<serde_json::Value>(&bus_msg.body)
+                                    .ok()
+                                    .and_then(|body| {
+                                        body[DELIVERY_IDENTITY_ADVERTISEMENT].as_u64()
+                                    })
+                                    == Some(u64::from(DELIVERY_IDENTITY_VERSION));
+                            let mut response =
+                                bus::parse(&resp_wire).expect("built admission response");
                             let mut body: serde_json::Value =
                                 serde_json::from_str(&response.body).expect("built admission JSON");
-                            body[DELIVERY_IDENTITY_ADVERTISEMENT] = DELIVERY_IDENTITY_VERSION.into();
+                            body[DELIVERY_IDENTITY_ADVERTISEMENT] =
+                                DELIVERY_IDENTITY_VERSION.into();
                             response.body = body.to_string();
                             resp_wire = response.to_wire();
                         }

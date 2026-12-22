@@ -30,10 +30,9 @@ use base64::Engine as _;
 use bus::native_session::{
     AgentMarker, AssertedAccount, AssertedSession, Assurance, BrokerPrincipal,
     DELIVERY_IDENTITY_ADVERTISEMENT, DELIVERY_IDENTITY_EXTENSION, DELIVERY_IDENTITY_VERSION,
-    DeliveryAssurance, DeliveryIdentity,
-    DeliveryLink, HexBytes, MeshTransport, ORIGIN_ASSERTION_HEADER, OriginAssertion,
-    PRINCIPAL_HEADER, PeerIdentity, PrincipalVersion, TransportIdentity, stamp_principal,
-    strip_identity_headers, strip_principal,
+    DeliveryAssurance, DeliveryIdentity, DeliveryLink, HexBytes, MeshTransport,
+    ORIGIN_ASSERTION_HEADER, OriginAssertion, PRINCIPAL_HEADER, PeerIdentity, PrincipalVersion,
+    TransportIdentity, stamp_principal, strip_identity_headers, strip_principal,
 };
 use bus::wire::{BusMessage, BusTarget};
 use config::node::AdmissionMode;
@@ -158,11 +157,20 @@ fn frame_refused_at(
     if let Some((count, total)) = count {
         match reason {
             UNADVERTISED_ORIGIN => tracing::warn!(
-                reason, peer, peer_address = address, count, total,
+                reason,
+                peer,
+                peer_address = address,
+                count,
+                total,
                 "Stripped origin assertion from an unadvertised link (coalesced)"
             ),
             INVALID_ORIGIN if posture == AdmissionMode::Observe => tracing::info!(
-                reason, peer, peer_address = address, count, total, verdict = "would-refuse",
+                reason,
+                peer,
+                peer_address = address,
+                count,
+                total,
+                verdict = "would-refuse",
                 "Stripped invalid origin assertion in observe (coalesced)"
             ),
             _ => tracing::info!(
@@ -3131,10 +3139,18 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 Some((peer, _)) if state.session_admission.delivery_identity => {
                     OriginAssertion::take(&mut bus_msg, &text, peer)
                 }
-                Some((peer, _)) if bus_msg.headers.keys().any(|key| {
-                    key.eq_ignore_ascii_case(ORIGIN_ASSERTION_HEADER)
-                }) => {
-                    frame_refused(UNADVERTISED_ORIGIN, peer, &source_ip_str, state.remote_identity_mode);
+                Some((peer, _))
+                    if bus_msg
+                        .headers
+                        .keys()
+                        .any(|key| key.eq_ignore_ascii_case(ORIGIN_ASSERTION_HEADER)) =>
+                {
+                    frame_refused(
+                        UNADVERTISED_ORIGIN,
+                        peer,
+                        &source_ip_str,
+                        state.remote_identity_mode,
+                    );
                     Ok(None)
                 }
                 _ => Ok(None),
@@ -5891,12 +5907,19 @@ async fn handle_noded_command(
             meta.insert("pending_responder_closed".into(), responder_closed.into());
             meta.insert("refusal_totals".into(), refusal_totals(&state.mesh));
             if state.remote_identity_mode != AdmissionMode::Off {
-                let mut links: Vec<_> = state.mesh.delivery_identity_links().await
+                let mut links: Vec<_> = state
+                    .mesh
+                    .delivery_identity_links()
+                    .await
                     .into_iter()
                     .map(|(peer, advertised)| (peer, "outbound", advertised))
                     .collect();
                 links.extend(state.live_sessions.read().await.values().map(|link| {
-                    (link.claimed_source_node.clone(), "inbound", link.delivery_identity)
+                    (
+                        link.claimed_source_node.clone(),
+                        "inbound",
+                        link.delivery_identity,
+                    )
                 }));
                 links.sort();
                 meta.insert("delivery_identity_links".into(), serde_json::json!(
@@ -5904,11 +5927,24 @@ async fn handle_noded_command(
                         serde_json::json!({"peer": peer, "direction": direction, "advertised": advertised})
                     }).collect::<Vec<_>>()
                 ));
-                let frames = FRAME_REFUSALS.lock().expect("frame refusal counters poisoned");
-                let total = |reason| frames.iter().filter(|((_, key), _)| *key == reason)
-                    .map(|(_, log)| log.total()).sum::<u64>();
-                meta.insert("unadvertised_origin_assertion_total".into(), total(UNADVERTISED_ORIGIN).into());
-                meta.insert("invalid-origin-assertion".into(), total(INVALID_ORIGIN).into());
+                let frames = FRAME_REFUSALS
+                    .lock()
+                    .expect("frame refusal counters poisoned");
+                let total = |reason| {
+                    frames
+                        .iter()
+                        .filter(|((_, key), _)| *key == reason)
+                        .map(|(_, log)| log.total())
+                        .sum::<u64>()
+                };
+                meta.insert(
+                    "unadvertised_origin_assertion_total".into(),
+                    total(UNADVERTISED_ORIGIN).into(),
+                );
+                meta.insert(
+                    "invalid-origin-assertion".into(),
+                    total(INVALID_ORIGIN).into(),
+                );
             }
             meta.insert("tls_inbound".into(), state.tls_refusals.snapshot());
             meta.insert("tls_dial".into(), mesh::tls::DIAL_REFUSALS.snapshot());
