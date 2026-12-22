@@ -174,7 +174,7 @@ impl Element<'_> {
             Kind::Strike => Tag::Strikethrough,
             Kind::Link => Tag::Link {
                 link_type: LinkType::Inline,
-                dest_url: owned(self.target?),
+                dest_url: decoded(self.target?),
                 title: "".into(),
                 id: "".into(),
             },
@@ -182,11 +182,11 @@ impl Element<'_> {
                 events.extend([
                     Event::Start(Tag::Image {
                         link_type: LinkType::Inline,
-                        dest_url: owned(self.target?),
+                        dest_url: decoded(self.target?),
                         title: "".into(),
                         id: "".into(),
                     }),
-                    Event::Text(owned(self.alt?)),
+                    Event::Text(decoded(self.alt?)),
                     Event::End(TagEnd::Image),
                 ]);
                 return Some(());
@@ -212,8 +212,37 @@ impl Element<'_> {
     }
 }
 
-fn owned(text: &str) -> CowStr<'static> {
-    text.to_owned().into()
+/// Longer than any named character reference.
+const MAX_REFERENCE: usize = 40;
+
+/// Decode character references as CommonMark does. Each candidate holds only
+/// `&`, `#`, `;` and alphanumerics, so the parser finds no other markup in it.
+fn decoded(text: &str) -> CowStr<'static> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let len = tail[1..]
+            .bytes()
+            .take(MAX_REFERENCE)
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'#')
+            .count();
+        let end = len + 1;
+        if tail.as_bytes().get(end) == Some(&b';') {
+            for event in Parser::new(&tail[..=end]) {
+                if let Event::Text(text) = event {
+                    out.push_str(&text);
+                }
+            }
+            rest = &tail[end + 1..];
+        } else {
+            out.push('&');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out.into()
 }
 
 enum Token<'a> {
@@ -414,11 +443,11 @@ fn inline_events<'a>(
 }
 
 fn code_text(raw: &str) -> CowStr<'static> {
-    let text = raw.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    let text = decoded(&raw.replace("\r\n", " ").replace(['\r', '\n'], " "));
     if text.starts_with(' ') && text.ends_with(' ') && !text.bytes().all(|c| c == b' ') {
-        return owned(&text[1..text.len() - 1]);
+        return text[1..text.len() - 1].to_owned().into();
     }
-    text.into()
+    text
 }
 
 #[derive(Default)]
@@ -453,7 +482,7 @@ impl BlockEvents<'_> {
             }
             if !text.is_empty() {
                 self.inline();
-                self.events.push(Event::Text(owned(text)));
+                self.events.push(Event::Text(decoded(text)));
                 self.text_seen = true;
             }
         }
@@ -487,6 +516,13 @@ fn block_events(mut raw: &str) -> Option<Vec<Event<'static>>> {
         out.text(text);
         if rest.is_empty() {
             break;
+        }
+        if !rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c)) {
+            // No tag starts here, as in `a < b`.
+            transparent_only = false;
+            out.text("<");
+            raw = &rest[1..];
+            continue;
         }
         let (token, tail) = token(rest)?;
         raw = tail;
@@ -606,6 +642,15 @@ mod tests {
             ("<p align='center'>\n\nx\n\n</p>", "x"),
             ("<p><b>x</b> <em>y</em><br>z</p>", "**x** *y*  \nz"),
             ("**a <i>b</i> c**", "**a *b* c**"),
+            ("<p>Tom &amp; Jerry&nbsp;&copy;</p>", "Tom &amp; Jerry&nbsp;&copy;"),
+            ("<p>AT&T && &unknown; &#x41;</p>", "AT&T && &unknown; &#x41;"),
+            ("<p>a < b, 2 <3 <</p>", "a < b, 2 <3 <"),
+            ("<p><code>Vec&lt;T&gt;</code></p>", "`Vec<T>`"),
+            ("a <code>Vec&lt;T&gt;</code>", "a `Vec<T>`"),
+            (
+                "<p><img src='/a?x=1&amp;y=2' alt='A &amp; B'></p>",
+                "![A &amp; B](/a?x=1&amp;y=2)",
+            ),
         ] {
             assert_eq!(readme(html), Document::parse(markdown), "{html}");
         }
@@ -710,6 +755,14 @@ mod tests {
             assert_eq!(&*link.url, url);
             assert!(!openable(&link.url));
         }
+        // Decoded when stored, so the open policy sees the real scheme.
+        let doc = readme("<p><a href='javascript&colon;alert(1)'>x</a></p>");
+        let Block::Paragraph(text) = &doc.blocks[0] else {
+            panic!("{doc:?}")
+        };
+        let link = text.spans[0].link.as_ref().unwrap();
+        assert_eq!(&*link.url, "javascript:alert(1)");
+        assert!(!openable(&link.url));
     }
 
     #[test]
