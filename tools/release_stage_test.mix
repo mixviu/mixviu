@@ -185,13 +185,16 @@ try
   assert_no_indexd("server install",walk($previous,{include_dirs:true}),$previous .. "/")
   $receipt = $prefix .. "/.mixviu-install"
   $valid_receipt = read_file($receipt)
-  $corrupt_receipt = "invalid receipt"
+  -- C1 CSI, a bidi override and a line separator must not reach the terminal.
+  $unsafe = ["\u{9b}", "\u{202e}", "\u{2028}"]
+  $corrupt_receipt = "invalid " .. join($unsafe, "x") .. " receipt"
   write_file($receipt,$corrupt_receipt)
   $versions_before = sort(glob($prefix .. ".versions/*"))
   $r = run_argv(concat([$mix],$install,["--profile","server"]))
   if $r.exit_code != 1 or not contains($r.stderr,"RECEIPT: cannot read or parse " .. $receipt) or not contains($r.stderr,"Restore a valid receipt and rerun with an explicit --profile") or read_link($prefix) != $previous or read_file($receipt) != $corrupt_receipt or not deep_eq(sort(glob($prefix .. ".versions/*")),$versions_before) then
     raise("TEST","corrupt receipt did not refuse without touching the install")
   end
+  if any($unsafe, fn($c) = contains($r.stderr,$c)) then raise("TEST","receipt error printed a control or bidi character") end
   -- A receipt that parses but is not a map is refused the same way.
   write_file($receipt,"[1, 2]")
   $r = run_argv(concat([$mix],$install,["--profile","server"]))
@@ -223,10 +226,11 @@ try
   write_file($legacy .. "/.mixviu-install", data_encode({version:"1.0.0-preview.1",profile:"desktop"}))
   symlink("mixd",$legacy .. "/bin/indexd")
   $keep_indexd = "mix install.mix --with-indexd --prefix '" .. $prefix .. "' --profile "
-  -- The hint carries this run's --from and --trust, so it installs the same release.
-  $keep_source = " --from '" .. $tmp .. "/assets' --trust '" .. $tmp .. "/allowed_signers'\n"
+  -- The hint carries this run's --from, --trust, --skip-deps and --yes, so it
+  -- does the same upgrade.
+  $keep_source = " --from '" .. $tmp .. "/assets' --trust '" .. $tmp .. "/allowed_signers'"
   $r = run_argv(concat([$mix],$install_base,["--profile","desktop"]), {stdin:"yes\n",timeout:5})
-  if $r.exit_code != 1 or not contains($r.stderr,"WARNING: The current install has indexd") or not contains($r.stderr,$keep_indexd .. "desktop" .. $keep_source) or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $legacy or read_link($prefix .. "/bin/indexd") != "mixd" then
+  if $r.exit_code != 1 or not contains($r.stderr,"WARNING: The current install has indexd") or not contains($r.stderr,$keep_indexd .. "desktop" .. $keep_source .. "\n") or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $legacy or read_link($prefix .. "/bin/indexd") != "mixd" then
     raise("TEST","legacy indexd upgrade without --yes changed the install or omitted the warning")
   end
   $r = run_argv(concat($overlay_install,["--insecure-no-sig"]))
@@ -250,12 +254,12 @@ try
   -- A missing binary still counts as a previous opt-in via the receipt.
   $opted_in = read_link($prefix)
   remove($prefix .. "/bin/indexd")
-  $r = run_argv(concat([$mix],$install_base), {stdin:{null:true},timeout:5})
-  if $r.exit_code != 1 or not contains($r.stderr,$keep_indexd .. "server" .. $keep_source) or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $opted_in then
+  $r = run_argv(concat([$mix],$install_base,["--skip-deps"]), {stdin:{null:true},timeout:5})
+  if $r.exit_code != 1 or not contains($r.stderr,$keep_indexd .. "server" .. $keep_source .. " --skip-deps\n") or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $opted_in then
     raise("TEST","installer ignored the indexd receipt")
   end
   $out = invoke($mix,concat($install,["--profile","desktop"]))
-  if not contains($out,"WARNING: The current install has indexd") or not contains($out,$keep_indexd .. "desktop" .. $keep_source) or read_link($prefix) == $opted_in then raise("TEST","confirmed upgrade did not warn and switch the prefix") end
+  if not contains($out,"WARNING: The current install has indexd") or not contains($out,$keep_indexd .. "desktop" .. $keep_source .. " --yes\n") or read_link($prefix) == $opted_in then raise("TEST","confirmed upgrade did not warn and switch the prefix") end
   $installed = realpath($prefix)
   assert_no_indexd("confirmed upgrade",walk($installed,{include_dirs:true}),$installed .. "/")
   -- Correctly signed but ambiguous checksum lists are still refused.
