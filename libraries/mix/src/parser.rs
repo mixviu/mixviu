@@ -438,11 +438,15 @@ impl Parser {
 
     fn expect_identifier(&mut self) -> MixResult<String> {
         let span = self.peek_span();
+        let pos = self.pos;
         let tok = self.advance().clone();
         match tok {
             Token::String(s) => Ok(s),
             _ => Err(MixError::ParseError {
-                msg: format!("expected identifier, got {:?}", tok),
+                msg: self.bus_segment_at(pos).map_or_else(
+                    || format!("expected identifier, got {tok:?}"),
+                    |word| format!("`{word}` is a reserved word; choose another name"),
+                ),
                 span,
             }),
         }

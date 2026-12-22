@@ -615,6 +615,15 @@ pub fn refuse_bash_keywords_in(
         }
         let head = head_word(piece);
         if let Some((kw, equivalent)) = BASH_KEYWORDS.iter().find(|(k, _)| *k == head) {
+            // A failed Mix parse can reach shell dispatch when the source has a
+            // semicolon. A Mix-only statement head makes the parse error more
+            // useful than blaming a later keyword common to both languages.
+            if let Some(source) = source
+                && items.iter().any(|(_, piece)| has_mix_statement_head(piece))
+                && let Err(error) = crate::shell::probe_parse_mix_result(source)
+            {
+                return Err(error.to_string());
+            }
             return Err(format!(
                 "{}`{kw}` is bash, not Mix — {equivalent}. The whole command list was refused; \
                  write the Mix form instead.",
@@ -623,6 +632,29 @@ pub fn refuse_bash_keywords_in(
         }
     }
     Ok(())
+}
+
+fn has_mix_statement_head(piece: &str) -> bool {
+    let (name_and_tail, function) = if let Some(rest) = piece.strip_prefix('$') {
+        (rest, false)
+    } else if let Some(rest) = piece.strip_prefix("fn")
+        && rest.starts_with(char::is_whitespace)
+    {
+        (rest.trim_start(), true)
+    } else {
+        return false;
+    };
+    if !name_and_tail.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_') {
+        return false;
+    }
+    let tail = name_and_tail
+        .trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+        .trim_start();
+    if function {
+        tail.starts_with('(')
+    } else {
+        tail.starts_with('=') && !tail.starts_with("==")
+    }
 }
 
 /// `line N: `piece` — ` for a piece of a multi-line `source`, so a refusal
@@ -2328,7 +2360,7 @@ fn apply_output_redirects(cmd: &mut Command, redirects: &[Redirect]) -> io::Resu
 }
 
 #[cfg(test)]
-mod foreign_assignment_tests {
+mod refusal_tests {
     use super::*;
 
     #[test]
@@ -2364,6 +2396,49 @@ mod foreign_assignment_tests {
         let items = split_command_list("let i = 0").unwrap();
         let err = refuse_bash_keywords_in(Some("let i = 0"), &items).unwrap_err();
         assert!(err.starts_with("`let i = 0` is not Mix"), "{err}");
+    }
+
+    fn command_refusal(source: &str) -> String {
+        let crate::shell::InputKind::ExternalCommand(command) =
+            crate::shell::classify_input(source, &Default::default())
+        else {
+            panic!("expected shell dispatch for {source:?}");
+        };
+        let items = split_command_list(&command).unwrap();
+        refuse_bash_keywords_in(Some(&command), &items).unwrap_err()
+    }
+
+    #[test]
+    fn a_reserved_function_name_is_reported_before_a_valid_if() {
+        let source = "fn step($a) print(\"s\");return 1 end\n\
+                      $c = step(1)\n\
+                      if $c != 0 then print(\"c\") end";
+        assert_eq!(
+            command_refusal(source),
+            "Parse error at line 1:4: `step` is a reserved word; choose another name"
+        );
+    }
+
+    #[test]
+    fn bash_lists_keep_their_keyword_refusal() {
+        for (source, head_and_hint) in [
+            ("if [ -f x ]; then echo y; fi", "`if` is bash, not Mix — write `if EXPR then … end`"),
+            ("for i in a b; do echo $i; done", "`for` is bash, not Mix — write `for $i = 1 to N … end`"),
+            ("X=1 if [ -f x ]; then echo y; fi", "`if` is bash, not Mix — write `if EXPR then … end`"),
+        ] {
+            assert_eq!(
+                command_refusal(source),
+                format!("{head_and_hint}. The whole command list was refused; write the Mix form instead.")
+            );
+        }
+    }
+
+    #[test]
+    fn a_mix_assignment_with_a_bash_if_reports_the_condition_error() {
+        assert_eq!(
+            command_refusal("$x = 1\nif [ -f x ]; then echo y; fi"),
+            "Parse error at line 2:9: expected RBracket, got String(\"x\")"
+        );
     }
 }
 
