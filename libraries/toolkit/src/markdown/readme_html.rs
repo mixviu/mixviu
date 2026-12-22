@@ -641,6 +641,7 @@ mod tests {
             ("x<br>y", "x  \ny"),
             ("x<br>\ny", "x  \ny"),
             ("x<br> y", "x  \ny"),
+            ("x<br> \ny", "x  \ny"),
             ("x<br> <!-- c --> y", "x  \ny"),
             ("x<br><code>y</code>", "x  \n`y`"),
             ("x<br>&nbsp;y", "x  \n&nbsp;y"),
