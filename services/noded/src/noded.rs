@@ -6932,7 +6932,11 @@ pub(crate) mod tests {
             .set_default();
         // Refresh callsites that parallel tests may have hit without a subscriber.
         tracing::callsite::rebuild_interest_cache();
-        let reasons = ["test-reason-one", super::UNADVERTISED_ORIGIN, super::INVALID_ORIGIN];
+        let reasons = [
+            "test-reason-one",
+            super::UNADVERTISED_ORIGIN,
+            super::INVALID_ORIGIN,
+        ];
         {
             let mut logs = super::FRAME_REFUSALS.lock().unwrap();
             for peer in ["coalesce-alpha", "coalesce-beta"] {
@@ -6969,12 +6973,15 @@ pub(crate) mod tests {
                 );
             }
         }
-        assert!(text.lines().any(|line| {
-            line.contains(super::UNADVERTISED_ORIGIN) && line.contains("WARN")
-        }));
-        assert!(text.lines().any(|line| {
-            line.contains(super::INVALID_ORIGIN) && line.contains("would-refuse")
-        }));
+        assert!(
+            text.lines()
+                .any(|line| { line.contains(super::UNADVERTISED_ORIGIN) && line.contains("WARN") })
+        );
+        assert!(
+            text.lines().any(|line| {
+                line.contains(super::INVALID_ORIGIN) && line.contains("would-refuse")
+            })
+        );
     }
     // The 2026-04-28 log-feedback regression below floods a service subscribed
     // to its own tap. Drops are deduped and warnings coalesced per call site.
