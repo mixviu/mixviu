@@ -255,6 +255,9 @@ impl Runtime {
         let worker_cancel = cancel.clone();
         let worker_interrupt = interrupt.clone();
         let worker_stop = stop.clone();
+        // An over-long string used to stop rustfmt here. Format this closure in a
+        // change of its own; it would bury a behaviour change.
+        #[rustfmt::skip]
         let thread = std::thread::Builder::new().name("viu-mix".into()).stack_size(EVALUATOR_STACK).spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let backend = backend.map(|make| make());
