@@ -38,7 +38,7 @@ $kept = "# note\n\nd  @{etc}/webd   0755 root  webd -"
 if $layout_rows.rows($kept .. "\nd @{var}/dlnad 0755 dlnad dlnad -\nd @{var}/x 0750 root dlnad -",["root","webd"]) != $kept then
   raise("TEST","an aligned row was lost, or a row kept for an account that is missing")
 end
-for $row in ["d @{var}/webd 0750 webd webd","f @{var}/webd/seed 0644 dlnad dlnad -","d @{var}/web d 0750 webd webd -"]
+for $row in ["d @{var}/webd 0750 webd webd","f @{var}/webd/seed 0644 dlnad dlnad -","d @{var}/web d 0750 webd webd -","d @{var}/webd 0750 root\u{a0}webd -","d @{var}/webd 0750 webd webd -\r","d! @{var}/webd 0750 webd webd -"]
   $refused = false
   try $layout_rows.rows($row,["root","webd"]) catch $message,$error $refused = $error.code == "LAYOUT" and ends_with($message,$row) end
   if not $refused then raise("TEST","an unreadable directory rule was accepted: " .. $row) end

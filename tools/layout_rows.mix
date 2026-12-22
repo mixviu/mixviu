@@ -7,17 +7,17 @@
 --   $layout.rows(TEXT, ["root", "webd"])
 --
 -- Comments and blank lines are kept. Any other row must read
--- `d PATH MODE USER GROUP AGE`, so no row can leave, or name an account the
--- archive lacks, without a word.
+-- `d PATH MODE USER GROUP -` in plain ASCII, so no row can leave, or name an
+-- account the archive lacks, without a word, and systemd-tmpfiles reads each
+-- row as it is read here.
 fn rows($text, $accounts)
   $kept = []
   for $line in split($text, "\n")
-    $row = trim($line)
-    if $row != "" and not starts_with($row, "#") then
-      $fields = re_split($row, '\s+')
-      if len($fields) != 6 or $fields[0] != "d" then
-        raise("LAYOUT", "share/layout/host.tmpfiles.conf: expected `d PATH MODE USER GROUP AGE`, not: " .. $row)
+    if not re_match($line, '^[ \t]*(#.*)?$') then
+      if not re_match($line, '^d[ \t]+[A-Za-z0-9@{}/._-]+[ \t]+0[0-7]{3}[ \t]+[a-z_][a-z0-9_-]*[ \t]+[a-z_][a-z0-9_-]*[ \t]+-$') then
+        raise("LAYOUT", "share/layout/host.tmpfiles.conf: expected `d PATH MODE USER GROUP -`, not: " .. $line)
       end
+      $fields = re_split($line, '[ \t]+')
       if not contains($accounts, $fields[3]) or not contains($accounts, $fields[4]) then continue end
     end
     push($kept, $line)
