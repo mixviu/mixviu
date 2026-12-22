@@ -39,6 +39,27 @@ fn actions()
   end
   return $rows
 end
+fn refuse_scene($slide,$text)
+  $details={slide:$slide.id,field:"scene"}
+  -- A local send failure puts the validator text in $result.
+  $diagnostic=re_find($text,'(?:\[|, )Diagnostic \{ severity: Error, code: "([a-z0-9-]+)", line: [0-9]+, message: ("(?:[^"\\]|\\.)*") \}')[0]
+  if $diagnostic!=nil then
+    $details.code=$diagnostic.groups[0]
+    -- Keep the original diagnostic if its Rust string escapes differ from JSON.
+    try
+      $message=json_parse($diagnostic.groups[1])
+      $text=$details.code..": "..$message
+      for $node in keys($slide.scene)
+        if starts_with($message,$node..": ") and len($node)>len($details.node ?? "") then
+          $details.node=$node
+        end
+      end
+    catch $message
+      -- The original text still carries the validator's message.
+    end
+  end
+  raise("DECK_SCENE","slides("..$slide.id..").scene: "..$text,$details)
+end
 fn perform($id,$a)
   if $id=="deck.state" then $core.check_fields($a,[],"state");return current_state() end
   if $id=="deck.open" then
@@ -64,7 +85,7 @@ fn perform($id,$a)
         for $node_id in keys($slide.build) $build[$node_id]={hidden:false,opacity:1,offset:[0,0],paint_effect:{preset:"fade",time:10}} end
         try send "viu-local" "scene.validate" body={source:$core.scene_source($slide),model:{build:$build,scene_time:10}}
         catch $message raise("DECK_SCENE","slides("..$slide.id..").scene: "..$message,{slide:$slide.id,field:"scene"}) end
-        if $rc!=0 then raise("DECK_SCENE","slides("..$slide.id..").scene: "..to_string($reply)) end
+        if $rc!=0 then refuse_scene($slide,to_string($reply ?? $result)) end
       end
     catch $message,$error
       viu_raster("close",$scope)
