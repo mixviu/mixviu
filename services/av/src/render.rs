@@ -385,7 +385,10 @@ fn fade_weight(f: &Fade, k: u64) -> Result<u8> {
     })
 }
 use serde::Deserialize;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{
     ffi::OsString,
     io::{self, BufWriter, Read, Write},
@@ -1236,6 +1239,8 @@ struct VideoResult {
     composition_shift: u64,
     encoded: usize,
     scaling: ScaleStats,
+    /// Chunks encoded: fewer than planned when the audio stopped the video.
+    chunks: usize,
     wall_s: f64,
 }
 
@@ -1268,6 +1273,7 @@ fn encode_video(
     progress: &media_audio::progress::Progress,
     spool: &mut std::fs::File,
     format: Format,
+    stop: &AtomicBool,
 ) -> Result<VideoResult> {
     let wall = Instant::now();
     let chunk_count = starts.len() - 1;
@@ -1282,6 +1288,7 @@ fn encode_video(
         composition_shift: 0,
         encoded: 0,
         scaling: ScaleStats::default(),
+        chunks: 0,
         wall_s: 0.0,
     };
     let mut spool = BufWriter::new(spool);
@@ -1290,6 +1297,9 @@ fn encode_video(
         .collect::<Vec<_>>()
         .chunks(t.encode.chunks)
     {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         let batch = std::thread::scope(|scope| {
             let handles: Vec<_> = ranges
                 .iter()
@@ -1328,6 +1338,7 @@ fn encode_video(
             } else if result.config != chunk.config {
                 return refuse("sequence_header_mismatch");
             }
+            result.chunks += 1;
             result.encoded += chunk.encoded;
             result.scaling.frames += chunk.scaling.frames;
             result.scaling.wall_s += chunk.scaling.wall_s;
@@ -1555,6 +1566,8 @@ fn run_inner(
         sources: std::mem::take(&mut t.audio.sources),
         master: t.audio.master,
     };
+    // A bad source must not cost a video encode first.
+    audio.check(&base)?;
     // Preserve the validated video executor while borrowing the audio specification.
     let input_wall = overall.elapsed().as_secs_f64();
     let input_cpu = cpu() - total_cpu;
@@ -1564,7 +1577,7 @@ fn run_inner(
     // Never published: the same pending-file discipline removes the packet spool
     // on success, refusal, I/O error or panic.
     let mut spool = media_audio::pending::Pending::new(out)?;
-    let prepare_audio = || {
+    let master_audio = || {
         let wall = Instant::now();
         let c = thread_cpu();
         use media_audio::timeline::{prepare, prepare_with_codec};
@@ -1593,8 +1606,28 @@ fn run_inner(
             thread_cpu() - c,
         ))
     };
+    // Without publishable audio the video is never muxed, so stop encoding it.
+    let stop = AtomicBool::new(false);
+    let prepare_audio = || {
+        let prepared = master_audio();
+        if prepared
+            .as_ref()
+            .map_or(true, |(_, receipt, _, _)| receipt.refused)
+        {
+            stop.store(true, Ordering::Relaxed);
+        }
+        prepared
+    };
     let (a, video) = join_stages(limits.cpu == Some(1), prepare_audio, || {
-        encode_video(&t, &directories, &starts, progress, &mut spool.file, format)
+        encode_video(
+            &t,
+            &directories,
+            &starts,
+            progress,
+            &mut spool.file,
+            format,
+            &stop,
+        )
     });
     let (audio_packets, mastering, audio_wall, audio_cpu) = a?;
     let video = video?;
@@ -1605,7 +1638,7 @@ fn run_inner(
         "audio": {"wall_s": audio_wall, "cpu_s": audio_cpu,
             "limiter_passes": mastering.passes, "codec_attempts": mastering.codec_attempts},
         "video": {"wall_s": video.wall_s, "cpu_s": video_cpu,
-            "codec_passes_per_chunk": 1, "codec_attempts": starts.len() - 1},
+            "codec_passes_per_chunk": 1, "codec_attempts": video.chunks},
         "mux": {"wall_s": 0.0, "cpu_s": 0.0}
     });
     if mastering.refused {
@@ -1695,7 +1728,15 @@ fn silent(
     let total_cpu = cpu();
     let mut pending = media_audio::pending::Pending::new(out)?;
     let mut spool = media_audio::pending::Pending::new(out)?;
-    let video = encode_video(t, directories, starts, progress, &mut spool.file, format)?;
+    let video = encode_video(
+        t,
+        directories,
+        starts,
+        progress,
+        &mut spool.file,
+        format,
+        &AtomicBool::new(false),
+    )?;
     let (encoded, scaled, scale_wall, video_wall) = (
         video.encoded,
         video.scaling.frames,
@@ -1753,6 +1794,7 @@ pub fn run_video_only(path: &Path, out: &Path, mp4: bool) -> Result<u8> {
         &progress,
         &mut spool.file,
         format,
+        &AtomicBool::new(false),
     )?;
     spool.file.seek(SeekFrom::Start(0))?;
     let mut reader = io::BufReader::new(&mut spool.file);
@@ -2354,6 +2396,7 @@ mod tests {
             &progress,
             &mut spool,
             Format::Webm,
+            &AtomicBool::new(false),
         )
         .unwrap();
         spool.seek(SeekFrom::Start(0)).unwrap();

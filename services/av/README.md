@@ -124,6 +124,9 @@ offsets (`ctts` version 0), which older players expect.
 | 4 | Output published but receipt delivery failed |
 | 64 | Command-line usage error |
 
+`av render` checks every audio source before it encodes anything, and stops
+encoding the video if the audio fails or its mastering is refused.
+
 ## Build it on its own
 
 From the repository root, with Rust, Cargo and `nasm` installed, run:
