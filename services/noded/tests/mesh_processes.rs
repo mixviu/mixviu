@@ -1691,7 +1691,8 @@ async fn authenticated_non_operator_cannot_list_or_grant_allows() {
             let _ready = connect(root, "", &urls[i], &mut fixture.children[i]).await;
         }
         let mut admin = raw_citizen(&roots[1], "operator").await;
-        let seeded = grant("root", &["probe.poke"]);
+        let mut seeded = grant("root", &["probe.poke"]);
+        seeded["transport"] = "ws-d2".into();
         let (rc, entry) = operator(&mut admin, "noded.allow.grant", seeded).await;
         assert_eq!(rc, 0, "{entry}");
         let (rc, before) = operator(&mut admin, "noded.allow.list", json!({})).await;
@@ -1720,9 +1721,11 @@ async fn non_operator_allow_child() {
     assert_ne!(uid, 0);
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut caller = raw_citizen(&root, "second-uid").await;
+        let mut new_grant = grant("root", &["probe.other"]);
+        new_grant["transport"] = "ws-d2".into();
         for (command, args) in [
             ("noded.allow.list", json!({})),
-            ("noded.allow.grant", grant("root", &["probe.other"])),
+            ("noded.allow.grant", new_grant),
         ] {
             let (rc, body) = operator(&mut caller, command, args).await;
             assert_eq!(rc, 10, "{command}");
