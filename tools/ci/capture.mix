@@ -7,6 +7,7 @@ if len($o.errors) > 0 or len($o.rest) != 0 then
   exit(64)
 end
 $plan = require("capture_plan.mix")
+$harnesses = require("harnesses.mix")
 $shard = $plan.shard($o.opts.shard ?? "1/1")
 
 fn checked($argv)
@@ -15,19 +16,10 @@ fn checked($argv)
 end
 
 fn cargo_executable($argv, $name)
-  $executables = []
-  for $line in lines(checked(concat($argv, ["--message-format", "json"])))
-    if starts_with($line, "{") then
-      $m = json_parse($line)
-      if $m.reason == "compiler-artifact" and $m.target.name == $name and $m.executable != nil then
-        push($executables, realpath($m.executable))
-      end
-    end
-  end
-  if len($executables) != 1 or $executables[0] == nil then
-    raise("CAPTURE_BUILD", "expected one executable for " .. $name .. ": " .. json_encode($executables))
-  end
-  return $executables[0]
+  print("CAPTURE_BUILD " .. join($argv, " ") .. " --message-format json")
+  $exe = realpath($harnesses.cargo_executable($argv, $name))
+  if $exe == nil then raise("CAPTURE_BUILD", "Cargo executable does not exist: " .. $name) end
+  return $exe
 end
 
 $started = monotonic()
@@ -46,7 +38,7 @@ else
   $viud = cargo_executable(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"], "viud")
 end
 -- Client fixtures belong to the tested tree even with prebuilt engines.
-print(checked(["cargo", "build", "--locked", "-p", "testkit", "--bins"]))
+$client_bin = dirname(cargo_executable(["cargo", "build", "--locked", "-p", "testkit", "--bins"], "testkit-lock-client"))
 $exe = cargo_executable(["cargo", "test", "--locked", "-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture", "--no-run"], "capture")
 $test_env = {}
 for $name in ["mix", "mixd", "noded", "settingsd", "viu"]
@@ -88,7 +80,9 @@ $executed = 0
 -- are serialised. Mix supplies flock on existing CBC installations.
 $fixture_lock = "/tmp/mixviu-capture-" .. hash_sha256(realpath(".")) .. ".lock"
 $serial_group = {"panel_snapshot::panel_modes_persist_through_settings_and_host_restart": "panel-settings-deadlines"}
+$run_exe = $exe
 try
+  $run_exe = $harnesses.capture_replay_path($exe, $client_bin)
   for $dir in ["tmp", "run", "home", "config", "state", "data", "cache", "etc", "var"]
     mkdir($root .. "/" .. $dir)
     chmod($root .. "/" .. $dir, if $dir == "tmp" then 0o711 else 0o700 end)
@@ -104,7 +98,7 @@ try
     if $group != nil then print("CAPTURE_SERIAL_GROUP " .. $group .. " " .. $name) end
     if not flock($fixture_lock, {shared: $group == nil, wait: 3600}) then raise("CAPTURE_LOCK", "fixture coordination deadline: " .. $name) end
     try
-      $r = run_argv([$exe, "--exact", $name, "--include-ignored", "--test-threads=1"], {cwd: realpath("engines/viud/crates/headless"), env: $test_env, timeout: 3600, stdout: "inherit", stderr: "inherit"})
+      $r = run_argv([$run_exe, "--exact", $name, "--include-ignored", "--test-threads=1"], {cwd: realpath("engines/viud/crates/headless"), env: $test_env, timeout: 3600, stdout: "inherit", stderr: "inherit"})
     finally
       funlock($fixture_lock)
     end
@@ -117,6 +111,7 @@ try
   end
   print("CAPTURE_TOTAL " .. json_encode({shard: $o.opts.shard ?? "1/1", fixtures: len($selected), executed: $executed, run_seconds: monotonic() - $run_started, total_seconds: monotonic() - $started, failed: $failed}))
 finally
+  if $run_exe != $exe then run_argv_must(["rm", "-f", "--", $run_exe]) end
   if len($failed) > 0 and env("MIX_TEST_CAPTURE_KEEP_FAILED") == "1" then
     print("CAPTURE_RETAINED " .. $root)
   else
