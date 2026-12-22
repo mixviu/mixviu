@@ -933,6 +933,9 @@ async fn production_probe_ring_and_printed_grant_command() {
             .env("MIX_BROKER_ACCOUNT", account);
         command
     };
+    let probe_script = repo.join("services/noded/scripts/bus_probe.mix");
+    let lint = mix_cmd(&roots[0]).arg("lint").arg(&probe_script).output().unwrap();
+    assert!(lint.status.success(), "{}", String::from_utf8_lossy(&lint.stdout));
     let mut ready = Vec::new();
     for (i, root) in roots.iter().enumerate() {
         let connection = connect(root, "", &urls[i], &mut fixture.children[i]).await;
@@ -940,7 +943,7 @@ async fn production_probe_ring_and_printed_grant_command() {
         let mut probe = mix_cmd(root);
         probe
             .arg("--serve")
-            .arg(repo.join("services/noded/scripts/bus_probe.mix"))
+            .arg(&probe_script)
             .args(["--name", "probe", "--no-prelude"])
             .stderr(fs::File::create(root.join("probe.err")).unwrap());
         fixture.children.push(probe.spawn().unwrap());
@@ -961,6 +964,16 @@ async fn production_probe_ring_and_printed_grant_command() {
         }
         panic!("probe did not publish its native query");
     });
+    ready[1].client().call("probe", "probe.publish", json!({})).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let counters = ready[1].client().call("probe", "probe.count", json!({})).await.unwrap();
+            if counters["solicited"] == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("solicited event was delivered");
     let mut origin = raw_citizen(&roots[0], "hint-origin").await;
     let poke = request("probe.beta.bus", "probe.poke", "hint-poke");
     let refused = remote_refused(&mut origin, &poke).await;
@@ -978,6 +991,8 @@ async fn production_probe_ring_and_printed_grant_command() {
         .output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     remote_refused(&mut origin, &poke).await;
+    send(&mut origin, &request("noded", "noded.deregister", "hint-origin-deregister")).await;
+    assert_eq!(receive(&mut origin).await.rc(), Some(0));
     drop(origin);
     let catalogue = fixture.root.join("ring.json");
     let nodes = ["alpha", "beta"].into_iter().zip(&roots).map(|(name, root)| {
@@ -997,6 +1012,13 @@ async fn production_probe_ring_and_printed_grant_command() {
     let summary: Value = serde_json::from_slice(&fs::read(receipts.join("summary.json")).unwrap()).unwrap();
     assert_eq!(summary["passed"], true, "{summary}");
     assert_eq!(summary["pairs"].as_array().unwrap().len(), 2);
+    let output = mix_cmd(&roots[1]).arg(repo.join("tools/bus_preflip.mix")).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(status["remote_policy"], "enforce");
+    assert_eq!(status["ready"], true, "{status}");
+    assert!(status["citizens"].as_array().unwrap().iter()
+        .any(|citizen| citizen["name"] == "probe" && citizen["principal_version"] == 2));
 }
 
 fn grant(account: &str, commands: &[&str]) -> Value {

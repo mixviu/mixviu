@@ -195,12 +195,7 @@ end
 
 -- The agentd session of a local mix-mcp bridge, or nil.
 fn sender_session()
-  $h = $event.headers ?? {}
-  if $h.broker_origin != "local" then return nil end
-  $from = $h.from ?? ""
-  $m = re_find($from, "^mcp-s-([a-z0-9]{4,12})-")
-  if len($m) == 0 then return nil end
-  return $m[0].groups[0]
+  return $a.sender_session($event.headers ?? {})
 end
 
 -- Start an acting command: log it before it runs. $scope is the session

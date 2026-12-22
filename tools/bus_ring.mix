@@ -118,7 +118,7 @@ $expiry = {}
 for $source in $nodes
   for $target in $nodes
     if $source.name == $target.name then continue end
-    $stem = $source.name .. "--" .. $target.name
+    $stem = $source.name .. "@" .. $target.name
     try
       $opts = {audit:true}
       $third = filter($nodes, fn($n) = $n.name != $source.name and $n.name != $target.name and $n.role != "none")

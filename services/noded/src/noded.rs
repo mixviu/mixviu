@@ -6137,26 +6137,37 @@ async fn handle_noded_command(
         "noded.remote.status" => {
             let mut reply = if identity_map_readable(connection) {
                 let authority = state.authority.load();
-                let live = state.live_sessions.read().await;
-                let links = authority.routes.peers().map(|peer| {
+                let mut accepted = HashMap::<String, std::collections::BTreeSet<_>>::new();
+                for session in state.live_sessions.read().await.values().filter(|session| !session.tx.is_closed()) {
+                    if let PeerIdentity::MeshAdmitted { node, .. } = &session.identity {
+                        accepted.entry(node.clone()).or_default().insert(
+                            if matches!(session.transport, Some(TransportIdentity::MeshTls { .. })) {
+                                "tls"
+                            } else {
+                                "ws-d2"
+                            },
+                        );
+                    }
+                }
+                let mut links = Vec::new();
+                for peer in authority.routes.peers() {
                     let node = peer.name();
                     let configured = peer.dial_candidates().into_iter()
                         .map(|endpoint| match endpoint.transport {
                             mesh_trust::routing::EndpointTransport::Tls => "tls",
                             mesh_trust::routing::EndpointTransport::WsWg => "ws-d2",
                         }).collect::<std::collections::BTreeSet<_>>();
-                    let mut admitted = std::collections::BTreeSet::new();
-                    for session in live.values().filter(|session| !session.tx.is_closed()) {
-                        if matches!(&session.identity, PeerIdentity::MeshAdmitted { node: member, .. } if member == node) {
-                            admitted.insert(if matches!(session.transport, Some(TransportIdentity::MeshTls { .. })) {
-                                "tls"
-                            } else {
-                                "ws-d2"
-                            });
-                        }
+                    let mut admitted = accepted.remove(node).unwrap_or_default();
+                    if let Some(context) = state.mesh.peer_context(node).await
+                        && context.mesh_peer().is_some()
+                    {
+                        admitted.insert(match remote_gate::transport(&context) {
+                            MeshTransport::Tls => "tls",
+                            MeshTransport::WsD2 => "ws-d2",
+                        });
                     }
-                    serde_json::json!({"node":node,"configured":configured,"admitted":admitted})
-                }).collect::<Vec<_>>();
+                    links.push(serde_json::json!({"node":node,"configured":configured,"admitted":admitted}));
+                }
                 let (standing, runtime) = match &state.remote_gate {
                     Some(gate) => {
                         let (standing, runtime): (Vec<_>, Vec<_>) = gate.store.list().into_iter()
