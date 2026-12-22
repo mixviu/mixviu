@@ -40,7 +40,7 @@ fn fake_call($origin,$destination,$verb,$body,$options)
   return {rc:10,body:{error:"remote_not_allowed",kind:"intent",hint:{command:"example"}}}
 end
 
-$opts = {samples:2,baseline_p99:1,third:$third,second_account:merge($source,{account:"bob"})}
+$opts = {samples:2,baseline_p99:1,epoch:1,third:$third,second_account:merge($source,{account:"bob"})}
 $passed = $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),$source,$target,"enforce",$opts)
 $ring.demand($passed.outcome == "passed" and contains($passed.checks,"T5") and contains($passed.checks,"T8") and $state.allow == nil,"enforce fake pair")
 $absent = $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),merge($source,{role:"none"}),$target,"enforce",$opts)

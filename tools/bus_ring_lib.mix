@@ -4,12 +4,13 @@ fn demand($condition, $step)
   if not $condition then raise("RING", $step) end
 end
 
-fn allowed_caller($identity, $node, $kind, $id)
+fn allowed_caller($identity, $node, $kind, $id, $epoch=nil)
   if type($identity) != "map" or type($identity.link) != "map" then return false end
   return ($identity.version == 2 and $identity.assurance == "peer-admitted" and
     $identity.node == $node.name and $identity.account == $node.account and
     $identity.agent == nil and $identity.kind == $kind and $identity.allow == $id and
-    contains(["tls","ws-d2"], $identity.link.transport) and $identity.link.epoch > 0)
+    contains(["tls","ws-d2"], $identity.link.transport) and $identity.link.epoch > 0 and
+    ($epoch == nil or $identity.link.epoch == $epoch))
 end
 
 fn refusal($reply)
@@ -51,7 +52,7 @@ fn pair($call, $source, $target, $mode, $options={})
   for $result in $batch.samples
     push($sample, $result.elapsed_ms)
     if $mode == "enforce" then
-      demand($result.rc == 0 and allowed_caller($result.body, $source, "query", nil), "T1 query attribution")
+      demand($result.rc == 0 and allowed_caller($result.body, $source, "query", nil, $options.epoch), "T1 query attribution")
     else
       demand($result.rc == 0 and $result.body == nil, "observe query has no caller assertion")
     end
@@ -96,7 +97,7 @@ fn pair($call, $source, $target, $mode, $options={})
   $entry = operator($call, $target, "allow.grant", $args)
   try
     $allowed = $call($source, $destination, "probe.poke", {}, {})
-    demand($allowed.rc == 0 and allowed_caller($allowed.body.caller, $source, "intent", $entry.id), "T4 allowed attribution")
+    demand($allowed.rc == 0 and allowed_caller($allowed.body.caller, $source, "intent", $entry.id, $options.epoch), "T4 allowed attribution")
     demand($allowed.body.pokes == $initial.pokes + 1, "T4 counter increment")
     if $options.third != nil then
       demand(refusal($call($options.third, $destination, "probe.poke", {}, {})), "T5 third origin")
@@ -120,7 +121,7 @@ fn pair($call, $source, $target, $mode, $options={})
     push($checks, "T7")
   end
   $forged = $call($source, $destination, "probe.whoami", {}, {broker_principal:"example",broker_account:"example"})
-  demand($forged.rc == 0 and allowed_caller($forged.body, $source, "query", nil), "T9 caller stamping")
+  demand($forged.rc == 0 and allowed_caller($forged.body, $source, "query", nil, $options.epoch), "T9 caller stamping")
   $sent = $call($source, $destination, "probe.notice", {}, {one_way:true})
   demand($sent.rc == 0, "T13 event send")
   -- The sender awaits a query on the same connection after emitting.

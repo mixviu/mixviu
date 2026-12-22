@@ -108,6 +108,7 @@ $before = {}
 $allowsets = {}
 $modes = {}
 $commits = {}
+$epochs = {}
 for $node in $nodes
   $before[$node.name] = citizens($node)
   $ring.demand(contains($before[$node.name], "probe"), "probe is missing on " .. $node.name)
@@ -119,6 +120,10 @@ for $node in $nodes
   end
   $modes[$node.name] = $status.body.remote_policy
   $commits[$status.body.git_sha] = true
+  $inventory = node_call($node,"noded","noded.inventory",{},{})
+  $ring.demand($inventory.rc == 0 and $inventory.body.posture == "verified" and $inventory.body.epoch > 0,
+    "verified inventory on " .. $node.name)
+  $epochs[$node.name] = $inventory.body.epoch
   $allowsets[$node.name] = $ring.operator(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o),$node,"allow.list",{})
 end
 $ring.demand(len(keys($commits)) == 1, "brokers have different builds")
@@ -131,7 +136,7 @@ for $source in $nodes
     if $source.name == $target.name then continue end
     $stem = $source.name .. "@" .. $target.name
     try
-      $opts = {audit:true}
+      $opts = {audit:true,epoch:$epochs[$source.name]}
       $third = filter($nodes, fn($n) = $n.name != $source.name and $n.name != $target.name and $n.role != "none")
       if len($third) > 0 then $opts.third = $third[0] end
       if $source.second_host != nil then $opts.second_account = merge($source, {host:$source.second_host}) end
