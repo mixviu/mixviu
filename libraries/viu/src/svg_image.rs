@@ -130,7 +130,7 @@ impl Svg {
             };
             let pixels = u64::from(decoded.size[0]) * u64::from(decoded.size[1]);
             if embedded_pixels
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                     n.checked_add(pixels).filter(|n| *n <= MAX_PIXELS)
                 })
                 .is_err()
@@ -166,7 +166,7 @@ impl Svg {
         resvg::render(&self.tree, scale, &mut pixmap.as_mut());
         // tiny-skia is premultiplied; image/raster textures use straight RGBA.
         let mut data = pixmap.take();
-        for p in data.as_chunks_mut::<4>().0 {
+        for p in data.chunks_exact_mut(4) {
             if p[3] > 0 {
                 for i in 0..3 {
                     p[i] = ((u32::from(p[i]) * 255 + u32::from(p[3]) / 2) / u32::from(p[3]))
