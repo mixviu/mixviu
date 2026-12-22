@@ -647,7 +647,9 @@ gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
         // and is what `PrivateKeyDer::from_pem_slice` expects.
         use std::fmt::Write as _;
         let b64 = Zeroizing::new(base64_encode(der));
-        let mut out = Zeroizing::new(String::with_capacity(b64.len() + b64.len().div_ceil(64) + 64));
+        let mut out = Zeroizing::new(String::with_capacity(
+            b64.len() + b64.len().div_ceil(64) + 64,
+        ));
         out.push_str("-----BEGIN PRIVATE KEY-----\n");
         for chunk in b64.as_bytes().chunks(64) {
             writeln!(out, "{}", std::str::from_utf8(chunk).unwrap()).unwrap();
