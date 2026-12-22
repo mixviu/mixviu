@@ -179,7 +179,7 @@ mod tests {
             domain: Domain::new(domain.to_string()),
             selector: selector.into(),
             algorithm: DkimAlgorithm::RsaSha256,
-            private_key_pem: mat.private_pem.into_bytes(),
+            private_key_pem: mat.private_pem.as_bytes().to_vec(),
             canonicalization: (Canon::Relaxed, Canon::Relaxed),
             headers_to_sign: vec![HeaderSpec::Single("From".into())],
             active_for_signing: true,
@@ -244,7 +244,7 @@ mod tests {
         let path = pem_path(key_root, domain, selector);
         std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
         std::fs::write(&path, mat.private_pem.as_bytes()).expect("write");
-        mat.private_pem.into_bytes()
+        mat.private_pem.as_bytes().to_vec()
     }
 
     // ---- Bucket D: merge cases ----

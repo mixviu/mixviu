@@ -98,6 +98,8 @@ impl MailAuthVerifier {
                 SpfParameters::mail_from(peer_ip, helo, host_identity, envelope_from),
             )
         };
+        // Production retains the shared Hickory resolver cache. The old SPF
+        // path used that cache and supplied no separate mail-auth cache.
         let future = self
             .auth()
             .verify_spf(Parameters::new(params).with_cache(cache));
@@ -204,8 +206,9 @@ impl Verifier for MailAuthVerifier {
         // 5. SPF
         let (spf_branch, spf_params) = self.run_spf(peer_ip, envelope_from, helo, &NoCache).await;
 
-        // 6. DMARC walks DNS to find policy and alignment. Use the same
-        //    SPF identity, including HELO for a null reverse-path.
+        // 6. DMARC walks DNS to find policy and alignment. Use the same SPF
+        //    identity, including HELO for a null reverse-path (RFC 7489 §4.1
+        //    and RFC 7208 §2.4).
         let dmarc_params = DmarcParameters::new(
             &parsed,
             &dkim_outputs,
@@ -312,6 +315,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn offline_dmarc_keeps_distinct_organisational_domains_unaligned() {
+        use crate::test_dns::OfflineDns;
+        use mail_auth::{DnsError, TxtRecord, dmarc::DmarcRecord, dns::TxtRecordParser};
+
+        let record = TxtRecord::Dmarc(Arc::new(
+            DmarcRecord::parse(b"v=DMARC1; p=reject; psd=n").unwrap(),
+        ));
+        let dns = OfflineDns {
+            records: [
+                ("_dmarc.tenant-a.example.org.".into(), record.clone()),
+                ("_dmarc.tenant-b.example.org.".into(), record),
+            ]
+            .into(),
+            fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(DnsError::InvalidRecordType))),
+        };
+        let raw = b"From: author@tenant-a.example.org\r\n\r\nhello\r\n";
+        let parsed = AuthenticatedMessage::parse(raw).unwrap();
+        let sender = "tenant-b.example.org";
+        let spf = SpfOutput::new(sender.to_string()).with_result(MaSpfResult::Pass);
+        let params = DmarcParameters::new(&parsed, &[], sender, &spf);
+        let output = MessageAuthenticator::new_cloudflare()
+            .unwrap()
+            .verify_dmarc(Parameters::new(params).with_cache(&dns))
+            .await;
+        // The former two-label alignment compared example.org on both legs.
+        assert_eq!(naive_org_domain(output.domain()), naive_org_domain(sender));
+        let mapped = map_dmarc(&output, "192.0.2.1".parse().unwrap(), "example.org".into());
+        assert!(matches!(mapped.outcome, DmarcOutcome::Fail { policy: DmarcPolicy::Reject, .. }));
+        assert!(!mapped.report_record.spf_aligned);
+    }
+
+    #[tokio::test]
     async fn offline_spf_identities_and_dmarc_subdomain_alignment() {
         use crate::resolver::ResolverChoice;
         use crate::test_dns::OfflineDns;
@@ -391,7 +426,7 @@ mod tests {
         ));
         assert!(matches!(
             map_dmarc(&output, ip, "example.org".into()).outcome,
-            DmarcOutcome::None
+            DmarcOutcome::TempError
         ));
 
         for raw in [

@@ -158,6 +158,8 @@ pub enum DmarcOutcome {
         policy: DmarcPolicy,
         alignment: Alignment,
     },
+    TempError,
+    PermError,
     None,
 }
 

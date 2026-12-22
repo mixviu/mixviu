@@ -171,8 +171,14 @@ fn walk_up(domain: &str) -> Vec<&str> {
 /// Returns `Error::KeyLoad` if the PEM doesn't parse, is SEC1 (EC keys
 /// aren't valid for DKIM), or has an unrecognised PKCS8 algorithm OID.
 pub fn detect_algorithm(pem: &[u8]) -> Result<DkimAlgorithm> {
-    let der = PrivateKeyDer::from_pem_slice(pem)
-        .map_err(|e| Error::KeyLoad(format!("PEM parse: {e}")))?;
+    let der = zeroize::Zeroizing::new(
+        PrivateKeyDer::from_pem_slice(pem)
+            .map_err(|e| Error::KeyLoad(format!("PEM parse: {e}")))?,
+    );
+    detect_der_algorithm(&der)
+}
+
+pub(crate) fn detect_der_algorithm(der: &PrivateKeyDer<'_>) -> Result<DkimAlgorithm> {
     match der {
         PrivateKeyDer::Pkcs1(_) => Ok(DkimAlgorithm::RsaSha256),
         PrivateKeyDer::Pkcs8(d) => extract_pkcs8_algorithm_oid(d.secret_pkcs8_der()),
@@ -237,10 +243,9 @@ fn extract_pkcs8_algorithm_oid(bytes: &[u8]) -> Result<DkimAlgorithm> {
     } else if oid_tlv.value == ED25519_OID {
         Ok(DkimAlgorithm::Ed25519Sha256)
     } else {
-        Err(Error::KeyLoad(format!(
-            "PKCS8 key: unrecognised algorithm OID ({:02x?}) — expected RSA or Ed25519",
-            oid_tlv.value
-        )))
+        Err(Error::KeyLoad(
+            "PKCS8 key: unrecognised algorithm OID (expected RSA or Ed25519)".into(),
+        ))
     }
 }
 
@@ -304,6 +309,9 @@ fn sign_with_config(cfg: &DkimSignerConfig, message: &[u8]) -> Result<Vec<u8>> {
                 .body_length(cfg.allow_body_length_tag)
                 .header_canonicalization(header_canon)
                 .body_canonicalization(body_canon);
+            // mail-auth 0.17.3 src/dkim/streaming.rs:286 calls the RSA
+            // signer in src/crypto/rust_crypto.rs:110. RSA 0.10.0
+            // src/private_key.rs:586 uses the OS RNG for blinding with getrandom.
             let mut stream = signer.sign_streaming();
             stream.write(message);
             stream
@@ -516,6 +524,9 @@ gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
             };
             assert_eq!(mapped.chain_validation, expected);
             if count < 2 {
+                // mail-auth 0.17.3 src/arc/seal.rs:129 and :134 both call
+                // src/crypto/rust_crypto.rs:110, which reaches the same blinded
+                // RSA 0.10.0 PrivateKey::sign as DKIM.
                 let set = sealer.seal(&parsed, &ar, &output).unwrap().to_header();
                 message = [set.as_bytes(), &message].concat();
             }

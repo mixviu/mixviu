@@ -177,20 +177,26 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
     // pick the relevant policy (sp vs p).
     let policy_evaluated = policy_published;
 
-    let outcome = match out.result() {
-        MaDmarcResult::Pass => DmarcOutcome::Pass,
-        MaDmarcResult::Fail(_) => DmarcOutcome::Fail {
+    // mail-auth 0.17.3 src/dmarc/output.rs:140 ranks Pass above every other
+    // result, so this passes exactly when the SPF or DKIM leg aligned.
+    // With a record and no aligned pass, retain maild's policy failure.
+    // Without a record, surface evaluation errors without applying policy.
+    let outcome = match (out.result(), out.record().is_some()) {
+        (MaDmarcResult::Pass, _) => DmarcOutcome::Pass,
+        (_, true) => DmarcOutcome::Fail {
             policy: policy_evaluated,
             alignment: Alignment::Relaxed,
         },
-        // The wire header reports the error. Apply no policy without a verdict.
-        MaDmarcResult::None | MaDmarcResult::TempError(_) | MaDmarcResult::PermError(_) => {
-            DmarcOutcome::None
-        }
+        (MaDmarcResult::TempError(_), false) => DmarcOutcome::TempError,
+        (MaDmarcResult::PermError(_), false) => DmarcOutcome::PermError,
+        (MaDmarcResult::None | MaDmarcResult::Fail(_), false) => DmarcOutcome::None,
     };
 
     let disposition = match (&outcome, policy_evaluated) {
-        (DmarcOutcome::Pass | DmarcOutcome::None, _) => DmarcDisposition::None,
+        (
+            DmarcOutcome::Pass | DmarcOutcome::None | DmarcOutcome::TempError | DmarcOutcome::PermError,
+            _,
+        ) => DmarcDisposition::None,
         (DmarcOutcome::Fail { .. }, DmarcPolicy::None) => DmarcDisposition::None,
         (DmarcOutcome::Fail { .. }, DmarcPolicy::Quarantine) => DmarcDisposition::Quarantine,
         (DmarcOutcome::Fail { .. }, DmarcPolicy::Reject) => DmarcDisposition::Reject,
@@ -244,11 +250,10 @@ pub(crate) fn map_arc(out: &ArcOutput<'_>, max_instances: u32) -> ArcResult {
 
 // ---- DMARC org-domain helper -------------------------------------
 
-/// Cheap org-domain extractor used for DMARC report grouping.
-/// Returns the rightmost two labels
-/// (e.g. `mail.example.co.uk` → `co.uk`, which is wrong for ccTLDs but
-/// correct for plain TLDs). Phase 1 ships this; Phase 2 swaps in a PSL
-/// implementation. Documented as a known limitation in the spec.
+/// Keep the existing two-label DMARC report grouping. Mail-auth discovers
+/// organisational domains for policy and alignment using DNS tree walks.
+/// Its output exposes the author domain, so report buckets can still group
+/// distinct organisations under a suffix such as `co.uk`.
 pub fn naive_org_domain(d: &str) -> &str {
     let bytes = d.as_bytes();
     let mut dots = 0;
@@ -269,6 +274,63 @@ pub fn naive_org_domain(d: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dmarc_aligned_pass_from_either_leg_wins_over_errors() {
+        let ip = "192.0.2.1".parse().unwrap();
+        let temporary = MaDmarcResult::TempError(mail_auth::Error::Dns(
+            mail_auth::DnsError::Resolver("offline".into()),
+        ));
+        let permanent = MaDmarcResult::PermError(mail_auth::Error::Dns(
+            mail_auth::DnsError::MultipleRecords,
+        ));
+        for (spf, dkim) in [
+            (MaDmarcResult::Pass, temporary),
+            (permanent, MaDmarcResult::Pass),
+            (MaDmarcResult::Pass, MaDmarcResult::Pass),
+        ] {
+            let out = DmarcOutput::default()
+                .with_spf_result(spf)
+                .with_dkim_result(dkim);
+            let mapped = map_dmarc(&out, ip, "example.org".into());
+            assert!(matches!(mapped.outcome, DmarcOutcome::Pass));
+        }
+    }
+
+    #[test]
+    fn dmarc_errors_preserve_disposition_and_distinguish_missing_policy() {
+        use mail_auth::{DnsError, dmarc::DmarcRecord, dns::TxtRecordParser};
+        use std::sync::Arc;
+
+        let ip = "192.0.2.1".parse().unwrap();
+        let record = Arc::new(DmarcRecord::parse(b"v=DMARC1; p=reject").unwrap());
+        for (error, temporary) in [
+            (
+                MaDmarcResult::TempError(mail_auth::Error::Dns(DnsError::Resolver("offline".into()))),
+                true,
+            ),
+            (
+                MaDmarcResult::PermError(mail_auth::Error::Dns(DnsError::MultipleRecords)),
+                false,
+            ),
+        ] {
+            let out = DmarcOutput::default().with_spf_result(error);
+            let missing = map_dmarc(&out, ip, "example.org".into());
+            assert!(matches!(
+                (missing.outcome, temporary),
+                (DmarcOutcome::TempError, true) | (DmarcOutcome::PermError, false)
+            ));
+            assert!(matches!(missing.report_record.disposition, DmarcDisposition::None));
+
+            let published = out.with_record(Arc::clone(&record)).with_policy(MaPolicy::Reject);
+            let mapped = map_dmarc(&published, ip, "example.org".into());
+            assert!(matches!(
+                mapped.outcome,
+                DmarcOutcome::Fail { policy: DmarcPolicy::Reject, .. }
+            ));
+            assert!(matches!(mapped.report_record.disposition, DmarcDisposition::Reject));
+        }
+    }
 
     #[test]
     fn collapse_pass_wins() {

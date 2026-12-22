@@ -47,6 +47,9 @@ datetime.workspace = true
 clap.workspace = true
 directories.workspace = true
 hex.workspace = true
+# Preserve the features mail-auth 0.11 supplied through its ring feature.
+# tls-ring provides TLS crypto, rustls-platform-verifier supplies platform trust,
+# and dnssec-ring compiles validation support. ResolverOpts leaves validation off.
 hickory-resolver = { workspace = true, features = ["tls-ring", "dnssec-ring", "rustls-platform-verifier"] }
 hmac.workspace = true
 hyper.workspace = true

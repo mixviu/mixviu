@@ -81,6 +81,8 @@ hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
 linkify = "0.10"
 mail-auth = { version = "=0.17.3", default-features = false, features = ["rust-crypto", "generate", "dns-hickory", "arc"] }
 mail-builder = "0.4"
+# Keep the vendored app parser's legacy charset decoding (encoding_rs), which
+# mail-auth 0.11 used to enable on this version through Cargo feature unification.
 mail-parser = { version = "=0.11.5", features = ["full_encoding"] }
 quick-xml = "0.41"
 regex = "1"

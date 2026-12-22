@@ -30,8 +30,10 @@ tokio.workspace = true
 serde.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
-rsa = { version = "0.10.0", features = ["pkcs1v15"] }
+# getrandom supplies the OS RNG for mail-auth's RSA signing calls.
+rsa = { version = "0.10.0", default-features = false, features = ["encoding", "getrandom", "pkcs1v15"] }
 base64.workspace = true
+zeroize.workspace = true
 bus = { workspace = true, features = ["native"], optional = true }
 
 [dev-dependencies]

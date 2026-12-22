@@ -1352,6 +1352,8 @@ fn legacy_dkim_sign(cfg: &super::SmtpConfig, data: &[u8]) -> Option<Vec<u8>> {
         .selector(selector)
         .headers(["From", "To", "Subject", "Date", "Message-ID"]);
 
+    // mail-auth 0.17.3 src/dkim/sign.rs:185 calls src/crypto/rust_crypto.rs:110.
+    // RSA 0.10.0 src/private_key.rs:586 uses the OS RNG for blinding with getrandom.
     match signer.sign(data) {
         Ok(signature) => {
             let header = signature.to_header();

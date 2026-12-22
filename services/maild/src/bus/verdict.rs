@@ -96,6 +96,8 @@ pub fn auth_summary(v: &VerifyResult) -> String {
     let dmarc = match v.dmarc.outcome {
         DmarcOutcome::Pass => "pass",
         DmarcOutcome::Fail { .. } => "fail",
+        DmarcOutcome::TempError => "temperror",
+        DmarcOutcome::PermError => "permerror",
         DmarcOutcome::None => "none",
     };
     format!("spf={spf} dkim={dkim} dmarc={dmarc}")

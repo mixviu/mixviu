@@ -1525,6 +1525,8 @@ fn filter_auth(
             match verify.dmarc.outcome {
                 DmarcOutcome::Pass => "pass",
                 DmarcOutcome::Fail { .. } => "fail",
+                DmarcOutcome::TempError => "temperror",
+                DmarcOutcome::PermError => "permerror",
                 DmarcOutcome::None => "none",
             }
             .into(),

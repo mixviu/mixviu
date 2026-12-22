@@ -50,7 +50,7 @@ tokio-sleep = []
 # feature-blind across optional-dep edges). `maild-auth::keygen`
 # keeps the in-process Rust API for daemons that already link it;
 # this builtin generates the same private key formats on its own.
-dkim = ["dep:mail-auth"]
+dkim = ["dep:mail-auth", "dep:zeroize"]
 # `ds_*` builtins — Datastar SSE event construction/serialization
 # (`ds_patch_elements` / `ds_patch_signals` / `ds_sse`), the pure half of
 # the Datastar SDK that belongs in the language (CapabilityClass::Pure).
@@ -193,6 +193,7 @@ url = { version = "2", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
 # `dkim` feature only — keygen path, using the same dependency as maild-auth.
 mail-auth = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 quick-xml = { version = "0.41.0", optional = true }
 mimedb = { workspace = true, optional = true }
 # `dns` feature only — see the feature comment above.

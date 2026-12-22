@@ -23,22 +23,33 @@ use crate::error::{Error, Result};
 use crate::types::DkimAlgorithm;
 use mail_auth::dkim::generate::DkimKeyPair;
 use rsa::{pkcs1::DecodeRsaPublicKey, pkcs8::EncodePublicKey};
+use zeroize::Zeroizing;
 
-/// What to generate. Bits for RSA must be ≥ 1024 — 2048 is the modern
-/// default; 1024 is still accepted for legacy interop but flagged by
-/// receivers as weak.
+/// Maild requires at least 1024 bits for RSA per RFC 8301 §3.2. Mail-auth
+/// 0.17.3's `generate_rsa` delegates to RSA without enforcing this DKIM floor.
+/// The default for new keys is 2048 bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySpec {
     Rsa { bits: usize },
     Ed25519,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DkimKeyMaterial {
     pub algorithm: DkimAlgorithm,
-    pub private_pem: String,
+    pub private_pem: Zeroizing<String>,
     pub public_b64: String,
     pub dns_txt_record: String,
+}
+
+impl std::fmt::Debug for DkimKeyMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DkimKeyMaterial")
+            .field("algorithm", &self.algorithm)
+            .field("public_b64", &self.public_b64)
+            .field("dns_txt_record", &self.dns_txt_record)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Generate a fresh keypair using mail-auth's RustCrypto backend.
@@ -50,10 +61,12 @@ pub fn generate(spec: KeySpec) -> Result<DkimKeyMaterial> {
                     "RSA key size {bits} is below the 1024-bit floor"
                 )));
             }
-            let pair = DkimKeyPair::generate_rsa(bits)
-                .map_err(|e| Error::KeyLoad(format!("RSA keygen: {e}")))?;
-            let private_pem = pem_encode("RSA PRIVATE KEY", pair.private_key());
-            let key = rsa::PublicKey::from_pkcs1_der(pair.public_key())
+            let (private, public) = DkimKeyPair::generate_rsa(bits)
+                .map_err(|_| Error::KeyLoad(format!("RSA key generation failed for {bits} bits")))?
+                .into_inner();
+            let private = Zeroizing::new(private);
+            let private_pem = pem_encode("RSA PRIVATE KEY", &private);
+            let key = rsa::PublicKey::from_pkcs1_der(&public)
                 .map_err(|e| Error::KeyLoad(format!("RSA public key: {e}")))?;
             let public = key
                 .to_public_key_der()
@@ -68,10 +81,12 @@ pub fn generate(spec: KeySpec) -> Result<DkimKeyMaterial> {
             })
         }
         KeySpec::Ed25519 => {
-            let pair = DkimKeyPair::generate_ed25519()
-                .map_err(|e| Error::KeyLoad(format!("Ed25519 keygen: {e}")))?;
-            let private_pem = pem_encode("PRIVATE KEY", pair.private_key());
-            let public_b64 = pair.encoded_public_key();
+            let (private, public) = DkimKeyPair::generate_ed25519()
+                .map_err(|_| Error::KeyLoad("Ed25519 key generation failed".into()))?
+                .into_inner();
+            let private = Zeroizing::new(private);
+            let private_pem = pem_encode("PRIVATE KEY", &private);
+            let public_b64 = base64_encode(&public);
             let dns_txt_record = format!("v=DKIM1; k=ed25519; p={public_b64}");
             Ok(DkimKeyMaterial {
                 algorithm: DkimAlgorithm::Ed25519Sha256,
@@ -87,25 +102,27 @@ pub fn generate(spec: KeySpec) -> Result<DkimKeyMaterial> {
 pub fn public_record(pem: &[u8]) -> Result<String> {
     use rsa::{pkcs1::DecodeRsaPrivateKey, pkcs8::DecodePrivateKey};
     use rustls_pki_types::{PrivateKeyDer, pem::PemObject};
-    let der = PrivateKeyDer::from_pem_slice(pem)
-        .map_err(|e| Error::KeyLoad(format!("private PEM: {e}")))?;
-    if crate::signer::detect_algorithm(pem)? == DkimAlgorithm::Ed25519Sha256 {
-        let PrivateKeyDer::Pkcs8(der) = der else {
+    let der = Zeroizing::new(
+        PrivateKeyDer::from_pem_slice(pem)
+            .map_err(|_| Error::KeyLoad("invalid private PEM".into()))?,
+    );
+    if crate::signer::detect_der_algorithm(&der)? == DkimAlgorithm::Ed25519Sha256 {
+        let PrivateKeyDer::Pkcs8(der) = &*der else {
             return Err(Error::KeyLoad("Ed25519 requires PKCS8".into()));
         };
         let key =
             mail_auth::crypto::Ed25519Key::from_pkcs8_maybe_unchecked_der(der.secret_pkcs8_der())
-                .map_err(|e| Error::KeyLoad(format!("Ed25519 private key: {e}")))?;
+                .map_err(|_| Error::KeyLoad("invalid Ed25519 private key".into()))?;
         return Ok(format!(
             "v=DKIM1; k=ed25519; p={}",
             base64_encode(&key.public_key())
         ));
     }
-    let key = match der {
+    let key = match &*der {
         PrivateKeyDer::Pkcs1(der) => rsa::PrivateKey::from_pkcs1_der(der.secret_pkcs1_der())
-            .map_err(|e| Error::KeyLoad(e.to_string()))?,
+            .map_err(|_| Error::KeyLoad("invalid PKCS1 RSA private key".into()))?,
         PrivateKeyDer::Pkcs8(der) => rsa::PrivateKey::from_pkcs8_der(der.secret_pkcs8_der())
-            .map_err(|e| Error::KeyLoad(e.to_string()))?,
+            .map_err(|_| Error::KeyLoad("invalid PKCS8 RSA private key".into()))?,
         _ => return Err(Error::KeyLoad("unsupported RSA private key".into())),
     };
     let public = key
@@ -159,10 +176,12 @@ pub fn record_matches(pem: &[u8], txt: &str) -> Result<bool> {
 /// `-----BEGIN <label>-----` content (e.g. `"RSA PRIVATE KEY"` for
 /// PKCS1, `"PRIVATE KEY"` for PKCS8). Matches OpenSSL's output so
 /// `rustls_pki_types::PrivateKeyDer::from_pem_slice` round-trips.
-fn pem_encode(label: &str, der: &[u8]) -> String {
+fn pem_encode(label: &str, der: &[u8]) -> Zeroizing<String> {
     use std::fmt::Write as _;
-    let b64 = base64_encode(der);
-    let mut out = String::with_capacity(b64.len() + 64);
+    let b64 = Zeroizing::new(base64_encode(der));
+    let mut out = Zeroizing::new(String::with_capacity(
+        b64.len() + b64.len().div_ceil(64) + label.len() * 2 + 32,
+    ));
     writeln!(out, "-----BEGIN {label}-----").unwrap();
     for chunk in b64.as_bytes().chunks(64) {
         out.push_str(std::str::from_utf8(chunk).unwrap());
@@ -237,8 +256,7 @@ pub(crate) mod tests {
         use rsa::{
             pkcs1::DecodeRsaPrivateKey,
             pkcs8::DecodePublicKey,
-            sha2::Sha256,
-            signature::{Signer as _, Verifier as _},
+            sha2::{Digest, Sha256},
         };
         use x509_parser::prelude::FromDer;
         let mat = generate(KeySpec::Rsa { bits: 2048 }).unwrap();
@@ -252,11 +270,13 @@ pub(crate) mod tests {
         );
         assert!(parsed.parsed().is_ok());
         let private = rsa::PrivateKey::from_pkcs1_pem(&mat.private_pem).unwrap();
-        let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new_unprefixed(private);
-        let signature = signer.sign(b"generated DKIM key round trip");
+        let digest = Sha256::digest(b"generated DKIM key round trip");
+        let signature = private
+            .sign(rsa::Pkcs1v15Sign::new_unprefixed(), &digest)
+            .unwrap();
         let public = rsa::PublicKey::from_public_key_der(&der).unwrap();
-        rsa::pkcs1v15::VerifyingKey::<Sha256>::new_unprefixed(public)
-            .verify(b"generated DKIM key round trip", &signature)
+        public
+            .verify(rsa::Pkcs1v15Sign::new_unprefixed(), &digest, &signature)
             .unwrap();
         assert!(record_matches(mat.private_pem.as_bytes(), &mat.dns_txt_record).unwrap());
         let wrong = generate(KeySpec::Rsa { bits: 2048 }).unwrap();
@@ -286,7 +306,7 @@ pub(crate) mod tests {
             domain: Domain::new("example.org"),
             selector: "k1".into(),
             algorithm: mat.algorithm,
-            private_key_pem: mat.private_pem.into_bytes(),
+            private_key_pem: mat.private_pem.as_bytes().to_vec(),
             canonicalization: (Canon::Relaxed, Canon::Relaxed),
             headers_to_sign: default_signed_headers(),
             active_for_signing: true,
@@ -324,7 +344,7 @@ pub(crate) mod tests {
             domain: Domain::new("example.org"),
             selector: "ed1".into(),
             algorithm: mat.algorithm,
-            private_key_pem: mat.private_pem.into_bytes(),
+            private_key_pem: mat.private_pem.as_bytes().to_vec(),
             canonicalization: (Canon::Relaxed, Canon::Relaxed),
             headers_to_sign: vec![
                 HeaderSpec::Oversign("From".into()),
@@ -351,6 +371,22 @@ pub(crate) mod tests {
             Error::KeyLoad(m) => assert!(m.contains("512"), "msg: {m}"),
             other => panic!("expected KeyLoad, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn private_key_errors_and_debug_omit_key_material() {
+        let marker = "private-key-test-marker";
+        let invalid_pem = pem_encode("RSA PRIVATE KEY", marker.as_bytes());
+        let err = public_record(invalid_pem.as_bytes()).unwrap_err().to_string();
+        assert!(err.contains("invalid PKCS1 RSA private key"));
+        assert!(!err.contains(marker));
+        assert!(!err.contains(&base64_encode(marker.as_bytes())));
+        assert!(!err.contains("BEGIN RSA PRIVATE KEY"));
+
+        let material = generate(KeySpec::Ed25519).unwrap();
+        let debug = format!("{material:?}");
+        assert!(!debug.contains(material.private_pem.lines().nth(1).unwrap()));
+        assert!(!debug.contains("BEGIN PRIVATE KEY"));
     }
 
     #[test]
