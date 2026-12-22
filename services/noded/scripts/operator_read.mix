@@ -53,15 +53,28 @@ if $operator_url != "" and not starts_with($operator_url, "unix:///") then
   raise("STATUS", "Broker operator reads need a local operator read over Unix")
 end
 UNIX_ONLY
-  $source = $guard .. "\n" .. $source
   $environment = {}
   if $node.socket != nil then
     $environment = {MIX_NODED_URL:"unix://" .. $node.socket, MIX_BUS_SOCKET:$node.socket}
   end
+  if $node.broker_account != nil then $environment.MIX_BROKER_ACCOUNT = $node.broker_account end
   if $node.session_env != nil then
-    $source = bound_source($source, $bindings)
+    $guard = <<SESSION_ONLY
+$operator_url = env("MIX_NODED_URL")
+if not starts_with($operator_url, "unix:///") or trim(slice($operator_url, len("unix:///"))) == "" then
+  raise("STATUS", "Expected MIX_NODED_URL with an absolute socket path for a local operator read over Unix")
+end
+if env("MIX_BUS_SOCKET") != "" then
+  raise("STATUS", "MIX_BUS_SOCKET must be unset")
+end
+if $operator_account != nil then export MIX_BROKER_ACCOUNT = $operator_account end
+export MIX_NODED_PIN_UNIX_URL = "1"
+SESSION_ONLY
+    $guard = bound_source($guard, {operator_account:$node.broker_account})
+    $source = $guard .. "\n" .. bound_source($source, $bindings)
     $wrapper = <<DESK_SESSION
 $result = run_argv(["systemd-run", "--user", "--wait", "--pipe", "--collect",
+  "--property=Environment=MIX_NODED_URL=",
   "--property=EnvironmentFile=" .. $session_env, "/opt/mix/bin/mix", "-"],
   {stdin:$session_source, timeout:$session_timeout})
 print(json_encode($result))
@@ -73,13 +86,16 @@ DESK_SESSION
     else
       $result = ssh_mix($node.host, $wrapper, {bindings:$session, timeout:$timeout + 5})
     end
-    if not $result.ok then return $result end
-    return json_parse(trim($result.stdout))
+    if $result.ok then $result = json_parse(trim($result.stdout)) end
+    if not $result.ok then
+      $result.stderr = "Inventory node " .. $node.name .. " session env " .. $node.session_env .. ": " .. trim($result.stderr)
+    end
+    return $result
   end
+  $source = $guard .. "\n" .. $source
   if $node.host != nil then
     return ssh_mix($node.host, $source, {env:$environment, bindings:$bindings, timeout:$timeout})
   end
-  if $node.broker_account != nil then $environment.MIX_BROKER_ACCOUNT = $node.broker_account end
   return run_argv([realpath("/proc/self/exe"), "-"],
     {stdin:bound_source($source, $bindings), env:$environment, timeout:$timeout})
 end

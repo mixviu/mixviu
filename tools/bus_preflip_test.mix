@@ -34,6 +34,12 @@ $empty.meta.delivery_identity_links = []
 $blocked = $check.flip_report($status, $check.identity_status($empty), $v2, [])
 assert_equal($blocked.ready, false)
 assert_equal($blocked.blocking_links, [{peer:"origin.example",reason:"configured peer has no advertised link"}])
+$no_peers = $status
+$no_peers.links = []
+$blocked = $check.flip_report($no_peers, $check.identity_status($info), $v2, [])
+assert_equal($blocked.ready, false)
+$blocked = $check.flip_report($no_peers, $check.identity_status($empty), $v2, [])
+assert_equal($blocked.ready, false)
 $partial = $status
 $partial.links = concat($partial.links, [{node:"elsewhere.example",configured:["ws-d2"],admitted:[]}])
 $blocked = $check.flip_report($partial, $check.identity_status($info), $v2, [])

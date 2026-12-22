@@ -727,6 +727,12 @@ impl MixBusHandler {
         // cross-node target — all of those are ordinary, and all of them
         // must keep working exactly as they did.
         let pid_pin = std::env::var_os("MIX_NODED_EXPECTED_SERVER_PID");
+        let pin_unix_url = std::env::var_os("MIX_NODED_PIN_UNIX_URL").is_some();
+        if pin_unix_url {
+            let url = std::env::var("MIX_NODED_URL").ok()?;
+            let (options, _) = Self::verified_options()?;
+            return Self::probe_pinned_unix(&url, pid_pin.as_deref(), options).await;
+        }
         match Self::verified_options() {
             Some((options, url)) => {
                 Self::probe_with_pin(&url, pid_pin.as_deref(), Some(options)).await
@@ -736,8 +742,22 @@ impl MixBusHandler {
         }
     }
 
-    /// One-shot authority query: the presence of a pin forbids every
-    /// anonymous TCP path, including when parsing or account lookup fails.
+    /// Operator reads can pin a verified connection to the explicit Unix URL.
+    async fn probe_pinned_unix(
+        url: &str,
+        pid_pin: Option<&std::ffi::OsStr>,
+        mut options: ::bus::native_client::UnixConnectOptions,
+    ) -> Option<std::sync::Arc<Lane>> {
+        let path = std::path::Path::new(url.strip_prefix("unix://")?);
+        if !path.is_absolute() || path == std::path::Path::new("/") {
+            return None;
+        }
+        options.endpoint = Some(path.to_owned());
+        options.endpoint_only = true;
+        Self::probe_with_pin(url, pid_pin, Some(options)).await
+    }
+
+    /// A PID or endpoint pin forbids anonymous fallback.
     async fn probe_with_pin(
         url: &str,
         pid_pin: Option<&std::ffi::OsStr>,
@@ -754,6 +774,9 @@ impl MixBusHandler {
             options.expected_server_pid = expected_server_pid;
             if let Some(connection) = Self::connect_verified_with(url, &options).await {
                 return Some(std::sync::Arc::new(Lane::Verified(connection)));
+            }
+            if options.endpoint_only {
+                return None;
             }
         }
         if pid_pin.is_some() {
@@ -3284,6 +3307,33 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_millis(500),
             "the absent-socket fallback took {elapsed:?}; it must not pay the connect timeout"
+        );
+    }
+
+    #[tokio::test]
+    async fn pinned_unix_url_ignores_other_socket_candidates() {
+        let directory = tempfile::tempdir().unwrap();
+        let other = directory.path().join("other.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&other).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut options =
+            ::bus::native_client::UnixConnectOptions::new(::bus::native_client::BrokerAccount {
+                // SAFETY: process credential reads have no preconditions.
+                uid: unsafe { libc::geteuid() },
+                gid: unsafe { libc::getegid() },
+            });
+        options.endpoint = Some(other.clone());
+        options.configured_endpoint = Some(other.clone());
+        options.default_endpoints = vec![other];
+        let url = format!("unix://{}/missing.sock", directory.path().display());
+
+        assert!(
+            MixBusHandler::probe_pinned_unix(&url, None, options)
+                .await
+                .is_none()
+        );
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
         );
     }
 
