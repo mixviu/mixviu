@@ -300,3 +300,41 @@ pub(super) fn caller(
         "allow": verdict.and_then(|verdict| verdict.allow.as_deref()),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_and_refusal_limits_cover_caller_and_peer() {
+        let mut budget = Budgets::default();
+        for _ in 0..CALLER_WORK {
+            assert!(budget.remaining("alpha", "alice", false));
+        }
+        assert!(!budget.remaining("alpha", "alice", false));
+        for _ in CALLER_WORK..PEER_WORK {
+            assert!(budget.remaining("alpha", "bob", false));
+        }
+        assert!(!budget.remaining("alpha", "carol", false));
+        assert!(budget.remaining("beta", "alice", false));
+        for account in ["alice", "bob", "carol", "dave"] {
+            for _ in 0..CALLER_REFUSALS {
+                assert!(budget.remaining("alpha", account, true));
+            }
+            assert!(!budget.remaining("alpha", account, true));
+        }
+        assert!(!budget.remaining("alpha", "eve", true));
+        budget.since -= Duration::from_secs(1);
+        assert!(budget.remaining("alpha", "alice", false));
+        assert!(budget.remaining("alpha", "alice", true));
+    }
+
+    #[test]
+    fn caller_handles_share_the_history_budget() {
+        let registry = HistoryRegistry::with_handle_cap(Default::default(), Default::default(), 1);
+        assert_eq!(registry.caller_handle("agent", "alpha", "first"), "agent-1");
+        assert_eq!(registry.caller_handle("agent", "alpha", "first"), "agent-1");
+        assert_eq!(registry.caller_handle("session", "alpha", "second"), "session-overflow");
+        assert!(registry.identity_map().is_empty());
+    }
+}

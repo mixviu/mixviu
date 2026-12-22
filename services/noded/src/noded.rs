@@ -780,13 +780,13 @@ async fn mesh_incoming_loop(
     state: AppState,
 ) {
     let AppState {
-        mesh: mesh_for_incoming,
-        authority: authority_for_mesh,
-        registry: registry_for_mesh,
-        observe: observe_for_mesh,
-        node_name: node_for_mesh,
+        mesh: ref mesh_for_incoming,
+        authority: ref authority_for_mesh,
+        registry: ref registry_for_mesh,
+        observe: ref observe_for_mesh,
+        node_name: ref node_for_mesh,
         frame_policy,
-        change_bus,
+        ref change_bus,
         ..
     } = state;
     while let Some(inbound) = mesh_incoming_rx.recv().await {
@@ -835,7 +835,7 @@ async fn mesh_incoming_loop(
         if !mesh_frame_allowed(
             &msg,
             authenticated_peer.as_deref().unwrap_or(""),
-            &node_for_mesh,
+            node_for_mesh,
             &peer_address,
             frame_policy,
         ) {

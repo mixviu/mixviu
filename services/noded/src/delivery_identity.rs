@@ -111,6 +111,14 @@ impl Default for AccountCache {
 
 impl AccountCache {
     pub(super) async fn resolve(&self, uid: u32) -> AssertedAccount {
+        self.resolve_with(uid, lookup_account).await
+    }
+
+    async fn resolve_with(
+        &self,
+        uid: u32,
+        lookup: impl FnOnce(u32) -> Result<String, &'static str> + Send + 'static,
+    ) -> AssertedAccount {
         let entry = {
             let mut entries = self.entries.lock().expect("account cache poisoned");
             entries.retain(|_, entry| {
@@ -134,7 +142,7 @@ impl AccountCache {
                     .expect("lookup semaphore");
                 let account = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    match lookup_account(uid) {
+                    match lookup(uid) {
                         Ok(name) => resolved_account(uid, &name),
                         Err(reason) => unresolved_account(uid, reason),
                     }
@@ -213,5 +221,26 @@ mod tests {
             assert!(!account.name_resolved);
         }
         assert!(resolved_account(42, "test_user-1").name_resolved);
+    }
+
+    #[tokio::test]
+    async fn stalled_nss_does_not_stall_runtime_or_other_cached_accounts() {
+        let cache = AccountCache::default();
+        assert_eq!(cache.resolve_with(42, |_| Ok("known".into())).await.name, "known");
+        let (entered, notice) = tokio::sync::oneshot::channel();
+        let (release, unblock) = std::sync::mpsc::channel();
+        let slow = cache.resolve_with(43, move |_| {
+            entered.send(()).unwrap();
+            unblock.recv_timeout(Duration::from_secs(2)).unwrap();
+            Ok("slow".into())
+        });
+        let cached = async {
+            notice.await.unwrap();
+            let hit = cache.resolve_with(42, |_| panic!("cached UID looked up again")).await;
+            release.send(()).unwrap();
+            assert_eq!(hit.name, "known");
+        };
+        let (resolved, ()) = tokio::join!(slow, cached);
+        assert_eq!(resolved.name, "slow");
     }
 }

@@ -137,6 +137,7 @@ impl HistoryRegistry {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
+            .filter(|(name, _)| !name.contains('/'))
             .map(|(name, handle)| (handle.clone(), name.clone()))
             .collect()
     }
