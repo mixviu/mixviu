@@ -114,7 +114,7 @@ async fn accepted_rotation_drops_exact_inbound_key_within_one_second() {
             transport: None,
             identity: state.peer_context.identity.clone(),
             claimed_source_node: "beta".into(),
-            delivery_identity: false,
+            delivery_identity: state.session_admission.delivery_identity.clone(),
             source_ip: "192.0.2.2".into(),
             tx,
             close: close.clone(),
