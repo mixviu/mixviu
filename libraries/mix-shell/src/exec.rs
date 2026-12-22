@@ -620,7 +620,10 @@ pub fn refuse_bash_keywords_in(
             if let Some(source) = source
                 && items.iter().any(|(_, piece)| has_mix_statement_head(piece))
                 && !items.iter().any(|(_, piece)| {
-                    matches!(piece.split_whitespace().next(), Some("fi" | "done" | "esac" | "do"))
+                    matches!(
+                        piece.split_whitespace().next(),
+                        Some("fi" | "done" | "esac" | "do")
+                    )
                 })
                 && let Err(error) = crate::shell::probe_parse_mix_result(source)
             {
