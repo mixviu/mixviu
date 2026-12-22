@@ -29,10 +29,10 @@ use axum::response::IntoResponse;
 use base64::Engine as _;
 use bus::native_session::{
     AgentMarker, AssertedAccount, AssertedSession, Assurance, BrokerPrincipal,
-    DELIVERY_IDENTITY_EXTENSION, DELIVERY_IDENTITY_VERSION, DeliveryAssurance, DeliveryIdentity,
-    DeliveryLink, HexBytes, MeshTransport, ORIGIN_ASSERTION_HEADER, OriginAssertion,
-    PRINCIPAL_HEADER, PeerIdentity, PrincipalVersion, TransportIdentity, stamp_principal,
-    strip_identity_headers, strip_principal,
+    DELIVERY_IDENTITY_ADVERTISEMENT, DELIVERY_IDENTITY_EXTENSION, DELIVERY_IDENTITY_VERSION,
+    DeliveryAssurance, DeliveryIdentity, DeliveryLink, HexBytes, MeshTransport,
+    ORIGIN_ASSERTION_HEADER, OriginAssertion, PRINCIPAL_HEADER, PeerIdentity, PrincipalVersion,
+    TransportIdentity, stamp_principal, strip_identity_headers, strip_principal,
 };
 use bus::wire::{BusMessage, BusTarget};
 use config::node::AdmissionMode;
@@ -62,6 +62,8 @@ pub(crate) mod history_projection;
 mod remote_gate;
 
 type FrameRefusalLogs = HashMap<(String, &'static str), mesh::DiagnosticLog>;
+const UNADVERTISED_ORIGIN: &str = "unadvertised-origin-assertion";
+const INVALID_ORIGIN: &str = "invalid-origin-assertion";
 static FRAME_REFUSALS: std::sync::LazyLock<std::sync::Mutex<FrameRefusalLogs>> =
     std::sync::LazyLock::new(Default::default);
 fn refusal_totals(mesh: &MeshPeers) -> serde_json::Value {
@@ -157,16 +159,35 @@ fn frame_refused_at(
             .record(now)
     };
     if let Some((count, total)) = count {
-        tracing::info!(
-            event = "frame.refused",
-            reason,
-            peer,
-            peer_address = address,
-            posture = admission_mode_str(posture),
-            count,
-            total,
-            "Inter-node frame refusals (coalesced)"
-        );
+        match reason {
+            UNADVERTISED_ORIGIN => tracing::warn!(
+                reason,
+                peer,
+                peer_address = address,
+                count,
+                total,
+                "Stripped origin assertion from an unadvertised link (coalesced)"
+            ),
+            INVALID_ORIGIN if posture == AdmissionMode::Observe => tracing::info!(
+                reason,
+                peer,
+                peer_address = address,
+                count,
+                total,
+                verdict = "would-refuse",
+                "Stripped invalid origin assertion in observe (coalesced)"
+            ),
+            _ => tracing::info!(
+                event = "frame.refused",
+                reason,
+                peer,
+                peer_address = address,
+                posture = admission_mode_str(posture),
+                count,
+                total,
+                "Inter-node frame refusals (coalesced)"
+            ),
+        }
     }
 }
 
@@ -653,6 +674,7 @@ struct GatedSession {
     /// The cryptographically-proven member name established at admission — the
     /// key re-checked against the new inventory snapshot on reload.
     claimed_source_node: String,
+    delivery_identity: bool,
     /// The peer's source address, for the §17 `admission.refused{reload:true}`
     /// correlator on teardown (the watcher has no per-session socket).
     source_ip: String,
@@ -675,6 +697,7 @@ struct SessionAdmission {
     /// `Some(claimed_source_node)` iff the most recent admit response verified
     /// would-admit; `None` otherwise (no/bad/mismatched proof).
     admitted_node: Option<String>,
+    delivery_identity: bool,
     /// The §17 detail of the most recent would-refuse response, so the gate can
     /// refuse with the real reason (e.g. `bad-credential-signature`) not a
     /// blanket `no-proof`.
@@ -691,11 +714,13 @@ impl SessionAdmission {
     fn apply(&mut self, outcome: AdmitOutcome) {
         self.response_seen = true;
         match outcome {
-            AdmitOutcome::Admit(node, _) => {
+            AdmitOutcome::Admit(node, _, delivery_identity) => {
                 self.admitted_node = Some(node);
+                self.delivery_identity = delivery_identity;
             }
             AdmitOutcome::Refuse(detail) => {
                 self.admitted_node = None;
+                self.delivery_identity = false;
                 self.last_detail = Some(detail);
             }
         }
@@ -706,7 +731,7 @@ impl SessionAdmission {
 /// [`process_admit_response`] and folded into [`SessionAdmission`].
 enum AdmitOutcome {
     /// would-admit: the proof verified for this (proven) member name.
-    Admit(String, bus::native_session::PeerIdentity),
+    Admit(String, bus::native_session::PeerIdentity, bool),
     /// would-refuse: the §17 detail of why.
     Refuse(&'static str),
 }
@@ -1419,6 +1444,8 @@ async fn serve(
     let mesh = Arc::new(MeshPeers::new(mesh_config, mesh_incoming_tx));
     mesh.set_legacy_transport(legacy);
     mesh.set_count_malformed_verdicts(remote_identity_mode != AdmissionMode::Off);
+    mesh.set_advertise_delivery_identity(remote_identity_mode != AdmissionMode::Off)
+        .await;
     if let Some(tls) = &tls {
         mesh.set_tls(tls.clone()).await;
     }
@@ -2307,7 +2334,13 @@ async fn process_admit_response(
     );
     Some(if verdict == "would-admit" {
         match identity {
-            Some(identity) => AdmitOutcome::Admit(proof.claimed_source_node, identity),
+            Some(identity) => AdmitOutcome::Admit(
+                proof.claimed_source_node,
+                identity,
+                state.remote_identity_mode != AdmissionMode::Off
+                    && body[DELIVERY_IDENTITY_ADVERTISEMENT].as_u64()
+                        == Some(u64::from(DELIVERY_IDENTITY_VERSION)),
+            ),
             None => AdmitOutcome::Refuse("no-current-d2-credential"),
         }
     } else {
@@ -2698,6 +2731,7 @@ async fn track_mesh_session(
             transport: state.peer_context.transport.clone(),
             identity: state.peer_context.identity.clone(),
             claimed_source_node: node.to_owned(),
+            delivery_identity: state.session_admission.delivery_identity,
             source_ip: address.to_owned(),
             tx: tx.clone(),
             close: close.clone(),
@@ -3071,6 +3105,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
     state.session_admission = match &transport {
         TransportIdentity::Mesh { admission, .. } => SessionAdmission {
             admitted_node: admission.admitted_node.clone(),
+            delivery_identity: false,
             last_detail: admission.last_detail,
             response_seen: admission.response_seen,
         },
@@ -3116,6 +3151,12 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 .with_header("from", &state.node_name)
                 .with_header("id", &issued.id);
             frame.body = issued.body;
+            if state.remote_identity_mode != AdmissionMode::Off {
+                let mut body: serde_json::Value =
+                    serde_json::from_str(&frame.body).expect("built admission challenge");
+                body[DELIVERY_IDENTITY_ADVERTISEMENT] = DELIVERY_IDENTITY_VERSION.into();
+                frame.body = body.to_string();
+            }
             let _ = tx.try_send(frame.to_wire());
             challenge_id = Some(issued.id);
         }
@@ -3188,8 +3229,24 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             && bus_msg.message_type() != Some("response")
         {
             match state.peer_context.mesh_peer() {
-                Some((peer, _)) => OriginAssertion::take(&mut bus_msg, &text, peer),
-                None => Ok(None),
+                Some((peer, _)) if state.session_admission.delivery_identity => {
+                    OriginAssertion::take(&mut bus_msg, &text, peer)
+                }
+                Some((peer, _))
+                    if bus_msg
+                        .headers
+                        .keys()
+                        .any(|key| key.eq_ignore_ascii_case(ORIGIN_ASSERTION_HEADER)) =>
+                {
+                    frame_refused(
+                        UNADVERTISED_ORIGIN,
+                        peer,
+                        &source_ip_str,
+                        state.remote_identity_mode,
+                    );
+                    Ok(None)
+                }
+                _ => Ok(None),
             }
         } else {
             Ok(None)
@@ -3255,16 +3312,19 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             Ok(assertion) => assertion,
             Err(_) => {
                 frame_refused(
-                    "invalid-origin-assertion",
+                    INVALID_ORIGIN,
                     state.peer_context.mesh_peer().map_or("", |(node, _)| node),
                     &source_ip_str,
-                    state.frame_policy,
+                    state.remote_identity_mode,
                 );
-                if !one_way_event && let Some(id) = bus_msg.get("id") {
-                    let reply = identity_refusal(id, "invalid_origin_assertion");
-                    let _ = tx.try_send(reply.to_wire());
+                if state.remote_identity_mode == AdmissionMode::Enforce {
+                    if !one_way_event && let Some(id) = bus_msg.get("id") {
+                        let reply = identity_refusal(id, "invalid_origin_assertion");
+                        let _ = tx.try_send(reply.to_wire());
+                    }
+                    continue;
                 }
-                continue;
+                None
             }
         };
         let response_class = if orphan_reply {
@@ -3433,7 +3493,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             .await;
             let observing = state.observe.is_active();
             let observed_outcome = if observing {
-                Some(if matches!(outcome, Some(AdmitOutcome::Admit(_, _))) {
+                Some(if matches!(outcome, Some(AdmitOutcome::Admit(..))) {
                     ObserveOutcome::BrokerHandled
                 } else {
                     ObserveOutcome::Rejected
@@ -3442,10 +3502,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 None
             };
             if let Some(outcome) = outcome {
-                if state.tls_peer.is_some() && !matches!(&outcome, AdmitOutcome::Admit(_, _)) {
+                if state.tls_peer.is_some() && !matches!(&outcome, AdmitOutcome::Admit(..)) {
                     break;
                 }
-                if let AdmitOutcome::Admit(_, identity) = &outcome {
+                if let AdmitOutcome::Admit(_, identity, _) = &outcome {
                     state.peer_context.identity = identity.clone();
                     if let Some(peer) = &state.tls_peer {
                         let Some((node, d2_key)) = state.peer_context.mesh_peer() else {
@@ -5351,14 +5411,11 @@ async fn operator_allow_command(
     if !identity_map_readable(connection) {
         return (Err("local_only"), None);
     }
-    if command == "noded.allow.list" {
-        return match &state.remote_gate {
-            Some(gate) => (Ok(serde_json::json!(gate.store.list())), None),
-            None => (Err("remote_policy_off"), None),
-        };
-    }
-    if state.remote_gate.is_none() {
+    let Some(gate) = &state.remote_gate else {
         return (Err("remote_policy_off"), None);
+    };
+    if command == "noded.allow.list" {
+        return (Ok(serde_json::json!(gate.store.list())), None);
     }
     if body.len() > 64 * 1024 {
         return (Err("invalid_allow"), None);
@@ -5391,7 +5448,10 @@ async fn operator_allow_command(
             let Ok(mut grant) = serde_json::from_str::<allows::Grant>(&body) else {
                 return (Err("invalid_grant"), None);
             };
-            if grant.account == "*" || !grant.valid() {
+            if let Err(error) = grant.validate_named_account() {
+                return (Err(error), None);
+            }
+            if !grant.valid() {
                 return (Err("invalid_grant"), None);
             }
             let authority = state.authority.load();
@@ -6766,6 +6826,46 @@ async fn handle_noded_command(
             meta.insert("pending_responses".into(), pending.into());
             meta.insert("pending_responder_closed".into(), responder_closed.into());
             meta.insert("refusal_totals".into(), refusal_totals(&state.mesh));
+            if state.remote_identity_mode != AdmissionMode::Off {
+                let mut links: Vec<_> = state
+                    .mesh
+                    .delivery_identity_links()
+                    .await
+                    .into_iter()
+                    .map(|(peer, advertised)| (peer, "outbound", advertised))
+                    .collect();
+                links.extend(state.live_sessions.read().await.values().map(|link| {
+                    (
+                        link.claimed_source_node.clone(),
+                        "inbound",
+                        link.delivery_identity,
+                    )
+                }));
+                links.sort();
+                meta.insert("delivery_identity_links".into(), serde_json::json!(
+                    links.into_iter().map(|(peer, direction, advertised)| {
+                        serde_json::json!({"peer": peer, "direction": direction, "advertised": advertised})
+                    }).collect::<Vec<_>>()
+                ));
+                let frames = FRAME_REFUSALS
+                    .lock()
+                    .expect("frame refusal counters poisoned");
+                let total = |reason| {
+                    frames
+                        .iter()
+                        .filter(|((_, key), _)| *key == reason)
+                        .map(|(_, log)| log.total())
+                        .sum::<u64>()
+                };
+                meta.insert(
+                    "unadvertised_origin_assertion_total".into(),
+                    total(UNADVERTISED_ORIGIN).into(),
+                );
+                meta.insert(
+                    "invalid-origin-assertion".into(),
+                    total(INVALID_ORIGIN).into(),
+                );
+            }
             meta.insert("tls_inbound".into(), state.tls_refusals.snapshot());
             meta.insert("tls_dial".into(), mesh::tls::DIAL_REFUSALS.snapshot());
             meta.insert("peers".into(), serde_json::Value::Array(state.authority.load().routes.peers().map(|peer| serde_json::json!({ "name": peer.name(), "selected_endpoint": peer.endpoint_info() })).collect()));
@@ -7760,10 +7860,15 @@ pub(crate) mod tests {
             .set_default();
         // Refresh callsites that parallel tests may have hit without a subscriber.
         tracing::callsite::rebuild_interest_cache();
+        let reasons = [
+            "test-reason-one",
+            super::UNADVERTISED_ORIGIN,
+            super::INVALID_ORIGIN,
+        ];
         {
             let mut logs = super::FRAME_REFUSALS.lock().unwrap();
             for peer in ["coalesce-alpha", "coalesce-beta"] {
-                for reason in ["test-reason-one", "test-reason-two"] {
+                for reason in reasons {
                     logs.remove(&(peer.to_owned(), reason));
                 }
             }
@@ -7771,7 +7876,7 @@ pub(crate) mod tests {
         let now = std::time::Instant::now();
         for second in 0..180 {
             for peer in ["coalesce-alpha", "coalesce-beta"] {
-                for reason in ["test-reason-one", "test-reason-two"] {
+                for reason in reasons {
                     super::frame_refused_at(
                         reason,
                         peer,
@@ -7784,9 +7889,9 @@ pub(crate) mod tests {
         }
         let logs = super::FRAME_REFUSALS.lock().unwrap();
         let text = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
-        assert_eq!(text.lines().count(), 12, "{text}");
+        assert_eq!(text.lines().count(), 18, "{text}");
         for peer in ["coalesce-alpha", "coalesce-beta"] {
-            for reason in ["test-reason-one", "test-reason-two"] {
+            for reason in reasons {
                 assert_eq!(logs[&(peer.to_owned(), reason)].total(), 180);
                 assert_eq!(
                     text.lines()
@@ -7796,6 +7901,15 @@ pub(crate) mod tests {
                 );
             }
         }
+        assert!(
+            text.lines()
+                .any(|line| { line.contains(super::UNADVERTISED_ORIGIN) && line.contains("WARN") })
+        );
+        assert!(
+            text.lines().any(|line| {
+                line.contains(super::INVALID_ORIGIN) && line.contains("would-refuse")
+            })
+        );
     }
     // The 2026-04-28 log-feedback regression below floods a service subscribed
     // to its own tap. Drops are deduped and warnings coalesced per call site.
@@ -8386,11 +8500,13 @@ pub(crate) mod tests {
         let none = SessionAdmission::default(); // no proof seen
         let proved = |n: &str| SessionAdmission {
             admitted_node: Some(n.to_string()),
+            delivery_identity: false,
             last_detail: None,
             response_seen: true,
         };
         let refused = |d: &'static str| SessionAdmission {
             admitted_node: None,
+            delivery_identity: false,
             last_detail: Some(d),
             response_seen: true,
         };
@@ -9599,6 +9715,46 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn non_operator_citizen_cannot_read_off_policy() {
+        use bus::native_session::{PeerContext, TransportIdentity};
+        let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
+        let connection = PeerContext {
+            transport: Some(TransportIdentity::LegacyTcp {
+                source_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+            }),
+            ..Default::default()
+        };
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut service = None;
+        for (command, rc) in [
+            ("noded.register", "0"),
+            ("noded.allow.grant", "10"),
+            ("noded.allow.revoke", "10"),
+            ("noded.allow.list", "10"),
+        ] {
+            let request = BusMessage::new()
+                .with_header("command", command)
+                .with_header("from", "citizen");
+            super::handle_noded_command(
+                &request,
+                &tx,
+                &state,
+                &mut service,
+                "anon-citizen",
+                &connection,
+                &mut super::ObserveOutcome::BrokerHandled,
+            )
+            .await;
+            let reply = bus::parse(&rx.recv().await.unwrap()).unwrap();
+            assert_eq!(reply.get("rc"), Some(rc), "{command}");
+            if rc == "10" {
+                let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+                assert_eq!(body["error"], "local_only", "{command}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn manifests_follow_honoured_registration_lifetime() {
         let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
         for (identity, honoured) in [("maild", true), ("example", false)] {
@@ -9630,6 +9786,12 @@ pub(crate) mod tests {
                 .await;
                 let response = bus::parse(&rx.recv().await.unwrap()).unwrap();
                 assert_eq!(response.get("rc"), Some(expected_rc));
+                if command == "noded.register" {
+                    let registry = state.registry.read().await;
+                    let manifest = &registry.get(identity).unwrap().commands;
+                    assert!(manifest.names.is_empty());
+                    assert!(manifest.permissions.is_empty());
+                }
                 let read = honoured
                     && command == "noded.commands.set"
                     && expected_rc == "0"
@@ -10809,6 +10971,7 @@ pub(crate) mod tests {
         state.admission_mode = AdmissionMode::Enforce;
         state.session_admission = super::SessionAdmission {
             admitted_node: Some("beta".into()),
+            delivery_identity: false,
             response_seen: true,
             last_detail: None,
         };

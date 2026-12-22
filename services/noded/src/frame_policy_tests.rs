@@ -114,6 +114,7 @@ async fn accepted_rotation_drops_exact_inbound_key_within_one_second() {
             transport: None,
             identity: state.peer_context.identity.clone(),
             claimed_source_node: "beta".into(),
+            delivery_identity: false,
             source_ip: "192.0.2.2".into(),
             tx,
             close: close.clone(),
@@ -312,7 +313,7 @@ async fn default_off_preserves_mesh_wire_and_history_bytes() {
 }
 
 #[tokio::test]
-async fn accepted_mesh_strips_client_headers_and_refuses_transit_assertion() {
+async fn accepted_mesh_strips_client_identity_headers() {
     use bus::native_session::{
         AgentMarker, AssertedAccount, HexBytes, ORIGIN_ASSERTION_HEADER, OriginAssertion,
     };
@@ -346,24 +347,13 @@ async fn accepted_mesh_strips_client_headers_and_refuses_transit_assertion() {
     let (mut sink, mut stream) = raw_connect(&url).await;
     raw_register(&mut sink, &mut stream, "bridge-beta").await;
     let base = BusMessage::new().with_header("from", "hostd.beta.bus");
-    let claim = OriginAssertion {
-        origin_node: "gamma".into(),
+    let direct = OriginAssertion {
+        origin_node: "beta".into(),
         broker_epoch: HexBytes([2; 16]),
         account: AssertedAccount { name: "fixture-account".into(), uid: 1000, name_resolved: true },
         session: None,
         agent: AgentMarker::Unclassified,
     };
-    let transit = base.clone()
-        .with_header("id", "transit")
-        .with_header("to", "hostd.beta.bus")
-        .with_header("command", "probe.echo")
-        .with_header(ORIGIN_ASSERTION_HEADER, &claim.encode().unwrap());
-    let refused = raw_call(&mut sink, &mut stream, transit, "transit").await;
-    assert_eq!(refused.rc(), Some(10));
-    assert_eq!(refused.get("error"), Some("invalid_origin_assertion"));
-
-    let mut direct = claim;
-    direct.origin_node = "beta".into();
     let event = base
         .with_header("to", "recipient")
         .with_header("command", "probe.event")
@@ -774,7 +764,7 @@ async fn dialled_request_goes_through_remote_policy_before_delivery() {
 }
 
 #[tokio::test]
-async fn dialled_mesh_replies_strip_forged_identity_count_bad_verdicts_and_check_source() {
+async fn unadvertised_mesh_replies_strip_identity_and_check_source() {
     for mode in [AdmissionMode::Observe, AdmissionMode::Enforce] {
         for from in ["noded", "hostd.gamma.bus", "hostd.beta.bus"] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -876,7 +866,7 @@ async fn dialled_mesh_replies_strip_forged_identity_count_bad_verdicts_and_check
                 assert_eq!(reply.get("request_id"), Some("correlation-probe"));
                 assert_identity_headers_absent(&reply);
             }
-            assert_eq!(mesh.malformed_verdict_total(), 1);
+            assert_eq!(mesh.malformed_verdict_total(), 0);
             let _ = stop.send(());
             server.await.unwrap();
             local.abort();

@@ -491,17 +491,20 @@ fn classify_registration_rejection(body: &str) -> RegistrationRejectionKind {
 #[derive(Default)]
 struct ManifestState {
     dirty: bool,
-    names: Vec<String>,
+    names: Option<Vec<String>>,
     entries: Option<Vec<crate::CommandManifestEntry>>,
     identity: Option<String>,
     generation: u64,
 }
 
 impl ManifestState {
-    fn body(&self) -> String {
+    fn body(&self) -> Option<String> {
         match &self.entries {
-            Some(entries) => serde_json::to_string(entries).expect("manifest serialises"),
-            None => serde_json::to_string(&self.names).expect("names serialise"),
+            Some(entries) => Some(serde_json::to_string(entries).expect("manifest serialises")),
+            None => self
+                .names
+                .as_ref()
+                .map(|names| serde_json::to_string(names).expect("names serialise")),
         }
     }
 }
@@ -552,17 +555,17 @@ impl ManifestPublisher {
         descriptors: &RwLock<Option<String>>,
         pending: Arc<StdMutex<PendingMap>>,
     ) -> Self {
-        let mut names: Vec<String> = descriptors
+        let names = descriptors
             .read()
             .expect("commands lock poisoned")
             .as_deref()
             .and_then(|body| serde_json::from_str::<Vec<crate::CommandDescriptor>>(body).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|command| command.name)
-            .collect();
-        names.sort();
-        names.dedup();
+            .map(|commands| {
+                let mut names: Vec<_> = commands.into_iter().map(|command| command.name).collect();
+                names.sort();
+                names.dedup();
+                names
+            });
         let state = Arc::new(StdMutex::new(ManifestState {
             names,
             ..Default::default()
@@ -586,7 +589,8 @@ impl ManifestPublisher {
                         retry_at = None;
                         let state = reader_state.lock().expect("manifest lock poisoned");
                         let Some(identity) = state.identity.clone().filter(|_| state.dirty) else { continue; };
-                        (state.generation, identity, state.body())
+                        let Some(body) = state.body() else { continue; };
+                        (state.generation, identity, body)
                     }
                 };
                 // Drop stale updates before contending for the socket.
@@ -665,10 +669,8 @@ impl ManifestPublisher {
     }
 
     fn enqueue(&self, state: &ManifestState) {
-        if let Some(identity) = &state.identity {
-            let _ = self
-                .tx
-                .send((state.generation, identity.clone(), state.body()));
+        if let (Some(identity), Some(body)) = (&state.identity, state.body()) {
+            let _ = self.tx.send((state.generation, identity.clone(), body));
         }
     }
 
@@ -680,17 +682,15 @@ impl ManifestPublisher {
         // Registration installs an empty broker manifest. Only publish an
         // authored declaration here, so an initial empty update cannot
         // overwrite a manifest the citizen publishes after registration.
-        if state.entries.is_some() || !state.names.is_empty() {
-            self.enqueue(&state);
-        }
+        self.enqueue(&state);
     }
 
     fn set_names(&self, mut names: Vec<String>) {
         names.sort();
         names.dedup();
         let mut state = self.state.lock().expect("manifest lock poisoned");
-        if state.names != names || state.entries.is_some() || state.dirty {
-            state.names = names;
+        if state.names.as_ref() != Some(&names) || state.entries.is_some() || state.dirty {
+            state.names = Some(names);
             state.entries = None;
             state.generation += 1;
             self.enqueue(&state);
@@ -740,7 +740,7 @@ impl NodedClient {
         if *commands == body
             && !self.manifest.as_ref().is_some_and(|m| {
                 let state = m.state.lock().expect("manifest lock poisoned");
-                state.dirty || state.entries.is_some() || state.names != names
+                state.dirty || state.entries.is_some() || state.names.as_ref() != Some(&names)
             })
         {
             return;
@@ -2651,7 +2651,7 @@ mod native_ingress_regression_tests {
         client.manifest = Some(ManifestPublisher {
             state: Arc::new(StdMutex::new(ManifestState {
                 dirty: true,
-                names: vec!["example.read".into()],
+                names: Some(vec!["example.read".into()]),
                 entries: None,
                 identity: Some("example".into()),
                 generation: 1,
@@ -2726,6 +2726,8 @@ mod native_ingress_regression_tests {
             received.try_recv().is_err(),
             "registration is already empty"
         );
+        publisher.set_names(vec![]);
+        assert_eq!(answer(&client, &mut received, "0").await, "[]");
         publisher.set_names(vec!["example.initial".into()]);
         assert_eq!(
             answer(&client, &mut received, "25").await,

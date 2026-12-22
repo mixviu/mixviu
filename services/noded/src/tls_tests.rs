@@ -171,6 +171,7 @@ async fn tls_brokers_with_policy(
         ));
         state.mesh.set_tls(tls.clone()).await;
         state.mesh.set_frame_enforce(true).await;
+        state.mesh.set_advertise_delivery_identity(policy.is_some()).await;
         super::reconcile_transport_authority(&state.mesh, &authority).await;
         state.authority.store(Arc::new(authority));
         state.tls = Some(tls.clone());
@@ -1014,7 +1015,7 @@ async fn tls_d2_binding_refuses_zero_relay_and_another_member() {
         )
         .await;
         assert_eq!(
-            matches!(outcome, Some(super::AdmitOutcome::Admit(_, _))),
+            matches!(outcome, Some(super::AdmitOutcome::Admit(..))),
             accepted
         );
         let snapshot = verifier.authority.load_full();
