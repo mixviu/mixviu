@@ -11,7 +11,9 @@ end
 print("screenshot: four valid capture shapes and nine refusals pass")
 $text={kind:"text",points:[{x:100,y:50}],size:20,text:"Hello"}
 $box=$c.anchored($text,1000).points
-if len($box)!=2 or not deep_eq($box[0],{x:100,y:50}) or $box[1].x<=100 or $box[1].x>=1000 or $box[1].y<75 then raise("ANCHOR","one-point text box: "..json_encode($box)) end
+if not deep_eq($box,[{x:100,y:50},{x:182,y:80}]) then raise("ANCHOR","one-point text box: "..json_encode($box)) end
+$two=$c.anchored(merge($text,{text:"Hello\nto you"}),1000).points
+if not deep_eq($two,[{x:100,y:50},{x:194.4,y:105}]) then raise("ANCHOR","two-line text box: "..json_encode($two)) end
 $edge=$c.anchored(merge($text,{text:repeat("wide ",80)}),1000).points
 if $edge[1].x!=1000 then raise("ANCHOR","long text must stop at the image edge: "..json_encode($edge)) end
 $past=$c.anchored(merge($text,{points:[{x:995,y:50}]}),1000).points
