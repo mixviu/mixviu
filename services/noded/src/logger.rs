@@ -31,6 +31,8 @@ use crate::log_props::{LogPropsSnapshot, LogStats};
 #[derive(serde::Deserialize)]
 struct ObserveEvent {
     #[serde(default)]
+    operator_fields: Option<serde_json::Value>,
+    #[serde(default)]
     registration_refusal: Option<crate::noded::RegistrationRefusal>,
     #[serde(default)]
     class: Option<String>,
@@ -114,6 +116,18 @@ fn history_root(directory: Option<std::ffi::OsString>) -> Result<std::path::Path
         }
         None => Ok(logging::default_log_dir("noded")),
     }
+}
+
+pub(crate) fn verify_private_history(node: &str) -> Result<()> {
+    anyhow::ensure!(
+        bus::wire::is_valid_label(node),
+        "invalid history node directory"
+    );
+    let path = history_root(std::env::var_os(paths::env::LOGS_DIRECTORY))?.join(node);
+    let dir = HistoryDir::open(&path)?;
+    // Uses the secure open/create path and refuses an existing loose inode.
+    dir.file("bus.jsonl", true)?;
+    Ok(())
 }
 
 async fn run_in(
@@ -940,6 +954,16 @@ impl History {
         }
         if let Some(len) = event.to_sub_len {
             row["to_sub_len"] = len.into();
+        }
+        if let Some(fields) = event.operator_fields {
+            row["privacy"] = "operator".into();
+            if let Some(caller) = fields.get("caller") {
+                row["caller"] = caller.clone();
+            }
+            if let Some(change) = fields.get("allow_change") {
+                row["kind"] = "allow_change".into();
+                row["allow_change"] = change.clone();
+            }
         }
         bytes += self.row(row, now)?;
         Ok(bytes)

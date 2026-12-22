@@ -67,11 +67,15 @@ impl Default for PrincipalVersions {
     }
 }
 
-/// An absent declaration preserves the existing registration default or the
-/// version set already negotiated by a successful registration.
+/// Off mode ignores the header. In active modes an absent declaration
+/// preserves the registration default or the versions already negotiated.
 pub(super) fn declared_versions(
+    mode: AdmissionMode,
     message: &BusMessage,
 ) -> Result<Option<PrincipalVersions>, &'static str> {
+    if mode == AdmissionMode::Off {
+        return Ok(None);
+    }
     let mut fields = message
         .headers
         .iter()
@@ -338,13 +342,15 @@ mod tests {
     #[test]
     fn configured_mode_requires_both_enforcement_interlocks() {
         use AdmissionMode::{Enforce, Observe, Off};
-        let mut config = NodedConfig::default();
-        config
-            .extra
-            .insert("remote_policy".into(), "enforce".into());
         for admission in [Off, Observe, Enforce] {
             for frame in [Off, Observe, Enforce] {
-                let mode = configured_mode(&config, admission, frame);
+                let source = serde_json::json!({"node":"alpha","wg_ip":"192.0.2.1","noded":{
+                    "admission": admission, "frame_policy": frame, "remote_policy": "enforce"
+                }});
+                let config: config::node::NodeConfig =
+                    config::from_conf_mix_str(&source.to_string()).unwrap();
+                let frame = super::super::frame_policy_config(&config.noded, None).unwrap();
+                let mode = configured_mode(&config.noded, config.noded.admission, frame);
                 if admission == Enforce && frame == Enforce {
                     assert_eq!(mode.unwrap(), Enforce);
                 } else {
