@@ -23,6 +23,7 @@ for $node in $nodes
 end
 mkdir($receipt, {parents:true})
 
+-- lint: ignore MIX-W2402
 $script = <<RING_CALL
 if $verb == "history" then
   $file = stat($history_path)
