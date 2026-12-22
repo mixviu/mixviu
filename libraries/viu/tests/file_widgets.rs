@@ -597,12 +597,19 @@ fn a_split_divider_keeps_the_pressed_point_under_the_pointer() {
                 modifiers: egui::Modifiers::NONE,
             },
         ]);
-        let (observed, _) = frame(vec![to(40.0)]);
-        assert_eq!(observed.len(), 1, "{axis}");
-        let ratio = observed[0].body["value"].as_f64().unwrap();
-        let room = across - 6.0;
-        let moved = ratio * room - (room * 0.5_f64).round();
-        assert!((moved - 40.0).abs() < 0.01, "{axis} moved {moved} points");
+        // The scene keeps its old ratio, as when an app is slow to answer.
+        for by in [40.0_f32, 60.0] {
+            let (observed, _) = frame(vec![to(by)]);
+            assert_eq!(observed.len(), 1, "{axis}");
+            let ratio = observed[0].body["value"].as_f64().unwrap();
+            let room = across - 6.0;
+            let moved = ratio * room - (room * 0.5_f64).round();
+            let wanted = f64::from(by);
+            assert!(
+                (moved - wanted).abs() < 0.01,
+                "{axis} moved {moved} points, not {wanted}"
+            );
+        }
     }
 }
 
