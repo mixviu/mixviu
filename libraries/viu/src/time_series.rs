@@ -279,7 +279,9 @@ mod adapter_tests {
             out.textures_delta.clear();
             shown.unwrap()
         };
-        let (plot, left) = frame(Vec::new(), true);
+        frame(Vec::new(), true);
+        // The y axis takes its width from the frame before, so let it settle.
+        let (plot, left) = frame(Vec::new(), false);
         assert!((left + 60.0).abs() < 1e-6);
         let start = plot.center();
         let to = |x: f32| egui::Event::PointerMoved(start + Vec2::new(x, 0.0));
