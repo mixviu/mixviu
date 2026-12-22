@@ -2009,7 +2009,8 @@ impl Host {
         }
     }
     fn native_shortcuts(&mut self, ctx: &egui::Context, list_focused: bool) {
-        if toolkit::menu::is_open(ctx) || toolkit::titlebar::window_menu_open(ctx, ctx.viewport_id())
+        if toolkit::menu::is_open(ctx)
+            || toolkit::titlebar::window_menu_open(ctx, ctx.viewport_id())
         {
             return;
         }
@@ -2031,7 +2032,9 @@ impl Host {
         for binding in bindings {
             if blocked
                 && !binding["text_scopes"].as_array().is_some_and(|scopes| {
-                    focused.as_deref().is_some_and(|id| scopes.iter().any(|v| v == id))
+                    focused
+                        .as_deref()
+                        .is_some_and(|id| scopes.iter().any(|v| v == id))
                 })
             {
                 continue;
@@ -2040,7 +2043,9 @@ impl Host {
                 continue;
             }
             if let (Some(chord), Some(id)) = (
-                binding["chord"].as_str().and_then(toolkit::keymap::parse_chord),
+                binding["chord"]
+                    .as_str()
+                    .and_then(toolkit::keymap::parse_chord),
                 binding["id"].as_str(),
             ) {
                 use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, Tab};
@@ -2165,7 +2170,8 @@ impl Host {
                 input_headers.insert("viu_input".into(), "bus".into());
             }
             self.dispatching_ui = true;
-            let list_focused = self.native_drive && crate::tree_table::begin_shortcut_frame(ui.ctx());
+            let list_focused =
+                self.native_drive && crate::tree_table::begin_shortcut_frame(ui.ctx());
             if list_focused {
                 self.native_shortcuts(ui.ctx(), true);
             }
@@ -4097,11 +4103,7 @@ mod tests {
             );
             let ctx = egui::Context::default();
             toolkit::install(&ctx, &toolkit::Theme::embedded());
-            let mut app = Self {
-                host,
-                ctx,
-                fixture,
-            };
+            let mut app = Self { host, ctx, fixture };
             app.settle();
             app.frame(vec![]);
             app.frame(vec![]);
@@ -4143,14 +4145,14 @@ mod tests {
             let pos = self.host.view.geometry[target].center();
             for pressed in [true, false] {
                 self.frame(vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ]);
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
             }
         }
 
@@ -4198,7 +4200,11 @@ mod tests {
                     .cursor
                     .char_range()
                     .unwrap();
-                assert_eq!((cursor.primary.index, cursor.secondary.index), (primary, secondary), "{key:?}");
+                assert_eq!(
+                    (cursor.primary.index.0, cursor.secondary.index.0),
+                    (primary, secondary),
+                    "{key:?}"
+                );
                 self.assert_selection(&["b"]);
             }
         }
@@ -4233,7 +4239,10 @@ mod tests {
         let focused = app.host.model["values"]["left-tree"]["focused_key"].clone();
         app.key(Key::A, Modifiers::COMMAND);
         app.assert_selection(&["a", "b", "c", "d"]);
-        assert_eq!(app.host.model["values"]["left-tree"]["focused_key"], focused);
+        assert_eq!(
+            app.host.model["values"]["left-tree"]["focused_key"],
+            focused
+        );
 
         app.click("right-tree.background");
         assert_eq!(app.host.model["values"]["right-tree"]["active"], true);
@@ -4247,7 +4256,11 @@ mod tests {
         let mut app = HostedApp::dopus();
         app.click("left-tree.row.1");
         app.click("left-location");
-        let end = app.host.model["values"]["left-location"].as_str().unwrap().chars().count();
+        let end = app.host.model["values"]["left-location"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count();
         app.assert_text_keys(end);
 
         app.click("left-tree.row.1");
@@ -4271,7 +4284,10 @@ mod tests {
             }
             app.assert_selection(&["a"]);
             assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
-            assert_eq!(app.host.model["values"]["left-tree"]["key"], app.fixture.path().join("left/a").to_str().unwrap());
+            assert_eq!(
+                app.host.model["values"]["left-tree"]["key"],
+                app.fixture.path().join("left/a").to_str().unwrap()
+            );
         }
     }
 
@@ -4305,7 +4321,10 @@ mod tests {
         app.frame(vec![]);
         app.frame(vec![]);
         app.click("traffic.key.1");
-        assert_eq!(app.host.model["table"]["initial"]["rows"][0]["selected"], true);
+        assert_eq!(
+            app.host.model["table"]["initial"]["rows"][0]["selected"],
+            true
+        );
         assert!(app.ctx.memory(|m| m.focused()).is_some());
         app.key(egui::Key::P, egui::Modifiers::COMMAND);
         let pause = app.host.model["shortcuts"]
