@@ -3017,7 +3017,7 @@ mod native_ingress_regression_tests {
             });
         });
         let state = client.manifest.as_ref().unwrap().state.lock().unwrap();
-        assert_eq!(state.names, ["example.last"]);
+        assert_eq!(state.names.as_deref().unwrap(), ["example.last"]);
         let descriptors: Vec<crate::CommandDescriptor> =
             serde_json::from_str(client.commands.read().unwrap().as_ref().unwrap()).unwrap();
         assert_eq!(descriptors[0].name, "example.last");
