@@ -4,18 +4,18 @@
   "files": [
     {
       "path": "mixart/welcome-ailien.avif",
-      "url": "https://github.com/mixviu/mixart/releases/download/welcome-ailien-alpha-2026-12-22/welcome-ailien.avif",
-      "bytes": 119656,
-      "sha256": "b659b825e45391db09117e45f2448dbe853ac6b0acc252c6470c2e14c42f9fe7",
+      "url": "https://github.com/mixviu/mixart/releases/download/welcome-ailien-alpha2-2026-12-22/welcome-ailien.avif",
+      "bytes": 104383,
+      "sha256": "594a9dbadc4ef39603076615013d7d0367ab573c008d99aa2f08a04ef4d72553",
       "licence": "CC0-1.0",
       "author": "MixViu contributors (mixart)",
       "source": "https://github.com/mixviu/mixart/tree/main/wallpapers/welcome-ailien"
     },
     {
       "path": "mixart/welcome-ailien.webm",
-      "url": "https://github.com/mixviu/mixart/releases/download/welcome-ailien-alpha-2026-12-22/welcome-ailien.webm",
-      "bytes": 422607,
-      "sha256": "8c94f77150e7a9879f0705c76bedbfbaf3d69f170e04f29fe99f60d08b94d311",
+      "url": "https://github.com/mixviu/mixart/releases/download/welcome-ailien-alpha2-2026-12-22/welcome-ailien.webm",
+      "bytes": 412530,
+      "sha256": "65447cf84516973804521e5d881d4787255a6f44383b71c751748983be7916d3",
       "licence": "CC0-1.0",
       "author": "MixViu contributors (mixart)",
       "source": "https://github.com/mixviu/mixart/tree/main/wallpapers/welcome-ailien"

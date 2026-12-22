@@ -135,5 +135,5 @@ The bundle pins the MixViu welcome still and loop by byte count and SHA-256 in
 
 | File | Bytes | Licence | Author | Source |
 |---|---:|---|---|---|
-| `mixart/welcome-ailien.avif` | 119656 | CC0-1.0 | MixViu contributors (mixart) | [Welcome wallpaper](https://github.com/mixviu/mixart/tree/main/wallpapers/welcome-ailien) |
-| `mixart/welcome-ailien.webm` | 422607 | CC0-1.0 | MixViu contributors (mixart) | [Welcome wallpaper](https://github.com/mixviu/mixart/tree/main/wallpapers/welcome-ailien) |
+| `mixart/welcome-ailien.avif` | 104383 | CC0-1.0 | MixViu contributors (mixart) | [Welcome wallpaper](https://github.com/mixviu/mixart/tree/main/wallpapers/welcome-ailien) |
+| `mixart/welcome-ailien.webm` | 412530 | CC0-1.0 | MixViu contributors (mixart) | [Welcome wallpaper](https://github.com/mixviu/mixart/tree/main/wallpapers/welcome-ailien) |
