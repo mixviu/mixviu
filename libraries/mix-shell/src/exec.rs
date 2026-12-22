@@ -2422,13 +2422,24 @@ mod refusal_tests {
     #[test]
     fn bash_lists_keep_their_keyword_refusal() {
         for (source, head_and_hint) in [
-            ("if [ -f x ]; then echo y; fi", "`if` is bash, not Mix — write `if EXPR then … end`"),
-            ("for i in a b; do echo $i; done", "`for` is bash, not Mix — write `for $i = 1 to N … end`"),
-            ("X=1 if [ -f x ]; then echo y; fi", "`if` is bash, not Mix — write `if EXPR then … end`"),
+            (
+                "if [ -f x ]; then echo y; fi",
+                "`if` is bash, not Mix — write `if EXPR then … end`",
+            ),
+            (
+                "for i in a b; do echo $i; done",
+                "`for` is bash, not Mix — write `for $i = 1 to N … end`",
+            ),
+            (
+                "X=1 if [ -f x ]; then echo y; fi",
+                "`if` is bash, not Mix — write `if EXPR then … end`",
+            ),
         ] {
             assert_eq!(
                 command_refusal(source),
-                format!("{head_and_hint}. The whole command list was refused; write the Mix form instead.")
+                format!(
+                    "{head_and_hint}. The whole command list was refused; write the Mix form instead."
+                )
             );
         }
     }
