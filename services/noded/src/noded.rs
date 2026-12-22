@@ -5172,7 +5172,7 @@ async fn emit_allow_change(state: &AppState, operation: &str, entry: &allows::En
         .with_operator_fields(Some(&fields)),
     );
     let (sink, _rx) = mpsc::channel(1);
-    if let Ok((_, _, notices)) = state
+    match state
         .broker
         .publish(
             remote_gate::ALLOW_CHANGED,
@@ -5183,7 +5183,8 @@ async fn emit_allow_change(state: &AppState, operation: &str, entry: &allows::En
         )
         .await
     {
-        dispatch_notifications(state, &notices).await;
+        Ok((_, _, notices)) => dispatch_notifications(state, &notices).await,
+        Err(error) => tracing::warn!(?error, operation, "Cannot publish remote allow change"),
     }
 }
 
@@ -5220,11 +5221,18 @@ async fn remote_allow_maintenance(state: AppState) {
         })
         .await;
         match result {
-            Ok(Ok(changes)) => {
-                for (operation, entry) in changes {
-                    emit_allow_change(&state, operation, &entry).await;
+            Ok(Ok(changes)) if !changes.is_empty() => {
+                let state = state.clone();
+                let notice = tokio::spawn(async move {
+                    for (operation, entry) in changes {
+                        emit_allow_change(&state, operation, &entry).await;
+                    }
+                });
+                if let Err(error) = notice.await {
+                    tracing::error!(%error, "Remote allow change notification task failed");
                 }
             }
+            Ok(Ok(_)) => {}
             Ok(Err(error)) => tracing::error!(%error, "Cannot maintain remote allows"),
             Err(error) => tracing::error!(%error, "Remote allow maintenance task failed"),
         }
