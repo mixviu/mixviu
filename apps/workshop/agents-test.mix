@@ -4,6 +4,8 @@ fn check($v,$why) if not $v then raise("AGENTS_TEST",$why) end end
 check($a.caller_session({broker_origin:"local",from:"mcp-s-ab12-1234"})=="ab12","local agent caller")
 check($a.caller_session({broker_origin:"mesh",broker_service:"mcp-s-ab12-1234",from:"mcp-s-ab12-1234"})==nil,"mesh name confers no session")
 check($a.caller_session({from:"mcp-s-ab12-1234"})==nil,"unattested name is anonymous")
+$out=$a.request($s,{command:"workshop.agents.new",args:{node:7},headers:{broker_origin:"mesh",broker_service:"mcp-s-ab12-1234"}})
+check($out.body.error_code=="ARGUMENT","unmarked mesh caller reaches argument validation")
 for $op in ["new","prompt","cancel","close","resume","set","answer"]
   $out=$a.request($s,{command:"workshop.agents."..$op,args:{},headers:{broker_origin:"local",from:"mcp-s-ab12-1234"}})
   check($out.rc==17 and $out.body.error_code=="USE_AGENT","self-bypass refused before any dispatch")

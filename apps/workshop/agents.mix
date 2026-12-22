@@ -177,7 +177,8 @@ fn request($s,$event)
   if not contains(["new","prompt","cancel","close","resume","set","answer"],$op) then return refused($s,10,"UNKNOWN_COMMAND","unknown Workshop command") end
   $caller=caller_session($event.headers)
   if $caller!=nil then return refused($s,17,"USE_AGENT","agent session "..$caller..": call agent.* directly, not through Workshop") end
-  if $event.headers.broker_origin=="mesh" and $event.caller.agent!=nil then
+  $identity=$event.caller ?? {}
+  if $event.headers.broker_origin=="mesh" and $identity.agent!=nil then
     return refused($s,17,"USE_AGENT","call agent.* directly, not through Workshop")
   end
   $selected=$s.agents.selected ?? {}; $default_session=nil
