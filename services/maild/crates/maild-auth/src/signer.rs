@@ -14,8 +14,9 @@
 
 use crate::error::{Error, Result};
 use crate::types::*;
-use mail_auth::common::crypto::{Ed25519Key, RsaKey, Sha256};
+use mail_auth::crypto::{Ed25519Key, RsaKey, Sha256};
 use mail_auth::dkim::{Canonicalization, DkimSigner};
+use mail_auth::headers::HeaderWriter;
 use rustls_pki_types::{PrivateKeyDer, pem::PemObject};
 use std::collections::HashMap;
 
@@ -170,8 +171,14 @@ fn walk_up(domain: &str) -> Vec<&str> {
 /// Returns `Error::KeyLoad` if the PEM doesn't parse, is SEC1 (EC keys
 /// aren't valid for DKIM), or has an unrecognised PKCS8 algorithm OID.
 pub fn detect_algorithm(pem: &[u8]) -> Result<DkimAlgorithm> {
-    let der = PrivateKeyDer::from_pem_slice(pem)
-        .map_err(|e| Error::KeyLoad(format!("PEM parse: {e}")))?;
+    let der = zeroize::Zeroizing::new(
+        PrivateKeyDer::from_pem_slice(pem)
+            .map_err(|e| Error::KeyLoad(format!("PEM parse: {e}")))?,
+    );
+    detect_der_algorithm(&der)
+}
+
+pub(crate) fn detect_der_algorithm(der: &PrivateKeyDer<'_>) -> Result<DkimAlgorithm> {
     match der {
         PrivateKeyDer::Pkcs1(_) => Ok(DkimAlgorithm::RsaSha256),
         PrivateKeyDer::Pkcs8(d) => extract_pkcs8_algorithm_oid(d.secret_pkcs8_der()),
@@ -236,10 +243,9 @@ fn extract_pkcs8_algorithm_oid(bytes: &[u8]) -> Result<DkimAlgorithm> {
     } else if oid_tlv.value == ED25519_OID {
         Ok(DkimAlgorithm::Ed25519Sha256)
     } else {
-        Err(Error::KeyLoad(format!(
-            "PKCS8 key: unrecognised algorithm OID ({:02x?}) — expected RSA or Ed25519",
-            oid_tlv.value
-        )))
+        Err(Error::KeyLoad(
+            "PKCS8 key: unrecognised algorithm OID (expected RSA or Ed25519)".into(),
+        ))
     }
 }
 
@@ -279,15 +285,8 @@ fn parse_tlv(input: &[u8]) -> Option<Tlv<'_>> {
 /// Sign `message` per `cfg`, returning the wire-format
 /// `DKIM-Signature: …\r\n` header bytes ready to prepend.
 ///
-/// Uses `DkimSigner::sign_streaming()` rather than `sign()` deliberately:
-/// mail-auth 0.7.5's non-streaming `sign()` hashes the body with the
-/// header canonicalization (`Canonicalization::canonicalize` at
-/// canonicalize.rs:319-320 calls `self.ch.canonical_body(...)`), so a
-/// mixed config like `(Simple, Relaxed)` writes `c=simple/relaxed` on the
-/// wire but computes `bh=` with the Simple body canon — every verifier
-/// rejects it. The streaming path (`streaming.rs:117, 184`) feeds
-/// `self.template.cb` into `BodyHasher::new`, which is what RFC 6376
-/// requires. Don't switch to `sign()` again until upstream is fixed.
+/// The streaming signer applies the configured header and body
+/// canonicalization separately.
 fn sign_with_config(cfg: &DkimSignerConfig, message: &[u8]) -> Result<Vec<u8>> {
     let header_canon = map_canon(cfg.canonicalization.0);
     let body_canon = map_canon(cfg.canonicalization.1);
@@ -310,6 +309,9 @@ fn sign_with_config(cfg: &DkimSignerConfig, message: &[u8]) -> Result<Vec<u8>> {
                 .body_length(cfg.allow_body_length_tag)
                 .header_canonicalization(header_canon)
                 .body_canonicalization(body_canon);
+            // mail-auth 0.17.3 src/dkim/streaming.rs:286 calls the RSA
+            // signer in src/crypto/rust_crypto.rs:110. RSA 0.10.0
+            // src/private_key.rs:586 uses the OS RNG for blinding with getrandom.
             let mut stream = signer.sign_streaming();
             stream.write(message);
             stream
@@ -345,7 +347,7 @@ fn sign_with_config(cfg: &DkimSignerConfig, message: &[u8]) -> Result<Vec<u8>> {
     };
 
     let mut buf = Vec::with_capacity(512);
-    signature.write(&mut buf, true);
+    signature.write_header(&mut buf);
     Ok(buf)
 }
 
@@ -371,6 +373,9 @@ fn expand_oversign(spec: &HeaderSpec) -> Vec<String> {
 mod tests {
 
     use super::*;
+    use crate::keygen::{public_record, tests::result_for_printed_record};
+    use mail_auth::{DkimResult, dkim::DkimError};
+    use zeroize::Zeroizing;
 
     // mail-auth's published RSA-2048 test key — fine to embed verbatim
     // (their test fixture, distributed under Apache-2.0/MIT). Keeping
@@ -414,12 +419,186 @@ Date: Tue, 19 May 2026 10:00:00 +1000\r\n\
 \r\n\
 hello world\r\n";
 
+    // The DNS record and ring-signed header use mail-auth's published RSA test key.
+    const RING_RSA_TXT: &str = include_str!("../tests/fixtures/ring-rsa-dkim.txt");
+
+    #[tokio::test]
+    async fn ring_ed25519_pkcs8_key_keeps_its_dns_record() {
+        // Public PKCS#8 v2 fixture from ring's ed25519_test_public_key_coverage.
+        let pem = b"-----BEGIN PRIVATE KEY-----\n\
+MFECAQEwBQYDK2VwBCIEIK3BpJ7oyV0+ISBYqk1FhL7ddzXR7+nKfGOiBQ658apJ\n\
+gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
+-----END PRIVATE KEY-----\n";
+        let txt = "v=DKIM1; k=ed25519; p=WAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=";
+        assert_eq!(public_record(pem).unwrap(), txt);
+        let mut cfg = rsa_cfg("example.org", "2026a", true);
+        cfg.algorithm = DkimAlgorithm::Ed25519Sha256;
+        cfg.private_key_pem = Zeroizing::new(pem.to_vec());
+        let signature = sign_with_config(&cfg, TEST_MESSAGE).unwrap();
+        let signed = [signature.as_slice(), TEST_MESSAGE].concat();
+        assert_eq!(
+            result_for_printed_record(txt, &signed).await,
+            DkimResult::Pass
+        );
+    }
+
+    #[tokio::test]
+    async fn ring_signature_and_new_signatures_verify_against_published_rsa_txt() {
+        let txt = RING_RSA_TXT.trim_end();
+        assert_eq!(public_record(RSA_TEST_PEM).unwrap(), txt);
+        let old_header =
+            include_str!("../tests/fixtures/ring-rsa-dkim.header").replace('\n', "\r\n");
+        let old_message = [old_header.as_bytes(), TEST_MESSAGE].concat();
+        assert_eq!(
+            result_for_printed_record(txt, &old_message).await,
+            DkimResult::Pass
+        );
+
+        // The same upstream test key re-encoded as PKCS#8.
+        let pkcs8_pem = include_bytes!("../tests/fixtures/ring-rsa-test-pkcs8.pem.txt");
+
+        let message = b"From: alice@example.org\r\nTo: bob@example.org\r\n\
+                        Subject: long\r\n\tfolded header\r\n\
+                        Content-Type: text/plain; charset=iso-8859-1\r\n\r\n\
+                        ol\xe9\r\n";
+        for pem in [RSA_TEST_PEM, pkcs8_pem.as_slice()] {
+            assert_eq!(public_record(pem).unwrap(), txt);
+            let mut cfg = rsa_cfg("example.org", "2026a", true);
+            cfg.private_key_pem = Zeroizing::new(pem.to_vec());
+            let header = sign_with_config(&cfg, message).unwrap();
+            let with_trailing_whitespace = [header.as_slice(), message, b" \t\r\n"].concat();
+            assert_eq!(
+                result_for_printed_record(txt, &with_trailing_whitespace).await,
+                DkimResult::Pass
+            );
+
+            let mut tampered = [header.as_slice(), message].concat();
+            let body_offset = tampered.len() - b"ol\xe9\r\n".len();
+            tampered[body_offset] = b'x';
+            assert_eq!(
+                result_for_printed_record(txt, &tampered).await,
+                DkimResult::Neutral(mail_auth::Error::Dkim(DkimError::BodyHashMismatch))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_dmarc_dkim_alignment_passes_with_spf_temperror() {
+        use crate::mapping::map_dmarc;
+        use crate::test_dns::OfflineDns;
+        use crate::types::DmarcOutcome;
+        use mail_auth::{
+            AuthenticatedMessage, MessageAuthenticator, Parameters, SpfOutput, SpfResult,
+            TxtRecord, dkim::DomainKey, dmarc::DmarcRecord, dmarc::verify::DmarcParameters,
+            dns::TxtRecordParser,
+        };
+        use std::sync::Arc;
+
+        let signature =
+            sign_with_config(&rsa_cfg("example.org", "2026a", true), TEST_MESSAGE).unwrap();
+        let signed = [signature.as_slice(), TEST_MESSAGE].concat();
+        let parsed = AuthenticatedMessage::parse(&signed).unwrap();
+        let dns = OfflineDns {
+            records: [
+                (
+                    "2026a._domainkey.example.org.".into(),
+                    TxtRecord::DomainKey(Arc::new(
+                        DomainKey::parse(RING_RSA_TXT.trim_end().as_bytes()).unwrap(),
+                    )),
+                ),
+                (
+                    "_dmarc.example.org.".into(),
+                    TxtRecord::Dmarc(Arc::new(
+                        DmarcRecord::parse(b"v=DMARC1; p=reject; psd=n").unwrap(),
+                    )),
+                ),
+            ]
+            .into(),
+            fallback: None,
+        };
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let signatures = auth
+            .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
+            .await;
+        let spf = SpfOutput::new("example.org".to_string()).with_result(SpfResult::TempError);
+        let params = DmarcParameters::new(&parsed, &signatures, "example.org", &spf);
+        let dmarc = auth
+            .verify_dmarc(Parameters::new(params).with_cache(&dns))
+            .await;
+        let mapped = map_dmarc(&dmarc, "192.0.2.1".parse().unwrap(), "example.org".into());
+        assert!(matches!(mapped.outcome, DmarcOutcome::Pass));
+        assert!(mapped.report_record.dkim_aligned);
+        assert!(!mapped.report_record.spf_aligned);
+    }
+
+    #[tokio::test]
+    async fn arc_chain_verifies_offline_and_rejects_a_changed_body() {
+        use crate::mapping::map_arc;
+        use crate::test_dns::OfflineDns;
+        use mail_auth::{
+            AuthenticatedMessage, AuthenticationResults, MessageAuthenticator, Parameters,
+            TxtRecord, arc::ArcSealer, dkim::DomainKey, dns::TxtRecordParser,
+        };
+        use std::sync::Arc;
+
+        let key =
+            RsaKey::<Sha256>::from_key_der(PrivateKeyDer::from_pem_slice(RSA_TEST_PEM).unwrap())
+                .unwrap();
+        let sealer = ArcSealer::from_key(key)
+            .domain("example.org")
+            .selector("2026a")
+            .headers(["From", "To", "Subject"]);
+        let dns = OfflineDns {
+            records: [(
+                "2026a._domainkey.example.org.".into(),
+                TxtRecord::DomainKey(Arc::new(
+                    DomainKey::parse(RING_RSA_TXT.trim_end().as_bytes()).unwrap(),
+                )),
+            )]
+            .into(),
+            fallback: None,
+        };
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let ar = AuthenticationResults::new("mail.example.org");
+        let mut message = TEST_MESSAGE.to_vec();
+        for count in 0..=2 {
+            let parsed = AuthenticatedMessage::parse(&message).unwrap();
+            let output = auth
+                .verify_arc(Parameters::new(&parsed).with_cache(&dns))
+                .await;
+            let mapped = map_arc(&output, 2);
+            assert_eq!(mapped.instance_count, count);
+            let expected = if count == 0 {
+                ArcChainValidation::None
+            } else {
+                ArcChainValidation::Pass
+            };
+            assert_eq!(mapped.chain_validation, expected);
+            if count < 2 {
+                // mail-auth 0.17.3 src/arc/seal.rs:129 and :134 both call
+                // src/crypto/rust_crypto.rs:110, which reaches the same blinded
+                // RSA 0.10.0 PrivateKey::sign as DKIM.
+                let set = sealer.seal(&parsed, &ar, &output).unwrap().to_header();
+                message = [set.as_bytes(), &message].concat();
+            }
+        }
+        message.extend_from_slice(b"changed\r\n");
+        let parsed = AuthenticatedMessage::parse(&message).unwrap();
+        let output = auth
+            .verify_arc(Parameters::new(&parsed).with_cache(&dns))
+            .await;
+        assert_eq!(
+            map_arc(&output, 2).chain_validation,
+            ArcChainValidation::Fail
+        );
+    }
+
     fn rsa_cfg(domain: &str, selector: &str, active: bool) -> DkimSignerConfig {
         DkimSignerConfig {
             domain: Domain::new(domain),
             selector: selector.into(),
             algorithm: DkimAlgorithm::RsaSha256,
-            private_key_pem: RSA_TEST_PEM.to_vec(),
+            private_key_pem: Zeroizing::new(RSA_TEST_PEM.to_vec()),
             canonicalization: (Canon::Relaxed, Canon::Relaxed),
             headers_to_sign: vec![
                 HeaderSpec::Oversign("From".into()),
@@ -432,17 +611,25 @@ hello world\r\n";
         }
     }
 
+    #[test]
+    fn signer_config_debug_redacts_private_key() {
+        let mut cfg = rsa_cfg("example.org", "2026a", true);
+        cfg.private_key_pem = Zeroizing::new(b"private-key-test-marker".to_vec());
+        let debug = format!("{cfg:?}");
+        assert!(debug.contains("private_key_pem: \"<redacted>\""));
+        assert!(!debug.contains("private-key-test-marker"));
+        assert!(!debug.contains(&format!("{:?}", cfg.private_key_pem.as_slice())));
+    }
+
     fn ed25519_cfg(domain: &str, selector: &str) -> DkimSignerConfig {
-        // Generate a fresh PKCS8 DER on each test invocation; ring's
-        // generate_pkcs8 returns the raw DER bytes which we wrap into
-        // a PEM envelope so the same PEM-loading path is exercised.
-        let pkcs8_der = Ed25519Key::generate_pkcs8().expect("generate_pkcs8");
+        // Wrap the generated PKCS#8 DER in PEM to exercise the key loader.
+        let pkcs8_der = Zeroizing::new(Ed25519Key::generate_pkcs8().expect("generate_pkcs8"));
         let pem = pkcs8_der_to_pem(&pkcs8_der);
         DkimSignerConfig {
             domain: Domain::new(domain),
             selector: selector.into(),
             algorithm: DkimAlgorithm::Ed25519Sha256,
-            private_key_pem: pem.into_bytes(),
+            private_key_pem: Zeroizing::new(pem.as_bytes().to_vec()),
             canonicalization: (Canon::Relaxed, Canon::Relaxed),
             headers_to_sign: vec![
                 HeaderSpec::Single("From".into()),
@@ -454,13 +641,16 @@ hello world\r\n";
         }
     }
 
-    fn pkcs8_der_to_pem(der: &[u8]) -> String {
+    fn pkcs8_der_to_pem(der: &[u8]) -> Zeroizing<String> {
         // Manual PEM encoder — `-----BEGIN PRIVATE KEY-----` is the
         // PKCS8 label. base64 with 64-char wrap matches OpenSSL output
         // and is what `PrivateKeyDer::from_pem_slice` expects.
         use std::fmt::Write as _;
-        let b64 = base64_encode(der);
-        let mut out = String::from("-----BEGIN PRIVATE KEY-----\n");
+        let b64 = Zeroizing::new(base64_encode(der));
+        let mut out = Zeroizing::new(String::with_capacity(
+            b64.len() + b64.len().div_ceil(64) + 64,
+        ));
+        out.push_str("-----BEGIN PRIVATE KEY-----\n");
         for chunk in b64.as_bytes().chunks(64) {
             writeln!(out, "{}", std::str::from_utf8(chunk).unwrap()).unwrap();
         }
@@ -725,7 +915,7 @@ trailing\r\n";
 
     #[test]
     fn detect_algorithm_ed25519_pkcs8() {
-        let pkcs8_der = Ed25519Key::generate_pkcs8().expect("generate_pkcs8");
+        let pkcs8_der = Zeroizing::new(Ed25519Key::generate_pkcs8().expect("generate_pkcs8"));
         let pem = pkcs8_der_to_pem(&pkcs8_der);
         let alg = detect_algorithm(pem.as_bytes()).expect("detect");
         assert_eq!(alg, DkimAlgorithm::Ed25519Sha256);

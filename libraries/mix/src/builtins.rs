@@ -31376,7 +31376,7 @@ mod sqlopen_mode_tests {
 // map ready to write to disk + paste into a DNS TXT record:
 //   {algorithm, private_pem, public_b64, dns_txt_record}
 //
-// Uses `rsa` and `mail-auth` directly rather than `maild-auth::keygen`
+// Uses `mail-auth` directly instead of `maild-auth::keygen`
 // to avoid a cargo dep cycle (mix-maild-auth ↔ mix via
 // optional mix-lib-client → mix-lib-config → mix
 // edges; cargo's cycle check is feature-blind across optional deps).
@@ -31385,9 +31385,8 @@ mod sqlopen_mode_tests {
 
 #[cfg(feature = "dkim")]
 fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
-    use getrandom::SysRng;
-    use mail_auth::common::crypto::Ed25519Key;
-    use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey};
+    use mail_auth::dkim::generate::DkimKeyPair;
+    use zeroize::Zeroizing;
 
     if args.is_empty() {
         return Err(MixError::RuntimeError {
@@ -31405,17 +31404,14 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
         "rsa" => {
             // Default 2048; second arg overrides. Cap at 4096 to keep
             // a single keygen well under a second; refuse < 1024 to
-            // match mix-maild-auth::keygen's floor (anything weaker
-            // is rejected by modern receivers anyway).
+            // enforce the DKIM floor from RFC 8301 §3.2. Mail-auth 0.17.3
+            // delegates to RSA without enforcing that floor.
             let bits = if args.len() >= 2 {
                 let n =
                     extract_number(&args[1], InputPolicy::StandardCoercion).ok_or_else(|| {
                         MixError::RuntimeError {
                             span: None,
-                            msg: format!(
-                                "dkim_keygen: rsa bits must be a number, got {:?}",
-                                args[1]
-                            ),
+                            msg: "dkim_keygen: rsa bits must be a number".into(),
                         }
                     })?;
                 // The domain gate filters entry; the pinned DKIM diagnostics
@@ -31439,30 +31435,25 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
             Spec::Rsa(bits)
         }
         "ed25519" => Spec::Ed25519,
-        other => {
+        _ => {
             return Err(MixError::RuntimeError {
                 span: None,
-                msg: format!(
-                    "dkim_keygen: unknown algorithm {other:?} (expected \"rsa\" or \"ed25519\")"
-                ),
+                msg: "dkim_keygen: unknown algorithm (expected \"rsa\" or \"ed25519\")".into(),
             });
         }
     };
 
     let (algorithm, private_pem, public_b64, dns_txt_record) = match spec {
         Spec::Rsa(bits) => {
-            let rsa_error = |e: &dyn std::fmt::Display| MixError::RuntimeError {
-                span: None,
-                msg: format!("dkim_keygen: rsa: {e}"),
-            };
-            let private = rsa::PrivateKey::new(&mut SysRng, bits).map_err(|e| rsa_error(&e))?;
-            let private_der = private.to_pkcs1_der().map_err(|e| rsa_error(&e))?;
-            let public_der = private
-                .as_public_key()
-                .to_pkcs1_der()
-                .map_err(|e| rsa_error(&e))?;
-            let pem = dkim_pem_encode("RSA PRIVATE KEY", private_der.as_bytes());
-            let pubb64 = dkim_base64_encode(public_der.as_bytes());
+            let (private, public) = DkimKeyPair::generate_rsa(bits)
+                .map_err(|_| MixError::RuntimeError {
+                    span: None,
+                    msg: format!("dkim_keygen: RSA key generation failed for {bits} bits"),
+                })?
+                .into_inner();
+            let private = Zeroizing::new(private);
+            let pem = dkim_pem_encode("RSA PRIVATE KEY", &private);
+            let pubb64 = dkim_base64_encode(&public);
             (
                 "rsa-sha256",
                 pem,
@@ -31471,14 +31462,15 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
             )
         }
         Spec::Ed25519 => {
-            let ed25519_error = |e| MixError::RuntimeError {
-                span: None,
-                msg: format!("dkim_keygen: ed25519: {e}"),
-            };
-            let private_der = Ed25519Key::generate_pkcs8().map_err(ed25519_error)?;
-            let key = Ed25519Key::from_pkcs8_der(&private_der).map_err(ed25519_error)?;
-            let pem = dkim_pem_encode("PRIVATE KEY", &private_der);
-            let pubb64 = dkim_base64_encode(&key.public_key());
+            let (private, public) = DkimKeyPair::generate_ed25519()
+                .map_err(|_| MixError::RuntimeError {
+                    span: None,
+                    msg: "dkim_keygen: Ed25519 key generation failed".into(),
+                })?
+                .into_inner();
+            let private = Zeroizing::new(private);
+            let pem = dkim_pem_encode("PRIVATE KEY", &private);
+            let pubb64 = dkim_base64_encode(&public);
             (
                 "ed25519-sha256",
                 pem,
@@ -31490,7 +31482,12 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
 
     let mut map = indexmap::IndexMap::new();
     map.insert("algorithm".into(), Value::String(algorithm.into()));
-    map.insert("private_pem".into(), Value::String(private_pem));
+    // The intermediate private DER, base64 and PEM buffers are wiped on drop.
+    // The caller owns the returned Mix string, which does not zeroise on drop.
+    map.insert(
+        "private_pem".into(),
+        Value::String(private_pem.as_str().to_owned()),
+    );
     map.insert("public_b64".into(), Value::String(public_b64));
     map.insert("dns_txt_record".into(), Value::String(dns_txt_record));
     Ok(Some(Value::map(map)))
@@ -31502,10 +31499,12 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
 /// stay byte-identical to `mix-maild-auth::keygen::pem_encode` so
 /// files produced here re-load via the same PEM decoder path.
 #[cfg(feature = "dkim")]
-fn dkim_pem_encode(label: &str, der: &[u8]) -> String {
+fn dkim_pem_encode(label: &str, der: &[u8]) -> zeroize::Zeroizing<String> {
     use std::fmt::Write as _;
-    let b64 = dkim_base64_encode(der);
-    let mut out = String::with_capacity(b64.len() + 64);
+    let b64 = zeroize::Zeroizing::new(dkim_base64_encode(der));
+    let mut out = zeroize::Zeroizing::new(String::with_capacity(
+        b64.len() + b64.len().div_ceil(64) + label.len() * 2 + 32,
+    ));
     writeln!(out, "-----BEGIN {label}-----").unwrap();
     for chunk in b64.as_bytes().chunks(64) {
         out.push_str(std::str::from_utf8(chunk).unwrap());
@@ -34841,6 +34840,20 @@ mod dkim_tests {
         let err = builtin_dkim_keygen(vec![Value::String("dsa".into())]).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("unknown algorithm"), "msg: {msg}");
+    }
+
+    #[test]
+    fn dkim_keygen_errors_do_not_echo_private_material() {
+        let private =
+            "-----BEGIN PRIVATE KEY-----\nprivate-key-test-marker\n-----END PRIVATE KEY-----";
+        for args in [
+            vec![Value::String(private.into())],
+            vec![Value::String("rsa".into()), Value::String(private.into())],
+        ] {
+            let msg = builtin_dkim_keygen(args).unwrap_err().to_string();
+            assert!(!msg.contains("private-key-test-marker"));
+            assert!(!msg.contains("BEGIN PRIVATE KEY"));
+        }
     }
 
     #[test]

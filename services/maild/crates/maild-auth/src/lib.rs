@@ -19,11 +19,14 @@
 
 pub mod ar_trim;
 pub mod auth_results;
+mod dkim_verify;
 pub mod error;
 pub mod keygen;
 pub mod mapping;
 pub mod resolver;
 pub mod signer;
+#[cfg(test)]
+mod test_dns;
 pub mod types;
 pub mod verifier;
 
