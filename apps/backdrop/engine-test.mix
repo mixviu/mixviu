@@ -39,4 +39,23 @@ check($state.fade==15 and $state.previous.images["/w/a.png"].handle=="a","advanc
 $native=$e.state($state,"backdrop",nil,[])
 check($native.slideshows[0].fading and $native.slideshows[0].current_path=="/w/c.png" and $native.slideshows[1].fading==false,"state projects per-output fades")
 check($p.model($state,15.1).values.root.handle=="c","renderer receives decoded handle")
+
+$state=$e.fresh()
+$shared="/w/shared.png"
+$start=$s.schedule(["/w/first.png",$shared],5,false,0)
+$fill={slideshow:{images:$start.files,interval_s:5}}
+$state.config={schema:1,default:$fill,outputs:{"DP-1":$fill}}
+$state.schedules={"":$start,"DP-1":$start}
+$state=$e.advance($state,["","DP-1"],{op:"timer"},5)
+$first=$state.pending.jobs[0];$second=$state.pending.jobs[1]
+check($first.path==$shared and $second.path==$shared and $e.cached_answer($state.pending,$first)==nil,"one decode supplies both advancing outputs")
+$state=$e.received($state,$state.pending.revision,{kind:"resolve",key:$first.key,path:$shared,schedule:$first.schedule,image:{handle:"shared"}})
+$cached=$e.cached_answer($state.pending,$second)
+check($cached.image.handle=="shared" and $cached.key==$second.key,"a pending decode satisfies the next resolve for the same path")
+$state=$e.received($state,$state.pending.revision,$cached)
+$state.pending.jobs=[];$state=$e.apply($state,5)
+check($state.display.default.image==$shared and $state.display.outputs["DP-1"].image==$shared,"both outputs use the shared result")
+$state.schedules[""]=$start
+$state=$e.advance($state,[""],{op:"timer"},10)
+check($e.cached_answer($state.pending,$state.pending.jobs[0]).image.handle=="shared","advance reuses an image that is already resident")
 print("backdrop engine: staging/refusal/supersession, decode-before-commit, independent advances, failed traversal and crossfade ownership pass")

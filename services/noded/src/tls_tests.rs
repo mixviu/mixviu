@@ -84,6 +84,16 @@ async fn tls_brokers() -> (
     Vec<PeerConfig>,
     Vec<tokio::task::JoinHandle<()>>,
 ) {
+    tls_brokers_with_policy(None).await
+}
+
+async fn tls_brokers_with_policy(
+    policy: Option<&std::path::Path>,
+) -> (
+    Vec<AppState>,
+    Vec<PeerConfig>,
+    Vec<tokio::task::JoinHandle<()>>,
+) {
     use base64::Engine as _;
     let mut listeners = Vec::new();
     let mut peers = Vec::new();
@@ -127,6 +137,11 @@ async fn tls_brokers() -> (
         let name = &peers[i].name;
         let mut state = reload_test_state(posture.clone(), peers.clone()).await;
         state.node_name = name.clone();
+        if let Some(root) = policy {
+            state.remote_identity_mode = AdmissionMode::Enforce;
+            let store = super::allows::Store::open(&root.join(name), &[], |_| None).unwrap();
+            state.remote_gate = Some(Arc::new(super::remote_gate::Gate::new(store, Default::default())));
+        }
         state.d2_seed = Some(mesh::seed::D2Seed::new([11 + i as u8; 32]));
         state.frame_policy = AdmissionMode::Enforce;
         let mut authority = crate::routing::RoutingAuthority::new(
@@ -156,6 +171,7 @@ async fn tls_brokers() -> (
         ));
         state.mesh.set_tls(tls.clone()).await;
         state.mesh.set_frame_enforce(true).await;
+        state.mesh.set_advertise_delivery_identity(policy.is_some()).await;
         super::reconcile_transport_authority(&state.mesh, &authority).await;
         state.authority.store(Arc::new(authority));
         state.tls = Some(tls.clone());
@@ -180,6 +196,58 @@ async fn tls_brokers() -> (
         states.push(state);
     }
     (states, peers, tasks)
+}
+
+#[tokio::test]
+async fn remote_allow_defaults_to_live_tls_transport() {
+    use bus::native_session::{AgentMarker, AssertedAccount, HexBytes, OriginAssertion, PeerContext, PeerIdentity};
+    let root = std::env::temp_dir().join(format!("noded-tls-allow-{:032x}", rand::random::<u128>()));
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let (states, peers, tasks) = tls_brokers_with_policy(Some(&root)).await;
+    let claim = OriginAssertion {
+        origin_node: "alpha".into(),
+        broker_epoch: HexBytes([2; 16]),
+        account: AssertedAccount { name: "fixture-account".into(), uid: 1000, name_resolved: true },
+        session: None,
+        agent: AgentMarker::Unclassified,
+    };
+    let message = BusMessage::new()
+        .with_header("command", "noded.info")
+        .with_header("to", "noded")
+        .with_header("from", "probe.alpha.bus")
+        .with_header("type", "request")
+        .with_header(bus::native_session::ORIGIN_ASSERTION_HEADER, &claim.encode().unwrap());
+    let call = || states[0].mesh.call_with_verdict(peers[1].clone(), message.clone());
+    let denied = call().await.unwrap();
+    assert_eq!(denied.message.rc(), Some(10));
+    assert_eq!(denied.verdict.unwrap().unwrap().decision, bus::native_session::RemoteDecision::Refused);
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let operator = PeerContext {
+        identity: PeerIdentity::UnixPeer { uid, pid: std::process::id() },
+        transport: Some(TransportIdentity::LocalUnix { uid, gid, peer_pid: std::process::id() }),
+        address: None,
+    };
+    let grant = serde_json::json!({
+        "node":"alpha","account":"fixture-account","service":"noded","commands":["noded.info"]
+    });
+    let mut wrong = grant.clone();
+    wrong["transport"] = "ws-d2".into();
+    assert!(super::operator_allow_command(&states[1], &operator, "noded.allow.grant", &wrong.to_string()).await.0.is_ok());
+    assert_eq!(call().await.unwrap().message.rc(), Some(10));
+    let saved = super::operator_allow_command(&states[1], &operator, "noded.allow.grant", &grant.to_string()).await.0.unwrap();
+    assert_eq!(saved["transport"],"tls");
+    let accepted = call().await.unwrap();
+    assert_eq!(accepted.message.rc(), Some(0));
+    assert_eq!(accepted.verdict.unwrap().unwrap().allow.as_deref(), saved["id"].as_str());
+    for task in tasks {
+        task.abort();
+    }
 }
 
 async fn tls_ping(state: &AppState, peer: &PeerConfig) {
@@ -928,7 +996,7 @@ async fn tls_d2_binding_refuses_zero_relay_and_another_member() {
         let challenge = BusMessage::new()
             .with_header("id", &issued.id)
             .with_body(&issued.body);
-        let wire = mesh::build_bound_admit_response(
+        let (wire, _) = mesh::build_bound_admit_response(
             &challenge,
             node,
             &Some(mesh::seed::D2Seed::new([seed; 32])),
@@ -936,6 +1004,7 @@ async fn tls_d2_binding_refuses_zero_relay_and_another_member() {
             "example.test",
             1,
             &binding,
+            false,
         )
         .unwrap();
         let outcome = super::process_admit_response(
@@ -947,7 +1016,7 @@ async fn tls_d2_binding_refuses_zero_relay_and_another_member() {
         )
         .await;
         assert_eq!(
-            matches!(outcome, Some(super::AdmitOutcome::Admit(_, _))),
+            matches!(outcome, Some(super::AdmitOutcome::Admit(..))),
             accepted
         );
         let snapshot = verifier.authority.load_full();

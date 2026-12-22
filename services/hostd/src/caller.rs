@@ -69,7 +69,7 @@ impl Origin {
     pub fn from_delivery(delivery: &bus::SupervisedDelivery) -> Self {
         let mut origin = Self::from_command(delivery.command());
         if let Self::LocalBus { uid, gid, .. } = &mut origin
-            && let Some(principal) = delivery.principal()
+            && let Some(principal) = delivery.caller().local()
             && matches!(
                 principal.assurance,
                 bus::native_session::Assurance::LocalUnix

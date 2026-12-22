@@ -7,6 +7,7 @@ use super::{ClientError, IncomingCommand};
 use crate::{
     BusMessage,
     native_client::{NativeIncomingReceiver, NodedClient},
+    native_session::CallerContext,
 };
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -32,7 +33,7 @@ impl ConnectionIncoming {
         &mut self,
     ) -> Option<(
         crate::native_client::BoundedIncomingEvent,
-        Option<crate::native_session::BrokerPrincipal>,
+        CallerContext,
         bool,
         bool,
     )> {
@@ -40,7 +41,7 @@ impl ConnectionIncoming {
             Self::Legacy(receiver) => receiver
                 .recv()
                 .await
-                .map(|event| (event, None, false, false)),
+                .map(|event| (event, CallerContext::Anonymous, false, false)),
             #[cfg(unix)]
             Self::Unix(receiver, command_due) => {
                 use crate::native_client::unix::{Delivery, VerifiedIncoming};
@@ -62,10 +63,10 @@ impl ConnectionIncoming {
                             // their own lane, so no marker can be skipped here.
                             debug_assert!(command.delivery() == Delivery::Command);
                             *command_due = false;
-                            let (command, principal) = command.into_parts();
+                            let (command, caller) = command.into_parts();
                             return Some((
                                 crate::native_client::BoundedIncomingEvent::Command(command),
-                                principal,
+                                caller,
                                 true,
                                 false,
                             ));
@@ -75,7 +76,7 @@ impl ConnectionIncoming {
                             *command_due = true;
                             return Some((
                                 crate::native_client::BoundedIncomingEvent::Overflow { dropped },
-                                None,
+                                CallerContext::Anonymous,
                                 true,
                                 false,
                             ));
@@ -84,7 +85,7 @@ impl ConnectionIncoming {
                             *command_due = true;
                             return Some((
                                 crate::native_client::BoundedIncomingEvent::Overflow { dropped: 1 },
-                                None,
+                                CallerContext::Anonymous,
                                 true,
                                 false,
                             ));
@@ -107,17 +108,21 @@ impl ConnectionIncoming {
                         *command_due = true;
                         return (
                             crate::native_client::BoundedIncomingEvent::Overflow { dropped: 1 },
-                            None,
+                            CallerContext::Anonymous,
                             true,
                             false,
                         );
                     }
                     let refuse = delivery.delivery() == Delivery::Refuse;
                     *command_due = refuse;
-                    let (command, principal) = delivery.into_parts();
+                    let (command, caller) = delivery.into_parts();
                     (
                         crate::native_client::BoundedIncomingEvent::Command(command),
-                        if refuse { None } else { principal },
+                        if refuse {
+                            CallerContext::Anonymous
+                        } else {
+                            caller
+                        },
                         true,
                         refuse,
                     )
@@ -141,8 +146,8 @@ pub(crate) struct ConnectionOptions {
 }
 
 impl Connection {
-    pub(crate) fn set_command_names(&self, names: Vec<String>) {
-        self.inner.set_command_names(names);
+    pub(crate) fn set_command_manifest(&self, entries: Vec<crate::CommandManifestEntry>) {
+        self.inner.set_command_manifest(entries);
     }
     pub async fn connect(name: &str, url: &str) -> Result<Self, ClientError> {
         Self::connect_with_options(name, url, &ConnectionOptions::default()).await

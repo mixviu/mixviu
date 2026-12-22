@@ -114,6 +114,7 @@ async fn accepted_rotation_drops_exact_inbound_key_within_one_second() {
             transport: None,
             identity: state.peer_context.identity.clone(),
             claimed_source_node: "beta".into(),
+            delivery_identity: state.session_admission.delivery_identity.clone(),
             source_ip: "192.0.2.2".into(),
             tx,
             close: close.clone(),
@@ -192,6 +193,182 @@ async fn next_mesh_frame(
             return bus_mod::parse(&text).unwrap();
         }
     }
+}
+
+fn with_forged_identity(message: BusMessage) -> BusMessage {
+    message
+        .with_header("Broker_Principal", "fixture-principal")
+        .with_header("BROKER_ACCOUNT", "fixture-account")
+        .with_header("Broker_Remote_Verdict", "fixture-verdict")
+}
+
+fn assert_identity_headers_absent(message: &BusMessage) {
+    let mut stripped = message.clone();
+    bus::native_session::strip_identity_headers(&mut stripped);
+    assert_eq!(stripped.headers, message.headers);
+}
+
+#[tokio::test]
+async fn default_off_preserves_mesh_wire_and_history_bytes() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (mut state, _incoming, _) = policy_mesh_state(listener.local_addr().unwrap()).await;
+    state.frame_policy = AdmissionMode::Enforce;
+    let config = config::node::NodedConfig::default();
+    assert_eq!(
+        super::delivery_identity::configured_mode(&config, AdmissionMode::Enforce, state.frame_policy).unwrap(),
+        AdmissionMode::Off,
+    );
+    assert!(state.identity_accounts.is_none());
+    state.observe.set_projector(super::history_projection::Projector {
+        registry: state.registry.clone(),
+        authority: state.authority.clone(),
+        node: state.node_name.clone(),
+    });
+    let (history, mut rows) = mpsc::channel(8);
+    state.observe.start_history(&history, None, r#"{"filter":{"directions":["mesh_out"]}}"#).unwrap();
+    rows.recv().await.unwrap();
+
+    let (stop, stopped) = oneshot::channel();
+    let (seen, received) = oneshot::channel();
+    let remote = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        socket.send(WsMessage::Ping(Vec::new().into())).await.unwrap();
+        prove_policy_peer(&mut socket).await;
+        assert_eq!(next_mesh_frame(&mut socket).await.command_name(), Some("noded.register"));
+        let wire = loop {
+            if let WsMessage::Text(wire) = socket.next().await.unwrap().unwrap() {
+                break wire;
+            }
+        };
+        seen.send(wire).unwrap();
+        let _ = stopped.await;
+    });
+
+    let root = std::env::temp_dir().join(format!("noded-identity-off-{:032x}", rand::random::<u128>()));
+    let (unix, guard) = crate::native_ingress::bind(&root.join("bus.sock")).await.unwrap();
+    let url = format!("unix://{}", guard.endpoint().display());
+    let app = axum::Router::new()
+        .route("/ws", axum::routing::get(super::unix_ws_handler))
+        .with_state(state.clone());
+    let local = tokio::spawn(async move {
+        let _guard = guard;
+        axum::serve(unix, app.into_make_service_with_connect_info::<crate::native_ingress::UnixPeer>())
+            .await.unwrap();
+    });
+    let (mut sink, _stream) = raw_connect(&url).await;
+    let event = BusMessage::new()
+        .with_header("to", "hostd.beta.bus")
+        .with_header("command", "probe.changed")
+        .with_header("type", "event")
+        .with_header("deadline", "9999999999999")
+        .with_header("request_id", "off-event")
+        .with_body("example");
+    sink.send(WsMessage::Text(event.to_wire().into())).await.unwrap();
+    let wire = tokio::time::timeout(Duration::from_secs(3), received).await.unwrap().unwrap();
+    let message = bus_mod::parse(&wire).unwrap();
+    // Main's canonical event at the observation boundary. Substitute the
+    // generated connection ID, then pin the complete pre-hop and hop envelopes.
+    let canonical = event
+        .with_header("broker_connection", message.get("broker_connection").unwrap())
+        .with_header("broker_protected", "true");
+    let legacy = canonical.clone()
+        .with_header("from", "noded.alpha.bus")
+        .with_header("hop_limit", "0");
+    assert_eq!(wire.as_str().as_bytes(), legacy.to_wire().as_bytes());
+
+    let normalise_history = |wire: String| {
+        let message = bus_mod::parse(&wire).unwrap();
+        let mut row: serde_json::Value = serde_json::from_str(&message.body).unwrap();
+        let fields = row.as_object_mut().unwrap();
+        fields.remove("seq");
+        fields.remove("ts");
+        serde_json::to_vec(&row).unwrap()
+    };
+    let actual = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            state.observe.drain_once();
+            if let Ok(row) = rows.try_recv() {
+                break normalise_history(row);
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    state.observe.for_class(super::TrafficClass::NativeSession).observe(
+        super::Observation::from_message(
+            super::ObserveDirection::MeshOut,
+            super::ObserveOutcome::Delivered,
+            &canonical,
+            &canonical.to_wire(),
+            None,
+        ).with_peer("beta"),
+    );
+    state.observe.drain_once();
+    assert_eq!(actual, normalise_history(rows.try_recv().unwrap()));
+    stop.send(()).unwrap();
+    remote.await.unwrap();
+    local.abort();
+    let _ = local.await;
+    std::fs::remove_dir(root).unwrap();
+}
+
+#[tokio::test]
+async fn accepted_mesh_strips_client_identity_headers() {
+    use bus::native_session::{
+        AgentMarker, AssertedAccount, HexBytes, ORIGIN_ASSERTION_HEADER, OriginAssertion,
+    };
+    let mut state = mesh_delivery_test_state().await;
+    state.frame_policy = AdmissionMode::Observe;
+    state.remote_identity_mode = AdmissionMode::Observe;
+    let transport = state.peer_context.transport.clone().unwrap();
+    let (target, mut delivered) = mpsc::channel(8);
+    state.registry.write().await.insert(
+        "recipient".into(),
+        super::ServiceEntry {
+            origin: super::Origin::Client,
+            commands: Default::default(),
+            tx: target,
+            info: Default::default(),
+            traffic_class: Default::default(),
+            protected_responses: Default::default(),
+        },
+    );
+    let app = axum::Router::new().route(
+        "/ws",
+        axum::routing::get(move |upgrade: axum::extract::ws::WebSocketUpgrade| {
+            let state = state.clone();
+            let transport = transport.clone();
+            async move { upgrade.on_upgrade(move |socket| super::handle_socket(socket, state, transport)) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut sink, mut stream) = raw_connect(&url).await;
+    raw_register(&mut sink, &mut stream, "bridge-beta").await;
+    let base = BusMessage::new().with_header("from", "hostd.beta.bus");
+    let direct = OriginAssertion {
+        origin_node: "beta".into(),
+        broker_epoch: HexBytes([2; 16]),
+        account: AssertedAccount { name: "fixture-account".into(), uid: 1000, name_resolved: true },
+        session: None,
+        agent: AgentMarker::Unclassified,
+    };
+    let event = base
+        .with_header("to", "recipient")
+        .with_header("command", "probe.event")
+        .with_header("type", "event")
+        .with_header(ORIGIN_ASSERTION_HEADER, &direct.encode().unwrap())
+        .with_header("Broker_Principal", "fixture-principal")
+        .with_header("Broker_Remote_Verdict", "fixture-verdict");
+    sink.send(WsMessage::Text(event.to_wire().into())).await.unwrap();
+    let wire = tokio::time::timeout(Duration::from_secs(2), delivered.recv())
+        .await.unwrap().unwrap();
+    let message = bus_mod::parse(&wire).unwrap();
+    assert_eq!(message.command_name(), Some("probe.event"));
+    assert_identity_headers_absent(&message);
+    assert!(delivered.try_recv().is_err());
+    server.abort();
 }
 
 async fn prove_policy_peer(socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) {
@@ -433,7 +610,7 @@ async fn activity_counts_client_ingress_and_skips_broker_events() {
 }
 
 #[tokio::test]
-async fn serve_mesh_receiver_policy_delivers_observe_and_drops_enforce() {
+async fn dialled_mesh_ingress_strips_forged_identity_from_events_and_keeps_frame_policy() {
     for mode in [
         AdmissionMode::Off,
         AdmissionMode::Observe,
@@ -489,11 +666,11 @@ async fn serve_mesh_receiver_policy_delivers_observe_and_drops_enforce() {
                 if from == "absent" {
                     bad.headers.remove("from");
                 }
-                let good = BusMessage::new()
+                let good = with_forged_identity(BusMessage::new()
                     .with_header("from", "hostd.beta.bus")
                     .with_header("to", "recipient.alpha.bus")
                     .with_header("marker", "good")
-                    .with_header("type", "event");
+                    .with_header("type", "event"));
                 let old_reply = BusMessage::new()
                     .with_header("from", "hostd.beta.bus")
                     .with_header("to", "recipient.alpha.bus")
@@ -520,13 +697,16 @@ async fn serve_mesh_receiver_policy_delivers_observe_and_drops_enforce() {
             let first = bus_mod::parse(&first).unwrap();
             if mode == AdmissionMode::Enforce || from.is_empty() {
                 assert_eq!(first.get("marker"), Some("good"));
+                assert_identity_headers_absent(&first);
             } else {
                 assert_eq!(first.get("marker"), Some("bad"));
                 let next = tokio::time::timeout(Duration::from_secs(2), received.recv())
                     .await
                     .unwrap()
                     .unwrap();
-                assert_eq!(bus_mod::parse(&next).unwrap().get("marker"), Some("good"));
+                let next = bus_mod::parse(&next).unwrap();
+                assert_eq!(next.get("marker"), Some("good"));
+                assert_identity_headers_absent(&next);
             }
             assert!(received.try_recv().is_err());
             let _ = stop.send(());
@@ -537,13 +717,62 @@ async fn serve_mesh_receiver_policy_delivers_observe_and_drops_enforce() {
 }
 
 #[tokio::test]
-async fn solicited_mesh_responses_check_source_before_client_delivery() {
+async fn dialled_request_goes_through_remote_policy_before_delivery() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for mode in [AdmissionMode::Observe, AdmissionMode::Enforce] {
+        let (mut state, incoming, peer) = policy_mesh_state(listener.local_addr().unwrap()).await;
+        state.frame_policy = AdmissionMode::Enforce;
+        state.remote_identity_mode = mode;
+        let directory = std::env::temp_dir().join(format!("noded-direct-gate-{:032x}", rand::random::<u128>()));
+        let store = super::allows::Store::open(&directory, &[], |_| None).unwrap();
+        state.remote_gate = Some(Arc::new(super::remote_gate::Gate::new(store, Default::default())));
+        let (target, mut received) = mpsc::channel(8);
+        state.registry.write().await.insert("recipient".into(), super::ServiceEntry {
+            origin: super::Origin::Client,
+            commands: Default::default(),
+            tx: target,
+            info: Default::default(),
+            traffic_class: Default::default(),
+            protected_responses: Default::default(),
+        });
+        let receiver = tokio::spawn(super::mesh_incoming_loop(incoming, state.clone()));
+        let driver = tokio::spawn(async move { state.mesh.send(peer, BusMessage::empty()).await.unwrap() });
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        socket.send(WsMessage::Ping(Vec::new().into())).await.unwrap();
+        prove_policy_peer(&mut socket).await;
+        assert_eq!(next_mesh_frame(&mut socket).await.command_name(), Some("noded.register"));
+        driver.await.unwrap();
+        let message = BusMessage::new()
+            .with_header("from", "hostd.beta.bus")
+            .with_header("to", "recipient.alpha.bus")
+            .with_header("type", "request")
+            .with_header("id", "direct")
+            .with_header("command", "probe.direct");
+        socket.send(WsMessage::Text(message.to_wire().into())).await.unwrap();
+        let delivery = tokio::time::timeout(Duration::from_millis(500), received.recv()).await;
+        match mode {
+            AdmissionMode::Observe => assert!(delivery.unwrap().is_some()),
+            AdmissionMode::Enforce => assert!(delivery.is_err()),
+            _ => unreachable!(),
+        }
+        drop(socket);
+        receiver.abort();
+        let _ = receiver.await;
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn unadvertised_mesh_replies_strip_identity_and_check_source() {
     for mode in [AdmissionMode::Observe, AdmissionMode::Enforce] {
         for from in ["noded", "hostd.gamma.bus", "hostd.beta.bus"] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let (mut state, _incoming, _peer) =
                 policy_mesh_state(listener.local_addr().unwrap()).await;
             state.frame_policy = mode;
+            let mesh = state.mesh.clone();
+            mesh.set_count_malformed_verdicts(true);
             let (stop, stopped) = oneshot::channel();
             let (answered, answer_sent) = oneshot::channel();
             let (event_seen, event_on_wire) = oneshot::channel();
@@ -566,11 +795,11 @@ async fn solicited_mesh_responses_check_source_before_client_delivery() {
                 event_seen.send(()).unwrap();
                 let request = next_mesh_frame(&mut socket).await;
                 assert_eq!(request.get("hop_limit"), Some("0"));
-                let response = BusMessage::new()
+                let response = with_forged_identity(BusMessage::new()
                     .with_header("type", "response")
                     .with_header("from", from)
                     .with_header("id", request.get("id").unwrap())
-                    .with_header("rc", "0");
+                    .with_header("rc", "0"));
                 socket
                     .send(WsMessage::Text(response.to_wire().into()))
                     .await
@@ -635,7 +864,9 @@ async fn solicited_mesh_responses_check_source_before_client_delivery() {
                 let reply = raw_call(&mut sink, &mut stream, request, "reply-probe").await;
                 assert_eq!(reply.rc(), Some(0));
                 assert_eq!(reply.get("request_id"), Some("correlation-probe"));
+                assert_identity_headers_absent(&reply);
             }
+            assert_eq!(mesh.malformed_verdict_total(), 0);
             let _ = stop.send(());
             server.await.unwrap();
             local.abort();

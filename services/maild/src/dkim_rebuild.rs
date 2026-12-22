@@ -35,6 +35,7 @@ use maild_auth::{
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 use crate::props::domains::{namespace_name, view};
 
@@ -46,12 +47,12 @@ pub fn pem_path(key_root: &Path, domain: &str, selector: &str) -> PathBuf {
 }
 
 /// Read the PEM for a single substrate-managed signer row.
-/// Returns `Ok(None)` if the file is absent and the caller should
-/// treat that as a soft skip (inactive selectors); the caller is
-/// responsible for promoting the missing-file case to a hard error
-/// for active selectors.
-pub fn read_pem_for(key_root: &Path, domain: &str, selector: &str) -> std::io::Result<Vec<u8>> {
-    std::fs::read(pem_path(key_root, domain, selector))
+pub fn read_pem_for(
+    key_root: &Path,
+    domain: &str,
+    selector: &str,
+) -> std::io::Result<Zeroizing<Vec<u8>>> {
+    std::fs::read(pem_path(key_root, domain, selector)).map(Zeroizing::new)
 }
 
 /// Rebuild the in-memory signer set from `baseline + substrate`.
@@ -105,7 +106,7 @@ pub async fn rebuild_signer_from_substrate(
         for sel in &v.dkim_selectors {
             let is_active = v.dkim_selector_active.as_deref() == Some(sel.as_str());
             let path = pem_path(key_root, &domain_str, sel);
-            let pem = match std::fs::read(&path) {
+            let pem = match read_pem_for(key_root, &domain_str, sel) {
                 Ok(b) => b,
                 Err(e) => {
                     if is_active {
@@ -179,7 +180,7 @@ mod tests {
             domain: Domain::new(domain.to_string()),
             selector: selector.into(),
             algorithm: DkimAlgorithm::RsaSha256,
-            private_key_pem: mat.private_pem.into_bytes(),
+            private_key_pem: Zeroizing::new(mat.private_pem.as_bytes().to_vec()),
             canonicalization: (Canon::Relaxed, Canon::Relaxed),
             headers_to_sign: vec![HeaderSpec::Single("From".into())],
             active_for_signing: true,
@@ -239,12 +240,11 @@ mod tests {
             .expect("set domain row");
     }
 
-    fn write_pem(key_root: &Path, domain: &str, selector: &str) -> Vec<u8> {
+    fn write_pem(key_root: &Path, domain: &str, selector: &str) {
         let mat = keygen::generate(keygen::KeySpec::Rsa { bits: 2048 }).expect("keygen");
         let path = pem_path(key_root, domain, selector);
         std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
         std::fs::write(&path, mat.private_pem.as_bytes()).expect("write");
-        mat.private_pem.into_bytes()
     }
 
     // ---- Bucket D: merge cases ----

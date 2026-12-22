@@ -102,9 +102,7 @@ fn dkim_eq(want: DkimMatch, got: DkimOutcome) -> bool {
 
 fn dmarc_eq(want: DmarcMatch, got: &DmarcOutcome) -> bool {
     matches!(
-        (want, got),
-        (DmarcMatch::Pass, DmarcOutcome::Pass)
-            | (DmarcMatch::Fail, DmarcOutcome::Fail { .. })
-            | (DmarcMatch::None, DmarcOutcome::None)
+        (want, got.verdict()),
+        (DmarcMatch::Pass, "pass") | (DmarcMatch::Fail, "fail") | (DmarcMatch::None, "none")
     )
 }

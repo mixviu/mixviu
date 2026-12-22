@@ -15,7 +15,7 @@ pub(crate) fn validate(row: &Value) -> Result<(), String> {
     if source.len() > 65536 || !row["model"].is_object() {
         return Err("fragment source/model budget".into());
     }
-    let doc = scene::parse(source).map_err(|e| format!("{e:?}"))?;
+    let doc = scene::parse(source).map_err(|e| scene::format_diagnostics(&e))?;
     // No recursive rich controls, external surfaces or executable imports.
     if doc.nodes.len() > 128
         || doc.nodes.values().any(|n| {

@@ -202,11 +202,12 @@ fn start($opts)
   $mesh = $dir .. "/etc/mesh.conf.mix"
   $export = $opts.export ?? true
   $before = _client_now()
+  $account = trim(run_argv_must(["id", "-un"]))
   for $attempt = 1 to 10
     $port = $opts.port ?? ($opts.ports ?? [])[$attempt - 1] ?? random(47000, 47999)
     $log = $dir .. "/noded-" .. to_string($attempt) .. ".log"
     write_file($conf, json_encode({node: $name, mesh: $name .. ".invalid", wg_ip: "127.0.0.1",
-      noded: {port: $port, admission: "off", unix_socket: $dir .. "/run/noded/bus.sock"}}))
+      noded: {port: $port, admission: "off", account: $account, unix_socket: $dir .. "/run/noded/bus.sock"}}))
     -- noded refuses to start ("Broker failed to start", nothing logged) without a
     -- mesh config it can read; an owned empty roster keeps it off every other mesh.
     write_file($mesh, json_encode({node_name: $name, peers: []}))

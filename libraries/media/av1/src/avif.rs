@@ -6,8 +6,115 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-use super::image::{ChannelLayout, Cicp, Metadata, SampleType, check_buffer, luma_weights};
-use super::{Image, MAX_PIXELS, MAX_SIDE, Result};
+#[cfg(not(panic = "unwind"))]
+compile_error!("AVIF decoding requires panic = \"unwind\" for decoder panic containment");
+
+// Adapted from craft-libs crates/image-codecs/src/format.rs @1076f1a27c8b07c367d4f53dac715e18b1a8203a
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+
+pub fn avif_brand(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.first_chunk::<12>().filter(|h| &h[4..8] == b"ftyp") else {
+        return false;
+    };
+    let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+    bytes[8..size.clamp(12, bytes.len())]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .any(|(i, brand)| i != 1 && matches!(brand, b"avif" | b"avis"))
+}
+
+pub const MAX_PIXELS: u64 = 7680 * 4320;
+pub const MAX_SIDE: u32 = 7680;
+pub const MAX_BYTES: usize = 256 * 1024 * 1024;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type ColourCheck<'a> = &'a dyn Fn(Cicp) -> Result<()>;
+
+/// ISO/IEC 23091-2 colour description of the reconstructed picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cicp {
+    pub primaries: u16,
+    pub transfer: u16,
+    pub matrix: u16,
+    pub full_range: bool,
+}
+
+impl Cicp {
+    pub fn is_hdr(self) -> bool {
+        matches!(self.transfer, 16 | 18)
+    }
+
+    /// Linearise HDR RGB samples relative to the 203 cd/m² reference white.
+    pub fn linear_rgb(self, rgb: [f32; 3]) -> [f32; 3] {
+        const WHITE: f32 = 203.0;
+        if self.transfer == 16 {
+            return rgb.map(|v| pq_eotf(v.clamp(0.0, 1.0)) * (10_000.0 / WHITE));
+        }
+        let scene = rgb.map(|v| hlg_inverse_oetf(v.clamp(0.0, 1.0)));
+        let [r, g, b] = luma_weights(self.primaries);
+        let gain = (r * scene[0] + g * scene[1] + b * scene[2])
+            .max(0.0)
+            .powf(0.2);
+        scene.map(|v| v * gain * (1000.0 / WHITE))
+    }
+}
+
+// Transfer functions adapted from craft-libs crates/color/src/lib.rs
+// at 1076f1a27c8b07c367d4f53dac715e18b1a8203a (MIT OR Apache-2.0).
+fn pq_eotf(e: f32) -> f32 {
+    let (m1, m2) = (0.159_301_76_f32, 78.84375_f32);
+    let (c1, c2, c3) = (0.835_937_5_f32, 18.851_563_f32, 18.6875_f32);
+    let p = e.max(0.0).powf(1.0 / m2);
+    ((p - c1).max(0.0) / (c2 - c3 * p)).powf(1.0 / m1)
+}
+
+fn hlg_inverse_oetf(e: f32) -> f32 {
+    let (a, b, c) = (0.178_832_77_f32, 0.284_668_92_f32, 0.559_910_7_f32);
+    if e <= 0.5 {
+        e * e / 3.0
+    } else {
+        (((e - c) / a).exp() + b) / 12.0
+    }
+}
+
+pub fn luma_weights(primaries: u16) -> [f32; 3] {
+    match primaries {
+        1 | 2 => [0.2126, 0.7152, 0.0722],
+        12 => [0.2290, 0.6917, 0.0793],
+        _ => [0.2627, 0.6780, 0.0593],
+    }
+}
+
+/// A primary AVIF image in RGB or RGBA order, with samples normalised
+/// to 0..=65535 and the container transforms already applied.
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub channels: usize,
+    pub samples: Vec<u16>,
+    pub depth: u8,
+    pub cicp: Cicp,
+    pub icc: Option<Vec<u8>>,
+    pub exif: Option<Vec<u8>>,
+    pub xmp: Option<String>,
+}
+
+fn check_buffer(width: u32, height: u32, channels: usize) -> Result<()> {
+    if width == 0
+        || height == 0
+        || width > MAX_SIDE
+        || height > MAX_SIDE
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
+        return Err("image dimensions exceed the 7680-side or 33-megapixel limit".into());
+    }
+    if width as usize * height as usize * channels * size_of::<u16>() > MAX_BYTES {
+        return Err("image exceeds the 256 MiB allocation limit".into());
+    }
+    Ok(())
+}
 
 /// Deepest box nesting followed (meta → iprp → ipco → property is 4).
 const MAX_DEPTH: u32 = 8;
@@ -611,21 +718,29 @@ struct Pic {
     cicp: Cicp,
 }
 
+#[cfg(test)]
+thread_local! {
+    static AV1_DECODE_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Decodes the image item, keeping subsampled planes until colour reconstruction.
 fn decode_av1(c: &Container, id: u32, max_pixels: u32) -> Result<Pic> {
     if c.item_type(id) != Some(*b"av01") {
         return Err(unsupported("an image tile is not an AV1 image"));
     }
     if let Some((w, h)) = c.ispe(id) {
-        check_buffer(w, h, ChannelLayout::Rgb, SampleType::U16)?;
+        check_buffer(w, h, 3)?;
     }
     let data = c.data(id)?;
     let config = c.av1_config(id);
+    #[cfg(test)]
+    AV1_DECODE_CALLS.with(|calls| calls.set(calls.get() + 1));
+    // Containment relies on panic = "unwind" in viu's release and release-fast profiles.
     let p = catch_unwind(AssertUnwindSafe(|| {
-        media_av1::decode_still(config, &data, MAX_SIDE, max_pixels)
+        crate::decode_still(config, &data, MAX_SIDE, max_pixels)
     }))
     .map_err(|_| bad("the AV1 decoder failed on this file"))??;
-    check_buffer(p.width, p.height, ChannelLayout::Rgb, SampleType::U16)?;
+    check_buffer(p.width, p.height, 3)?;
     Ok(Pic {
         w: p.width as usize,
         h: p.height as usize,
@@ -641,6 +756,28 @@ fn decode_av1(c: &Container, id: u32, max_pixels: u32) -> Result<Pic> {
             full_range: p.full_range,
         },
     })
+}
+
+fn check_item_colour(c: &Container, id: u32, check: ColourCheck<'_>) -> Result<()> {
+    if let Some(cicp) = c.nclx(id) {
+        return check(cicp);
+    }
+    let data = c.data(id)?;
+    catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+        for bytes in [c.av1_config(id), &data] {
+            crate::decoder::visit_sequence_headers(bytes, |seq| {
+                check(Cicp {
+                    primaries: seq.pri as u16,
+                    transfer: seq.trc as u16,
+                    matrix: seq.mtrx as u16,
+                    full_range: seq.color_range != 0,
+                })
+                .map_err(|e| crate::Error(e.to_string()))
+            })?;
+        }
+        Ok(())
+    }))
+    .map_err(|_| bad("the AV1 decoder failed on this file"))?
 }
 
 /// Kr, Kb of an H.273 matrix code point; `None` = identity (GBR).
@@ -736,9 +873,9 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn new(w: u32, h: u32, layout: ChannelLayout) -> Result<Self> {
-        check_buffer(w, h, layout, SampleType::U16)?;
-        let (w, h, ch) = (w as usize, h as usize, layout.channels());
+    fn new(w: u32, h: u32, ch: usize) -> Result<Self> {
+        check_buffer(w, h, ch)?;
+        let (w, h) = (w as usize, h as usize);
         let len = w
             .checked_mul(h)
             .and_then(|n| n.checked_mul(ch))
@@ -805,9 +942,11 @@ fn render(
     id: u32,
     canvas: &mut Canvas,
     put: &mut dyn FnMut(&mut Canvas, &Pic, usize, usize) -> Result<()>,
+    colour_check: Option<ColourCheck<'_>>,
+    max_pixels: u32,
 ) -> Result<(u8, Cicp)> {
     if c.item_type(id) != Some(*b"grid") {
-        let mut p = decode_av1(c, id, MAX_PIXELS as u32)?;
+        let mut p = decode_av1(c, id, max_pixels)?;
         p.cicp = c.nclx(id).unwrap_or(p.cicp);
         if (p.w, p.h) != (canvas.w, canvas.h) {
             return Err(bad("the AV1 picture's size differs from its item's"));
@@ -840,7 +979,7 @@ fn render(
         }
     }
     let (tile_w, tile_h) = item_size(c, tiles[0])?;
-    check_buffer(tile_w, tile_h, ChannelLayout::Rgb, SampleType::U16)?;
+    check_buffer(tile_w, tile_h, 3)?;
     let (tw, th) = (tile_w as usize, tile_h as usize);
     let (rows, cols) = (rows as usize, cols as usize);
     if tw * cols < canvas.w || th * rows < canvas.h {
@@ -852,6 +991,9 @@ fn render(
         ));
     }
     let tile_pixels = u64::from(tile_w) * u64::from(tile_h);
+    if tile_pixels > u64::from(max_pixels) {
+        return Err(format!("image dimensions exceed the {max_pixels}-pixel limit").into());
+    }
     if tile_pixels * tile_count as u64 > GRID_PIXEL_FACTOR * canvas.w as u64 * canvas.h as u64 {
         return Err(bad(
             "grid tiles exceed the decoded-pixel budget of four times the canvas area",
@@ -872,6 +1014,11 @@ fn render(
             .checked_sub(c.visit_data(tile, |_| {})?)
             .and_then(|left| left.checked_sub(c.av1_config(tile).len() as u64))
             .ok_or_else(|| bad("grid tiles exceed the coded-byte budget of one file length"))?;
+    }
+    if let Some(check) = colour_check {
+        for &tile in &tiles {
+            check_item_colour(c, tile, check)?;
+        }
     }
     let tile_pixels = u32::try_from(tile_pixels)?;
     let mut first = None;
@@ -1019,7 +1166,25 @@ fn read_metadata(c: &Container) -> (Option<Vec<u8>>, Option<String>) {
 }
 
 /// Decodes the primary image, applying container transforms in association order.
-pub fn decode(bytes: &[u8]) -> Result<(Image, u8)> {
+pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Picture> {
+    decode_impl(bytes, max_pixels, None)
+}
+
+/// Decode after checking the primary image's declared CICP and all colour grid
+/// tiles. Each item's own nclx takes precedence over its AV1 sequence headers.
+pub fn decode_with_colour_check(
+    bytes: &[u8],
+    max_pixels: u64,
+    check: ColourCheck<'_>,
+) -> Result<Picture> {
+    decode_impl(bytes, max_pixels, Some(check))
+}
+
+fn decode_impl(
+    bytes: &[u8],
+    max_pixels: u64,
+    colour_check: Option<ColourCheck<'_>>,
+) -> Result<Picture> {
     let c = parse(bytes)?;
     let id = c.primary;
     let (w, h) = item_size(&c, id)?;
@@ -1039,91 +1204,180 @@ pub fn decode(bytes: &[u8]) -> Result<(Image, u8)> {
             ));
         }
     }
-    let layout = if alpha.is_some() {
-        ChannelLayout::Rgba
-    } else {
-        ChannelLayout::Rgb
-    };
+    let channels = if alpha.is_some() { 4 } else { 3 };
     // The declared size, before any picture is decoded.
-    let mut canvas = Canvas::new(w, h, layout)?;
-    let (bits, mut cicp) = render(&c, id, &mut canvas, &mut |cv, p, x, y| {
-        cv.put_colour(p, p.cicp, x, y)
-    })?;
+    if max_pixels < MAX_PIXELS && u64::from(w) * u64::from(h) > max_pixels {
+        return Err(format!("image dimensions exceed the {max_pixels}-pixel limit").into());
+    }
+    let colour_check = match (colour_check, c.nclx(id)) {
+        (Some(check), Some(cicp)) => {
+            check(cicp)?;
+            (c.item_type(id) == Some(*b"grid")).then_some(check)
+        }
+        (Some(check), None) if c.item_type(id) == Some(*b"av01") => {
+            check_item_colour(&c, id, check)?;
+            None
+        }
+        (check, _) => check,
+    };
+    let mut canvas = Canvas::new(w, h, channels)?;
+    let pixel_limit = max_pixels.min(MAX_PIXELS) as u32;
+    let (bits, cicp) = render(
+        &c,
+        id,
+        &mut canvas,
+        &mut |cv, p, x, y| cv.put_colour(p, p.cicp, x, y),
+        colour_check,
+        pixel_limit,
+    )?;
     if let Some(a) = alpha {
-        render(&c, a, &mut canvas, &mut |cv, p, x, y| {
-            if !p.mono {
-                return Err(bad("alpha item is not monochrome"));
-            }
-            cv.put_alpha(p, x, y);
-            Ok(())
-        })?;
+        render(
+            &c,
+            a,
+            &mut canvas,
+            &mut |cv, p, x, y| {
+                if !p.mono {
+                    return Err(bad("alpha item is not monochrome"));
+                }
+                cv.put_alpha(p, x, y);
+                Ok(())
+            },
+            None,
+            pixel_limit,
+        )?;
         if c.premultiplied(a) {
             unpremultiply(&mut canvas);
         }
     }
     canvas = apply_transforms(canvas, &transforms);
     let (w, h) = (canvas.w as u32, canvas.h as u32);
-    let mut icc = c.icc(id);
-    let (sample, pixels) = if cicp.is_hdr() {
-        check_buffer(w, h, layout, SampleType::F32)?;
-        let mut pixels = Vec::with_capacity(canvas.data.len() * 4);
-        for pixel in canvas.data.chunks_exact(canvas.ch) {
-            let rgb = [pixel[0], pixel[1], pixel[2]].map(|v| f32::from(v) / 65535.0);
-            let rgb = if bits == 8 {
-                rgb.map(|v| (v * 255.0).round() / 255.0)
-            } else {
-                rgb
-            };
-            pixels.extend(cicp.linear_rgb(rgb).into_iter().flat_map(f32::to_ne_bytes));
-            if canvas.ch == 4 {
-                let alpha = f32::from(pixel[3]) / 65535.0;
-                let alpha = if bits == 8 {
-                    (alpha * 255.0).round() / 255.0
-                } else {
-                    alpha
-                };
-                pixels.extend(alpha.to_ne_bytes());
-            }
-        }
-        cicp = Cicp {
-            transfer: 8,
-            matrix: 0,
-            full_range: true,
-            ..cicp
-        };
-        icc = None;
-        (SampleType::F32, pixels)
-    } else if bits > 8 {
-        (
-            SampleType::U16,
-            canvas.data.into_iter().flat_map(u16::to_ne_bytes).collect(),
-        )
-    } else {
-        (
-            SampleType::U8,
-            canvas
-                .data
-                .into_iter()
-                .map(|v| ((u32::from(v) + 128) / 257) as u8)
-                .collect(),
-        )
-    };
-    let mut image = Image::new(w, h, layout, sample, pixels)?;
-    image.icc = icc;
-    image.cicp = Some(cicp);
     let (exif, xmp) = read_metadata(&c);
-    image.meta = Metadata {
+    Ok(Picture {
+        width: w,
+        height: h,
+        channels: canvas.ch,
+        samples: canvas.data,
+        depth: bits,
+        cicp,
+        icc: c.icc(id),
         exif,
         xmp,
-        ..Metadata::default()
-    };
-    image.upright(false);
-    Ok((image, bits))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn solid_with_pq_header() -> Vec<u8> {
+        let mut bytes = include_bytes!("../tests/fixtures/solid.avif").to_vec();
+        // Change the sequence header's transfer from sRGB (13) to PQ (16).
+        assert_eq!(&bytes[251..253], &[0x43, 0x41]);
+        bytes[251..253].copy_from_slice(&[0x44, 0x01]);
+        bytes
+    }
+
+    #[test]
+    fn avif_refuses_sequence_header_colour_before_pixel_decode() {
+        let bytes = solid_with_pq_header();
+        assert_eq!(decode(&bytes, MAX_PIXELS).unwrap().cicp.transfer, 16);
+        AV1_DECODE_CALLS.with(|calls| calls.set(0));
+        let error = decode_with_colour_check(&bytes, MAX_PIXELS, &|cicp| {
+            if cicp.is_hdr() {
+                return Err("HDR refused".into());
+            }
+            Ok(())
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), "HDR refused");
+        assert_eq!(AV1_DECODE_CALLS.with(std::cell::Cell::get), 0);
+    }
+
+    fn grid_with_pq_tile(pq_nclx: bool) -> Vec<u8> {
+        fn bmff_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let size = (8 + payload.len() as u32).to_be_bytes();
+            [size.as_slice(), kind, payload].concat()
+        }
+
+        let solid = tile_payload();
+        let pq = solid_with_pq_header();
+        let pq_item = parse(&pq).unwrap();
+        let pq_payload = pq_item.data(pq_item.primary).unwrap();
+        let second_tile = if pq_nclx { &solid } else { &pq_payload };
+        let grid_header = [0, 0, 0, 1, 0, 32, 0, 16];
+
+        // Item IDs 1–3 are the grid, the sRGB tile and the PQ tile.
+        let mut iinf = vec![0, 0, 0, 0, 0, 3];
+        for (id, kind) in [(1, b"grid"), (2, b"av01"), (3, b"av01")] {
+            let info = [&[2, 0, 0, 0, 0, id, 0, 0], kind.as_slice(), &[0]].concat();
+            iinf.extend(bmff_box(b"infe", &info));
+        }
+        let mut idat = Vec::new();
+        let mut iloc = vec![1, 0, 0, 0, 0x22, 0, 0, 3];
+        for (id, data) in [
+            (1, grid_header.as_slice()),
+            (2, solid.as_slice()),
+            (3, second_tile),
+        ] {
+            iloc.extend([0, id, 0, 1, 0, 0, 0, 1]);
+            iloc.extend((idat.len() as u16).to_be_bytes());
+            iloc.extend((data.len() as u16).to_be_bytes());
+            idat.extend_from_slice(data);
+        }
+
+        let props = [
+            bmff_box(b"ispe", &[0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 16]),
+            bmff_box(b"colr", b"nclx\0\x01\0\x0d\0\x01\0"),
+            bmff_box(b"colr", b"nclx\0\x01\0\x10\0\x01\0"),
+        ];
+        let mut ipma = vec![0, 0, 0, 0, 0, 0, 0, 3, 0, 1, 1, 2, 0, 2, 1, 1, 0, 3];
+        ipma.extend(if pq_nclx {
+            [2, 1, 3].as_slice()
+        } else {
+            &[1, 1]
+        });
+        let iprp = [bmff_box(b"ipco", &props.concat()), bmff_box(b"ipma", &ipma)].concat();
+        let mut iref = vec![0; 4];
+        iref.extend(bmff_box(b"dimg", &[0, 1, 0, 2, 0, 2, 0, 3]));
+        let meta = [
+            vec![0; 4],
+            bmff_box(b"pitm", &[0, 0, 0, 0, 0, 1]),
+            bmff_box(b"iinf", &iinf),
+            bmff_box(b"iloc", &iloc),
+            bmff_box(b"iref", &iref),
+            bmff_box(b"iprp", &iprp),
+            bmff_box(b"idat", &idat),
+        ];
+        [
+            bmff_box(b"ftyp", b"avif\0\0\0\0avif"),
+            bmff_box(b"meta", &meta.concat()),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn grid_with_srgb_nclx_refuses_pq_tile_before_pixel_decode() {
+        let refusal = "viu cannot display PQ HDR AVIF. To convert to an sRGB PNG, run `av convert input.avif output.png --srgb`.";
+        for pq_nclx in [true, false] {
+            let bytes = grid_with_pq_tile(pq_nclx);
+            AV1_DECODE_CALLS.with(|calls| calls.set(0));
+            let error = decode_with_colour_check(&bytes, MAX_PIXELS, &|cicp| {
+                if cicp.transfer == 16 {
+                    return Err(refusal.into());
+                }
+                Ok(())
+            })
+            .err()
+            .unwrap();
+            assert_eq!(error.to_string(), refusal, "tile has nclx: {pq_nclx}");
+            assert_eq!(
+                AV1_DECODE_CALLS.with(std::cell::Cell::get),
+                0,
+                "tile has nclx: {pq_nclx}"
+            );
+        }
+    }
 
     fn render_grid(
         rows: u8,
@@ -1187,10 +1441,15 @@ mod tests {
                 ));
             }
         }
-        let mut canvas = Canvas::new(w.into(), h.into(), ChannelLayout::Rgb)?;
-        render(&container, 1, &mut canvas, &mut |cv, p, x, y| {
-            cv.put_colour(p, p.cicp, x, y)
-        })?;
+        let mut canvas = Canvas::new(w.into(), h.into(), 3)?;
+        render(
+            &container,
+            1,
+            &mut canvas,
+            &mut |cv, p, x, y| cv.put_colour(p, p.cicp, x, y),
+            None,
+            MAX_PIXELS as u32,
+        )?;
         Ok(canvas)
     }
 
@@ -1262,16 +1521,9 @@ mod tests {
     }
 
     fn tile_payload() -> Vec<u8> {
-        super::super::av1_image(
-            16,
-            16,
-            false,
-            80,
-            |_, plane| {
-                if plane == 0 { 100 } else { 128 }
-            },
-        )
-        .unwrap()
+        let bytes = include_bytes!("../tests/fixtures/solid.avif");
+        let c = parse(bytes).unwrap();
+        c.data(c.primary).unwrap()
     }
 
     #[test]

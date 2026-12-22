@@ -39,6 +39,9 @@ fn actions()
   end
   return $rows
 end
+fn refuse_scene($slide,$message)
+  raise("DECK_SCENE","slides("..$slide.id..").scene: "..$message,{slide:$slide.id,field:"scene"})
+end
 fn perform($id,$a)
   if $id=="deck.state" then $core.check_fields($a,[],"state");return current_state() end
   if $id=="deck.open" then
@@ -63,8 +66,10 @@ fn perform($id,$a)
         $build={}
         for $node_id in keys($slide.build) $build[$node_id]={hidden:false,opacity:1,offset:[0,0],paint_effect:{preset:"fade",time:10}} end
         try send "viu-local" "scene.validate" body={source:$core.scene_source($slide),model:{build:$build,scene_time:10}}
-        catch $message raise("DECK_SCENE","slides("..$slide.id..").scene: "..$message,{slide:$slide.id,field:"scene"}) end
-        if $rc!=0 then raise("DECK_SCENE","slides("..$slide.id..").scene: "..to_string($reply)) end
+        catch $message refuse_scene($slide,$message) end
+        if $rc!=0 then
+          refuse_scene($slide,strip_prefix(to_string($reply ?? $result),"Runtime error: "))
+        end
       end
     catch $message,$error
       viu_raster("close",$scope)

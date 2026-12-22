@@ -72,8 +72,10 @@ fn key_delta_repeat_round_trip_crc_and_recovery() {
                 previous = lz4_flex::block::decompress(payload, 64).unwrap();
             } else {
                 let values: Vec<usize> = payload[..16]
-                    .chunks_exact(4)
-                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| u32::from_le_bytes(*b) as usize)
                     .collect();
                 let (x, y, w, h) = (values[0], values[1], values[2], values[3]);
                 let decoded = lz4_flex::block::decompress(&payload[16..], w * h * 4).unwrap();

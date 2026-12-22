@@ -735,6 +735,7 @@ fn mk_event(command: &str, body: &str, headers: &[(&str, &str)]) -> IncomingEven
         h.insert(k.to_string(), v.to_string());
     }
     IncomingEvent {
+        caller: None,
         generation: 0,
         command: command.to_string(),
         headers: h,
@@ -3640,6 +3641,7 @@ fn parse_on_doc_string() {
                     doc,
                     is_async,
                     body,
+                    ..
                 },
             ..
         } = stmt

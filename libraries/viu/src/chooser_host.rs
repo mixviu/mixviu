@@ -336,7 +336,13 @@ impl Window {
                     ctx.request_repaint();
                 }
                 Err(error) => {
-                    let _ = reply.send((10, json!({"error_code":"INPUT_REFUSED","message":error})));
+                    let mut body = json!({"error_code":"INPUT_REFUSED","message":error});
+                    if matches!(suffix, "click" | "hover" | "scroll" | "drag" | "pointer") {
+                        body["hint"] = json!(
+                            "Target a scene key listed under geometry in files.ui.tree, for example files.ui.click {\"key\":\"cancel\"}, or pass x and y"
+                        );
+                    }
+                    let _ = reply.send((10, body));
                 }
             }
         }
@@ -478,6 +484,43 @@ struct Shell {
     app: String,
 }
 impl Shell {
+    /// Hand an engine answer to the window whose effect asked for it. When the
+    /// effect ended the request, the input that caused it succeeded.
+    fn window_answered(&self, id: &str, answer: (u8, Value)) {
+        let Some(window) = self.windows.lock().unwrap().get(id).cloned() else {
+            return;
+        };
+        let mut window = window.lock().unwrap();
+        window.engine_pending = false;
+        if answer.0 == 0 && !self.service.prepared().contains_key(id) {
+            let mut state = window.state();
+            state["closed"] = json!(true);
+            state["outcome"] = answer.1;
+            for reply in window.input_replies.drain(..) {
+                let _ = reply.send((0, state.clone()));
+            }
+        } else {
+            window.call(json!({"command":"result","rc":answer.0,"body":answer.1}));
+        }
+    }
+
+    /// Close windows whose request has ended. The service drops a request
+    /// before the engine answer that ended it is drained, so a window still
+    /// waiting for its own answer stays until `window_answered` has replied.
+    fn retire_windows(
+        &self,
+        ctx: &egui::Context,
+        prepared: &BTreeMap<String, crate::chooser::Prepared>,
+    ) {
+        self.windows.lock().unwrap().retain(|id, window| {
+            if prepared.contains_key(id) || window.lock().unwrap().engine_pending {
+                return true;
+            }
+            ctx.send_viewport_cmd_to(viewport(id), egui::ViewportCommand::Close);
+            false
+        });
+    }
+
     fn apply_session(&mut self, ctx: &egui::Context, snapshot: &Value) {
         match crate::appearance::install_session(
             ctx,
@@ -507,6 +550,26 @@ impl Shell {
                     .with_inner_size([1040., 720.]),
                 move |ui, _| window.lock().unwrap().show(ui),
             );
+        }
+    }
+
+    /// Viewers that are staying. A closed one is kept until its last frame.
+    fn open_viewers(&self) -> Vec<&String> {
+        self.viewers
+            .iter()
+            .filter(|(_, window)| {
+                let window = window.lock().unwrap();
+                !window.closed && !window.closing
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// The viewer that a command without a viewport means.
+    fn only_viewer(&self) -> Option<String> {
+        match self.open_viewers()[..] {
+            [id] => Some(id.clone()),
+            _ => None,
         }
     }
 
@@ -569,10 +632,7 @@ impl Shell {
                 let id = request.args["viewport"]
                     .as_str()
                     .map(str::to_owned)
-                    .or_else(|| {
-                        (self.viewers.len() == 1)
-                            .then(|| self.viewers.keys().next().unwrap().clone())
-                    });
+                    .or_else(|| self.only_viewer());
                 if let Some((id, window)) = id.and_then(|id| self.viewers.get(&id).map(|w| (id, w)))
                 {
                     let mut window = window.lock().unwrap();
@@ -603,9 +663,17 @@ impl Shell {
                         ctx.request_repaint_of(viewport(&id));
                     }
                 } else {
+                    let message = if request.args["viewport"].is_string() {
+                        "No open viewer has that viewport".to_owned()
+                    } else {
+                        match self.open_viewers().len() {
+                            0 => "No viewer is open".to_owned(),
+                            open => format!("{open} viewers are open, so the viewport is needed"),
+                        }
+                    };
                     let _ = request
                         .reply
-                        .send((10, json!({"error_code":"INVALID_VIEWPORT","message":"No open viewer has that viewport","hint":"Pass the viewport id from the files.view reply, e.g. {\"viewport\":\"view-1\"}; it may be omitted only while exactly one viewer is open"})));
+                        .send((10, json!({"error_code":"INVALID_VIEWPORT","message":message,"hint":"Pass the viewport id from the files.view reply, e.g. {\"viewport\":\"view-1\"}; it may be omitted only while exactly one viewer is open"})));
                 }
             }
             "HELP" | "app.describe" => {
@@ -782,21 +850,7 @@ impl eframe::App for Shell {
                     }
                     let _ = reply.send(answer);
                 }
-                Pending::Window(id) => {
-                    if let Some(window) = self.windows.lock().unwrap().get(&id) {
-                        let mut window = window.lock().unwrap();
-                        window.engine_pending = false;
-                        if answer.0 == 0 && !self.service.prepared().contains_key(&id) {
-                            let mut state = window.state();
-                            state["outcome"] = answer.1;
-                            for reply in window.input_replies.drain(..) {
-                                let _ = reply.send((0, state.clone()));
-                            }
-                        } else {
-                            window.call(json!({"command":"result","rc":answer.0,"body":answer.1}));
-                        }
-                    }
-                }
+                Pending::Window(id) => self.window_answered(&id, answer),
                 Pending::Internal => {
                     if answer.0 != 0 {
                         self.error = answer.1.to_string();
@@ -826,13 +880,7 @@ impl eframe::App for Shell {
             }
         }
         let prepared = self.service.prepared();
-        let existing: Vec<_> = self.windows.lock().unwrap().keys().cloned().collect();
-        for id in existing {
-            if !prepared.contains_key(&id) {
-                self.windows.lock().unwrap().remove(&id);
-                ctx.send_viewport_cmd_to(viewport(&id), egui::ViewportCommand::Close);
-            }
-        }
+        self.retire_windows(ctx, &prepared);
         for (id, open) in prepared {
             // The engine accepts failure only after the choose reply has been
             // delivered. Do not start a presenter which can fail before then.
@@ -1118,12 +1166,10 @@ pub fn run(
 mod tests {
     use super::*;
 
-    fn provider_text_scale_follows(key: &str) {
-        let ctx = egui::Context::default();
-        ctx.set_embed_viewports(false);
+    fn offline_shell(ctx: &egui::Context) -> Shell {
         let wake: Wake = Arc::new(|| {});
         let bus = Endpoint::offline();
-        let mut shell = Shell {
+        Shell {
             clear_context: ctx.clone(),
             app_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus"),
             profile: PathBuf::new(),
@@ -1144,25 +1190,165 @@ mod tests {
             file_theme: toolkit::Theme::embedded(),
             last_ui: Default::default(),
             app: "dopus".into(),
-        };
-        shell.session.snapshot = json!({"state":{"values":{}},"appearance":{}});
-        let (reply, mut result) = tokio::sync::oneshot::channel();
-        shell.request(
+        }
+    }
+
+    #[test]
+    fn a_closing_viewer_is_not_the_one_a_bare_command_means() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let bare = |shell: &mut Shell| ask(shell, &ctx, "files.view.state", json!({}));
+        let (rc, body) = bare(&mut shell).unwrap();
+        assert_eq!((rc, &body["message"]), (10, &json!("No viewer is open")));
+
+        ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
+        assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-1");
+        // Not drawn yet, so it closes at once; it stays listed until a frame.
+        assert_eq!(
+            ask(&mut shell, &ctx, "files.view.close", json!({}))
+                .unwrap()
+                .0,
+            0
+        );
+        ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
+        assert_eq!(shell.viewers.len(), 2);
+        assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-2");
+
+        // A running app answers the close itself, some frames later.
+        let _answer = send(&ctx, "viewer.close", json!({}), |close, _| {
+            shell.viewers["view-2"].lock().unwrap().request(close)
+        });
+        ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
+        assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-3");
+        let (rc, body) = ask(
+            &mut shell,
+            &ctx,
+            "files.view.state",
+            json!({"viewport":"view-2"}),
+        )
+        .unwrap();
+        assert_eq!((rc, &body["viewport"]), (0, &json!("view-2")));
+
+        ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
+        let (rc, body) = bare(&mut shell).unwrap();
+        assert_eq!(
+            (rc, &body["message"]),
+            (10, &json!("2 viewers are open, so the viewport is needed"))
+        );
+    }
+
+    /// Open one request, map its window and leave one driven input waiting.
+    fn waiting_window(
+        shell: &Shell,
+        ctx: &egui::Context,
+        engine_pending: bool,
+    ) -> (String, tokio::sync::oneshot::Receiver<(u8, Value)>) {
+        let opened = shell
+            .service
+            .command("choose", &json!({"mode":"open"}), "test");
+        let id = opened["body"]["request"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{opened}"))
+            .to_owned();
+        shell
+            .service
+            .command("ready", &json!({"request":id}), "host");
+        let open = shell.service.prepared().remove(&id).unwrap();
+        let mut window =
+            Window::new(&open, &shell.app_dir, &shell.profile, &shell.home, ctx).unwrap();
+        let (reply, result) = tokio::sync::oneshot::channel();
+        window.input_replies.push(reply);
+        window.input_wait = true;
+        window.engine_pending = engine_pending;
+        shell
+            .windows
+            .lock()
+            .unwrap()
+            .insert(id.clone(), Arc::new(Mutex::new(window)));
+        (id, result)
+    }
+
+    #[test]
+    fn the_input_that_closes_a_chooser_is_answered_as_a_success() {
+        let ctx = egui::Context::default();
+        let shell = offline_shell(&ctx);
+        let (id, mut result) = waiting_window(&shell, &ctx, true);
+        let answer = shell
+            .service
+            .command("cancel", &json!({"request":id}), "host");
+        assert_eq!(answer["rc"], 0, "{answer}");
+        // The service has dropped the request; the engine answer is still due.
+        shell.retire_windows(&ctx, &shell.service.prepared());
+        assert!(shell.windows.lock().unwrap().contains_key(&id));
+        assert!(result.try_recv().is_err());
+
+        shell.window_answered(&id, (0, answer["body"].clone()));
+        let (rc, body) = result.try_recv().unwrap();
+        assert_eq!(rc, 0, "{body}");
+        assert_eq!(body["closed"], true, "{body}");
+        assert_eq!(body["outcome"], answer["body"], "{body}");
+        shell.retire_windows(&ctx, &shell.service.prepared());
+        assert!(shell.windows.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn input_pending_when_the_caller_cancels_reports_the_closed_chooser() {
+        let ctx = egui::Context::default();
+        let shell = offline_shell(&ctx);
+        let (id, mut result) = waiting_window(&shell, &ctx, false);
+        shell
+            .service
+            .command("cancel", &json!({"request":id}), "host");
+        shell.retire_windows(&ctx, &shell.service.prepared());
+        assert!(shell.windows.lock().unwrap().is_empty());
+        let (rc, body) = result.try_recv().unwrap();
+        assert_eq!((rc, &body["error_code"]), (20, &json!("CHOOSER_CLOSED")));
+    }
+
+    type Answer = tokio::sync::oneshot::Receiver<(u8, Value)>;
+
+    fn send(
+        ctx: &egui::Context,
+        command: &str,
+        args: Value,
+        to: impl FnOnce(Request, &egui::Context),
+    ) -> Answer {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        to(
             Request {
-                command: "files.view".into(),
-                args: json!({}),
-                body: "{}".into(),
+                command: command.into(),
+                body: args.to_string(),
+                args,
                 from: "test".into(),
                 headers: Default::default(),
+                caller: None,
                 reply,
                 close_after_reply: Default::default(),
                 dispatch: Default::default(),
                 delivery: Default::default(),
                 deferred: Default::default(),
             },
-            &ctx,
+            ctx,
         );
-        let (rc, body) = result.try_recv().unwrap();
+        result
+    }
+
+    fn ask(
+        shell: &mut Shell,
+        ctx: &egui::Context,
+        command: &str,
+        args: Value,
+    ) -> Option<(u8, Value)> {
+        let to = |request, ctx: &egui::Context| shell.request(request, ctx);
+        send(ctx, command, args, to).try_recv().ok()
+    }
+
+    fn provider_text_scale_follows(key: &str) {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut shell = offline_shell(&ctx);
+        shell.session.snapshot = json!({"state":{"values":{}},"appearance":{}});
+        let (rc, body) = ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
         assert_eq!(rc, 0, "{body}");
         let id = body["viewport"].as_str().unwrap();
         let child = viewport(id);

@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+fn identity_status($info)
+  $meta = $info.meta ?? {}
+  $links = $meta.delivery_identity_links
+  if type($links) != "list" then
+    raise("STATUS", "noded.info delivery_identity_links needs a local operator read")
+  end
+  for $link in $links
+    if $link.advertised != true and $link.advertised != false then
+      raise("STATUS", "noded.info delivery_identity_links.advertised for " .. to_string($link.peer) .. " needs a local operator read")
+    end
+  end
+  $counters = {}
+  for $name in ["unadvertised_origin_assertion_total", "invalid_origin_assertion_total"]
+    if type($meta[$name]) != "number" then
+      raise("STATUS", "noded.info " .. $name .. " needs a local operator read")
+    end
+    $counters[$name] = $meta[$name]
+  end
+  return {node:$info.node,links:$links,counters:$counters}
+end
+
+fn flip_report($status, $identity, $services, $accounts, $agent_nodes=[], $unreachable_origins=[])
+  if type($status.standing_allows) != "list" or type($status.runtime_allows) != "list" or type($services) != "list" then
+    raise("STATUS", "Expected the broker allow and citizen lists")
+  end
+  $caller_aware = ["hostd", "comp", "inputd", "editd", "settingsd", "settings", "agentd", "agent", "maild", "mail"]
+  $citizens = []
+  $blocked = []
+  for $service in $services
+    $meta = $service.meta ?? {}
+    $version = $meta["noded.principal_version"] ?? 1
+    push($citizens, {name:$service.name, principal_version:$version})
+    if $version < 2 then
+      $standing = any($status.standing_allows, fn($allow) = $allow.service == $service.name)
+      $aware = contains($caller_aware, $service.name) or $service.name == "workshop" or re_match($service.name, "^workshop-[0-9]+$")
+      if $standing or $aware then
+        push($blocked, {name:$service.name, caller_aware:$aware, standing_allow:$standing})
+      end
+    end
+  end
+  $allows = concat($status.standing_allows, $status.runtime_allows)
+  $blocking_allows = filter($allows, fn($allow) = $allow.agent == "allow")
+  $reachable = filter($allows, fn($allow) = contains($agent_nodes, $allow.node))
+  $invalid = filter($accounts, fn($name) = not re_match($name, "^[A-Za-z0-9_-]{1,64}$"))
+  if $identity.node != $status.node then raise("STATUS", "noded.info and operator status disagree on the node name") end
+  if type($status.links) != "list" then raise("STATUS", "Expected the configured peer list in noded.remote.status.links") end
+  $blocked_links = filter($identity.links, fn($link) = not $link.advertised)
+  $reported = {}
+  for $link in $identity.links
+    $reported[$link.peer] = true
+  end
+  for $peer in $status.links
+    if type($peer.node) != "string" or $peer.node == "" then
+      raise("STATUS", "Expected a peer node name in noded.remote.status.links")
+    end
+    if $reported[$peer.node] != true then
+      push($blocked_links, {peer:$peer.node, reason:"configured peer has no advertised link"})
+    end
+  end
+  $identity_errors = []
+  for $name in keys($identity.counters)
+    if $identity.counters[$name] != 0 then
+      push($identity_errors, $name .. " must be zero. Investigate before flipping")
+    end
+  end
+  return merge($status, {citizens:$citizens, invalid_accounts:sort($invalid), blocking_citizens:$blocked,
+    blocking_allows:$blocking_allows, "agent-reachable":$reachable, unreachable_origins:$unreachable_origins,
+    delivery_identity_links:$identity.links,
+    blocking_links:$blocked_links, identity_counters:$identity.counters, identity_errors:$identity_errors,
+    ready:len($status.links) > 0 and len($identity.links) > 0 and
+      len($blocked) == 0 and len($blocking_allows) == 0 and len($blocked_links) == 0 and
+      len($identity_errors) == 0 and len($invalid) == 0 and len($unreachable_origins) == 0})
+end

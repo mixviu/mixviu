@@ -1,0 +1,129 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$operator = require("../services/noded/scripts/operator_read.mix")
+$ring = require("bus_ring_lib.mix")
+$mix = realpath("/proc/self/exe")
+$root = env("TMPDIR", "/tmp") .. "/example-operator-" .. uuid()
+mkdir($root, {parents:true})
+try
+  $system = {name:"example-system",kind:"system",socket:$root .. "/system.sock"}
+  $desk = {name:"example-desk",kind:"desk-session",session_env:$root .. "/session.env",broker_account:"example-desk-broker"}
+  $operator.node_inventory([$system, $desk], 2)
+  $session_url = "unix://" .. $root .. "/session.sock"
+  write_file($desk.session_env, "MIX_NODED_URL=" .. $session_url .. "\nMIX_BROKER_ACCOUNT=example-ambient\n")
+  -- lint: ignore MIX-W2402
+  $systemd = <<SYSTEMD_FIXTURE
+$argv = args()
+$unit_flags = ["--user","--wait","--pipe","--collect","--property=Environment=MIX_NODED_URL="]
+$command = ["/opt/mix/bin/mix","-"]
+if not deep_eq(slice($argv,0,5), $unit_flags) or not deep_eq(slice($argv,6), $command) or not starts_with($argv[5], "--property=EnvironmentFile=") then
+  raise("TEST", "Expected a user unit with a piped canonical Mix command")
+end
+$file = slice($argv[5], len("--property=EnvironmentFile="))
+$environment = {MIX_NODED_URL:"",MIX_BUS_SOCKET:""}
+for $line in lines(read_file($file))
+  if $line == "" then continue end
+  $key = split($line, "=")[0]
+  $environment[$key] = slice($line, len($key) + 1)
+end
+$result = run_argv([realpath("/proc/self/exe"), "-"], {stdin:read_stdin(), env:$environment})
+print_raw($result.stdout)
+eprint($result.stderr)
+exit($result.exit_code)
+SYSTEMD_FIXTURE
+  write_file($root .. "/systemd-run", "#!" .. $mix .. "\n" .. $systemd)
+  -- lint: ignore MIX-W2402
+  $ssh = <<SSH_FIXTURE
+$argv = args()
+$host = $argv[len($argv) - 2]
+$source = read_stdin()
+if $host == "system.example" then
+  $result = run_argv([realpath("/proc/self/exe"), "-"], {stdin:$source})
+  print_raw($result.stdout)
+  eprint($result.stderr)
+  exit($result.exit_code)
+end
+if not contains(["alpha.example","beta.example"], $host) then raise("TEST", "Unexpected SSH fixture destination") end
+print(read_file(env("EXAMPLE_OPERATOR_ROOT") .. "/" .. $host .. ".json"))
+SSH_FIXTURE
+  write_file($root .. "/ssh", "#!" .. $mix .. "\n" .. $ssh)
+  run_argv_must(["chmod", "700", $root .. "/systemd-run", $root .. "/ssh"])
+  export PATH = $root .. ":" .. env("PATH")
+  export EXAMPLE_OPERATOR_ROOT = $root
+  export MIX_NODED_URL = "unix://" .. $root .. "/ambient.sock"
+  export MIX_BROKER_ACCOUNT = "example-ambient"
+  $source = 'print(json_encode({url:env("MIX_NODED_URL"),name:$fixture_node,account:env("MIX_BROKER_ACCOUNT"),pin:env("MIX_NODED_PIN_UNIX_URL")}))'
+  $remote = merge($system, {host:"system.example",broker_account:"example-system-broker"})
+  for $fixture in [
+      {node:$system,url:"unix://" .. $system.socket,account:"example-ambient",pin:""},
+      {node:$remote,url:"unix://" .. $system.socket,account:"example-system-broker",pin:""},
+      {node:$desk,url:$session_url,account:"example-desk-broker",pin:"1"}]
+    $result = $operator.run_operator($fixture.node, $source, {fixture_node:$fixture.node.name})
+    $ring.demand($result.ok, to_string($result))
+    $expected = {url:$fixture.url,name:$fixture.node.name,account:$fixture.account,pin:$fixture.pin}
+    $ring.demand(deep_eq(json_parse(trim($result.stdout)), $expected), "Selected broker endpoint, account and bindings")
+  end
+  for $fixture in [
+      {env:"",field:"MIX_NODED_URL"},
+      {env:"MIX_NODED_URL=\n",field:"MIX_NODED_URL"},
+      {env:"MIX_NODED_URL=unix:///\n",field:"MIX_NODED_URL"},
+      {env:"MIX_NODED_URL=ws://broker.example/ws\n",field:"MIX_NODED_URL"},
+      {env:"MIX_NODED_URL=" .. $session_url .. "\nMIX_BUS_SOCKET=" .. $system.socket .. "\n",field:"MIX_BUS_SOCKET"}]
+    write_file($desk.session_env, $fixture.env)
+    $result = $operator.run_operator($desk, $source, {fixture_node:$desk.name})
+    $ring.demand(not $result.ok and trim($result.stdout) == "", "Invalid session endpoint must stop before the read")
+    $ring.demand(contains($result.stderr, $desk.name) and contains($result.stderr, $desk.session_env) and
+      contains($result.stderr, $fixture.field), to_string($result))
+  end
+  for $fixture in [
+      {node:{name:"example-system",kind:"system",host:"system.example"},field:"socket"},
+      {node:{name:"example-desk",kind:"desk-session",host:"desk.example"},field:"session_env"},
+      {node:{name:"example-unknown",host:"unknown.example"},field:"kind"}]
+    $message = ""
+    try
+      $operator.node_inventory([$fixture.node], 1)
+    catch $error
+      $message = to_string($error)
+    end
+    $ring.demand(contains($message,$fixture.node.name) and contains($message,$fixture.field), "Missing inventory field names the node and field")
+  end
+  $inventory = []
+  for $name in ["alpha", "beta"]
+    push($inventory, {name:$name,host:$name .. ".example",kind:"system",socket:$root .. "/" .. $name .. ".sock"})
+  end
+  $catalogue = $root .. "/nodes.json"
+  write_file($catalogue, json_encode($inventory))
+  $cli = dirname(realpath($0)) .. "/../services/noded/scripts/remote_cli.mix"
+  for $fixture in [
+      {builds:[{git_sha:"example-sha"},{git_sha:"example-sha"}],errors:[]},
+      {builds:[{},{}],errors:["alpha","beta"]},
+      {builds:[{git_sha:""},{git_sha:""}],errors:["alpha","beta"]},
+      {builds:[{git_sha:"example-sha"},{}],errors:["beta"]},
+      {builds:[{git_sha:"example-sha"},{git_sha:12}],errors:["beta"]},
+      {builds:[{git_sha:"example-sha"},{git_sha:"another-sha"}],errors:[]}]
+    $peer = "beta"
+    for $i = 0 to 1
+      $node = $inventory[$i]
+      $links = [{peer:$peer,direction:"outbound",advertised:true},{peer:$peer,direction:"inbound",advertised:true}]
+      $meta = {delivery_identity_links:$links,unadvertised_origin_assertion_total:0,invalid_origin_assertion_total:0}
+      write_file($root .. "/" .. $node.host .. ".json", json_encode({
+        info:{node:$node.name,noded:$fixture.builds[$i],meta:$meta},remote_policy:"observe"
+      }))
+      $peer = $node.name
+    end
+    $result = run_argv([$mix, $cli, "readiness", $catalogue])
+    $ready = len($fixture.errors) == 0 and deep_eq($fixture.builds[0], $fixture.builds[1])
+    $ring.demand($result.exit_code == (if $ready then 0 else 1 end), to_string($result))
+    $report = json_parse(trim($result.stdout))
+    $ring.demand($report.ready == $ready, to_string($report))
+    for $row in $report.nodes
+      if contains($fixture.errors, $row.name) then
+        $ring.demand(contains($row.error, $row.name .. " must report a non-empty git_sha"), to_string($row))
+      else
+        $ring.demand($row.error == nil, to_string($row))
+      end
+    end
+  end
+finally
+  run_argv_must(["rm", "-r", "--", $root])
+end
+print("operator broker fixtures passed")

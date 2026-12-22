@@ -511,7 +511,7 @@ impl PortIngress {
 
     fn next_control_order(&self) -> u64 {
         self.control_order
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 Some(current.saturating_add(1))
             })
             .unwrap_or(u64::MAX)
@@ -565,6 +565,10 @@ pub struct LongAdmission {
 }
 
 impl LongAdmission {
+    #[allow(
+        clippy::result_unit_err,
+        reason = "The caller treats a dropped reply and a timeout as the same failure."
+    )]
     pub async fn receive(self) -> Result<ControlReply, ()> {
         match tokio::time::timeout(self.timeout, self.receive).await {
             Ok(Ok(reply)) => Ok(reply),
@@ -579,6 +583,10 @@ impl LongAdmission {
 }
 
 impl<T> Admission<T> {
+    #[allow(
+        clippy::result_unit_err,
+        reason = "The caller treats a dropped reply and a timeout as the same failure."
+    )]
     pub async fn receive(self) -> Result<T, ()> {
         let Self { receive, depth } = self;
         let result = match tokio::time::timeout(SNAPSHOT_TIMEOUT, receive).await {
@@ -593,6 +601,10 @@ impl<T> Admission<T> {
 pub struct SnapshotAdmission(Admission<Arc<CompSnapshot>>);
 
 impl SnapshotAdmission {
+    #[allow(
+        clippy::result_unit_err,
+        reason = "This wrapper preserves the underlying admission result."
+    )]
     pub async fn receive(self) -> Result<Arc<CompSnapshot>, ()> {
         self.0.receive().await
     }
@@ -1279,17 +1291,18 @@ async fn worker_loop<F, Fut, C>(
                     break;
                 };
                 callers.record(&delivery);
+                let local_caller = delivery.caller().local();
                 let class = comp_model::catalogue::command_class(&delivery.command().command);
                 if class == Some(comp_model::catalogue::CommandClass::Capture) {
                     if !delivery.protected_recipient() {
                         tracing::warn!("COMP CAPTURE DISABLED: unprotected recipient; capture admission fails closed");
                     }
                     let verdict = crate::capture_admission::admit(
-                        class, delivery.principal(), delivery.protected_recipient(), own_uid);
+                        class, local_caller, delivery.protected_recipient(), own_uid);
                     tracing::info!(
                         target: "viud::comp::capture",
-                        uid = ?delivery.principal().map(|p| p.unix_uid),
-                        pid = ?delivery.principal().map(|p| p.peer_pid),
+                        uid = ?local_caller.map(|p| p.unix_uid),
+                        pid = ?local_caller.map(|p| p.peer_pid),
                         command = %delivery.command().command,
                         verdict = verdict.err().map_or("admit", |r| r.as_str()),
                         "capture admission");
@@ -1307,7 +1320,7 @@ async fn worker_loop<F, Fut, C>(
                     continue;
                 }
                 let operator = crate::capture_admission::admit_operator(
-                    delivery.principal(), delivery.protected_recipient(), own_uid);
+                    local_caller, delivery.protected_recipient(), own_uid);
                 let command = delivery.into_command();
                 if crate::chrome::enabled() && command.is_topic_delivery() {
                     let _ = chrome_sender.try_send(bus::IncomingCommand {

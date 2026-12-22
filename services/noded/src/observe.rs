@@ -73,6 +73,7 @@ impl BodyMode {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Observation<'a> {
     registration_refusal: Option<&'a crate::noded::RegistrationRefusal>,
+    operator_fields: Option<&'a Value>,
     class: TrafficClass,
     pub direction: Direction,
     pub outcome: Outcome,
@@ -96,6 +97,7 @@ impl<'a> Observation<'a> {
         Self {
             class: TrafficClass::command(message),
             registration_refusal: None,
+            operator_fields: None,
             direction,
             outcome,
             message,
@@ -117,6 +119,7 @@ impl<'a> Observation<'a> {
         Self {
             class: TrafficClass::command(message),
             registration_refusal: None,
+            operator_fields: None,
             direction,
             outcome,
             message,
@@ -128,6 +131,16 @@ impl<'a> Observation<'a> {
 
     pub(crate) fn with_peer(mut self, peer: &'a str) -> Self {
         self.peer = Some(peer);
+        self
+    }
+
+    pub(crate) fn with_optional_peer(mut self, peer: Option<&'a str>) -> Self {
+        self.peer = peer;
+        self
+    }
+
+    pub(crate) fn with_operator_fields(mut self, fields: Option<&'a Value>) -> Self {
+        self.operator_fields = fields;
         self
     }
 
@@ -185,6 +198,8 @@ struct StartResponse<'a> {
 struct EventBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     registration_refusal: Option<crate::noded::RegistrationRefusal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operator_fields: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     class: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -606,6 +621,7 @@ impl ObserveManager {
                     event.reason = metadata.reason;
                     event.name_len = metadata.name_len;
                     event.to_sub_len = metadata.to_sub_len;
+                    event.operator_fields = observation.operator_fields.cloned();
                 }
                 event.seq = target.seq;
                 event_wire_template(&target.id, &event)
@@ -928,6 +944,7 @@ fn projected_metadata_event(
     };
     EventBody {
         registration_refusal: observation.registration_refusal.cloned(),
+        operator_fields: None,
         class: projected.as_ref().and_then(|p| {
             if p.unlisted_identity {
                 Some("unlisted-identity")
@@ -967,7 +984,22 @@ fn projected_metadata_event(
 
 fn redacted_event(observation: &Observation<'_>) -> EventBody {
     let mut event = metadata_event(observation);
-    if observation.class.protected() {
+    if observation.class.protected()
+        || observation.operator_fields.is_some()
+        || observation.message.headers.keys().any(|header| {
+            [
+                bus::native_session::PRINCIPAL_HEADER,
+                bus::native_session::ORIGIN_ASSERTION_HEADER,
+                bus::native_session::REMOTE_VERDICT_HEADER,
+            ]
+            .iter()
+            .any(|reserved| header.eq_ignore_ascii_case(reserved))
+        })
+        || matches!(
+            observation.message.get("error"),
+            Some("remote_not_allowed" | "remote_work_limit")
+        )
+    {
         return event;
     }
     if !payload_policy_allows(observation) {
@@ -1029,6 +1061,10 @@ struct PayloadPolicyRule {
 /// Entries are deliberately data, not conditionals, so deployments can grow
 /// this into a configured policy without changing the evaluation order.
 const PAYLOAD_POLICY_DENY: &[PayloadPolicyRule] = &[
+    PayloadPolicyRule {
+        service: "noded",
+        command: "noded.allow.*",
+    },
     PayloadPolicyRule {
         service: "noded",
         command: "noded.register",
@@ -1360,6 +1396,30 @@ mod tests {
 
     fn start(manager: &ObserveManager, tx: &mpsc::Sender<String>, body: &str) -> String {
         manager.start(tx, Some("start-1"), body).unwrap()
+    }
+
+    #[test]
+    fn body_subscriber_cannot_read_allow_grant_or_revoke_payloads() {
+        let manager = manager();
+        let (tx, mut rx) = mpsc::channel(8);
+        start(&manager, &tx, r#"{"body":"redacted"}"#);
+        rx.try_recv().unwrap();
+        for command in ["noded.allow.grant", "noded.allow.revoke"] {
+            let message = message(command).with_body(r#"{"id":"private-allow-body"}"#);
+            manager.observe(Observation::canonical(
+                Direction::Local,
+                Outcome::BrokerHandled,
+                &message,
+                None,
+            ));
+            manager.drain_once();
+            let wire = rx.try_recv().unwrap();
+            let row: Value = serde_json::from_str(&bus::parse(&wire).unwrap().body).unwrap();
+            assert_eq!(row["command"], command);
+            assert_eq!(row["payload_omitted"], "policy");
+            assert!(row.get("payload").is_none());
+            assert!(!wire.contains("private-allow-body"));
+        }
     }
 
     #[test]

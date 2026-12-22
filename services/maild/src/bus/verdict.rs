@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 use ::bus::bus::BusMessage;
-use maild_auth::{DkimOutcome, DmarcOutcome, SpfCheck, SpfResult, VerifyResult};
+use maild_auth::{DkimOutcome, SpfCheck, SpfResult, VerifyResult};
 use maild_rules::{RuleId, VerdictShape};
 use tokio::sync::broadcast;
 
@@ -93,11 +93,7 @@ pub fn auth_summary(v: &VerifyResult) -> String {
         DkimOutcome::TempError => "temperror",
         DkimOutcome::PermError => "permerror",
     };
-    let dmarc = match v.dmarc.outcome {
-        DmarcOutcome::Pass => "pass",
-        DmarcOutcome::Fail { .. } => "fail",
-        DmarcOutcome::None => "none",
-    };
+    let dmarc = v.dmarc.outcome.verdict();
     format!("spf={spf} dkim={dkim} dmarc={dmarc}")
 }
 
@@ -179,7 +175,7 @@ mod tests {
     use super::*;
     use maild_auth::{
         ArcChainValidation, ArcResult, AuthResultsHeader, DkimAggregate, DmarcDisposition,
-        DmarcPolicy, DmarcReportRecord, DmarcResult, IprevOutcome, IprevResult,
+        DmarcOutcome, DmarcPolicy, DmarcReportRecord, DmarcResult, IprevOutcome, IprevResult,
     };
 
     fn pass_verify_result() -> VerifyResult {

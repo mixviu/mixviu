@@ -161,7 +161,7 @@ impl Rasters {
     }
     pub fn texture(&self, bytes: u64) -> Result<TextureLease, String> {
         self.textures
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes)
                     .filter(|next| *next <= RESIDENT_BYTES)
             })
@@ -216,7 +216,7 @@ impl Rasters {
                     .sum::<u64>()
             });
         self.used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes)
                     .filter(|next| *next <= RESIDENT_BYTES)
             })
@@ -311,6 +311,8 @@ impl Rasters {
                     let text = svg.as_ref().is_some_and(|s| s.text);
                     let format = if svg.is_some() {
                         "SVG".to_owned()
+                    } else if raster_decode::is_avif(&bytes, Path::new(value)) {
+                        "AVIF".to_owned()
                     } else {
                         format!(
                             "{:?}",

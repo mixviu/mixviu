@@ -503,6 +503,7 @@ mod tests {
                 args: json!({"id":"button"}),
                 body: json!({"id":"button"}).to_string(),
                 headers: Default::default(),
+                caller: None,
                 reply,
                 close_after_reply: Default::default(),
                 dispatch: Default::default(),

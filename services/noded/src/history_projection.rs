@@ -57,6 +57,8 @@ impl Names {
 /// All registry mutation paths (including session expiry) publish on guard
 /// drop, before unlocking. A closed channel stops vouching without a sweep.
 pub(crate) struct HistoryRegistry {
+    // Append-only up to handle_cap. The size supplies the next serial for
+    // both services and callers, even after a service unregisters.
     handles: std::sync::Mutex<HashMap<String, String>>,
     handle_cap: usize,
     registry: RwLock<HashMap<String, ServiceEntry>>,
@@ -137,8 +139,24 @@ impl HistoryRegistry {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
+            .filter(|(name, _)| !name.contains('/'))
             .map(|(name, handle)| (handle.clone(), name.clone()))
             .collect()
+    }
+    pub(super) fn caller_handle(&self, kind: &str, node: &str, identity: &str) -> String {
+        // Registered service names cannot contain '/', so these keys share
+        // the existing ceiling without colliding with service identities.
+        let key = format!("{kind}/{node}/{identity}");
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(handle) = handles.get(&key) {
+            return handle.clone();
+        }
+        if handles.len() >= self.handle_cap {
+            return format!("{kind}-overflow");
+        }
+        let handle = format!("{kind}-{}", handles.len() + 1);
+        handles.insert(key, handle.clone());
+        handle
     }
     pub async fn read(&self) -> tokio::sync::RwLockReadGuard<'_, HashMap<String, ServiceEntry>> {
         self.registry.read().await

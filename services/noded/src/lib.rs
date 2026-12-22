@@ -155,6 +155,24 @@ async fn async_main() -> Result<()> {
     }
     let listen = cli_listen.unwrap_or_else(|| node_cfg.noded_listen());
     let node = cli_node.unwrap_or_else(|| node_cfg.node.clone());
+    if raw.pointer("/noded/remote/allow").is_some() {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = config_file.metadata()?;
+        anyhow::ensure!(
+            metadata.is_file() && metadata.uid() == 0 && metadata.mode() & 0o022 == 0,
+            "noded.remote.allow requires a root-owned config without group/other write access"
+        );
+    }
+    if !no_log
+        && node_cfg
+            .noded
+            .extra
+            .get("remote_policy")
+            .and_then(serde_json::Value::as_str)
+            == Some("observe")
+    {
+        logger::verify_private_history(&node)?;
+    }
     let mesh_config = cli_mesh_config.or_else(|| node_cfg.noded.mesh_config.clone());
     let history_config = if no_log {
         None

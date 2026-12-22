@@ -10,7 +10,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
 use crate::client_helpers::connect_unix_candidates;
-use crate::native_session::BrokerPrincipal;
+use crate::native_session::{BrokerPrincipal, CallerContext};
 use tokio::sync::mpsc;
 
 use crate::native_client::{IncomingCommand, NodedClient};
@@ -304,19 +304,31 @@ pub enum Delivery {
 /// ```
 pub struct VerifiedCommand {
     command: IncomingCommand,
-    principal: Option<BrokerPrincipal>,
+    context: CallerContext,
     delivery: Delivery,
 }
+
 impl VerifiedCommand {
-    pub(crate) fn into_parts(self) -> (IncomingCommand, Option<BrokerPrincipal>) {
-        (self.command, self.principal)
+    pub(crate) fn into_parts(self) -> (IncomingCommand, CallerContext) {
+        (self.command, self.context)
     }
     pub(crate) fn new(command: IncomingCommand, principal: Option<BrokerPrincipal>) -> Self {
         Self {
             command,
-            principal,
+            context: principal.map_or(CallerContext::Anonymous, CallerContext::Local),
             delivery: Delivery::Command,
         }
+    }
+    pub(crate) fn with_delivery_identity(
+        mut self,
+        identity: Option<crate::native_session::DeliveryIdentity>,
+    ) -> Self {
+        // The native reader sets delivery identity only for mesh-origin
+        // frames, where it leaves the local principal empty.
+        if let Some(identity) = identity {
+            self.context = CallerContext::Remote(identity);
+        }
+        self
     }
     /// Keeps the correlation the reply needs and nothing that could be mistaken
     /// for an admitted request: the delivery itself says it must be refused.
@@ -339,7 +351,7 @@ impl VerifiedCommand {
                 body: String::new(),
                 headers: Default::default(),
             },
-            principal: None,
+            context: CallerContext::Anonymous,
             delivery: Delivery::Gap,
         }
     }
@@ -353,7 +365,21 @@ impl VerifiedCommand {
     }
     /// None for unverified senders and direct broker control messages.
     pub fn trusted_context(&self) -> Option<&BrokerPrincipal> {
-        self.principal.as_ref()
+        match &self.context {
+            CallerContext::Local(principal) => Some(principal),
+            _ => None,
+        }
+    }
+    /// Metadata stamped by this broker for a caller on an admitted mesh link.
+    pub fn delivery_identity(&self) -> Option<&crate::native_session::DeliveryIdentity> {
+        match &self.context {
+            CallerContext::Remote(identity) => Some(identity),
+            _ => None,
+        }
+    }
+
+    pub fn caller(&self) -> crate::native_session::Caller<'_> {
+        self.context.caller()
     }
 }
 

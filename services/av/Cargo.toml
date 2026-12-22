@@ -20,12 +20,13 @@ name = "av"
 path = "src/main.rs"
 
 [features]
-default = ["image-png", "image-jpeg", "image-avif", "image-webp", "image-gif"]
+default = ["image-png", "image-jpeg", "image-avif", "image-webp", "image-gif", "image-svg"]
 image-png = ["dep:craft-color", "dep:craft-cms", "dep:tempfile"]
 image-jpeg = ["image-png", "dep:craft-jpeg"]
 image-avif = ["image-png", "dep:rav1e", "dep:avif-serialize"]
 image-webp = ["image-png", "craft-video/vp8-encode", "dep:craft-webp", "dep:image-webp"]
 image-gif = ["image-png", "dep:craft-gif", "dep:gif"]
+image-svg = ["image-png", "dep:svg-image"]
 
 [dependencies]
 buildinfo = { path = "../../libraries/buildinfo" }
@@ -38,6 +39,7 @@ avif-serialize = { version = "=0.8.9", optional = true }
 rav1e = { optional = true, version = "=0.8.1", default-features = false }
 image-webp = { version = "=0.2.4", optional = true }
 gif = { version = "=0.14.2", optional = true }
+svg-image = { workspace = true, features = ["text"], optional = true }
 tempfile = { workspace = true, optional = true }
 craft-video = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["h264-encode", "h264-decode", "threads"] }
 craft-media = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["isobmff", "ogg"] }

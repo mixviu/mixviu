@@ -91,7 +91,8 @@ fn info($s)
   return {nodes:$nodes,selected:$s.agents.selected,error:$s.agents.error,filter:$s.agents.filter,transcript:{first:if len($t.events)>0 then $t.events[0].seq else 0 end,last:$t.seq,events:len($t.events),evicted:$t.evicted,gap:$t.gap,filling:$t.filling,items:$t.items}}
 end
 fn caller_session($headers)
-  $name=if $headers.broker_origin=="local" then $headers.from elif $headers.broker_origin=="mesh" then $headers.broker_service else "" end
+  if $headers.broker_origin!="local" then return nil end
+  $name=$headers.from
   if type($name)!="string" then return nil end
   $matches=re_find($name,"^mcp-s-([a-z0-9]{4,12})-")
   return if len($matches)>0 then $matches[0].groups[0] else nil end
@@ -176,6 +177,10 @@ fn request($s,$event)
   if not contains(["new","prompt","cancel","close","resume","set","answer"],$op) then return refused($s,10,"UNKNOWN_COMMAND","unknown Workshop command") end
   $caller=caller_session($event.headers)
   if $caller!=nil then return refused($s,17,"USE_AGENT","agent session "..$caller..": call agent.* directly, not through Workshop") end
+  $identity=$event.caller ?? {}
+  if $event.headers.broker_origin=="mesh" and $identity.agent!=nil then
+    return refused($s,17,"USE_AGENT","call agent.* directly, not through Workshop")
+  end
   $selected=$s.agents.selected ?? {}; $default_session=nil
   if $args.node!=nil then
     if type($args.node)!="string" then return refused($s,10,"ARGUMENT","node must be a string") end

@@ -308,6 +308,9 @@ pub(crate) fn incoming_event_to_mix_value(event: &IncomingEvent) -> Value {
     event_map.insert("command".to_string(), Value::String(event.command.clone()));
     event_map.insert("headers".to_string(), Value::map(headers_map));
     event_map.insert("body".to_string(), Value::String(event.body.clone()));
+    if let Some(caller) = &event.caller {
+        event_map.insert("caller".into(), caller.clone());
+    }
     let mut args = parse_event_args(&event.body);
     if event.headers.get("native-uevent").is_some_and(|v| v == "1")
         && let Value::Map(m) = &mut args
@@ -1065,12 +1068,16 @@ fn push_through_path(
 /// lifted one layer up.
 #[derive(Debug, Clone)]
 pub struct IncomingEvent {
+    /// Caller metadata derived by the host from its verified broker delivery.
+    pub caller: Option<Value>,
     /// Local transport generation, captured on delivery; never a wire header.
     pub generation: u64,
     pub command: String,
     pub headers: BTreeMap<String, String>,
     pub body: String,
 }
+
+const TOPIC_FALLBACK: &str = "topic.*";
 
 /// SPEC 18 Phase 2 WS3-C.7c — opaque per-citizen invocation id.
 ///
@@ -1774,6 +1781,7 @@ pub(crate) struct HandlerEntry {
     /// runtime as the command's HELP `description`. With multiple handlers on
     /// one command, the first documented one wins.
     doc: Option<String>,
+    kind: Option<crate::ast::HandlerKind>,
     /// Captured at parse time from `StmtKind::On { is_async, .. }`.
     /// `true` means the source declared `on <cmd> async` (Class C);
     /// `false` is a plain `on <cmd>` (Class S).
@@ -2337,7 +2345,10 @@ pub trait BusHandler {
 /// split — the same shape as [`BusHandler`].
 pub trait ServeRuntime {
     /// Publish the declared handler set when a serve generation enters its pump.
-    fn publish_commands<'a>(&'a self, _handlers: &'a [String]) -> BusFuture<'a, ()> {
+    fn publish_commands<'a>(
+        &'a self,
+        _handlers: &'a [(String, Option<crate::ast::HandlerKind>)],
+    ) -> BusFuture<'a, ()> {
         Box::pin(async {})
     }
     /// If `command` is a runtime-reserved command, service it and return
@@ -5499,6 +5510,7 @@ pub(crate) struct EvaluatorGlobals {
     /// citizen-scoped LocalSet and runs its entries sequentially with
     /// C.7e's release/reacquire yield discipline.
     handlers: HashMap<String, Vec<HandlerEntry>>,
+    handlers_published: bool,
     /// SPEC 18 Phase 2 WS3-C.6b — dispatch admission scheduler. Sole
     /// reentrancy gate as of C.6b. As of C.7d/C.7g B1 the only call
     /// shapes are `acquire_writer_dispatch()` (Class S inline path,
@@ -5580,6 +5592,7 @@ impl EvaluatorGlobals {
             trace: false,
             stats: None,
             handlers: HashMap::new(),
+            handlers_published: false,
             scheduler: Rc::new(DispatchScheduler::new()),
             reply_registry: Rc::new(InvocationReplyRegistry::new()),
             task_registry: Rc::new(ClassCTaskRegistry::new()),
@@ -6353,6 +6366,7 @@ impl Evaluator {
         }
         g.lifecycle_commit_queued = true;
         g.pending_local.push_back(IncomingEvent {
+            caller: None,
             generation: 0,
             command: "lifecycle.commit".to_string(),
             headers: std::collections::BTreeMap::new(),
@@ -6896,13 +6910,23 @@ impl Evaluator {
         // at once (UNKNOWN_COMMAND) rather than dropped: dropping it left
         // the caller waiting out its whole timeout and then blaming the
         // mesh for a mistyped command. Topic deliveries stay silent.
-        let entries: Vec<HandlerEntry> = self
-            .globals
-            .borrow()
-            .handlers
-            .get(&event.command)
-            .cloned()
-            .unwrap_or_default();
+        let entries: Vec<HandlerEntry> = {
+            let globals = self.globals.borrow();
+            let handlers = &globals.handlers;
+            let is_topic = event.headers.contains_key("topic")
+                && event.headers.contains_key("topic_seq")
+                && !event.headers.contains_key("id")
+                && matches!(
+                    event.headers.get("type").map(String::as_str),
+                    None | Some("event")
+                );
+            handlers
+                .get(&event.command)
+                .filter(|_| event.command != TOPIC_FALLBACK)
+                .or_else(|| is_topic.then(|| handlers.get(TOPIC_FALLBACK)).flatten())
+                .cloned()
+                .unwrap_or_default()
+        };
         if entries.is_empty() {
             self.refuse_unknown_command(&event).await;
             return Ok(());
@@ -7074,13 +7098,23 @@ impl Evaluator {
     pub async fn run_event_pump(&mut self) -> MixResult<()> {
         let runtime = self.globals.borrow().serve_runtime.clone();
         if let Some(runtime) = runtime {
-            let handlers = self
-                .globals
-                .borrow()
-                .handlers
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>();
+            let handlers = {
+                let mut globals = self.globals.borrow_mut();
+                globals.handlers_published = true;
+                globals
+                    .handlers
+                    .iter()
+                    .filter(|(name, _)| name.as_str() != TOPIC_FALLBACK)
+                    .map(|(name, entries)| {
+                        // A command is free only if every handler explicitly
+                        // declares it a query.
+                        let kind = entries[0]
+                            .kind
+                            .filter(|kind| entries.iter().all(|entry| entry.kind == Some(*kind)));
+                        (name.clone(), kind)
+                    })
+                    .collect::<Vec<_>>()
+            };
             runtime.publish_commands(&handlers).await;
         }
         let _native_consumer = self.globals.borrow().native_events.enter_pump()?;
@@ -7237,6 +7271,7 @@ impl Evaluator {
                             let handler_cmds: Vec<(&str, Option<&str>)> = if ev.command == "HELP" {
                                 g.handlers
                                     .iter()
+                                    .filter(|(cmd, _)| cmd.as_str() != TOPIC_FALLBACK)
                                     .map(|(cmd, entries)| {
                                         // First documented handler wins.
                                         let doc = entries.iter().find_map(|e| e.doc.as_deref());
@@ -10956,10 +10991,17 @@ impl Evaluator {
 
                 StmtKind::On {
                     command,
+                    kind,
                     doc,
                     is_async,
                     body,
                 } => {
+                    if self.globals.borrow().handlers_published {
+                        return Err(MixError::structured(
+                            "MANIFEST_SEALED",
+                            "Register serve handlers during generation initialisation",
+                        ));
+                    }
                     // Register the handler body. Multiple `on <same-command>`
                     // statements append additional handlers; they fire in
                     // registration order at dispatch time.
@@ -11000,6 +11042,7 @@ impl Evaluator {
                     let entry = HandlerEntry {
                         body: Arc::new(body.clone()),
                         doc: doc.clone(),
+                        kind: *kind,
                         is_async: *is_async,
                     };
                     if entry.is_async {
@@ -14366,6 +14409,7 @@ impl Evaluator {
                             ));
                         }
                         self.dispatch_event(IncomingEvent {
+                            caller: None,
                             generation: 0,
                             command: command.clone(),
                             headers: BTreeMap::new(),
@@ -19643,6 +19687,7 @@ mod chain_class_tests {
         HandlerEntry {
             body: Arc::new(Vec::new()),
             doc: None,
+            kind: None,
             is_async,
         }
     }
@@ -20562,6 +20607,7 @@ mod event_args_tests {
     #[test]
     fn incoming_event_exposes_args_alongside_raw_body() {
         let ev = IncomingEvent {
+            caller: None,
             generation: 0,
             command: "probe.echo".to_string(),
             headers: BTreeMap::new(),
@@ -20595,6 +20641,7 @@ mod event_args_tests {
     fn incoming_event_text_body_has_nil_args() {
         // A plain-text body: args is nil, body carries the raw text.
         let ev = IncomingEvent {
+            caller: None,
             generation: 0,
             command: "probe.echo".to_string(),
             headers: BTreeMap::new(),
@@ -20805,6 +20852,7 @@ mod local_task_tests {
                     assert_eq!(eval.scope.uses_shared_globals(), promoted);
                     eval.execute_script_source(&format!("on load\n global $code\n try require({quoted}) catch $msg, $err\n $code = $err.code\n end\nend")).await.unwrap();
                     eval.dispatch_event(IncomingEvent {
+                        caller: None,
                         generation: 0,
                         command: "load".into(),
                         headers: BTreeMap::new(),
@@ -21050,6 +21098,7 @@ mod local_task_tests {
             .await
             .unwrap();
             let event = |command: &str| IncomingEvent {
+                caller: None,
                 generation: 0,
                 command: command.into(),
                 headers: BTreeMap::new(),

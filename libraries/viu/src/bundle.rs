@@ -83,6 +83,7 @@ pub struct Manifest {
     pub app: Option<String>,
     pub bus_url: Option<String>,
     pub bus: bool,
+    pub bus_metadata_v2: bool,
     pub require_bus: bool,
     pub forward_output: bool,
     pub allow_native_overrides: bool,
@@ -246,6 +247,7 @@ impl Default for Manifest {
             activation: None,
             open: None,
             authored_discovery: false,
+            bus_metadata_v2: false,
             window_app_id: None,
             command_namespace: None,
             text_replies: false,
@@ -292,6 +294,8 @@ pub struct Bundle {
     pub launch: serde_json::Value,
     pub launch_plan: serde_json::Value,
     pub startup: Option<crate::runtime::Program>,
+    #[cfg(feature = "test-support")]
+    pub broker_options: Option<bus::native_client::UnixConnectOptions>,
 }
 impl Bundle {
     pub fn load(root: &Path, args: &[String]) -> Result<Self, String> {
@@ -497,6 +501,8 @@ impl Bundle {
             citizen: manifest.service.clone(),
         };
         Ok(Self {
+            #[cfg(feature = "test-support")]
+            broker_options: None,
             root,
             manifest,
             scene,

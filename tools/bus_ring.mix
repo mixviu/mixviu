@@ -1,0 +1,215 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 1.0.0
+-- mix tools/bus_ring.mix nodes.json receipt-dir [baseline-receipt-dir]
+-- Each node specifies name, account, broker endpoint, operator SSH host and history.
+-- Set role "none" for a node configured as a refused origin.
+-- A fixture can supply socket and broker_account instead of host.
+$ring = require("bus_ring_lib.mix")
+$operator = require("../services/noded/scripts/operator_read.mix")
+$argv = args()
+if len($argv) < 2 or len($argv) > 3 then
+  eprint("usage: mix tools/bus_ring.mix NODES.json RECEIPTS [OBSERVE_RECEIPTS]")
+  exit(64)
+end
+$nodes = json_parse(read_file($argv[0]))
+$receipt = $argv[1]
+$baseline = $argv[2]
+$operator.node_inventory($nodes, 2)
+for $node in $nodes
+  $ring.demand(type($node.account) == "string" and re_match($node.account, "^[A-Za-z0-9_-]{1,64}$"),
+    "Inventory node " .. $node.name .. " needs a valid account")
+  $ring.demand($node.role == nil or $node.role == "none", "Invalid role for " .. $node.name)
+  $ring.demand($operator.absolute_path($node.history), "Inventory node " .. $node.name .. " needs an absolute history path")
+end
+mkdir($receipt, {parents:true})
+
+-- lint: ignore MIX-W2402
+$script = <<RING_CALL
+if $verb == "history" then
+  $file = stat($history_path)
+  $cursor = {device:$file.dev,inode:$file.ino,offset:$file.size}
+  if $request.position == true then
+    print(json_encode({rc:0,cursor:$cursor}))
+    exit(0)
+  end
+  $previous = $request.after
+  if $previous.device != $file.dev or $previous.inode != $file.ino or $previous.offset > $file.size then
+    raise("RING", "History rotated during the proof")
+  end
+  $span = $file.size - $previous.offset
+  $raw = if $span == 0 then "" else bytes_to_string(read_file_bytes($history_path,{offset:$previous.offset,max:$span})) end
+  $boundary = last_index_of($raw,"\\n")
+  $complete = if $boundary < 0 then "" else slice($raw,0,$boundary+1) end
+  $cursor.offset = $previous.offset + byte_length($complete)
+  $rows = []
+  for $line in lines($complete)
+    if $line != "" then
+      try
+        $row = json_parse($line)
+        $caller = $row.caller ?? {}
+        if ($request.origin == nil or $caller.node == $request.origin) and ($request.peer == nil or $row.peer == $request.peer) and ($request.direction == nil or $row.direction == $request.direction) and ($request.refusals != true or $caller.decision == "refused") then
+          push($rows, $row)
+        end
+      catch $error
+        -- The initial position can land inside a concurrent append.
+      end
+    end
+  end
+  print(json_encode({rc:0,body:$rows,cursor:$cursor}))
+elif $options.one_way == true then
+  emit $destination $verb
+  send $destination "probe.whoami" body={} timeout=3
+  print(json_encode({rc:$rc}))
+else
+  $results = []
+  for $i = 1 to ($options.samples ?? 1)
+    $started = monotonic()
+    if $options.broker_account == nil then
+      send $destination $verb body=$request timeout=3
+    else
+      send $destination $verb body=$request timeout=3 broker_account=$options.broker_account broker_principal="example"
+    end
+    push($results, {rc:$rc,body:$reply,elapsed_ms:(monotonic()-$started)*1000})
+  end
+  if $options.samples == nil then
+    print(json_encode($results[0]))
+  else
+    print(json_encode({samples:$results}))
+  end
+end
+RING_CALL
+
+fn node_call($node, $destination, $verb, $request, $options)
+  $bindings = {destination:$destination,verb:$verb,request:$request,options:$options,history_path:$node.history}
+  $result = $operator.run_operator($node, $script, $bindings, 20)
+  if not $result.ok then raise("RING", $node.name .. " " .. $verb .. ": " .. $result.stderr) end
+  return json_parse(trim($result.stdout))
+end
+
+fn citizens($node)
+  $reply = node_call($node,"noded","noded.list",{},{})
+  $ring.demand($reply.rc == 0 and type($reply.body) == "list", "noded.list on " .. $node.name)
+  return sort(map($reply.body, fn($service) = $service.name))
+end
+
+$before = {}
+$allowsets = {}
+$modes = {}
+$commits = {}
+$epochs = {}
+$identity_before = {}
+$identity_receipts = {}
+for $node in $nodes
+  $identity_before[$node.name] = $ring.identity_counters(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o), $node)
+  $before[$node.name] = citizens($node)
+  $ring.demand(contains($before[$node.name], "probe"), "probe is missing on " .. $node.name)
+  $status = node_call($node,"noded","noded.remote.status",{},{})
+  $ring.demand($status.rc == 0 and $status.body.node == $node.name, "operator status on " .. $node.name)
+  $ring.demand(contains(["observe","enforce"], $status.body.remote_policy), "remote policy must be observe or enforce")
+  if $status.body.remote_policy == "enforce" then
+    $ring.demand($status.body.admission == "enforce" and $status.body.frame_policy == "enforce","enforce mode interlock")
+  end
+  $modes[$node.name] = $status.body.remote_policy
+  $commits[$status.body.git_sha] = true
+  $inventory = node_call($node,"noded","noded.inventory",{},{})
+  $ring.demand($inventory.rc == 0 and $inventory.body.posture == "verified" and $inventory.body.epoch > 0,
+    "verified inventory on " .. $node.name)
+  $epochs[$node.name] = $inventory.body.epoch
+  $allowsets[$node.name] = $ring.operator(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o),$node,"allow.list",{})
+end
+$ring.demand(len(keys($commits)) == 1, "brokers have different builds")
+
+$pairs = []
+$errors = []
+$expiry = {}
+for $source in $nodes
+  for $target in $nodes
+    if $source.name == $target.name then continue end
+    $stem = $source.name .. "@" .. $target.name
+    try
+      $opts = {audit:true,epoch:$epochs[$source.name]}
+      $third = filter($nodes, fn($n) = $n.name != $source.name and $n.name != $target.name and $n.role != "none")
+      if len($third) > 0 then $opts.third = $third[0] end
+      if $source.second_host != nil then $opts.second_account = merge($source, {host:$source.second_host}) end
+      if $baseline != nil then
+        $optfile = $baseline .. "/" .. $stem .. ".json"
+        if is_file($optfile) then $opts.baseline_p99 = json_parse(read_file($optfile)).p99_ms end
+      end
+      $opts.check_expiry = $target.host != nil and $source.role != "none" and $expiry[$target.name] == nil
+      $row = $ring.pair(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o),$source,$target,$modes[$target.name],$opts)
+      if contains($row.checks, "T7") then $expiry[$target.name] = true end
+    catch $error
+      $row = {outcome:"failed",error:to_string($error)}
+      push($errors, $stem)
+    end
+    $row = merge($row,{origin:$source.name,target:$target.name})
+    write_file($receipt .. "/" .. $stem .. ".json",json_encode($row))
+    push($pairs, $row)
+  end
+end
+
+for $node in $nodes
+  if not deep_eq($before[$node.name], citizens($node)) then push($errors, "T14 citizens changed on " .. $node.name) end
+  $after = $ring.operator(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o),$node,"allow.list",{})
+  if not deep_eq($allowsets[$node.name], $after) then push($errors, "allow inventory changed on " .. $node.name) end
+end
+$monitor = len($errors) == 0 and all($nodes, fn($n) = $n.host != nil and $modes[$n.name] == "enforce")
+if $monitor then
+  $cursors = {}
+  $excluded = map(filter($nodes, fn($n) = $n.role == "none"), fn($n) = $n.name)
+  for $node in $nodes
+    $cursors[$node.name] = $ring.history_cursor(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o), $node)
+  end
+  $deadline = monotonic() + 3600
+  while monotonic() < $deadline
+    sleep(max(0, min(60, $deadline - monotonic())))
+    for $node in $nodes
+      try
+        $history = node_call($node,"","history",{after:$cursors[$node.name],direction:"mesh_in",refusals:true},{})
+        for $row in $history.body
+          $caller = $row.caller ?? {}
+          if $caller.decision == "refused" and not contains($excluded,$caller.node) then
+            raise("RING", "T12 unexpected refusal on " .. $node.name .. " at sequence " .. to_string($row.seq))
+          end
+        end
+        $cursors[$node.name] = $history.cursor
+        $live = citizens($node)
+        for $service in $node.health_services ?? []
+          $ring.demand(contains($live,$service), "T12 missing " .. $service .. " on " .. $node.name)
+        end
+        for $check in $node.health_checks ?? []
+          $checked = node_call($node,$check.service,$check.command,$check.args ?? {},{})
+          $ring.demand($checked.rc == 0,"T12 " .. $check.command .. " failed on " .. $node.name)
+        end
+        $ping = node_call($node,"noded","noded.ping",{},{})
+        $ring.demand($ping.rc == 0 and $ping.body.pong == true,"T12 broker health on " .. $node.name)
+      catch $error
+        push($errors,to_string($error))
+      end
+    end
+    if len($errors) > 0 then break end
+  end
+end
+$read = fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o)
+for $node in $nodes
+  try
+    $after = $ring.identity_counters($read, $node)
+    $identity_receipts[$node.name] = {before:$identity_before[$node.name],after:$after}
+    $errors = concat($errors, $ring.identity_counter_errors($node.name, $identity_before[$node.name], $after))
+  catch $error
+    push($errors, to_string($error))
+  end
+end
+$coverage = {}
+for $pair in $pairs
+  for $check in $pair.checks ?? []
+    $coverage[$check] = ($coverage[$check] ?? 0) + 1
+  end
+end
+if $monitor and len($errors)==0 then $coverage.T12 = len($nodes) end
+if len($errors)==0 then $coverage.T14 = len($nodes) end
+$summary = {passed:len($errors)==0, errors:$errors, modes:$modes, pairs:$pairs, identity_counters:$identity_receipts,
+  monitored:$monitor, coverage:$coverage, git_sha:keys($commits)[0]}
+write_file($receipt .. "/summary.json",json_encode($summary))
+print(json_encode($summary))
+if not $summary.passed then exit(1) end

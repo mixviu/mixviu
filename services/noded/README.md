@@ -288,3 +288,97 @@ or its effective UID, or writable by group or others (including a writable
 POSIX ACL mask). Protect the config's parent directories from replacement too.
 Refusals carry only configured name, kernel UID/PID and transport in Bus history
 and a warning in the journal, including with `--no-log`.
+## Remote delivery policy
+
+Set `noded.remote_policy` in `node.conf.mix`. An absent setting selects
+`off` and retains the existing wire and history format. `observe` records
+the receiving broker's proposed decisions and requires a private Bus history
+file unless started with `--no-log`. `enforce` requires admission and frame
+policy to be in `enforce`. If `noded.ping` omits `meta.remote_policy`, the
+mode is `off`.
+
+A recipient can publish names or descriptors through `noded.commands.set`.
+Descriptors accept `kind: "query" | "private" | "intent"` and an optional
+`selector: "id"` for `execute`. Bare and undeclared commands are intents.
+Directed remote events require an intent allow. A topic publish already
+permitted by the gate still uses the receiving broker's subscription records
+for delivery.
+
+The local operator can discover allow actions with `noded.actions` and call
+them with `noded.execute`. The installed `mix remote` command uses this
+contract and exposes `actions`, `list`, `show ID`, `grant JSON` and
+`revoke ID`. A grant names `node`, `account`, `service` and exact
+`commands`. Both runtime and standing allows require one named account.
+The wildcard `account: "*"` is refused. Optional fields are `agent`
+(`deny`, `allow` or `require`),
+`ids`, `transport`, `seconds` and `note`. Runtime grants default to eight
+hours and can last at most 30 days. When the caller has a single live inbound
+transport, the broker uses it for an omitted transport. Specify `tls` or
+`ws-d2` when the link is offline or has multiple transports.
+
+Standing allows use the `noded.remote.allow` array in the root-owned config.
+They require one named account, the default agent scope and an operator note.
+`noded.remote.never_free` adds exact commands to the broker's floor.
+`noded.remote.peers` maps node names to `query` or `none`.
+
+Run the production canary as `mix --serve /opt/mix/lib/noded/bus_probe.mix
+--name probe` against the node's verified Unix broker. Its queries describe
+the delivered caller and local counters. Its intent increments a counter,
+and its topic and directed notification paths exercise event delivery.
+
+Run `mix tools/bus_preflip.mix` on the node as root or the broker user over
+the local Unix socket before switching from observe to enforce. To select
+the target broker from the shared inventory, run
+`mix tools/bus_preflip.mix NODES.json example-desk`. Pre-flip reads the
+account list on the target and the citizen list over each grant origin's
+local broker. Include the grant origins in the inventory. When running on
+the target directly, a legacy JSON map of origin names to SSH destinations
+can still be supplied for origins with working Unix socket discovery.
+
+Pre-flip emits JSON and exits 1 for blocking citizens or grants, peer
+links without an advertised flag, non-zero identity counters, invalid
+account names or unreachable grant origins. Every configured peer in
+`noded.remote.status.links` must have an advertised link. Investigate
+any increment in `unadvertised_origin_assertion_total` or
+`invalid_origin_assertion_total` before flipping.
+
+Each inventory record has a node `name` and a broker `kind` of `system`
+or `desk-session`. Set `socket` to the absolute Unix socket path on that
+node. A desk session can instead use `session_env`, the absolute path to
+its systemd session environment file. The tools load that file with
+`systemd-run --user` under the desk user's login, which needs access to
+the active user manager. Set `host` to the operator's SSH destination.
+Omit `host` only for a broker on the machine running the tool.
+
+```json
+[
+  {"name":"example-system","host":"system.example","kind":"system","socket":"/run/example/system/bus.sock"},
+  {"name":"example-desk","host":"operator@desk.example","kind":"desk-session","session_env":"/etc/example/session/5.env"}
+]
+```
+
+`mix remote readiness NODES.json` reads each local Unix socket as root or
+the broker user. It reports the broker
+build, remote policy, identity counters
+and both ends of each directed link. It accepts the ring inventory and
+exits 0 when all listed nodes share a build in observe, both counters
+are zero and all directed links advertise. Check the reported build
+against the 2c gold and the inventory against the fleet before the first flip.
+Readiness and pre-flip fail if the link flags or either counter are missing.
+
+`mix tools/bus_ring.mix NODES.json RECEIPTS [OBSERVE_RECEIPTS]` runs each
+ordered cross-node pair. Each input record names a mesh node, the originating
+operator `account` and absolute local Bus `history` file in addition to
+the shared inventory fields. The SSH
+login must be root or the broker user so the ring can read the counters over
+the local Unix socket. A node with
+`role: "none"` is checked as a refused origin. Supply the observe receipts to
+compare p99 latency, a `second_host` on the same node for the second-account
+case, and `health_checks` with local service, command and optional args for
+the post-run monitor. Each pair writes its own JSON receipt. The summary
+records failures, the two broker counters before and after, and checks
+exercised, including the post-run monitor. In enforce, the canary must see
+the origin broker's account even when the local request supplied a different
+account header. Observe deliveries remain anonymous and excluded origins
+must still be refused.
+
