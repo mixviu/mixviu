@@ -895,6 +895,110 @@ async fn history_ready(conn: &bus::native_client::VerifiedConnection) {
     .expect("logger did not subscribe");
 }
 
+#[tokio::test]
+async fn production_probe_ring_and_printed_grant_command() {
+    let test_exe = std::env::current_exe().unwrap();
+    let bin = test_exe.parent().unwrap().parent().unwrap();
+    let mix = std::env::var_os("MIX_TEST_MIX_EXE")
+        .map_or_else(|| bin.join("mix"), PathBuf::from);
+    if !mix.is_file() || !mix.with_file_name("mixd").is_file() {
+        eprintln!("production probe fixture requires the mix and mixd engines");
+        return;
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let account = Command::new("id").arg("-un").output().unwrap();
+    assert!(account.status.success());
+    let account = String::from_utf8(account.stdout).unwrap();
+    let account = account.trim();
+    let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [true; 2], true);
+    let prefix = fixture.root.join("prefix");
+    fs::create_dir_all(prefix.join("lib/noded")).unwrap();
+    fs::copy(
+        repo.join("services/noded/scripts/remote_cli.mix"),
+        prefix.join("lib/noded/remote_cli.mix"),
+    ).unwrap();
+    let mix_cmd = |root: &Path| {
+        let mut command = Command::new(&mix);
+        let endpoint = root.join("run/bus.sock");
+        command
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", mix.parent().unwrap().display()))
+            .env("HOME", root.join("home"))
+            .env("MIX_PREFIX", &prefix)
+            .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
+            .env("MIX_RUN", root.join("run"))
+            .env("MIX_VAR", root.join("var"))
+            .env("MIX_BUS_SOCKET", &endpoint)
+            .env("MIX_NODED_URL", format!("unix://{}", endpoint.display()))
+            .env("MIX_BROKER_ACCOUNT", account);
+        command
+    };
+    let mut ready = Vec::new();
+    for (i, root) in roots.iter().enumerate() {
+        let connection = connect(root, "", &urls[i], &mut fixture.children[i]).await;
+        history_ready(&connection).await;
+        let mut probe = mix_cmd(root);
+        probe
+            .arg("--serve")
+            .arg(repo.join("services/noded/scripts/bus_probe.mix"))
+            .args(["--name", "probe", "--no-prelude"])
+            .stderr(fs::File::create(root.join("probe.err")).unwrap());
+        fixture.children.push(probe.spawn().unwrap());
+        ready.push(connection);
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if ready[0].client().call("probe.beta.bus", "probe.whoami", json!({})).await.is_ok()
+                && ready[1].client().call("probe.alpha.bus", "probe.whoami", json!({})).await.is_ok()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }).await.unwrap_or_else(|_| {
+        for root in &roots {
+            eprintln!("{}", fs::read_to_string(root.join("probe.err")).unwrap());
+        }
+        panic!("probe did not publish its native query");
+    });
+    let mut origin = raw_citizen(&roots[0], "hint-origin").await;
+    let poke = request("probe.beta.bus", "probe.poke", "hint-poke");
+    let refused = remote_refused(&mut origin, &poke).await;
+    let hint = refused["hint"]["command"].as_str().unwrap();
+    let result = mix_cmd(&roots[1]).args(["-c", hint]).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let entry: Value = serde_json::from_slice(&result.stdout).unwrap();
+    send(&mut origin, &poke).await;
+    let reply = receive(&mut origin).await;
+    assert_eq!(reply.rc(), Some(0), "{}", reply.body);
+    let receipt: Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(receipt["caller"]["allow"], entry["id"]);
+    let result = mix_cmd(&roots[1])
+        .args(["remote", "revoke", entry["id"].as_str().unwrap()])
+        .output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    remote_refused(&mut origin, &poke).await;
+    drop(origin);
+    let catalogue = fixture.root.join("ring.json");
+    let nodes = ["alpha", "beta"].into_iter().zip(&roots).map(|(name, root)| {
+        json!({"name":name, "account":account, "broker_account":account,
+            "socket":root.join("run/bus.sock"),
+            "history":root.join("log").join(name).join("bus.jsonl")})
+    }).collect::<Vec<_>>();
+    write(&catalogue, &nodes);
+    let receipts = fixture.root.join("ring-receipts");
+    let output = mix_cmd(&roots[0])
+        .arg(repo.join("tools/bus_ring.mix"))
+        .arg(&catalogue)
+        .arg(&receipts)
+        .output().unwrap();
+    assert!(output.status.success(), "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let summary: Value = serde_json::from_slice(&fs::read(receipts.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["passed"], true, "{summary}");
+    assert_eq!(summary["pairs"].as_array().unwrap().len(), 2);
+}
+
 fn grant(account: &str, commands: &[&str]) -> Value {
     json!({"node":"alpha","account":account,"service":"probe","commands":commands,"seconds":120})
 }

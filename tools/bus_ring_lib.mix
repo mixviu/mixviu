@@ -1,0 +1,157 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+fn demand($condition, $step)
+  if not $condition then raise("RING", $step) end
+end
+
+fn allowed_caller($identity, $node, $kind, $id)
+  if type($identity) != "map" or type($identity.link) != "map" then return false end
+  return ($identity.version == 2 and $identity.assurance == "peer-admitted" and
+    $identity.node == $node.name and $identity.account == $node.account and
+    $identity.agent == nil and $identity.kind == $kind and $identity.allow == $id and
+    contains(["tls","ws-d2"], $identity.link.transport) and $identity.link.epoch > 0)
+end
+
+fn refusal($reply)
+  return $reply.rc == 10 and type($reply.body) == "map" and $reply.body.error == "remote_not_allowed"
+end
+
+fn counter($call, $node)
+  $reply = $call($node, "probe", "probe.count", {}, {})
+  demand($reply.rc == 0 and type($reply.body) == "map" and type($reply.body.pokes) == "number", "probe.count")
+  return $reply.body
+end
+
+fn operator($call, $node, $id, $params)
+  $reply = $call($node, "noded", "noded.execute", {id:$id, params:$params}, {})
+  demand($reply.rc == 0, $id .. " on " .. $node.name .. ": " .. json_encode($reply.body))
+  return $reply.body
+end
+
+fn history_cursor($call, $node)
+  $reply = $call($node, "", "history", {}, {})
+  demand($reply.rc == 0 and type($reply.body) == "list", "read history on " .. $node.name)
+  if len($reply.body) == 0 then return 0 end
+  return $reply.body[len($reply.body)-1].seq
+end
+
+fn pair($call, $source, $target, $mode, $options={})
+  $destination = "probe." .. $target.name .. ".bus"
+  $initial = counter($call, $target)
+  $cursor = history_cursor($call, $target)
+  $outbound_cursor = history_cursor($call, $source)
+  $query = $call($source, $destination, "probe.whoami", {}, {})
+  if $source.role == "none" then
+    demand(refusal($query) and $query.body.hint == nil, "T2 peer role none")
+    demand(deep_eq($initial, counter($call, $target)), "T2 counters changed")
+    return {outcome:"expected refusal", checks:["T2"]}
+  end
+
+  $batch = $call($source, $destination, "probe.whoami", {}, {samples:$options.samples ?? 50})
+  $sample = []
+  for $result in $batch.samples
+    push($sample, $result.elapsed_ms)
+    if $mode == "enforce" then
+      demand($result.rc == 0 and allowed_caller($result.body, $source, "query", nil), "T1 query attribution")
+    else
+      demand($result.rc == 0 and $result.body == nil, "observe query has no caller assertion")
+    end
+  end
+  demand(len($sample) == ($options.samples ?? 50), "T11 sample count")
+  $sample = sort($sample)
+  $p50 = $sample[ceil(len($sample)*0.5)-1]
+  $p99 = $sample[ceil(len($sample)*0.99)-1]
+  if $mode == "enforce" and $options.baseline_p99 != nil then
+    demand($p99 <= 2 * $options.baseline_p99, "T11 p99 exceeded twice the observe baseline")
+  end
+
+  $intent = $call($source, $destination, "probe.poke", {}, {})
+  if $mode == "observe" then
+    demand($intent.rc == 0 and $intent.body.caller == nil, "observe intent delivered anonymously")
+    $rows = $call($target, "", "history", {origin:$source.name, after:$cursor}, {})
+    demand(any($rows.body, fn($r) = $r.caller.decision == "would-refuse"), "observe requires a would-refuse row")
+    return {outcome:"observed", p50_ms:$p50, p99_ms:$p99, checks:["observe"]}
+  end
+
+  $absent = $call($source, $destination, "probe.unknown", {}, {})
+  demand(refusal($intent) and $intent.body.kind == "intent" and $intent.body.hint != nil and
+    refusal($absent) and $absent.body.kind == "intent", "T3 intent without allow")
+  demand(deep_eq($initial, counter($call, $target)), "T3 counters changed")
+
+  $checks = ["T1","T3","T4","T6","T9","T13"]
+  $args = {node:$source.name, account:$source.account, service:"probe", commands:["probe.poke"],
+    agent:"deny", seconds:120, transport:$query.body.link.transport, note:"Bus ring proof"}
+  $entry = operator($call, $target, "allow.grant", $args)
+  try
+    $allowed = $call($source, $destination, "probe.poke", {}, {})
+    demand($allowed.rc == 0 and allowed_caller($allowed.body.caller, $source, "intent", $entry.id), "T4 allowed attribution")
+    demand($allowed.body.pokes == $initial.pokes + 1, "T4 counter increment")
+    if $options.third != nil then
+      demand(refusal($call($options.third, $destination, "probe.poke", {}, {})), "T5 third origin")
+      push($checks, "T5")
+    end
+    if $options.second_account != nil then
+      demand(refusal($call($options.second_account, $destination, "probe.poke", {}, {})), "T8 second account")
+      push($checks, "T8")
+    end
+  finally
+    operator($call, $target, "allow.revoke", {id:$entry.id})
+  end
+  demand(refusal($call($source, $destination, "probe.poke", {}, {})), "T6 revoked grant")
+  if $options.check_expiry == true then
+    $args.seconds = 5
+    $expiring = operator($call, $target, "allow.grant", $args)
+    sleep(10)
+    demand(refusal($call($source, $destination, "probe.poke", {}, {})), "T7 expired grant")
+    push($checks, "T7")
+  end
+  $forged = $call($source, $destination, "probe.whoami", {}, {broker_principal:"example",broker_account:"example"})
+  demand($forged.rc == 0 and allowed_caller($forged.body, $source, "query", nil), "T9 caller stamping")
+  $sent = $call($source, $destination, "probe.notice", {}, {one_way:true})
+  demand($sent.rc == 0, "T13 event send")
+  -- The sender awaits a query on the same connection after emitting.
+  $end = counter($call, $target)
+  demand($end.notices == $initial.notices and $end.pokes == $initial.pokes + 1, "T13 directed event was delivered")
+  if $options.audit == true then
+    $expected = {free:len($sample)+3, allowed:1, refused:4}
+    if $options.check_expiry then $expected.refused = $expected.refused + 1 end
+    $matched = false
+    for $attempt = 1 to 10
+      $receive = $call($target, "", "history", {direction:"mesh_in",origin:$source.name,after:$cursor}, {}).body
+      $send = $call($source, "", "history", {direction:"mesh_out",peer:$target.name,after:$outbound_cursor}, {}).body
+      -- One-way dispatch has no correlated reply verdict at the sender.
+      $expected_sent = merge($expected,{refused:$expected.refused-1})
+      if deep_eq(decisions($receive),$expected) and deep_eq(decisions($send),$expected_sent) then
+        $matched = true
+        break
+      end
+      sleep(0.2)
+    end
+    demand($matched,"T10 matched caller decisions in both histories")
+    $rows = $call($target,"","history",{after:$cursor},{ }).body
+    for $operation in ["granted","revoked"]
+      demand(any($rows,fn($r)=has_allow_change($r,$entry.id,$operation)),"T10 " .. $operation .. " audit")
+    end
+    push($checks,"T10")
+  end
+  if $options.baseline_p99 != nil then push($checks,"T11") end
+  return {outcome:"passed", checks:$checks, p50_ms:$p50, p99_ms:$p99, allow:$entry.id,
+    transport:$query.body.link.transport, epoch:$query.body.link.epoch}
+end
+
+fn decisions($rows)
+  $tally = {free:0,allowed:0,refused:0}
+  for $row in $rows
+    $caller = $row.caller ?? {}
+    if has_key($tally,$caller.decision ?? "") then
+      $tally[$caller.decision] = $tally[$caller.decision] + 1
+    end
+  end
+  return $tally
+end
+
+fn has_allow_change($row,$id,$operation)
+  $change = $row.allow_change ?? {}
+  $allow = $change.allow ?? {}
+  return $change.operation == $operation and $allow.id == $id
+end

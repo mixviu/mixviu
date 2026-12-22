@@ -353,8 +353,8 @@ impl Runtime {
                         let outcome = match current.as_mut() {
                             Some((active, eval, local, ..)) if *active == generation => {
                                 local.is_request.set(is_request);
-                                let caller=headers.get("viu-request-caller").or_else(||headers.get("from")).cloned().unwrap_or_else(||"viu-client".into());
-                                *local.active.borrow_mut()=is_request.then_some((sequence,caller));
+                                let sender=headers.get("viu-request-caller").or_else(||headers.get("from")).cloned().unwrap_or_else(||"viu-client".into());
+                                *local.active.borrow_mut()=is_request.then_some((sequence,sender));
                                 headers.insert("type".into(),if is_request{"request"}else{"event"}.into());
                                 headers.insert("id".into(),sequence.to_string());
                                 let caller = caller.map(from_json).transpose().unwrap_or_default();

@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$ring = require("bus_ring_lib.mix")
+global $state
+$state = {pokes:0, allow:nil, observe:false, leak_event:false}
+$source = {name:"a",account:"alice"}
+$target = {name:"b",account:"bob"}
+$third = {name:"c",account:"carol"}
+
+fn fake_identity($origin,$kind,$id)
+  return {version:2,assurance:"peer-admitted",node:$origin.name,account:$origin.account,
+    agent:nil,kind:$kind,allow:$id,link:{transport:"ws-d2",epoch:1}}
+end
+
+fn fake_call($origin,$destination,$verb,$body,$options)
+  if $verb == "probe.count" then
+    return {rc:0,body:{pokes:$state.pokes,notices:if $state.leak_event == "delivered" then 1 else 0 end,solicited:0}}
+  elif $verb == "history" then
+    return {rc:0,body:[{seq:1,caller:{decision:"would-refuse"}}]}
+  elif $verb == "noded.execute" then
+    if $body.id == "allow.grant" then
+      $state.allow = $body.params
+      return {rc:0,body:{id:"fixture-allow"}}
+    end
+    $state.allow = nil
+    return {rc:0,body:{id:$body.params.id}}
+  elif $origin.role == "none" then
+    return {rc:10,body:{error:"remote_not_allowed"}}
+  elif $verb == "probe.whoami" then
+    $r = {rc:0,body:if $state.observe then nil else fake_identity($origin,"query",nil) end,elapsed_ms:1}
+    if $options.samples != nil then return {samples:map(range(1,$options.samples),fn($i)=$r)} end
+    return $r
+  elif $verb == "probe.notice" and $options.one_way == true then
+    if $state.leak_event then $state.leak_event = "delivered" end
+    return {rc:0}
+  elif $verb == "probe.poke" and ($state.observe or ($state.allow != nil and $state.allow.node == $origin.name and $state.allow.account == $origin.account)) then
+    $state.pokes = $state.pokes + 1
+    $caller = if $state.observe then nil else fake_identity($origin,"intent","fixture-allow") end
+    return {rc:0,body:{pokes:$state.pokes,caller:$caller}}
+  end
+  return {rc:10,body:{error:"remote_not_allowed",kind:"intent",hint:{command:"example"}}}
+end
+
+$opts = {samples:2,baseline_p99:1,third:$third,second_account:merge($source,{account:"bob"})}
+$passed = $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),$source,$target,"enforce",$opts)
+$ring.demand($passed.outcome == "passed" and contains($passed.checks,"T5") and contains($passed.checks,"T8") and $state.allow == nil,"enforce fake pair")
+$absent = $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),merge($source,{role:"none"}),$target,"enforce",$opts)
+$ring.demand($absent.outcome == "expected refusal","none fake pair")
+$state.observe = true
+$observed = $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),$source,$target,"observe",$opts)
+$ring.demand($observed.outcome == "observed","observe fake pair")
+$state.observe = false
+$state.leak_event = true
+$detected = false
+try
+  $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),$source,$target,"enforce",$opts)
+catch $message
+  $detected = contains(to_string($message),"T13")
+end
+$ring.demand($detected and $state.allow == nil,"one-way failure and cleanup")
+print("ring pair checks passed")
