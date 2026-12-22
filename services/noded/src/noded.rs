@@ -54,6 +54,10 @@ mod frame_policy;
 mod commands;
 #[path = "delivery_identity.rs"]
 mod delivery_identity;
+#[path = "allows.rs"]
+mod allows;
+#[path = "remote_gate.rs"]
+mod remote_gate;
 #[path = "history_projection.rs"]
 pub(crate) mod history_projection;
 
@@ -297,6 +301,7 @@ type TapSubscribers = Arc<RwLock<Vec<mpsc::Sender<String>>>>;
 /// response wire before delivering it back. SPEC 18 Phase 2 WS5
 /// uncovered this against concurrent `mix -c` fan-outs.
 struct PendingResponse {
+    remote_verdict: Option<Arc<std::sync::OnceLock<bus::native_session::RemoteVerdict>>>,
     caller_verified: bool,
     traffic_class: TrafficClass,
     caller_tx: mpsc::Sender<String>,
@@ -363,6 +368,7 @@ impl PendingResponseTable {
             responder_tx,
             TrafficClass::Legacy,
             false,
+            None,
         )
         .await
     }
@@ -376,6 +382,7 @@ impl PendingResponseTable {
         responder_tx: &mpsc::Sender<String>,
         traffic_class: TrafficClass,
         caller_verified: bool,
+        remote_verdict: Option<Arc<std::sync::OnceLock<bus::native_session::RemoteVerdict>>>,
     ) -> Option<String> {
         let caller_id = msg.get("id")?.to_string();
         // §14 class from the Bus `type` (request/unset → rpc; the table only
@@ -397,6 +404,7 @@ impl PendingResponseTable {
         self.map.write().await.insert(
             broker_id.clone(),
             PendingResponse {
+                remote_verdict,
                 caller_verified,
                 traffic_class,
                 caller_tx: caller_tx.clone(),
@@ -527,6 +535,7 @@ struct AppState {
     peer_context: bus::native_session::PeerContext,
     identity_accounts: Option<Arc<delivery_identity::AccountCache>>,
     remote_identity_mode: AdmissionMode,
+    remote_gate: Option<Arc<remote_gate::Gate>>,
     origin_account: Option<AssertedAccount>,
     identity_connection: Option<HexBytes<16>>,
     manifest_channel: Option<String>,
@@ -606,7 +615,8 @@ struct PendingMeshObservation {
 }
 
 impl PendingMeshObservation {
-    fn observe_egress(&self, outcome: ObserveOutcome) {
+    fn observe_egress(&self, outcome: ObserveOutcome, caller: Option<&serde_json::Value>) {
+        let fields = caller.map(|caller| serde_json::json!({"caller":caller}));
         self.manager.observe(
             Observation::from_message(
                 ObserveDirection::MeshOut,
@@ -615,7 +625,8 @@ impl PendingMeshObservation {
                 &self.canonical_wire,
                 self.correlation_id.as_deref(),
             )
-            .with_peer(&self.peer),
+            .with_peer(&self.peer)
+            .with_operator_fields(fields.as_ref()),
         );
     }
 }
@@ -971,6 +982,7 @@ async fn mesh_incoming_loop(
         };
         let observe_for_mesh = observe_for_mesh.for_class(target_class);
         let mut observed_wire = None;
+        let mut audit = None;
         let outcome = if let Some(target_tx) = target_tx {
             let canonical_wire = msg.to_wire();
             let delivery_wire = if observing {
@@ -990,6 +1002,31 @@ async fn mesh_incoming_loop(
                 );
                 continue;
             };
+            let _delivery_fence = state.delivery_fence.read().expect("delivery fence poisoned");
+            if let (Some(gate), Some(node)) = (&state.remote_gate, authenticated_peer.as_deref())
+                && msg.message_type() == Some("event")
+            {
+                let current = state.authority.load();
+                if mesh_trust::identity::link_refusal(&inbound.context, &current.keys, &current.tls_keys).is_some() {
+                    continue;
+                }
+                // The dialled receive lane carries no broker-held record
+                // linking an addressed event to a local subscription.
+                let decision = gate.evaluate(
+                    state.remote_identity_mode, node, remote_gate::transport(&inbound.context),
+                    None, &service, None, &msg, false,
+                );
+                audit = Some(gate_audit(&state, node, None, None, &decision));
+                if decision.refusal.is_some() {
+                    if let Some(audit) = &audit && audit.record && observing {
+                        observe_for_mesh.observe(
+                            Observation::canonical(ObserveDirection::MeshIn, ObserveOutcome::Rejected, &msg, None)
+                                .with_peer(node).with_operator_fields(audit.fields.as_ref()),
+                        );
+                    }
+                    continue;
+                }
+            }
             match target_tx.try_send(delivery_wire) {
                 Ok(()) => ObserveOutcome::Delivered,
                 Err(mpsc::error::TrySendError::Full(_)) => {
@@ -1014,7 +1051,7 @@ async fn mesh_incoming_loop(
             );
             ObserveOutcome::Rejected
         };
-        if observing {
+        if observing && !audit.as_ref().is_some_and(|audit| !audit.record) {
             if let Some(canonical_wire) = observed_wire.as_deref() {
                 observe_for_mesh.observe(
                     Observation::from_message(
@@ -1024,7 +1061,8 @@ async fn mesh_incoming_loop(
                         canonical_wire,
                         correlation_id.as_deref(),
                     )
-                    .with_peer(&peer),
+                    .with_peer(&peer)
+                    .with_operator_fields(audit.as_ref().and_then(|audit| audit.fields.as_ref())),
                 );
             } else {
                 observe_for_mesh.observe(
@@ -1034,7 +1072,8 @@ async fn mesh_incoming_loop(
                         &msg,
                         correlation_id.as_deref(),
                     )
-                    .with_peer(&peer),
+                    .with_peer(&peer)
+                    .with_operator_fields(audit.as_ref().and_then(|audit| audit.fields.as_ref())),
                 );
             }
         }
@@ -1326,6 +1365,16 @@ async fn serve(
     initial_authority.select_config(tls.is_some(), &network);
     initial_authority.discovery_domain = network.discovery_domain.clone();
     initial_authority.discover().await;
+    let remote_gate = if remote_identity_mode != AdmissionMode::Off {
+        let options = remote_gate::Options::load(&network)?;
+        let directory = config::path(config::Dir::Var).join("noded/remote-policy").join(&node);
+        let store = allows::Store::open(&directory, &options.allow, |node| {
+            configured_transport(&initial_authority, node)
+        })?;
+        Some(Arc::new(remote_gate::Gate::new(store, options)))
+    } else {
+        None
+    };
     anyhow::ensure!(
         frame_policy != AdmissionMode::Enforce || admit_verified,
         "frame_policy enforce: no identity source (accepted inventory required)"
@@ -1416,6 +1465,7 @@ async fn serve(
         peer_context: Default::default(),
         identity_accounts,
         remote_identity_mode,
+        remote_gate,
         origin_account: None,
         identity_connection: None,
         manifest_channel: None,
@@ -1479,6 +1529,9 @@ async fn serve(
     change_bus.publish_world_unchecked(&initial).await;
 
     tokio::spawn(mesh_incoming_loop(mesh_incoming_rx, state.clone()));
+    if state.remote_gate.is_some() {
+        tokio::spawn(remote_allow_maintenance(state.clone()));
+    }
 
     // Share the one-second window with the retained world snapshot drainer.
     let props_state = state.clone();
@@ -2471,7 +2524,7 @@ async fn apply_inventory_reload(state: &AppState, new: crate::authority::Posture
     // D1.4 §7.7 ordering fence: transport first, then the coherent authority
     // snapshot, then inbound session teardown, then observable applied events.
     let report = reconcile_transport_authority(&state.mesh, &next).await;
-    {
+    let removed = {
         let _fence = state
             .delivery_fence
             .write()
@@ -2480,6 +2533,10 @@ async fn apply_inventory_reload(state: &AppState, new: crate::authority::Posture
         if let Some(tls) = &state.tls {
             *tls.authority.write().expect("TLS authority poisoned") = next.tls_keys.clone();
         }
+        remove_inactive_allows(state)
+    };
+    for entry in removed {
+        emit_allow_change(state, "member_removed", &entry).await;
     }
     if let crate::authority::Posture::Verified(accepted) = &next.posture {
         reload_revocation_teardown(state, accepted).await;
@@ -3161,6 +3218,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         }
         let assertion = match assertion {
             Ok(assertion) => assertion,
+            Err(_) if state.remote_identity_mode == AdmissionMode::Observe => None,
             Err(_) => {
                 frame_refused(
                     "invalid-origin-assertion",
@@ -3457,7 +3515,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                     if let Some(request_id) = &pending.caller_request_id {
                         bus_msg.set("request_id", request_id);
                     }
-                    let wire = canonicalize_correlated_response(
+                    let mut wire = canonicalize_correlated_response(
                         &mut bus_msg,
                         &pending.caller_id,
                         service_name.as_deref(),
@@ -3465,6 +3523,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                         broker_origin_from_context(&state.peer_context),
                         principal.as_ref().filter(|_| pending.caller_verified),
                     );
+                    if let Some(verdict) = pending.remote_verdict.as_deref().and_then(std::sync::OnceLock::get) {
+                        attach_remote_verdict(&mut bus_msg, Some(verdict));
+                        wire = bus_msg.to_wire();
+                    }
                     if observe.is_active() {
                         let outcome = match pending.caller_tx.try_send(wire.clone()) {
                             Ok(()) => ObserveOutcome::Delivered,
@@ -3663,6 +3725,49 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         }
         match route {
             Route::LocalNoded => {
+                let command = bus_msg.command_name().unwrap_or_default();
+                let gate_evaluation = if let Some(gate) = &state.remote_gate
+                    && state.peer_context.mesh_peer().is_some()
+                    && !remote_gate::EXEMPT.contains(&command)
+                {
+                    let (_fence, registry) = fenced_registry_read(&state).await;
+                    let peer = admitted_delivery_peer(&state, source_ip).filter(|peer| {
+                        service_name.as_deref() == Some(format!("bridge-{peer}").as_str())
+                            && service_name.as_deref().and_then(|name| registry.get(name))
+                                .is_some_and(|entry| entry.same_channel(&tx))
+                    });
+                    if let Some(peer) = peer {
+                        let decision = gate.evaluate(
+                            state.remote_identity_mode, &peer, remote_gate::transport(&state.peer_context),
+                            assertion.as_ref(), "noded", None, &bus_msg, false,
+                        );
+                        let audit = gate_audit(&state, &peer, assertion.as_ref(), None, &decision);
+                        let verdict = bus_msg.get("id").map(|id| decision.verdict(id));
+                        Some((decision, audit, verdict))
+                    } else if state.remote_identity_mode == AdmissionMode::Enforce {
+                        continue;
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some((decision, audit, verdict)) = &gate_evaluation
+                    && let Some(refusal) = &decision.refusal
+                {
+                    if let Some(id) = bus_msg.get("id") {
+                        let mut reply = remote_refusal(id, refusal);
+                        attach_remote_verdict(&mut reply, verdict.as_ref());
+                        let _ = tx.try_send(reply.to_wire());
+                    }
+                    if audit.record && state.observe.is_active() {
+                        state.observe.observe(
+                            Observation::canonical(ObserveDirection::MeshIn, ObserveOutcome::Rejected, &bus_msg, bus_msg.get("id"))
+                                .with_peer(&audit.node).with_operator_fields(audit.fields.as_ref()),
+                        );
+                    }
+                    continue;
+                }
                 // SPEC 13 §9a (2-c-2b) — the register-time enforce gate. Per
                 // register (a connection can re-register / alias), and ONLY
                 // under `enforce`: off/observe never refuse. The gate lives HERE
@@ -3827,8 +3932,16 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                         }
                     }
                     let mut command_outcome = ObserveOutcome::BrokerHandled;
+                    let mut builtin_input;
+                    let input = if let Some((_, _, Some(verdict))) = &gate_evaluation {
+                        builtin_input = bus_msg.clone();
+                        attach_remote_verdict(&mut builtin_input, Some(verdict));
+                        &builtin_input
+                    } else {
+                        &bus_msg
+                    };
                     handle_noded_command(
-                        &bus_msg,
+                        input,
                         &tx,
                         &state,
                         &mut service_name,
@@ -3842,7 +3955,8 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                     // exists only to produce canonical observation metadata,
                     // so zero-subscriber command handling stops at this one
                     // relaxed load.
-                    if state.observe.is_active() {
+                    let audit = gate_evaluation.as_ref().map(|(_, audit, _)| audit);
+                    if state.observe.is_active() && !audit.is_some_and(|audit| !audit.record) {
                         match service_name.as_deref() {
                             Some(service) => bus_msg.set("from", service),
                             None => {
@@ -3850,11 +3964,12 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                             }
                         }
                         state.observe.observe(Observation::canonical(
-                            ObserveDirection::Local,
+                            if audit.is_some() { ObserveDirection::MeshIn } else { ObserveDirection::Local },
                             command_outcome,
                             &bus_msg,
                             bus_msg.get("id"),
-                        ));
+                        ).with_optional_peer(audit.map(|audit| audit.node.as_str()))
+                            .with_operator_fields(audit.and_then(|audit| audit.fields.as_ref())));
                     }
                 }
             }
@@ -3905,10 +4020,11 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                     route_result.traffic_class,
                 )
                 .await;
-                if observing {
+                if observing && !route_result.audit.as_ref().is_some_and(|audit| !audit.record) {
+                    let audit = route_result.audit.as_ref();
                     state.observe.observe(
                         Observation::from_message(
-                            ObserveDirection::Local,
+                            if audit.is_some() { ObserveDirection::MeshIn } else { ObserveDirection::Local },
                             route_result.outcome,
                             canonical_message
                                 .as_ref()
@@ -3917,7 +4033,9 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                             observed_wire,
                             correlation_id.as_deref(),
                         )
-                        .with_class(route_result.traffic_class),
+                        .with_class(route_result.traffic_class)
+                        .with_optional_peer(audit.map(|audit| audit.node.as_str()))
+                        .with_operator_fields(audit.and_then(|audit| audit.fields.as_ref())),
                     );
                 }
             }
@@ -3980,10 +4098,11 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 };
                 // The assertion consumed at ingress is never forwarded. Only
                 // a Unix connection on this broker can create a new assertion.
+                let mut origin_assertion = None;
                 if let Some(account) = &state.origin_account
                     && !bus_msg
                         .command_name()
-                        .is_some_and(|command| commands::BROKER_CONTROL_VERBS.contains(&command))
+                        .is_some_and(|command| remote_gate::EXEMPT.contains(&command))
                 {
                     let claim = OriginAssertion {
                         origin_node: state.node_name.clone(),
@@ -4000,7 +4119,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                         agent: AgentMarker::Unclassified,
                     };
                     match claim.encode() {
-                        Ok(encoded) => bus_msg.set(ORIGIN_ASSERTION_HEADER, &encoded),
+                        Ok(encoded) => {
+                            bus_msg.set(ORIGIN_ASSERTION_HEADER, &encoded);
+                            origin_assertion = Some(claim);
+                        }
                         Err(error) => {
                             tracing::error!(%error, "Cannot encode origin assertion");
                             if !one_way_event && let Some(id) = bus_msg.get("id") {
@@ -4013,15 +4135,21 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 }
                 let mesh = state.mesh.clone();
                 let peer = target.into_peer();
+                let caller_history = state.remote_gate.is_some() && state.peer_context.is_local();
+                let caller_registry = state.registry.clone();
+                let caller_node = state.node_name.clone();
                 if one_way_event {
                     tokio::spawn(async move {
                         let result = mesh.send(peer, bus_msg).await;
                         if let Some(observation) = pending_observation {
+                            let caller = caller_history.then(|| remote_gate::caller(
+                                &caller_registry, &caller_node, origin_assertion.as_ref(), None, Some("local-unix"), None,
+                            ));
                             observation.observe_egress(if result.is_ok() {
                                 ObserveOutcome::Delivered
                             } else {
                                 ObserveOutcome::Rejected
-                            });
+                            }, caller.as_ref());
                         }
                     });
                     continue;
@@ -4041,17 +4169,27 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                             if verdict.is_err() {
                                 MALFORMED_VERDICTS.fetch_add(1, Ordering::Relaxed);
                             }
-                            if !mesh_frame_allowed(
+                            let permitted = mesh_frame_allowed(
                                 &resp,
                                 &response_peer,
                                 &response_node,
                                 &response_address,
                                 response_mode,
-                            ) {
-                                return;
-                            }
+                            );
                             if let Some(observation) = pending_observation.as_ref() {
-                                observation.observe_egress(ObserveOutcome::Delivered);
+                                if permitted || caller_history {
+                                    let verdict = verdict.as_ref().ok().and_then(Option::as_ref).filter(|_| permitted);
+                                    let caller = caller_history.then(|| remote_gate::caller(
+                                        &caller_registry, &caller_node, origin_assertion.as_ref(), None, Some("local-unix"), verdict,
+                                    ));
+                                    observation.observe_egress(
+                                        if permitted { ObserveOutcome::Delivered } else { ObserveOutcome::Rejected },
+                                        caller.as_ref(),
+                                    );
+                                }
+                            }
+                            if !permitted {
+                                return;
                             }
                             stamp_broker_origin(&mut resp, BrokerOrigin::Mesh);
                             strip_identity_headers(&mut resp);
@@ -4085,7 +4223,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                         }
                         Err(e) => {
                             if let Some(observation) = pending_observation.as_ref() {
-                                observation.observe_egress(ObserveOutcome::Rejected);
+                                let caller = caller_history.then(|| remote_gate::caller(
+                                    &caller_registry, &caller_node, origin_assertion.as_ref(), None, Some("local-unix"), None,
+                                ));
+                                observation.observe_egress(ObserveOutcome::Rejected, caller.as_ref());
                             }
                             let mut err = BusMessage::new()
                                 .with_header("rc", "10")
@@ -4784,6 +4925,214 @@ struct LocalRouteResult {
     target_tx: Option<mpsc::Sender<String>>,
     forwarded_wire: Option<String>,
     outcome: ObserveOutcome,
+    audit: Option<GateAudit>,
+}
+
+struct GateAudit {
+    node: String,
+    record: bool,
+    fields: Option<serde_json::Value>,
+}
+
+fn gate_audit(
+    state: &AppState,
+    node: &str,
+    assertion: Option<&OriginAssertion>,
+    from: Option<&str>,
+    decision: &remote_gate::Decision,
+) -> GateAudit {
+    let fields = (decision.record && state.observe.is_active()).then(|| {
+        let caller = remote_gate::caller(
+            &state.registry, node, assertion, from,
+            (state.remote_identity_mode == AdmissionMode::Enforce && decision.refusal.is_none())
+                .then_some("peer-admitted"),
+            Some(&decision.verdict("")),
+        );
+        serde_json::json!({"caller":caller})
+    });
+    GateAudit { node: node.into(), record: decision.record, fields }
+}
+
+fn attach_remote_verdict(
+    reply: &mut BusMessage,
+    verdict: Option<&bus::native_session::RemoteVerdict>,
+) {
+    if let Some(encoded) = verdict.and_then(|verdict| verdict.encode().ok()) {
+        reply.set(bus::native_session::REMOTE_VERDICT_HEADER, &encoded);
+    }
+}
+
+fn remote_refusal(id: &str, refusal: &serde_json::Value) -> BusMessage {
+    identity_refusal(id, refusal["error"].as_str().unwrap_or("remote_not_allowed"))
+        .with_body(&refusal.to_string())
+}
+
+fn configured_transport(authority: &crate::routing::RoutingAuthority, node: &str) -> Option<MeshTransport> {
+    let route = authority.routes.resolve(node)?;
+    let mut candidates = route.dial_candidates().into_iter().map(|endpoint| endpoint.transport);
+    let first = candidates.next()?;
+    candidates.all(|transport| transport == first).then_some(match first {
+        mesh_trust::routing::EndpointTransport::Tls => MeshTransport::Tls,
+        mesh_trust::routing::EndpointTransport::WsWg => MeshTransport::WsD2,
+    })
+}
+
+fn active_member(accepted: &crate::authority::Accepted, node: &str) -> bool {
+    accepted.members_full.get(node).is_some_and(|member| {
+        member["status"] == "active" && member["bus"] == true
+    })
+}
+
+fn remove_inactive_allows(state: &AppState) -> Vec<allows::Entry> {
+    let authority = state.authority.load();
+    match (&state.remote_gate, &authority.posture) {
+        (Some(gate), crate::authority::Posture::Verified(accepted)) => {
+            gate.store.remove(|entry| !active_member(accepted, &entry.grant.node))
+                .unwrap_or_else(|error| {
+                    tracing::error!(%error, "Cannot persist member allow removal");
+                    Vec::new()
+                })
+        }
+        _ => Vec::new(),
+    }
+}
+
+async fn emit_allow_change(state: &AppState, operation: &str, entry: &allows::Entry) {
+    let body = serde_json::json!({"operation": operation, "allow": entry.wire()});
+    let event = BusMessage::new()
+        .with_header("from", "noded")
+        .with_header("command", remote_gate::ALLOW_CHANGED)
+        .with_header("type", "event")
+        .with_body(&body.to_string());
+    let fields = serde_json::json!({"allow_change":body});
+    state.observe.observe(
+        Observation::canonical(ObserveDirection::Local, ObserveOutcome::BrokerHandled, &event, None)
+            .with_operator_fields(Some(&fields)),
+    );
+    let (sink, _rx) = mpsc::channel(1);
+    if let Ok((_, _, notices)) = state.broker.publish(
+        remote_gate::ALLOW_CHANGED, &event.to_wire(), "noded", sink, false,
+    ).await {
+        dispatch_notifications(state, &notices).await;
+    }
+}
+
+async fn remote_allow_maintenance(state: AppState) {
+    let mut timer = tokio::time::interval(Duration::from_secs(1));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        let state_io = state.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let _fence = state_io.delivery_fence.write().expect("delivery fence poisoned");
+            let removed = remove_inactive_allows(&state_io);
+            let gate = state_io.remote_gate.as_ref().expect("timer requires allow store");
+            let now = datetime::Utc::now();
+            let expired = gate.store.remove(|entry| entry.expires_utc.is_some_and(|expiry| expiry <= now));
+            (removed, expired)
+        }).await;
+        let Ok((removed, expired)) = result else { return };
+        for entry in removed {
+            emit_allow_change(&state, "member_removed", &entry).await;
+        }
+        match expired {
+            Ok(entries) => {
+                for entry in entries {
+                    emit_allow_change(&state, "expired", &entry).await;
+                }
+            }
+            Err(error) => tracing::error!(%error, "Cannot persist allow expiry"),
+        }
+    }
+}
+
+type AllowCommandResult = (Result<serde_json::Value, &'static str>, Option<(&'static str, allows::Entry)>);
+
+async fn operator_allow_command(
+    state: &AppState,
+    connection: &bus::native_session::PeerContext,
+    command: &str,
+    body: &str,
+) -> AllowCommandResult {
+    if !identity_map_readable(connection) {
+        return (Err("local_only"), None);
+    }
+    if command == "noded.allow.list" {
+        return match &state.remote_gate {
+            Some(gate) => (Ok(serde_json::json!(gate.store.list())), None),
+            None => (Err("remote_policy_off"), None),
+        };
+    }
+    if state.remote_gate.is_none() {
+        return (Err("remote_policy_off"), None);
+    }
+    if body.len() > 64 * 1024 {
+        return (Err("invalid_allow"), None);
+    }
+    let state = state.clone();
+    let command = command.to_owned();
+    let body = body.to_owned();
+    let live = state.live_sessions.read().await;
+    let sessions = live.values().filter(|session| !session.tx.is_closed())
+        .map(|session| bus::native_session::PeerContext {
+            identity: session.identity.clone(),
+            transport: session.transport.clone(),
+            address: None,
+        }).collect::<Vec<_>>();
+    drop(live);
+    tokio::task::spawn_blocking(move || {
+        let _fence = state.delivery_fence.write().expect("delivery fence poisoned");
+        let store = &state.remote_gate.as_ref().expect("operator requires gate").store;
+        if command == "noded.allow.grant" {
+            let Ok(mut grant) = serde_json::from_str::<allows::Grant>(&body) else {
+                return (Err("invalid_grant"), None);
+            };
+            if !grant.valid() {
+                return (Err("invalid_grant"), None);
+            }
+            let authority = state.authority.load();
+            if !matches!(&authority.posture, crate::authority::Posture::Verified(accepted)
+                if active_member(accepted, &grant.node))
+            {
+                return (Err("unknown_member"), None);
+            }
+            if grant.transport.is_none() {
+                let mut transports = sessions.iter().filter(|context| {
+                    context.mesh_peer().is_some_and(|(node, _)| node == grant.node)
+                        && mesh_trust::identity::link_refusal(context, &authority.keys, &authority.tls_keys).is_none()
+                }).map(remote_gate::transport);
+                grant.transport = transports.next().filter(|first| transports.all(|other| other == *first));
+                if grant.transport.is_none() {
+                    return (Err("transport_required"), None);
+                }
+            }
+            let account = state.origin_account.as_ref().map_or("invalid-account", |account| account.name.as_str());
+            match store.grant(grant, account.into()) {
+                Ok(entry) => (Ok(entry.wire()), Some(("granted", entry))),
+                Err(error) => {
+                    tracing::error!(%error, "Cannot persist remote grant");
+                    (Err("allow_store_failure"), None)
+                }
+            }
+        } else {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Revoke { id: String }
+            let Ok(revoke) = serde_json::from_str::<Revoke>(&body) else {
+                return (Err("invalid_revoke"), None);
+            };
+            match store.remove(|entry| entry.expires_utc.is_some() && entry.id == revoke.id) {
+                Ok(mut removed) => match removed.pop() {
+                    Some(entry) => (Ok(serde_json::json!({"id":entry.id})), Some(("revoked", entry))),
+                    None => (Err("unknown_runtime_allow"), None),
+                },
+                Err(error) => {
+                    tracing::error!(%error, "Cannot persist remote revocation");
+                    (Err("allow_store_failure"), None)
+                }
+            }
+        }
+    }).await.unwrap_or((Err("allow_store_failure"), None))
 }
 
 fn identity_refusal(id: &str, error: &str) -> BusMessage {
@@ -4871,12 +5220,19 @@ async fn route_local(
     assertion: Option<OriginAssertion>,
 ) -> LocalRouteResult {
     let one_way_event = msg.message_type() == Some("event");
+    let caller_id = msg.get("id").map(str::to_owned);
+    let mut audit = None;
+    let mut refusal = None;
+    let remote_verdict = (state.remote_gate.is_some() && state.peer_context.mesh_peer().is_some())
+        .then(|| Arc::new(std::sync::OnceLock::new()));
     let reply_to_caller = |observe: &ObserveManager, reply: &BusMessage| {
         if !one_way_event {
+            let mut reply = reply.clone();
+            attach_remote_verdict(&mut reply, remote_verdict.as_deref().and_then(std::sync::OnceLock::get));
             deliver_observed_response(
                 observe,
                 caller_tx,
-                reply,
+                &reply,
                 ObserveDirection::Local,
                 reply.get("id"),
             );
@@ -4924,6 +5280,7 @@ async fn route_local(
             target_tx: None,
             forwarded_wire: None,
             outcome: ObserveOutcome::Rejected,
+            audit,
         };
     }
     if let Some(target_tx) = reg.get(service).map(|e| e.tx.clone()) {
@@ -4943,6 +5300,7 @@ async fn route_local(
                 &target_tx,
                 traffic_class,
                 state.principal.is_some(),
+                remote_verdict.clone(),
             )
             .await;
         let (traffic_class, attempt) = {
@@ -4974,6 +5332,31 @@ async fn route_local(
                         && (state.admission_mode != AdmissionMode::Enforce
                             || caller_service == Some(format!("bridge-{peer}").as_str()))
                 });
+                let recipient = reg.get(service).expect("recipient remains locked");
+                let decision = if let Some(gate) = &state.remote_gate
+                    && state.peer_context.mesh_peer().is_some()
+                {
+                    let Some(peer) = admitted_peer.as_deref() else {
+                        return Err(delivery_identity_error("admission_changed_before_delivery"));
+                    };
+                    let permission = msg.command_name()
+                        .and_then(|name| recipient.commands.permissions.get(name).copied());
+                    let decision = gate.evaluate(
+                        state.remote_identity_mode, peer, remote_gate::transport(&state.peer_context),
+                        assertion.as_ref(), service, permission, msg, false,
+                    );
+                    if let (Some(slot), Some(id)) = (&remote_verdict, caller_id.as_deref()) {
+                        let _ = slot.set(decision.verdict(id));
+                    }
+                    audit = Some(gate_audit(state, peer, assertion.as_ref(), mesh_from, &decision));
+                    if decision.refusal.is_some() {
+                        refusal = decision.refusal;
+                        return Err(delivery_identity_error("remote_not_allowed"));
+                    }
+                    Some(decision)
+                } else {
+                    None
+                };
                 if let Some(peer) = &admitted_peer {
                     msg.set(crate::subscription::BROKER_PEER_HEADER, peer);
                     if let Some(connection) =
@@ -5001,7 +5384,6 @@ async fn route_local(
                     reg.get(service)
                         .is_some_and(|e| e.traffic_class.protected())
                 });
-                let recipient = reg.get(service).expect("recipient remains locked");
                 if principal.is_some() && !recipient.commands.principal_versions.v1 {
                     return Err(delivery_identity_error("unsupported_principal_version"));
                 }
@@ -5019,16 +5401,12 @@ async fn route_local(
                     && recipient.commands.principal_versions.v2
                 {
                     let key_fp = HexBytes(*blake3::hash(key).as_bytes());
-                    let transport = match state.peer_context.transport {
-                        Some(TransportIdentity::MeshTls { .. }) => MeshTransport::Tls,
-                        _ => MeshTransport::WsD2,
-                    };
                     let identity = DeliveryIdentity {
                         version: DELIVERY_IDENTITY_VERSION,
                         assurance: DeliveryAssurance::PeerAdmitted,
                         node: peer.into(),
                         link: DeliveryLink {
-                            transport,
+                            transport: remote_gate::transport(&state.peer_context),
                             epoch: *epoch,
                             key_fp,
                         },
@@ -5038,8 +5416,8 @@ async fn route_local(
                             .map(str::to_owned),
                         session: assertion.session.clone(),
                         agent: assertion.agent,
-                        kind: None,
-                        allow: None,
+                        kind: decision.as_ref().map(|decision| decision.kind),
+                        allow: decision.and_then(|decision| decision.allow),
                         connection_id,
                         broker_epoch: state.broker_epoch,
                     };
@@ -5071,7 +5449,9 @@ async fn route_local(
                     Some(ref bid) => pending_responses.take(bid).await.map(|p| p.caller_id),
                     None => None,
                 };
-                if error.message == "unsupported_principal_version" {
+                if let (Some(refusal), Some(id)) = (&refusal, &caller_id) {
+                    reply_to_caller(observe, &remote_refusal(id, refusal));
+                } else if error.message == "unsupported_principal_version" {
                     if let Some(id) = &caller_id {
                         reply_to_caller(
                             observe,
@@ -5092,6 +5472,7 @@ async fn route_local(
                     target_tx: Some(target_tx),
                     forwarded_wire: None,
                     outcome: ObserveOutcome::Rejected,
+                    audit,
                 };
             }
         };
@@ -5101,6 +5482,7 @@ async fn route_local(
                 target_tx: Some(target_tx),
                 forwarded_wire: Some(wire),
                 outcome: ObserveOutcome::Delivered,
+                audit,
             },
             Err(mpsc::error::TrySendError::Full(_)) => {
                 // Slow consumer — keep the peer registered, drop this message.
@@ -5139,6 +5521,7 @@ async fn route_local(
                     target_tx: Some(target_tx),
                     forwarded_wire: None,
                     outcome: ObserveOutcome::Dropped,
+                    audit,
                 }
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
@@ -5175,6 +5558,7 @@ async fn route_local(
                     target_tx: None,
                     forwarded_wire: None,
                     outcome: ObserveOutcome::Rejected,
+                    audit,
                 }
             }
         }
@@ -5190,6 +5574,7 @@ async fn route_local(
             target_tx: None,
             forwarded_wire: None,
             outcome: ObserveOutcome::Rejected,
+            audit,
         }
     }
 }
@@ -5371,10 +5756,28 @@ async fn handle_noded_command(
         if let Some(request_id) = msg.get("request_id") {
             resp.set("request_id", request_id);
         }
+        // Ingress strips this header. Only the fenced builtin dispatch above
+        // can add it to the handler input.
+        if let Some(verdict) = msg.get(bus::native_session::REMOTE_VERDICT_HEADER) {
+            resp.set(bus::native_session::REMOTE_VERDICT_HEADER, verdict);
+        }
         resp
     };
 
     match command {
+        "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list" => {
+            let (answer, change) = operator_allow_command(state, connection, command, &msg.body).await;
+            let mut reply = respond(if answer.is_ok() { "0" } else { "10" });
+            reply.set("command", command);
+            reply.body = match answer {
+                Ok(value) => value.to_string(),
+                Err(error) => serde_json::json!({"error":error}).to_string(),
+            };
+            let _ = tx.try_send(reply.to_wire());
+            if let Some((operation, entry)) = change {
+                emit_allow_change(state, operation, &entry).await;
+            }
+        }
         "noded.register" => {
             // Every answer, refusals included, names its command: a mesh
             // link registers without an ID, so the command is how the link
@@ -5675,16 +6078,19 @@ async fn handle_noded_command(
                             }
                             Err(_) => {
                                 entry.commands.names.clear();
+                                entry.commands.permissions.clear();
                                 "20"
                             }
                         }
                     } else {
                         entry.commands.names.clear();
+                        entry.commands.permissions.clear();
                         "25"
                     }
                 }
                 (Some(entry), None) => {
                     entry.commands.names.clear();
+                    entry.commands.permissions.clear();
                     "26"
                 }
                 (None, _) => "26",
@@ -5929,6 +6335,7 @@ async fn handle_noded_command(
                     serde_json::from_str(&resp.body).expect("static ping JSON");
                 body["extensions"][DELIVERY_IDENTITY_EXTENSION] = DELIVERY_IDENTITY_VERSION.into();
                 body["remote_policy"] = serde_json::json!(state.remote_identity_mode);
+                body["meta"]["remote_policy"] = serde_json::json!(state.remote_identity_mode);
                 resp.body = body.to_string();
             }
             if let Some(endpoint) = &state.native_session_endpoint {
@@ -6083,7 +6490,9 @@ async fn handle_noded_command(
             };
             // SPEC 12 §15.5: reserved property-substrate topics
             // accept publishes only from the owning service.
-            if !crate::props_reservation::may_publish(&name, &peer_id) {
+            if (state.remote_gate.is_some() && name == remote_gate::ALLOW_CHANGED)
+                || !crate::props_reservation::may_publish(&name, &peer_id)
+            {
                 let mut resp = respond("10");
                 resp.set("command", "topic.publish");
                 resp.set(
@@ -6175,7 +6584,10 @@ async fn handle_noded_command(
             // owning service. Subscribers go through
             // <svc>.props.watch / <svc>.props.audit.watch where
             // capability is re-checked.
-            if !crate::props_reservation::may_subscribe(&name) {
+            if (state.remote_gate.is_some() && name == remote_gate::ALLOW_CHANGED
+                && !identity_map_readable(connection))
+                || !crate::props_reservation::may_subscribe(&name)
+            {
                 let mut resp = respond("10");
                 resp.set("command", "topic.subscribe");
                 resp.set(
@@ -6286,7 +6698,9 @@ async fn handle_noded_command(
             };
             // SPEC 12 §15.5: only the owning service may clear a
             // reserved topic's retained snapshot.
-            if !crate::props_reservation::may_clear(&name, &peer_id) {
+            if (state.remote_gate.is_some() && name == remote_gate::ALLOW_CHANGED)
+                || !crate::props_reservation::may_clear(&name, &peer_id)
+            {
                 let mut resp = respond("10");
                 resp.set("command", "topic.clear");
                 resp.set(
@@ -7721,6 +8135,7 @@ pub(crate) mod tests {
             peer_context: Default::default(),
             identity_accounts: None,
             remote_identity_mode: AdmissionMode::Off,
+            remote_gate: None,
             origin_account: None,
             identity_connection: None,
             manifest_channel: Some(super::next_broker_connection(super::HexBytes([1; 16]))),

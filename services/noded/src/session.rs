@@ -1836,8 +1836,10 @@ pub(super) mod queue_tests {
                 let commands::Manifest {
                     names,
                     principal_versions,
+                    permissions,
                 } = commands;
                 assert_eq!(*names, old.commands.names);
+                assert_eq!(*permissions, old.commands.permissions);
                 assert_eq!(*principal_versions, old.commands.principal_versions);
                 assert!(tx.same_channel(&old.tx));
                 assert_eq!(*traffic_class, old.traffic_class);

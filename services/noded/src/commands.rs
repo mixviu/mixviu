@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Broker-held manifests. Validation never retains a partially accepted set.
+use bus::native_session::RemoteKind;
 use serde::de::{DeserializeSeed, SeqAccess, Visitor};
+use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use tokio::time::{Duration, Instant};
 
@@ -56,13 +58,47 @@ impl Drop for ConnectionBudget {
     }
 }
 
-// 512 strings: 64 ASCII bytes each, worst-case six-byte JSON Unicode escapes,
-// two quotes and one comma per string, plus the brackets (last comma omitted).
-// Whitespace also consumes this wire budget.
+// Allow an escaped name and the descriptor fields for each entry.
 pub(super) const MAX_BODY_BYTES: usize =
-    bus::MAX_MANIFEST_NAMES * (bus::MAX_MANIFEST_NAME_BYTES * 6 + 3) + 1;
+    bus::MAX_MANIFEST_NAMES * (bus::MAX_MANIFEST_NAME_BYTES * 6 + 64) + 1;
 
-pub(super) fn decode(body: &str) -> Result<Vec<String>, &'static str> {
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Selector {
+    Id,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub(super) struct Permission {
+    pub kind: RemoteKind,
+    pub selector: Option<Selector>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub(super) enum ManifestEntry {
+    Name(String),
+    Descriptor(Descriptor),
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Descriptor {
+    name: String,
+    kind: RemoteKind,
+    selector: Option<Selector>,
+}
+
+impl ManifestEntry {
+    fn name(&self) -> &str {
+        match self {
+            Self::Name(name) => name,
+            Self::Descriptor(descriptor) => &descriptor.name,
+        }
+    }
+}
+
+pub(super) fn decode(body: &str) -> Result<Vec<ManifestEntry>, &'static str> {
     if body.len() > MAX_BODY_BYTES {
         return Err("21");
     }
@@ -74,14 +110,14 @@ pub(super) fn decode(body: &str) -> Result<Vec<String>, &'static str> {
     let failure = std::cell::Cell::new(DecodeError::Malformed);
     struct Names<'a>(&'a std::cell::Cell<DecodeError>);
     impl<'de> Visitor<'de> for Names<'_> {
-        type Value = Vec<String>;
+        type Value = Vec<ManifestEntry>;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("command name array")
+            f.write_str("command manifest array")
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut names = Vec::new();
             while names.len() < bus::MAX_MANIFEST_NAMES {
-                match seq.next_element::<String>()? {
+                match seq.next_element::<ManifestEntry>()? {
                     Some(name) => names.push(name),
                     None => return Ok(names),
                 }
@@ -131,6 +167,9 @@ pub(super) const BROKER_CONTROL_VERBS: &[&str] = &[
     "noded.deregister",
     "noded.commands.set",
     "noded.history.identities",
+    "noded.allow.grant",
+    "noded.allow.revoke",
+    "noded.allow.list",
     "noded.ping",
     "noded.list",
     "noded.info",
@@ -177,6 +216,7 @@ pub(super) const DEFAULT_ALLOWLIST: &[&str] = &[
 #[derive(Clone, Default)]
 pub(super) struct Manifest {
     pub names: HashSet<String>,
+    pub permissions: HashMap<String, Permission>,
     pub principal_versions: super::delivery_identity::PrincipalVersions,
 }
 
@@ -185,8 +225,12 @@ impl Manifest {
     pub fn replace(&mut self, body: &str) -> &'static str {
         self.replace_decoded(decode(body))
     }
-    pub fn replace_decoded(&mut self, decoded: Result<Vec<String>, &'static str>) -> &'static str {
+    pub fn replace_decoded(
+        &mut self,
+        decoded: Result<Vec<ManifestEntry>, &'static str>,
+    ) -> &'static str {
         self.names.clear();
+        self.permissions.clear();
         let names = match decoded {
             Ok(names) => names,
             Err(rc) => return rc,
@@ -194,13 +238,47 @@ impl Manifest {
         if let Some(error) = names
             .iter()
             .enumerate()
-            .filter_map(|(index, name)| bus::validate_manifest_name(name, index).err())
+            .filter_map(|(index, entry)| bus::validate_manifest_name(entry.name(), index).err())
             .min()
         {
             return error.rc();
         }
-        self.names.extend(names);
+        for entry in names {
+            match entry {
+                ManifestEntry::Name(name) => {
+                    self.permissions.remove(&name);
+                    self.names.insert(name);
+                }
+                ManifestEntry::Descriptor(Descriptor { name, kind, selector }) => {
+                    self.names.insert(name.clone());
+                    self.permissions.insert(name, Permission { kind, selector });
+                }
+            }
+        }
         "0"
+    }
+}
+
+pub(super) fn execute(command: &str) -> bool {
+    command.rsplit('.').next() == Some("execute")
+}
+
+pub(super) fn kind(
+    command: &str,
+    permission: Option<Permission>,
+    never_free: &HashSet<String>,
+) -> RemoteKind {
+    if execute(command)
+        || command.starts_with("noded.")
+        || command.ends_with(".history")
+        || command.starts_with("topic.")
+    {
+        return RemoteKind::Intent;
+    }
+    match permission.map(|permission| permission.kind) {
+        Some(RemoteKind::Query) if never_free.contains(command) => RemoteKind::Intent,
+        Some(kind) => kind,
+        None => RemoteKind::Intent,
     }
 }
 
