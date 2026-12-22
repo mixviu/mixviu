@@ -213,6 +213,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn remote_enforce_requires_both_enforced_prerequisites() {
+        let mut config = NodedConfig::default();
+        assert_eq!(
+            configured_mode(&config, AdmissionMode::Off, AdmissionMode::Off).unwrap(),
+            AdmissionMode::Off
+        );
+        config.extra.insert("remote_policy".into(), "enforce".into());
+        for (admission, frame) in [
+            (AdmissionMode::Observe, AdmissionMode::Enforce),
+            (AdmissionMode::Enforce, AdmissionMode::Off),
+        ] {
+            assert!(configured_mode(&config, admission, frame).is_err());
+        }
+        assert_eq!(
+            configured_mode(&config, AdmissionMode::Enforce, AdmissionMode::Enforce).unwrap(),
+            AdmissionMode::Enforce
+        );
+    }
+
+    #[test]
     fn unsafe_account_name_has_explicit_fallback() {
         for name in ["with.dot", "with space", "", "é", &"a".repeat(65)] {
             let account = resolved_account(42, name);
@@ -226,7 +246,10 @@ mod tests {
     #[tokio::test]
     async fn stalled_nss_does_not_stall_runtime_or_other_cached_accounts() {
         let cache = AccountCache::default();
-        assert_eq!(cache.resolve_with(42, |_| Ok("known".into())).await.name, "known");
+        assert_eq!(
+            cache.resolve_with(42, |_| Ok("known".into())).await.name,
+            "known"
+        );
         let (entered, notice) = tokio::sync::oneshot::channel();
         let (release, unblock) = std::sync::mpsc::channel();
         let slow = cache.resolve_with(43, move |_| {
@@ -236,7 +259,9 @@ mod tests {
         });
         let cached = async {
             notice.await.unwrap();
-            let hit = cache.resolve_with(42, |_| panic!("cached UID looked up again")).await;
+            let hit = cache
+                .resolve_with(42, |_| panic!("cached UID looked up again"))
+                .await;
             release.send(()).unwrap();
             assert_eq!(hit.name, "known");
         };

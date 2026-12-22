@@ -991,9 +991,14 @@ fn redacted_event(observation: &Observation<'_>) -> EventBody {
                 bus::native_session::PRINCIPAL_HEADER,
                 bus::native_session::ORIGIN_ASSERTION_HEADER,
                 bus::native_session::REMOTE_VERDICT_HEADER,
-            ].iter().any(|reserved| header.eq_ignore_ascii_case(reserved))
+            ]
+            .iter()
+            .any(|reserved| header.eq_ignore_ascii_case(reserved))
         })
-        || matches!(observation.message.get("error"), Some("remote_not_allowed" | "remote_work_limit"))
+        || matches!(
+            observation.message.get("error"),
+            Some("remote_not_allowed" | "remote_work_limit")
+        )
     {
         return event;
     }

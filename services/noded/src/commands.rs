@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Broker-held manifests. Validation never retains a partially accepted set.
 use bus::native_session::RemoteKind;
-use serde::de::{DeserializeSeed, SeqAccess, Visitor};
 use serde::Deserialize;
+use serde::de::{DeserializeSeed, SeqAccess, Visitor};
 use std::collections::{HashMap, HashSet, VecDeque};
 use tokio::time::{Duration, Instant};
 
@@ -249,7 +249,11 @@ impl Manifest {
                     self.permissions.remove(&name);
                     self.names.insert(name);
                 }
-                ManifestEntry::Descriptor(Descriptor { name, kind, selector }) => {
+                ManifestEntry::Descriptor(Descriptor {
+                    name,
+                    kind,
+                    selector,
+                }) => {
                     let permission = Permission { kind, selector };
                     if self.names.insert(name.clone()) {
                         self.permissions.insert(name, permission);
@@ -452,14 +456,25 @@ mod tests {
     #[test]
     fn mixed_manifest_sets_kinds_and_fails_closed_on_duplicates_and_invalid_updates() {
         let mut manifest = Manifest::default();
-        assert_eq!(manifest.replace(r#"[
+        assert_eq!(
+            manifest.replace(
+                r#"[
           "example.old", {"name":"example.peek","kind":"query"},
           {"name":"example.ambiguous","kind":"query"}, "example.ambiguous"
-        ]"#), "0");
-        assert_eq!(manifest.permissions.get("example.peek").unwrap().kind, RemoteKind::Query);
+        ]"#
+            ),
+            "0"
+        );
+        assert_eq!(
+            manifest.permissions.get("example.peek").unwrap().kind,
+            RemoteKind::Query
+        );
         assert!(!manifest.permissions.contains_key("example.old"));
         assert!(!manifest.permissions.contains_key("example.ambiguous"));
-        assert_eq!(manifest.replace(r#"[{"name":"example.peek","kind":"unknown"}]"#), "20");
+        assert_eq!(
+            manifest.replace(r#"[{"name":"example.peek","kind":"unknown"}]"#),
+            "20"
+        );
         assert!(manifest.names.is_empty());
         assert!(manifest.permissions.is_empty());
     }

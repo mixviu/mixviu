@@ -163,7 +163,11 @@ async fn async_main() -> Result<()> {
             "noded.remote.allow requires a root-owned config without group/other write access"
         );
     }
-    if node_cfg.noded.extra.get("remote_policy").and_then(serde_json::Value::as_str)
+    if node_cfg
+        .noded
+        .extra
+        .get("remote_policy")
+        .and_then(serde_json::Value::as_str)
         == Some("observe")
     {
         logger::verify_private_history(&node)?;

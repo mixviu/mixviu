@@ -49,10 +49,18 @@ fn sensitive(command: &str) -> bool {
         "settings.",
     ];
     const SEGMENTS: &[&str] = &[
-        "capture", "record", "clipboard", "windows", "screencast", "credentials", "token",
+        "capture",
+        "record",
+        "clipboard",
+        "windows",
+        "screencast",
+        "credentials",
+        "token",
     ];
     PREFIXES.iter().any(|prefix| command.starts_with(prefix))
-        || command.split('.').any(|segment| SEGMENTS.contains(&segment))
+        || command
+            .split('.')
+            .any(|segment| SEGMENTS.contains(&segment))
 }
 
 pub(super) fn standing_command(command: &str) -> bool {
@@ -87,15 +95,23 @@ pub(super) struct Options {
 
 impl Options {
     pub fn load(config: &config::node::NodedConfig) -> anyhow::Result<Self> {
-        let options: Self = config.extra.get("remote")
+        let options: Self = config
+            .extra
+            .get("remote")
             .map(|value| serde_json::from_value(value.clone()))
             .transpose()?
             .unwrap_or_default();
         anyhow::ensure!(
             options.never_free.len() <= 512
-                && options.never_free.iter().all(|name| bus::validate_manifest_name(name, 0).is_ok())
+                && options
+                    .never_free
+                    .iter()
+                    .all(|name| bus::validate_manifest_name(name, 0).is_ok())
                 && options.peers.len() <= 1024
-                && options.peers.keys().all(|name| bus::wire::is_valid_label(name)),
+                && options
+                    .peers
+                    .keys()
+                    .all(|name| bus::wire::is_valid_label(name)),
             "invalid noded.remote policy options"
         );
         Ok(options)
@@ -131,7 +147,12 @@ struct Budgets {
 
 impl Default for Budgets {
     fn default() -> Self {
-        Self { since: Instant::now(), peer: HashMap::new(), caller: HashMap::new(), overflow_reported: false }
+        Self {
+            since: Instant::now(),
+            peer: HashMap::new(),
+            caller: HashMap::new(),
+            overflow_reported: false,
+        }
     }
 }
 
@@ -150,7 +171,12 @@ impl Budgets {
         let peer = self.peer.entry(peer).or_default();
         let caller = self.caller.entry(caller).or_default();
         let (peer, caller, peer_max, caller_max) = if refusal {
-            (&mut peer.refusal_rows, &mut caller.refusal_rows, PEER_REFUSALS, CALLER_REFUSALS)
+            (
+                &mut peer.refusal_rows,
+                &mut caller.refusal_rows,
+                PEER_REFUSALS,
+                CALLER_REFUSALS,
+            )
         } else {
             (&mut peer.work, &mut caller.work, PEER_WORK, CALLER_WORK)
         };
@@ -163,9 +189,12 @@ impl Budgets {
     }
 
     fn first_work_limit(&mut self, node: &str) -> bool {
-        let reported = self.peer.get_mut(node).map_or(&mut self.overflow_reported, |peer| {
-            &mut peer.work_limit_reported
-        });
+        let reported = self
+            .peer
+            .get_mut(node)
+            .map_or(&mut self.overflow_reported, |peer| {
+                &mut peer.work_limit_reported
+            });
         !std::mem::replace(reported, true)
     }
 }
@@ -192,7 +221,11 @@ impl Decision {
 
 impl Gate {
     pub fn new(store: allows::Store, options: Options) -> Self {
-        Self { store, options, budgets: Mutex::default() }
+        Self {
+            store,
+            options,
+            budgets: Mutex::default(),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -209,27 +242,47 @@ impl Gate {
     ) -> Decision {
         let command = message.command_name().unwrap_or_default();
         let kind = if message.message_type() == Some("event") {
-            if solicited_event { RemoteKind::Query } else { RemoteKind::Intent }
+            if solicited_event {
+                RemoteKind::Query
+            } else {
+                RemoteKind::Intent
+            }
         } else if sensitive(command) && permission.is_some_and(|p| p.kind == RemoteKind::Query) {
             RemoteKind::Intent
         } else {
             commands::kind(command, permission, &self.options.never_free)
         };
-        let account = assertion.filter(|a| a.account.name_resolved).map(|a| a.account.name.as_str());
+        let account = assertion
+            .filter(|a| a.account.name_resolved)
+            .map(|a| a.account.name.as_str());
         let name = account.unwrap_or(INVALID_ACCOUNT);
         let disabled = matches!(self.options.peers.get(node), Some(PeerAccess::None));
-        let allowed_work = self.budgets.lock().expect("remote budgets poisoned")
+        let allowed_work = self
+            .budgets
+            .lock()
+            .expect("remote budgets poisoned")
             .remaining(node, name, false);
         let selector = commands::execute(command)
-            && permission.is_some_and(|permission| permission.selector == Some(commands::Selector::Id));
+            && permission
+                .is_some_and(|permission| permission.selector == Some(commands::Selector::Id));
         let body = (selector && allowed_work && mode == AdmissionMode::Enforce)
-            .then(|| serde_json::from_str::<Value>(&message.body).ok()).flatten();
-        let selected = body.as_ref().and_then(|value| value.get("id")).and_then(Value::as_str)
+            .then(|| serde_json::from_str::<Value>(&message.body).ok())
+            .flatten();
+        let selected = body
+            .as_ref()
+            .and_then(|value| value.get("id"))
+            .and_then(Value::as_str)
             .filter(|id| (1..=allows::MAX_ID_BYTES).contains(&id.len()));
-        let allow = if mode == AdmissionMode::Enforce && !disabled && allowed_work
-            && kind != RemoteKind::Query && (!selector || selected.is_some())
+        let allow = if mode == AdmissionMode::Enforce
+            && !disabled
+            && allowed_work
+            && kind != RemoteKind::Query
+            && (!selector || selected.is_some())
         {
-            assertion.and_then(|assertion| self.store.matching(assertion, service, command, selected, transport))
+            assertion.and_then(|assertion| {
+                self.store
+                    .matching(assertion, service, command, selected, transport)
+            })
         } else {
             None
         };
@@ -275,13 +328,27 @@ impl Gate {
             }
             refusal
         });
-        let record = if matches!(decision, RemoteDecision::Refused | RemoteDecision::WouldRefuse) {
+        let record = if matches!(
+            decision,
+            RemoteDecision::Refused | RemoteDecision::WouldRefuse
+        ) {
             let mut budgets = self.budgets.lock().expect("remote budgets poisoned");
-            if allowed_work { budgets.remaining(node, name, true) } else { budgets.first_work_limit(node) }
+            if allowed_work {
+                budgets.remaining(node, name, true)
+            } else {
+                budgets.first_work_limit(node)
+            }
         } else {
             true
         };
-        Decision { kind, decision, allow, refusal, record, work_limited: !allowed_work }
+        Decision {
+            kind,
+            decision,
+            allow,
+            refusal,
+            record,
+            work_limited: !allowed_work,
+        }
     }
 }
 
@@ -346,7 +413,10 @@ mod tests {
         let registry = HistoryRegistry::with_handle_cap(Default::default(), Default::default(), 1);
         assert_eq!(registry.caller_handle("agent", "alpha", "first"), "agent-1");
         assert_eq!(registry.caller_handle("agent", "alpha", "first"), "agent-1");
-        assert_eq!(registry.caller_handle("session", "alpha", "second"), "session-overflow");
+        assert_eq!(
+            registry.caller_handle("session", "alpha", "second"),
+            "session-overflow"
+        );
         assert!(registry.identity_map().is_empty());
     }
 }

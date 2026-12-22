@@ -119,7 +119,10 @@ fn history_root(directory: Option<std::ffi::OsString>) -> Result<std::path::Path
 }
 
 pub(crate) fn verify_private_history(node: &str) -> Result<()> {
-    anyhow::ensure!(bus::wire::is_valid_label(node), "invalid history node directory");
+    anyhow::ensure!(
+        bus::wire::is_valid_label(node),
+        "invalid history node directory"
+    );
     let path = history_root(std::env::var_os(paths::env::LOGS_DIRECTORY))?.join(node);
     let dir = HistoryDir::open(&path)?;
     // Uses the secure open/create path and refuses an existing loose inode.

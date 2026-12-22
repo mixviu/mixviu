@@ -53,15 +53,21 @@ fn default_lifetime() -> u64 {
 
 impl Grant {
     fn index_keys(&self) -> usize {
-        self.commands.len() * self.ids.as_ref().map_or(1, Vec::len)
-            * if self.agent == AgentScope::Allow { 2 } else { 1 }
+        self.commands.len()
+            * self.ids.as_ref().map_or(1, Vec::len)
+            * if self.agent == AgentScope::Allow {
+                2
+            } else {
+                1
+            }
     }
 
     pub fn valid(&self) -> bool {
         bus::wire::is_valid_label(&self.node)
             && (self.account == "*" || valid_account_name(&self.account))
             && (self.service == "noded"
-                || (super::valid_service_name(&self.service) && !super::is_reserved_service_name(&self.service)))
+                || (super::valid_service_name(&self.service)
+                    && !super::is_reserved_service_name(&self.service)))
             && (1..=MAX_COMMANDS).contains(&self.commands.len())
             && self.commands.iter().enumerate().all(|(i, name)| {
                 bus::validate_manifest_name(name, i).is_ok()
@@ -70,7 +76,9 @@ impl Grant {
             && (1..=MAX_SECONDS).contains(&self.seconds)
             && self.note.len() <= 512
             && self.ids.as_ref().is_none_or(|ids| {
-                self.commands.iter().all(|name| super::commands::execute(name))
+                self.commands
+                    .iter()
+                    .all(|name| super::commands::execute(name))
                     && (1..=MAX_IDS).contains(&ids.len())
                     && ids.iter().all(|id| (1..=MAX_ID_BYTES).contains(&id.len()))
             })
@@ -220,7 +228,10 @@ impl Store {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        anyhow::ensure!(entries.len() + standing.len() <= MAX_GRANTS, "too many allows");
+        anyhow::ensure!(
+            entries.len() + standing.len() <= MAX_GRANTS,
+            "too many allows"
+        );
         let mut configured = BTreeSet::new();
         for grant in standing {
             let mut grant = grant.clone();
@@ -231,32 +242,52 @@ impl Store {
                     && grant.service != "noded"
                     && grant.ids.is_none()
                     && !grant.note.trim().is_empty()
-                    && grant.commands.iter().all(|name| super::remote_gate::standing_command(name)),
+                    && grant
+                        .commands
+                        .iter()
+                        .all(|name| super::remote_gate::standing_command(name)),
                 "invalid standing allow"
             );
             grant.transport = grant.transport.or_else(|| default_transport(&grant.node));
-            anyhow::ensure!(grant.transport.is_some(), "standing allow needs a link transport");
+            anyhow::ensure!(
+                grant.transport.is_some(),
+                "standing allow needs a link transport"
+            );
             let stable = blake3::hash(&serde_json::to_vec(&grant)?).to_hex();
             let id = format!("standing-{}", &stable[..32]);
             anyhow::ensure!(configured.insert(id.clone()), "duplicate standing allow");
             if removed_standing.contains(&id) {
                 continue;
             }
-            entries.insert(id.clone(), Entry {
-                id,
-                grant,
-                expires_utc: None,
-                granted_by: "config".into(),
-                granted_at: now,
-            });
+            entries.insert(
+                id.clone(),
+                Entry {
+                    id,
+                    grant,
+                    expires_utc: None,
+                    granted_by: "config".into(),
+                    granted_at: now,
+                },
+            );
         }
         anyhow::ensure!(
-            entries.values().map(|entry| entry.grant.index_keys()).sum::<usize>() <= MAX_INDEX_KEYS,
+            entries
+                .values()
+                .map(|entry| entry.grant.index_keys())
+                .sum::<usize>()
+                <= MAX_INDEX_KEYS,
             "too many allow selectors"
         );
-        let mut index = Index { entries, removed_standing, ..Index::default() };
+        let mut index = Index {
+            entries,
+            removed_standing,
+            ..Index::default()
+        };
         index.rebuild();
-        let store = Self { directory, index: RwLock::new(index) };
+        let store = Self {
+            directory,
+            index: RwLock::new(index),
+        };
         {
             let mut index = store.index.write().expect("allow index poisoned");
             let mut current = index.removed_standing.clone();
@@ -305,8 +336,14 @@ impl Store {
 
     pub fn list(&self) -> Vec<serde_json::Value> {
         let now = Utc::now();
-        self.index.read().expect("allow index poisoned").entries.values()
-            .filter(|entry| entry.expiry() > now).map(Entry::wire).collect()
+        self.index
+            .read()
+            .expect("allow index poisoned")
+            .entries
+            .values()
+            .filter(|entry| entry.expiry() > now)
+            .map(Entry::wire)
+            .collect()
     }
 
     fn commit(
@@ -316,7 +353,11 @@ impl Store {
         removed_standing: BTreeSet<String>,
     ) -> anyhow::Result<()> {
         let durable = Durable {
-            entries: entries.values().filter(|entry| entry.expires_utc.is_some()).cloned().collect(),
+            entries: entries
+                .values()
+                .filter(|entry| entry.expires_utc.is_some())
+                .cloned()
+                .collect(),
             removed_standing,
         };
         let bytes = serde_json::to_vec(&durable)?;
@@ -334,8 +375,13 @@ impl Store {
         let mut index = self.index.write().expect("allow index poisoned");
         anyhow::ensure!(index.entries.len() < MAX_GRANTS, "allow limit reached");
         anyhow::ensure!(
-            index.entries.values().map(|entry| entry.grant.index_keys()).sum::<usize>()
-                + grant.index_keys() <= MAX_INDEX_KEYS,
+            index
+                .entries
+                .values()
+                .map(|entry| entry.grant.index_keys())
+                .sum::<usize>()
+                + grant.index_keys()
+                <= MAX_INDEX_KEYS,
             "allow selector limit reached"
         );
         let now = Utc::now();
@@ -353,12 +399,14 @@ impl Store {
         Ok(entry)
     }
 
-    pub fn remove(
-        &self,
-        predicate: impl Fn(&Entry) -> bool,
-    ) -> anyhow::Result<Vec<Entry>> {
+    pub fn remove(&self, predicate: impl Fn(&Entry) -> bool) -> anyhow::Result<Vec<Entry>> {
         let mut index = self.index.write().expect("allow index poisoned");
-        let removed: Vec<_> = index.entries.values().filter(|entry| predicate(entry)).cloned().collect();
+        let removed: Vec<_> = index
+            .entries
+            .values()
+            .filter(|entry| predicate(entry))
+            .cloned()
+            .collect();
         if !removed.is_empty() {
             let mut entries = index.entries.clone();
             let mut removed_standing = index.removed_standing.clone();
@@ -413,11 +461,13 @@ mod tests {
         grant.ids = None;
         grant.commands = vec!["probe.poke".into()];
         let directory = TestDir::new();
-        let standing: Vec<_> = (0..MAX_GRANTS).map(|index| {
-            let mut entry = grant.clone();
-            entry.note = format!("example flow {index}");
-            entry
-        }).collect();
+        let standing: Vec<_> = (0..MAX_GRANTS)
+            .map(|index| {
+                let mut entry = grant.clone();
+                entry.note = format!("example flow {index}");
+                entry
+            })
+            .collect();
         let default = |_: &str| Some(MeshTransport::WsD2);
         let store = Store::open(&directory.0, &standing, default).unwrap();
         assert_eq!(store.list().len(), MAX_GRANTS);
@@ -446,28 +496,93 @@ mod tests {
         grant.transport = Some(MeshTransport::Tls);
         grant.commands = vec!["probe.execute".into()];
         grant.ids = Some(vec!["read".into()]);
-        let ordinary = store.grant(grant.clone(),"root".into()).unwrap();
+        let ordinary = store.grant(grant.clone(), "root".into()).unwrap();
         let find = |assertion: &OriginAssertion, command, id, transport| {
             store.matching(assertion, "probe", command, id, transport)
         };
         let mut assertion = OriginAssertion {
-            origin_node: "alpha".into(), broker_epoch: HexBytes([1; 16]),
-            account: AssertedAccount { name: "alice".into(), uid: 1234, name_resolved: true },
-            session: None, agent: AgentMarker::Unclassified,
+            origin_node: "alpha".into(),
+            broker_epoch: HexBytes([1; 16]),
+            account: AssertedAccount {
+                name: "alice".into(),
+                uid: 1234,
+                name_resolved: true,
+            },
+            session: None,
+            agent: AgentMarker::Unclassified,
         };
-        assert_eq!(find(&assertion,"probe.execute",Some("read"),MeshTransport::Tls),Some(ordinary.id));
-        assert_eq!(find(&assertion,"probe.execute",Some("write"),MeshTransport::Tls),None);
-        assert_eq!(find(&assertion,"probe.poke",Some("read"),MeshTransport::Tls),None);
-        assert_eq!(find(&assertion,"probe.execute",Some("read"),MeshTransport::WsD2),None);
+        assert_eq!(
+            find(
+                &assertion,
+                "probe.execute",
+                Some("read"),
+                MeshTransport::Tls
+            ),
+            Some(ordinary.id)
+        );
+        assert_eq!(
+            find(
+                &assertion,
+                "probe.execute",
+                Some("write"),
+                MeshTransport::Tls
+            ),
+            None
+        );
+        assert_eq!(
+            find(&assertion, "probe.poke", Some("read"), MeshTransport::Tls),
+            None
+        );
+        assert_eq!(
+            find(
+                &assertion,
+                "probe.execute",
+                Some("read"),
+                MeshTransport::WsD2
+            ),
+            None
+        );
         assertion.agent = AgentMarker::Agent;
-        assert_eq!(find(&assertion,"probe.execute",Some("read"),MeshTransport::Tls),None);
+        assert_eq!(
+            find(
+                &assertion,
+                "probe.execute",
+                Some("read"),
+                MeshTransport::Tls
+            ),
+            None
+        );
         grant.agent = AgentScope::Require;
-        let agent = store.grant(grant,"root".into()).unwrap();
-        assert_eq!(find(&assertion,"probe.execute",Some("read"),MeshTransport::Tls),Some(agent.id));
+        let agent = store.grant(grant, "root".into()).unwrap();
+        assert_eq!(
+            find(
+                &assertion,
+                "probe.execute",
+                Some("read"),
+                MeshTransport::Tls
+            ),
+            Some(agent.id)
+        );
         assertion.account.name = "bob".into();
-        assert_eq!(find(&assertion,"probe.execute",Some("read"),MeshTransport::Tls),None);
+        assert_eq!(
+            find(
+                &assertion,
+                "probe.execute",
+                Some("read"),
+                MeshTransport::Tls
+            ),
+            None
+        );
         assertion.account.name = "alice".into();
         assertion.origin_node = "beta".into();
-        assert_eq!(find(&assertion,"probe.execute",Some("read"),MeshTransport::Tls),None);
+        assert_eq!(
+            find(
+                &assertion,
+                "probe.execute",
+                Some("read"),
+                MeshTransport::Tls
+            ),
+            None
+        );
     }
 }
