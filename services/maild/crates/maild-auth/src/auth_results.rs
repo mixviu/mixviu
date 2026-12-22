@@ -30,7 +30,10 @@ pub fn with_dmarc_result(
 ) -> (DmarcResult, String) {
     let org_domain = naive_org_domain(output.domain()).to_string();
     let dmarc = map_dmarc(output, peer_ip, org_domain);
-    let mut header = format!("Authentication-Results: {}\r\n", ar.with_dmarc_result(output));
+    let mut header = format!(
+        "Authentication-Results: {}\r\n",
+        ar.with_dmarc_result(output)
+    );
     let word = match dmarc.outcome {
         DmarcOutcome::TempError => "temperror",
         DmarcOutcome::PermError => "permerror",
@@ -38,7 +41,9 @@ pub fn with_dmarc_result(
     };
     // Keep mail-auth's escaped properties and reason comment. Use the same
     // policy verdict as the other surfaces when a record was applied.
-    if let Some(start) = header.rfind("\r\n\tdmarc=").map(|pos| pos + "\r\n\tdmarc=".len())
+    if let Some(start) = header
+        .rfind("\r\n\tdmarc=")
+        .map(|pos| pos + "\r\n\tdmarc=".len())
         && let Some(len) = header[start..].find(' ')
     {
         header.replace_range(start..start + len, word);

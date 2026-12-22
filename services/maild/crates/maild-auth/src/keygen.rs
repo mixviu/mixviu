@@ -25,9 +25,7 @@ use mail_auth::dkim::generate::DkimKeyPair;
 use rsa::{pkcs1::DecodeRsaPublicKey, pkcs8::EncodePublicKey};
 use zeroize::Zeroizing;
 
-/// Maild requires at least 1024 bits for RSA per RFC 8301 §3.2. Mail-auth
-/// 0.17.3's `generate_rsa` delegates to RSA without enforcing this DKIM floor.
-/// Key generation is capped at 4096 bits and defaults to 2048 bits.
+/// Maild accepts 1024 through 4096 bits for RSA and defaults to 2048 bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySpec {
     Rsa { bits: usize },
