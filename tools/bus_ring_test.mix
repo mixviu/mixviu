@@ -166,13 +166,13 @@ $root = env("TMPDIR", "/tmp") .. "/example-second-uid-" .. uuid()
 mkdir($root, {parents:true})
 try
   $mix = realpath("/proc/self/exe")
-  -- lint: ignore MIX-W2402
   $runuser = <<RUNUSER_FIXTURE
-if not deep_eq(args(), ["-u","nobody","--","/opt/mix/bin/mix","-"]) then
+$runuser_args = args()
+if not deep_eq($runuser_args, ["-u","nobody","--","/opt/mix/bin/mix","-",env("MIX_NODED_URL"),env("MIX_BUS_SOCKET")]) then
   raise("TEST", "unexpected runuser argv")
 end
 $env = {MIX_NODED_URL:"unix:///example/pam.sock",MIX_BUS_SOCKET:"/example/pam.sock"}
-print_raw(run_argv_must([realpath("/proc/self/exe"),"-"], {stdin:read_stdin(),env:$env}))
+print_raw(run_argv_must(concat([realpath("/proc/self/exe"),"-"], slice($runuser_args,5)), {stdin:read_stdin(),env:$env}))
 RUNUSER_FIXTURE
   write_file($root .. "/runuser", "#!" .. $mix .. "\n" .. $runuser)
   run_argv_must(["chmod","700",$root .. "/runuser"])
