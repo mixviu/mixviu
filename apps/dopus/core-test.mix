@@ -85,6 +85,8 @@ dptest_assert(deep_eq($p,$before),"refused selection leaves input state intact")
 push($checks,"tree-selection")
 $contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
 $paths=map($p.entries,fn($r)=$r.path)
+$unfocused=$app.dp_action($started,$contract,"selection.all",{pane:"left"}).panes[0]
+dptest_assert($unfocused.selected==$unfocused.selected_paths[0],"select all on a fresh listing gives file actions a focused row")
 $keys=$started
 $keys.active=1
 $keys.panes[0]=$dp.dp_pick($p,$paths[1],false,false)

@@ -291,7 +291,10 @@ fn dp_action($s,$contract,$id,$params,$selection=nil)
   elif starts_with($id,"selection.") then
     if $selection!=nil then return dp_select($s,$i,$selection) end
     if $id=="selection.all" then
-      $s.panes[$i].selected_paths=map($p.entries,fn($r)=$r.path)
+      $p.selected_paths=map($p.entries,fn($r)=$r.path)
+      $p.selected=$p.selected ?? $p.selected_paths[0]
+      $p.anchor=$p.anchor ?? $p.selected
+      $s.panes[$i]=$p
     else
       $extend=starts_with($id,"selection.extend-")
       $prefix=if $extend then "selection.extend-" else "selection." end

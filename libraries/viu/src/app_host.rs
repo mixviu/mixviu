@@ -4303,7 +4303,7 @@ mod tests {
     }
 
     #[test]
-    fn bustap_pause_shortcut_still_works_after_clicking_a_row() {
+    fn bustap_pause_shortcut_still_works_with_a_focused_row() {
         use serde_json::json;
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/bustap");
         let mut bundle = crate::launch::load(&path, &[]).unwrap();
@@ -4325,7 +4325,19 @@ mod tests {
             app.host.model["table"]["initial"]["rows"][0]["selected"],
             true
         );
-        assert!(app.ctx.memory(|m| m.focused()).is_some());
+        let row = app.host.view.geometry["traffic.key.1"];
+        let row_focused = |ctx: &egui::Context| {
+            ctx.memory(|m| m.focused())
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|response| row.contains(response.rect.center()))
+        };
+        for _ in 0..24 {
+            if row_focused(&app.ctx) {
+                break;
+            }
+            app.key(egui::Key::Tab, egui::Modifiers::NONE);
+        }
+        assert!(row_focused(&app.ctx));
         app.key(egui::Key::P, egui::Modifiers::COMMAND);
         let pause = app.host.model["shortcuts"]
             .as_array()
