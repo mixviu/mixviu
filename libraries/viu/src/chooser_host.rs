@@ -336,7 +336,13 @@ impl Window {
                     ctx.request_repaint();
                 }
                 Err(error) => {
-                    let _ = reply.send((10, json!({"error_code":"INPUT_REFUSED","message":error})));
+                    let mut body = json!({"error_code":"INPUT_REFUSED","message":error});
+                    if matches!(suffix, "click" | "hover" | "scroll" | "drag" | "pointer") {
+                        body["hint"] = json!(
+                            "Target a scene key listed under geometry in files.ui.tree, for example files.ui.click {\"key\":\"cancel\"}, or pass x and y"
+                        );
+                    }
+                    let _ = reply.send((10, body));
                 }
             }
         }
@@ -478,6 +484,43 @@ struct Shell {
     app: String,
 }
 impl Shell {
+    /// Hand an engine answer to the window whose effect asked for it. When the
+    /// effect ended the request, the input that caused it succeeded.
+    fn window_answered(&self, id: &str, answer: (u8, Value)) {
+        let Some(window) = self.windows.lock().unwrap().get(id).cloned() else {
+            return;
+        };
+        let mut window = window.lock().unwrap();
+        window.engine_pending = false;
+        if answer.0 == 0 && !self.service.prepared().contains_key(id) {
+            let mut state = window.state();
+            state["closed"] = json!(true);
+            state["outcome"] = answer.1;
+            for reply in window.input_replies.drain(..) {
+                let _ = reply.send((0, state.clone()));
+            }
+        } else {
+            window.call(json!({"command":"result","rc":answer.0,"body":answer.1}));
+        }
+    }
+
+    /// Close windows whose request has ended. The service drops a request
+    /// before the engine answer that ended it is drained, so a window still
+    /// waiting for its own answer stays until `window_answered` has replied.
+    fn retire_windows(
+        &self,
+        ctx: &egui::Context,
+        prepared: &BTreeMap<String, crate::chooser::Prepared>,
+    ) {
+        self.windows.lock().unwrap().retain(|id, window| {
+            if prepared.contains_key(id) || window.lock().unwrap().engine_pending {
+                return true;
+            }
+            ctx.send_viewport_cmd_to(viewport(id), egui::ViewportCommand::Close);
+            false
+        });
+    }
+
     fn apply_session(&mut self, ctx: &egui::Context, snapshot: &Value) {
         match crate::appearance::install_session(
             ctx,
@@ -782,21 +825,7 @@ impl eframe::App for Shell {
                     }
                     let _ = reply.send(answer);
                 }
-                Pending::Window(id) => {
-                    if let Some(window) = self.windows.lock().unwrap().get(&id) {
-                        let mut window = window.lock().unwrap();
-                        window.engine_pending = false;
-                        if answer.0 == 0 && !self.service.prepared().contains_key(&id) {
-                            let mut state = window.state();
-                            state["outcome"] = answer.1;
-                            for reply in window.input_replies.drain(..) {
-                                let _ = reply.send((0, state.clone()));
-                            }
-                        } else {
-                            window.call(json!({"command":"result","rc":answer.0,"body":answer.1}));
-                        }
-                    }
-                }
+                Pending::Window(id) => self.window_answered(&id, answer),
                 Pending::Internal => {
                     if answer.0 != 0 {
                         self.error = answer.1.to_string();
@@ -826,13 +855,7 @@ impl eframe::App for Shell {
             }
         }
         let prepared = self.service.prepared();
-        let existing: Vec<_> = self.windows.lock().unwrap().keys().cloned().collect();
-        for id in existing {
-            if !prepared.contains_key(&id) {
-                self.windows.lock().unwrap().remove(&id);
-                ctx.send_viewport_cmd_to(viewport(&id), egui::ViewportCommand::Close);
-            }
-        }
+        self.retire_windows(ctx, &prepared);
         for (id, open) in prepared {
             // The engine accepts failure only after the choose reply has been
             // delivered. Do not start a presenter which can fail before then.
@@ -1118,12 +1141,10 @@ pub fn run(
 mod tests {
     use super::*;
 
-    fn provider_text_scale_follows(key: &str) {
-        let ctx = egui::Context::default();
-        ctx.set_embed_viewports(false);
+    fn offline_shell(ctx: &egui::Context) -> Shell {
         let wake: Wake = Arc::new(|| {});
         let bus = Endpoint::offline();
-        let mut shell = Shell {
+        Shell {
             clear_context: ctx.clone(),
             app_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus"),
             profile: PathBuf::new(),
@@ -1144,7 +1165,81 @@ mod tests {
             file_theme: toolkit::Theme::embedded(),
             last_ui: Default::default(),
             app: "dopus".into(),
-        };
+        }
+    }
+
+    /// Open one request, map its window and leave one driven input waiting.
+    fn waiting_window(
+        shell: &Shell,
+        ctx: &egui::Context,
+        engine_pending: bool,
+    ) -> (String, tokio::sync::oneshot::Receiver<(u8, Value)>) {
+        let opened = shell
+            .service
+            .command("choose", &json!({"mode":"open"}), "test");
+        let id = opened["body"]["request"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{opened}"))
+            .to_owned();
+        shell
+            .service
+            .command("ready", &json!({"request":id}), "host");
+        let open = shell.service.prepared().remove(&id).unwrap();
+        let mut window =
+            Window::new(&open, &shell.app_dir, &shell.profile, &shell.home, ctx).unwrap();
+        let (reply, result) = tokio::sync::oneshot::channel();
+        window.input_replies.push(reply);
+        window.input_wait = true;
+        window.engine_pending = engine_pending;
+        shell
+            .windows
+            .lock()
+            .unwrap()
+            .insert(id.clone(), Arc::new(Mutex::new(window)));
+        (id, result)
+    }
+
+    #[test]
+    fn the_input_that_closes_a_chooser_is_answered_as_a_success() {
+        let ctx = egui::Context::default();
+        let shell = offline_shell(&ctx);
+        let (id, mut result) = waiting_window(&shell, &ctx, true);
+        let answer = shell
+            .service
+            .command("cancel", &json!({"request":id}), "host");
+        assert_eq!(answer["rc"], 0, "{answer}");
+        // The service has dropped the request; the engine answer is still due.
+        shell.retire_windows(&ctx, &shell.service.prepared());
+        assert!(shell.windows.lock().unwrap().contains_key(&id));
+        assert!(result.try_recv().is_err());
+
+        shell.window_answered(&id, (0, answer["body"].clone()));
+        let (rc, body) = result.try_recv().unwrap();
+        assert_eq!(rc, 0, "{body}");
+        assert_eq!(body["closed"], true, "{body}");
+        assert_eq!(body["outcome"], answer["body"], "{body}");
+        shell.retire_windows(&ctx, &shell.service.prepared());
+        assert!(shell.windows.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn input_pending_when_the_caller_cancels_reports_the_closed_chooser() {
+        let ctx = egui::Context::default();
+        let shell = offline_shell(&ctx);
+        let (id, mut result) = waiting_window(&shell, &ctx, false);
+        shell
+            .service
+            .command("cancel", &json!({"request":id}), "host");
+        shell.retire_windows(&ctx, &shell.service.prepared());
+        assert!(shell.windows.lock().unwrap().is_empty());
+        let (rc, body) = result.try_recv().unwrap();
+        assert_eq!((rc, &body["error_code"]), (20, &json!("CHOOSER_CLOSED")));
+    }
+
+    fn provider_text_scale_follows(key: &str) {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut shell = offline_shell(&ctx);
         shell.session.snapshot = json!({"state":{"values":{}},"appearance":{}});
         let (reply, mut result) = tokio::sync::oneshot::channel();
         shell.request(
