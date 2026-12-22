@@ -55,16 +55,32 @@ end
 
 fn history_cursor($call, $node)
   $reply = $call($node, "", "history", {position:true}, {})
-  demand($reply.rc == 0 and type($reply.cursor) == "map", "read history on " .. $node.name)
+  demand($reply.rc == 0 and type($reply.cursor) == "map",
+    "Cannot read history cursor on " .. $node.name .. " (rc=" .. to_string($reply.rc) .. ")")
   return $reply.cursor
 end
 
 fn require_would_refuse($call, $source, $target, $cursor, $command)
+  $read_ok = false
+  $last_error = nil
   for $attempt = 1 to 10
-    $rows = $call($target, "", "history", {direction:"mesh_in",origin:$source.name,after:$cursor}, {})
-    if $rows.rc == 0 and any($rows.body, fn($r) = $r.message_type == "request" and
-      $r.command == $command and $r.caller.decision == "would-refuse") then return end
-    sleep(0.2)
+    try
+      $rows = $call($target, "", "history", {direction:"mesh_in",origin:$source.name,after:$cursor}, {})
+      if $rows.rc == 0 then
+        if any($rows.body, fn($r) = $r.message_type == "request" and
+          $r.command == $command and $r.caller.decision == "would-refuse") then return end
+        $read_ok = true
+      else
+        $last_error = "rc=" .. to_string($rows.rc) .. ": " .. to_string($rows.error ?? $rows.body)
+      end
+    catch $error
+      $last_error = to_string($error)
+    end
+    if $attempt < 10 then sleep(0.2) end
+  end
+  if not $read_ok then
+    raise("RING", "Cannot read would-refuse history on " .. $target.name .. " for " ..
+      $source.name .. " -> " .. $target.name .. " (" .. $command .. "): " .. $last_error)
   end
   raise("RING", "Missing would-refuse history on " .. $target.name .. " for " ..
     $source.name .. " -> " .. $target.name .. " (" .. $command .. ")")
@@ -86,6 +102,7 @@ fn pair($call, $source, $target, $mode, $options={})
     $query = $call($source, $destination, "probe.whoami", {}, {broker_account:$claimed})
     demand($query.rc == 0, $mode .. " probe.whoami delivery for " .. $source.name .. " -> " .. $target.name)
     if $mode == "observe" then
+      demand($query.body == nil, "observe probe.whoami must be anonymous for " .. $source.name .. " -> " .. $target.name)
       require_would_refuse($call, $source, $target, $cursor, "probe.whoami")
       return {outcome:"observed", checks:["observe"]}
     end
