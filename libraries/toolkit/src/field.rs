@@ -327,7 +327,7 @@ impl Widget for ValueField<'_> {
                     else {
                         return true;
                     };
-                    let size = if modifiers.shift {
+                    let size: f64 = if modifiers.shift {
                         10.0
                     } else if modifiers.command {
                         0.1
@@ -846,7 +846,6 @@ mod tests {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     events,
-                    modifiers,
                     ..Default::default()
                 },
                 |ui| {
