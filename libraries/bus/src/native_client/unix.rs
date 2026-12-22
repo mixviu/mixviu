@@ -351,7 +351,7 @@ impl VerifiedCommand {
                 body: String::new(),
                 headers: Default::default(),
             },
-            context: VerifiedContext::Anonymous,
+            context: CallerContext::Anonymous,
             delivery: Delivery::Gap,
         }
     }

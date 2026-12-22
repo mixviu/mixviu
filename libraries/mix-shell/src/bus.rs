@@ -1443,26 +1443,12 @@ enum ServeIncoming {
 #[cfg(feature = "serve")]
 impl ServeIncoming {
     async fn recv(&mut self) -> Option<IncomingEvent> {
-        use ::bus::native_session::{AgentMarker, Caller};
         let (cmd, caller) = match self {
             Self::Legacy(rx) => (rx.recv().await?, None),
             Self::Verified(rx) => {
                 let delivery = rx.recv().await?;
-                let caller = match delivery.caller() {
-                    Caller::Local(p) => serde_json::json!({
-                        "version": 1, "assurance": p.assurance, "node": p.owner_node,
-                        "unix_uid": p.unix_uid, "service": delivery.command().header("broker_service"),
-                    }),
-                    Caller::Remote(p) => serde_json::json!({
-                        "version": p.version, "assurance": p.assurance, "node": p.node,
-                        "account": p.account.name, "service": p.service, "kind": p.kind, "allow": p.allow,
-                        "agent": (p.agent == AgentMarker::Agent).then(|| serde_json::json!({"bound": false})),
-                        "session": p.session.as_ref().map(|session| serde_json::json!({"role":session.role})),
-                        "link": {"epoch": p.link.epoch, "transport": p.link.transport},
-                    }),
-                    Caller::Anonymous => serde_json::Value::Null,
-                };
-                (delivery.into_command(), Some(json_to_value(&caller)))
+                let caller = delivery.caller_metadata().map(|value| json_to_value(&value));
+                (delivery.into_command(), caller)
             }
         };
         Some(IncomingEvent { caller, generation: cmd.generation, command: cmd.command, headers: cmd.headers, body: cmd.body })

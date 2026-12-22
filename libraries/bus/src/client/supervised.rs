@@ -67,6 +67,25 @@ impl SupervisedDelivery {
     pub fn caller(&self) -> Caller<'_> {
         self.caller.caller()
     }
+    /// Diagnostic metadata for hosted scripts. Native authority stays in caller().
+    pub fn caller_metadata(&self) -> Option<serde_json::Value> {
+        use crate::native_session::AgentMarker;
+        use serde_json::json;
+        match self.caller() {
+            Caller::Local(p) => Some(json!({
+                "version": 1, "assurance": p.assurance, "node": p.owner_node,
+                "service": self.command().header("broker_service"),
+            })),
+            Caller::Remote(p) => Some(json!({
+                "version": p.version, "assurance": p.assurance, "node": p.node,
+                "account": p.account.name, "service": p.service, "kind": p.kind, "allow": p.allow,
+                "agent": (p.agent == AgentMarker::Agent).then(|| json!({"bound": false})),
+                "session": p.session.as_ref().map(|session| json!({"role":session.role})),
+                "link": {"epoch": p.link.epoch, "transport": p.link.transport},
+            })),
+            Caller::Anonymous => None,
+        }
+    }
     pub fn protected_recipient(&self) -> bool {
         self.protected_recipient
     }
