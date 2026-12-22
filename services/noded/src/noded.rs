@@ -4103,40 +4103,39 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                     .forwarded_wire
                     .as_deref()
                     .unwrap_or(&canonical_text);
-                broadcast_tap(
-                    &state.tap_subscribers,
-                    observed_wire,
-                    route_result.target_tx.as_ref(),
-                    route_result.traffic_class,
-                )
-                .await;
-                if observing
+                let observation = (observing
                     && !route_result
                         .audit
                         .as_ref()
-                        .is_some_and(|audit| !audit.record)
-                {
+                        .is_some_and(|audit| !audit.record))
+                .then(|| {
                     let audit = route_result.audit.as_ref();
-                    state.observe.observe(
-                        Observation::from_message(
-                            if audit.is_some() {
-                                ObserveDirection::MeshIn
-                            } else {
-                                ObserveDirection::Local
-                            },
-                            route_result.outcome,
-                            canonical_message
-                                .as_ref()
-                                .filter(|_| route_result.forwarded_wire.is_none())
-                                .unwrap_or(&bus_msg),
-                            observed_wire,
-                            correlation_id.as_deref(),
-                        )
-                        .with_class(route_result.traffic_class)
-                        .with_optional_peer(audit.map(|audit| audit.node.as_str()))
-                        .with_operator_fields(audit.and_then(|audit| audit.fields.as_ref())),
-                    );
-                }
+                    Observation::from_message(
+                        if audit.is_some() {
+                            ObserveDirection::MeshIn
+                        } else {
+                            ObserveDirection::Local
+                        },
+                        route_result.outcome,
+                        canonical_message
+                            .as_ref()
+                            .filter(|_| route_result.forwarded_wire.is_none())
+                            .unwrap_or(&bus_msg),
+                        observed_wire,
+                        correlation_id.as_deref(),
+                    )
+                    .with_class(route_result.traffic_class)
+                    .with_optional_peer(audit.map(|audit| audit.node.as_str()))
+                    .with_operator_fields(audit.and_then(|audit| audit.fields.as_ref()))
+                });
+                observe_routed_frame(
+                    &state,
+                    observed_wire,
+                    route_result.target_tx.as_ref(),
+                    route_result.traffic_class,
+                    observation,
+                )
+                .await;
             }
             Route::RemoteMesh { target } => {
                 if !state.peer_context.is_local() && state.frame_policy != AdmissionMode::Off {
@@ -5877,6 +5876,19 @@ fn add_tap(taps: &mut Vec<mpsc::Sender<String>>, tx: &mpsc::Sender<String>) -> b
     true
 }
 
+async fn observe_routed_frame(
+    state: &AppState,
+    wire: &str,
+    target: Option<&mpsc::Sender<String>>,
+    class: TrafficClass,
+    observation: Option<Observation<'_>>,
+) {
+    broadcast_tap(&state.tap_subscribers, wire, target, class).await;
+    if let Some(observation) = observation {
+        state.observe.observe(observation);
+    }
+}
+
 /// Broadcast `raw` to every tap subscriber, except `exclude` if its channel
 /// matches one of the subscribers — that peer is the routed-to target and
 /// already received the message via `route_local`. The dedup avoids the
@@ -6049,9 +6061,7 @@ async fn handle_noded_command(
     };
 
     match command {
-        "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list"
-            if state.remote_gate.is_some() =>
-        {
+        "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list" => {
             let (answer, change) =
                 operator_allow_command(state, connection, command, &msg.body).await;
             let mut reply = respond(if answer.is_ok() { "0" } else { "10" });
@@ -9105,7 +9115,7 @@ pub(crate) mod tests {
         };
         let member = serde_json::json!({"name":"beta","status":"active","bus":true});
         accepted.members_full.insert("beta".into(), member.clone());
-        let state = reload_test_state(posture.clone(), vec![]).await;
+        let mut state = reload_test_state(posture.clone(), vec![]).await;
         let reconcile = |store: &super::allows::Store, posture| {
             let mut authority = state.authority.load().as_ref().clone();
             authority.posture = posture;
@@ -9133,9 +9143,26 @@ pub(crate) mod tests {
         drop(store);
         let store = open();
         assert!(store.list().is_empty());
-        assert!(reconcile(&store, posture).is_empty());
-        assert_eq!(store.list()[0]["id"], entry["id"]);
-        drop(store);
+
+        let (audit, mut changes) = mpsc::channel(4);
+        let topic = super::remote_gate::ALLOW_CHANGED;
+        state.broker.subscribe_topic(topic, "operator", audit).await;
+        state.remote_gate = Some(Arc::new(super::remote_gate::Gate::new(
+            store,
+            Default::default(),
+        )));
+        let maintenance = tokio::spawn(super::remote_allow_maintenance(state.clone()));
+        let change = tokio::time::timeout(Duration::from_secs(5), changes.recv())
+            .await
+            .expect("standing allow restoration must publish an audit event")
+            .unwrap();
+        maintenance.abort();
+        assert!(maintenance.await.unwrap_err().is_cancelled());
+        let event = bus::parse(&change).unwrap();
+        assert_eq!(event.command_name(), Some(topic));
+        let body: serde_json::Value = serde_json::from_str(&event.body).unwrap();
+        assert_eq!(body["operation"], "restored");
+        assert_eq!(body["allow"]["id"], entry["id"]);
         assert_eq!(open().list()[0]["id"], entry["id"]);
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -9143,6 +9170,14 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn non_operator_observer_and_tap_receive_no_operator_fields() {
         let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
+        state.observe.set_projector(super::history_projection::Projector {
+            registry: state.registry.clone(),
+            authority: state.authority.clone(),
+            node: state.node_name.clone(),
+        });
+        let (history, mut audit) = mpsc::channel(8);
+        state.observe.start_history(&history, None, "{}").unwrap();
+        audit.try_recv().unwrap();
         let (observer, mut rows) = mpsc::channel(8);
         state
             .observe
@@ -9165,25 +9200,26 @@ pub(crate) mod tests {
                 .with_header("type", kind)
                 .with_header("command", "probe.audit")
                 .with_header("id", "audit");
-            state.observe.observe(
-                super::Observation::canonical(
+            super::observe_routed_frame(
+                &state,
+                &message.to_wire(),
+                None,
+                Default::default(),
+                Some(super::Observation::canonical(
                     super::ObserveDirection::MeshIn,
                     outcome,
                     &message,
                     None,
                 )
-                .with_operator_fields(Some(&fields)),
-            );
-            state.observe.drain_once();
-            let row = rows.try_recv().unwrap();
-            assert!(!row.contains("operator_fields") && !row.contains("operator-only"));
-            super::broadcast_tap(
-                &state.tap_subscribers,
-                &message.to_wire(),
-                None,
-                Default::default(),
+                .with_operator_fields(Some(&fields))),
             )
             .await;
+            state.observe.drain_once();
+            let operator_row = bus::parse(&audit.try_recv().unwrap()).unwrap();
+            let operator_body: serde_json::Value = serde_json::from_str(&operator_row.body).unwrap();
+            assert_eq!(operator_body["operator_fields"], fields);
+            let row = rows.try_recv().unwrap();
+            assert!(!row.contains("operator_fields") && !row.contains("operator-only"));
             let frame = frames.try_recv().unwrap();
             assert!(!frame.contains("operator_fields") && !frame.contains("operator-only"));
         }

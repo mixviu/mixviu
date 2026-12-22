@@ -52,13 +52,13 @@ fn write(path: &Path, value: &impl serde::Serialize) {
 
 #[test]
 fn frame_enforcement_refuses_startup_without_identity_source() {
-    let stderr = startup_refusal_stderr(None);
+    let stderr = startup_refusal_stderr(json!({}));
     assert!(stderr.contains("no identity source"), "{stderr}");
 }
 
 #[test]
 fn unknown_remote_policy_is_refused_at_startup() {
-    let stderr = startup_refusal_stderr(Some("unknown"));
+    let stderr = startup_refusal_stderr(json!({"remote_policy":"unknown"}));
     assert!(
         stderr.contains("noded.remote_policy must be off, observe or enforce"),
         "{stderr}"
@@ -67,14 +67,26 @@ fn unknown_remote_policy_is_refused_at_startup() {
 
 #[test]
 fn remote_enforcement_refuses_startup_when_admission_is_off() {
-    let stderr = startup_refusal_stderr(Some("enforce"));
+    let stderr = startup_refusal_stderr(json!({"remote_policy":"enforce"}));
     assert!(
         stderr.contains("noded.remote_policy enforce requires admission and frame_policy enforce"),
         "{stderr}"
     );
 }
 
-fn startup_refusal_stderr(remote_policy: Option<&str>) -> String {
+#[test]
+fn wildcard_standing_allow_is_refused_at_startup() {
+    let stderr = startup_refusal_stderr(json!({
+        "remote_policy":"observe",
+        "remote":{"allow":[{
+            "node":"beta","account":"*","service":"probe","commands":["probe.poke"],
+            "transport":"ws-d2","note":"example flow"
+        }]}
+    }));
+    assert!(stderr.contains("standing allow requires one named account"), "{stderr}");
+}
+
+fn startup_refusal_stderr(noded: Value) -> String {
     let root = std::env::temp_dir().join(format!(
         "noded-no-authority-{:032x}",
         rand::random::<u128>()
@@ -90,9 +102,10 @@ fn startup_refusal_stderr(remote_policy: Option<&str>) -> String {
     }
     let config = fixture.root.join("etc/node.conf.mix");
     let mut settings = json!({"node":"alpha","wg_ip":"127.0.0.1","noded":{"port":0,"frame_policy":"enforce","admission":"off","unix_socket":fixture.root.join("run/bus.sock")}});
-    if let Some(policy) = remote_policy {
-        settings["noded"]["remote_policy"] = policy.into();
-    }
+    settings["noded"]
+        .as_object_mut()
+        .unwrap()
+        .extend(noded.as_object().unwrap().clone());
     write(&config, &settings);
     let result = Command::new(env!("CARGO_BIN_EXE_noded"))
         .args(["serve", "--no-monitor", "--no-log"])
@@ -1147,7 +1160,8 @@ fn set_remote_mode(root: &Path, mode: &str) {
 
 #[tokio::test]
 async fn observe_with_no_log_skips_history_permissions_and_creates_no_history() {
-    let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [false; 2], false);
+    let history_enabled = false;
+    let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [false; 2], history_enabled);
     let stop = |child: &mut Child| {
         child.kill().unwrap();
         child.wait().unwrap();
@@ -1158,15 +1172,35 @@ async fn observe_with_no_log_skips_history_permissions_and_creates_no_history() 
     fs::create_dir_all(history.parent().unwrap()).unwrap();
     fs::write(&history, "untouched").unwrap();
     fs::set_permissions(&history, fs::Permissions::from_mode(0o644)).unwrap();
-    fixture.children[1] = spawn_broker(&roots[1], false);
+    assert!(
+        broker_command(&roots[1], history_enabled)
+            .get_args()
+            .any(|arg| arg == "--no-log")
+    );
+    fixture.children[1] = spawn_broker(&roots[1], history_enabled);
     connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
     stop(&mut fixture.children[1]);
     assert_eq!(fs::read_to_string(&history).unwrap(), "untouched");
     fs::remove_file(&history).unwrap();
-    fixture.children[1] = spawn_broker(&roots[1], false);
+    fixture.children[1] = spawn_broker(&roots[1], history_enabled);
     connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
     stop(&mut fixture.children[1]);
     assert!(!history.exists());
+}
+
+#[tokio::test]
+async fn allow_commands_reply_with_an_error_when_remote_policy_is_off() {
+    let history_enabled = false;
+    let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [false; 2], history_enabled);
+    let _ready = connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
+    let mut admin = raw_citizen(&roots[1], "operator").await;
+    for command in ["noded.allow.grant", "noded.allow.revoke", "noded.allow.list"] {
+        let (rc, body) = tokio::time::timeout(Duration::from_secs(2), operator(&mut admin, command, json!({})))
+            .await
+            .unwrap_or_else(|_| panic!("{command} must reply in off mode"));
+        assert_eq!(rc, 10, "{command}");
+        assert_eq!(body["error"], "remote_policy_off", "{command}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
