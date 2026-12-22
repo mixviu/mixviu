@@ -23,7 +23,9 @@ impl BrokerConnection {
             started_at: Some(buildinfo::now_rfc3339()),
             ..Default::default()
         };
-        provenance.meta.insert(bus::native_session::DECLARED_AGENT.into(), true.into());
+        provenance
+            .meta
+            .insert(bus::native_session::DECLARED_AGENT.into(), true.into());
         Self(bus::agent_client::BrokerConnection::for_current_agent(
             Some(provenance),
             Some(paths::env::MCP_ALLOW_TCP),

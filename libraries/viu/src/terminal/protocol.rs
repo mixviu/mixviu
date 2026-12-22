@@ -60,7 +60,8 @@ pub(crate) fn caller_epoch(event: &VerifiedCommand, broker_epoch: HexBytes<16>) 
 
 pub(crate) fn caller_label(event: &VerifiedCommand) -> String {
     event
-        .caller().local()
+        .caller()
+        .local()
         .map(principal_label)
         .unwrap_or_else(|| {
             let command = event.command();

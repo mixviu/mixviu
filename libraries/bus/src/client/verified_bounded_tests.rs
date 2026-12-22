@@ -172,7 +172,11 @@ async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
             body: String::new(),
             headers: Default::default(),
         };
-        match outgoing.forward_contextual(BoundedIncomingEvent::Command(command), CallerContext::Anonymous, false) {
+        match outgoing.forward_contextual(
+            BoundedIncomingEvent::Command(command),
+            CallerContext::Anonymous,
+            false,
+        ) {
             ForwardOutcome::Sent => {}
             ForwardOutcome::Refused(command) => {
                 assert!(refused.insert(command.id.unwrap()));
@@ -190,7 +194,11 @@ async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
         assert!(delivered.insert(delivery.command().id.clone().unwrap()));
     }
     assert_eq!(refused.len() + delivered.len(), 100);
-    outgoing.forward_contextual(BoundedIncomingEvent::Overflow { dropped: 96 }, CallerContext::Anonymous, true);
+    outgoing.forward_contextual(
+        BoundedIncomingEvent::Overflow { dropped: 96 },
+        CallerContext::Anonymous,
+        true,
+    );
     assert!(matches!(
         receiver.recv().await,
         Some(BoundedDeliveryEvent::Overflow { dropped: 96 })
@@ -206,7 +214,11 @@ async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
             headers: Default::default(),
         };
         assert!(matches!(
-            outgoing.forward_contextual(BoundedIncomingEvent::Command(notice), CallerContext::Anonymous, true),
+            outgoing.forward_contextual(
+                BoundedIncomingEvent::Command(notice),
+                CallerContext::Anonymous,
+                true
+            ),
             ForwardOutcome::Sent
         ));
     }

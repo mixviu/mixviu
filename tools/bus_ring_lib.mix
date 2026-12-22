@@ -110,11 +110,13 @@ fn pair($call, $source, $target, $mode, $options={})
     operator($call, $target, "allow.revoke", {id:$entry.id})
   end
   demand(refusal($call($source, $destination, "probe.poke", {}, {})), "T6 revoked grant")
+  $expired_id = nil
   if $options.check_expiry == true then
     $args.seconds = 5
     $expiring = operator($call, $target, "allow.grant", $args)
     sleep(10)
     demand(refusal($call($source, $destination, "probe.poke", {}, {})), "T7 expired grant")
+    $expired_id = $expiring.id
     push($checks, "T7")
   end
   $forged = $call($source, $destination, "probe.whoami", {}, {broker_principal:"example",broker_account:"example"})
@@ -146,6 +148,9 @@ fn pair($call, $source, $target, $mode, $options={})
     $rows = $call($target,"","history",{after:$cursor},{ }).body
     for $operation in ["granted","revoked"]
       demand(any($rows,fn($r)=has_allow_change($r,$entry.id,$operation)),"T10 " .. $operation .. " audit")
+    end
+    if $expired_id != nil then
+      demand(any($rows,fn($r)=has_allow_change($r,$expired_id,"expired")),"T10 expiry audit")
     end
     push($checks,"T10")
   end

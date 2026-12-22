@@ -118,7 +118,11 @@ impl ConnectionIncoming {
                     let (command, caller) = delivery.into_parts();
                     (
                         crate::native_client::BoundedIncomingEvent::Command(command),
-                        if refuse { CallerContext::Anonymous } else { caller },
+                        if refuse {
+                            CallerContext::Anonymous
+                        } else {
+                            caller
+                        },
                         true,
                         refuse,
                     )

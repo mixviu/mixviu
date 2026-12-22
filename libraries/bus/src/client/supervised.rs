@@ -370,13 +370,22 @@ impl SupervisedClient {
     pub async fn set_command_names(&self, mut names: Vec<String>) {
         names.sort();
         names.dedup();
-        self.set_command_manifest(names.into_iter().map(crate::CommandManifestEntry::Name).collect()).await;
+        self.set_command_manifest(
+            names
+                .into_iter()
+                .map(crate::CommandManifestEntry::Name)
+                .collect(),
+        )
+        .await;
     }
 
     /// Retain authored permissions across supervisor reconnects.
     pub async fn set_command_manifest(&self, entries: Vec<crate::CommandManifestEntry>) {
         let live = self.inner.read().await;
-        let mut retained = self.command_manifest.lock().expect("commands lock poisoned");
+        let mut retained = self
+            .command_manifest
+            .lock()
+            .expect("commands lock poisoned");
         *retained = Some(entries.clone());
         if let Some(connection) = live.as_ref() {
             connection.set_command_manifest(entries);
@@ -488,7 +497,13 @@ impl SupervisedClient {
         // Retained names must flow through options or set_command_names; launch
         // is private and its pre-established Connection is built from these options.
         let command_manifest = Arc::new(std::sync::Mutex::new(
-            connection_options.command_names.as_ref().map(|names| names.iter().cloned().map(crate::CommandManifestEntry::Name).collect()),
+            connection_options.command_names.as_ref().map(|names| {
+                names
+                    .iter()
+                    .cloned()
+                    .map(crate::CommandManifestEntry::Name)
+                    .collect()
+            }),
         ));
         let (state_tx, _) = watch::channel(if established {
             ConnState::Connected

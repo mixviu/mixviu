@@ -337,7 +337,7 @@ ordered cross-node pair. Each input record names a mesh node, the originating
 operator account, its SSH destination and local Bus history file. A node with
 `role: "none"` is checked as a refused origin. Supply the observe receipts to
 compare p99 latency, a `second_host` on the same node for the second-account
-case, and `health_services` for registrations to verify during the post-run
-monitor. Each pair writes its own JSON receipt. The summary records failures
-and whether the post-run monitoring interval completed.
+case, and `health_checks` with local service, command and optional args for
+the post-run monitor. Each pair writes its own JSON receipt. The summary
+records failures and checks exercised, including the post-run monitor.
 

@@ -145,7 +145,9 @@ enum Incoming {
 
 impl Incoming {
     fn take(client: &SupervisedClient) -> Option<Self> {
-        client.deliveries_bounded().map(Self::Verified)
+        client
+            .deliveries_bounded()
+            .map(Self::Verified)
             .or_else(|| client.incoming_bounded().map(Self::Legacy))
     }
 
@@ -159,7 +161,10 @@ impl Incoming {
                 }
                 BoundedDeliveryEvent::Command(delivery) => {
                     let caller = delivery.caller_metadata();
-                    (BoundedIncomingEvent::Command(delivery.into_command()), caller)
+                    (
+                        BoundedIncomingEvent::Command(delivery.into_command()),
+                        caller,
+                    )
                 }
             }),
         }

@@ -666,11 +666,9 @@ impl ManifestPublisher {
 
     fn enqueue(&self, state: &ManifestState) {
         if let Some(identity) = &state.identity {
-            let _ = self.tx.send((
-                state.generation,
-                identity.clone(),
-                state.body(),
-            ));
+            let _ = self
+                .tx
+                .send((state.generation, identity.clone(), state.body()));
         }
     }
 
@@ -2724,7 +2722,10 @@ mod native_ingress_regression_tests {
         }
         publisher.registered(Some("example".into()));
         tokio::task::yield_now().await;
-        assert!(received.try_recv().is_err(), "registration is already empty");
+        assert!(
+            received.try_recv().is_err(),
+            "registration is already empty"
+        );
         publisher.set_names(vec!["example.initial".into()]);
         assert_eq!(
             answer(&client, &mut received, "25").await,

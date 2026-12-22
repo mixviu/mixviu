@@ -512,7 +512,10 @@ impl Host {
             headers.insert("viu-call".into(), token.clone());
         }
         let submitted = self.runtime.event_with_metadata(
-            command, raw.unwrap_or_else(|| body.to_string()), headers, caller,
+            command,
+            raw.unwrap_or_else(|| body.to_string()),
+            headers,
+            caller,
         );
         match submitted {
             Ok(seq) => {

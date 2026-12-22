@@ -506,7 +506,13 @@ impl Runtime {
         headers: BTreeMap<String, String>,
         native: Option<NativeContext>,
     ) -> Result<u64, Refusal> {
-        self.submit_body(command, args.to_string(), is_request, headers, (None, native))
+        self.submit_body(
+            command,
+            args.to_string(),
+            is_request,
+            headers,
+            (None, native),
+        )
     }
 
     fn submit_body(

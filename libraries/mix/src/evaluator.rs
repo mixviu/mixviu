@@ -7089,12 +7089,18 @@ impl Evaluator {
             let handlers = {
                 let mut globals = self.globals.borrow_mut();
                 globals.handlers_published = true;
-                globals.handlers.iter().map(|(name, entries)| {
-                    // A command is free only if every handler explicitly
-                    // declares it a query.
-                    let kind = entries[0].kind.filter(|kind| entries.iter().all(|entry| entry.kind == Some(*kind)));
-                    (name.clone(), kind)
-                }).collect::<Vec<_>>()
+                globals
+                    .handlers
+                    .iter()
+                    .map(|(name, entries)| {
+                        // A command is free only if every handler explicitly
+                        // declares it a query.
+                        let kind = entries[0]
+                            .kind
+                            .filter(|kind| entries.iter().all(|entry| entry.kind == Some(*kind)));
+                        (name.clone(), kind)
+                    })
+                    .collect::<Vec<_>>()
             };
             runtime.publish_commands(&handlers).await;
         }

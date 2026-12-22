@@ -106,9 +106,13 @@ pub(crate) async fn connect_options(
     broker_options: Option<bus::native_client::UnixConnectOptions>,
 ) -> Result<SupervisedClient, SupervisedError> {
     let options = if bus_metadata_v2 {
-        let mut unix = broker_options.map(Ok).unwrap_or_else(|| {
-            bus::client_helpers::BrokerEnvironment::capture().resolve().map(|(unix, _)| unix)
-        })
+        let mut unix = broker_options
+            .map(Ok)
+            .unwrap_or_else(|| {
+                bus::client_helpers::BrokerEnvironment::capture()
+                    .resolve()
+                    .map(|(unix, _)| unix)
+            })
             .map_err(|error| SupervisedError::InitialConnectFailed {
                 attempts: 1,
                 source: bus::ClientError::Native(error),

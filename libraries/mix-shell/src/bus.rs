@@ -1447,11 +1447,19 @@ impl ServeIncoming {
             Self::Legacy(rx) => (rx.recv().await?, None),
             Self::Verified(rx) => {
                 let delivery = rx.recv().await?;
-                let caller = delivery.caller_metadata().map(|value| json_to_value(&value));
+                let caller = delivery
+                    .caller_metadata()
+                    .map(|value| json_to_value(&value));
                 (delivery.into_command(), caller)
             }
         };
-        Some(IncomingEvent { caller, generation: cmd.generation, command: cmd.command, headers: cmd.headers, body: cmd.body })
+        Some(IncomingEvent {
+            caller,
+            generation: cmd.generation,
+            command: cmd.command,
+            headers: cmd.headers,
+            body: cmd.body,
+        })
     }
 }
 
@@ -1462,7 +1470,9 @@ impl MixServeHandler {
     /// receiver alive across reconnects.
     pub fn new(supervised: std::sync::Arc<::bus::native_client::SupervisedClient>) -> Self {
         let service_name = supervised.service_name().to_string();
-        let incoming = supervised.deliveries().map(ServeIncoming::Verified)
+        let incoming = supervised
+            .deliveries()
+            .map(ServeIncoming::Verified)
             .or_else(|| supervised.incoming().map(ServeIncoming::Legacy));
         MixServeHandler {
             connection_state: tokio::sync::Mutex::new(supervised.subscribe_state()),

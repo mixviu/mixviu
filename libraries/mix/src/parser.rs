@@ -2063,10 +2063,12 @@ impl Parser {
                     kind = Some(match permission.as_str() {
                         "query" => crate::ast::HandlerKind::Query,
                         "intent" => crate::ast::HandlerKind::Intent,
-                        _ => return Err(MixError::ParseError {
-                            msg: "on: kind must be query or intent".to_string(),
-                            span: self.peek_span(),
-                        }),
+                        _ => {
+                            return Err(MixError::ParseError {
+                                msg: "on: kind must be query or intent".to_string(),
+                                span: self.peek_span(),
+                            });
+                        }
                     });
                     self.advance();
                     self.advance();

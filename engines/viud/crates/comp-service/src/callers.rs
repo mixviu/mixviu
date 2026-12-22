@@ -58,10 +58,14 @@ impl CallerAudit {
         let counter = self.commands.entry(name).or_default();
         *counter = counter.saturating_add(1);
         let caller = match delivery.caller() {
-            bus::native_session::Caller::Local(p) => json!({"assurance": p.assurance, "uid": p.unix_uid, "pid": p.peer_pid,
+            bus::native_session::Caller::Local(p) => {
+                json!({"assurance": p.assurance, "uid": p.unix_uid, "pid": p.peer_pid,
                 "session_role": p.session.as_ref().map(|s| s.role),
-                "registered_name": command.from.chars().take(64).collect::<String>()}),
-            bus::native_session::Caller::Remote(p) => json!({"assurance": p.assurance, "node": p.node, "service": p.service}),
+                "registered_name": command.from.chars().take(64).collect::<String>()})
+            }
+            bus::native_session::Caller::Remote(p) => {
+                json!({"assurance": p.assurance, "node": p.node, "service": p.service})
+            }
             bus::native_session::Caller::Anonymous => {
                 self.legacy = self.legacy.saturating_add(1);
                 json!("legacy/no principal")

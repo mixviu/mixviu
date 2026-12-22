@@ -2524,7 +2524,15 @@ pub fn main() -> process::ExitCode {
             // parser; it must never be interpreted as a script-version query.
             matches!(
                 s,
-                "stats" | "lint" | "edit" | "agent" | "peers" | "remote" | "mesh" | "try" | "install"
+                "stats"
+                    | "lint"
+                    | "edit"
+                    | "agent"
+                    | "peers"
+                    | "remote"
+                    | "mesh"
+                    | "try"
+                    | "install"
             ) || META_CLI_COMMANDS.contains(&s)
         };
         match script_meta::script_version_request(&args, &reserved) {

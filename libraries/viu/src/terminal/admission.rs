@@ -60,7 +60,8 @@ impl Admission {
             label: protocol::caller_label(event),
             digest: protocol::request_digest(&command.command, &command.body),
             grantless: event
-                .caller().local()
+                .caller()
+                .local()
                 .is_none_or(|actor| actor.session.is_none()),
         })
     }

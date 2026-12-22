@@ -4214,7 +4214,12 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                     if let Some(service) = service_name.as_deref()
                         && let Some(entry) = state.registry.read().await.get(service)
                         && entry.same_channel(&tx)
-                        && entry.info.meta.get(bus::native_session::DECLARED_AGENT).and_then(serde_json::Value::as_bool) == Some(true)
+                        && entry
+                            .info
+                            .meta
+                            .get(bus::native_session::DECLARED_AGENT)
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true)
                     {
                         agent = AgentMarker::Agent;
                     }
@@ -5327,7 +5332,11 @@ async fn execute_allow_action(
             let Some(gate) = &state.remote_gate else {
                 return (Err("remote_policy_off"), None);
             };
-            let found = gate.store.list().into_iter().find(|row| row["id"] == selector.id);
+            let found = gate
+                .store
+                .list()
+                .into_iter()
+                .find(|row| row["id"] == selector.id);
             (found.ok_or("unknown_allow"), None)
         }
         _ => (Err("unknown_action"), None),
@@ -6138,10 +6147,17 @@ async fn handle_noded_command(
             let mut reply = if identity_map_readable(connection) {
                 let authority = state.authority.load();
                 let mut accepted = HashMap::<String, std::collections::BTreeSet<_>>::new();
-                for session in state.live_sessions.read().await.values().filter(|session| !session.tx.is_closed()) {
+                for session in state
+                    .live_sessions
+                    .read()
+                    .await
+                    .values()
+                    .filter(|session| !session.tx.is_closed())
+                {
                     if let PeerIdentity::MeshAdmitted { node, .. } = &session.identity {
                         accepted.entry(node.clone()).or_default().insert(
-                            if matches!(session.transport, Some(TransportIdentity::MeshTls { .. })) {
+                            if matches!(session.transport, Some(TransportIdentity::MeshTls { .. }))
+                            {
                                 "tls"
                             } else {
                                 "ws-d2"
@@ -6152,11 +6168,14 @@ async fn handle_noded_command(
                 let mut links = Vec::new();
                 for peer in authority.routes.peers() {
                     let node = peer.name();
-                    let configured = peer.dial_candidates().into_iter()
+                    let configured = peer
+                        .dial_candidates()
+                        .into_iter()
                         .map(|endpoint| match endpoint.transport {
                             mesh_trust::routing::EndpointTransport::Tls => "tls",
                             mesh_trust::routing::EndpointTransport::WsWg => "ws-d2",
-                        }).collect::<std::collections::BTreeSet<_>>();
+                        })
+                        .collect::<std::collections::BTreeSet<_>>();
                     let mut admitted = accepted.remove(node).unwrap_or_default();
                     if let Some(context) = state.mesh.peer_context(node).await
                         && context.mesh_peer().is_some()
@@ -6170,25 +6189,36 @@ async fn handle_noded_command(
                 }
                 let (standing, runtime) = match &state.remote_gate {
                     Some(gate) => {
-                        let (standing, runtime): (Vec<_>, Vec<_>) = gate.store.list().into_iter()
+                        let (standing, runtime): (Vec<_>, Vec<_>) = gate
+                            .store
+                            .list()
+                            .into_iter()
                             .partition(|entry| entry["expires_utc"].is_null());
                         (serde_json::json!(standing), serde_json::json!(runtime))
                     }
                     None => (
-                        state.remote_config.as_deref().and_then(|config| config.get("allow")).cloned().unwrap_or_else(|| serde_json::json!([])),
+                        state
+                            .remote_config
+                            .as_deref()
+                            .and_then(|config| config.get("allow"))
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!([])),
                         serde_json::json!([]),
                     ),
                 };
-                respond("0").with_body(&serde_json::json!({
-                    "node": state.node_name,
-                    "admission": state.admission_mode,
-                    "frame_policy": state.frame_policy,
-                    "remote_policy": state.remote_identity_mode,
-                    "links": links,
-                    "standing_allows": standing,
-                    "runtime_allows": runtime,
-                    "git_sha": buildinfo::build_info!().git_sha,
-                }).to_string())
+                respond("0").with_body(
+                    &serde_json::json!({
+                        "node": state.node_name,
+                        "admission": state.admission_mode,
+                        "frame_policy": state.frame_policy,
+                        "remote_policy": state.remote_identity_mode,
+                        "links": links,
+                        "standing_allows": standing,
+                        "runtime_allows": runtime,
+                        "git_sha": buildinfo::build_info!().git_sha,
+                    })
+                    .to_string(),
+                )
             } else {
                 respond("10").with_body(r#"{"error":"local_only"}"#)
             };
@@ -6199,15 +6229,17 @@ async fn handle_noded_command(
             let (rc, body) = if identity_map_readable(connection) {
                 ("0", allow_actions(state.remote_gate.is_some()))
             } else {
-                ("10", serde_json::json!({"error_code": "UNAVAILABLE", "message": "Use the local broker operator account", "error": "local_only"}))
+                (
+                    "10",
+                    serde_json::json!({"error_code": "UNAVAILABLE", "message": "Use the local broker operator account", "error": "local_only"}),
+                )
             };
             let mut reply = respond(rc);
             reply.set("command", command);
             reply.body = body.to_string();
             let _ = tx.try_send(reply.to_wire());
         }
-        "noded.execute"
-        | "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list"
+        "noded.execute" | "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list"
             if command == "noded.execute" || state.remote_gate.is_some() =>
         {
             let (answer, change) = if command == "noded.execute" {
@@ -6224,13 +6256,18 @@ async fn handle_noded_command(
                         "local_only" => ("UNAVAILABLE", "Use the local broker operator account"),
                         "remote_policy_off" => ("DISABLED", "Remote policy is off"),
                         "unknown_action" => ("UNKNOWN_ACTION", "Choose an id from noded.actions"),
-                        "unknown_allow" | "unknown_runtime_allow" => ("ARGUMENT", "Allow id does not match an active entry"),
+                        "unknown_allow" | "unknown_runtime_allow" => {
+                            ("ARGUMENT", "Allow id does not match an active entry")
+                        }
                         "unknown_member" => ("ARGUMENT", "Caller node is not an active member"),
                         "transport_required" => ("ARGUMENT", "Specify the link transport"),
-                        "allow_store_failure" => ("UNAVAILABLE", "Could not persist the remote allow change"),
+                        "allow_store_failure" => {
+                            ("UNAVAILABLE", "Could not persist the remote allow change")
+                        }
                         _ => ("ARGUMENT", "Check the parameters in noded.actions"),
                     };
-                    serde_json::json!({"error_code":code,"message":message,"error":error}).to_string()
+                    serde_json::json!({"error_code":code,"message":message,"error":error})
+                        .to_string()
                 }
                 Err(error) => serde_json::json!({"error":error}).to_string(),
             };

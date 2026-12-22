@@ -166,7 +166,7 @@ if $monitor then
   end
   $deadline = monotonic() + 3600
   while monotonic() < $deadline
-    sleep(min(60, $deadline - monotonic()))
+    sleep(max(0, min(60, $deadline - monotonic())))
     for $node in $nodes
       try
         $history = node_call($node,"","history",{after:$cursors[$node.name],direction:"mesh_in",refusals:true},{})
@@ -181,6 +181,10 @@ if $monitor then
         for $service in $node.health_services ?? []
           $ring.demand(contains($live,$service), "T12 missing " .. $service .. " on " .. $node.name)
         end
+        for $check in $node.health_checks ?? []
+          $checked = node_call($node,$check.service,$check.command,$check.args ?? {},{})
+          $ring.demand($checked.rc == 0,"T12 " .. $check.command .. " failed on " .. $node.name)
+        end
         $ping = node_call($node,"noded","noded.ping",{},{})
         $ring.demand($ping.rc == 0 and $ping.body.pong == true,"T12 broker health on " .. $node.name)
       catch $error
@@ -190,8 +194,16 @@ if $monitor then
     if len($errors) > 0 then break end
   end
 end
+$coverage = {}
+for $pair in $pairs
+  for $check in $pair.checks ?? []
+    $coverage[$check] = ($coverage[$check] ?? 0) + 1
+  end
+end
+if $monitor and len($errors)==0 then $coverage.T12 = len($nodes) end
+if len($errors)==0 then $coverage.T14 = len($nodes) end
 $summary = {passed:len($errors)==0, errors:$errors, modes:$modes, pairs:$pairs,
-  monitored:$monitor, git_sha:keys($commits)[0]}
+  monitored:$monitor, coverage:$coverage, git_sha:keys($commits)[0]}
 write_file($receipt .. "/summary.json",json_encode($summary))
 print(json_encode($summary))
 if not $summary.passed then exit(1) end

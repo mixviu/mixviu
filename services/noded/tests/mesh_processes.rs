@@ -826,8 +826,18 @@ async fn remote_agent_marker_comes_from_registration_and_reaches_history() {
         let mut probe = gate_probe(&roots[1]).await;
         let mut previous = 0;
         for (name, command, meta, marker) in [
-            ("mcp-s-example-1234", "probe.peek", json!({}), AgentMarker::Unclassified),
-            ("plain", "probe.notice", json!({"meta":{"agent":true}}), AgentMarker::Agent),
+            (
+                "mcp-s-example-1234",
+                "probe.peek",
+                json!({}),
+                AgentMarker::Unclassified,
+            ),
+            (
+                "plain",
+                "probe.notice",
+                json!({"meta":{"agent":true}}),
+                AgentMarker::Agent,
+            ),
         ] {
             let (mut origin, _) = register_citizen_with_meta(&roots[0], name, meta).await;
             let call = request("probe.beta.bus", command, name);
@@ -844,7 +854,11 @@ async fn remote_agent_marker_comes_from_registration_and_reaches_history() {
             previous = row["seq"].as_u64().unwrap();
             let agent = &row["caller"]["agent"];
             if marker == AgentMarker::Agent {
-                assert!(agent.as_str().is_some_and(|value| value.starts_with("agent-")));
+                assert!(
+                    agent
+                        .as_str()
+                        .is_some_and(|value| value.starts_with("agent-"))
+                );
             } else {
                 assert!(agent.is_null(), "{row}");
             }
@@ -899,8 +913,7 @@ async fn history_ready(conn: &bus::native_client::VerifiedConnection) {
 async fn production_probe_ring_and_printed_grant_command() {
     let test_exe = std::env::current_exe().unwrap();
     let bin = test_exe.parent().unwrap().parent().unwrap();
-    let mix = std::env::var_os("MIX_TEST_MIX_EXE")
-        .map_or_else(|| bin.join("mix"), PathBuf::from);
+    let mix = std::env::var_os("MIX_TEST_MIX_EXE").map_or_else(|| bin.join("mix"), PathBuf::from);
     if !mix.is_file() || !mix.with_file_name("mixd").is_file() {
         eprintln!("production probe fixture requires the mix and mixd engines");
         return;
@@ -916,13 +929,17 @@ async fn production_probe_ring_and_printed_grant_command() {
     fs::copy(
         repo.join("services/noded/scripts/remote_cli.mix"),
         prefix.join("lib/noded/remote_cli.mix"),
-    ).unwrap();
+    )
+    .unwrap();
     let mix_cmd = |root: &Path| {
         let mut command = Command::new(&mix);
         let endpoint = root.join("run/bus.sock");
         command
             .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", mix.parent().unwrap().display()))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", mix.parent().unwrap().display()),
+            )
             .env("HOME", root.join("home"))
             .env("MIX_PREFIX", &prefix)
             .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
@@ -934,8 +951,16 @@ async fn production_probe_ring_and_printed_grant_command() {
         command
     };
     let probe_script = repo.join("services/noded/scripts/bus_probe.mix");
-    let lint = mix_cmd(&roots[0]).arg("lint").arg(&probe_script).output().unwrap();
-    assert!(lint.status.success(), "{}", String::from_utf8_lossy(&lint.stdout));
+    let lint = mix_cmd(&roots[0])
+        .arg("lint")
+        .arg(&probe_script)
+        .output()
+        .unwrap();
+    assert!(
+        lint.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lint.stdout)
+    );
     let mut ready = Vec::new();
     for (i, root) in roots.iter().enumerate() {
         let connection = connect(root, "", &urls[i], &mut fixture.children[i]).await;
@@ -951,35 +976,59 @@ async fn production_probe_ring_and_printed_grant_command() {
     }
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if ready[0].client().call("probe.beta.bus", "probe.whoami", json!({})).await.is_ok()
-                && ready[1].client().call("probe.alpha.bus", "probe.whoami", json!({})).await.is_ok()
+            if ready[0]
+                .client()
+                .call("probe.beta.bus", "probe.whoami", json!({}))
+                .await
+                .is_ok()
+                && ready[1]
+                    .client()
+                    .call("probe.alpha.bus", "probe.whoami", json!({}))
+                    .await
+                    .is_ok()
             {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-    }).await.unwrap_or_else(|_| {
+    })
+    .await
+    .unwrap_or_else(|_| {
         for root in &roots {
             eprintln!("{}", fs::read_to_string(root.join("probe.err")).unwrap());
         }
         panic!("probe did not publish its native query");
     });
-    ready[1].client().call("probe", "probe.publish", json!({})).await.unwrap();
+    ready[1]
+        .client()
+        .call("probe", "probe.publish", json!({}))
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let counters = ready[1].client().call("probe", "probe.count", json!({})).await.unwrap();
+            let counters = ready[1]
+                .client()
+                .call("probe", "probe.count", json!({}))
+                .await
+                .unwrap();
             if counters["solicited"] == 1 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.expect("solicited event was delivered");
+    })
+    .await
+    .expect("solicited event was delivered");
     let mut origin = raw_citizen(&roots[0], "hint-origin").await;
     let poke = request("probe.beta.bus", "probe.poke", "hint-poke");
     let refused = remote_refused(&mut origin, &poke).await;
     let hint = refused["hint"]["command"].as_str().unwrap();
     let result = mix_cmd(&roots[1]).args(["-c", hint]).output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
     let entry: Value = serde_json::from_slice(&result.stdout).unwrap();
     send(&mut origin, &poke).await;
     let reply = receive(&mut origin).await;
@@ -988,53 +1037,91 @@ async fn production_probe_ring_and_printed_grant_command() {
     assert_eq!(receipt["caller"]["allow"], entry["id"]);
     let result = mix_cmd(&roots[1])
         .args(["remote", "revoke", entry["id"].as_str().unwrap()])
-        .output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
     let revoked = request("probe.beta.bus", "probe.poke", "hint-revoked");
     remote_refused(&mut origin, &revoked).await;
     wait_for_history(&roots[0], "alpha", |row| {
         row["direction"] == "mesh_out" && row["correlation_id"] == "hint-revoked"
-    }).await;
+    })
+    .await;
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let log = fs::read_to_string(roots[1].join("log/beta/bus.jsonl")).unwrap();
-            let refused = log.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .filter(|row| row["direction"] == "mesh_in" && row["caller"]["decision"] == "refused")
+            let refused = log
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|row| {
+                    row["direction"] == "mesh_in" && row["caller"]["decision"] == "refused"
+                })
                 .count();
             if refused >= 2 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.expect("grant proof history flushed before starting the ring");
-    send(&mut origin, &request("noded", "noded.deregister", "hint-origin-deregister")).await;
+    })
+    .await
+    .expect("grant proof history flushed before starting the ring");
+    send(
+        &mut origin,
+        &request("noded", "noded.deregister", "hint-origin-deregister"),
+    )
+    .await;
     assert_eq!(receive(&mut origin).await.rc(), Some(0));
     drop(origin);
     let catalogue = fixture.root.join("ring.json");
-    let nodes = ["alpha", "beta"].into_iter().zip(&roots).map(|(name, root)| {
-        json!({"name":name, "account":account, "broker_account":account,
+    let nodes = ["alpha", "beta"]
+        .into_iter()
+        .zip(&roots)
+        .map(|(name, root)| {
+            json!({"name":name, "account":account, "broker_account":account,
             "socket":root.join("run/bus.sock"),
             "history":root.join("log").join(name).join("bus.jsonl")})
-    }).collect::<Vec<_>>();
+        })
+        .collect::<Vec<_>>();
     write(&catalogue, &nodes);
     let receipts = fixture.root.join("ring-receipts");
     let output = mix_cmd(&roots[0])
         .arg(repo.join("tools/bus_ring.mix"))
         .arg(&catalogue)
         .arg(&receipts)
-        .output().unwrap();
-    assert!(output.status.success(), "stdout: {} stderr: {}",
-        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let summary: Value = serde_json::from_slice(&fs::read(receipts.join("summary.json")).unwrap()).unwrap();
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: Value =
+        serde_json::from_slice(&fs::read(receipts.join("summary.json")).unwrap()).unwrap();
     assert_eq!(summary["passed"], true, "{summary}");
     assert_eq!(summary["pairs"].as_array().unwrap().len(), 2);
-    let output = mix_cmd(&roots[1]).arg(repo.join("tools/bus_preflip.mix")).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let output = mix_cmd(&roots[1])
+        .arg(repo.join("tools/bus_preflip.mix"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     let status: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(status["remote_policy"], "enforce");
     assert_eq!(status["ready"], true, "{status}");
-    assert!(status["citizens"].as_array().unwrap().iter()
-        .any(|citizen| citizen["name"] == "probe" && citizen["principal_version"] == 2));
+    assert!(
+        status["citizens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|citizen| citizen["name"] == "probe" && citizen["principal_version"] == 2)
+    );
 }
 
 fn grant(account: &str, commands: &[&str]) -> Value {
@@ -1211,7 +1298,12 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
             assert_eq!(reply.rc(), Some(0), "{}", reply.body);
             let body: Value = serde_json::from_str(&reply.body).unwrap();
             match command {
-                "noded.list" => assert!(body.as_array().unwrap().iter().any(|row| row["name"] == "probe")),
+                "noded.list" => assert!(
+                    body.as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row["name"] == "probe")
+                ),
                 "noded.inventory" => assert_eq!(body["posture"], "verified"),
                 _ => unreachable!(),
             }
@@ -1223,7 +1315,13 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
         .await;
         assert!(history.get("hint").is_none(), "{history}");
         assert_eq!(
-            operator(&mut admin, "noded.allow.revoke", json!({"id":discovery_grant["id"]})).await.0,
+            operator(
+                &mut admin,
+                "noded.allow.revoke",
+                json!({"id":discovery_grant["id"]})
+            )
+            .await
+            .0,
             0
         );
 

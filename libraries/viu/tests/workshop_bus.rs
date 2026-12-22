@@ -697,7 +697,7 @@ fn workshop_answers_during_discovery() {
         )
         .unwrap();
         bundle.broker_options = Some(broker.options());
-    bundle.manifest.bus_url = Some(broker.url.clone());
+        bundle.manifest.bus_url = Some(broker.url.clone());
         bundle.launch = json!({"headless":true});
         bundle.manifest.saved_version = None;
         if count == 200 {

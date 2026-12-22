@@ -554,14 +554,22 @@ impl ServeRuntime for MixServeRuntime {
                         })
                         .map(|name| {
                             let kind = handlers.iter().find_map(|(command, kind)| {
-                                if command == &name && !self.is_reserved(command) { *kind } else { None }
+                                if command == &name && !self.is_reserved(command) {
+                                    *kind
+                                } else {
+                                    None
+                                }
                             });
                             match kind {
                                 Some(kind) => ::bus::CommandManifestEntry::Kind {
                                     name,
                                     kind: match kind {
-                                        mix::ast::HandlerKind::Query => ::bus::native_session::RemoteKind::Query,
-                                        mix::ast::HandlerKind::Intent => ::bus::native_session::RemoteKind::Intent,
+                                        mix::ast::HandlerKind::Query => {
+                                            ::bus::native_session::RemoteKind::Query
+                                        }
+                                        mix::ast::HandlerKind::Intent => {
+                                            ::bus::native_session::RemoteKind::Intent
+                                        }
                                     },
                                 },
                                 None => ::bus::CommandManifestEntry::Name(name),
@@ -753,22 +761,38 @@ mod tests {
         let runtime = MixServeRuntime::new("scene-chat").with_bus(client.clone());
         use mix::ast::HandlerKind::{Intent, Query};
         for (handlers, declared) in [
-            (vec![("scene-chat.read".into(), Some(Query)), ("scene-chat.change".into(), Some(Intent))],
-                vec![serde_json::json!({"name":"scene-chat.read","kind":"query"}), serde_json::json!({"name":"scene-chat.change","kind":"intent"})]),
-            (vec![("scene-chat.new".into(), None)], vec![serde_json::json!("scene-chat.new")]),
+            (
+                vec![
+                    ("scene-chat.read".into(), Some(Query)),
+                    ("scene-chat.change".into(), Some(Intent)),
+                ],
+                vec![
+                    serde_json::json!({"name":"scene-chat.read","kind":"query"}),
+                    serde_json::json!({"name":"scene-chat.change","kind":"intent"}),
+                ],
+            ),
+            (
+                vec![("scene-chat.new".into(), None)],
+                vec![serde_json::json!("scene-chat.new")],
+            ),
         ] {
             runtime.publish_commands(&handlers).await;
-            let manifest = tokio::time::timeout(std::time::Duration::from_secs(5), published_rx.recv())
-                .await
-                .expect("manifest publication deadline")
-                .unwrap();
+            let manifest =
+                tokio::time::timeout(std::time::Duration::from_secs(5), published_rx.recv())
+                    .await
+                    .expect("manifest publication deadline")
+                    .unwrap();
             for op in ["get", "list", "describe"] {
                 assert!(manifest.contains(&serde_json::json!(format!("scene-chat.props.{op}"))));
             }
-            let actual = manifest.iter().filter(|entry| {
-                let name = entry.as_str().or_else(|| entry["name"].as_str()).unwrap();
-                !runtime.is_reserved(name)
-            }).cloned().collect::<Vec<_>>();
+            let actual = manifest
+                .iter()
+                .filter(|entry| {
+                    let name = entry.as_str().or_else(|| entry["name"].as_str()).unwrap();
+                    !runtime.is_reserved(name)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
             assert_eq!(actual.len(), declared.len());
             for entry in declared {
                 assert!(actual.contains(&entry), "{actual:?}");

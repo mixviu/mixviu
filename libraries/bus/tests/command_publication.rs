@@ -77,7 +77,10 @@ async fn anonymous_commands_never_publish_and_named_commands_publish_once_per_ch
     let (url, mut seen, _, task) = old_broker().await;
     let client = NodedClient::connect("example", &url).await.unwrap();
     assert_eq!(next(&mut seen).await.command_name(), Some("noded.register"));
-    client.call("noded", "noded.ping", serde_json::Value::Null).await.unwrap();
+    client
+        .call("noded", "noded.ping", serde_json::Value::Null)
+        .await
+        .unwrap();
     assert_eq!(next(&mut seen).await.command_name(), Some("noded.ping"));
     client.set_commands(descriptors("example.read"));
     client.set_commands(descriptors("example.read"));
