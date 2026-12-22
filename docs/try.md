@@ -185,12 +185,12 @@ target, not a guarantee from the host distro's name alone.
 
 ### Testing an unpublished build
 
-Use a lab release set and its independently trusted `allowed_signers`. From
-the directory containing both, check the signature and the stamped files
-before running either download:
+Use a lab release set and keep its independently trusted `allowed_signers`
+and revocation list in a separate directory. From the release directory,
+check the signature and the stamped files before running the trial:
 
 ```text
-ssh-keygen -Y verify -f allowed_signers -r revoked_signers -I release@mixviu -n mixviu-release -s SHA256SUMS.sig < SHA256SUMS &&
+ssh-keygen -Y verify -f ../trust/allowed_signers -r ../trust/revoked_signers -I release@mixviu -n mixviu-release -s SHA256SUMS.sig < SHA256SUMS &&
   sha256sum -c SHA256SUMS
 ```
 
@@ -199,13 +199,17 @@ After both checks succeed:
 ```text
 chmod +x mixit-1.0.0-preview.1-x86_64-linux
 ln -s mixit-1.0.0-preview.1-x86_64-linux mixit
-sudo ./mixit try --release-dir . --trust-file ./allowed_signers --dry-run
-sudo ./mixit try --release-dir . --trust-file ./allowed_signers start
+sudo ./mixit try --release-dir . --trust-file ../trust/allowed_signers --dry-run
+sudo ./mixit try --release-dir . --trust-file ../trust/allowed_signers start
 ```
 
-Both release options are required. The plan warns that it uses a lab key, and
-the installer still verifies all signed assets. Arch bootstrap and package
-downloads still need internet access. On a console-only host, add
+The trial requires `revoked_signers` beside `--trust-file`. Use
+`--revoked-file ../trust/lab-revocations` to select a different list outside
+the release directory. The trial checks the published list too when it can
+reach GitHub and refuses a signer revoked in either list. Offline, it prints
+a notice and uses the trust-side list alone. The installer verifies all
+signed assets. Arch bootstrap and package downloads still need internet
+access. On a console-only host, add
 `--headless-host` to both commands. The compositor drives the physical GPU
 and VT directly, so a host graphical login is unnecessary. You still need a
 working DRM card and render node, an input device, and a connected display

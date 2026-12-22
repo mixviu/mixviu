@@ -209,9 +209,15 @@ sudo ./mixit install --id 246 --version 1.0.0-preview.2 upgrade
 ```
 
 Substitute the published version you want. With a local release set, replace
-`--version` with `--release-dir /path/to/assets --trust-file /path/to/allowed_signers`.
-The signed manifest identifies the local version. `--yes` skips the prompt.
-`--force` allows an equal or older release.
+`--version` with `--release-dir /path/to/assets --trust-file /path/to/trust/allowed_signers`.
+Create and upgrade both require `revoked_signers` beside the trust file.
+Use `--revoked-file /path/to/trust/local-revocations` to select another list
+outside the release directory. When GitHub is reachable, mixit also checks
+the current published list. Either list can revoke a signer. Offline, mixit
+prints a notice and uses the trust-side list alone.
+
+The signed manifest identifies the local upgrade version. `--yes` skips the
+prompt. `--force` allows an equal or older release.
 
 The dry run verifies the release and lists the units and session restart.
 The upgrade checks that guest packages are present, then restarts the existing
