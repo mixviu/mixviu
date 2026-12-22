@@ -4247,15 +4247,6 @@ checksum = "242402749acf71e6f32f5857598b7002c4058a4e3c3b22b4c7d51cab9aea754e"
 
 [[package]]
 name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest 0.10.7",
-]
-
-[[package]]
-name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
@@ -5887,7 +5878,7 @@ dependencies = [
  "directories",
  "hex",
  "hickory-resolver",
- "hmac 0.12.1",
+ "hmac",
  "hyper",
  "hyper-util",
  "lib-mix",
@@ -8119,7 +8110,7 @@ dependencies = [
  "bus",
  "datetime",
  "hex",
- "hmac 0.12.1",
+ "hmac",
  "rand 0.8.8",
  "rusqlite",
  "serde",
@@ -9022,7 +9013,7 @@ dependencies = [
  "crypto-common 0.2.2",
  "crypto-primes",
  "digest 0.11.3",
- "hmac 0.13.0",
+ "hmac",
  "pkcs1",
  "pkcs8",
  "rand_core 0.10.1",

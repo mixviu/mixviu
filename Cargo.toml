@@ -113,7 +113,7 @@ ed25519-dalek = { version = "3", features = ["zeroize"] }
 curve25519-dalek = "5.1"
 futures-util = "=0.3.34"
 hex = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 libc = { version = "=0.2.189" }
 mimalloc = { version = "0.1", default-features = false }
 metrics = "0.24"
