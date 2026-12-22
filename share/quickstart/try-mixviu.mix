@@ -46,6 +46,9 @@ fn os_release($text)
   end
   return $out
 end
+fn require_x86_64($arch,$command)
+  if $arch != "x86_64" then refuse("ARCH", "The trial needs an x86_64 host; this one is " .. $arch .. ". The static mixit still runs here as a Mix shell (./mixit --version); run " .. $command .. " on an x86_64 machine") end
+end
 fn packages($id)
   if contains(["arch", "endeavouros"], $id) then return "sudo pacman -S --needed systemd gnupg curl tar zstd openssh kbd psmisc" end
   if contains(["debian", "ubuntu"], $id) then return "sudo apt install systemd-container gnupg curl tar zstd openssh-client kbd psmisc" end
@@ -1410,6 +1413,10 @@ try
     test_guest_network($fake)
     if $o.ID != "debian" or $o.VERSION_ID != "13" or len(keys($o)) != 2 then raise("TEST", "os-release") end
     if not contains(split(packages("arch")," "),"kbd") or not contains(split(packages($o.ID)," "),"systemd-container") then raise("TEST","host prerequisites") end
+    require_x86_64("x86_64","sudo ./mixit try start")
+    $refused = ""
+    try require_x86_64("aarch64","sudo ./mixit try start") catch $message $refused = $message end
+    if not contains($refused,"ARCH: ") or not contains($refused,"this one is aarch64") or not contains($refused,"run sudo ./mixit try start on an x86_64 machine") then raise("TEST","ARCH refusal: " .. $refused) end
     if release_age({RELEASE_DATE:"2026-12-01"},date_parse("2026-12-13")) != 12 or release_age($o,time()) != nil then raise("TEST","release age") end
     if select_vt(2, [3,4,5]) != 6 or select_vt(1, []) != 2 then raise("TEST", "VT selection") end
     $refused = false
@@ -1531,10 +1538,9 @@ try
   -- Before the prerequisites, so nobody installs packages for a host that cannot run the trial.
   -- platform() is the arch mixit was built for, which a native binary shares with
   -- the host; no external program runs before the prerequisite check below.
-  $host_arch = platform().arch
-  if $action == "start" and $host_arch != "x86_64" then refuse("ARCH", "The trial needs an x86_64 host; this one is " .. $host_arch .. ". The static mixit still runs here as a Mix shell (./mixit --version); run " .. $command .. " on an x86_64 machine") end
+  if $action == "start" then require_x86_64(platform().arch,$command) end
   $os = os_release(read_file("/etc/os-release"))
-  $tools = if $action == "start" then ["systemd-nspawn","systemctl","systemd-run","machinectl","journalctl","loginctl","uname","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
+  $tools = if $action == "start" then ["systemd-nspawn","systemctl","systemd-run","machinectl","journalctl","loginctl","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
   if contains(["stop","remove"],$action) then $tools = concat($tools,["chvt","machinectl","rmdir"]) end
   for $tool in $tools
     if which($tool) == nil then refuse("PREREQUISITE", "Missing " .. $tool .. ". Run: " .. packages($os.ID ?? "")) end
