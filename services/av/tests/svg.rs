@@ -104,7 +104,11 @@ fn refuse_font(svg: &str, font: &[u8], cause: &str) {
 #[test]
 fn svg_convert_refuses_unused_multiple_substitution() {
     let font = gsub_font(b"DFLT", None, false, 2, MULTIPLE, &[]);
-    refuse_font(TEXT_SVG, &font, "GSUB lookup 0 (MultipleSubst) can add glyphs");
+    refuse_font(
+        TEXT_SVG,
+        &font,
+        "GSUB lookup 0 (MultipleSubst) can add glyphs",
+    );
 }
 
 #[test]
@@ -112,7 +116,11 @@ fn svg_convert_refuses_extension_multiple_substitution() {
     let mut subtable = vec![1, 2, 0, 8];
     subtable.extend_from_slice(MULTIPLE);
     let font = gsub_font(b"DFLT", None, false, 7, &subtable, &[]);
-    refuse_font(TEXT_SVG, &font, "GSUB lookup 0 (MultipleSubst) can add glyphs");
+    refuse_font(
+        TEXT_SVG,
+        &font,
+        "GSUB lookup 0 (MultipleSubst) can add glyphs",
+    );
 }
 
 #[test]
@@ -154,10 +162,14 @@ fn svg_convert_refuses_morx_insertion() {
         8, 36, 1, 4, // lookup maps A to class 4
         0, 0, 0, 0, 0, // state array maps all classes to entry 0
         0, 0, 0xffff, 0xffff, // entry 0 has no action
-        37, // insertion glyph
+        37,     // insertion glyph
     ]);
     let font = liberation_with_table(b"morx", table);
-    refuse_font(TEXT_SVG, &font, "morx chain 0 subtable 0 (Insertion) can add glyphs");
+    refuse_font(
+        TEXT_SVG,
+        &font,
+        "morx chain 0 subtable 0 (Insertion) can add glyphs",
+    );
 }
 
 #[test]
@@ -166,7 +178,10 @@ fn svg_convert_admits_ligature_only_gsub() {
     let font = gsub_font(b"DFLT", Some(b"liga"), false, 4, LIGATURE, &[]);
     fs::write(root.path().join("in.svg"), TEXT_SVG.replace("Hello", "AB")).unwrap();
     fs::write(root.path().join("test.ttf"), font).unwrap();
-    ok(&root, &["convert", "in.svg", "out.png", "--font", "test.ttf"]);
+    ok(
+        &root,
+        &["convert", "in.svg", "out.png", "--font", "test.ttf"],
+    );
     assert_lettering(&root, "out.png");
 }
 

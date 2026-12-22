@@ -58,7 +58,8 @@ fn check_variations(
         return Ok(());
     }
     let offset = u32::from_be_bytes(
-        *gsub.get(10..)
+        *gsub
+            .get(10..)
             .and_then(|data| data.first_chunk())
             .ok_or(MALFORMED_VARIATIONS)?,
     );
@@ -136,7 +137,9 @@ fn check_morx(data: &[u8], remaining: &mut usize) -> Result<(), String> {
             let [a, b, c, d, _, _, _, kind, ..] = *header;
             let length = u32::from_be_bytes([a, b, c, d]) as usize;
             if kind == 5 {
-                return Err(format!("morx chain {chain} subtable {index} (Insertion) can add glyphs"));
+                return Err(format!(
+                    "morx chain {chain} subtable {index} (Insertion) can add glyphs"
+                ));
             }
             if length < header.len() {
                 return Err(MALFORMED_MORX.into());
@@ -164,7 +167,10 @@ pub(crate) fn check_face(data: &[u8], index: u32) -> Result<(), String> {
             .and_then(|tail| tail.get(..record.length as usize));
         if &tag == b"morx" {
             check_morx(table.ok_or(MALFORMED_MORX)?, &mut remaining)?;
-        } else if gsub_data.replace(table.ok_or("malformed GSUB table")?).is_some() {
+        } else if gsub_data
+            .replace(table.ok_or("malformed GSUB table")?)
+            .is_some()
+        {
             return Err("font has duplicate GSUB tables".into());
         }
     }
@@ -187,15 +193,23 @@ pub(crate) fn check_face(data: &[u8], index: u32) -> Result<(), String> {
         let lookup = gsub.lookups.get(index).ok_or("malformed GSUB lookup")?;
         charge(&mut remaining, lookup.subtables.len())?;
         for subtable in 0..lookup.subtables.len() {
-            match lookup.subtables.get(subtable).ok_or("malformed GSUB lookup subtable")? {
+            match lookup
+                .subtables
+                .get(subtable)
+                .ok_or("malformed GSUB lookup subtable")?
+            {
                 Subtable::NestedExtension => return Err("font has a nested GSUB extension".into()),
                 Subtable::Normal(SubstitutionSubtable::Multiple(multiple)) => {
                     charge(&mut remaining, multiple.sequences.len())?;
                     for sequence in 0..multiple.sequences.len() {
-                        let sequence = multiple.sequences.get(sequence)
+                        let sequence = multiple
+                            .sequences
+                            .get(sequence)
                             .ok_or("malformed GSUB MultipleSubst sequence")?;
                         if sequence.substitutes.len() > 1 {
-                            return Err(format!("GSUB lookup {index} (MultipleSubst) can add glyphs"));
+                            return Err(format!(
+                                "GSUB lookup {index} (MultipleSubst) can add glyphs"
+                            ));
                         }
                     }
                 }
