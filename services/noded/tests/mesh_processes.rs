@@ -1716,7 +1716,10 @@ async fn authenticated_non_operator_cannot_list_or_grant_allows() {
 #[ignore = "child of the privileged operator refusal process fixture"]
 async fn non_operator_allow_child() {
     let root = PathBuf::from(std::env::var_os("NODED_TEST_FIXTURE_ROOT").unwrap());
-    let uid: u32 = std::env::var("NODED_TEST_FIXTURE_UID").unwrap().parse().unwrap();
+    let uid: u32 = std::env::var("NODED_TEST_FIXTURE_UID")
+        .unwrap()
+        .parse()
+        .unwrap();
     assert_eq!(unsafe { libc::geteuid() }, uid);
     assert_ne!(uid, 0);
     tokio::time::timeout(Duration::from_secs(5), async {
