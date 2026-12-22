@@ -45,20 +45,41 @@ fn symbolic_icons_use_their_authored_colour() {
             ])),
         );
     });
-    let ink = icon_tint(&ctx, "");
+    // Real sessions tint through a mask; the default has none.
+    for mask in [None, Some([255, 255, 255, 128])] {
+        if let Some(mask) = mask {
+            crate::icons::install_style(&ctx, 2.0, mask);
+        }
+        check(&ctx, selected, role);
+    }
+}
+
+fn check(ctx: &egui::Context, selected: Color32, role: Color32) {
+    let ink = icon_tint(ctx, "");
     assert_eq!(
-        icon_tint(&ctx, ",color:\"#ff8000\""),
-        tinted(&ctx, Color32::from_rgb(255, 128, 0))
+        icon_tint(ctx, ",color:\"#ff8000\""),
+        tinted(ctx, Color32::from_rgb(255, 128, 0))
     );
     assert_eq!(
-        icon_tint(&ctx, ",color:\"panel.selected-foreground\""),
-        tinted(&ctx, selected)
+        icon_tint(ctx, ",color:\"panel.selected-foreground\""),
+        tinted(ctx, selected)
     );
     assert_eq!(
-        icon_tint(&ctx, ",color:\"design.status.good\""),
-        tinted(&ctx, role)
+        icon_tint(ctx, ",color:\"design.status.good\""),
+        tinted(ctx, role)
     );
-    for unknown in ["", "orange", "panel.nothing", "design.nothing"] {
-        assert_eq!(icon_tint(&ctx, &format!(",color:\"{unknown}\"")), ink);
+    let selection = ctx.global_style().visuals.selection.bg_fill;
+    assert_eq!(
+        icon_tint(ctx, ",color:\"design.selection.background\""),
+        tinted(ctx, selection)
+    );
+    for unknown in [
+        "",
+        "orange",
+        "panel.nothing",
+        "design.nothing",
+        "selection.background",
+    ] {
+        assert_eq!(icon_tint(ctx, &format!(",color:\"{unknown}\"")), ink);
     }
 }
