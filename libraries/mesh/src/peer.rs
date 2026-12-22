@@ -1883,8 +1883,9 @@ async fn connect_and_publish(
                     .is_some_and(|call| call.connection_generation == generation)
                 {
                     let (id, call) = calls.remove_entry(id).expect("pending call checked above");
-                    let verdict = if permitted && connection.delivery_identity {
+                    let verdict = if connection.delivery_identity {
                         RemoteVerdict::take(&mut bus_msg, &text, &id)
+                            .map(|verdict| verdict.filter(|_| permitted))
                     } else {
                         Ok(None)
                     };
