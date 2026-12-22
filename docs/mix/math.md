@@ -189,6 +189,7 @@ tanh(1000)        -> 1
 `tanh` never leaves [-1, 1], which makes it a soft limiter for audio samples.
 Prefer it to writing `(exp($x) - exp(-$x)) / (exp($x) + exp(-$x))`, which gives
 `NaN` once `exp($x)` overflows.
+`sinh` and `cosh` themselves overflow to infinity beyond about ±710.
 
 ## Constants
 

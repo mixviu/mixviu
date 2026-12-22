@@ -235,12 +235,12 @@ builtin_table! {
     ("acos", CapabilityClass::Pure,            "math",    "Arccosine in radians (domain [-1, 1], else NaN) (v0.19.0)", contract!((x: number) -> number)),
     ("atan", CapabilityClass::Pure,            "math",    "Arctangent in radians (v0.19.0)", contract!((x: number) -> number)),
     ("atan2", CapabilityClass::Pure,           "math",    "Angle in radians of the point (x, y): atan2(y, x) (v0.19.0)", contract!((y: number, x: number) -> number)),
-    ("sinh", CapabilityClass::Pure,             "math",    "Hyperbolic sine", contract!((x: number) -> number)),
-    ("cosh", CapabilityClass::Pure,             "math",    "Hyperbolic cosine", contract!((x: number) -> number)),
-    ("tanh", CapabilityClass::Pure,             "math",    "Hyperbolic tangent (result in [-1, 1])", contract!((x: number) -> number)),
-    ("asinh", CapabilityClass::Pure,            "math",    "Inverse hyperbolic sine", contract!((x: number) -> number)),
-    ("acosh", CapabilityClass::Pure,            "math",    "Inverse hyperbolic cosine (domain [1, inf], else NaN)", contract!((x: number) -> number)),
-    ("atanh", CapabilityClass::Pure,            "math",    "Inverse hyperbolic tangent (domain [-1, 1], ±1→±inf, else NaN)", contract!((x: number) -> number)),
+    ("sinh", CapabilityClass::Pure,            "math",    "Hyperbolic sine", contract!((x: number) -> number)),
+    ("cosh", CapabilityClass::Pure,            "math",    "Hyperbolic cosine", contract!((x: number) -> number)),
+    ("tanh", CapabilityClass::Pure,            "math",    "Hyperbolic tangent (result in [-1, 1])", contract!((x: number) -> number)),
+    ("asinh", CapabilityClass::Pure,           "math",    "Inverse hyperbolic sine", contract!((x: number) -> number)),
+    ("acosh", CapabilityClass::Pure,           "math",    "Inverse hyperbolic cosine (domain [1, inf], else NaN)", contract!((x: number) -> number)),
+    ("atanh", CapabilityClass::Pure,           "math",    "Inverse hyperbolic tangent (domain [-1, 1], ±1→±inf, else NaN)", contract!((x: number) -> number)),
     ("pi", CapabilityClass::Pure,              "math",    "The constant π (v0.19.0)", contract!(() -> number)),
     ("e", CapabilityClass::Pure,               "math",    "Euler's number e (v0.19.0)", contract!(() -> number)),
     ("random", CapabilityClass::Pure,          "math",    "random() -> float in [0,1); random(min, max) -> integer in [min, max] inclusive (v0.23.0)", contract!((min?: number, max?: number) -> number; arities[0, 2])),
@@ -40961,7 +40961,9 @@ mod math_tests {
         assert_eq!(num("tanh", &[1000.0]), 1.0);
         assert_eq!(num("tanh", &[-1000.0]), -1.0);
         assert!(num("acosh", &[0.5]).is_nan());
+        assert_eq!(num("acosh", &[1.0]), 0.0);
         assert_eq!(num("atanh", &[1.0]), f64::INFINITY);
+        assert_eq!(num("atanh", &[-1.0]), f64::NEG_INFINITY);
         assert!(num("atanh", &[1.5]).is_nan());
     }
 
