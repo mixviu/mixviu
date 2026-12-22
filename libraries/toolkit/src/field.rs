@@ -105,6 +105,21 @@ fn snap(value: f64, range: &RangeInclusive<f64>, step: Option<f64>) -> f64 {
     }
 }
 
+/// `value` moved by `steps` whole steps of the grid from the range's start.
+/// Between two grid points, the nearer one in that direction is one step away.
+fn along(value: f64, range: &RangeInclusive<f64>, step: f64, steps: f64) -> f64 {
+    let at = (value - range.start()) / step;
+    // On a grid point, give or take float noise.
+    let at = if (at - at.round()).abs() < 1e-6 {
+        at.round()
+    } else if steps > 0.0 {
+        at.floor()
+    } else {
+        at.ceil()
+    };
+    range.start() + (at + steps) * step
+}
+
 /// `text` as a plain finite number ("NaN" and "inf" parse as `f64` but are
 /// refused, keeping the previous value).
 pub fn plain(text: &str) -> Option<f64> {
@@ -341,8 +356,8 @@ impl Widget for ValueField<'_> {
             });
             for (size, direction) in steps {
                 *value = match grid {
-                    // Whole steps from the start; a fine press is one step.
-                    Some(grid) => clamp(*value + grid * size.max(1.0) * direction),
+                    // A fine press is one whole step.
+                    Some(grid) => clamp(along(*value, &range, grid, size.max(1.0) * direction)),
                     None => clamp(step(*value, size, direction)),
                 };
                 edit.text = Some(format(*value, fine));
@@ -825,6 +840,12 @@ mod tests {
         assert_eq!(snap(99.0, &range, Some(5.0)), 12.0);
         assert_eq!(snap(-99.0, &range, Some(5.0)), -10.0);
         assert_eq!(snap(1.25, &range, None), 1.25);
+        // The end is off the grid: one step down is the grid point below it.
+        assert_eq!(along(12.0, &range, 5.0, -1.0), 10.0);
+        assert_eq!(along(12.0, &range, 5.0, -10.0), -35.0);
+        assert_eq!(along(7.0, &range, 5.0, 1.0), 10.0);
+        assert_eq!(along(7.0, &range, 5.0, -1.0), 5.0);
+        assert!((along(0.3, &(0.0..=1.0), 0.1, 1.0) - 0.4).abs() < 1e-9);
     }
 
     #[test]
@@ -849,7 +870,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    ui.add(ValueField::new(&mut value, 0.0..=500.0).step(5.0))
+                    ui.add(ValueField::new(&mut value, 0.0..=498.0).step(5.0))
                         .request_focus();
                 },
             );
@@ -861,6 +882,11 @@ mod tests {
         assert_eq!(press(Some(Key::ArrowDown), egui::Modifiers::NONE), 40.0);
         assert_eq!(press(Some(Key::ArrowUp), egui::Modifiers::SHIFT), 90.0);
         assert_eq!(press(Some(Key::ArrowUp), egui::Modifiers::COMMAND), 95.0);
+        for _ in 0..9 {
+            press(Some(Key::ArrowUp), egui::Modifiers::SHIFT);
+        }
+        assert_eq!(press(None, egui::Modifiers::NONE), 498.0);
+        assert_eq!(press(Some(Key::ArrowDown), egui::Modifiers::NONE), 495.0);
     }
 
     #[test]

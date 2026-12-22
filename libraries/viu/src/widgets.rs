@@ -230,7 +230,9 @@ impl Widget {
             self.properties.get(key).map_or(Ok(fallback), |v| {
                 v.as_f64()
                     .filter(|n| n.is_finite())
-                    .ok_or_else(|| format!("{} {key} must be a finite number", self.kind))
+                    .ok_or_else(|| {
+                        format!("{} {}: {key} must be a finite number", self.kind, self.id)
+                    })
             })
         };
         let min = number("min", 0.0)?;
@@ -238,8 +240,8 @@ impl Widget {
         let step = number("step", 0.0)?;
         if min >= max || step < 0.0 || step > max - min {
             return Err(format!(
-                "{} needs min below max, and a step from 0 to max - min",
-                self.kind
+                "{} {}: min must be below max, and step from 0 to max - min",
+                self.kind, self.id
             ));
         }
         Ok(min..=max)
@@ -2851,8 +2853,8 @@ mod unit_slider_tests {
             assert!(port.admit(&json!({}), "set", &json!(value)).is_err());
         }
         for (properties, reason) in [
-            (json!({"max":"9"}), "number max must be a finite number"),
-            (json!({"min":60,"max":50}), "number needs min below max"),
+            (json!({"max":"9"}), "number port: max must be a finite number"),
+            (json!({"min":60,"max":50}), "number port: min must be below max"),
         ] {
             let error = Widget::decode(&definition(properties)).unwrap_err();
             assert!(error.contains(reason), "{error}");
