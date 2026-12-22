@@ -990,7 +990,23 @@ async fn production_probe_ring_and_printed_grant_command() {
         .args(["remote", "revoke", entry["id"].as_str().unwrap()])
         .output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    remote_refused(&mut origin, &poke).await;
+    let revoked = request("probe.beta.bus", "probe.poke", "hint-revoked");
+    remote_refused(&mut origin, &revoked).await;
+    wait_for_history(&roots[0], "alpha", |row| {
+        row["direction"] == "mesh_out" && row["correlation_id"] == "hint-revoked"
+    }).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let log = fs::read_to_string(roots[1].join("log/beta/bus.jsonl")).unwrap();
+            let refused = log.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|row| row["direction"] == "mesh_in" && row["caller"]["decision"] == "refused")
+                .count();
+            if refused >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("grant proof history flushed before starting the ring");
     send(&mut origin, &request("noded", "noded.deregister", "hint-origin-deregister")).await;
     assert_eq!(receive(&mut origin).await.rc(), Some(0));
     drop(origin);

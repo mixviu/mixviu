@@ -127,19 +127,22 @@ fn pair($call, $source, $target, $mode, $options={})
   if $options.audit == true then
     $expected = {free:len($sample)+2, allowed:1, refused:4}
     if $options.check_expiry then $expected.refused = $expected.refused + 1 end
+    if $options.second_account != nil then $expected.refused = $expected.refused + 1 end
     $matched = false
+    $actual = {}
     for $attempt = 1 to 10
       $receive = $call($target, "", "history", {direction:"mesh_in",origin:$source.name,after:$cursor}, {}).body
       $send = $call($source, "", "history", {direction:"mesh_out",peer:$target.name,after:$outbound_cursor}, {}).body
       -- One-way dispatch has no correlated reply verdict at the sender.
       $expected_sent = merge($expected,{refused:$expected.refused-1})
-      if deep_eq(decisions($receive),$expected) and deep_eq(decisions($send),$expected_sent) then
+      $actual = {received:decisions($receive),sent:decisions($send)}
+      if deep_eq($actual.received,$expected) and deep_eq($actual.sent,$expected_sent) then
         $matched = true
         break
       end
       sleep(0.2)
     end
-    demand($matched,"T10 matched caller decisions in both histories")
+    demand($matched,"T10 caller decisions expected " .. json_encode($expected) .. " at target and one fewer refusal at origin, got " .. json_encode($actual))
     $rows = $call($target,"","history",{after:$cursor},{ }).body
     for $operation in ["granted","revoked"]
       demand(any($rows,fn($r)=has_allow_change($r,$entry.id,$operation)),"T10 " .. $operation .. " audit")
