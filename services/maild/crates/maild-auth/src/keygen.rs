@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 /// Maild requires at least 1024 bits for RSA per RFC 8301 §3.2. Mail-auth
 /// 0.17.3's `generate_rsa` delegates to RSA without enforcing this DKIM floor.
-/// The default for new keys is 2048 bits.
+/// Key generation is capped at 4096 bits and defaults to 2048 bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySpec {
     Rsa { bits: usize },
@@ -59,6 +59,11 @@ pub fn generate(spec: KeySpec) -> Result<DkimKeyMaterial> {
             if bits < 1024 {
                 return Err(Error::KeyLoad(format!(
                     "RSA key size {bits} is below the 1024-bit floor"
+                )));
+            }
+            if bits > 4096 {
+                return Err(Error::KeyLoad(format!(
+                    "RSA key size {bits} exceeds the 4096-bit maximum"
                 )));
             }
             let (private, public) = DkimKeyPair::generate_rsa(bits)
@@ -373,6 +378,17 @@ pub(crate) mod tests {
             Error::KeyLoad(m) => assert!(m.contains("512"), "msg: {m}"),
             other => panic!("expected KeyLoad, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn rsa_keygen_accepts_4096_and_refuses_8192() {
+        let err = generate(KeySpec::Rsa { bits: 8192 }).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::KeyLoad(message) if message.contains("4096-bit maximum")
+        ));
+        let key = generate(KeySpec::Rsa { bits: 4096 }).unwrap();
+        assert_eq!(key.algorithm, DkimAlgorithm::RsaSha256);
     }
 
     #[test]

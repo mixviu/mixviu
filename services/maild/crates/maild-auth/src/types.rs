@@ -164,6 +164,17 @@ pub enum DmarcOutcome {
     None,
 }
 
+impl DmarcOutcome {
+    /// The three DMARC values exposed to filters, rules and the Bus.
+    pub fn verdict(&self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail { .. } => "fail",
+            Self::None | Self::TempError | Self::PermError => "none",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DmarcPolicy {
     None,

@@ -1520,17 +1520,7 @@ fn filter_auth(
         ("AUTH_USER", user.into()),
         ("SPF", spf.into()),
         ("DKIM", dkim.into()),
-        (
-            "DMARC",
-            match verify.dmarc.outcome {
-                DmarcOutcome::Pass => "pass",
-                DmarcOutcome::Fail { .. } => "fail",
-                DmarcOutcome::TempError => "temperror",
-                DmarcOutcome::PermError => "permerror",
-                DmarcOutcome::None => "none",
-            }
-            .into(),
-        ),
+        ("DMARC", verify.dmarc.outcome.verdict().into()),
         ("REMOTE_IP", ip.to_string()),
     ]
 }
@@ -1979,7 +1969,7 @@ pub(crate) fn synthesize_temperror_verify(
          \tiprev=temperror policy.iprev={peer_ip};\r\n\
          \tspf=temperror {}={};\r\n\
          \tdkim=temperror;\r\n\
-         \tdmarc=temperror header.from={};\r\n\
+         \tdmarc=temperror (dns error) header.from={} policy.dmarc=none;\r\n\
          \tarc=temperror smtp.remote-ip={peer_ip}\r\n",
         identity_kind.0,
         header_value_safe(&identity_kind.1),
@@ -2008,7 +1998,7 @@ pub(crate) fn synthesize_temperror_verify(
             capped: false,
         },
         dmarc: DmarcResult {
-            outcome: DmarcOutcome::None,
+            outcome: DmarcOutcome::TempError,
             report_record: DmarcReportRecord {
                 org_domain: from_domain,
                 source_ip: peer_ip,
@@ -2151,6 +2141,10 @@ mod tests {
         assert_eq!(header_value_safe("Out of office"), "Out of office");
     }
 }
+
+#[cfg(test)]
+#[path = "../../crates/maild-auth/src/test_dns.rs"]
+mod test_dns;
 
 #[cfg(test)]
 mod sieve_vacation_tests {
@@ -2296,6 +2290,94 @@ return "Wrong""#,
         )
         .await;
         assert_eq!(result.as_deref(), Some("Matched"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dmarc_header_bus_filter_and_rules_agree_on_single_record_verdicts() -> anyhow::Result<()> {
+        use super::*;
+        use mail_auth::{
+            AuthenticatedMessage, AuthenticationResults, DnsError, MessageAuthenticator,
+            Parameters, SpfOutput, TxtRecord, dmarc::DmarcRecord, dmarc::verify::DmarcParameters,
+            dns::TxtRecordParser,
+        };
+        use maild_auth::auth_results::with_dmarc_result;
+        use maild_rules::{
+            AccountId, AccountOverrides, DefaultRuleEngine, EngineConfig, RuleContext, RuleEngine,
+        };
+
+        let (engine, _) = DefaultRuleEngine::with_pack_str(
+            EngineConfig::default(),
+            r#"
+pack_version: "dmarc-verdict"
+rule: [
+  { id: "pass", description: "DMARC pass", weight: 1, match: { kind: "mail_auth", dmarc: "pass" } },
+  { id: "fail", description: "DMARC fail", weight: 1, match: { kind: "mail_auth", dmarc: "fail" } },
+  { id: "none", description: "DMARC none", weight: 1, match: { kind: "mail_auth", dmarc: "none" } }
+]
+"#,
+        )?;
+        let raw = b"From: sender@example.org\r\n\r\nhello\r\n";
+        let message = AuthenticatedMessage::parse(raw).unwrap();
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let ip = "192.0.2.1".parse()?;
+        let reject = TxtRecord::from(DmarcRecord::parse_records(&[b"v=DMARC1; p=reject".to_vec()]));
+        let invalid = DmarcRecord::parse_records(&[b"v=DMARC1; p=invalid".to_vec()]);
+        assert!(matches!(invalid, Err(mail_auth::Error::Parse)));
+        let dns_error = TxtRecord::Error(mail_auth::Error::Dns(DnsError::Resolver("offline".into())));
+        for (record, spf, verdict, header_word, policy, disposition) in [
+            (reject.clone(), mail_auth::SpfResult::Fail, "fail", "fail", DmarcPolicy::Reject, DmarcDisposition::Reject),
+            (reject, mail_auth::SpfResult::Pass, "pass", "pass", DmarcPolicy::Reject, DmarcDisposition::None),
+            (invalid.into(), mail_auth::SpfResult::Fail, "none", "permerror", DmarcPolicy::None, DmarcDisposition::None),
+            (dns_error, mail_auth::SpfResult::Fail, "none", "temperror", DmarcPolicy::None, DmarcDisposition::None),
+        ] {
+            let cache = super::test_dns::OfflineDns {
+                records: [("_dmarc.example.org.".into(), record)].into(),
+                fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(DnsError::InvalidRecordType))),
+            };
+            let spf = SpfOutput::new("example.org".into()).with_result(spf);
+            let params = DmarcParameters::new(&message, &[], "example.org", &spf);
+            let output = auth.verify_dmarc(Parameters::new(params).with_cache(&cache)).await;
+            let host = "mail.example.org";
+            let (dmarc, rendered) = with_dmarc_result(AuthenticationResults::new(host), &output, ip);
+            assert!(rendered.contains(&format!("\r\n\tdmarc={header_word} ")), "{rendered}");
+            let policy_word = if policy == DmarcPolicy::Reject { "reject" } else { "none" };
+            assert!(rendered.ends_with(&format!(" policy.dmarc={policy_word}\r\n")), "{rendered}");
+            if header_word == "temperror" {
+                assert!(rendered.contains("temperror (dns error)"));
+            }
+            assert_eq!(dmarc.report_record.policy_published, policy);
+            assert_eq!(dmarc.report_record.policy_evaluated, policy);
+            assert_eq!(dmarc.report_record.disposition, disposition);
+
+            let mut verify = synthesize_temperror_verify(host, ip, "sender@example.org", "example.org");
+            verify.dmarc = dmarc;
+            verify.authentication_results_header.rendered = rendered;
+            assert!(crate::bus::verdict::auth_summary(&verify).ends_with(&format!(" dmarc={verdict}")));
+            let facts = filter_auth(&IngressAuth::ExternalUnverified, &verify, ip);
+            assert!(facts.contains(&("DMARC", verdict.into())));
+            let script = tempfile::NamedTempFile::new()?;
+            std::fs::write(script.path(), "return $DMARC")?;
+            let selected = run_inbound_filter(
+                script.path().to_str(), "sender@example.org", "bob@example.com", "", "", "HAM",
+                0.0, false, "", "", 0, 1, facts,
+            ).await;
+            assert_eq!(selected.as_deref(), Some(verdict));
+
+            let explanation = engine.explain(&RuleContext {
+                peer_ip: ip,
+                envelope_from: "sender@example.org",
+                envelope_to: &["bob@example.com".into()],
+                message: raw,
+                mail_auth: &verify,
+                sender_authenticated: false,
+                account: &AccountId::new("bob@example.com"),
+                overrides: &AccountOverrides::default(),
+            }).await?;
+            let matched: Vec<_> = explanation.rules.iter().filter(|rule| rule.matched)
+                .map(|rule| rule.id.as_str()).collect();
+            assert_eq!(matched, [verdict]);
+        }
         Ok(())
     }
 

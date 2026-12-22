@@ -20,11 +20,10 @@
 //! verdicts without reparsing the rendered string.
 
 use crate::ar_trim::trim_forged_authentication_results;
+use crate::auth_results::with_dmarc_result;
+use crate::dkim_verify::{prepare_dkim, verify_dkim};
 use crate::error::{Error, Result};
-use crate::mapping::{
-    map_arc, map_dkim, map_dmarc, map_iprev, map_spf_result, naive_org_domain,
-    surface_dkim_parse_errors,
-};
+use crate::mapping::{map_arc, map_dkim, map_iprev, map_spf_result};
 use crate::resolver::DnsResolver;
 use crate::types::*;
 use mail_auth::{
@@ -34,7 +33,7 @@ use mail_auth::{
 };
 use std::net::IpAddr;
 use std::sync::Arc;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 #[allow(async_fn_in_trait)]
 pub trait Verifier: Send + Sync {
@@ -191,16 +190,17 @@ impl Verifier for MailAuthVerifier {
         let iprev_mapped = map_iprev(&iprev_out, peer_ip);
 
         // 3. Parse the message for DKIM / ARC headers and From: domain.
-        let parsed = AuthenticatedMessage::parse(&trimmed)
+        let mut parsed = AuthenticatedMessage::parse(&trimmed)
             .ok_or_else(|| Error::Internal("AuthenticatedMessage::parse failed".into()))?;
 
         // 4. DKIM
-        let mut dkim_outputs =
-            match timeout(self.config.dkim_timeout, self.auth().verify_dkim(&parsed)).await {
-                Ok(out) => out,
-                Err(_) => return Err(Error::DnsTimeout("dkim".into())),
-            };
-        surface_dkim_parse_errors(&parsed, &mut dkim_outputs);
+        let dkim_deadline = Instant::now() + self.config.dkim_timeout;
+        let dkim_keys = timeout_at(dkim_deadline, prepare_dkim(self.auth(), &mut parsed))
+            .await
+            .map_err(|_| Error::DnsTimeout("dkim".into()))?;
+        let dkim_outputs = timeout_at(dkim_deadline, verify_dkim(self.auth(), &parsed, &dkim_keys))
+            .await
+            .map_err(|_| Error::DnsTimeout("dkim".into()))?;
         let dkim_mapped = map_dkim(&dkim_outputs, self.config.max_dkim_signatures);
 
         // 5. SPF
@@ -224,8 +224,6 @@ impl Verifier for MailAuthVerifier {
             Ok(out) => out,
             Err(_) => return Err(Error::DnsTimeout("dmarc".into())),
         };
-        let org_domain = naive_org_domain(dmarc_out.domain()).to_string();
-        let dmarc_mapped = map_dmarc(&dmarc_out, peer_ip, org_domain);
 
         // 7. ARC
         let arc_out = match timeout(self.config.arc_timeout, self.auth().verify_arc(&parsed)).await
@@ -243,9 +241,8 @@ impl Verifier for MailAuthVerifier {
             .with_iprev_result(&iprev_out, peer_ip)
             .with_dkim_results(&dkim_outputs, header_from_for_dkim)
             .with_spf_result(spf_branch.output(), &spf_params)
-            .with_arc_result(&arc_out, peer_ip)
-            .with_dmarc_result(&dmarc_out);
-        let rendered = format!("Authentication-Results: {ar}\r\n");
+            .with_arc_result(&arc_out, peer_ip);
+        let (dmarc_mapped, rendered) = with_dmarc_result(ar, &dmarc_out, peer_ip);
 
         let dkim_fields: Vec<DkimFields> = dkim_mapped
             .signatures
@@ -306,6 +303,7 @@ impl Verifier for MailAuthVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mapping::{map_dmarc, naive_org_domain};
 
     #[test]
     fn extract_domain_from_address() {

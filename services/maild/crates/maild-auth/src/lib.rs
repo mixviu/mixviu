@@ -19,6 +19,7 @@
 
 pub mod ar_trim;
 pub mod auth_results;
+mod dkim_verify;
 pub mod error;
 pub mod keygen;
 pub mod mapping;
