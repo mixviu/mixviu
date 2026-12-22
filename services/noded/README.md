@@ -380,9 +380,14 @@ the target and leave a would-refuse request in the target's inbound mesh
 history after the cursor. The ring requires both `peer` and `caller.node`
 to name the source and accepts the probe verb or the projected `unknown`
 command.
-Supply the observe receipts to
-compare p99 latency, a `second_host` on the same node for the second-account
-case, and `health_checks` with local service, command and optional args for
+Supply the observe receipts to compare p99 latency. For the second-account
+check (T8), set either `second_host` to a different login on the same node
+or `second_uid` to the string `"nobody"`. With `second_uid`, the main login
+must be uid 0 and the ring runs the probe as `nobody` via `runuser`. For one
+enforce pair per source, the ring verifies the account differs from the main
+login and checks that the broker refuses `probe.poke` while the main
+account's grant is live.
+Supply `health_checks` with local service, command and optional args for
 the post-run monitor. Each pair writes its own JSON receipt. The summary
 records failures, the two broker counters before and after, and checks
 exercised, including the post-run monitor. In enforce, the canary must see

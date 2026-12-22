@@ -50,7 +50,19 @@ fn bound_source($source, $bindings)
   return $source
 end
 
-fn run_operator($node, $source, $bindings={}, $timeout=10)
+fn run_operator($node, $source, $bindings={}, $timeout=10, $as_nobody=false)
+  if $as_nobody then
+    -- runuser keeps these variables by default. Ship them as data too, since PAM can change them.
+    -- lint: ignore MIX-W2402
+    $wrapper = <<SECOND_UID
+$stdin = "export MIX_NODED_URL = " .. data_encode(env("MIX_NODED_URL")) .. "\\n" ..
+  "export MIX_BUS_SOCKET = " .. data_encode(env("MIX_BUS_SOCKET")) .. "\\n" ..
+  'export MIX_NODED_PIN_UNIX_URL = "1"' .. "\\n" .. $operator_source
+print_raw(run_argv_must(["runuser", "-u", "nobody", "--", "/opt/mix/bin/mix", "-"],
+  {stdin:$stdin, timeout:$operator_timeout}))
+SECOND_UID
+    return run_operator($node, $wrapper, {operator_source:bound_source($source, $bindings),operator_timeout:$timeout}, $timeout + 5)
+  end
   $guard = <<UNIX_ONLY
 $operator_url = trim(env("MIX_NODED_URL", ""))
 if $operator_url != "" and not starts_with($operator_url, "unix:///") then

@@ -14,18 +14,29 @@ end
 $nodes = json_parse(read_file($argv[0]))
 $receipt = $argv[1]
 $baseline = $argv[2]
+
+fn login_uid($node)
+  if $node.host != nil then return ssh_exec($node.host, ["id", "-u"], {timeout:10}) end
+  return run_argv(["id", "-u"], {timeout:10})
+end
+
 $operator.node_inventory($nodes, 2)
+$second_accounts = {}
 for $node in $nodes
   $ring.demand(type($node.account) == "string" and re_match($node.account, "^[A-Za-z0-9_-]{1,64}$"),
     "Inventory node " .. $node.name .. " needs a valid account")
   $ring.demand($node.role == nil or $node.role == "none", "Invalid role for " .. $node.name)
   $ring.demand($operator.absolute_path($node.history), "Inventory node " .. $node.name .. " needs an absolute history path")
+  $second_accounts[$node.name] = $ring.second_account($node, fn($n) = login_uid($n))
 end
 mkdir($receipt, {parents:true})
 
 -- lint: ignore MIX-W2402
 $script = <<RING_CALL
-if $verb == "history" then
+if $verb == "id -un" then
+  $account = trim(run_argv_must(["id", "-un"]))
+  print(json_encode({rc:0,body:$account}))
+elif $verb == "history" then
   $file = stat($history_path)
   $cursor = {device:$file.dev,inode:$file.ino,offset:$file.size}
   if $request.position == true then
@@ -69,7 +80,7 @@ else
     else
       send $destination $verb body=$request timeout=3 broker_account=$options.broker_account broker_principal="example"
     end
-    push($results, {rc:$rc,body:$reply,elapsed_ms:(monotonic()-$started)*1000})
+    push($results, {rc:$rc,body:$reply,error:if $rc < 0 then $result else nil end,elapsed_ms:(monotonic()-$started)*1000})
   end
   if $options.samples == nil then
     print(json_encode($results[0]))
@@ -81,10 +92,10 @@ RING_CALL
 
 fn node_call($node, $destination, $verb, $request, $options)
   $bindings = {destination:$destination,verb:$verb,request:$request,options:$options,history_path:$node.history}
-  $result = $operator.run_operator($node, $script, $bindings, 20)
+  $result = $operator.run_operator($node, $script, $bindings, 20, $options.as_nobody == true)
   if not $result.ok then
     $stderr = trim($result.stderr ?? "")
-    $error = if $stderr != "" then $stderr else to_string($result.error ?? "unknown") end
+    $error = if $result.timed_out then "operator call timed out" elif $stderr != "" then $stderr else to_string($result.error ?? "unknown") end
     raise("RING", $node.name .. " " .. $verb .. " rc=" .. to_string($result.exit_code) .. ": " .. $error)
   end
   return json_parse(trim($result.stdout))
@@ -126,6 +137,7 @@ $git_sha = $ring.one_build($statuses)
 $pairs = []
 $errors = []
 $expiry = {}
+$second_checked = {}
 for $source in $nodes
   for $target in $nodes
     if $source.name == $target.name then continue end
@@ -134,7 +146,10 @@ for $source in $nodes
       $opts = {audit:true,epoch:$epochs[$source.name]}
       $third = filter($nodes, fn($n) = $n.name != $source.name and $n.name != $target.name and $n.role != "none")
       if len($third) > 0 then $opts.third = $third[0] end
-      if $source.second_host != nil then $opts.second_account = merge($source, {host:$source.second_host}) end
+      if $modes[$target.name] == "enforce" and $source.role != "none" and not $second_checked[$source.name] then
+        $opts.second_account = $second_accounts[$source.name]
+        $second_checked[$source.name] = true
+      end
       if $baseline != nil then
         $optfile = $baseline .. "/" .. $stem .. ".json"
         if is_file($optfile) then $opts.baseline_p99 = json_parse(read_file($optfile)).p99_ms end

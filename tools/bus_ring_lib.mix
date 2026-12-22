@@ -29,6 +29,36 @@ fn refusal($reply)
   return $reply.rc == 10 and type($reply.body) == "map" and $reply.body.error == "remote_not_allowed"
 end
 
+fn second_account($node, $read_uid)
+  if has_key($node, "second_uid") then
+    $label = "Inventory node " .. $node.name .. " second_uid"
+    demand(type($node.second_uid) == "string" and $node.second_uid == "nobody", $label .. " must be the string nobody")
+    demand(not has_key($node, "second_host"), $label .. " cannot be set with second_host")
+    $uid = $read_uid($node)
+    demand($uid.ok, $label .. " could not run id -u: " .. trim($uid.error ?? $uid.stderr ?? "unknown"))
+    demand(trim($uid.stdout) == "0", $label .. " requires a root main login (id -u returned " .. trim($uid.stdout) .. ")")
+    return {node:$node, as_nobody:true}
+  end
+  if $node.second_host != nil then return {node:merge($node, {host:$node.second_host})} end
+  return nil
+end
+
+fn require_second_refusal($call, $source, $second, $destination)
+  $options = {as_nobody:$second.as_nobody}
+  try
+    $main = $call($source, "", "id -un", {}, {})
+    demand($main.rc == 0 and type($main.body) == "string" and $main.body != "", "main id -un failed")
+    $who = $call($second.node, "", "id -un", {}, $options)
+    demand($who.rc == 0 and type($who.body) == "string" and $who.body != "" and $who.body != $main.body,
+      "id -un did not identify a different account")
+    if $second.as_nobody then demand($who.body == "nobody", "id -un did not identify nobody") end
+    $reply = $call($second.node, $destination, "probe.poke", {}, $options)
+    demand(refusal($reply), "probe.poke expected a broker refusal, got " .. json_encode($reply))
+  catch $error
+    raise("RING", "T8 second account on " .. $source.name .. ": " .. $error)
+  end
+end
+
 fn counter($call, $node)
   $reply = $call($node, "probe", "probe.count", {}, {})
   demand($reply.rc == 0 and type($reply.body) == "map" and type($reply.body.pokes) == "number", "probe.count")
@@ -188,7 +218,7 @@ fn pair($call, $source, $target, $mode, $options={})
       push($checks, "T5")
     end
     if $options.second_account != nil then
-      demand(refusal($call($options.second_account, $destination, "probe.poke", {}, {})), "T8 second account")
+      require_second_refusal($call, $source, $options.second_account, $destination)
       push($checks, "T8")
     end
   finally

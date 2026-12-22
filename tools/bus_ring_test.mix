@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $ring = require("bus_ring_lib.mix")
+$operator = require("../services/noded/scripts/operator_read.mix")
 global $state
 $state = {pokes:0, allow:nil, mode:"enforce", observed_command:nil, leak_event:false, leak_account:false, forged_calls:0,
   position_reply:nil, history_type:"request", history_peer:"a", history_caller_node:"a", history_error:nil, history_reads:0,
@@ -42,7 +43,21 @@ fn fake_identity($origin,$kind,$id)
 end
 
 fn fake_call($origin,$destination,$verb,$body,$options)
-  if $verb == "probe.count" then
+  if $options.as_nobody then
+    $ring.demand($origin.second_uid == "nobody" and $state.allow.account == $origin.account,
+      "fixture requires the main login and its live grant")
+    if $verb == "id -un" then
+      return {rc:0,body:$state.second_name ?? "nobody"}
+    end
+    $ring.demand($verb == "probe.poke", "unexpected second uid call")
+    if $state.second_failure == "exec" then raise("TEST", "runuser exec failed") end
+    if $state.second_failure == "connect" then return {rc:-3,error:"Bus unavailable"} end
+    if $state.second_failure == "timeout" then return {rc:-2,error:"send timed out"} end
+    $origin.account = "nobody"
+  end
+  if $verb == "id -un" then
+    return {rc:0,body:$origin.account}
+  elif $verb == "probe.count" then
     return {rc:0,body:{pokes:$state.pokes,notices:if $state.leak_event == "delivered" then 1 else 0 end,solicited:0}}
   elif $verb == "noded.info" then
     return {rc:0,body:{node:$origin.name,meta:$state.identity}}
@@ -102,18 +117,86 @@ fn observe_none_error($call,$source,$target)
   return ""
 end
 
-$opts = {samples:2,baseline_p99:1,epoch:1,third:$third,second_account:merge($source,{account:"bob"})}
+$opts = {samples:2,baseline_p99:1,epoch:1,third:$third,second_account:{node:merge($source,{account:"bob"})}}
 $passed = $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),$source,$target,"enforce",$opts)
 $ring.demand($passed.outcome == "passed" and contains($passed.checks,"T5") and contains($passed.checks,"T8") and $state.allow == nil,"enforce fake pair")
-$none = merge($source,{role:"none"})
 $read = fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o)
+$root_source = merge($source,{account:"root",second_uid:"nobody"})
+$root_login = fn($node) = {ok:true,stdout:"0\n"}
+$uid_opts = merge($opts,{second_account:$ring.second_account($root_source,$root_login)})
+$passed = $ring.pair($read,$root_source,$target,"enforce",$uid_opts)
+$ring.demand($passed.outcome == "passed" and contains($passed.checks,"T8") and $state.allow == nil,
+  "T8 passes with a different uid on the main root login")
+for $fixture in [
+    {node:$root_source,uid:1000,error:"requires a root main login"},
+    {node:merge($root_source,{second_uid:"root"}),uid:0,error:"must be the string nobody"},
+    {node:merge($root_source,{second_uid:nil}),uid:0,error:"must be the string nobody"},
+    {node:merge($root_source,{second_uid:65534}),uid:0,error:"must be the string nobody"},
+    {node:merge($root_source,{second_host:"other.example"}),uid:0,error:"cannot be set with second_host"}]
+  $message = ""
+  $login = fn($node) = {ok:true,stdout:to_string($fixture.uid)}
+  try
+    $ring.second_account($fixture.node,$login)
+  catch $error
+    $message = to_string($error)
+  end
+  $ring.demand(contains($message,$fixture.error),"second_uid inventory error expected " .. $fixture.error .. ", got " .. $message)
+end
+for $fixture in [
+    {error:"id -un did not identify a different account",name:"root"},
+    {error:"runuser exec failed",failure:"exec"},
+    {error:"Bus unavailable",failure:"connect"},
+    {error:"send timed out",failure:"timeout"}]
+  $message = ""
+  $state.second_name = $fixture.name
+  $state.second_failure = $fixture.failure
+  try
+    $ring.pair($read,$root_source,$target,"enforce",$uid_opts)
+  catch $error
+    $message = to_string($error)
+  end
+  $ring.demand(contains($message,"T8") and contains($message,$fixture.error) and $state.allow == nil,
+    "T8 failure expected " .. $fixture.error .. ", got " .. $message)
+end
+$state.second_name = nil
+$state.second_failure = nil
+
+-- Exercise the operator argv and stdin with no privileged test process.
+$root = env("TMPDIR", "/tmp") .. "/example-second-uid-" .. uuid()
+mkdir($root, {parents:true})
+try
+  $mix = realpath("/proc/self/exe")
+  -- lint: ignore MIX-W2402
+  $runuser = <<RUNUSER_FIXTURE
+if not deep_eq(args(), ["-u","nobody","--","/opt/mix/bin/mix","-"]) then
+  raise("TEST", "unexpected runuser argv")
+end
+$env = {MIX_NODED_URL:"unix:///example/pam.sock",MIX_BUS_SOCKET:"/example/pam.sock"}
+print_raw(run_argv_must([realpath("/proc/self/exe"),"-"], {stdin:read_stdin(),env:$env}))
+RUNUSER_FIXTURE
+  write_file($root .. "/runuser", "#!" .. $mix .. "\n" .. $runuser)
+  run_argv_must(["chmod","700",$root .. "/runuser"])
+  $path = env("PATH")
+  export PATH = $root .. ":" .. $path
+  $node = {name:"example",socket:$root .. "/broker's socket"}
+  $probe = 'print(json_encode({url:env("MIX_NODED_URL"),socket:env("MIX_BUS_SOCKET"),value:$value}))'
+  $main = $operator.run_operator($node,$probe,{value:"test"})
+  $second = $operator.run_operator($node,$probe,{value:"test"},10,true)
+  $ring.demand($main.ok and $second.ok and $second.stdout == $main.stdout,
+    "second uid receives the main operator source, bindings and broker endpoint: " .. to_string($second))
+finally
+  export PATH = $path
+  run_argv_must(["rm","-r","--",$root])
+end
+
+$none = merge($source,{role:"none"})
 $absent = $ring.pair($read,$none,$target,"enforce",$opts)
 $ring.demand($absent.outcome == "expected refusal" and contains($absent.checks,"T2"),"enforce none pair")
 $state.mode = "observe"
 $state.observed_command = "unknown"
 $observed = $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),$source,$target,"observe",$opts)
 $ring.demand($observed.outcome == "observed","observe fake pair")
-$ring.demand($state.forged_calls == 3,"account header sent in enforce, none and observe pairs")
+$ring.demand($state.forged_calls == 4,"account header sent in enforce, second uid, none and observe pairs")
 $observed = $ring.pair($read,$none,$target,"observe",$opts)
 $ring.demand($observed.outcome == "observed" and contains($observed.checks,"observe"),"observe none pair")
 $state.observed_command = "probe.whoami"
