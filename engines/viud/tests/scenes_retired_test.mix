@@ -288,6 +288,13 @@ fn interrupted_retirement($point)
 
   $next = boot($s.root, $s.templates)
   check(row($next, $name) != nil, "interrupted scene is known on startup")
+  if $point == "removed" then
+    $next = $loader.request($next, "remove", {name:$name})
+    $records = load_data($state_path).backup_records
+    check($next.rc == 0 and row($next, $name) == nil and $records[$rel] != nil and $records[$rel].retiring == nil,
+      "removing a half-retired scene clears the mark and keeps the backup")
+    return
+  end
   $crash_writes.saved = []
   $next.io.write_state = fn($a,$b,$c) = capture_state($a,$b,$c)
   $next = $loader.upgrade($next)
@@ -340,7 +347,7 @@ try
   edited_and_forked()
   damaged_catalogue()
   failed_retirement()
-  for $point in ["before-move", "missing-backup", "other-backup", "after-move"]
+  for $point in ["before-move", "missing-backup", "other-backup", "removed", "after-move"]
     interrupted_retirement($point)
   end
   print("PASS retired scenes")

@@ -3149,18 +3149,18 @@ fn finish_removal($s, $name, $backup, $reason = nil)
   $s.desired.origins = delete($s.desired.origins, $name)
   if $s.desired.templates != nil then $s.desired.templates = delete($s.desired.templates, $name) end
   if $s.desired.forks != nil then $s.desired.forks = delete($s.desired.forks, $name) end
+  -- The mark means unfinished; a later scene of this name must not match it.
+  -- A crash before the move leaves a second marked record, so clear them all.
+  for $rel in keys($s.desired.backup_records ?? {})
+    if $s.desired.backup_records[$rel].name == $name then
+      $s.desired.backup_records[$rel] = delete($s.desired.backup_records[$rel], "retiring")
+    end
+  end
   if $reason != nil then
     -- Commit the receipt with the removal so a failed write can restore both.
     if $s.desired.retired == nil then $s.desired.retired = {} end
     $s.desired.retired[$name] = {template:$origin,
       reason:$reason, at:time(), recovery:substr($backup, len($s.root) + 1)}
-    -- The mark means unfinished; a later scene of this name must not match it.
-    -- A crash before the move leaves a second marked record, so clear them all.
-    for $rel in keys($s.desired.backup_records ?? {})
-      if $s.desired.backup_records[$rel].name == $name then
-        $s.desired.backup_records[$rel] = delete($s.desired.backup_records[$rel], "retiring")
-      end
-    end
     $s.desired.retired = retirement_records($s.desired.retired)
   end
   $s = persist($s)
