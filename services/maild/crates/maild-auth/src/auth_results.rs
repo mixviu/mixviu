@@ -47,7 +47,10 @@ pub fn with_dmarc_result(
 
 fn rewrite_dmarc_word(header: &mut String, word: &str) {
     let marker = "\r\n\tdmarc=";
-    let start = header.rfind(marker).expect("mail-auth wrote a DMARC clause") + marker.len();
+    let start = header
+        .rfind(marker)
+        .expect("mail-auth wrote a DMARC clause")
+        + marker.len();
     let result = &header[start..];
     let len = result
         .find([' ', '\t', '\r', '\n', ';', '('])
