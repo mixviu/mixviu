@@ -595,6 +595,14 @@ fn action_inventory_and_execute_share_native_editor_semantics() {
     let (rc, unknown) = app.answered("ced.execute", json!({"id":"edit.unknown"}));
     assert_eq!(rc, 10);
     assert_eq!(unknown["error_code"], "UNKNOWN_ACTION");
+    // An unknown id is refused before its params are checked (#863).
+    let (rc, unknown) = app.answered(
+        "ced.execute",
+        json!({"id":"edit.unknown","params":{"misspelt":1}}),
+    );
+    assert_eq!(rc, 10);
+    assert_eq!(unknown["error_code"], "UNKNOWN_ACTION");
+    assert_eq!(unknown["reason"], "unknown_action");
     let (rc, bad) = app.answered(
         "ced.execute",
         json!({"id":"edit.select_all","params":{"misspelt":1}}),
