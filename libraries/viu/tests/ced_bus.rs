@@ -567,7 +567,10 @@ fn text_typed_while_the_placeholder_closes_moves_to_a_new_tab() {
         let (_, kept) = app.answered("ced.state", json!({"tab":tab,"text":true}));
         assert_eq!(kept["text"], "late");
         let state = app.docs.call("state", &tab.to_string(), json!({})).unwrap();
-        assert_eq!(state["selection"]["head"]["offset"], 4, "caret after the text");
+        assert_eq!(
+            state["selection"]["head"]["offset"], 4,
+            "caret after the text"
+        );
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved["tabs"].as_array().unwrap().len(), tab);
         let (_, state) = app.answered("ced.specimen", json!({}));
