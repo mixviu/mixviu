@@ -228,7 +228,7 @@ async fn remote_allow_defaults_to_live_tls_transport() {
     assert_eq!(denied.verdict.unwrap().unwrap().decision, bus::native_session::RemoteDecision::Refused);
     let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
     let operator = PeerContext {
-        identity: PeerIdentity::UnixPeer { uid, gid, peer_pid: std::process::id() },
+        identity: PeerIdentity::UnixPeer { uid, pid: std::process::id() },
         transport: Some(TransportIdentity::LocalUnix { uid, gid, peer_pid: std::process::id() }),
         address: None,
     };
