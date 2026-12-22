@@ -95,6 +95,15 @@ matches are actionable, only actionable matches count. An out-of-range
 index reports `index N of M matches`. Without an index, multiple matches
 are an error. Use `ui.pointer` for coordinate-level move, press and release.
 
+## File requester closure
+
+A `files.ui.*` input that ends the file requester gets rc 0 with
+`closed: true` and `outcome`, the body returned by its chooser effect.
+Inputs queued behind it get rc 0 with `closed: true` and no `outcome`.
+An input whose effect reaches the engine after a caller cancel gets the same
+closure reply without an `outcome`. An input still waiting when the window is
+retired without an effect in flight can receive `CHOOSER_CLOSED`.
+
 ## Roles
 
 Tree-table scroll bodies use `Table`, labelled with their scene node title

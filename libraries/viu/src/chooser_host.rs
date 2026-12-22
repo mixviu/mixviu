@@ -11,7 +11,7 @@ use crate::{
 use eframe::egui;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -22,6 +22,16 @@ fn viewport(id: &str) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("viu-files", id))
 }
 type Windows = Arc<Mutex<BTreeMap<String, Arc<Mutex<Window>>>>>;
+
+struct Effect {
+    args: Value,
+    driven: bool,
+}
+
+fn is_driven_input(command: &str) -> bool {
+    command.starts_with("files.ui.") && !matches!(command, "files.ui.tree" | "files.ui.capture")
+}
+
 struct Window {
     id: String,
     ready: bool,
@@ -30,14 +40,14 @@ struct Window {
     scene: String,
     model: Value,
     error: String,
-    pending: BTreeSet<u64>,
+    pending: BTreeMap<u64, bool>,
     input: Input,
     requests: VecDeque<Request>,
-    input_replies: Vec<Reply>,
-    input_wait: bool,
+    input_reply: Option<Reply>,
+    driven_pass: bool,
     capture: crate::capture::Capture,
     capture_reply: Option<Reply>,
-    effect: Option<Value>,
+    effect: Option<Effect>,
     seen_effect: u64,
     closed: bool,
     engine_pending: bool,
@@ -94,11 +104,11 @@ impl Window {
                 .map_err(|e| e.to_string())?,
             model: json!({}),
             error: String::new(),
-            pending: BTreeSet::from([sequence]),
+            pending: BTreeMap::from([(sequence, false)]),
             input: Input::default(),
             requests: VecDeque::new(),
-            input_replies: Vec::new(),
-            input_wait: false,
+            input_reply: None,
+            driven_pass: false,
             capture: crate::capture::Capture::new(captures, wake),
             capture_reply: None,
             effect: None,
@@ -138,13 +148,20 @@ impl Window {
             .collect();
         json!({"settings":self.session_values,"ready":self.ready&&self.mapped&&self.view.as_ref().is_some_and(|view|view.current_revision_drawn()),"request":self.id,"model":self.model,"geometry":geometry,"error":self.error,"pending":self.pending.len(),"endpoint":"model applied/native input consumed; physical presentation unmeasured"})
     }
-    fn call(&mut self, args: Value) {
+    fn call(&mut self, args: Value, driven: bool) {
         match self.worker.event("chooser.call".into(), args) {
             Ok(seq) => {
-                self.pending.insert(seq);
+                self.pending.insert(seq, driven);
             }
             Err(error) => self.error = format!("BUSY: {error:?}"),
         }
+    }
+    fn not_ready(&self) -> Value {
+        let mut body = json!({"error_code":"NOT_READY"});
+        if let Some(error) = &self.fatal {
+            body["message"] = json!(crate::runtime::brief(error));
+        }
+        body
     }
     fn poll(&mut self, ctx: &egui::Context) -> Result<(), String> {
         if let Some(error) = &self.fatal {
@@ -158,7 +175,7 @@ impl Window {
     }
     fn poll_inner(&mut self, ctx: &egui::Context) -> Result<(), String> {
         for result in self.worker.drain() {
-            self.pending.remove(&result.sequence);
+            let driven = self.pending.remove(&result.sequence).unwrap_or(false);
             if let Some(error) = result.error {
                 return Err(error);
             }
@@ -166,7 +183,7 @@ impl Window {
                 && reply.rc >= 10
             {
                 self.error = reply.body.to_string();
-                if self.input_wait {
+                if driven {
                     self.input_error = Some(self.error.clone());
                 }
             }
@@ -187,7 +204,10 @@ impl Window {
                 let serial = model["effect"]["serial"].as_u64().unwrap_or(0);
                 if serial > self.seen_effect {
                     self.seen_effect = serial;
-                    self.effect = Some(model["effect"].clone());
+                    self.effect = Some(Effect {
+                        args: model["effect"].clone(),
+                        driven,
+                    });
                 }
                 self.model = model;
                 if let Some(style) = style {
@@ -199,6 +219,7 @@ impl Window {
     }
     fn show(&mut self, ui: &mut egui::Ui) {
         self.mapped = true;
+        let driven = std::mem::take(&mut self.driven_pass);
         let ctx = ui.ctx().clone();
         let framed = self.model["frame"].is_object();
         let style_key = json!({"values":self.session_snapshot["state"]["values"],"lost":self.session_snapshot["state"]["lost"]});
@@ -278,9 +299,18 @@ impl Window {
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closed {
             self.closed = true;
-            self.effect = Some(json!({"command":"cancel","body":{"request":self.id}}));
+            self.effect = Some(Effect {
+                args: json!({"command":"cancel","body":{"request":self.id}}),
+                driven: false,
+            });
         }
         while let Some(request) = self.requests.pop_front() {
+            if is_driven_input(&request.command)
+                && (self.input_reply.is_some() || self.engine_pending || self.effect.is_some())
+            {
+                self.requests.push_front(request);
+                break;
+            }
             let Request {
                 command,
                 args,
@@ -293,7 +323,7 @@ impl Window {
                 continue;
             }
             if !self.ready || self.view.is_none() {
-                let _ = reply.send((10, json!({"error_code":"NOT_READY"})));
+                let _ = reply.send((10, self.not_ready()));
                 continue;
             }
             if suffix == "capture" {
@@ -330,8 +360,7 @@ impl Window {
             }
             match self.input.queue(suffix, &args, self.view.as_mut().unwrap()) {
                 Ok(()) => {
-                    self.input_replies.push(reply);
-                    self.input_wait = true;
+                    self.input_reply = Some(reply);
                     self.input_error = None;
                     ctx.request_repaint();
                 }
@@ -362,7 +391,7 @@ impl Window {
                 }
                 let mut args = event.body;
                 args["command"] = json!("intent");
-                self.call(args);
+                self.call(args, driven);
             }
         } else {
             ui.label("Loading chooser…");
@@ -379,13 +408,16 @@ impl Window {
             }
             if self.frame.close_requested && !self.closed {
                 self.closed = true;
-                self.effect = Some(json!({"command":"cancel","body":{"request":self.id}}));
+                self.effect = Some(Effect {
+                    args: json!({"command":"cancel","body":{"request":self.id}}),
+                    driven,
+                });
             }
         }
         if let Some(view) = &mut self.view {
             if let Some(error) = view.take_focus_error() {
                 self.error = error.clone();
-                if self.input_wait {
+                if self.input_reply.is_some() {
                     self.input_error = Some(error);
                 }
             }
@@ -407,23 +439,22 @@ impl Window {
                 if let egui::Event::Key{key,pressed:true,repeat:false,modifiers,..}=event{Some(json!({"command":"key","key":crate::input::key_name(*key),"ctrl":modifiers.ctrl,"shift":modifiers.shift,"alt":modifiers.alt}))}else{None}
             }).collect());
             for key in keys {
-                self.call(key);
+                self.call(key, driven);
             }
         }
         if self.input.now.is_empty() {
             if let Some(next) = self.input.later.pop_front() {
                 self.input.now = next;
                 ctx.request_repaint();
-            } else if self.input_wait
-                && self.pending.is_empty()
+            } else if self.pending.is_empty()
                 && self.effect.is_none()
                 && !self.engine_pending
                 && !self
                     .view
                     .as_ref()
                     .is_some_and(|v| v.focus_pending() || !v.current_revision_drawn())
+                && let Some(reply) = self.input_reply.take()
             {
-                self.input_wait = false;
                 let mut state = self.state();
                 let rc = if let Some(error) = self.input_error.take() {
                     state["message"] = json!(error);
@@ -431,8 +462,9 @@ impl Window {
                 } else {
                     0
                 };
-                for reply in self.input_replies.drain(..) {
-                    let _ = reply.send((rc, state.clone()));
+                let _ = reply.send((rc, state));
+                if !self.requests.is_empty() {
+                    ctx.request_repaint();
                 }
             }
         }
@@ -445,7 +477,7 @@ impl Drop for Window {
                 .reply
                 .send((20, json!({"error_code":"OWNER_CLOSED"})));
         }
-        for reply in self.input_replies.drain(..) {
+        if let Some(reply) = self.input_reply.take() {
             let _ = reply.send((20, json!({"error_code":"CHOOSER_CLOSED"})));
         }
         if let Some(reply) = self.capture_reply.take() {
@@ -459,7 +491,7 @@ enum Pending {
         delivery: Arc<AtomicU8>,
         choose: bool,
     },
-    Window(String),
+    Window { id: String, driven: bool },
     Internal,
 }
 struct Shell {
@@ -486,21 +518,39 @@ struct Shell {
 impl Shell {
     /// Hand an engine answer to the window whose effect asked for it. When the
     /// effect ended the request, the input that caused it succeeded.
-    fn window_answered(&self, id: &str, answer: (u8, Value)) {
+    fn window_answered(&self, id: &str, driven: bool, answer: (u8, Value)) {
         let Some(window) = self.windows.lock().unwrap().get(id).cloned() else {
             return;
         };
         let mut window = window.lock().unwrap();
         window.engine_pending = false;
-        if answer.0 == 0 && !self.service.prepared().contains_key(id) {
+        // The engine includes the id only when this call produced the terminal
+        // outcome. A repeated cancel can return rc 0 with no such record.
+        let (rc, mut body) = answer;
+        let ended = body["closed_request"].as_str() == Some(id);
+        if let Some(effect_body) = body.as_object_mut().and_then(|reply| reply.remove("body")) {
+            body = effect_body;
+        }
+        if ended || !self.service.prepared().contains_key(id) {
             let mut state = window.state();
             state["closed"] = json!(true);
-            state["outcome"] = answer.1;
-            for reply in window.input_replies.drain(..) {
-                let _ = reply.send((0, state.clone()));
+            if let Some(reply) = window.input_reply.take() {
+                let mut reply_state = state.clone();
+                if ended && driven {
+                    reply_state["outcome"] = body;
+                }
+                let _ = reply.send((0, reply_state));
+            }
+            for request in window.requests.drain(..) {
+                let result = if is_driven_input(&request.command) {
+                    (0, state.clone())
+                } else {
+                    (20, json!({"error_code":"OWNER_CLOSED"}))
+                };
+                let _ = request.reply.send(result);
             }
         } else {
-            window.call(json!({"command":"result","rc":answer.0,"body":answer.1}));
+            window.call(json!({"command":"result","rc":rc,"body":body}), driven);
         }
     }
 
@@ -582,7 +632,7 @@ impl Shell {
     ) -> Result<(), Pending> {
         match self.engine.event(
             "engine.call".into(),
-            json!({"command":command,"body":body,"caller":caller,"topic":self.topic}),
+            json!({"command":command,"body":body,"caller":caller,"topic":self.topic,"window_effect":matches!(pending, Pending::Window { .. })}),
         ) {
             Ok(seq) => {
                 self.pending.insert(seq, pending);
@@ -785,7 +835,17 @@ impl eframe::App for Shell {
             // The Context still names the preceding pass here. RawInput is
             // authoritative before egui enters the addressed child viewport.
             if viewport(id) == input.viewport_id {
-                input.events.append(&mut window.lock().unwrap().input.now);
+                let mut window = window.lock().unwrap();
+                if !window.input.now.is_empty() {
+                    // Keep native events in their own pass so their callbacks
+                    // cannot pick up the driven input's reply.
+                    if input.events.is_empty() && !input.viewport().close_requested() {
+                        input.events.append(&mut window.input.now);
+                        window.driven_pass = true;
+                    } else {
+                        ctx.request_repaint_of(input.viewport_id);
+                    }
+                }
                 break;
             }
         }
@@ -850,7 +910,7 @@ impl eframe::App for Shell {
                     }
                     let _ = reply.send(answer);
                 }
-                Pending::Window(id) => self.window_answered(&id, answer),
+                Pending::Window { id, driven } => self.window_answered(&id, driven, answer),
                 Pending::Internal => {
                     if answer.0 != 0 {
                         self.error = answer.1.to_string();
@@ -927,6 +987,12 @@ impl eframe::App for Shell {
                 continue;
             }
             if let Err(error) = window.poll(ctx) {
+                if window.view.is_none() {
+                    let body = window.not_ready();
+                    for request in window.requests.drain(..) {
+                        let _ = request.reply.send((10, body.clone()));
+                    }
+                }
                 let _ = self.engine_call(
                     "failed",
                     json!({"request":id,"message":error}),
@@ -934,13 +1000,17 @@ impl eframe::App for Shell {
                     Pending::Internal,
                 );
             }
-            if let Some(effect) = window.effect.clone()
+            if !window.engine_pending
+                && let Some(effect) = &window.effect
                 && self
                     .engine_call(
-                        effect["command"].as_str().unwrap_or(""),
-                        effect["body"].clone(),
+                        effect.args["command"].as_str().unwrap_or(""),
+                        effect.args["body"].clone(),
                         "host".into(),
-                        Pending::Window(id.clone()),
+                        Pending::Window {
+                            id: id.clone(),
+                            driven: effect.driven,
+                        },
                     )
                     .is_ok()
             {
@@ -1238,70 +1308,17 @@ mod tests {
         );
     }
 
-    /// Open one request, map its window and leave one driven input waiting.
-    fn waiting_window(
-        shell: &Shell,
-        ctx: &egui::Context,
-        engine_pending: bool,
-    ) -> (String, tokio::sync::oneshot::Receiver<(u8, Value)>) {
-        let opened = shell
-            .service
-            .command("choose", &json!({"mode":"open"}), "test");
-        let id = opened["body"]["request"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{opened}"))
-            .to_owned();
-        shell
-            .service
-            .command("ready", &json!({"request":id}), "host");
-        let open = shell.service.prepared().remove(&id).unwrap();
-        let mut window =
-            Window::new(&open, &shell.app_dir, &shell.profile, &shell.home, ctx).unwrap();
-        let (reply, result) = tokio::sync::oneshot::channel();
-        window.input_replies.push(reply);
-        window.input_wait = true;
-        window.engine_pending = engine_pending;
-        shell
-            .windows
-            .lock()
-            .unwrap()
-            .insert(id.clone(), Arc::new(Mutex::new(window)));
-        (id, result)
-    }
-
-    #[test]
-    fn the_input_that_closes_a_chooser_is_answered_as_a_success() {
-        let ctx = egui::Context::default();
-        let shell = offline_shell(&ctx);
-        let (id, mut result) = waiting_window(&shell, &ctx, true);
-        let answer = shell
-            .service
-            .command("cancel", &json!({"request":id}), "host");
-        assert_eq!(answer["rc"], 0, "{answer}");
-        // The service has dropped the request; the engine answer is still due.
-        shell.retire_windows(&ctx, &shell.service.prepared());
-        assert!(shell.windows.lock().unwrap().contains_key(&id));
-        assert!(result.try_recv().is_err());
-
-        shell.window_answered(&id, (0, answer["body"].clone()));
-        let (rc, body) = result.try_recv().unwrap();
-        assert_eq!(rc, 0, "{body}");
-        assert_eq!(body["closed"], true, "{body}");
-        assert_eq!(body["outcome"], answer["body"], "{body}");
-        shell.retire_windows(&ctx, &shell.service.prepared());
-        assert!(shell.windows.lock().unwrap().is_empty());
-    }
-
     #[test]
     fn input_pending_when_the_caller_cancels_reports_the_closed_chooser() {
         let ctx = egui::Context::default();
-        let shell = offline_shell(&ctx);
-        let (id, mut result) = waiting_window(&shell, &ctx, false);
+        let mut shell = offline_shell(&ctx);
+        let id = ready_chooser(&mut shell, &ctx);
+        let mut result = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        draw_chooser(&mut shell, &ctx, &id, false);
         shell
             .service
             .command("cancel", &json!({"request":id}), "host");
-        shell.retire_windows(&ctx, &shell.service.prepared());
-        assert!(shell.windows.lock().unwrap().is_empty());
+        finish_close(&mut shell, &ctx);
         let (rc, body) = result.try_recv().unwrap();
         assert_eq!((rc, &body["error_code"]), (20, &json!("CHOOSER_CLOSED")));
     }
@@ -1359,7 +1376,8 @@ mod tests {
         id
     }
 
-    // Hold engine calls until both sides of the race are in the mailbox.
+    // Hold calls until both sides of the race are in the mailbox, then hold the
+    // winning reply so logic can see a closed service request with a live window.
     fn gated_engine(shell: &mut Shell, gate: &std::path::Path) {
         shell.engine = Runtime::with_services(
             32,
@@ -1371,12 +1389,24 @@ mod tests {
             },
         );
         let path = shell.app_dir.join("chooser-engine.mix");
-        let source = std::fs::read_to_string(&path).unwrap().replace(
-            "on engine.call\n",
-            &format!(
-                "on engine.call\n  for $i in range(0, 5000)\n    if is_file({}) then break end\n    sleep(0.001)\n  end\n",
-                json!(gate)
-            ),
+        let source = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(
+                "on engine.call\n",
+                &format!(
+                    "on engine.call\n  wait_for({})\n",
+                    json!(gate)
+                ),
+            )
+            .replace(
+                "if $answer.outcome!=nil then\n",
+                &format!(
+                    "if $answer.outcome!=nil then\n    wait_for({})\n",
+                    json!(gate.with_extension("reply"))
+                ),
+            );
+        let source = format!(
+            "fn wait_for($path)\n  for $i in range(0, 5000)\n    if is_file($path) then return nil end\n    sleep(0.001)\n  end\nend\n{source}"
         );
         shell.engine.load(Program {
             source,
@@ -1425,7 +1455,12 @@ mod tests {
                 dispatch_escape(&mut shell, &ctx, &id);
                 cancel(&mut shell)
             };
-            std::fs::write(gate, "").unwrap();
+            std::fs::write(&gate, "").unwrap();
+            until(|| shell.service.prepared().is_empty());
+            tick(&mut shell, &ctx);
+            assert!(shell.windows.lock().unwrap().contains_key(&id));
+            assert_eq!(input.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty));
+            std::fs::write(gate.with_extension("reply"), "").unwrap();
             finish_close(&mut shell, &ctx);
             assert_eq!(caller.try_recv().unwrap(), (0, json!({})));
             let (rc, body) = input.try_recv().unwrap();
@@ -1446,6 +1481,7 @@ mod tests {
         let mut first = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
         let mut second = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
         dispatch_escape(&mut shell, &ctx, &id);
+        std::fs::write(gate.with_extension("reply"), "").unwrap();
         std::fs::write(gate, "").unwrap();
         finish_close(&mut shell, &ctx);
         let (rc, body) = first.try_recv().unwrap();
@@ -1467,6 +1503,7 @@ mod tests {
         draw_chooser(&mut shell, &ctx, &id, true);
         tick(&mut shell, &ctx);
         let in_flight = shell.pending.len();
+        std::fs::write(gate.with_extension("reply"), "").unwrap();
         std::fs::write(gate, "").unwrap();
         finish_close(&mut shell, &ctx);
         assert_eq!(in_flight, 1);
@@ -1495,6 +1532,9 @@ mod tests {
         let (rc, body) = late.try_recv().unwrap();
         assert_eq!((rc, &body["error_code"]), (10, &json!("NOT_READY")));
         assert!(body["message"].as_str().is_some_and(|message| message.contains("chooser load failed")), "{body}");
+        let mut undrawn = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        tick(&mut shell, &ctx);
+        assert_eq!(undrawn.try_recv().unwrap(), (10, body));
     }
 
     type Answer = tokio::sync::oneshot::Receiver<(u8, Value)>;
