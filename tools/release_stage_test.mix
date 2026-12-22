@@ -245,14 +245,18 @@ try
   if load_data($receipt).profile != "server" or is_file($prefix .. "/bin/viu") or not contains($out,$change .. "desktop to server." .. $lost) then raise("TEST","an explicit change to server did not warn") end
   $out = invoke($mix,$install)
   if load_data($receipt).profile != "server" or is_file($prefix .. "/bin/viu") or contains($out,$change) then raise("TEST","an upgrade without --profile did not keep the server") end
+  $overlay_install_yes = concat($install,["--with-indexd"])
   $unnamed = [{version:"1.0.0-preview.1"},{version:"1.0.0-preview.1",profile:"bogus"}]
   for $want in ["server","desktop"]
+    if is_file($prefix .. "/bin/viu") != ($want == "desktop") then raise("TEST","fixture is not a " .. $want .. " install") end
     for $bad in $unnamed
       write_file($receipt,data_encode($bad))
       $before = read_link($prefix)
       $r = run_argv(concat([$mix],$install))
       $rerun = "RECEIPT: " .. $receipt .. " does not name a profile (server or desktop). Rerun with one: mix '" .. $tmp .. "/assets/install.mix' --profile " .. $want .. " --prefix '" .. $prefix .. "' --from '"
-      if $r.exit_code != 1 or not contains($r.stderr,$rerun) or read_link($prefix) != $before then raise("TEST","a receipt without a usable profile was not refused for " .. $want) end
+      if $r.exit_code != 1 or not contains($r.stderr,$rerun) or contains($r.stderr," --yes") or read_link($prefix) != $before then raise("TEST","a receipt without a usable profile was not refused for " .. $want) end
+      $r = run_argv(concat([$mix],$overlay_install_yes))
+      if $r.exit_code != 1 or not contains($r.stderr," --profile " .. $want .. " --prefix '" .. $prefix .. "' --with-indexd --from '") or read_link($prefix) != $before then raise("TEST","the refusal dropped --with-indexd") end
     end
     -- The suggested explicit profile works and writes a good receipt.
     $out = invoke($mix,concat($install,["--profile",$want]))

@@ -141,7 +141,8 @@ try
     if type($previous) != "map" then raise("RECEIPT", "cannot read or parse " .. $receipt .. $fix .. " (not a map)") end
   end
   -- Suggested commands carry this run's release source, pin and choices, so
-  -- they do the same upgrade (offline and pinned ones included).
+  -- they do the same upgrade (offline and pinned ones included). Each adds
+  -- --yes and --insecure-no-sig itself: --with-indexd refuses the latter.
   -- Absolute paths, so the command means the same thing from any directory.
   $absolute = fn($x) = if starts_with($x, "/") then $x else cwd() .. "/" .. $x end
   $self = "mix " .. shell_quote($absolute(script_path()))
@@ -150,11 +151,11 @@ try
   if $g.opts.from != nil then $carry = $carry .. " --from " .. shell_quote($absolute($g.opts.from)) end
   if $g.opts.trust != nil then $carry = $carry .. " --trust " .. shell_quote($absolute($g.opts.trust)) end
   if $g.opts["skip-deps"] ?? false then $carry = $carry .. " --skip-deps" end
-  if $g.opts.yes ?? false then $carry = $carry .. " --yes" end
   $profiles_known = ["server","desktop"]
   $installed_profile = $previous.profile ?? nil
   if $managed and $g.opts.profile == nil and not contains($profiles_known,$installed_profile) then
-    -- Never guess: a wrong default would drop the desktop.
+    -- Never guess: a wrong default would drop the desktop. The suggestion
+    -- leaves out --yes, so the prompt still names the profile.
     $suggested = if exists($p .. "/bin/viu",{follow_symlinks:false}) then "desktop" else "server" end
     raise("RECEIPT", $p .. "/.mixviu-install does not name a profile (server or desktop). Rerun with one: " .. $self .. " --profile " .. $suggested .. " --prefix " .. shell_quote($p) .. (if $with_indexd then " --with-indexd" else "" end) .. (if $insecure then " --insecure-no-sig" else "" end) .. $carry)
   end
@@ -168,7 +169,7 @@ try
   $link_mix = $p == "/opt/mix" and uid() == 0
   if $link_mix and is_file("/usr/local/bin/mix") and link_target("/usr/local/bin/mix") != "/opt/mix/bin/mix" then raise("LINK", "refusing to replace unrelated /usr/local/bin/mix") end
   if $managed and not $with_indexd and ($previous.indexd == true or exists($p .. "/bin/indexd",{follow_symlinks:false})) then
-    $keep = $self .. " --with-indexd --prefix " .. shell_quote($p) .. " --profile " .. $profile .. $carry
+    $keep = $self .. " --with-indexd --prefix " .. shell_quote($p) .. " --profile " .. $profile .. $carry .. (if $g.opts.yes ?? false then " --yes" else "" end)
     eprint("WARNING: The current install has indexd. This upgrade can remove it from the active prefix. To keep indexd, run\n  " .. $keep)
     if not $g.opts.yes and run_stream(["test","-t","0"]) != 0 then
       raise("INDEXD", "pass --yes to confirm this upgrade without --with-indexd when running non-interactively")
