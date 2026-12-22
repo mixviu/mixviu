@@ -92,6 +92,19 @@ pub fn step(value: f64, step: f64, direction: f64) -> f64 {
     ((value / step).round() + direction) * step
 }
 
+/// `value` held inside `range`, on the nearest multiple of `step` from its
+/// start. Both ends stay reachable when the step does not divide the range.
+fn snap(value: f64, range: &RangeInclusive<f64>, step: Option<f64>) -> f64 {
+    let (start, end) = (*range.start(), *range.end());
+    let value = value.clamp(start, end);
+    match step {
+        Some(step) if value > start && value < end => {
+            (start + ((value - start) / step).round() * step).clamp(start, end)
+        }
+        _ => value,
+    }
+}
+
 /// `text` as a plain finite number ("NaN" and "inf" parse as `f64` but are
 /// refused, keeping the previous value).
 pub fn plain(text: &str) -> Option<f64> {
@@ -203,6 +216,7 @@ pub struct ValueField<'a> {
     range: RangeInclusive<f64>,
     unit: Option<&'a str>,
     width: Option<f32>,
+    step: Option<f64>,
 }
 
 impl<'a> ValueField<'a> {
@@ -212,7 +226,15 @@ impl<'a> ValueField<'a> {
             range,
             unit: None,
             width: None,
+            step: None,
         }
+    }
+
+    /// Keep values on multiples of `step` from the range's start, and make it
+    /// the size of one arrow press. Zero or less means no step.
+    pub fn step(mut self, step: f64) -> Self {
+        self.step = (step.is_finite() && step > 0.0).then_some(step);
+        self
     }
 
     /// A unit suffix such as "%" or "px".
@@ -235,6 +257,7 @@ impl Widget for ValueField<'_> {
             range,
             unit,
             width,
+            step: grid,
         } = self;
         let chrome = Chrome::of(ui.ctx());
         let field = Style::of(ui.ctx());
@@ -283,7 +306,7 @@ impl Widget for ValueField<'_> {
         let editing = ui.memory(|m| m.has_focus(id));
         let mut edit: Edit = ui.data(|d| d.get_temp(id)).unwrap_or_default();
         let before = *value;
-        let clamp = |v: f64| v.clamp(*range.start(), *range.end());
+        let clamp = |v: f64| snap(v, &range, grid);
 
         // Up and Down step while editing.
         if editing {
@@ -317,7 +340,11 @@ impl Widget for ValueField<'_> {
                 steps
             });
             for (size, direction) in steps {
-                *value = clamp(step(*value, size, direction));
+                *value = match grid {
+                    // Whole steps from the start; a fine press is one step.
+                    Some(grid) => clamp(*value + grid * size.max(1.0) * direction),
+                    None => clamp(step(*value, size, direction)),
+                };
                 edit.text = Some(format(*value, fine));
             }
         }
@@ -787,6 +814,54 @@ mod tests {
         assert_eq!(step(55.0, 1.0, 1.0), 56.0);
         assert_eq!(step(50.0, 10.0, -1.0), 40.0);
         assert!((step(0.2, 0.1, 1.0) - 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_stepped_field_stays_on_its_grid_and_reaches_both_ends() {
+        let range = -10.0..=12.0;
+        assert_eq!(snap(1.0, &range, Some(5.0)), 0.0);
+        assert_eq!(snap(3.0, &range, Some(5.0)), 5.0);
+        assert_eq!(snap(12.0, &range, Some(5.0)), 12.0);
+        assert_eq!(snap(99.0, &range, Some(5.0)), 12.0);
+        assert_eq!(snap(-99.0, &range, Some(5.0)), -10.0);
+        assert_eq!(snap(1.25, &range, None), 1.25);
+    }
+
+    #[test]
+    fn an_arrow_press_moves_a_stepped_field_by_its_step() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        let mut value = 40.0;
+        let mut press = |key: Option<Key>, modifiers: egui::Modifiers| {
+            let events = key
+                .map(|key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                })
+                .into_iter()
+                .collect();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    modifiers,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.add(ValueField::new(&mut value, 0.0..=500.0).step(5.0))
+                        .request_focus();
+                },
+            );
+            output.textures_delta.clear();
+            value
+        };
+        press(None, egui::Modifiers::NONE);
+        assert_eq!(press(Some(Key::ArrowUp), egui::Modifiers::NONE), 45.0);
+        assert_eq!(press(Some(Key::ArrowDown), egui::Modifiers::NONE), 40.0);
+        assert_eq!(press(Some(Key::ArrowUp), egui::Modifiers::SHIFT), 90.0);
+        assert_eq!(press(Some(Key::ArrowUp), egui::Modifiers::COMMAND), 95.0);
     }
 
     #[test]
