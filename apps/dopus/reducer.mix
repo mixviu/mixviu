@@ -35,18 +35,23 @@ fn dp_initialise($a)
   $config_path=path_join($a.profile,"config.conf.mix")
   $loaded=$configuration.dp_load_config($config_path)
   $config=$loaded.value;$save=$loaded.save_allowed;$warning=$loaded.warning
+  $missing=["",""]
   for $i=0 to 1
     $side=if $i==0 then "left" else "right" end
     $restored=$dp.dp_restore_folder($config[$side].path)
     $config[$side].path=$restored.path
-    if $restored.notice!="" and $warning=="" and $i>=len($a.paths ?? []) then $warning=$restored.notice end
+    if $i>=len($a.paths ?? []) then $missing[$i]=$restored.missing end
   end
+  $gone=map(unique(filter($missing,fn($path)=$path!="")),fn($path)=$dp.dp_display($path))
+  if len($gone)!=0 and $warning=="" then $warning=join($gone," and ").." could not be found, so Home is shown instead" end
   $original_paths=[$config.left.path,$config.right.path]
   for $i=0 to min(1,len($a.paths ?? [])-1)
     $path=$dp.dp_path($a.paths[$i])
     $config[if $i==0 then "left" else "right" end].path=if $dp.dp_is_file($path) then $dp.dp_parent($path) else $path end
   end
   $panes=[$dp.dp_pane($config.left),$dp.dp_pane($config.right)]
+  -- Kept until the pane moves, so a folder on an unplugged drive is saved again.
+  for $i=0 to 1 $panes[$i].missing=$missing[$i] end
   for $i=0 to min(1,len($a.paths ?? [])-1)
     if $panes[$i].path!=$dp.dp_path($original_paths[$i]) then $panes[$i].back=[$dp.dp_path($original_paths[$i])] end
   end
@@ -76,7 +81,7 @@ fn dp_update_previews($s)
 end
 fn dp_config($s)
   $panes=[]
-  for $p in $s.panes push($panes,{path:$p.path,show_hidden:$p.show_hidden,sort:$p.sort,ascending:$p.ascending,previews:$p.previews}) end
+  for $p in $s.panes push($panes,{path:if ($p.missing ?? "")!="" then $p.missing else $p.path end,show_hidden:$p.show_hidden,sort:$p.sort,ascending:$p.ascending,previews:$p.previews}) end
   return {schema_version:2,left:$panes[0],right:$panes[1],active_pane:if $s.active==0 then "left" else "right" end,split_ratio:$s.split,places:{open:$s.places_open,width:$s.places_width},properties:{open:$s.properties_open,width:$s.properties_width},bookmarks:$s.bookmarks,remote_previews:$s.remote_previews}
 end
 fn dp_persist($s)
