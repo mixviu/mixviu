@@ -78,7 +78,8 @@ install has indexd and you omit the flag, confirm the change at the prompt
 or pass `--yes` for a non-interactive upgrade. See the
 [indexd setup](../services/indexd/README.md) before enabling the service.
 
-Re-run the command to upgrade. Versions remain in `<prefix>.versions`, and
+Re-run the command to upgrade. The profile is kept unless you pass
+`--profile`. Versions remain in `<prefix>.versions`, and
 the prefix link switches after verification and extraction succeed. Keep
 your configuration and data outside these immutable version directories.
 `--version latest` follows GitHub's latest non-pre-release; use an explicit

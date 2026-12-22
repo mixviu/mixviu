@@ -140,8 +140,28 @@ try
     end
     if type($previous) != "map" then raise("RECEIPT", "cannot read or parse " .. $receipt .. $fix .. " (not a map)") end
   end
-  $profile = $g.opts.profile ?? (if $with_indexd then $previous.profile ?? "server" else "server" end)
-  if not contains(["server","desktop"],$profile) then raise("PROFILE", "use server or desktop") end
+  -- Suggested commands carry this run's release source, pin and choices, so
+  -- they do the same upgrade (offline and pinned ones included). Each adds
+  -- --yes and --insecure-no-sig itself: --with-indexd refuses the latter.
+  -- Absolute paths, so the command means the same thing from any directory.
+  $absolute = fn($x) = if starts_with($x, "/") then $x else cwd() .. "/" .. $x end
+  $self = "mix " .. shell_quote($absolute(script_path()))
+  $carry = ""
+  if $g.opts.version != nil then $carry = $carry .. " --version " .. shell_quote($g.opts.version) end
+  if $g.opts.from != nil then $carry = $carry .. " --from " .. shell_quote($absolute($g.opts.from)) end
+  if $g.opts.trust != nil then $carry = $carry .. " --trust " .. shell_quote($absolute($g.opts.trust)) end
+  if $g.opts["skip-deps"] ?? false then $carry = $carry .. " --skip-deps" end
+  $profiles_known = ["server","desktop"]
+  $installed_profile = $previous.profile ?? nil
+  if $managed and $g.opts.profile == nil and not contains($profiles_known,$installed_profile) then
+    -- Never guess: a wrong default would drop the desktop. The suggestion
+    -- leaves out --yes, so the prompt still names the profile.
+    $suggested = if exists($p .. "/bin/viu",{follow_symlinks:false}) then "desktop" else "server" end
+    raise("RECEIPT", $p .. "/.mixviu-install does not name a profile (server or desktop). Rerun with one: " .. $self .. " --profile " .. $suggested .. " --prefix " .. shell_quote($p) .. (if $with_indexd then " --with-indexd" else "" end) .. (if $insecure then " --insecure-no-sig" else "" end) .. $carry)
+  end
+  -- An upgrade keeps the installed profile; only a fresh prefix defaults.
+  $profile = $g.opts.profile ?? $installed_profile ?? "server"
+  if not contains($profiles_known,$profile) then raise("PROFILE", "use server or desktop") end
   $v = $g.opts.version ?? "latest"
   if $v != "latest" and not re_match($v,'^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid version") end
   -- Refuse an unrelated /usr/local/bin/mix before anything changes, so the
@@ -149,20 +169,14 @@ try
   $link_mix = $p == "/opt/mix" and uid() == 0
   if $link_mix and is_file("/usr/local/bin/mix") and link_target("/usr/local/bin/mix") != "/opt/mix/bin/mix" then raise("LINK", "refusing to replace unrelated /usr/local/bin/mix") end
   if $managed and not $with_indexd and ($previous.indexd == true or exists($p .. "/bin/indexd",{follow_symlinks:false})) then
-    -- Carry this run's release source, pin and choices, so the suggested
-    -- command does the same upgrade (offline and pinned ones included).
-    -- Absolute paths, so the command means the same thing from any directory.
-    $absolute = fn($x) = if starts_with($x, "/") then $x else cwd() .. "/" .. $x end
-    $keep = "mix " .. shell_quote($absolute(script_path())) .. " --with-indexd --prefix " .. shell_quote($p) .. " --profile " .. $profile
-    if $g.opts.version != nil then $keep = $keep .. " --version " .. shell_quote($g.opts.version) end
-    if $g.opts.from != nil then $keep = $keep .. " --from " .. shell_quote($absolute($g.opts.from)) end
-    if $g.opts.trust != nil then $keep = $keep .. " --trust " .. shell_quote($absolute($g.opts.trust)) end
-    if $g.opts["skip-deps"] ?? false then $keep = $keep .. " --skip-deps" end
-    if $g.opts.yes ?? false then $keep = $keep .. " --yes" end
+    $keep = $self .. " --with-indexd --prefix " .. shell_quote($p) .. " --profile " .. $profile .. $carry .. (if $g.opts.yes ?? false then " --yes" else "" end)
     eprint("WARNING: The current install has indexd. This upgrade can remove it from the active prefix. To keep indexd, run\n  " .. $keep)
     if not $g.opts.yes and run_stream(["test","-t","0"]) != 0 then
       raise("INDEXD", "pass --yes to confirm this upgrade without --with-indexd when running non-interactively")
     end
+  end
+  if $managed and contains($profiles_known,$installed_profile) and $installed_profile != $profile then
+    eprint("WARNING: changing the profile at " .. $p .. " from " .. $installed_profile .. " to " .. $profile .. "." .. (if $profile == "server" then " The new version has no desktop or Mix apps; the previous version stays in " .. $versions .. "." else "" end))
   end
   confirm_change("Install " .. $profile .. (if $with_indexd then " with indexd" else "" end) .. " " .. $v .. " at " .. $p .. "; keep previous versions in " .. $versions, $g.opts.yes ?? false)
   $tmp = trim(run_argv_must(["mktemp","-d"]))
