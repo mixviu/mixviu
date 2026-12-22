@@ -3,11 +3,11 @@
 -- Local operator interface to noded's grant store.
 $usage = "usage: mix remote actions | list | show ID | grant JSON | revoke ID"
 $argv = args()
-if $argv == ["--help"] then
+if deep_eq($argv, ["--help"]) then
   print($usage)
   exit(0)
 end
-if $argv == ["grant", "--help"] then
+if deep_eq($argv, ["grant", "--help"]) then
   print($usage .. "\nagent scope is declaration-based, unbound, until session binding")
   exit(0)
 end

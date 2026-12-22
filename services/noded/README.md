@@ -304,8 +304,10 @@ Directed remote events require an intent allow. A topic publish already
 permitted by the gate still uses the receiving broker's subscription records
 for delivery.
 
-The local operator can use `noded.allow.grant`, `noded.allow.list` and
-`noded.allow.revoke`. A grant names `node`, `account`, `service` and exact
+The local operator can discover allow actions with `noded.actions` and call
+them with `noded.execute`. The installed `mix remote` command uses this
+contract and exposes `actions`, `list`, `show ID`, `grant JSON` and
+`revoke ID`. A grant names `node`, `account`, `service` and exact
 `commands`. Both runtime and standing allows require one named account.
 The wildcard `account: "*"` is refused. Optional fields are `agent`
 (`deny`, `allow` or `require`),
@@ -318,4 +320,24 @@ Standing allows use the `noded.remote.allow` array in the root-owned config.
 They require one named account, the default agent scope and an operator note.
 `noded.remote.never_free` adds exact commands to the broker's floor.
 `noded.remote.peers` maps node names to `query` or `none`.
+
+Run the production canary as `mix --serve /opt/mix/lib/noded/bus_probe.mix
+--name probe` against the node's verified Unix broker. Its queries describe
+the delivered caller and local counters. Its intent increments a counter,
+and its topic and directed notification paths exercise event delivery.
+
+Run `mix tools/bus_preflip.mix` locally as the broker operator before switching
+from observe to enforce. It emits JSON and exits 1 for blocking citizens or
+grants. An optional JSON object maps origin node names to SSH destinations
+where the operator can read the local citizen list, for example
+`{"example-a":"example-a.example"}`.
+
+`mix tools/bus_ring.mix NODES.json RECEIPTS [OBSERVE_RECEIPTS]` runs each
+ordered cross-node pair. Each input record names a mesh node, the originating
+operator account, its SSH destination and local Bus history file. A node with
+`role: "none"` is checked as a refused origin. Supply the observe receipts to
+compare p99 latency, a `second_host` on the same node for the second-account
+case, and `health_services` for registrations to verify during the post-run
+monitor. Each pair writes its own JSON receipt. The summary records failures
+and whether the post-run monitoring interval completed.
 

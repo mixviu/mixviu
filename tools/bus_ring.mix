@@ -28,21 +28,36 @@ mkdir($receipt, {parents:true})
 
 $script = <<RING_CALL
 if $verb == "history" then
+  $file = stat($history_path)
+  $cursor = {device:$file.dev,inode:$file.ino,offset:$file.size}
+  if $request.position == true then
+    print(json_encode({rc:0,cursor:$cursor}))
+    exit(0)
+  end
+  $previous = $request.after
+  if $previous.device != $file.dev or $previous.inode != $file.ino or $previous.offset > $file.size then
+    raise("RING", "History rotated during the proof")
+  end
+  $span = $file.size - $previous.offset
+  $raw = if $span == 0 then "" else bytes_to_string(read_file_bytes($history_path,{offset:$previous.offset,max:$span})) end
+  $boundary = last_index_of($raw,"\\n")
+  $complete = if $boundary < 0 then "" else slice($raw,0,$boundary+1) end
+  $cursor.offset = $previous.offset + byte_length($complete)
   $rows = []
-  for $line in lines(read_file($history_path))
+  for $line in lines($complete)
     if $line != "" then
       try
         $row = json_parse($line)
         $caller = $row.caller ?? {}
-        if ($request.after == nil or $row.seq > $request.after) and ($request.origin == nil or $caller.node == $request.origin) and ($request.peer == nil or $row.peer == $request.peer) and ($request.direction == nil or $row.direction == $request.direction) then
+        if ($request.origin == nil or $caller.node == $request.origin) and ($request.peer == nil or $row.peer == $request.peer) and ($request.direction == nil or $row.direction == $request.direction) and ($request.refusals != true or $caller.decision == "refused") then
           push($rows, $row)
         end
       catch $error
-        -- A logger write may still be completing the final row.
+        -- The initial position can land inside a concurrent append.
       end
     end
   end
-  print(json_encode({rc:0,body:$rows}))
+  print(json_encode({rc:0,body:$rows,cursor:$cursor}))
 elif $options.one_way == true then
   emit $destination $verb
   send $destination "probe.whoami" body={} timeout=3
@@ -158,14 +173,14 @@ if $monitor then
     sleep(min(60, $deadline - monotonic()))
     for $node in $nodes
       try
-        $rows = node_call($node,"","history",{after:$cursors[$node.name],direction:"mesh_in"},{}).body
-        for $row in $rows
+        $history = node_call($node,"","history",{after:$cursors[$node.name],direction:"mesh_in",refusals:true},{})
+        for $row in $history.body
           $caller = $row.caller ?? {}
           if $caller.decision == "refused" and not contains($excluded,$caller.node) then
             raise("RING", "T12 unexpected refusal on " .. $node.name .. " at sequence " .. to_string($row.seq))
           end
-          $cursors[$node.name] = $row.seq
         end
+        $cursors[$node.name] = $history.cursor
         $live = citizens($node)
         for $service in $node.health_services ?? []
           $ring.demand(contains($live,$service), "T12 missing " .. $service .. " on " .. $node.name)

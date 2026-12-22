@@ -15,7 +15,7 @@ fn fake_call($origin,$destination,$verb,$body,$options)
   if $verb == "probe.count" then
     return {rc:0,body:{pokes:$state.pokes,notices:if $state.leak_event == "delivered" then 1 else 0 end,solicited:0}}
   elif $verb == "history" then
-    return {rc:0,body:[{seq:1,caller:{decision:"would-refuse"}}]}
+    return {rc:0,cursor:{device:"a",inode:"1",offset:0},body:[{seq:1,caller:{decision:"would-refuse"}}]}
   elif $verb == "noded.execute" then
     if $body.id == "allow.grant" then
       $state.allow = $body.params

@@ -29,10 +29,9 @@ fn operator($call, $node, $id, $params)
 end
 
 fn history_cursor($call, $node)
-  $reply = $call($node, "", "history", {}, {})
-  demand($reply.rc == 0 and type($reply.body) == "list", "read history on " .. $node.name)
-  if len($reply.body) == 0 then return 0 end
-  return $reply.body[len($reply.body)-1].seq
+  $reply = $call($node, "", "history", {position:true}, {})
+  demand($reply.rc == 0 and type($reply.cursor) == "map", "read history on " .. $node.name)
+  return $reply.cursor
 end
 
 fn pair($call, $source, $target, $mode, $options={})
