@@ -147,6 +147,12 @@ fn every_ced_worker_program_parses_with_its_real_includes() {
     assert!(done.error.is_none(), "{:?}", done.error);
 }
 impl mix::BusHandler for Accepted {
+    fn subscribe_topic<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
     fn send<'a>(
         &'a self,
         _: &'a str,
