@@ -137,9 +137,7 @@ impl Timeline {
             .checked_add(placed)
             .ok_or(crate::Error::SizeOverflow)?;
         if work.placed_frames > output_frames * 16 {
-            return Err(fail(
-                "work: summed placed frames exceed 16x output frames",
-            ));
+            return Err(fail("work: summed placed frames exceed 16x output frames"));
         }
         let samples = source
             .decoded_samples(from..from + placed)
