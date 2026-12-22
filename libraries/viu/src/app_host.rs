@@ -4050,7 +4050,7 @@ mod tests {
                 left.to_str().unwrap().into(),
                 right.to_str().unwrap().into(),
             ];
-            let mut bundle = super::Bundle::load(&app, &args).unwrap();
+            let mut bundle = crate::launch::load(&app, &args).unwrap();
             bundle.manifest.bus = false;
             let host = super::create_with_theme(
                 bundle,
