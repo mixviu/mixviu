@@ -1804,10 +1804,12 @@ fn swap_in($s, $kind, $record, $to, $stage, $backup)
   return persist($s)
 end
 
-fn register_backup($s, $backup, $name, $expected)
+fn register_backup($s, $backup, $name, $expected, $retiring = false)
   if $s.desired.backup_records == nil then $s.desired.backup_records = {} end
-  $s.desired.backup_records[substr($backup, len($s.root) + 1)] = {name:$name,
-    template:$expected.template, fingerprint:hash_sha256(json_encode($expected))}
+  $record = {name:$name, template:$expected.template, fingerprint:hash_sha256(json_encode($expected))}
+  -- Tells a cut-off retirement from a remove, reset or promote backup.
+  if $retiring then $record.retiring = true end
+  $s.desired.backup_records[substr($backup, len($s.root) + 1)] = $record
   return $s
 end
 
@@ -1816,7 +1818,7 @@ end
 fn protected_backup_move($s, $source, $backup, $name, $expected = nil, $retiring_template = false)
   if $s.io.upgrade_guard != nil then $s.io.upgrade_guard($source) end
   if $expected == nil then $expected = template_record($source, $s.desired.origins[$name] ?? $name) end
-  $s = persist(register_backup($s, $backup, $name, $expected))
+  $s = persist(register_backup($s, $backup, $name, $expected, $retiring_template))
   if $retiring_template and not fingerprint_equal($source, $expected) then
     fail("SCENES_EDITED", "scene changed before retirement; copy retained", {name:$name})
   end
@@ -3168,7 +3170,7 @@ fn interrupted_backup($s, $name, $origin)
   $newest = {path:nil, time:nil}
   for $rel in sort(keys($records))
     $r = $records[$rel]
-    if $r.name != $name or $r.template != $origin or not starts_with($rel, ".recovery/" .. $name .. "-") then continue end
+    if $r.retiring != true or $r.name != $name or $r.template != $origin or not starts_with($rel, ".recovery/" .. $name .. "-") then continue end
     $path = $s.root .. "/" .. $rel
     if not backup_matches($path, $r) then continue end
     $st = stat($path, {follow_symlinks:false})

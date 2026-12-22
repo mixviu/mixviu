@@ -273,8 +273,16 @@ fn interrupted_retirement($point)
   $saved = filter($crash_writes.saved, fn($raw) = data_parse($raw).origins[$name] == "apps" and
     (data_parse($raw).backup_records ?? {})[$rel] != nil)
   check(len($saved) == 1 and not contains(data_parse($saved[0]).enabled, $name), "captured a disabled scene with a registered backup")
+  $crashed = $saved[0]
+  if $point == "other-backup" then
+    -- The same state left by a remove or reset: a matching backup, no mark.
+    $state = data_parse($crashed)
+    check($state.backup_records[$rel].retiring == true, "a retirement marks its backup")
+    $state.backup_records[$rel] = delete($state.backup_records[$rel], "retiring")
+    $crashed = data_encode($state)
+  end
   $state_path = $s.root .. "/state.conf.mix"
-  write_atomic($state_path, $saved[0], {durability:"full", mode:0o600})
+  write_atomic($state_path, $crashed, {durability:"full", mode:0o600})
   if $point == "before-move" then $loader.recovery_move($s, $backup, $dir) end
   if $point == "missing-backup" then remove_dir($backup) end
 
@@ -283,10 +291,10 @@ fn interrupted_retirement($point)
   $crash_writes.saved = []
   $next.io.write_state = fn($a,$b,$c) = capture_state($a,$b,$c)
   $next = $loader.upgrade($next)
-  if $point == "missing-backup" then
+  if contains(["missing-backup", "other-backup"], $point) then
     $r = row($next, $name)
     check($r.installed == false and $r.upgrade == nil and len($next.response.retired) == 0 and
-      len($crash_writes.saved) == 0 and read_file($state_path) == $saved[0], "missing backup leaves the repairable row and state intact")
+      len($crash_writes.saved) == 0 and read_file($state_path) == $crashed, $point .. " leaves the repairable row and state intact")
     return
   end
   $after = load_data($state_path)
@@ -331,7 +339,7 @@ try
   edited_and_forked()
   damaged_catalogue()
   failed_retirement()
-  for $point in ["before-move", "missing-backup", "after-move"]
+  for $point in ["before-move", "missing-backup", "other-backup", "after-move"]
     interrupted_retirement($point)
   end
   print("PASS retired scenes")
