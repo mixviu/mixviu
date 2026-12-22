@@ -78,6 +78,7 @@ command(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "setti
 command(["cargo", "build", "--locked", "-p", "viu"])
 command(["cargo", "build", "--locked", "-p", "viud"])
 $bin = realpath("target/debug")
+$capture_exe = $bin .. "/deps/ci-capture-tests"
 prepare_test(["-p", "lib-viu", "--test", "app_mix"], "app_mix", $bin .. "/ci-app-mix-tests")
 prepare_test(["-p", "paths", "--lib"], "paths", $bin .. "/ci-paths-tests")
 if $capture then
@@ -85,7 +86,8 @@ if $capture then
   command(["cargo", "build", "--locked", "-p", "viu", "--features", "test-support"])
   command(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"])
   run_argv_must(["cp", "--", "target/release/viud", $bin .. "/ci-capture-viud"])
-  prepare_test(["-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture"], "capture", $bin .. "/deps/ci-capture-tests")
+  mkdir(dirname($capture_exe), {parents: true})
+  prepare_test(["-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture"], "capture", $capture_exe)
 end
 $tmp = trim(run_argv_must(["mktemp", "-d"]))
 try
@@ -109,7 +111,7 @@ exit($r.exit_code ?? 1)
     $started = monotonic()
     $capture_env = merge($env, {MIX_TEST_E2E_EXE: $bin .. "/mix", MIX_TEST_MIX_EXE: $bin .. "/mix", MIX_TEST_NODED_EXE: $bin .. "/noded", MIX_TEST_SETTINGSD_EXE: $bin .. "/settingsd", MIX_TEST_VIU_EXE: $bin .. "/viu", MIX_TEST_VIUD_EXE: $bin .. "/ci-capture-viud"})
     for $filter in ["", "review_", "placement_", "moved_window_clip"]
-      $argv = [$bin .. "/deps/ci-capture-tests"]
+      $argv = [$capture_exe]
       if $filter != "" then $argv = concat($argv, [$filter, "--ignored"]) end
       $r = run_argv(concat($argv, ["--test-threads=1"]), {env: $capture_env, timeout: 3600, stdout: "inherit", stderr: "inherit"})
       if not $r.ok then raise("PROOF", "capture failed: " .. $filter) end

@@ -19,9 +19,10 @@ end
 --   installed Mix. Default base: merge-base(origin/main, HEAD).
 --   mix [--engines DIR] [--base REF]: the Mix tier, including the app host
 --   harness. --engines never builds; DIR also needs noded, settingsd, and the
---   prebuilt app_mix/paths harnesses (in deps/ or as ci-app-mix-tests and
---   ci-paths-tests). Selected captures need the capture harness and a
---   test-support viud. Omit --engines to build the required prerequisites.
+--   prebuilt app_mix/paths harnesses (as ci-app-mix-tests and
+--   ci-paths-tests, or in the Cargo build tree). Selected captures need
+--   the capture harness and a test-support viud. Omit --engines to build
+--   the required prerequisites.
 --   all [--resume MANIFEST]: CI_EVIDENCE_OUT names a new atomic JSON manifest.
 --   steps --json: the exact ordered names required for a complete full gate.
 --   verify --manifest PATH: refuse missing/duplicate/failed step or pool evidence.
@@ -475,21 +476,25 @@ fn stage_mix($mix)
 end
 
 -- Rust harnesses that host Mix scripts are runtime prerequisites too. A
--- supplied engine directory must carry these helpers (or its warm deps/).
+-- supplied engine directory must carry these helpers or a warm Cargo build.
 -- Never invoke cargo to repair an explicit --engines directory.
+fn prebuilt_harness_paths($bin, $pattern)
+  return concat(glob($bin .. "/deps/" .. $pattern), glob($bin .. "/build/*/*/out/" .. $pattern))
+end
+
 fn prebuilt_test($bin, $name, $pattern, $test)
   if is_file($bin .. "/" .. $name) then
     require_test_harness($bin .. "/" .. $name, [$test .. ": test"])
     return $bin .. "/" .. $name
   end
   $found = []
-  for $exe in glob($bin .. "/deps/" .. $pattern)
+  for $exe in prebuilt_harness_paths($bin, $pattern)
     if not is_file($exe) or not access($exe, "x") then continue end
     $r = run_argv([$exe, "--list"], {timeout: 5})
     if $r.ok and contains($r.stdout, $test .. ": test") then push($found, $exe) end
   end
   if len($found) == 1 then return $found[0] end
-  raise("ENGINES", "need one prebuilt " .. $name .. " in " .. $bin .. " (found " .. len($found) .. " matching harnesses in deps/); provision it before --engines")
+  raise("ENGINES", "need one prebuilt " .. $name .. " in " .. $bin .. " (found " .. len($found) .. " matching Cargo harnesses); provision it before --engines")
 end
 
 fn require_test_harness($exe, $markers)
@@ -507,17 +512,16 @@ fn prebuilt_captures($bin)
   for $name in ["testkit-lock-client", "testkit-layer-client", "testkit-screenshot"]
     if not is_file($bin .. "/" .. $name) or not access($bin .. "/" .. $name, "x") then raise("ENGINES", "selected capture needs " .. $bin .. "/" .. $name) end
   end
-  -- The retained capture harness resolves sibling clients via ../. Keep the
-  -- same deps/ layout Cargo gives it, including when engines are installed.
+  -- Accept existing engine sets with the named harness under deps/.
   if is_file($bin .. "/deps/ci-capture-tests") then
     require_test_harness($bin .. "/deps/ci-capture-tests", ["capture_admission_native_and_tcp: test", "panel_snapshot::"])
     return [$bin .. "/deps/ci-capture-tests"]
   end
   $found = []
-  for $exe in glob($bin .. "/deps/capture-*")
+  for $exe in prebuilt_harness_paths($bin, "capture-*")
     if is_file($exe) and access($exe, "x") then push($found, $exe) end
   end
-  if len($found) != 1 then raise("ENGINES", "selected headless needs one prebuilt capture harness in " .. $bin .. "/deps; provision deps/ci-capture-tests") end
+  if len($found) != 1 then raise("ENGINES", "selected headless needs one prebuilt capture harness in " .. $bin .. "; provision deps/ci-capture-tests") end
   require_test_harness($found[0], ["capture_admission_native_and_tcp: test", "panel_snapshot::"])
   return sort($found)
 end

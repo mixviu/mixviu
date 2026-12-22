@@ -18,6 +18,16 @@ pub fn binary(name: &str, manifest: &str) -> PathBuf {
                 .join(path)
         };
     }
+    let path = profile_dir(manifest).join(name);
+    assert!(
+        executable(&path),
+        "build the tree's {name} first: cargo build -p {name}, or set {variable}"
+    );
+    path
+}
+
+pub fn profile_dir(manifest: &str) -> PathBuf {
+    let exe = std::env::current_exe().expect("test executable path");
     let root = Path::new(manifest)
         .ancestors()
         .find(|dir| {
@@ -25,29 +35,36 @@ pub fn binary(name: &str, manifest: &str) -> PathBuf {
                 .is_ok_and(|text| text.contains("[workspace]"))
         })
         .expect("test belongs to a Cargo workspace");
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
+    let target = override_path(std::env::var_os("CARGO_TARGET_DIR"))
+        .or_else(|| override_path(std::env::var_os("CARGO_BUILD_TARGET_DIR")))
         .unwrap_or_else(|| root.join("target"));
     let target = if target.is_absolute() {
         target
     } else {
         root.join(target)
     };
-    let exe = std::env::current_exe().expect("test executable path");
-    let parent = exe.parent().expect("test executable directory");
-    let profile = if parent.file_name().is_some_and(|name| name == "deps") {
-        parent.parent().expect("profile directory")
-    } else {
-        parent
-    };
-    let path = target
-        .join(profile.file_name().expect("profile name"))
-        .join(name);
-    assert!(
-        executable(&path),
-        "build the tree's {name} first: cargo build -p {name}, or set {variable}"
-    );
-    path
+    let target = target.canonicalize().unwrap_or(target);
+    profile_under_target(&exe, &target)
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            // The prebuilt CI lane can run a harness beside its supplied engines.
+            let noded = override_path(std::env::var_os("MIX_TEST_NODED_EXE"))?;
+            let bin = noded.parent()?.canonicalize().ok()?;
+            exe.starts_with(&bin).then_some(bin)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "test executable {} is outside {}",
+                exe.display(),
+                target.display()
+            )
+        })
+}
+
+fn profile_under_target<'a>(exe: &'a Path, target: &Path) -> Option<&'a Path> {
+    exe.ancestors()
+        .skip(1)
+        .find(|dir| dir.parent() == Some(target))
 }
 
 fn override_path(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
@@ -60,6 +77,26 @@ fn empty_override_is_unset() {
     assert_eq!(
         override_path(Some("mix".into())),
         Some(PathBuf::from("mix"))
+    );
+}
+
+#[test]
+fn finds_profile_in_both_cargo_layouts() {
+    let target = Path::new("/build/custom-target");
+    let profile = target.join("debug");
+    for relative in [
+        "deps/capture-0123",
+        "build/headless/0123/out/capture-0123",
+        "deps/ci-capture-tests",
+    ] {
+        assert_eq!(
+            profile_under_target(&profile.join(relative), target),
+            Some(profile.as_path())
+        );
+    }
+    assert_eq!(
+        profile_under_target(Path::new("/opt/mix/bin/capture"), target),
+        None
     );
 }
 
