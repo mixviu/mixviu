@@ -209,10 +209,10 @@ pub(crate) mod tests {
     use crate::signer::{MailAuthSigner, Signer};
     use crate::types::{Canon, DkimSignerConfig, Domain, HeaderSpec, default_signed_headers};
 
-    pub(crate) async fn verify_printed_record(txt: &str, message: &[u8]) {
+    pub(crate) async fn result_for_printed_record(txt: &str, message: &[u8]) -> mail_auth::DkimResult {
         use crate::test_dns::OfflineDns;
         use mail_auth::{
-            AuthenticatedMessage, DkimResult, MessageAuthenticator, Parameters, TxtRecord,
+            AuthenticatedMessage, MessageAuthenticator, Parameters, TxtRecord,
             dkim::DomainKey, dns::TxtRecordParser,
         };
         let cache = OfflineDns {
@@ -225,7 +225,7 @@ pub(crate) mod tests {
         let auth = MessageAuthenticator::new_cloudflare().unwrap();
         let outcomes = auth.verify_dkim(Parameters::new(&parsed).with_cache(&cache)).await;
         assert_eq!(outcomes.len(), 1);
-        assert_eq!(outcomes[0].result(), &DkimResult::Pass);
+        outcomes[0].result().clone()
     }
 
     #[test]
@@ -296,7 +296,10 @@ pub(crate) mod tests {
         tokio_test_block_on(signer.sign_dkim(&mut msg, &Domain::new("example.org")))
             .expect("sign with generated rsa key");
         assert!(msg.starts_with(b"DKIM-Signature: "));
-        tokio_test_block_on(verify_printed_record(&mat.dns_txt_record, &msg));
+        assert_eq!(
+            tokio_test_block_on(result_for_printed_record(&mat.dns_txt_record, &msg)),
+            mail_auth::DkimResult::Pass
+        );
     }
 
     #[test]
@@ -332,7 +335,10 @@ pub(crate) mod tests {
         tokio_test_block_on(signer.sign_dkim(&mut msg, &Domain::new("example.org")))
             .expect("sign with generated ed25519 key");
         assert!(msg.starts_with(b"DKIM-Signature: "));
-        tokio_test_block_on(verify_printed_record(&mat.dns_txt_record, &msg));
+        assert_eq!(
+            tokio_test_block_on(result_for_printed_record(&mat.dns_txt_record, &msg)),
+            mail_auth::DkimResult::Pass
+        );
     }
 
     #[test]

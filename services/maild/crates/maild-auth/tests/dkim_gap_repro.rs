@@ -67,9 +67,10 @@ async fn check_outer(label: &str, stored: &[u8]) {
         .position(|s| s.eq_ignore_ascii_case(signature))
         .expect("fixture contains signature text");
     assert!(nested_offset >= parsed.body_offset());
+    let dns = offline_dns();
     let auth = MessageAuthenticator::new_cloudflare().unwrap();
     let outputs = auth
-        .verify_dkim(Parameters::new(&parsed).with_cache(&offline_dns()))
+        .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
         .await;
     println!(
         "{label}: body_offset={} signature_offset={nested_offset} DKIM outputs={} results={:?}",
@@ -87,7 +88,7 @@ async fn check_outer(label: &str, stored: &[u8]) {
     // produces a result. It does not authenticate the enclosing bounce.
     let nested = AuthenticatedMessage::parse(&raw[nested_offset..]).unwrap();
     let nested_outputs = auth
-        .verify_dkim(Parameters::new(&nested).with_cache(&offline_dns()))
+        .verify_dkim(Parameters::new(&nested).with_cache(&dns))
         .await;
     println!(
         "{label}: nested DKIM outputs={} results={:?}",
@@ -123,9 +124,10 @@ async fn malformed_folded_mixed_case_signature_still_produces_output() {
         From: sender@example.org\r\n\r\nbody\r\n";
     let parsed = AuthenticatedMessage::parse(raw).unwrap();
     assert_eq!(parsed.dkim_signatures().len(), 1);
+    let dns = offline_dns();
     let auth = MessageAuthenticator::new_cloudflare().unwrap();
     let outputs = auth
-        .verify_dkim(Parameters::new(&parsed).with_cache(&offline_dns()))
+        .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
         .await;
     assert_eq!(outputs.len(), 1);
     println!(
@@ -159,9 +161,10 @@ async fn signature_missing_required_tags_is_reported_neutral() {
             .iter()
             .any(|h| matches!(h.header, mail_auth::Error::MissingParameters))
     );
+    let dns = offline_dns();
     let auth = MessageAuthenticator::new_cloudflare().unwrap();
     let mut outputs = auth
-        .verify_dkim(Parameters::new(&parsed).with_cache(&offline_dns()))
+        .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
         .await;
     assert!(outputs.is_empty(), "upstream behaviour changed; revisit");
 
@@ -183,9 +186,10 @@ async fn dkim_parse_errors_are_not_reported_twice() {
     let raw = b"DKIM-Signature: v=2; d=example.org; s=mail\r\n\
         From: sender@example.org\r\n\r\nbody\r\n";
     let parsed = AuthenticatedMessage::parse(raw).unwrap();
+    let dns = offline_dns();
     let auth = MessageAuthenticator::new_cloudflare().unwrap();
     let mut outputs = auth
-        .verify_dkim(Parameters::new(&parsed).with_cache(&offline_dns()))
+        .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
         .await;
     assert_eq!(outputs.len(), 1);
     maild_auth::mapping::surface_dkim_parse_errors(&parsed, &mut outputs);
@@ -208,9 +212,10 @@ async fn unsupported_and_malformed_signatures_each_emit_one_neutral_verdict() {
              From: sender@example.org\r\nSubject: hello\r\n\r\nbody\r\n"
         );
         let parsed = AuthenticatedMessage::parse(raw.as_bytes()).unwrap();
+        let dns = offline_dns();
         let auth = MessageAuthenticator::new_cloudflare().unwrap();
         let mut outputs = auth
-            .verify_dkim(Parameters::new(&parsed).with_cache(&offline_dns()))
+            .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
             .await;
         maild_auth::mapping::surface_dkim_parse_errors(&parsed, &mut outputs);
         assert_eq!(outputs.len(), 1);

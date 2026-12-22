@@ -365,6 +365,8 @@ fn expand_oversign(spec: &HeaderSpec) -> Vec<String> {
 mod tests {
 
     use super::*;
+    use crate::keygen::{public_record, tests::result_for_printed_record};
+    use mail_auth::{DkimResult, dkim::DkimError};
 
     // mail-auth's published RSA-2048 test key — fine to embed verbatim
     // (their test fixture, distributed under Apache-2.0/MIT). Keeping
@@ -407,6 +409,93 @@ Subject: hello\r\n\
 Date: Tue, 19 May 2026 10:00:00 +1000\r\n\
 \r\n\
 hello world\r\n";
+
+    const RING_RSA_TXT: &str = include_str!("../tests/fixtures/ring-rsa-dkim.txt");
+
+    #[tokio::test]
+    async fn ring_signature_and_new_signatures_verify_against_published_rsa_txt() {
+        use rsa::{PrivateKey, pkcs1::DecodeRsaPrivateKey, pkcs8::EncodePrivateKey};
+
+        let txt = RING_RSA_TXT.trim_end();
+        assert_eq!(public_record(RSA_TEST_PEM).unwrap(), txt);
+        let old_header = include_str!("../tests/fixtures/ring-rsa-dkim.header").replace('\n', "\r\n");
+        let old_message = [old_header.as_bytes(), TEST_MESSAGE].concat();
+        assert_eq!(result_for_printed_record(txt, &old_message).await, DkimResult::Pass);
+
+        let pkcs8 = PrivateKey::from_pkcs1_pem(std::str::from_utf8(RSA_TEST_PEM).unwrap())
+            .unwrap()
+            .to_pkcs8_der()
+            .unwrap();
+        let pkcs8_pem = pkcs8_der_to_pem(pkcs8.as_bytes());
+
+        let message = b"From: alice@example.org\r\nTo: bob@example.org\r\n\
+                        Subject: long\r\n\tfolded header\r\n\
+                        Content-Type: text/plain; charset=iso-8859-1\r\n\r\n\
+                        ol\xe9\r\n";
+        for pem in [RSA_TEST_PEM, pkcs8_pem.as_bytes()] {
+            assert_eq!(public_record(pem).unwrap(), txt);
+            let mut cfg = rsa_cfg("example.org", "2026a", true);
+            cfg.private_key_pem = pem.to_vec();
+            let header = sign_with_config(&cfg, message).unwrap();
+            let with_trailing_whitespace = [header.as_slice(), message, b" \t\r\n"].concat();
+            assert_eq!(
+                result_for_printed_record(txt, &with_trailing_whitespace).await,
+                DkimResult::Pass
+            );
+
+            let mut tampered = [header.as_slice(), message].concat();
+            let body_offset = tampered.len() - b"ol\xe9\r\n".len();
+            tampered[body_offset] = b'x';
+            assert_eq!(
+                result_for_printed_record(txt, &tampered).await,
+                DkimResult::Neutral(mail_auth::Error::Dkim(DkimError::BodyHashMismatch))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn arc_chain_verifies_offline_and_rejects_a_changed_body() {
+        use crate::mapping::map_arc;
+        use crate::test_dns::OfflineDns;
+        use mail_auth::{
+            AuthenticatedMessage, AuthenticationResults, MessageAuthenticator, Parameters,
+            TxtRecord, arc::ArcSealer, dkim::DomainKey, dns::TxtRecordParser,
+        };
+        use std::sync::Arc;
+
+        let key = RsaKey::<Sha256>::from_key_der(PrivateKeyDer::from_pem_slice(RSA_TEST_PEM).unwrap())
+            .unwrap();
+        let sealer = ArcSealer::from_key(key)
+            .domain("example.org")
+            .selector("2026a")
+            .headers(["From", "To", "Subject"]);
+        let dns = OfflineDns {
+            records: [(
+                "2026a._domainkey.example.org.".into(),
+                TxtRecord::DomainKey(Arc::new(DomainKey::parse(RING_RSA_TXT.trim_end().as_bytes()).unwrap())),
+            )].into(),
+            fallback: None,
+        };
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let ar = AuthenticationResults::new("mail.example.org");
+        let mut message = TEST_MESSAGE.to_vec();
+        for count in 0..=2 {
+            let parsed = AuthenticatedMessage::parse(&message).unwrap();
+            let output = auth.verify_arc(Parameters::new(&parsed).with_cache(&dns)).await;
+            let mapped = map_arc(&output, 2);
+            assert_eq!(mapped.instance_count, count);
+            let expected = if count == 0 { ArcChainValidation::None } else { ArcChainValidation::Pass };
+            assert_eq!(mapped.chain_validation, expected);
+            if count < 2 {
+                let set = sealer.seal(&parsed, &ar, &output).unwrap().to_header();
+                message = [set.as_bytes(), &message].concat();
+            }
+        }
+        message.extend_from_slice(b"changed\r\n");
+        let parsed = AuthenticatedMessage::parse(&message).unwrap();
+        let output = auth.verify_arc(Parameters::new(&parsed).with_cache(&dns)).await;
+        assert_eq!(map_arc(&output, 2).chain_validation, ArcChainValidation::Fail);
+    }
 
     fn rsa_cfg(domain: &str, selector: &str, active: bool) -> DkimSignerConfig {
         DkimSignerConfig {

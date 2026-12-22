@@ -1368,6 +1368,10 @@ fn legacy_dkim_sign(cfg: &super::SmtpConfig, data: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
+#[path = "../../crates/maild-auth/src/test_dns.rs"]
+mod test_dns;
+
+#[cfg(test)]
 mod dkim_dispatch_tests {
     //! Triadic dispatch coverage for `dkim_sign`:
     //!  - bucket A: legacy compat (no `mail_auth_signer`)
@@ -1494,6 +1498,12 @@ byAbwh4+HiZ5JISoRZpiZqy67aJNVoXmdtb/E9mi7ozzytpxMNql\n\
 
     #[tokio::test]
     async fn dkim_sign_legacy_path_unchanged_when_no_signer_rows() {
+        use super::test_dns::OfflineDns;
+        use mail_auth::{
+            AuthenticatedMessage, DkimResult, MessageAuthenticator, Parameters, TxtRecord,
+            dkim::DomainKey, dns::TxtRecordParser,
+        };
+
         let dir = tempfile::tempdir().expect("tempdir");
         let kp = write_test_key(dir.path());
         let cfg = legacy_only_cfg("mail.example.org", kp, "k1");
@@ -1504,6 +1514,20 @@ byAbwh4+HiZ5JISoRZpiZqy67aJNVoXmdtb/E9mi7ozzytpxMNql\n\
         assert_eq!(dkim_tag(&signed, "s"), Some("k1"));
         // Sanity: ends with the original body.
         assert!(signed.ends_with(b"hello world\r\n"));
+
+        let txt = include_str!("../../crates/maild-auth/tests/fixtures/ring-rsa-dkim.txt");
+        let dns = OfflineDns {
+            records: [(
+                "k1._domainkey.mail.example.org.".into(),
+                TxtRecord::DomainKey(Arc::new(DomainKey::parse(txt.trim_end().as_bytes()).unwrap())),
+            )].into(),
+            fallback: None,
+        };
+        let parsed = AuthenticatedMessage::parse(&signed).unwrap();
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let output = auth.verify_dkim(Parameters::new(&parsed).with_cache(&dns)).await;
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0].result(), &DkimResult::Pass);
     }
 
     // ---------- Bucket B — new signer happy path ----------
