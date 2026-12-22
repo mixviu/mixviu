@@ -5223,7 +5223,7 @@ type AllowCommandResult = (
 );
 
 fn allow_actions(enabled: bool) -> serde_json::Value {
-    serde_json::json!({"actions": [
+    let actions = [
         ("allow.list", "List remote allows", "query", serde_json::json!({})),
         ("allow.show", "Show a remote allow", "query", serde_json::json!({"id": "Allow id"})),
         ("allow.revoke", "Revoke a runtime allow", "intent", serde_json::json!({"id": "Runtime allow id"})),
@@ -5242,7 +5242,8 @@ fn allow_actions(enabled: bool) -> serde_json::Value {
         "id": id, "label": label, "class": class, "args": args,
         "menu": null, "shortcut": null, "checked": null, "schema": null,
         "enabled": enabled, "reason": (!enabled).then_some("Remote policy is off")
-    })).collect::<Vec<_>>()})
+    })).collect::<Vec<_>>();
+    serde_json::json!({"actions": actions})
 }
 
 #[derive(serde::Deserialize)]
