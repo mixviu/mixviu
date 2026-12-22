@@ -28,23 +28,27 @@ fn liberation_table_record<'a>(font: &'a mut [u8], tag: &[u8; 4]) -> &'a mut [u8
         .unwrap()
 }
 
+fn liberation_with_gsub(gsub: Vec<u8>) -> Vec<u8> {
+    let mut font = LIBERATION.to_vec();
+    let offset = u32::try_from(font.len()).unwrap();
+    let record = liberation_table_record(&mut font, b"GSUB");
+    record[8..12].copy_from_slice(&offset.to_be_bytes());
+    record[12..16].copy_from_slice(&u32::try_from(gsub.len()).unwrap().to_be_bytes());
+    font.extend(gsub);
+    font
+}
+
 #[test]
 fn svg_convert_bounds_gsub_expansion_before_shaping() {
     let root = tempfile::tempdir().unwrap();
     text_inputs(&root);
-    let mut font = LIBERATION.to_vec();
     // Replace the existing GSUB table with one default ccmp lookup, A -> A B.
     let mut gsub = vec![0, 1, 0, 0, 0, 10, 0, 30, 0, 44];
     gsub.extend_from_slice(b"\0\x01DFLT\0\x08\0\x04\0\0\0\0\xff\xff\0\x01\0\0");
     gsub.extend_from_slice(b"\0\x01ccmp\0\x08\0\0\0\x01\0\0");
     let lookup = [1u16, 4, 2, 0, 1, 8, 1, 8, 1, 14, 1, 1, 36, 2, 36, 37];
     gsub.extend(lookup.into_iter().flat_map(u16::to_be_bytes));
-    let offset = u32::try_from(font.len()).unwrap();
-    let record = liberation_table_record(&mut font, b"GSUB");
-    record[8..12].copy_from_slice(&offset.to_be_bytes());
-    record[12..16].copy_from_slice(&u32::try_from(gsub.len()).unwrap().to_be_bytes());
-    font.extend(gsub);
-    fs::write(root.path().join("expanded.ttf"), font).unwrap();
+    fs::write(root.path().join("expanded.ttf"), liberation_with_gsub(gsub)).unwrap();
     let args = ["convert", "in.svg", "out.png", "--font", "expanded.ttf"];
     fs::write(
         root.path().join("in.svg"),
@@ -62,6 +66,83 @@ fn svg_convert_bounds_gsub_expansion_before_shaping() {
     assert_ne!(
         fs::read(root.path().join("out.png")).unwrap(),
         fs::read(root.path().join("plain.png")).unwrap()
+    );
+}
+
+fn variation_gsub(alternate_lookups: &[u16]) -> Vec<u8> {
+    let mut gsub = vec![0, 1, 0, 1, 0, 14, 0, 38, 0, 76, 0, 0, 0, 182];
+    // DFLT uses ccmp and locl (which share lookup 0) and rvrn (lookup 1).
+    gsub.extend_from_slice(b"\0\x01DFLT\0\x08\0\x04\0\0\0\0\xff\xff\0\x03\0\0\0\x01\0\x02");
+    gsub.extend_from_slice(b"\0\x03ccmp\0\x14locl\0\x1arvrn\0\x20");
+    gsub.extend_from_slice(b"\0\0\0\x01\0\0\0\0\0\x01\0\0\0\0\0\x01\0\x01");
+    // Lookups 0 and 3 expand A (A -> A B). Lookups 1 and 2 are single substitutions.
+    let multiple = [2u16, 0, 1, 8, 1, 8, 1, 14, 1, 1, 36, 2, 36, 37];
+    let single = [1u16, 0, 1, 8, 1, 6, 1, 1, 1, 38];
+    let lookups = [4u16, 10, 38, 58, 78]
+        .into_iter()
+        .chain(multiple)
+        .chain(single)
+        .chain(single)
+        .chain(multiple);
+    gsub.extend(lookups.flat_map(u16::to_be_bytes));
+    assert_eq!(gsub.len(), 182);
+    // One FeatureVariations record with an empty condition set replaces rvrn.
+    let variation = [
+        1u16, 0, 0, 1, 0, 16, 0, 18, 0, 1, 0, 1, 2, 0, 12, 0,
+        u16::try_from(alternate_lookups.len()).unwrap(),
+    ];
+    gsub.extend(
+        variation
+            .into_iter()
+            .chain(alternate_lookups.iter().copied())
+            .flat_map(u16::to_be_bytes),
+    );
+    gsub
+}
+
+#[test]
+fn svg_convert_bounds_each_variation_feature_set() {
+    let root = tempfile::tempdir().unwrap();
+    let args = ["convert", "in.svg", "out.png", "--font", "variation.ttf"];
+    for (alternate_lookups, limit) in [(&[2][..], 2048), (&[2, 3][..], 1024), (&[0][..], 1024)] {
+        // The shared ccmp/locl lookup runs once. A second lookup or the same
+        // lookup in the earlier rvrn stage doubles the bound.
+        fs::write(
+            root.path().join("variation.ttf"),
+            liberation_with_gsub(variation_gsub(alternate_lookups)),
+        )
+        .unwrap();
+        for count in [limit, limit + 1] {
+            fs::write(
+                root.path().join("in.svg"),
+                TEXT_SVG.replace("Hello", &"A".repeat(count)),
+            )
+            .unwrap();
+            if count == limit {
+                ok(&root, &args);
+                assert_lettering(&root, "out.png");
+            } else {
+                refused(&root, &args, &["glyph limit exceeded before shaping"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn svg_convert_names_the_refused_font_and_suggests_a_static_instance() {
+    let root = tempfile::tempdir().unwrap();
+    text_inputs(&root);
+    let mut gsub = variation_gsub(&[2]);
+    // Make the FeatureTableSubstitution offset point beyond the table.
+    gsub[194..198].fill(0xff);
+    fs::write(root.path().join("broken-variable.ttf"), liberation_with_gsub(gsub)).unwrap();
+    refused(
+        &root,
+        &["convert", "in.svg", "out.png", "--font", "broken-variable.ttf"],
+        &[
+            "SVG font broken-variable.ttf: glyph expansion cannot be bounded: malformed GSUB FeatureVariations",
+            "Use a static instance of the same family, for example --font Inter-SemiBold.ttf",
+        ],
     );
 }
 
@@ -157,6 +238,39 @@ fn svg_convert_matches_family_ignoring_ascii_case() {
         &["convert", "in.svg", "out.png", "--font", "liberation.ttf"],
     );
     assert_lettering(&root, "out.png");
+}
+
+#[test]
+fn svg_convert_suggests_the_loaded_family_name() {
+    let root = tempfile::tempdir().unwrap();
+    text_inputs(&root);
+    fs::write(
+        root.path().join("in.svg"),
+        TEXT_SVG.replace("Liberation Sans", "liberation"),
+    )
+    .unwrap();
+    refused(
+        &root,
+        &["convert", "in.svg", "out.png", "--font", "liberation.ttf"],
+        &["SVG font family liberation is unavailable", "Use font-family: \"Liberation Sans\"."],
+    );
+}
+
+#[test]
+fn svg_convert_shapes_long_text_with_noto_and_liberation() {
+    let root = tempfile::tempdir().unwrap();
+    text_inputs(&root);
+    for (font, family) in [("noto.ttf", "Noto Sans"), ("liberation.ttf", "Liberation Sans")] {
+        fs::write(
+            root.path().join("in.svg"),
+            TEXT_SVG
+                .replace("Liberation Sans", family)
+                .replace("Hello", &"Hello".repeat(400)),
+        )
+        .unwrap();
+        ok(&root, &["convert", "in.svg", "out.png", "--font", font]);
+        assert_lettering(&root, "out.png");
+    }
 }
 
 #[test]

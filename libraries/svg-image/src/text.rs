@@ -18,6 +18,10 @@ const MAX_FONT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TEXT_NODES: usize = 256;
 const MAX_GLYPHS: usize = 4096;
 const MAX_FONT_FACES: u32 = 256;
+// Allow four scalars for canonical decomposition, then twice that for
+// script-specific splits and twice again for dotted-circle insertion.
+// rustybuzz's ot_shape_normalize and script shapers perform these steps.
+const NON_ASCII_SHAPING_HEADROOM: usize = 4 * 2 * 2;
 
 #[derive(Clone)]
 pub struct Fonts {
@@ -105,8 +109,13 @@ impl Fonts {
                 }
                 let face_growth = db
                     .with_face_data(face.id, super::shaping::growth)
-                    .ok_or_else(|| error("could not read font face"))?
-                    .map_err(error)?;
+                    .ok_or("could not read font face")
+                    .and_then(|growth| growth)
+                    .map_err(|cause| {
+                        error(&format!(
+                            "glyph expansion cannot be bounded: {cause}. Use a static instance of the same family, for example --font Inter-SemiBold.ttf for Inter."
+                        ))
+                    })?;
                 growth = growth.max(face_growth);
             }
             files.push(file);
@@ -179,6 +188,13 @@ impl Fonts {
                 None
             };
             if id.is_none() {
+                let suggestion = unknown.iter().find_map(|name| {
+                    families.iter().find(|loaded| {
+                        loaded
+                            .get(..name.len())
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(name))
+                    })
+                });
                 let names = if unknown.is_empty() {
                     font.families()
                         .iter()
@@ -195,7 +211,13 @@ impl Fonts {
                     .join(", ");
                 if let Ok(mut slot) = error.lock() {
                     slot.get_or_insert_with(|| {
-                        format!("SVG font family {names} is unavailable. Loaded families: {loaded}")
+                        let mut message = format!(
+                            "SVG font family {names} is unavailable. Loaded families: {loaded}"
+                        );
+                        if let Some(family) = suggestion {
+                            message.push_str(&format!(". Use font-family: {family:?}."));
+                        }
+                        message
                     });
                 }
             }
@@ -257,11 +279,9 @@ fn validate(doc: &roxmltree::Document<'_>, growth: usize) -> Result<(), String> 
             }
             if node.is_text() && node.ancestors().any(|n| n.has_tag_name("text")) {
                 chars += source.chars().count();
-                // Leave headroom for Unicode decomposition and script-specific
-                // insertions before applying a font's substitution growth.
                 shaping_input += source
                     .chars()
-                    .map(|c| if c.is_ascii() { 1 } else { 16 })
+                    .map(|c| if c.is_ascii() { 1 } else { NON_ASCII_SHAPING_HEADROOM })
                     .sum::<usize>();
             }
         }

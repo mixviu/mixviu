@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::{HashMap, HashSet};
 use ttf_parser::{
-    Face, LazyArray16,
+    Face, LazyArray16, Tag,
     gsub::SubstitutionSubtable,
     morx::SubtableKind,
-    opentype_layout::{ChainedContextLookup, ContextLookup, LookupSubtable, SequenceLookupRecord},
+    opentype_layout::{
+        ChainedContextLookup, ContextLookup, Feature, FeatureList, LookupSubtable, RecordListItem,
+        SequenceLookupRecord,
+    },
 };
 
 const LIMIT: &str = "font substitution tables exceed the SVG shaping budget";
+const MALFORMED_VARIATIONS: &str = "malformed GSUB FeatureVariations";
 
 // Use the same parser as rustybuzz. Extension lookups may wrap one ordinary
 // lookup, so inspecting them does not require recursively following offsets.
@@ -33,9 +38,111 @@ impl<'a> LookupSubtable<'a> for Subtable<'a> {
     }
 }
 
-fn charge(remaining: &mut usize, records: u16) -> Result<(), &'static str> {
-    *remaining = remaining.checked_sub(usize::from(records)).ok_or(LIMIT)?;
+fn charge(remaining: &mut usize, records: impl Into<usize>) -> Result<(), &'static str> {
+    *remaining = remaining.checked_sub(records.into()).ok_or(LIMIT)?;
     Ok(())
+}
+
+fn feature_growth(
+    features: FeatureList<'_>,
+    substitutions: &HashMap<u16, Feature<'_>>,
+    lengths: &[usize],
+    remaining: &mut usize,
+) -> Result<usize, &'static str> {
+    charge(remaining, features.len())?;
+    let mut seen = HashSet::new();
+    let mut growth = 1usize;
+    for index in 0..features.len() {
+        let Some(feature) = substitutions.get(&index).copied().or_else(|| features.get(index))
+        else {
+            continue;
+        };
+        // rustybuzz 0.20.1 src/hb/ot_map.rs, collect_lookup_stages:
+        // lookup indices are merged within a stage and can recur across stages.
+        // The same tag has one stage. ccmp and locl also share a stage in each
+        // shaper (ot_shape.rs and ot_shaper_*.rs). Other tags may run separately.
+        let stage = match &feature.tag.to_bytes() {
+            b"locl" => Tag::from_bytes(b"ccmp"),
+            _ => feature.tag,
+        };
+        charge(remaining, feature.lookup_indices.len())?;
+        for index in feature.lookup_indices {
+            if let Some(&length) = lengths.get(usize::from(index))
+                && length > 1
+                && seen.insert((stage, index))
+            {
+                growth = growth.checked_mul(length).ok_or(LIMIT)?;
+            }
+        }
+    }
+    Ok(growth)
+}
+
+fn records<const N: usize>(data: &[u8], count: usize) -> Result<&[[u8; N]], &'static str> {
+    let data = data.get(..count * N).ok_or(MALFORMED_VARIATIONS)?;
+    Ok(data.as_chunks().0)
+}
+
+fn variations_growth(
+    gsub: &[u8],
+    features: FeatureList<'_>,
+    lengths: &[usize],
+    remaining: &mut usize,
+) -> Result<usize, &'static str> {
+    let mut substitutions = HashMap::new();
+    let mut growth = feature_growth(features, &substitutions, lengths, remaining)?;
+    if gsub[2..4] == [0, 0] {
+        return Ok(growth);
+    }
+    let offset = u32::from_be_bytes(*gsub[10..].first_chunk().ok_or(MALFORMED_VARIATIONS)?);
+    if offset == 0 {
+        return Ok(growth);
+    }
+    // ttf-parser exposes selection by coordinates but keeps the records
+    // private. Read the offsets to enumerate every possible substitution set.
+    let data = gsub.get(offset as usize..).ok_or(MALFORMED_VARIATIONS)?;
+    let ([0, 1, _, _, a, b, c, d], rest) = data.split_first_chunk().ok_or(MALFORMED_VARIATIONS)?
+    else {
+        return Err(MALFORMED_VARIATIONS);
+    };
+    let count = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
+    charge(remaining, count)?;
+    for &[a, b, c, d, e, f, g, h] in records::<8>(rest, count)? {
+        let conditions = u32::from_be_bytes([a, b, c, d]) as usize;
+        if conditions != 0 {
+            let set = data.get(conditions..).ok_or(MALFORMED_VARIATIONS)?;
+            let (count, rest) = set.split_first_chunk().ok_or(MALFORMED_VARIATIONS)?;
+            let count = u16::from_be_bytes(*count);
+            charge(remaining, count)?;
+            records::<4>(rest, usize::from(count))?;
+        }
+        let offset = u32::from_be_bytes([e, f, g, h]) as usize;
+        if offset == 0 {
+            continue;
+        }
+        let table = data.get(offset..).ok_or(MALFORMED_VARIATIONS)?;
+        let ([0, 1, _, _, a, b], rest) = table.split_first_chunk().ok_or(MALFORMED_VARIATIONS)?
+        else {
+            return Err(MALFORMED_VARIATIONS);
+        };
+        let count = u16::from_be_bytes([*a, *b]);
+        charge(remaining, count)?;
+        substitutions.clear();
+        for &[a, b, c, d, e, f] in records::<6>(rest, usize::from(count))? {
+            let index = u16::from_be_bytes([a, b]);
+            let default = features.get(index).ok_or(MALFORMED_VARIATIONS)?;
+            let offset = u32::from_be_bytes([c, d, e, f]) as usize;
+            let alternate = table
+                .get(offset..)
+                .and_then(|data| Feature::parse(default.tag, data))
+                .ok_or(MALFORMED_VARIATIONS)?;
+            if substitutions.insert(index, alternate).is_some() {
+                return Err(MALFORMED_VARIATIONS);
+            }
+        }
+        growth = growth.max(feature_growth(features, &substitutions, lengths, remaining)?);
+    }
+    Ok(growth)
 }
 
 fn mark_targets(
@@ -129,29 +236,16 @@ pub(crate) fn growth(data: &[u8], index: u32) -> Result<usize, &'static str> {
             }
         }
     }
-    if lengths.iter().all(|&length| length <= 1) {
-        return Ok(1);
-    }
-    if gsub.variations.is_some()
-        || lengths
-            .iter()
-            .zip(contextual_targets)
-            .any(|(&length, contextual)| length > 1 && contextual)
+    if lengths
+        .iter()
+        .zip(contextual_targets)
+        .any(|(&length, contextual)| length > 1 && contextual)
     {
-        return Err(
-            "font uses contextual or variable glyph expansion outside the SVG shaping budget",
-        );
+        return Err("font uses contextual glyph expansion outside the SVG shaping budget");
     }
-
-    // One pass through a lookup grows each glyph by at most its longest
-    // replacement. Multiply across all feature references so successive
-    // lookups (or repeats in different shaping stages) cannot bypass the cap.
-    let mut growth = 1usize;
-    for feature in (0..gsub.features.len()).filter_map(|index| gsub.features.get(index)) {
-        charge(&mut remaining, feature.lookup_indices.len())?;
-        for index in feature.lookup_indices {
-            growth = growth.saturating_mul(lengths.get(usize::from(index)).copied().unwrap_or(1));
-        }
-    }
-    Ok(growth)
+    let data = face
+        .raw_face()
+        .table(Tag::from_bytes(b"GSUB"))
+        .ok_or("could not read GSUB")?;
+    variations_growth(data, gsub.features, &lengths, &mut remaining)
 }
