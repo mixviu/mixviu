@@ -148,13 +148,16 @@ fn ask_boxes()
   wire_refresh_boxes("local")
   return "email-wire-"..to_string($wire_sequence)
 end
-fn answer_boxes($id,$rc)
-  $body=if $rc==0 then $answer_boxes else {error_code:"SERVER",message:"no answer"} end
+fn answer_boxes($id,$rc,$list=nil)
+  $body=if $rc==0 then {mailboxes:$list ?? $answer_boxes.mailboxes} else {error_code:"SERVER",message:"no answer"} end
   wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:$rc,body:$body}})
 end
 $older=ask_boxes();$newer=ask_boxes()
 answer_boxes($newer,0);answer_boxes($older,10)
 equal($wire_data.local.boxes_error,nil,"an older failure says nothing about a newer list")
+$older=ask_boxes();$newer=ask_boxes()
+answer_boxes($newer,0);answer_boxes($older,0,[{id:"gone",name:"Deleted",role:nil,unreadEmails:0}])
+equal([map($boxes,fn($b)=$b.id),map($wire_data.local.boxes,fn($b)=$b.id)],[["in","work"],["in","work"]],"nor does an older list replace a newer one")
 $older=ask_boxes();$newer=ask_boxes()
 answer_boxes($newer,10);answer_boxes($older,0)
 equal($wire_data.local.boxes_error,"no answer","an older list does not hide a newer failure")
@@ -171,6 +174,18 @@ answer_boxes($older,10);answer_boxes($newer,10)
 equal($wire_data.local.boxes_error,"no answer","a catch-up does not hide an earlier failure")
 push_catchup();finish_boxes(0,$answer_boxes)
 equal($wire_data.local.boxes_error,nil,"the list a catch-up brings clears it")
+$older=ask_boxes();push_catchup();$newer="email-wire-"..to_string($wire_sequence)
+answer_boxes($newer,0);answer_boxes($older,10)
+equal($wire_data.local.boxes_error,nil,"and an earlier request that fails after it says nothing")
+-- Refresh while the account is still connecting: refused, then the connect brings
+-- the list. Off screen, because the live-update timer needs a viu host.
+$active="other"
+wire_start("email.account.connect",{id:"local"});$older="email-wire-"..to_string($wire_sequence)
+wire_refresh_boxes("local")
+equal($wire_data.local.boxes_error,"Not connected","a Refresh while connecting is refused")
+wire_completed({tag:{owner:{id:$older}},rc:0,body:{rc:0,body:$answer_boxes,session:{account:"a",raw:{accounts:{a:{name:"Local"}},capabilities:{}}}}})
+equal($wire_data.local.boxes_error,nil,"and the list the connect brings clears it")
+end_all();$wire_sessions=$session_kept;$active="local"
 -- With a worker free, this test has no viu host to start the job.
 $busy_kept=$wire_running;$wire_waiting=[];$wire_running={}
 wire_refresh_boxes("local")

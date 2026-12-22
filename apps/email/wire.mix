@@ -5,7 +5,7 @@
 $account_policy=require("accounts.mix")
 $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
-$wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_pim_targets={};$wire_waiting=[];$wire_running={}
+$wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_box_listed={};$wire_pim_targets={};$wire_waiting=[];$wire_running={}
 $mail_settings={binding:{instance:env("MIX_INSTANCE",env("MIX_SETTINGS_INSTANCE",hostname())),profile:"default"},source:"cache",default_account:nil,page_size:100,mark_read_on_open:true,confirm_delete:true,quote_on_reply:true,reply_position:"above",revision:nil}
 fn wire_entry($id)
   for $e in $entries if $e.id==$id then return $e end end
@@ -96,12 +96,13 @@ end
 -- Ask for the folder list. If it can't be asked for or doesn't come, the account
 -- keeps the reason and the status line shows it until a list arrives: until then
 -- the list on screen can still name a deleted folder.
--- $wire_box_asked is when each account last asked, as a job sequence number. A
--- refused request takes a number too, so a list asked for earlier can't clear it.
+-- Job sequence numbers order the answers: $wire_box_asked is each account's newest
+-- request, $wire_box_listed the one whose list is on screen. A refused request
+-- takes a number too, so a list asked for earlier can't clear it.
 fn wire_refresh_boxes($id)
   global $wire_sequence,$wire_box_asked
   $out=wire_start("email.mailboxes",{account:$id},nil,"boxes")
-  if $out.rc!=0 then
+  if $out.rc!=0 and wire_entry($id)!=nil then
     $wire_sequence=$wire_sequence+1;$wire_box_asked[$id]=$wire_sequence
     wire_boxes_failed($id,$out.body.message)
   end
@@ -109,18 +110,23 @@ fn wire_refresh_boxes($id)
 end
 fn wire_boxes_failed($id,$reason)
   global $wire_data
-  if wire_entry($id)!=nil then $wire_data[$id]=merge($wire_data[$id] ?? {},{boxes_error:$reason}) end
+  $wire_data[$id]=merge($wire_data[$id] ?? {},{boxes_error:$reason})
 end
--- A request ended without a folder list. Only the newest one counts. A live-update
--- catch-up is never the newest: it asks again by itself.
+-- A request ended without a folder list. It counts if it is the newest and no later
+-- list has come. A live-update catch-up never counts: it asks again by itself.
 fn wire_boxes_lost($job,$reason)
-  if $job.purpose=="boxes" and $wire_box_asked[$job.account]==$job.sequence then wire_boxes_failed($job.account,$reason) end
+  if $job.purpose=="boxes" and $wire_box_asked[$job.account]==$job.sequence and $job.sequence>($wire_box_listed[$job.account] ?? 0) then wire_boxes_failed($job.account,$reason) end
 end
--- A folder list arrived. One asked for before the newest request proves nothing.
+-- A folder list arrived. Returns false when a newer one is on screen already. One
+-- asked for before the newest request does not clear its error, but connecting
+-- does: only a refusal can be newer than the connect, and it was for want of one.
 fn wire_boxes_arrived($job)
-  global $wire_data,$wire_box_asked
-  if $job.sequence<($wire_box_asked[$job.account] ?? 0) then return end
-  $wire_box_asked[$job.account]=$job.sequence;$wire_data[$job.account].boxes_error=nil
+  global $wire_data,$wire_box_listed
+  $id=$job.account
+  if $job.sequence<($wire_box_listed[$id] ?? 0) then return false end
+  $wire_box_listed[$id]=$job.sequence
+  if $job.command=="email.account.connect" or $job.sequence>=($wire_box_asked[$id] ?? 0) then $wire_data[$id].boxes_error=nil end
+  return true
 end
 fn wire_boxes_notice($id)
   $reason=($wire_data[$id] ?? {}).boxes_error
@@ -290,9 +296,8 @@ fn wire_apply_completed($d)
   if $answer.rc!=0 then wire_boxes_lost($job,$answer.body.message ?? "No reason given") end
   if $answer.rc==0 and $job.purpose!="settings" then
     $wire_data[$job.account]=$wire_data[$job.account] ?? {}
-    if $answer.body.mailboxes!=nil then
+    if $answer.body.mailboxes!=nil and wire_boxes_arrived($job) then
       $wire_data[$job.account].boxes=$answer.body.mailboxes
-      wire_boxes_arrived($job)
       if $job.account==$active then $boxes=$answer.body.mailboxes end
       $view=$wire_views[$job.account] ?? {};$view.unread=0
       for $mailbox_count in $answer.body.mailboxes $view.unread=$view.unread+$mailbox_count.unreadEmails end
