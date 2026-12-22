@@ -51,23 +51,34 @@ pub(crate) async fn verify_dkim<'a>(
 
 struct DkimKey {
     record: TxtRecord,
-    rsa_bits: Option<usize>,
+    rsa_allowed: bool,
 }
 
 impl DkimKey {
     fn from_answer(records: &[Vec<u8>]) -> Self {
         let record = DomainKey::parse_records(records);
-        let rsa_bits = if record.is_ok() {
-            records
+        let rsa_allowed = match &record {
+            Ok(_) => records
                 .iter()
                 .find(|txt| DomainKey::parse_records(std::slice::from_ref(*txt)).is_ok())
                 .and_then(|txt| rsa_key_bits(txt))
-        } else {
-            None
+                .is_some_and(|bits| bits >= 1024),
+            // mail-auth rejects duplicate tags before constructing a DomainKey.
+            Err(_) => !records.iter().any(|txt| {
+                key_tags(txt)
+                    .flatten()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case(b"p"))
+                    .nth(1)
+                    .is_some()
+                    && matches!(
+                        DomainKey::parse_records(std::slice::from_ref(txt)),
+                        Err(mail_auth::Error::Parse)
+                    )
+            }),
         };
         Self {
             record: record.into(),
-            rsa_bits,
+            rsa_allowed,
         }
     }
 }
@@ -102,17 +113,45 @@ async fn lookup_key(auth: &MessageAuthenticator, name: &str) -> DkimKey {
         }
         Err(error) => DkimKey {
             record: TxtRecord::Error(error),
-            rsa_bits: None,
+            rsa_allowed: true,
         },
     }
 }
 
+fn key_tags(record: &[u8]) -> impl Iterator<Item = Option<(&[u8], &[u8])>> {
+    record
+        .split(|&byte| byte == b';')
+        .filter(|tag| !tag.trim_ascii().is_empty())
+        .map(|tag| {
+            let equals = tag.iter().position(|&byte| byte == b'=')?;
+            Some((tag[..equals].trim_ascii(), &tag[equals + 1..]))
+        })
+}
+
 fn rsa_key_bits(record: &[u8]) -> Option<usize> {
-    let value = record.split(|&byte| byte == b';').find_map(|tag| {
-        let (name, value) = std::str::from_utf8(tag).ok()?.split_once('=')?;
-        name.trim().eq_ignore_ascii_case("p").then_some(value)
-    })?;
-    let encoded: Vec<_> = value.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    // Only measure an unambiguous RSA key in the record mail-auth parsed.
+    let mut public_key = None;
+    for tag in key_tags(record) {
+        let (name, value) = tag?;
+        if name.is_empty() || !name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') {
+            return None;
+        }
+        if name.eq_ignore_ascii_case(b"p") && public_key.replace(value).is_some() {
+            return None;
+        }
+        if name.eq_ignore_ascii_case(b"k")
+            && !value.trim_ascii().is_empty()
+            && !value.trim_ascii().eq_ignore_ascii_case(b"rsa")
+        {
+            return None;
+        }
+    }
+    let value = public_key?;
+    let encoded: Vec<_> = value
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
     let der = STANDARD
         .decode(&encoded)
         .or_else(|_| STANDARD_NO_PAD.decode(&encoded))
@@ -135,12 +174,7 @@ impl DkimKeys {
             Algorithm::RsaSha256 => {
                 let name = signature.domain_key();
                 match self.0.get(name.to_fqdn().as_ref()) {
-                    Some(key)
-                        if !matches!(key.record, TxtRecord::DomainKey(_))
-                            || key.rsa_bits.is_some_and(|bits| bits >= 1024) =>
-                    {
-                        Ok(())
-                    }
+                    Some(key) if key.rsa_allowed => Ok(()),
                     _ => Err(DkimError::UnsupportedKeyType),
                 }
             }
@@ -258,19 +292,45 @@ mod tests {
         assert_eq!(aggregate.signatures[1].result, DkimSignatureOutcome::Pass);
     }
 
-    #[test]
-    fn dkim_rsa_verification_rejects_a_key_below_the_floor() {
+    #[tokio::test]
+    async fn dkim_rsa_verification_rejects_a_key_below_the_floor() {
         // Public negative-test key from mail-auth 0.17.3 resources/dkim2/dns.json.
         let txt = b"v=DKIM1; k=rsa; p=MGgCYQC8oN38V2aIqYaPAi6GgoQakrsC/DwyBhPjv79wj3cLte/\
             E1xI77Yy9aAdHJQYeG24pbvBSpOIiapPjCmiG2GcpSVipheWacB52nJ9EK/Yhk3Jh1XLz+4HflAcWAuq1xHsCAwEAAQ==";
+        assert_eq!(rsa_key_bits(txt), Some(768));
         let key = DkimKey::from_answer(&[txt.to_vec(), RSA_TXT.to_vec()]);
-        assert_eq!(key.rsa_bits, Some(768));
+        assert_rsa_key_is_neutral(key).await;
+    }
+
+    #[tokio::test]
+    async fn dkim_rsa_verification_rejects_duplicate_public_key_tags() {
+        let (_, public_key) = std::str::from_utf8(RSA_TXT)
+            .unwrap()
+            .split_once("p=")
+            .unwrap();
+        let txt = [RSA_TXT, b"; P = ", public_key.as_bytes()].concat();
+        assert_eq!(rsa_key_bits(&txt), None);
+        assert_rsa_key_is_neutral(DkimKey::from_answer(&[txt])).await;
+    }
+
+    async fn assert_rsa_key_is_neutral(key: DkimKey) {
         let keys = DkimKeys([(KEY_NAME.into(), key)].into());
         let sha256 = include_str!("../tests/fixtures/ring-rsa-dkim.header").replace('\n', "\r\n");
         let raw = [sha256.as_bytes(), MESSAGE].concat();
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
         let mut parsed = AuthenticatedMessage::parse(&raw).unwrap();
         assert_eq!(parsed.dkim_signatures().len(), 1);
         keys.apply_policy(&mut parsed);
         assert!(parsed.dkim_signatures().is_empty());
+        let outputs = verify_dkim(&auth, &parsed, &keys).await;
+        let aggregate = map_dkim(&outputs, 10);
+        assert_eq!(aggregate.overall, DkimOutcome::None);
+        assert_eq!(aggregate.signatures.len(), 1);
+        assert_eq!(
+            aggregate.signatures[0].result,
+            DkimSignatureOutcome::Neutral
+        );
+        let ar = AuthenticationResults::new("mail.example.org").with_dkim_results(&outputs, "");
+        assert!(ar.to_string().contains("\r\n\tdkim=neutral"));
     }
 }

@@ -2386,15 +2386,26 @@ rule: [
                 rendered.ends_with(&format!(" policy.dmarc={policy_word}\r\n")),
                 "{rendered}"
             );
-            if header_word == "temperror" {
-                assert!(rendered.contains("temperror (dns error)"));
-            }
             assert_eq!(dmarc.report_record.policy_published, policy);
             assert_eq!(dmarc.report_record.policy_evaluated, policy);
             assert_eq!(dmarc.report_record.disposition, disposition);
 
             let mut verify =
                 synthesize_temperror_verify(host, ip, "sender@example.org", "example.org");
+            if header_word == "temperror" {
+                let upstream = AuthenticationResults::new(host)
+                    .with_dmarc_result(&output)
+                    .to_string();
+                let (_, upstream_dmarc) = upstream.split_once(";\r\n\tdmarc=").unwrap();
+                let (_, synthesized) = verify
+                    .authentication_results_header
+                    .rendered
+                    .split_once(";\r\n\tdmarc=")
+                    .unwrap();
+                let (synthesized_dmarc, _) = synthesized.split_once(";\r\n\tarc=").unwrap();
+                assert!(rendered.contains("temperror (dns error)"));
+                assert_eq!(synthesized_dmarc, upstream_dmarc);
+            }
             verify.dmarc = dmarc;
             verify.authentication_results_header.rendered = rendered;
             assert!(
@@ -2443,6 +2454,48 @@ rule: [
             assert_eq!(matched, [verdict]);
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn dmarc_evaluates_the_first_parsable_record() {
+        use super::*;
+        use mail_auth::{
+            AuthenticatedMessage, AuthenticationResults, DnsError, MessageAuthenticator,
+            Parameters, SpfOutput, TxtRecord, dmarc::DmarcRecord, dmarc::verify::DmarcParameters,
+            dns::TxtRecordParser,
+        };
+
+        let message =
+            AuthenticatedMessage::parse(b"From: sender@example.org\r\n\r\nhello\r\n").unwrap();
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let spf = SpfOutput::new("example.org".into()).with_result(mail_auth::SpfResult::Fail);
+        let record = DmarcRecord::parse_records(&[
+            b"v=DMARC1; p=invalid".to_vec(),
+            b"v=DMARC1; p=reject".to_vec(),
+            b"v=DMARC1; p=none".to_vec(),
+        ])
+        .unwrap();
+        let cache = crate::smtp::delivery::test_dns::OfflineDns {
+            records: [("_dmarc.example.org.".into(), TxtRecord::from(Ok(record)))].into(),
+            fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(
+                DnsError::InvalidRecordType,
+            ))),
+        };
+        let params = DmarcParameters::new(&message, &[], "example.org", &spf);
+        let output = auth
+            .verify_dmarc(Parameters::new(params).with_cache(&cache))
+            .await;
+        let (dmarc, rendered) = maild_auth::auth_results::with_dmarc_result(
+            AuthenticationResults::new("mail.example.org"),
+            &output,
+            "192.0.2.1".parse().unwrap(),
+        );
+        assert_eq!(dmarc.outcome.verdict(), "fail");
+        assert_eq!(dmarc.report_record.policy_published, DmarcPolicy::Reject);
+        assert_eq!(dmarc.report_record.policy_evaluated, DmarcPolicy::Reject);
+        assert_eq!(dmarc.report_record.disposition, DmarcDisposition::Reject);
+        assert!(rendered.contains("\r\n\tdmarc=fail "));
+        assert!(rendered.ends_with(" policy.dmarc=reject\r\n"));
     }
 
     #[tokio::test]

@@ -4,9 +4,9 @@
 
 - Treat DKIM `rsa-sha1` signatures as neutral. A message with only those
   signatures has a DKIM verdict of `none`.
-- Report the DMARC verdict in Authentication-Results, including `dmarc=fail`
-  when a policy applies and neither aligned mechanism passes. DMARC lookup
-  errors retain their own Authentication-Results words.
+- Align the Authentication-Results DMARC result word with maild's verdict,
+  including `dmarc=fail` when a policy applies and neither aligned mechanism
+  passes. DMARC lookup errors retain their own Authentication-Results words.
 
 - maild SMTP now defaults to loopback (127.0.0.1:2525); set `smtp_inbound` explicitly to listen on other interfaces.
 - Reject malformed JMAP `/set` arguments before any mutation stage. Enforce

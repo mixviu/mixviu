@@ -41,12 +41,35 @@ pub fn with_dmarc_result(
     };
     // Keep mail-auth's escaped properties and reason comment. Use the same
     // policy verdict as the other surfaces when a record was applied.
-    if let Some(start) = header
-        .rfind("\r\n\tdmarc=")
-        .map(|pos| pos + "\r\n\tdmarc=".len())
-        && let Some(len) = header[start..].find(' ')
-    {
-        header.replace_range(start..start + len, word);
-    }
+    rewrite_dmarc_word(&mut header, word);
     (dmarc, header)
+}
+
+fn rewrite_dmarc_word(header: &mut String, word: &str) {
+    let marker = "\r\n\tdmarc=";
+    let start = header.rfind(marker).expect("mail-auth wrote a DMARC clause") + marker.len();
+    let result = &header[start..];
+    let len = result
+        .find([' ', '\t', '\r', '\n', ';', '('])
+        .unwrap_or(result.len());
+    header.replace_range(start..start + len, word);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rewrite_dmarc_word;
+
+    #[test]
+    fn dmarc_word_is_rewritten_with_or_without_trailing_properties() {
+        let prefix = "Authentication-Results: mail.example.org;\r\n\tdmarc=";
+        for suffix in [
+            "",
+            "\r\n",
+            " header.from=example.org policy.dmarc=reject\r\n",
+        ] {
+            let mut header = format!("{prefix}none{suffix}");
+            rewrite_dmarc_word(&mut header, "fail");
+            assert_eq!(header, format!("{prefix}fail{suffix}"));
+        }
+    }
 }
