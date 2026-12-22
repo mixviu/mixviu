@@ -15,9 +15,10 @@ mod still;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-// The SVG crates call these through std. glibc 2.43 gave them new symbol
-// versions, so an av built there would not start on an older server. Defined
-// here, they are linked from libm instead of taken from glibc.
+// Dependencies call these two; this crate does not. glibc 2.43 gave them new
+// symbol versions, so an av built there would not start on an older server.
+// Defined here, they are linked from libm instead of taken from glibc.
+// Remove both once server binaries are built in a pinned Debian 13 image.
 #[unsafe(no_mangle)]
 extern "C" fn acosf(x: f32) -> f32 {
     libm::acosf(x)
