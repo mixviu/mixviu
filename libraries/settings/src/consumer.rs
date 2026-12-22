@@ -171,7 +171,7 @@ impl Consumer {
         }
         Ok(Self {
             owner: NEXT_CONSUMER
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .expect("settings consumer identities exhausted"),
             reducer: Reducer::new(binding.clone()),
             binding,

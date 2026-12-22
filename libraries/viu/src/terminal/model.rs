@@ -2757,7 +2757,7 @@ mod tests {
                     assert_eq!(before.fg, after.fg);
                     assert_eq!(before.bg, after.bg);
                 }
-                for pair in themed.cells[6..486].chunks_exact(2) {
+                for pair in themed.cells[6..486].as_chunks::<2>().0 {
                     assert_eq!(pair[0].fg, pair[1].fg);
                 }
                 assert!(design::contrast_ratio(ink.to_linear(), surface.to_linear()) >= 3.0);

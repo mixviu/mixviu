@@ -161,7 +161,7 @@ impl Rasters {
     }
     pub fn texture(&self, bytes: u64) -> Result<TextureLease, String> {
         self.textures
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes)
                     .filter(|next| *next <= RESIDENT_BYTES)
             })
@@ -216,7 +216,7 @@ impl Rasters {
                     .sum::<u64>()
             });
         self.used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes)
                     .filter(|next| *next <= RESIDENT_BYTES)
             })

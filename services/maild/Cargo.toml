@@ -90,3 +90,7 @@ rcgen.workspace = true
 
 [build-dependencies]
 buildinfo.workspace = true
+
+[lints.cargo]
+# Keep the locked dependency graph for the toolchain bump.
+unused_dependencies = "allow"

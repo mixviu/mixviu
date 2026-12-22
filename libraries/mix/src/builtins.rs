@@ -23848,7 +23848,7 @@ pub(crate) mod tcp_client {
 
         pub(super) fn try_acquire(&'static self) -> Option<TcpPermit> {
             self.live
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                     (n < self.max).then_some(n + 1)
                 })
                 .ok()
@@ -31519,8 +31519,7 @@ fn dkim_pem_encode(label: &str, der: &[u8]) -> String {
 fn dkim_base64_encode(bytes: &[u8]) -> String {
     const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let chunks = bytes.chunks_exact(3);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = bytes.as_chunks::<3>();
     for c in chunks {
         let n = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
         for shift in [18, 12, 6, 0] {

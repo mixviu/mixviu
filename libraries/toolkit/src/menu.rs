@@ -855,7 +855,7 @@ impl Nav {
             return;
         };
         let count = entries.len();
-        let from = self.highlight[self.depth].map_or(count.saturating_sub(1), |i| i);
+        let from = self.highlight[self.depth].unwrap_or(count.saturating_sub(1));
         let next = (1..=count).map(|n| (from + n) % count).find(|&i| {
             entries[i].row().is_some_and(|r| {
                 r.enabled
