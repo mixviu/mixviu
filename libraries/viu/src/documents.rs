@@ -17,7 +17,7 @@ use std::{
 };
 
 struct Document {
-    preview: Option<(u64, Arc<toolkit::markdown::Document>)>,
+    previews: [Option<(u64, Arc<toolkit::markdown::Document>)>; 2],
     diagnostics: editor_model::diag::Diagnostics,
     matches: Vec<std::ops::Range<usize>>,
     resyncs: u64,
@@ -340,6 +340,7 @@ impl Documents {
             return Ok(Value::Null);
         }
         if op == "preview" {
+            let readme_html = a["readme_html"] == true;
             let (text, generation) = {
                 let state = self.0.lock().map_err(|_| "document owner poisoned")?;
                 let doc = state.documents.get(key).ok_or("unknown document")?;
@@ -349,7 +350,8 @@ impl Documents {
                     .read(0..doc.mirror.text().len(), &mut text);
                 (text, doc.mirror.view_gen())
             };
-            let preview = Arc::new(toolkit::markdown::Document::parse(&text));
+            let options = toolkit::markdown::ParseOptions { readme_html };
+            let preview = Arc::new(toolkit::markdown::Document::parse_with_options(&text, options));
             let mut state = self.0.lock().map_err(|_| "document owner poisoned")?;
             let doc = state
                 .documents
@@ -358,7 +360,7 @@ impl Documents {
             if doc.mirror.view_gen() != generation {
                 return Err("document changed while parsing".into());
             }
-            doc.preview = Some((generation, preview));
+            doc.previews[usize::from(readme_html)] = Some((generation, preview));
             return Ok(json!({"view_gen":generation}));
         }
         let mut state = self.0.lock().map_err(|_| "document owner poisoned")?;
@@ -381,7 +383,7 @@ impl Documents {
             let (mirror, step) = Mirror::bootstrap(&open).map_err(|e| format!("{e:?}"))?;
             state.next += 1;
             let mut doc = Document {
-                preview: None,
+                previews: Default::default(),
                 diagnostics: Default::default(),
                 matches: Vec::new(),
                 resyncs: 0,
@@ -776,10 +778,11 @@ impl Documents {
         value: &Value,
     ) -> egui::Response {
         let key = value["document"].as_str();
+        let readme_html = widget.properties["readme_html"] == true;
         let preview = {
             let state = self.0.lock().unwrap();
             key.and_then(|key| state.documents.get(key)).and_then(|d| {
-                d.preview
+                d.previews[usize::from(readme_html)]
                     .as_ref()
                     .filter(|(generation, _)| *generation == d.mirror.view_gen())
                     .map(|(_, preview)| preview.clone())

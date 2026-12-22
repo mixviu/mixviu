@@ -24,7 +24,7 @@
 //! | rules | a `separator` hairline |
 //! | links | `hyperlink_color`, underlined; the address on hover |
 //! | images | never fetched: the alt text as a link to the image |
-//! | raw HTML | its source as literal text, never interpreted |
+//! | raw HTML | literal source by default, with an opt-in subset for README previews |
 //!
 //! Every run of text is one selectable label, so a person selects and
 //! copies across a paragraph (and, as far as egui allows, across labels).
@@ -37,12 +37,20 @@ mod detect;
 mod html;
 mod parse;
 mod preview;
+mod readme_html;
 mod view;
 
 pub use detect::looks_like_markdown;
 pub use html::export as export_html;
 pub use preview::Preview;
 pub use view::{first_heading_baseline, show};
+
+/// Options for parsing a Markdown document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParseOptions {
+    /// Translate a small set of README HTML tags to native Markdown elements.
+    pub readme_html: bool,
+}
 
 /// A parsed Markdown text: its blocks in order.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,6 +63,10 @@ impl Document {
     /// lists. Never fails: any text is some Markdown.
     pub fn parse(source: &str) -> Self {
         parse::parse(source)
+    }
+
+    pub fn parse_with_options(source: &str, options: ParseOptions) -> Self {
+        parse::parse_with_options(source, options)
     }
 }
 

@@ -20,13 +20,26 @@ use std::sync::Arc;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-use super::{Align, Block, Document, Inline, Item, Link, MAX_BYTES, MAX_DEPTH, MAX_NODES, Marks};
+use super::{Align, Block, Document, Inline, Item, Link, MAX_BYTES, MAX_DEPTH, MAX_NODES, Marks, ParseOptions};
 
 pub fn parse(source: &str) -> Document {
+    parse_with_options(source, ParseOptions::default())
+}
+
+pub fn parse_with_options(source: &str, parse_options: ParseOptions) -> Document {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let parser = Parser::new_ext(source, options);
+    if parse_options.readme_html {
+        read(super::readme_html::Events::new(source, parser))
+    } else {
+        read(parser)
+    }
+}
+
+fn read<'a>(events: impl Iterator<Item = Event<'a>>) -> Document {
     let mut reader = Reader {
-        events: Parser::new_ext(source, options).peekable(),
+        events: events.peekable(),
         tasks: Vec::new(),
         depth: 0,
         nodes: 0,
@@ -56,8 +69,8 @@ fn newline(text: &mut String) {
     }
 }
 
-struct Reader<'a> {
-    events: Peekable<Parser<'a>>,
+struct Reader<I: Iterator> {
+    events: Peekable<I>,
     /// The task box of each list item being read, innermost last: a task
     /// marker belongs to the innermost item.
     tasks: Vec<Option<bool>>,
@@ -105,7 +118,7 @@ fn inline_end(tag: &TagEnd) -> bool {
 
 /// Whether `event` continues an inline run (`open` inline elements are
 /// still waiting for their ends).
-fn is_inline(event: &Event<'_>, open: bool) -> bool {
+pub(super) fn is_inline(event: &Event<'_>, open: bool) -> bool {
     match event {
         Event::Text(_)
         | Event::Code(_)
@@ -121,7 +134,7 @@ fn is_inline(event: &Event<'_>, open: bool) -> bool {
     }
 }
 
-impl Reader<'_> {
+impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
     /// Take `nodes` blocks or spans and `bytes` bytes from the budgets;
     /// false (and nothing taken) once either would be spent.
     fn admit(&mut self, nodes: usize, bytes: usize) -> bool {

@@ -6,6 +6,9 @@ $text_pane=require("../../libraries/viu/mix/text-pane.mix")
 $pane=$text_pane.profile()
 $mode=require("../../libraries/viu/mix/app-mode.mix")
 $session=require("session.mix")
+fn preview_options()
+  return {readme_html:true}
+end
 fn current($s)
   if len($s.tabs)==0 then raise("EMPTY","Open a document first") end
   return $s.tabs[$s.active]
@@ -198,7 +201,7 @@ fn refresh_tabs($s)
     end
     if $t.phase=="live" and $t.language=="markdown" and ($s.previews[$t.document] ?? "source")!="source" and $s.preview_requested[$t.document]!=$t.view_gen then
       $s.preview_requested[$t.document]=$t.view_gen
-      $s=queue_job($s,"preview",{document:$t.document})
+      $s=queue_job($s,"preview",merge({document:$t.document},preview_options()))
     end
     if $s.restore[$t.document]!=nil and $t.phase=="live" then
       $v=viu_document("restore-view",$t.document,$s.restore[$t.document]);$s.restore=delete($s.restore,$t.document)
@@ -312,7 +315,7 @@ fn publish_ced($s)
   $model.shortcuts=[];$model.on_shortcut="ced.key"
   $preview=if $has and $t.language=="markdown" then $s.previews[$t.document] ?? "source" else "source" end
   $model.preview_mode=$preview
-  $model.preview={id:"preview",kind:"markdown",label:"Markdown preview",initial:"",properties:$editor.properties}
+  $model.preview={id:"preview",kind:"markdown",label:"Markdown preview",initial:"",properties:merge($editor.properties,preview_options())}
   $model.values.preview=if $has then {document:$t.document} else "" end
   for $action in $ced_actions.action_rows($s)
     if not contains(["edit.cut","edit.copy","edit.paste"],$action.id) or len($s.keys[$action.id] ?? [])>0 then

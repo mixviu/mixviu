@@ -1,0 +1,657 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+//! Translate the README subset to events understood by the Markdown reader.
+//! CommonMark still owns the document boundaries and protects code spans and
+//! fences. Each raw block or inline run is translated only after validation.
+
+use std::{collections::VecDeque, iter::Peekable, ops::Range};
+
+use pulldown_cmark::{CowStr, Event, HeadingLevel, LinkType, OffsetIter, Parser, Tag, TagEnd};
+
+use super::{MAX_BYTES, MAX_DEPTH, MAX_NODES, parse::is_inline};
+
+pub(super) struct Events<'a> {
+    source: &'a str,
+    markdown: Peekable<OffsetIter<'a>>,
+    ready: VecDeque<Event<'a>>,
+    skip_inline: bool,
+}
+
+impl<'a> Events<'a> {
+    pub(super) fn new(source: &'a str, parser: Parser<'a>) -> Self {
+        Self {
+            source,
+            markdown: parser.into_offset_iter().peekable(),
+            ready: VecDeque::new(),
+            skip_inline: false,
+        }
+    }
+
+    fn html_block(&mut self) {
+        let mut raw = String::new();
+        for (event, _) in self.markdown.by_ref() {
+            match event {
+                Event::Html(text) => raw.push_str(&text),
+                Event::End(TagEnd::HtmlBlock) => break,
+                _ => {}
+            }
+        }
+        if let Some(translated) = block_events(&raw) {
+            self.ready.extend(translated);
+        } else {
+            self.ready.extend([
+                Event::Start(Tag::HtmlBlock),
+                Event::Html(raw.into()),
+                Event::End(TagEnd::HtmlBlock),
+            ]);
+        }
+    }
+
+    fn inline_run(&mut self, first: (Event<'a>, Range<usize>)) {
+        let start = first.1.start;
+        let mut original = vec![first];
+        while let Some((event, range)) = self.markdown.peek() {
+            if !is_inline(event, true) {
+                break;
+            }
+            if original.len() >= MAX_NODES || range.end.saturating_sub(start) > MAX_BYTES {
+                self.skip_inline = true;
+                break;
+            }
+            original.extend(self.markdown.next());
+        }
+        if !self.skip_inline
+            && let Some(translated) = inline_events(self.source, &original)
+        {
+            self.ready.extend(translated);
+        } else {
+            self.ready.extend(original.into_iter().map(|(event, _)| event));
+        }
+    }
+}
+
+impl<'a> Iterator for Events<'a> {
+    type Item = Event<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(event) = self.ready.pop_front() {
+                return Some(event);
+            }
+            let (event, range) = self.markdown.next()?;
+            if !is_inline(&event, true) {
+                self.skip_inline = false;
+            }
+            match event {
+                Event::Start(Tag::HtmlBlock) => self.html_block(),
+                Event::InlineHtml(_) if !self.skip_inline => self.inline_run((event, range)),
+                _ => return Some(event),
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Strong,
+    Emphasis,
+    Strike,
+    Code,
+    Link,
+    Image,
+    Break,
+    Heading(HeadingLevel),
+    Rule,
+    Transparent,
+    Source,
+    Unknown,
+}
+
+impl Kind {
+    fn of(name: &str) -> Self {
+        use HeadingLevel::*;
+        match name {
+            "b" | "strong" => Self::Strong,
+            "i" | "em" => Self::Emphasis,
+            "s" | "del" => Self::Strike,
+            "code" | "kbd" => Self::Code,
+            "a" => Self::Link,
+            "img" => Self::Image,
+            "br" => Self::Break,
+            "h1" => Self::Heading(H1),
+            "h2" => Self::Heading(H2),
+            "h3" => Self::Heading(H3),
+            "h4" => Self::Heading(H4),
+            "h5" => Self::Heading(H5),
+            "h6" => Self::Heading(H6),
+            "hr" => Self::Rule,
+            "p" | "div" | "center" | "span" | "sub" | "sup" | "small" | "details" | "summary"
+            | "picture" => Self::Transparent,
+            "source" => Self::Source,
+            _ => Self::Unknown,
+        }
+    }
+
+    fn is_void(self) -> bool {
+        matches!(self, Self::Image | Self::Break | Self::Rule | Self::Source)
+    }
+
+    fn is_transparent(self) -> bool {
+        matches!(self, Self::Transparent | Self::Source)
+    }
+
+    fn end(self) -> Option<Event<'static>> {
+        let end = match self {
+            Self::Strong => TagEnd::Strong,
+            Self::Emphasis => TagEnd::Emphasis,
+            Self::Strike => TagEnd::Strikethrough,
+            Self::Link => TagEnd::Link,
+            Self::Heading(level) => TagEnd::Heading(level),
+            _ => return None,
+        };
+        Some(Event::End(end))
+    }
+}
+
+struct Element<'a> {
+    name: &'a str,
+    kind: Kind,
+    closing: bool,
+    self_closing: bool,
+    target: Option<&'a str>,
+    alt: Option<&'a str>,
+}
+
+impl Element<'_> {
+    fn emit(&self, events: &mut Vec<Event<'_>>) -> Option<()> {
+        let tag = match self.kind {
+            Kind::Strong => Tag::Strong,
+            Kind::Emphasis => Tag::Emphasis,
+            Kind::Strike => Tag::Strikethrough,
+            Kind::Link => Tag::Link {
+                link_type: LinkType::Inline,
+                dest_url: owned(self.target?),
+                title: "".into(),
+                id: "".into(),
+            },
+            Kind::Image => {
+                events.extend([
+                    Event::Start(Tag::Image {
+                        link_type: LinkType::Inline,
+                        dest_url: owned(self.target?),
+                        title: "".into(),
+                        id: "".into(),
+                    }),
+                    Event::Text(owned(self.alt?)),
+                    Event::End(TagEnd::Image),
+                ]);
+                return Some(());
+            }
+            Kind::Heading(level) => Tag::Heading {
+                level,
+                id: None,
+                classes: Vec::new(),
+                attrs: Vec::new(),
+            },
+            Kind::Break => {
+                events.push(Event::HardBreak);
+                return Some(());
+            }
+            Kind::Rule => {
+                events.push(Event::Rule);
+                return Some(());
+            }
+            _ => return Some(()),
+        };
+        events.push(Event::Start(tag));
+        Some(())
+    }
+}
+
+fn owned(text: &str) -> CowStr<'static> {
+    text.to_owned().into()
+}
+
+enum Token<'a> {
+    Comment,
+    Element(Element<'a>),
+}
+
+fn whitespace(c: char) -> bool {
+    c.is_ascii_whitespace()
+}
+
+/// Read one complete token at `<`, leaving its suffix untouched. Quotes own
+/// their contents, including angle brackets. Reject anything incomplete.
+fn token(raw: &str) -> Option<(Token<'_>, &str)> {
+    let mut rest = raw.strip_prefix('<')?;
+    if let Some(comment) = rest.strip_prefix("!--") {
+        let tail = comment
+            .strip_prefix('>')
+            .or_else(|| comment.strip_prefix("->"))
+            .or_else(|| comment.split_once("-->").map(|(_, tail)| tail))?;
+        return Some((Token::Comment, tail));
+    }
+    let closing = rest.starts_with('/');
+    if closing {
+        rest = &rest[1..];
+    }
+    if !rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let name_len = rest
+        .bytes()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == b'-')
+        .count();
+    let (name, mut rest) = rest.split_at(name_len);
+    let mut element = Element {
+        name,
+        kind: Kind::of(name),
+        closing,
+        self_closing: false,
+        target: None,
+        alt: None,
+    };
+    loop {
+        let next = rest.trim_start_matches(whitespace);
+        if let Some(tail) = next.strip_prefix('>') {
+            return Some((Token::Element(element), tail));
+        }
+        if !closing && let Some(tail) = next.strip_prefix("/>") {
+            element.self_closing = true;
+            return Some((Token::Element(element), tail));
+        }
+        if closing || next.len() == rest.len() {
+            return None;
+        }
+        let (attribute, value, tail) = attribute(next)?;
+        match (element.kind, attribute) {
+            (Kind::Link, "href") | (Kind::Image, "src") => {
+                element.target = element.target.or(value);
+            }
+            (Kind::Image, "alt") => element.alt = element.alt.or(value),
+            _ => {}
+        }
+        rest = tail;
+    }
+}
+
+fn attribute(raw: &str) -> Option<(&str, Option<&str>, &str)> {
+    if !raw.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | ':')) {
+        return None;
+    }
+    let len = raw
+        .bytes()
+        .take_while(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(c))
+        .count();
+    let (name, tail) = raw.split_at(len);
+    let Some(value) = tail.trim_start_matches(whitespace).strip_prefix('=') else {
+        return Some((name, None, tail));
+    };
+    let value = value.trim_start_matches(whitespace);
+    if let Some(quote @ ('\'' | '"')) = value.chars().next() {
+        let (value, tail) = value[1..].split_once(quote)?;
+        return Some((name, Some(value), tail));
+    }
+    let len = value
+        .bytes()
+        .take_while(|c| !c.is_ascii_whitespace() && !b"\"'`=<>".contains(c))
+        .count();
+    (len > 0).then(|| (name, Some(&value[..len]), &value[len..]))
+}
+
+fn inline_events<'a>(
+    source: &'a str,
+    original: &[(Event<'a>, Range<usize>)],
+) -> Option<Vec<Event<'a>>> {
+    let mut events = Vec::new();
+    let mut open = Vec::new();
+    let mut markdown_depth = 0usize;
+    let mut code = None;
+    for (event, range) in original {
+        if let Some((name, start)) = code {
+            if let Event::InlineHtml(raw) = event
+                && let Some((Token::Element(tag), "")) = token(raw)
+                && tag.closing && tag.name == name
+            {
+                events.push(Event::Code(code_text(&source[start..range.start])));
+                code = None;
+            }
+            continue;
+        }
+        if let Event::InlineHtml(raw) = event {
+            let (token, "") = token(&source[range.clone()])? else {
+                return None;
+            };
+            let Token::Element(tag) = token else { continue };
+            match tag.kind {
+                Kind::Unknown => {
+                    if matches!(tag.name.to_ascii_lowercase().as_str(), "script" | "style" | "table" | "ul" | "ol" | "li") {
+                        return None;
+                    }
+                    events.push(event.clone());
+                }
+                Kind::Heading(_) | Kind::Rule => return None,
+                kind if tag.closing => {
+                    if open.pop() != Some((tag.name, markdown_depth)) {
+                        return None;
+                    }
+                    events.extend(kind.end());
+                }
+                kind if kind.is_void() => tag.emit(&mut events)?,
+                _ if tag.self_closing || open.len() >= MAX_DEPTH => return None,
+                Kind::Code => code = Some((tag.name, range.end)),
+                _ => {
+                    tag.emit(&mut events)?;
+                    open.push((tag.name, markdown_depth));
+                }
+            }
+        } else {
+            match event {
+                Event::Start(_) => markdown_depth += 1,
+                Event::End(_) => {
+                    if open.last().is_some_and(|(_, depth)| *depth >= markdown_depth) {
+                        return None;
+                    }
+                    markdown_depth = markdown_depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+            events.push(event.clone());
+        }
+    }
+    (open.is_empty() && code.is_none()).then_some(events)
+}
+
+fn code_text(raw: &str) -> CowStr<'static> {
+    let text = raw.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    if text.starts_with(' ') && text.ends_with(' ') && !text.bytes().all(|c| c == b' ') {
+        return owned(&text[1..text.len() - 1]);
+    }
+    text.into()
+}
+
+#[derive(Default)]
+struct BlockEvents<'a> {
+    events: Vec<Event<'a>>,
+    paragraph: bool,
+    heading: bool,
+    text_seen: bool,
+    soft_break: bool,
+}
+
+impl BlockEvents<'_> {
+    fn inline(&mut self) {
+        if !self.paragraph && !self.heading {
+            self.events.push(Event::Start(Tag::Paragraph));
+            self.paragraph = true;
+        }
+        if self.soft_break && self.text_seen {
+            self.events.push(Event::SoftBreak);
+        }
+        self.soft_break = false;
+    }
+
+    fn text(&mut self, text: &str) {
+        for (line, text) in text.split('\n').enumerate() {
+            if line > 0 {
+                self.soft_break = true;
+            }
+            let mut text = text.trim_end_matches('\r');
+            if self.soft_break || !self.text_seen {
+                text = text.trim_start_matches(whitespace);
+            }
+            if !text.is_empty() {
+                self.inline();
+                self.events.push(Event::Text(owned(text)));
+                self.text_seen = true;
+            }
+        }
+    }
+
+    fn end_paragraph(&mut self) {
+        if self.paragraph {
+            self.events.push(Event::End(TagEnd::Paragraph));
+            self.paragraph = false;
+        }
+        self.text_seen = false;
+        self.soft_break = false;
+    }
+}
+
+fn block_events(mut raw: &str) -> Option<Vec<Event<'static>>> {
+    if raw.len() > MAX_BYTES {
+        return None;
+    }
+    let mut out = BlockEvents::default();
+    let mut open = Vec::new();
+    let mut transparent_only = true;
+    let mut unmatched_close = false;
+    while !raw.is_empty() {
+        if out.events.len() >= MAX_NODES {
+            return None;
+        }
+        let text_len = raw.find('<').unwrap_or(raw.len());
+        let (text, rest) = raw.split_at(text_len);
+        transparent_only &= text.trim().is_empty();
+        out.text(text);
+        if rest.is_empty() {
+            break;
+        }
+        let (token, tail) = token(rest)?;
+        raw = tail;
+        let Token::Element(tag) = token else { continue };
+        let kind = tag.kind;
+        transparent_only &= kind.is_transparent();
+        if kind == Kind::Unknown || (tag.closing && kind.is_void()) {
+            return None;
+        }
+        if tag.closing {
+            match open.pop() {
+                Some((name, _)) if name == tag.name => {}
+                None if kind.is_transparent() => unmatched_close = true,
+                _ => return None,
+            }
+            out.events.extend(kind.end());
+            if matches!(kind, Kind::Heading(_)) {
+                out.heading = false;
+                out.end_paragraph();
+            }
+        } else if matches!(kind, Kind::Rule | Kind::Heading(_)) {
+            if open.iter().any(|(_, kind): &(_, Kind)| !kind.is_transparent()) {
+                return None;
+            }
+            out.end_paragraph();
+            tag.emit(&mut out.events)?;
+            if matches!(kind, Kind::Heading(_)) {
+                if tag.self_closing || open.len() >= MAX_DEPTH {
+                    return None;
+                }
+                out.heading = true;
+                open.push((tag.name, kind));
+            }
+        } else if kind == Kind::Code {
+            if tag.self_closing || open.len() >= MAX_DEPTH {
+                return None;
+            }
+            let close = if tag.name == "code" { "</code>" } else { "</kbd>" };
+            let (text, tail) = raw.split_once(close)?;
+            raw = tail;
+            out.inline();
+            out.events.push(Event::Code(code_text(text)));
+            out.text_seen = true;
+        } else {
+            if !kind.is_transparent() {
+                out.inline();
+                tag.emit(&mut out.events)?;
+                out.text_seen |= kind == Kind::Image;
+            }
+            if !kind.is_void() {
+                if tag.self_closing || open.len() >= MAX_DEPTH {
+                    return None;
+                }
+                open.push((tag.name, kind));
+            }
+        }
+    }
+    if transparent_only {
+        return Some(Vec::new());
+    }
+    if !open.is_empty() || unmatched_close {
+        return None;
+    }
+    out.end_paragraph();
+    Some(out.events)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::markdown::{Block, Document, ParseOptions, openable};
+
+    fn readme(source: &str) -> Document {
+        Document::parse_with_options(source, ParseOptions { readme_html: true })
+    }
+
+    #[test]
+    fn each_tag_has_the_same_document_as_its_markdown_equivalent() {
+        for (html, markdown) in [
+            ("<b>x</b>", "**x**"),
+            ("<strong>x</strong>", "**x**"),
+            ("<i>x</i>", "*x*"),
+            ("<em>x</em>", "*x*"),
+            ("<s>x</s>", "~~x~~"),
+            ("<del>x</del>", "~~x~~"),
+            ("<code>**x**</code>", "`**x**`"),
+            ("<kbd>x</kbd>", "`x`"),
+            ("x<br>y", "x  \ny"),
+            ("<a href='https://example.invalid'>x</a>", "[x](https://example.invalid)"),
+            ("<img src=/logo.png alt=Logo>", "![Logo](/logo.png)"),
+            ("<hr />", "---"),
+            ("<picture><source srcset='/large.png'><img src='/logo.png' alt='Logo'></picture>", "![Logo](/logo.png)"),
+            ("<p align='center'>x</p>", "x"),
+            ("<div>x</div>", "x"),
+            ("<center>x</center>", "x"),
+            ("<span>x</span>", "x"),
+            ("<sub>x</sub>", "x"),
+            ("<sup>x</sup>", "x"),
+            ("<small>x</small>", "x"),
+            ("<details>x</details>", "x"),
+            ("<summary>x</summary>", "x"),
+            ("<p align='center'>\n\nx\n\n</p>", "x"),
+            ("<p><b>x</b> <em>y</em><br>z</p>", "**x** *y*  \nz"),
+            ("**a <i>b</i> c**", "**a *b* c**"),
+        ] {
+            assert_eq!(readme(html), Document::parse(markdown), "{html}");
+        }
+        for level in 1..=6 {
+            let html = format!("<h{level} align='center'>Title</h{level}>");
+            let markdown = format!("{} Title", "#".repeat(level));
+            assert_eq!(readme(&html), Document::parse(&markdown), "{html}");
+        }
+    }
+
+    #[test]
+    fn github_readme_header() {
+        let fixture = concat!(
+            "<p align=\"center\">\n",
+            "  <img src=\"logo.svg\" alt=\"Pine\" width=\"120\">\n",
+            "</p>\n",
+            "<h1 align=\"center\">Pine</h1>\n\n",
+            "<p align=\"center\">\n",
+            "  <a href=\"https://example.invalid/checks\"><img src=\"checks.svg\" alt=\"Checks\"></a>\n",
+            "  <a href=\"https://example.invalid/docs\"><img src=\"docs.svg\" alt=\"Docs\"></a><br>Project notes\n",
+            "</p>\n",
+        );
+        assert_eq!(
+            readme(fixture),
+            Document::parse("![Pine](logo.svg)\n\n# Pine\n\n[![Checks](checks.svg)](https://example.invalid/checks) [![Docs](docs.svg)](https://example.invalid/docs)  \nProject notes")
+        );
+    }
+
+    #[test]
+    fn unbalanced_prose_and_malformed_blocks_stay_literal() {
+        for source in [
+            "Types Vec<String>, Vec<S>, Box<B> and fn f<s>() all remain.",
+            "a <b>bold <i>italic</b> tail</i>",
+            "a <b>first\n\nsecond</b>",
+            "<div><b>wrong</div></b>",
+            "<p>unclosed",
+            "<div><img src='logo.svg' alt=\"no closing quote></div>",
+            "a <img src='logo.svg' alt=\"no closing quote>",
+            "<div><script><b>source</b></script></div>",
+            "<style>p { color: red }</style>",
+            "<table><tr><td>source</td></tr></table>",
+            "<ul><li>source</li></ul>",
+            "<widget>source</widget>",
+            "<H1>source</H1>",
+        ] {
+            assert_eq!(readme(source), Document::parse(source), "{source}");
+        }
+    }
+
+    #[test]
+    fn quoted_angles_are_attribute_text() {
+        for (alt, markdown) in [
+            ("</p><script>", r"![\</p>\<script>](logo.svg)"),
+            ("big > small", "![big > small](logo.svg)"),
+        ] {
+            let img = format!(r#"<img src="logo.svg" alt="{alt}">"#);
+            assert_eq!(readme(&format!("<p>{img}</p>")), Document::parse(markdown));
+            assert_eq!(readme(&format!("x {img}")), Document::parse(&format!("x {markdown}")));
+        }
+    }
+
+    #[test]
+    fn only_complete_comments_are_dropped() {
+        for (source, markdown) in [
+            ("a<!--hidden-->b", "ab"),
+            ("a<!-->b", "ab"),
+            ("<!-->\nvisible", "visible"),
+            ("<!-- hidden -->\n\nvisible", "visible"),
+            ("<p>a<!-- hidden -->b</p>", "ab"),
+        ] {
+            assert_eq!(readme(source), Document::parse(markdown), "{source}");
+        }
+        for source in ["a <!-- never closes", "<!-- never closes\n\nkeep <b>all</b> of this"] {
+            assert_eq!(readme(source), Document::parse(source), "{source}");
+        }
+    }
+
+    #[test]
+    fn urls_keep_their_values_and_use_the_existing_open_policy() {
+        for url in ["javascript:alert(1)", "data:text/html,x", "file:///home/user/a"] {
+            let doc = readme(&format!("<p><a href='{url}'>x</a></p>"));
+            let Block::Paragraph(text) = &doc.blocks[0] else { panic!("{doc:?}") };
+            let link = text.spans[0].link.as_ref().unwrap();
+            assert_eq!(&*link.url, url);
+            assert!(!openable(&link.url));
+        }
+    }
+
+    #[test]
+    fn markdown_code_keeps_html_as_text() {
+        let source = "`<b>x</b>`\n\n```html\n<h1>Title</h1>\n<!-- example -->\n```";
+        assert_eq!(readme(source), Document::parse(source));
+    }
+
+    #[test]
+    fn hostile_angles_and_deep_tags_stay_literal_within_budgets() {
+        for source in [
+            "<b>".repeat(100_000) + "x" + &"</b>".repeat(100_000),
+            "<".repeat(1024 * 1024),
+        ] {
+            let started = Instant::now();
+            let doc = readme(&source);
+            let elapsed = started.elapsed();
+            eprintln!("{} bytes in {elapsed:?}", source.len());
+            assert!(elapsed < Duration::from_millis(700), "{elapsed:?}");
+            let [Block::Paragraph(text)] = doc.blocks.as_slice() else { panic!("expected one paragraph") };
+            assert!(text.spans.len() < MAX_NODES);
+            assert_eq!(text.text(), source);
+            assert!(source.len() < MAX_BYTES);
+        }
+    }
+}
