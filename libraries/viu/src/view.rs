@@ -1447,7 +1447,7 @@ impl SceneView {
                     }
                     "text" => {
 
-                        let colour=color(text(node,"color")).or_else(||text(node,"color").starts_with("panel.").then(||crate::appearance::colour(ui.ctx(),text(node,"color"))).flatten()).or_else(||text(node,"color").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
+                        let colour=node_colour(ui.ctx(),node).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
                         let number = rendered_number(ui, node, &mut self.numbers);
                         let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.);
                         let wrapped=node.ports.get("wrap")==Some(&Value::Bool(true));
@@ -3686,6 +3686,19 @@ fn num(node: &Node, port: &str) -> Option<f32> {
         }
     })
 }
+/// The `color` port of a text or symbolic icon: hex, `panel.*` or `design.*`.
+/// `None` when it is missing or unknown, so the painter keeps its own ink.
+fn node_colour(ctx: &egui::Context, node: &Node) -> Option<Color32> {
+    let name = text(node, "color");
+    color(name).or_else(|| {
+        let role = if name.starts_with("panel.") {
+            name
+        } else {
+            name.strip_prefix("design.")?
+        };
+        crate::appearance::colour(ctx, role)
+    })
+}
 fn color(s: &str) -> Option<Color32> {
     let s = s.strip_prefix('#')?;
     if !s.is_ascii() || (s.len() != 6 && s.len() != 8) {
@@ -4547,6 +4560,9 @@ mod binding_tests;
 #[cfg(test)]
 #[path = "view_list_scroll_tests.rs"]
 mod list_scroll_tests;
+#[cfg(test)]
+#[path = "view_icon_colour_tests.rs"]
+mod icon_colour_tests;
 fn image_extent(node: &Node) -> egui::Vec2 {
     // Share the image painter's sizing contract with intrinsic layout.
     let default = if text(node, "src").starts_with("raster:") {
