@@ -915,7 +915,11 @@ fn run_this_mix(name: &str, args: &[String]) -> i32 {
             return 1;
         }
     };
-    match std::process::Command::new(exe).arg(name).args(args).status() {
+    match std::process::Command::new(exe)
+        .arg(name)
+        .args(args)
+        .status()
+    {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
             eprintln!("mix {name}: {error}");
