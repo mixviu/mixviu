@@ -16,6 +16,13 @@ expect($broken.status == "fail", "an unrelated Cargo error must fail")
 $present = $noded.discovery({ok: true, stdout: $noded.test_name .. ": test\n\n1 test, 0 benchmarks\n"})
 expect($present.status == "present", "the named ignored test must run")
 
+-- The listing names the test, so only the timeout or the truncation can fail it.
+for $cut in ["timed_out", "stdout_truncated"]
+  $r = {ok: true, stdout: $noded.test_name .. ": test\n\n1 test, 0 benchmarks\n"}
+  $r[$cut] = true
+  expect($noded.discovery($r).status == "fail", $cut .. " must fail even when the test is listed")
+end
+
 $marker = "operator refusal proven with a second kernel UID in both postures\n"
 $summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out\n"
 expect($noded.proven({ok: true, stdout: $marker .. $summary}), "one pass with the marker must prove the run")
