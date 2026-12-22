@@ -366,7 +366,9 @@ pub(super) fn caller(
             .map_or_else(|| INVALID_ACCOUNT.into(), |a| format!("{}@{node}", a.account.name)),
         "assurance": assurance,
         "agent": assertion.filter(|a| a.agent == AgentMarker::Agent).map(|a| {
-            let identity = agent_service.unwrap_or(&a.account.name);
+            let identity = agent_service
+                .filter(|service| super::valid_service_name(service))
+                .unwrap_or(&a.account.name);
             registry.caller_handle("agent", node, identity)
         }),
         "session": assertion.and_then(|a| a.session.as_ref()).map(|session| {
