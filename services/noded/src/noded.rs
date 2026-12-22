@@ -673,7 +673,7 @@ struct GatedSession {
     /// The cryptographically-proven member name established at admission — the
     /// key re-checked against the new inventory snapshot on reload.
     claimed_source_node: String,
-    delivery_identity: bool,
+    delivery_identity: Arc<AtomicBool>,
     /// The peer's source address, for the §17 `admission.refused{reload:true}`
     /// correlator on teardown (the watcher has no per-session socket).
     source_ip: String,
@@ -696,13 +696,25 @@ struct SessionAdmission {
     /// `Some(claimed_source_node)` iff the most recent admit response verified
     /// would-admit; `None` otherwise (no/bad/mismatched proof).
     admitted_node: Option<String>,
-    delivery_identity: bool,
+    /// Shared with the link census so it reads the same flag as ingress.
+    delivery_identity: Arc<AtomicBool>,
     /// The §17 detail of the most recent would-refuse response, so the gate can
     /// refuse with the real reason (e.g. `bad-credential-signature`) not a
     /// blanket `no-proof`.
     last_detail: Option<&'static str>,
     /// Whether ANY admit response was processed on this socket.
     response_seen: bool,
+}
+
+impl From<&bus::native_session::MeshAdmission> for SessionAdmission {
+    fn from(admission: &bus::native_session::MeshAdmission) -> Self {
+        Self {
+            admitted_node: admission.admitted_node.clone(),
+            delivery_identity: Arc::new(AtomicBool::new(admission.delivery_identity)),
+            last_detail: admission.last_detail,
+            response_seen: admission.response_seen,
+        }
+    }
 }
 
 impl SessionAdmission {
@@ -715,11 +727,12 @@ impl SessionAdmission {
         match outcome {
             AdmitOutcome::Admit(node, _, delivery_identity) => {
                 self.admitted_node = Some(node);
-                self.delivery_identity = delivery_identity;
+                self.delivery_identity
+                    .store(delivery_identity, Ordering::Relaxed);
             }
             AdmitOutcome::Refuse(detail) => {
                 self.admitted_node = None;
-                self.delivery_identity = false;
+                self.delivery_identity.store(false, Ordering::Relaxed);
                 self.last_detail = Some(detail);
             }
         }
@@ -2336,7 +2349,9 @@ async fn process_admit_response(
                 proof.claimed_source_node,
                 identity,
                 state.remote_identity_mode != AdmissionMode::Off
-                    && body[DELIVERY_IDENTITY_ADVERTISEMENT].as_u64()
+                    && body
+                        .get(DELIVERY_IDENTITY_ADVERTISEMENT)
+                        .and_then(serde_json::Value::as_u64)
                         == Some(u64::from(DELIVERY_IDENTITY_VERSION)),
             ),
             None => AdmitOutcome::Refuse("no-current-d2-credential"),
@@ -2729,7 +2744,7 @@ async fn track_mesh_session(
             transport: state.peer_context.transport.clone(),
             identity: state.peer_context.identity.clone(),
             claimed_source_node: node.to_owned(),
-            delivery_identity: state.session_admission.delivery_identity,
+            delivery_identity: state.session_admission.delivery_identity.clone(),
             source_ip: address.to_owned(),
             tx: tx.clone(),
             close: close.clone(),
@@ -2955,7 +2970,7 @@ fn reverse_identity_answer(
     }
     // The admitted peer owns the reverse challenge and verifies its epoch.
     // Keep verifier/mesh binding in the shared signer, accepting publish skew.
-    let wire = mesh::build_bound_admit_response(
+    let (wire, _) = mesh::build_bound_admit_response(
         message,
         &state.node_name,
         &state.d2_seed,
@@ -2967,6 +2982,7 @@ fn reverse_identity_answer(
             .as_ref()
             .map(|p| &p.binding)
             .unwrap_or(&[0; 32]),
+        false,
     )?;
     let mut response = bus::parse(&wire).ok()?;
     response.set("command", "noded.identity.response");
@@ -3101,12 +3117,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
     // SPEC 13 §9a (2-c-2b) — the per-session admission record, folded from each
     // admit response and consulted by the register-time enforce gate below.
     state.session_admission = match &transport {
-        TransportIdentity::Mesh { admission, .. } => SessionAdmission {
-            admitted_node: admission.admitted_node.clone(),
-            delivery_identity: false,
-            last_detail: admission.last_detail,
-            response_seen: admission.response_seen,
-        },
+        TransportIdentity::Mesh { admission, .. } => SessionAdmission::from(admission),
         _ => SessionAdmission::default(),
     };
 
@@ -3227,7 +3238,12 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             && bus_msg.message_type() != Some("response")
         {
             match state.peer_context.mesh_peer() {
-                Some((peer, _)) if state.session_admission.delivery_identity => {
+                Some((peer, _))
+                    if state
+                        .session_admission
+                        .delivery_identity
+                        .load(Ordering::Relaxed) =>
+                {
                     OriginAssertion::take(&mut bus_msg, &text, peer)
                 }
                 Some((peer, _))
@@ -3503,7 +3519,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 if state.tls_peer.is_some() && !matches!(&outcome, AdmitOutcome::Admit(..)) {
                     break;
                 }
-                if let AdmitOutcome::Admit(_, identity, _) = &outcome {
+                if let AdmitOutcome::Admit(_, identity, delivery_identity) = &outcome {
                     state.peer_context.identity = identity.clone();
                     if let Some(peer) = &state.tls_peer {
                         let Some((node, d2_key)) = state.peer_context.mesh_peer() else {
@@ -3532,6 +3548,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                             admission: bus::native_session::MeshAdmission {
                                 identity: identity.clone(),
                                 admitted_node: Some(node.clone()),
+                                delivery_identity: *delivery_identity,
                                 response_seen: true,
                                 last_detail: None,
                             },
@@ -6627,7 +6644,7 @@ async fn handle_noded_command(
                     (
                         link.claimed_source_node.clone(),
                         "inbound",
-                        link.delivery_identity,
+                        link.delivery_identity.load(Ordering::Relaxed),
                     )
                 }));
                 links.sort();
@@ -6651,7 +6668,7 @@ async fn handle_noded_command(
                     total(UNADVERTISED_ORIGIN).into(),
                 );
                 meta.insert(
-                    "invalid-origin-assertion".into(),
+                    "invalid_origin_assertion_total".into(),
                     total(INVALID_ORIGIN).into(),
                 );
             }
@@ -8289,15 +8306,15 @@ pub(crate) mod tests {
         let none = SessionAdmission::default(); // no proof seen
         let proved = |n: &str| SessionAdmission {
             admitted_node: Some(n.to_string()),
-            delivery_identity: false,
             last_detail: None,
             response_seen: true,
+            ..Default::default()
         };
         let refused = |d: &'static str| SessionAdmission {
             admitted_node: None,
-            delivery_identity: false,
             last_detail: Some(d),
             response_seen: true,
+            ..Default::default()
         };
 
         // off/observe never gate (caller also guards, but the fn is explicit).
@@ -10759,20 +10776,61 @@ pub(crate) mod tests {
         state.admission_mode = AdmissionMode::Enforce;
         state.session_admission = super::SessionAdmission {
             admitted_node: Some("beta".into()),
-            delivery_identity: false,
             response_seen: true,
             last_detail: None,
+            ..Default::default()
         };
         state.peer_context.transport = Some(super::TransportIdentity::Mesh {
             source_ip: "192.0.2.2".parse().unwrap(),
             admission: bus::native_session::MeshAdmission {
                 identity: state.peer_context.identity.clone(),
                 admitted_node: Some("beta".into()),
+                delivery_identity: false,
                 response_seen: true,
                 last_detail: None,
             },
         });
         state
+    }
+
+    #[tokio::test]
+    async fn identity_link_info_reads_live_carried_advertisement() {
+        let mut state = mesh_delivery_test_state().await;
+        state.remote_identity_mode = AdmissionMode::Enforce;
+        let Some(super::TransportIdentity::Mesh { admission, .. }) =
+            &mut state.peer_context.transport
+        else {
+            unreachable!();
+        };
+        admission.delivery_identity = true;
+        state.session_admission = SessionAdmission::from(&*admission);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let close = tokio::sync::Notify::new().into();
+        assert!(super::track_mesh_session(&state, "link", "192.0.2.2", &tx, &close).await);
+
+        let info = super::BusMessage::new().with_header("command", "noded.info");
+        for advertised in [true, false] {
+            super::handle_noded_command(
+                &info,
+                &tx,
+                &state,
+                &mut None,
+                "diagnostics",
+                &state.peer_context,
+                &mut super::ObserveOutcome::BrokerHandled,
+            )
+            .await;
+            let wire = rx.recv().await.unwrap();
+            let response = bus_mod::parse(&wire).unwrap();
+            let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+            assert_eq!(
+                body["meta"]["delivery_identity_links"],
+                serde_json::json!([{"peer":"beta","direction":"inbound","advertised":advertised}])
+            );
+            state
+                .session_admission
+                .apply(super::AdmitOutcome::Refuse("malformed-response"));
+        }
     }
 
     #[tokio::test]
@@ -10847,6 +10905,7 @@ pub(crate) mod tests {
                                     admission: bus::native_session::MeshAdmission {
                                         identity: state.peer_context.identity.clone(),
                                         admitted_node: Some("beta".into()),
+                                        delivery_identity: false,
                                         response_seen: true,
                                         last_detail: None,
                                     },

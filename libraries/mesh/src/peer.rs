@@ -21,8 +21,8 @@ use tokio_tungstenite::tungstenite;
 
 use base64::Engine as _;
 use bus::native_session::{
-    DELIVERY_IDENTITY_ADVERTISEMENT, DELIVERY_IDENTITY_VERSION, ORIGIN_ASSERTION_HEADER,
-    RemoteVerdict, WireError, strip_identity_headers,
+    DELIVERY_IDENTITY_ADVERTISEMENT, DELIVERY_IDENTITY_VERSION, RemoteVerdict, WireError,
+    strip_identity_headers, strip_mesh_egress_identity_headers,
 };
 use bus::wire::{BusMessage, BusTarget};
 use mesh_trust::admission::{AdmissionTranscript, sign_admission_transcript};
@@ -188,9 +188,13 @@ pub fn build_admit_response(
         expected_mesh,
         local_epoch,
         &[0; 32],
+        false,
     )
+    .map(|(wire, _)| wire)
 }
 
+/// Return the response wire and whether this challenge advertised delivery identity.
+#[allow(clippy::too_many_arguments)]
 pub fn build_bound_admit_response(
     challenge: &BusMessage,
     node_name: &str,
@@ -199,17 +203,20 @@ pub fn build_bound_admit_response(
     expected_mesh: &str,
     local_epoch: u64,
     binding: &[u8; 32],
-) -> Option<String> {
+    advertise_delivery_identity: bool,
+) -> Option<(String, bool)> {
+    use serde_json::Value;
+
     let seed = d2_seed.as_ref()?;
     let id = challenge.get("id")?.to_string();
-    let body: serde_json::Value = serde_json::from_str(&challenge.body).ok()?;
-    if body["verifying_broker_node"].as_str() != Some(expected_verifier)
-        || body["mesh_fqdn"].as_str() != Some(expected_mesh)
+    let body: Value = serde_json::from_str(&challenge.body).ok()?;
+    if body.get("verifying_broker_node").and_then(Value::as_str) != Some(expected_verifier)
+        || body.get("mesh_fqdn").and_then(Value::as_str) != Some(expected_mesh)
     {
         challenge_diagnostic(true, expected_verifier, expected_mesh, local_epoch, &body);
         return None;
     }
-    let challenge_epoch = body.get("inventory_epoch")?.as_u64()?;
+    let challenge_epoch = body.get("inventory_epoch").and_then(Value::as_u64)?;
     CHALLENGE_EPOCHS
         .lock()
         .expect("challenge epochs poisoned")
@@ -221,12 +228,16 @@ pub fn build_bound_admit_response(
     }
     let b64 = base64::engine::general_purpose::STANDARD;
     let transcript = AdmissionTranscript {
-        mesh_fqdn: body.get("mesh_fqdn")?.as_str()?.to_string(),
+        mesh_fqdn: expected_mesh.to_owned(),
         claimed_source_node: node_name.to_string(),
-        verifying_broker_node: body.get("verifying_broker_node")?.as_str()?.to_string(),
-        inventory_epoch: body.get("inventory_epoch")?.as_u64()?,
-        session_id: b64.decode(body.get("session_id")?.as_str()?).ok()?,
-        server_nonce: b64.decode(body.get("server_nonce")?.as_str()?).ok()?,
+        verifying_broker_node: expected_verifier.to_owned(),
+        inventory_epoch: challenge_epoch,
+        session_id: b64
+            .decode(body.get("session_id").and_then(Value::as_str)?)
+            .ok()?,
+        server_nonce: b64
+            .decode(body.get("server_nonce").and_then(Value::as_str)?)
+            .ok()?,
         client_ephemeral: vec![0u8; 32],
         channel_binding_hash: binding.to_vec(),
     };
@@ -237,19 +248,27 @@ pub fn build_bound_admit_response(
         .with_header("from", &format!("bridge-{node_name}"))
         .with_header("to", "noded")
         .with_header("id", &id);
-    resp.body = serde_json::json!({
+    let mut response_body = serde_json::json!({
         "claimed_source_node": node_name,
         "signed_epoch": transcript.inventory_epoch,
         "signature": b64.encode(sig),
         "client_ephemeral": b64.encode([0u8; 32]),
         "channel_binding_hash": b64.encode(binding),
-    })
-    .to_string();
+    });
+    if advertise_delivery_identity {
+        response_body[DELIVERY_IDENTITY_ADVERTISEMENT] = DELIVERY_IDENTITY_VERSION.into();
+    }
+    resp.body = response_body.to_string();
     resp.originate_mesh(node_name);
     // Bootstrap carries the bridge registration label, not an application
     // from-address. The receiver consumes it before the all-frame gate.
     resp.set("from", &format!("bridge-{node_name}"));
-    Some(resp.to_wire())
+    let peer_advertised = advertise_delivery_identity
+        && body
+            .get(DELIVERY_IDENTITY_ADVERTISEMENT)
+            .and_then(Value::as_u64)
+            == Some(u64::from(DELIVERY_IDENTITY_VERSION));
+    Some((resp.to_wire(), peer_advertised))
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -342,8 +361,10 @@ fn challenge_diagnostic(
             peer,
             mesh,
             local_epoch,
-            received_verifier = body["verifying_broker_node"].as_str(),
-            received_mesh = body["mesh_fqdn"].as_str(),
+            received_verifier = body
+                .get("verifying_broker_node")
+                .and_then(serde_json::Value::as_str),
+            received_mesh = body.get("mesh_fqdn").and_then(serde_json::Value::as_str),
             count,
             total,
             "Refusing admission challenge with unexpected verifier or mesh (coalesced)"
@@ -353,7 +374,9 @@ fn challenge_diagnostic(
             peer,
             mesh,
             local_epoch,
-            challenge_epoch = body["inventory_epoch"].as_u64(),
+            challenge_epoch = body
+                .get("inventory_epoch")
+                .and_then(serde_json::Value::as_u64),
             count,
             total,
             "Answering admission challenge despite inventory epoch skew (coalesced)"
@@ -1003,7 +1026,7 @@ impl MeshPeers {
     }
 
     /// Bind the verdict to the exact link request before restoring the
-    /// caller's connection-local ID. No identity header leaves this boundary.
+    /// caller's connection-local ID. Only advertised links carry an assertion.
     pub async fn call_with_verdict(&self, peer: PeerConfig, msg: BusMessage) -> Result<MeshReply> {
         let node_name = peer.name.clone();
         let connection = self.ensure_connected(&peer).await?;
@@ -1020,9 +1043,7 @@ impl MeshPeers {
 
         // Send the message with the id
         let mut msg = msg;
-        if !connection.delivery_identity {
-            msg.headers.remove(ORIGIN_ASSERTION_HEADER);
-        }
+        strip_mesh_egress_identity_headers(&mut msg, connection.delivery_identity);
         msg.originate_mesh(&self.config.node_name);
         let caller_request_id = msg.get("request_id").map(str::to_owned);
         msg.forward_mesh().map_err(anyhow::Error::msg)?;
@@ -1074,9 +1095,7 @@ impl MeshPeers {
         msg.forward_mesh().map_err(anyhow::Error::msg)?;
         let node_name = peer.name.clone();
         let connection = self.ensure_connected(&peer).await?;
-        if !connection.delivery_identity {
-            msg.headers.remove(ORIGIN_ASSERTION_HEADER);
-        }
+        strip_mesh_egress_identity_headers(&mut msg, connection.delivery_identity);
         let state = self.state.read().await;
         self.validate_outbound_locked(&state, &peer, &connection)?;
         connection
@@ -1481,34 +1500,21 @@ async fn connect_and_publish(
             if let Ok(bus_msg) = bus::parse(&t) {
                 if bus_msg.command_name() == Some("noded.admit.challenge") {
                     let authority = state.read().await.keys.clone();
-                    if let Some(mut resp_wire) = authority.as_ref().and_then(|(keys, mesh)| {
-                        build_bound_admit_response(
-                            &bus_msg,
-                            &node_name,
-                            &d2_seed,
-                            &peer.name,
-                            mesh,
-                            keys.epoch(),
-                            tls_peer.as_ref().map(|(_, hash)| hash).unwrap_or(&[0; 32]),
-                        )
-                    }) {
-                        if advertise_delivery_identity {
-                            peer_advertised =
-                                serde_json::from_str::<serde_json::Value>(&bus_msg.body)
-                                    .ok()
-                                    .and_then(|body| {
-                                        body[DELIVERY_IDENTITY_ADVERTISEMENT].as_u64()
-                                    })
-                                    == Some(u64::from(DELIVERY_IDENTITY_VERSION));
-                            let mut response =
-                                bus::parse(&resp_wire).expect("built admission response");
-                            let mut body: serde_json::Value =
-                                serde_json::from_str(&response.body).expect("built admission JSON");
-                            body[DELIVERY_IDENTITY_ADVERTISEMENT] =
-                                DELIVERY_IDENTITY_VERSION.into();
-                            response.body = body.to_string();
-                            resp_wire = response.to_wire();
-                        }
+                    if let Some((resp_wire, advertised)) =
+                        authority.as_ref().and_then(|(keys, mesh)| {
+                            build_bound_admit_response(
+                                &bus_msg,
+                                &node_name,
+                                &d2_seed,
+                                &peer.name,
+                                mesh,
+                                keys.epoch(),
+                                tls_peer.as_ref().map(|(_, hash)| hash).unwrap_or(&[0; 32]),
+                                advertise_delivery_identity,
+                            )
+                        })
+                    {
+                        peer_advertised = advertised;
                         // A send failure here means the connection died —
                         // bail rather than store it. The write is bounded and
                         // cancellable like every other await on this path: a

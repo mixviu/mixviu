@@ -277,14 +277,20 @@ impl RemoteVerdict {
 
 /// Remove all three broker-owned identity headers from an untrusted frame.
 pub fn strip_identity_headers(message: &mut BusMessage) {
+    strip_mesh_egress_identity_headers(message, false);
+}
+
+/// Only the canonical, broker-stamped assertion may leave on an advertised link.
+pub fn strip_mesh_egress_identity_headers(message: &mut BusMessage, advertised: bool) {
     message.headers.retain(|key, _| {
-        ![
-            PRINCIPAL_HEADER,
-            ORIGIN_ASSERTION_HEADER,
-            REMOTE_VERDICT_HEADER,
-        ]
-        .iter()
-        .any(|name| key.eq_ignore_ascii_case(name))
+        (advertised && key == ORIGIN_ASSERTION_HEADER)
+            || ![
+                PRINCIPAL_HEADER,
+                ORIGIN_ASSERTION_HEADER,
+                REMOTE_VERDICT_HEADER,
+            ]
+            .iter()
+            .any(|name| key.eq_ignore_ascii_case(name))
     });
 }
 

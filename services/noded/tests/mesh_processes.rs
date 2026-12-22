@@ -640,8 +640,66 @@ async fn identity_link_observe_delivers_invalid_repeated_and_transit_assertions(
             .call("noded", "noded.info", json!({}))
             .await
             .unwrap();
-        assert_eq!(info["meta"]["invalid-origin-assertion"], 3);
+        assert_eq!(info["meta"]["invalid_origin_assertion_total"], 3);
         assert_eq!(info["meta"]["unadvertised_origin_assertion_total"], 0);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn identity_link_malformed_challenges_fail_cleanly() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut fixture, roots, urls, listener) =
+            spawn_mesh_with_policies([1, 1], "enforce", [Some("enforce"), None], false, Some(1));
+        let listener = listener.unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        let origin = connect(&roots[0], "caller", &urls[0], &mut fixture.children[0]).await;
+        let headers = Default::default();
+        for body in ["[]", "null", "42", r#""string""#] {
+            let peer = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut link = tokio_tungstenite::accept_async(stream).await.unwrap();
+                send(
+                    &mut link,
+                    &request("noded", "noded.admit.challenge", "malformed").with_body(body),
+                )
+                .await;
+                let next = receive(&mut link).await;
+                assert_eq!(
+                    next.command_name(),
+                    Some("noded.identity.challenge"),
+                    "{body}"
+                );
+                link.close(None).await.unwrap();
+            };
+            let (reply, ()) = tokio::join!(
+                origin.client().call_with_headers_raw(
+                    "echo.beta.bus",
+                    "echo.identity",
+                    &headers,
+                    "{}",
+                ),
+                peer,
+            );
+            let (rc, _, error) = reply.unwrap();
+            assert_eq!(rc, 10, "{body}");
+            assert!(
+                error
+                    .unwrap()
+                    .contains("Dialled peer did not prove its identity"),
+                "{body}"
+            );
+            let info = origin
+                .client()
+                .call("noded", "noded.info", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(info["meta"]["delivery_identity_links"], json!([]), "{body}");
+        }
+        let log = fs::read_to_string(roots[0].join("noded.log")).unwrap();
+        assert!(!log.contains("panicked at"), "{log}");
     })
     .await
     .unwrap();
@@ -662,6 +720,14 @@ async fn identity_link_dialler_interoperates_with_main_and_gates_outbound_assert
             listener.set_nonblocking(true).unwrap();
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             let origin = connect(&roots[0], "caller", &urls[0], &mut fixture.children[0]).await;
+            let mut raw = raw_citizen(&roots[0], "raw-caller").await;
+            let forged_account = fixture_assertion("alpha");
+            let forged_call = forged(request("echo.beta.bus", "echo.identity", "call"))
+                .with_header("BROKER_ACCOUNT", &forged_account)
+                .with_body("{}");
+            let mut forged_event = forged_call.clone();
+            forged_event.set("type", "event");
+            forged_event.set("command", "echo.identity-event");
             let inventory: SignedInventory = serde_json::from_slice(
                 &fs::read(roots[0].join("var/noded/inventory.signed")).unwrap(),
             )
@@ -720,25 +786,47 @@ async fn identity_link_dialler_interoperates_with_main_and_gates_outbound_assert
                 let register = receive(&mut link).await;
                 assert_eq!(register.command_name(), Some("noded.register"));
                 assert_eq!(register.from_addr(), Some("bridge-alpha"));
-                let call = receive(&mut link).await;
-                assert_eq!(call.command_name(), Some("echo.identity"));
-                assert_eq!(call.get(ORIGIN_ASSERTION_HEADER).is_some(), advertised);
-                send(
-                    &mut link,
-                    &response(&call)
-                        .with_header("from", "beta.bus")
-                        .with_body("{}"),
-                )
-                .await;
+                for command in ["echo.identity", "echo.identity-event"] {
+                    let mut frame = receive(&mut link).await;
+                    assert_eq!(frame.command_name(), Some(command));
+                    if advertised {
+                        let wire = frame.to_wire();
+                        assert_ne!(
+                            frame.get(ORIGIN_ASSERTION_HEADER),
+                            Some(forged_account.as_str())
+                        );
+                        let stamped = OriginAssertion::take(&mut frame, &wire, "alpha")
+                            .unwrap()
+                            .unwrap();
+                        assert_ne!(stamped.broker_epoch, HexBytes([1; 16]));
+                    }
+                    assert_no_forged_headers(&frame);
+                    assert!(
+                        !frame
+                            .headers
+                            .keys()
+                            .any(|key| key.eq_ignore_ascii_case(PRINCIPAL_HEADER))
+                    );
+                    if command == "echo.identity" {
+                        send(
+                            &mut link,
+                            &response(&frame)
+                                .with_header("from", "beta.bus")
+                                .with_body("{}"),
+                        )
+                        .await;
+                    }
+                }
                 link
             };
-            let (result, _link) = tokio::join!(
-                origin
-                    .client()
-                    .call("echo.beta.bus", "echo.identity", json!({})),
-                listener,
-            );
-            assert_eq!(result.unwrap(), json!({}));
+            let client = async {
+                send(&mut raw, &forged_call).await;
+                let reply = receive(&mut raw).await;
+                assert_eq!(reply.rc(), Some(0));
+                assert_eq!(reply.body.trim(), "{}");
+                send(&mut raw, &forged_event).await;
+            };
+            let ((), _link) = tokio::join!(client, listener);
             let info = origin
                 .client()
                 .call("noded", "noded.info", json!({}))
