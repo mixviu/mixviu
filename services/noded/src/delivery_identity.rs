@@ -219,7 +219,9 @@ mod tests {
             configured_mode(&config, AdmissionMode::Off, AdmissionMode::Off).unwrap(),
             AdmissionMode::Off
         );
-        config.extra.insert("remote_policy".into(), "enforce".into());
+        config
+            .extra
+            .insert("remote_policy".into(), "enforce".into());
         for (admission, frame) in [
             (AdmissionMode::Observe, AdmissionMode::Enforce),
             (AdmissionMode::Enforce, AdmissionMode::Off),

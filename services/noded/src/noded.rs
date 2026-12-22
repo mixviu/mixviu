@@ -3752,7 +3752,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                     && state.remote_identity_mode == AdmissionMode::Enforce
                     && state.peer_context.mesh_peer().is_some()
                 {
-                    let _fence = state.delivery_fence.read().expect("delivery fence poisoned");
+                    let _fence = state
+                        .delivery_fence
+                        .read()
+                        .expect("delivery fence poisoned");
                     if let Some(node) = admitted_delivery_peer(&state, source_ip) {
                         let decision = gate.evaluate(
                             state.remote_identity_mode,
