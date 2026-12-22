@@ -74,4 +74,22 @@ $state=$app.dp_selection_notice($before,$state)
 forms_test_check($state.info==$dp.dp_idle_info and $state.dialog_status==nil,"navigation clears completed notice and dialog status together")
 $pane={entries:[{path:"/a"},{path:"/b"},{path:"/c"}],selected_paths:["/c","/gone","/a","/a"]}
 forms_test_check(deep_eq(map($dp.dp_selected_rows($pane),fn($r)=$r.path),["/a","/c"]),"membership keeps listing order, deduplicates selection and ignores stale paths")
-print(json_encode({checks:32,result:"passed"}))
+-- A taken name stays in the dialog; an unchanged one closes it with nothing done.
+$folder=trim(run_argv_must(["mktemp","-d","-t","dopus-forms.XXXXXX"]))
+write_file(path_join($folder,"mine.txt"),"mine");write_file(path_join($folder,"taken.txt"),"taken")
+fn forms_test_answer($kind,$operation,$field)
+  $s=$app.dp_form({next_token:0,form:$app.dp_closed_form(),reservation:nil,busy:false,reply:{}},$kind,"Name","","",$operation)
+  $s.form.field=$field
+  return $app.dp_answer($s,"ok")
+end
+$rename={kind:"rename",source:path_join($folder,"mine.txt")}
+$same=forms_test_answer("rename",$rename,"mine.txt")
+forms_test_check(not $same.form.open and $same.reply.error_code==nil and $same.effect_jobs==nil,"an unchanged name closes the dialog and starts nothing")
+$mkdir={kind:"mkdir",destination:$folder}
+for $case in [["rename",$rename],["mkdir",$mkdir]]
+  $clash=forms_test_answer($case[0],$case[1],"taken.txt")
+  forms_test_check($clash.form.open and $clash.form.error!="" and $clash.form.field=="taken.txt","a taken name stays in the "..$case[0].." dialog with the reason")
+  forms_test_check($clash.reply.error_code=="CONFLICT" and deep_eq($clash.reservation.operation,$case[1]),"a taken name answers CONFLICT and keeps the "..$case[0].." pending")
+end
+run_argv_must(["rm","-r","--",$folder])
+print(json_encode({checks:37,result:"passed"}))
