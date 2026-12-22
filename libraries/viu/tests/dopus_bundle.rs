@@ -504,6 +504,20 @@ end
     .drop_without_applying_deltas();
     assert!(view.geometry.contains_key("gold-header"));
     assert!(view.geometry.contains_key("left-tree"));
+    // Each pane's folder and file count stays above the pane's outline.
+    for side in ["left", "right"] {
+        let pane = view.geometry[&format!("{side}-pane")];
+        let table = view.geometry[&format!("{side}-tree.background")];
+        let summary = view.geometry[&format!("{side}-summary-row")];
+        assert!(
+            table.bottom() <= summary.top() && summary.bottom() <= pane.bottom(),
+            "{side}: table {table:?}, summary {summary:?}, pane {pane:?}"
+        );
+        assert!(
+            pane.bottom() - summary.bottom() < 2.0,
+            "{side}: the table fills the pane"
+        );
+    }
     assert!(!view.geometry.contains_key("topbar"));
     runtime.event("dopus.actions".into(), json!({})).unwrap();
     let actions = done(&runtime, &rx).reply.unwrap().body;
