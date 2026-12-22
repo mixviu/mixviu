@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- share/thumbnailers/av-thumbnail.mix against a stand-in av that keeps the
+-- real one's rules: it never overwrites, and it wants a .png name.
+fn check($ok, $message) if not $ok then raise("TEST", $message) end end
+$root = dirname(dirname(dirname(realpath(script_path()))))
+$script = $root .. "/share/thumbnailers/av-thumbnail.mix"
+$mix = env("MIX_TEST_MIX_EXE", "")
+if $mix == "" then $mix = "/opt/mix/bin/mix" end
+$tmp = trim(run_argv_must(["mktemp", "-d"]))
+fn thumbnail($mix, $script, $tmp, $input, $output)
+  return run_argv([$mix, $script, $tmp .. "/" .. $input, $output, "128"], {timeout: 10, env: {MIX_PREFIX: $tmp .. "/prefix"}})
+end
+try
+  mkdir($tmp .. "/prefix/bin")
+  mkdir($tmp .. "/out")
+  write_file($tmp .. "/prefix/bin/av", "#!" .. $mix .. "\n" .. join([
+    '$a = args()',
+    'if exists($a[2]) or not ends_with($a[2], ".png") then eprint("refused " .. $a[2]);exit(1) end',
+    'if contains($a[1], "bad") then eprint("cannot decode");exit(1) end',
+    'write_file($a[2], $a[0] .. " " .. basename($a[1]))'
+  ], "\n") .. "\n")
+  chmod($tmp .. "/prefix/bin/av", 0o755)
+  $output = $tmp .. "/out/tile"
+  for $case in [["still.avif", "convert still.avif"], ["Clip.WEBM", "convert frame.png"]]
+    for $before in ["absent", "created by the caller"]
+      if $before == "absent" then remove($output) else write_file($output, $before) end
+      $r = thumbnail($mix, $script, $tmp, $case[0], $output)
+      check($r.exit_code == 0 and read_file($output) == $case[1], $case[0] .. " with the output " .. $before .. ": " .. $r.stderr)
+    end
+  end
+  write_file($output, "old")
+  for $input in ["bad.avif", "bad.webm"]
+    $r = thumbnail($mix, $script, $tmp, $input, $output)
+    check($r.exit_code == 1 and contains($r.stderr, "cannot decode") and read_file($output) == "old", $input .. " fails, says why and leaves the output")
+  end
+  $r = thumbnail($mix, $script, $tmp, "still.avif", $tmp .. "/absent/tile.png")
+  check($r.exit_code == 1 and contains($r.stderr, "cannot write beside"), "an output folder that is missing is named")
+  check(len(ls($tmp .. "/out")) == 1, "nothing else is left beside the output")
+finally
+  remove_dir($tmp)
+end
+print("av thumbnailer tests passed")

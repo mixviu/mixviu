@@ -1,5 +1,6 @@
 #!/usr/bin/env mix
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
 -- av-thumbnail.mix: the freedesktop thumbnailer for AVIF stills and AV1
 -- WebM videos, made with MixViu's own av (no glycin, libheif or ffmpeg).
 -- Exec from share/thumbnailers/mixviu-av.thumbnailer:
@@ -7,28 +8,43 @@
 -- A video's thumbnail is its first frame, scaled like a still.
 $a = args()
 if len($a) != 3 then
-  eprint("usage: av-thumbnail.mix INPUT OUTPUT.png SIZE")
+  eprint("usage: av-thumbnail.mix INPUT OUTPUT SIZE")
   exit(2)
 end
 $input = $a[0]
 $output = $a[1]
 $size = $a[2]
 $av = path_join(env("MIX_PREFIX", "/opt/mix"), "bin/av")
-$name = lower(basename($input))
-if ends_with($name, ".webm") then
-  $tmp = $output .. ".frame.png"
-  $f = run_argv([$av, "frame", $input, $tmp, "--at", "0"], {timeout: 60})
-  if $f.exit_code != 0 then
-    eprint("av frame: " .. trim($f.stderr))
-    exit(1)
+
+fn av_run($av, $argv)
+  $r = run_argv(concat([$av], $argv), {timeout: 60})
+  if $r.ok then return nil end
+  $why = if $r.timed_out then "stopped after 60 seconds" else trim($r.stderr) end
+  if $why == "" then $why = $r.error ?? "exit code " .. to_string($r.exit_code) end
+  raise("AV", "av " .. $argv[0] .. ": " .. $why)
+end
+
+-- av never overwrites a file and picks the format from the suffix, but a
+-- caller may create OUTPUT first or give it any name. So av writes a new
+-- .png in a private directory beside OUTPUT, which then replaces it.
+$code = 0
+$dir = nil
+try
+  $made = run_argv(["mktemp", "-d", path_join(dirname($output), ".av-thumbnail.XXXXXX")], {timeout: 10})
+  if not $made.ok then raise("OUTPUT", "cannot write beside " .. $output .. ": " .. trim($made.stderr)) end
+  $dir = trim($made.stdout)
+  $still = $input
+  if ends_with(lower(basename($input)), ".webm") then
+    $still = path_join($dir, "frame.png")
+    av_run($av, ["frame", $input, $still, "--at", "0"])
   end
-  $c = run_argv([$av, "convert", $tmp, $output, "--max-size", $size], {timeout: 60})
-  run_argv(["rm", "-f", "--", $tmp])
-else
-  $c = run_argv([$av, "convert", $input, $output, "--max-size", $size], {timeout: 60})
+  $png = path_join($dir, "thumbnail.png")
+  av_run($av, ["convert", $still, $png, "--max-size", $size])
+  rename($png, $output)
+catch $message
+  eprint($message)
+  $code = 1
+finally
+  if $dir != nil then remove_dir($dir) end
 end
-if $c.exit_code != 0 then
-  eprint("av convert: " .. trim($c.stderr))
-  exit(1)
-end
-exit(0)
+exit($code)
