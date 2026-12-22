@@ -134,8 +134,9 @@ try
     try
       $previous = load_data($receipt)
     catch $message
-      -- One short line: control characters from the receipt never reach the terminal.
-      raise("RECEIPT", "cannot read or parse " .. $receipt .. $fix .. " (" .. substr(re_replace($message, "[\\x00-\\x1f\\x7f]", " "), 0, 200) .. ")")
+      -- One short line: control, bidi and line-separator characters from the
+      -- receipt never reach the terminal.
+      raise("RECEIPT", "cannot read or parse " .. $receipt .. $fix .. " (" .. substr(re_replace(to_string($message), "[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", " "), 0, 200) .. ")")
     end
     if type($previous) != "map" then raise("RECEIPT", "cannot read or parse " .. $receipt .. $fix .. " (not a map)") end
   end
@@ -148,14 +149,16 @@ try
   $link_mix = $p == "/opt/mix" and uid() == 0
   if $link_mix and is_file("/usr/local/bin/mix") and link_target("/usr/local/bin/mix") != "/opt/mix/bin/mix" then raise("LINK", "refusing to replace unrelated /usr/local/bin/mix") end
   if $managed and not $with_indexd and ($previous.indexd == true or exists($p .. "/bin/indexd",{follow_symlinks:false})) then
-    -- Carry this run's release source and pin, so the suggested command
-    -- installs the same release (offline and pinned upgrades included).
-    $keep = "mix install.mix --with-indexd --prefix " .. shell_quote($p) .. " --profile " .. $profile
-    if $g.opts.version != nil then $keep = $keep .. " --version " .. shell_quote($g.opts.version) end
+    -- Carry this run's release source, pin and choices, so the suggested
+    -- command does the same upgrade (offline and pinned ones included).
     -- Absolute paths, so the command means the same thing from any directory.
     $absolute = fn($x) = if starts_with($x, "/") then $x else cwd() .. "/" .. $x end
+    $keep = "mix " .. shell_quote($absolute(script_path())) .. " --with-indexd --prefix " .. shell_quote($p) .. " --profile " .. $profile
+    if $g.opts.version != nil then $keep = $keep .. " --version " .. shell_quote($g.opts.version) end
     if $g.opts.from != nil then $keep = $keep .. " --from " .. shell_quote($absolute($g.opts.from)) end
     if $g.opts.trust != nil then $keep = $keep .. " --trust " .. shell_quote($absolute($g.opts.trust)) end
+    if $g.opts["skip-deps"] ?? false then $keep = $keep .. " --skip-deps" end
+    if $g.opts.yes ?? false then $keep = $keep .. " --yes" end
     eprint("WARNING: The current install has indexd. This upgrade can remove it from the active prefix. To keep indexd, run\n  " .. $keep)
     if not $g.opts.yes and run_stream(["test","-t","0"]) != 0 then
       raise("INDEXD", "pass --yes to confirm this upgrade without --with-indexd when running non-interactively")
