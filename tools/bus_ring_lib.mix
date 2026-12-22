@@ -9,7 +9,7 @@ fn one_build($statuses)
   for $status in $statuses
     $sha = $status.git_sha
     demand(type($sha) == "string" and trim($sha) != "", "noded.remote.status on " .. $status.node .. " needs a non-empty git_sha")
-    $builds[$sha] = true
+    $builds[trim($sha)] = true
   end
   $ids = keys($builds)
   demand(len($ids) == 1, "brokers have different builds")

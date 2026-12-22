@@ -10,6 +10,8 @@ $third = {name:"c",account:"carol"}
 $build = {node:"alpha.example",git_sha:"build-a"}
 $matching = {node:"beta.example",git_sha:"build-a"}
 $ring.demand($ring.one_build([$build,$matching]) == "build-a", "matching build ids pass")
+$padded = {node:"beta.example",git_sha:"build-a\n"}
+$ring.demand($ring.one_build([$build,$padded]) == "build-a", "build ids match after trimming")
 $missing = {node:"beta.example"}
 $empty = {node:"beta.example",git_sha:""}
 $blank = {node:"beta.example",git_sha:" \t\n"}
