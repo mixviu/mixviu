@@ -89,7 +89,7 @@ fn text_rows($lines,$columns)
       $n=len($part)
       if $used>0 and $used+1+$n>$columns then $rows=$rows+1;$used=0 end
       $used=if $used>0 then $used+1+$n else $n end
-      while $used>$columns $rows=$rows+1;$used=$used-$columns end
+      if $used>$columns then $more=ceil($used/$columns)-1;$rows=$rows+$more;$used=$used-$more*$columns end
     end
   end
   return $rows
