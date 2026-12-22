@@ -1,7 +1,6 @@
 #!/usr/bin/env mix
 -- version: 0.1.0
--- Standalone capture lane. Cargo builds once before any fixture runs; replay
--- uses the executable named by Cargo, never a guessed target/debug/deps glob.
+-- Standalone capture lane. Cargo names the engines and harness before replay.
 $o = getopt(args(), {shard: {arg: true}, engines: {arg: true}, list: {}, "prepare-only": {}})
 if len($o.errors) > 0 or len($o.rest) != 0 then
   eprint("usage: mix tools/ci.mix capture [--shard I/N] [--engines DIR] [--list|--prepare-only]")
@@ -15,33 +14,40 @@ fn checked($argv)
   return run_argv_must($argv, {timeout: 14400, stderr: "inherit", max_output: 64000000})
 end
 
+fn cargo_executable($argv, $name)
+  $executables = []
+  for $line in lines(checked(concat($argv, ["--message-format", "json"])))
+    if starts_with($line, "{") then
+      $m = json_parse($line)
+      if $m.reason == "compiler-artifact" and $m.target.name == $name and $m.executable != nil then
+        push($executables, realpath($m.executable))
+      end
+    end
+  end
+  if len($executables) != 1 or $executables[0] == nil then
+    raise("CAPTURE_BUILD", "expected one executable for " .. $name .. ": " .. json_encode($executables))
+  end
+  return $executables[0]
+end
+
 $started = monotonic()
 print(run_argv_must([which("mix"), path_join(dirname(script_path()), "capture_plan_test.mix")], {timeout: 60, stderr: "inherit"}))
 $external = $o.opts.engines != nil
-if not $external then
-  print(checked(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"]))
+if $external then
+  $bin = realpath($o.opts.engines)
+  if $bin == nil then raise("CAPTURE_ENGINES", "--engines directory does not exist") end
+  $viud = $bin .. "/viud"
+else
+  $bin = dirname(cargo_executable(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"], "mix"))
   print(checked(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "settingsd", "--bins"]))
   -- Workspace tests enable this through viu's self dev-dependency. The
   -- standalone lane must also provide the panel-mode echo fixture hooks.
   print(checked(["cargo", "build", "--locked", "-p", "viu", "--features", "test-support", "--bin", "viu"]))
-  print(checked(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"]))
+  $viud = cargo_executable(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"], "viud")
 end
 -- Client fixtures belong to the tested tree even with prebuilt engines.
 print(checked(["cargo", "build", "--locked", "-p", "testkit", "--bins"]))
-$build = checked(["cargo", "test", "--locked", "-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture", "--no-run", "--message-format", "json"])
-$executables = []
-for $line in lines($build)
-  if starts_with($line, "{") then
-    $m = json_parse($line)
-    if $m.reason == "compiler-artifact" and $m.target.name == "capture" and $m.executable != nil then
-      push($executables, realpath($m.executable))
-    end
-  end
-end
-if len($executables) != 1 then raise("CAPTURE_BUILD", "expected exactly one capture test executable: " .. json_encode($executables)) end
-$exe = $executables[0]
-$bin = if $external then realpath($o.opts.engines) else dirname(dirname($exe)) end
-if $bin == nil then raise("CAPTURE_ENGINES", "--engines directory does not exist") end
+$exe = cargo_executable(["cargo", "test", "--locked", "-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture", "--no-run"], "capture")
 $test_env = {}
 for $name in ["mix", "mixd", "noded", "settingsd", "viu"]
   $path = $bin .. "/" .. $name
@@ -49,7 +55,7 @@ for $name in ["mix", "mixd", "noded", "settingsd", "viu"]
   $test_env["MIX_TEST_" .. upper($name) .. "_EXE"] = $path
 end
 $test_env.MIX_TEST_E2E_EXE = $bin .. "/mix"
-$test_env.MIX_TEST_VIUD_EXE = if $external then $bin .. "/viud" else realpath(dirname($bin) .. "/release/viud") end
+$test_env.MIX_TEST_VIUD_EXE = $viud
 if not is_file($test_env.MIX_TEST_VIUD_EXE) or not access($test_env.MIX_TEST_VIUD_EXE, "x") then raise("CAPTURE_ENGINES", "missing executable test-support viud") end
 -- These fixtures used to return success when no render node was available.
 -- A dedicated capture lane must prove capture, rather than silently skip it.
