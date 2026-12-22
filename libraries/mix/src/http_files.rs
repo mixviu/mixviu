@@ -554,6 +554,9 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
     let mut count = 0u64;
     let mut received = 0u64;
     let mut code = "FILE_IO";
+    // Whether a failure now is the hop's fault, not the local file's. The
+    // code cannot tell: a timeout or a size limit can come from either.
+    let mut hop_at_fault = false;
     let result = (|| -> io::Result<()> {
         check_deadline(opts.deadline)?;
         // A replacement must not expose a private target's prefix or incoming
@@ -601,6 +604,9 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
         let mut method = "GET".to_owned();
         let mut headers = opts.headers.clone();
         let mut followed = 0;
+        check_deadline(opts.deadline)?;
+        // From here a spent deadline names the hop the chain had reached.
+        hop_at_fault = true;
         let response = loop {
             let mut req = opts
                 .request(&method, &current, &headers)
@@ -719,7 +725,9 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
                 return Err(io::Error::other("final size exceeds max_bytes"));
             }
             code = "FILE_IO";
+            hop_at_fault = false;
             file.write_all(&buf[..n])?;
+            hop_at_fault = true;
             hash.update(&buf[..n]);
             count += n as u64;
             received += n as u64;
@@ -734,6 +742,7 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
             return Err(io::Error::other("BLAKE3 mismatch"));
         }
         code = "FILE_IO";
+        hop_at_fault = false;
         if append || overwrite {
             match std::fs::symlink_metadata(path) {
                 Ok(md) if md.is_file() => file.set_permissions(md.permissions())?,
@@ -769,10 +778,7 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
         failure(&mut map, code, e);
     }
     // As for the buffered calls: an explicit chain names the hop that failed.
-    // A local file error is not the hop's fault.
-    let local =
-        matches!(&map["error_code"], Value::String(s) if s == "FILE_IO" || s == "FILE_EXISTS");
-    if limit.is_some() && !local && matches!(map["status"], Value::Number(n) if n == 0.0) {
+    if limit.is_some() && hop_at_fault && matches!(map["status"], Value::Number(n) if n == 0.0) {
         map.insert("failed_url".into(), Value::String(current.clone()));
         map.insert("final_url".into(), Value::String(current));
     }
@@ -1226,6 +1232,27 @@ mod tests {
         srv.join().unwrap();
         assert!(matches!(&result["error_code"], Value::String(s) if s == "FILE_EXISTS"));
         assert!(!result.contains_key("failed_url"));
+        // Nor when the existing prefix is already too long: nothing was asked.
+        let mut opts = hash_option(b"hello world");
+        opts.extend(limited(1.0));
+        opts.insert("append".into(), Value::Bool(true));
+        opts.insert("max_bytes".into(), Value::Number(4.0));
+        let result = download("http://unused.invalid/".into(), &path, opts);
+        assert!(matches!(&result["error_code"], Value::String(s) if s == "HTTP_BODY_LIMIT"));
+        assert!(!result.contains_key("failed_url"));
+        // The same code from a hop that declares too much does name it.
+        let (url, srv) = server(
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-10/11\r\nContent-Length: 6\r\nConnection: close\r\n\r\n world",
+            Duration::ZERO,
+        );
+        let mut opts = hash_option(b"hello world");
+        opts.extend(limited(1.0));
+        opts.insert("append".into(), Value::Bool(true));
+        opts.insert("max_bytes".into(), Value::Number(6.0));
+        let result = download(url.clone(), &path, opts);
+        srv.join().unwrap();
+        assert!(matches!(&result["error_code"], Value::String(s) if s == "HTTP_BODY_LIMIT"));
+        assert!(matches!(&result["failed_url"], Value::String(s) if *s == url));
     }
 
     #[test]
