@@ -819,6 +819,24 @@ fn guest_session_dirs($vt)
   ]
 end
 
+-- A new home gets the usual folders once. English names: dopus Places and the
+-- file chooser look for these. A user-dirs.dirs means the home is arranged.
+fn create_home_folders($root,$uid,$gid)
+  $config = guest_path($root,$GUEST_HOME .. "/.config/user-dirs.dirs",false)
+  if exists($config,{follow_symlinks:false}) then return nil end
+  $text = "# Written once by the MixViu installer; edit freely.\n"
+  for $row in [["DOCUMENTS","Documents"],["DOWNLOAD","Downloads"],["MUSIC","Music"],["PICTURES","Pictures"],["VIDEOS","Videos"]]
+    $text = $text .. "XDG_" .. $row[0] .. "_DIR=\"$HOME/" .. $row[1] .. "\"\n"
+    $path = guest_path($root,$GUEST_HOME .. "/" .. $row[1],false)
+    if exists($path,{follow_symlinks:false}) then continue end
+    mkdir($path,{parents:false})
+    chmod($path,0o700)
+    chown($path,$uid,$gid)
+  end
+  write_atomic($config,$text,{mode:0o600})
+  chown($config,$uid,$gid)
+end
+
 fn prepare_session_dirs($root,$vt,$uid,$gid)
   for $row in guest_session_dirs($vt)
     $path = guest_path($root,$row.path)
@@ -829,6 +847,8 @@ fn prepare_session_dirs($root,$vt,$uid,$gid)
   end
   $preferences = guest_path($root,$GUEST_HOME .. "/.config/mix/preferences.json",false)
   if not exists($preferences,{follow_symlinks:false}) then
+    -- No preferences yet means a new home; written last, so a retry finishes it.
+    create_home_folders($root,$uid,$gid)
     write_atomic($preferences,json_encode({scene_host:true,scene_service:"shell",workspaces_count:4,cursor_sensitivity:1}),{mode:0o600})
   end
   if stat($preferences,{follow_symlinks:false}).is_file then
@@ -1256,6 +1276,33 @@ fn test_guest_resume($base,$catalogue)
   if stat($p.root .. "/state").uid != $owner then raise("TEST","guest-absolute state link did not resolve inside the guest") end
   $prefs = $p.root .. $GUEST_HOME .. "/.config/mix/preferences.json"
   if stat($prefs).uid != $owner or not json_parse(read_file($prefs)).scene_host then raise("TEST","guest preferences did not enable the desk scene host") end
+  $home = $p.root .. $GUEST_HOME
+  $user_dirs = $home .. "/.config/user-dirs.dirs"
+  for $name in ["Documents","Downloads","Music","Pictures","Videos"]
+    $st = stat($home .. "/" .. $name)
+    if not $st.is_dir or $st.uid != $owner or $st.gid != $group or $st.perm != 0o700 then raise("TEST","incorrect home folder: " .. $name) end
+    if not contains(read_file($user_dirs),"_DIR=\"$HOME/" .. $name .. "\"\n") then raise("TEST","user-dirs.dirs omits " .. $name) end
+  end
+  if stat($user_dirs).uid != $owner or stat($user_dirs).perm != 0o600 then raise("TEST","incorrect user-dirs.dirs ownership or mode") end
+  -- A later run, such as an upgrade, leaves the home as its user arranged it.
+  remove_dir($home .. "/Music")
+  write_file($user_dirs,"mine\n")
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if exists($home .. "/Music") or read_file($user_dirs) != "mine\n" then raise("TEST","a later run changed the user's folders") end
+  -- Preferences without user-dirs.dirs is an existing home: nothing is added.
+  remove($user_dirs)
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if exists($home .. "/Music") or exists($user_dirs) then raise("TEST","folders were added to an existing home") end
+  -- A home already arranged through user-dirs.dirs is left alone too.
+  write_file($user_dirs,"mine\n")
+  remove($prefs)
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if exists($home .. "/Music") or read_file($user_dirs) != "mine\n" or not exists($prefs) then raise("TEST","an arranged home was changed") end
+  -- An existing name is kept, and a link is never followed out of the home.
+  remove($user_dirs);remove($prefs);remove_dir($home .. "/Videos")
+  symlink("/state",$home .. "/Videos")
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if not is_dir($home .. "/Music") or read_link($home .. "/Videos") != "/state" then raise("TEST","an existing folder name was replaced") end
   print("Desktop session parity, state ownership and XWayland policy tests PASS")
 
   -- Give the host and guest distinct files at the same absolute target.
