@@ -1401,6 +1401,24 @@ async fn history_ready(conn: &bus::native_client::VerifiedConnection) {
     .expect("logger did not subscribe");
 }
 
+async fn ready_probe(connection: &bus::native_client::VerifiedConnection) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if connection
+                .client()
+                .call("probe", "probe.count", json!({}))
+                .await
+                .is_ok_and(|value| value["pokes"].is_number())
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("probe did not answer its local counter command");
+}
+
 #[tokio::test]
 async fn production_probe_ring_and_printed_grant_command() {
     let test_exe = std::env::current_exe().unwrap();
@@ -1453,44 +1471,23 @@ async fn production_probe_ring_and_printed_grant_command() {
         "{}",
         String::from_utf8_lossy(&lint.stdout)
     );
-    let mut ready = Vec::new();
-    for (i, root) in roots.iter().enumerate() {
-        let connection = connect(root, "", &urls[i], &mut fixture.children[i]).await;
-        history_ready(&connection).await;
+    let spawn_probe = |root: &Path| {
         let mut probe = mix_cmd(root);
         probe
             .arg("--serve")
             .arg(&probe_script)
             .args(["--name", "probe", "--no-prelude"])
             .stderr(fs::File::create(root.join("probe.err")).unwrap());
-        fixture.children.push(probe.spawn().unwrap());
+        probe.spawn().unwrap()
+    };
+    let mut ready = Vec::new();
+    for (i, root) in roots.iter().enumerate() {
+        let connection = connect(root, "", &urls[i], &mut fixture.children[i]).await;
+        history_ready(&connection).await;
+        fixture.children.push(spawn_probe(root));
+        ready_probe(&connection).await;
         ready.push(connection);
     }
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if ready[0]
-                .client()
-                .call("probe.beta.bus", "probe.whoami", json!({}))
-                .await
-                .is_ok()
-                && ready[1]
-                    .client()
-                    .call("probe.alpha.bus", "probe.whoami", json!({}))
-                    .await
-                    .is_ok()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| {
-        for root in &roots {
-            eprintln!("{}", fs::read_to_string(root.join("probe.err")).unwrap());
-        }
-        panic!("probe did not publish its native query");
-    });
     ready[1]
         .client()
         .call("probe", "probe.publish", json!({}))
@@ -1578,32 +1575,6 @@ async fn production_probe_ring_and_printed_grant_command() {
         })
         .collect::<Vec<_>>();
     write(&catalogue, &inventory);
-    let receipts = fixture.root.join("ring-receipts");
-    let output = mix_cmd(&roots[0])
-        .arg(repo.join("tools/bus_ring.mix"))
-        .arg(&catalogue)
-        .arg(&receipts)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "stdout: {} stderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let summary: Value =
-        serde_json::from_slice(&fs::read(receipts.join("summary.json")).unwrap()).unwrap();
-    assert_eq!(summary["passed"], true, "{summary}");
-    assert_eq!(summary["pairs"].as_array().unwrap().len(), 2);
-    for pair in summary["pairs"].as_array().unwrap() {
-        assert!(pair["checks"].as_array().unwrap().contains(&json!("T9")));
-    }
-    for name in ["alpha", "beta"] {
-        let zero =
-            json!({"unadvertised_origin_assertion_total":0, "invalid_origin_assertion_total":0});
-        assert_eq!(summary["identity_counters"][name]["before"], zero);
-        assert_eq!(summary["identity_counters"][name]["after"], zero);
-    }
     let output = mix_cmd(&roots[0])
         .args(["remote", "readiness"])
         .arg(&catalogue)
@@ -1647,6 +1618,51 @@ async fn production_probe_ring_and_printed_grant_command() {
     let status: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(status["remote_policy"], "enforce");
     assert_eq!(status["ready"], true, "{status}");
+
+    // The post-gold follow-up restores handler kinds and the enforce ring.
+    // A name-only probe manifest defaults to intents, which observe delivers.
+    drop(ready);
+    for (i, root) in roots.iter().enumerate() {
+        let probe = &mut fixture.children[i + roots.len()];
+        probe.kill().unwrap();
+        probe.wait().unwrap();
+        stop_broker(&mut fixture.children[i]);
+        set_remote_mode(root, "observe");
+    }
+    for (i, root) in roots.iter().enumerate() {
+        fixture.children[i] = spawn_broker(root, true);
+        let connection = connect(root, "", &urls[i], &mut fixture.children[i]).await;
+        history_ready(&connection).await;
+        fixture.children[i + roots.len()] = spawn_probe(root);
+        ready_probe(&connection).await;
+    }
+    let receipts = fixture.root.join("ring-receipts");
+    let output = mix_cmd(&roots[0])
+        .arg(repo.join("tools/bus_ring.mix"))
+        .arg(&catalogue)
+        .arg(&receipts)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: Value =
+        serde_json::from_slice(&fs::read(receipts.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["passed"], true, "{summary}");
+    assert_eq!(summary["pairs"].as_array().unwrap().len(), 2);
+    for pair in summary["pairs"].as_array().unwrap() {
+        assert_eq!(pair["outcome"], "observed");
+        assert!(pair["checks"].as_array().unwrap().contains(&json!("T9")));
+    }
+    for name in ["alpha", "beta"] {
+        let zero =
+            json!({"unadvertised_origin_assertion_total":0, "invalid_origin_assertion_total":0});
+        assert_eq!(summary["identity_counters"][name]["before"], zero);
+        assert_eq!(summary["identity_counters"][name]["after"], zero);
+    }
 
     // Model an SSH login whose Unix peer UID gets the public noded.info view.
     let ssh = fixture.root.join("ssh");
