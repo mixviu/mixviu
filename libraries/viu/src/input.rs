@@ -1034,7 +1034,10 @@ citizen: input
             );
         }
         for (args, message) in [
-            (json!({"id":"cancel","key":"cancel"}), "Pass id or key, not both"),
+            (
+                json!({"id":"cancel","key":"cancel"}),
+                "Pass id or key, not both",
+            ),
             (json!({"key":"missing"}), "Target is not visible: missing"),
             (json!({"label":"Cancel"}), "id, key or x/y required"),
         ] {
