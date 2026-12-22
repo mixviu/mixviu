@@ -28,7 +28,7 @@ pub(crate) fn stamped(command: &::bus::native_client::IncomingCommand) -> bool {
 /// Replay namespace, never an admission decision. Mesh ingress has no Unix
 /// principal, so use the broker's delivered peer and sender instead.
 pub(crate) fn caller_key(event: &VerifiedCommand) -> String {
-    if let Some(actor) = event.trusted_context() {
+    if let Some(actor) = event.caller().local() {
         return match &actor.session {
             Some(session) => format!(
                 "{}:{:?}:{:?}",
@@ -50,7 +50,7 @@ pub(crate) fn caller_key(event: &VerifiedCommand) -> String {
 }
 
 pub(crate) fn caller_epoch(event: &VerifiedCommand, broker_epoch: HexBytes<16>) -> HexBytes<16> {
-    if let Some(actor) = event.trusted_context() {
+    if let Some(actor) = event.caller().local() {
         return actor.connection_id;
     }
     let key = format!("{broker_epoch:?}:{}", caller_key(event));
@@ -60,7 +60,7 @@ pub(crate) fn caller_epoch(event: &VerifiedCommand, broker_epoch: HexBytes<16>) 
 
 pub(crate) fn caller_label(event: &VerifiedCommand) -> String {
     event
-        .trusted_context()
+        .caller().local()
         .map(principal_label)
         .unwrap_or_else(|| {
             let command = event.command();

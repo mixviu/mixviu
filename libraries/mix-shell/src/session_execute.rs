@@ -613,7 +613,7 @@ struct Caller {
 }
 impl Caller {
     fn from_event(event: &VerifiedCommand) -> Self {
-        if let Some(actor) = event.trusted_context() {
+        if let Some(actor) = event.caller().local() {
             let key = match &actor.session {
                 Some(session) => format!(
                     "{}:{:?}:{:?}",

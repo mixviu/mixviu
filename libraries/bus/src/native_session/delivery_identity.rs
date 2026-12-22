@@ -28,6 +28,15 @@ pub enum Caller<'a> {
     Anonymous,
 }
 
+impl<'a> Caller<'a> {
+    pub fn local(self) -> Option<&'a BrokerPrincipal> {
+        match self {
+            Self::Local(principal) => Some(principal),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) enum CallerContext {
     #[default]

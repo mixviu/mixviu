@@ -1279,17 +1279,18 @@ async fn worker_loop<F, Fut, C>(
                     break;
                 };
                 callers.record(&delivery);
+                let local_caller = delivery.caller().local();
                 let class = comp_model::catalogue::command_class(&delivery.command().command);
                 if class == Some(comp_model::catalogue::CommandClass::Capture) {
                     if !delivery.protected_recipient() {
                         tracing::warn!("COMP CAPTURE DISABLED: unprotected recipient; capture admission fails closed");
                     }
                     let verdict = crate::capture_admission::admit(
-                        class, delivery.principal(), delivery.protected_recipient(), own_uid);
+                        class, local_caller, delivery.protected_recipient(), own_uid);
                     tracing::info!(
                         target: "viud::comp::capture",
-                        uid = ?delivery.principal().map(|p| p.unix_uid),
-                        pid = ?delivery.principal().map(|p| p.peer_pid),
+                        uid = ?local_caller.map(|p| p.unix_uid),
+                        pid = ?local_caller.map(|p| p.peer_pid),
                         command = %delivery.command().command,
                         verdict = verdict.err().map_or("admit", |r| r.as_str()),
                         "capture admission");
@@ -1307,7 +1308,7 @@ async fn worker_loop<F, Fut, C>(
                     continue;
                 }
                 let operator = crate::capture_admission::admit_operator(
-                    delivery.principal(), delivery.protected_recipient(), own_uid);
+                    local_caller, delivery.protected_recipient(), own_uid);
                 let command = delivery.into_command();
                 if crate::chrome::enabled() && command.is_topic_delivery() {
                     let _ = chrome_sender.try_send(bus::IncomingCommand {

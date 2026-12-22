@@ -824,6 +824,7 @@ async fn remote_agent_marker_comes_from_registration_and_reaches_history() {
         let receiver = connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
         history_ready(&receiver).await;
         let mut probe = gate_probe(&roots[1]).await;
+        let mut previous = 0;
         for (name, command, meta, marker) in [
             ("mcp-s-example-1234", "probe.peek", json!({}), AgentMarker::Unclassified),
             ("plain", "probe.notice", json!({"meta":{"agent":true}}), AgentMarker::Agent),
@@ -834,9 +835,13 @@ async fn remote_agent_marker_comes_from_registration_and_reaches_history() {
             let identity = DeliveryIdentity::read(&delivery).unwrap().unwrap();
             assert_eq!(identity.agent, marker);
             let row = wait_for_history(&roots[1], "beta", |row| {
-                row["command"] == command && row["caller"]["decision"] == "free"
+                row["direction"] == "mesh_in"
+                    && row["caller"]["node"] == "alpha"
+                    && row["caller"]["decision"] == "free"
+                    && row["seq"].as_u64().is_some_and(|seq| seq > previous)
             })
             .await;
+            previous = row["seq"].as_u64().unwrap();
             let agent = &row["caller"]["agent"];
             if marker == AgentMarker::Agent {
                 assert!(agent.as_str().is_some_and(|value| value.starts_with("agent-")));
