@@ -2335,6 +2335,8 @@ impl SceneView {
     /// brings us back here: if it rounds, limits or refuses the size, sending
     /// the same one again on each frame would never let either side rest.
     /// `current` is what the scene holds now, so a later change is sent.
+    /// No `value` means the two agree, or nobody is resizing: forget the last
+    /// report, so the same size counts as news if they part again.
     #[expect(
         clippy::too_many_arguments,
         reason = "scene node renderers share one traversal signature"
@@ -2346,10 +2348,14 @@ impl SceneView {
         key: &str,
         part: &str,
         current: Value,
-        value: Value,
+        value: Option<Value>,
         events: &mut Vec<Event>,
     ) {
         let id = egui::Id::unique((ui.ctx().viewport_id(), key, part, "size-sent"));
+        let Some(value) = value else {
+            ui.data_mut(|data| data.remove::<(Value, Value)>(id));
+            return;
+        };
         let now = (current, value);
         if ui.data(|data| data.get_temp::<(Value, Value)>(id)).as_ref() == Some(&now) {
             return;
@@ -2555,10 +2561,9 @@ impl SceneView {
             .show(ui, |ui| {
                 self.node(ui, children[1], nodes, route, depth + 1, events)
             });
-        if !narrow
-            && ((left_fraction - num(node, "left_fraction").unwrap_or(0.18)).abs() > 0.005
-                || (right_fraction - num(node, "right_fraction").unwrap_or(0.42)).abs() > 0.005)
-        {
+        if !narrow {
+            let moved = (left_fraction - num(node, "left_fraction").unwrap_or(0.18)).abs() > 0.005
+                || (right_fraction - num(node, "right_fraction").unwrap_or(0.42)).abs() > 0.005;
             self.layout_measured(
                 ui,
                 node,
@@ -2568,7 +2573,7 @@ impl SceneView {
                     node.ports.get("left_fraction"),
                     node.ports.get("right_fraction")
                 ]),
-                json!({"left":left_fraction,"right":right_fraction}),
+                moved.then(|| json!({"left":left_fraction,"right":right_fraction})),
                 events,
             );
         }
@@ -2848,19 +2853,19 @@ impl SceneView {
                 });
                 if horizontal && placement["resizable"] == true {
                     let fraction = shown.response.rect.width() / area.width().max(1.0);
-                    if (fraction - placement["fraction"].as_f64().unwrap_or(0.2) as f32).abs()
-                        > 1.0 / area.width().max(1.0)
-                    {
-                        self.layout_measured(
-                            ui,
-                            node,
-                            key,
-                            child,
-                            placement["fraction"].clone(),
-                            json!({"child":child,"fraction":serde_json::from_str::<Value>(&fraction.to_string()).expect("finite panel fraction")}),
-                            events,
-                        );
-                    }
+                    let moved = (fraction
+                        - placement["fraction"].as_f64().unwrap_or(0.2) as f32)
+                        .abs()
+                        > 1.0 / area.width().max(1.0);
+                    self.layout_measured(
+                        ui,
+                        node,
+                        key,
+                        child,
+                        placement["fraction"].clone(),
+                        moved.then(|| json!({"child":child,"fraction":serde_json::from_str::<Value>(&fraction.to_string()).expect("finite panel fraction")})),
+                        events,
+                    );
                 }
                 remaining = panel_ui.available_rect_before_wrap();
                 continue;
@@ -3138,9 +3143,9 @@ impl SceneView {
                         egui::CursorIcon::ResizeVertical
                     });
                 }
-                if response.dragged()
-                    && let Some(pointer) = response.interact_pointer_pos()
-                {
+                if !response.dragged() {
+                    self.layout_measured(ui, node, key, child, Value::Null, None, events);
+                } else if let Some(pointer) = response.interact_pointer_pos() {
                     let pixels = match edge {
                         "left" => pointer.x - rect.left(),
                         "right" => rect.right() - pointer.x,
@@ -3156,7 +3161,7 @@ impl SceneView {
                         key,
                         child,
                         placement["fraction"].clone(),
-                        json!({"child":child,"fraction":fraction}),
+                        Some(json!({"child":child,"fraction":fraction})),
                         events,
                     );
                 }

@@ -624,14 +624,14 @@ fn a_resized_pane_reports_its_size_once() {
     // which fills its width.
     let side = |panel: bool| json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.2,"resizable":true,"panel":panel,"min_fraction":0.1,"max_fraction":0.3},"body":{"edge":"fill","panel":panel}}},"side":{"widget":"dock","children":["label"],"placements":{"label":{"edge":"fill"}}},"label":{"widget":"text","text":"Label"},"body":{"widget":"text","text":"Body"}});
     let panes = json!({"root":{"widget":"panes","on_change":"layout.change","children":["a","b","c"],"left_fraction":0.2,"right_fraction":0.4},"a":{"widget":"dock","children":["label"],"placements":{"label":{"edge":"fill"}}},"label":{"widget":"text","text":"Label"},"b":{"widget":"text","text":"B"},"c":{"widget":"text","text":"C"}});
-    for (name, source, field) in [
+    for (name, mut source, field) in [
         ("edge", side(false), "fraction"),
         ("panel", side(true), "fraction"),
         ("panes", panes, "left"),
     ] {
-        let mut view = SceneView::new(&scene(source)).unwrap();
+        let mut view = SceneView::new(&scene(source.clone())).unwrap();
         let ctx = egui::Context::default();
-        let mut frame = |events| {
+        let frame = |view: &mut SceneView, events| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -653,16 +653,16 @@ fn a_resized_pane_reports_its_size_once() {
             modifiers: egui::Modifiers::NONE,
         };
         for _ in 0..3 {
-            frame(Vec::new());
+            frame(&mut view, Vec::new());
         }
-        assert!(frame(Vec::new()).is_empty(), "{name} is at rest");
+        assert!(frame(&mut view, Vec::new()).is_empty(), "{name} is at rest");
         // The scene never changes, like an app that refuses the new size.
-        frame(vec![egui::Event::PointerMoved(at(160.0))]);
-        frame(vec![button(160.0, true)]);
+        frame(&mut view, vec![egui::Event::PointerMoved(at(160.0))]);
+        frame(&mut view, vec![button(160.0, true)]);
         let mut sent = Vec::new();
         for x in [140.0, 100.0, 40.0] {
-            sent.extend(frame(vec![egui::Event::PointerMoved(at(x))]));
-            sent.extend(frame(Vec::new()));
+            sent.extend(frame(&mut view, vec![egui::Event::PointerMoved(at(x))]));
+            sent.extend(frame(&mut view, Vec::new()));
         }
         assert!(!sent.is_empty(), "{name} was not resized");
         for event in &sent {
@@ -672,17 +672,35 @@ fn a_resized_pane_reports_its_size_once() {
             }
         }
         for held in 0..3 {
-            let again = frame(Vec::new());
+            let again = frame(&mut view, Vec::new());
             assert!(again.is_empty(), "{name} held {held}: sent {again:?} again");
         }
-        frame(vec![button(40.0, false)]);
-        frame(Vec::new());
+        frame(&mut view, vec![button(40.0, false)]);
+        frame(&mut view, Vec::new());
         for rest in 0..3 {
-            let again = frame(Vec::new());
+            let again = frame(&mut view, Vec::new());
             assert!(
                 again.is_empty(),
                 "{name} released {rest}: sent {again:?} again"
             );
+        }
+        // The app takes the size, then goes back to the one it had. A panel
+        // keeps its own width, so the app must hear about that width again.
+        let before = source.clone();
+        let last = sent.last().unwrap().body["value"].clone();
+        if name == "panes" {
+            source["root"]["left_fraction"] = last["left"].clone();
+            source["root"]["right_fraction"] = last["right"].clone();
+        } else {
+            source["root"]["placements"]["side"]["fraction"] = last["fraction"].clone();
+        }
+        for (step, source, expected) in [
+            ("taken", source, 0),
+            ("put back", before, usize::from(name != "edge")),
+        ] {
+            view = SceneView::new(&scene(source)).unwrap();
+            let heard: Vec<_> = (0..4).flat_map(|_| frame(&mut view, Vec::new())).collect();
+            assert_eq!(heard.len(), expected, "{name} {step}: {heard:?}");
         }
     }
 }
