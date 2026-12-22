@@ -12,8 +12,9 @@ try
   write_file($desk.session_env, "MIX_NODED_URL=" .. $session_url .. "\n")
   $systemd = <<SYSTEMD_FIXTURE
 $argv = args()
-if len($argv) != 7 or not deep_eq(slice($argv,0,4), ["--user","--wait","--pipe","--collect"]) or
-    not starts_with($argv[4], "--property=EnvironmentFile=") or $argv[5] != "/opt/mix/bin/mix" or $argv[6] != "-" then
+$unit_flags = ["--user","--wait","--pipe","--collect"]
+$command = ["/opt/mix/bin/mix","-"]
+if not deep_eq(slice($argv,0,4), $unit_flags) or not deep_eq(slice($argv,5), $command) or not starts_with($argv[4], "--property=EnvironmentFile=") then
   raise("TEST", "Expected a user unit with a piped canonical Mix command")
 end
 $file = slice($argv[4], len("--property=EnvironmentFile="))
