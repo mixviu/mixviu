@@ -47,10 +47,11 @@ pub fn with_dmarc_result(
 
 fn rewrite_dmarc_word(header: &mut String, word: &str) {
     let marker = "\r\n\tdmarc=";
-    let start = header
-        .rfind(marker)
-        .expect("mail-auth wrote a DMARC clause")
-        + marker.len();
+    let Some(start) = header.rfind(marker) else {
+        tracing::warn!("mail-auth header is missing the expected DMARC clause");
+        return;
+    };
+    let start = start + marker.len();
     let result = &header[start..];
     let len = result
         .find([' ', '\t', '\r', '\n', ';', '('])
@@ -61,6 +62,14 @@ fn rewrite_dmarc_word(header: &mut String, word: &str) {
 #[cfg(test)]
 mod tests {
     use super::rewrite_dmarc_word;
+
+    #[test]
+    fn header_without_dmarc_clause_is_left_unchanged() {
+        let original = "Authentication-Results: mail.example.org;\r\n\tdkim=pass\r\n";
+        let mut header = original.to_owned();
+        rewrite_dmarc_word(&mut header, "fail");
+        assert_eq!(header, original);
+    }
 
     #[test]
     fn dmarc_word_is_rewritten_with_or_without_trailing_properties() {

@@ -133,6 +133,7 @@ fn rsa_key_bits(record: &[u8]) -> Option<usize> {
     let mut public_key = None;
     for tag in key_tags(record) {
         let (name, value) = tag?;
+        // Deliberately fail closed on tag names that mail-auth may ignore.
         if name.is_empty() || !name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') {
             return None;
         }
@@ -243,6 +244,10 @@ mod tests {
     const MESSAGE: &[u8] = b"From: alice@example.org\r\nTo: bob@example.org\r\n\
         Subject: hello\r\nDate: Tue, 19 May 2026 10:00:00 +1000\r\n\r\nhello world\r\n";
     const RSA_TXT: &[u8] = include_bytes!("../tests/fixtures/ring-rsa-dkim.txt");
+    // Public negative-test key from mail-auth 0.17.3 resources/dkim2/dns.json.
+    const RSA_768_TXT: &[u8] =
+        b"v=DKIM1; k=rsa; p=MGgCYQC8oN38V2aIqYaPAi6GgoQakrsC/DwyBhPjv79wj3cLte/\
+        E1xI77Yy9aAdHJQYeG24pbvBSpOIiapPjCmiG2GcpSVipheWacB52nJ9EK/Yhk3Jh1XLz+4HflAcWAuq1xHsCAwEAAQ==";
     const KEY_NAME: &str = "2026a._domainkey.example.org.";
 
     #[tokio::test]
@@ -294,12 +299,26 @@ mod tests {
 
     #[tokio::test]
     async fn dkim_rsa_verification_rejects_a_key_below_the_floor() {
-        // Public negative-test key from mail-auth 0.17.3 resources/dkim2/dns.json.
-        let txt = b"v=DKIM1; k=rsa; p=MGgCYQC8oN38V2aIqYaPAi6GgoQakrsC/DwyBhPjv79wj3cLte/\
-            E1xI77Yy9aAdHJQYeG24pbvBSpOIiapPjCmiG2GcpSVipheWacB52nJ9EK/Yhk3Jh1XLz+4HflAcWAuq1xHsCAwEAAQ==";
-        assert_eq!(rsa_key_bits(txt), Some(768));
-        let key = DkimKey::from_answer(&[txt.to_vec(), RSA_TXT.to_vec()]);
+        assert_eq!(rsa_key_bits(RSA_768_TXT), Some(768));
+        let key = DkimKey::from_answer(&[RSA_768_TXT.to_vec(), RSA_TXT.to_vec()]);
         assert_rsa_key_is_neutral(key).await;
+    }
+
+    #[tokio::test]
+    async fn dkim_rsa_verification_passes_when_the_first_key_meets_the_floor() {
+        assert_eq!(rsa_key_bits(RSA_TXT), Some(2048));
+        let key = DkimKey::from_answer(&[RSA_TXT.to_vec(), RSA_768_TXT.to_vec()]);
+        let keys = DkimKeys([(KEY_NAME.into(), key)].into());
+        let sha256 = include_str!("../tests/fixtures/ring-rsa-dkim.header").replace('\n', "\r\n");
+        let raw = [sha256.as_bytes(), MESSAGE].concat();
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let mut parsed = AuthenticatedMessage::parse(&raw).unwrap();
+        keys.apply_policy(&mut parsed);
+        let outputs = verify_dkim(&auth, &parsed, &keys).await;
+        let aggregate = map_dkim(&outputs, 10);
+        assert_eq!(aggregate.overall, DkimOutcome::Pass);
+        assert_eq!(aggregate.signatures.len(), 1);
+        assert_eq!(aggregate.signatures[0].result, DkimSignatureOutcome::Pass);
     }
 
     #[tokio::test]
