@@ -521,17 +521,12 @@ fn native_schema_refusal_names_the_slide_and_preserves_the_open_deck() {
     assert_eq!(refused.rc, 10);
     assert_eq!(refused.body["error_code"], "DECK_SCENE");
     let message = refused.body["message"].as_str().unwrap();
-    for part in [
-        "slides(broken).scene",
-        "layout-conflict",
-        "card",
-        "remove legacy fill",
-    ] {
-        assert!(message.contains(part), "{message}");
-    }
+    let prefix = "slides(broken).scene: layout-conflict (line 7): card: remove legacy fill";
+    assert!(message.starts_with(prefix), "{message}");
+    assert!(!message.contains("Diagnostic {"), "{message}");
     assert_eq!(
         refused.body["details"],
-        json!({"slide":"broken","field":"scene","node":"card","code":"layout-conflict"})
+        json!({"slide":"broken","field":"scene"})
     );
     assert_eq!(
         deck.call("deck.state", json!({})).reply.unwrap().body,
@@ -569,9 +564,10 @@ end
     assert!(body["reply"].is_null(), "{body}");
     let result = body["result"].as_str().unwrap();
     assert!(
-        result.contains("layout-conflict") && result.contains("root:"),
+        result.starts_with("Runtime error: layout-conflict (line 7): root: remove legacy fill"),
         "{body}"
     );
+    assert!(!result.contains("Diagnostic {"), "{body}");
 }
 
 #[test]
