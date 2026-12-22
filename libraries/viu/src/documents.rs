@@ -793,7 +793,8 @@ impl Documents {
         };
         let follow_id = ui.make_persistent_id((&widget.id, key, "markdown-follow"));
         let target = preview.as_ref().and_then(|(document, revision, caret)| {
-            caret.filter(|_| !ui.is_sizing_pass())
+            caret
+                .filter(|_| !ui.is_sizing_pass())
                 .and_then(|caret| preview_target(ui.ctx(), follow_id, document, *revision, caret))
         });
         let palette = crate::editor::native_palette(ui, widget);
@@ -878,7 +879,16 @@ fn preview_target(
         return None;
     }
     let block = document.block_at(byte);
-    ctx.data_mut(|data| data.insert_temp(id, PreviewCaret { revision, byte, block }));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            id,
+            PreviewCaret {
+                revision,
+                byte,
+                block,
+            },
+        )
+    });
     if previous.is_some_and(|p| p.revision == revision && p.block == block) {
         return None;
     }

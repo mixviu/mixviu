@@ -188,9 +188,11 @@ impl View {
             } else {
                 None
             };
-            let top = ui.cursor().top();
+            let top = target
+                .is_some_and(<[usize]>::is_empty)
+                .then(|| ui.cursor().top());
             ui.push_id(index, |ui| self.block(ui, block, depth, target));
-            if target == Some(&[]) {
+            if let Some(top) = top {
                 self.target_bounds = Some(egui::Rangef::new(top, ui.cursor().top()));
             }
         }
@@ -447,7 +449,7 @@ impl View {
                     });
                 });
             });
-            if target == Some(&[]) {
+            if target.is_some_and(<[usize]>::is_empty) {
                 self.target_bounds = Some(row.response.rect.y_range());
             }
         }

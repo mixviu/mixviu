@@ -16,7 +16,6 @@
 //! `Arc<str>` for all its spans.
 
 use std::iter::Peekable;
-use std::ops::Range;
 use std::sync::Arc;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, OffsetIter, Options, Parser, Tag, TagEnd};
@@ -38,7 +37,9 @@ fn read(source: &str, positioned: bool) -> PositionedDocument {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut reader = Reader {
-        events: Parser::new_ext(source, options).into_offset_iter().peekable(),
+        events: Parser::new_ext(source, options)
+            .into_offset_iter()
+            .peekable(),
         tasks: Vec::new(),
         depth: 0,
         nodes: 0,
@@ -76,9 +77,9 @@ fn newline(text: &mut String) {
     }
 }
 
-/// Include indentation before the parser's start offset.
+/// Include indentation and quote markers before the parser's start offset.
 fn block_line_start(source: &str, byte: usize) -> usize {
-    let prefix = source[..byte].trim_end_matches([' ', '\t']);
+    let prefix = source[..byte].trim_end_matches([' ', '\t', '>']);
     if prefix.is_empty() || prefix.ends_with('\n') {
         prefix.len()
     } else {
@@ -245,9 +246,10 @@ impl Reader<'_> {
     fn blocks(&mut self, base: usize) -> Vec<Block> {
         let mut out = Vec::new();
         while let Some((event, range)) = self.events.peek() {
-            let start = self.positions.as_ref().map_or(range.start, |_| {
-                block_line_start(self.source, range.start)
-            });
+            let start = self
+                .positions
+                .as_ref()
+                .map_or(range.start, |_| block_line_start(self.source, range.start));
             let index = base + out.len();
             if is_inline(event, false) {
                 let text = self.inline(Until::Block);
@@ -278,7 +280,9 @@ impl Reader<'_> {
                         level: level as u8,
                         text: self.inline(Until::End),
                     }),
-                    Tag::BlockQuote(_) if self.depth >= MAX_DEPTH => out.extend(self.too_deep(start)),
+                    Tag::BlockQuote(_) if self.depth >= MAX_DEPTH => {
+                        out.extend(self.too_deep(start))
+                    }
                     Tag::BlockQuote(_) => {
                         self.path.push(index);
                         self.depth += 1;
@@ -318,7 +322,10 @@ impl Reader<'_> {
                         self.path.push(index);
                         let items = self.items();
                         self.path.pop();
-                        out.push(Block::List { start: number, items });
+                        out.push(Block::List {
+                            start: number,
+                            items,
+                        });
                     }
                     Tag::Table(align) => out.push(self.table(&align)),
                     // Footnotes, definition lists and metadata are not
@@ -419,7 +426,7 @@ impl Reader<'_> {
             if !text.is_empty() {
                 let marks = Marks { code, ..on };
                 let link = if linked { link.as_ref() } else { None };
-                if !self.add(&mut out, text, marks, link, range) {
+                if !self.add(&mut out, text, marks, link, range.start) {
                     break;
                 }
                 continue;
@@ -427,7 +434,7 @@ impl Reader<'_> {
             match event {
                 Event::FootnoteReference(name) => {
                     let text = format!("[^{name}]");
-                    if !self.add(&mut out, &text, on, None, range) {
+                    if !self.add(&mut out, &text, on, None, range.start) {
                         break;
                     }
                 }
@@ -504,14 +511,14 @@ impl Reader<'_> {
         text: &str,
         marks: Marks,
         link: Option<&Link>,
-        range: Range<usize>,
+        start: usize,
     ) -> bool {
         let joins = out
             .spans
             .last()
             .is_some_and(|last| last.marks == marks && last.link.as_ref() == link);
         if !self.admit(usize::from(!joins), text.len()) {
-            self.overflow(text, range.start);
+            self.overflow(text, start);
             return false;
         }
         out.push(text, marks, link);
@@ -537,9 +544,10 @@ impl Reader<'_> {
                     let blocks = self.blocks(0);
                     self.depth -= 1;
                     self.path.pop();
-                    let start = self.positions.as_ref().map_or(range.start, |_| {
-                        block_line_start(self.source, range.start)
-                    });
+                    let start = self
+                        .positions
+                        .as_ref()
+                        .map_or(range.start, |_| block_line_start(self.source, range.start));
                     self.record_container(start, index, count);
                     let task = self.tasks.pop().flatten();
                     items.push(Item { task, blocks });
@@ -626,7 +634,7 @@ mod tests {
             ("# Héading", &[0]),
             ("Páragraph", &[1]),
             ("> Quote", &[2, 0]),
-            ("Second quoted paragraph", &[2, 1]),
+            ("> Second quoted paragraph", &[2, 1]),
             ("- Outer", &[3, 0, 0]),
             ("  1. Nested λ", &[3, 0, 1, 0, 0]),
             ("  2. Nested second", &[3, 0, 1, 1, 0]),
@@ -639,7 +647,11 @@ mod tests {
         for (index, (text, path)) in blocks.iter().enumerate() {
             let start = source.find(text).unwrap();
             for byte in [start, start + text.len() - 1] {
-                assert_eq!(doc.block_at(byte), Some(super::super::BlockId(index)), "{text}");
+                assert_eq!(
+                    doc.block_at(byte),
+                    Some(super::super::BlockId(index)),
+                    "{text}"
+                );
                 assert_eq!(doc.positions[index].path.as_ref(), *path, "{text}");
             }
         }

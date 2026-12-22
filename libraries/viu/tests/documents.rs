@@ -390,6 +390,7 @@ struct Preview {
     docs: Documents,
     widget: Widget,
     time: f64,
+    width: f32,
 }
 
 impl Preview {
@@ -406,8 +407,9 @@ impl Preview {
             widgets,
             docs,
             widget: Widget::new("preview", "markdown", "", json!({"document":"md"}))
-                .with_properties(json!({"preview_mode":mode})),
+                .with_properties(json!({"native_document":true,"preview_mode":mode})),
             time: 0.0,
+            width: 440.0,
         }
     }
 
@@ -424,7 +426,7 @@ impl Preview {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(440.0, 190.0),
+                    egui::vec2(self.width, 190.0),
                 )),
                 time: Some(self.time),
                 events,
@@ -441,7 +443,7 @@ impl Preview {
                 let egui::Shape::Text(text) = &shape.shape else {
                     return None;
                 };
-                let centre = (text.galley.rect.translate(text.pos.to_vec2())).center();
+                let centre = text.galley.rect.translate(text.pos.to_vec2()).center();
                 shape
                     .clip_rect
                     .contains(centre)
@@ -460,7 +462,8 @@ fn preview_source() -> String {
 
 #[test]
 fn split_markdown_preview_follows_only_a_new_local_block_or_parse() {
-    let mut h = Preview::new(&preview_source(), "split");
+    let source = preview_source();
+    let mut h = Preview::new(&source, "split");
     h.draw(vec![]);
     let top = h.draw(vec![]);
     assert!(top.iter().any(|(text, _)| text == "Start"));
@@ -473,7 +476,11 @@ fn split_markdown_preview_follows_only_a_new_local_block_or_parse() {
     assert!(selected.iter().any(|(text, _)| text == "Item 78"));
     assert!(!selected.iter().any(|(text, _)| text == "Item 1"));
     h.select(80, 8);
-    assert_eq!(h.draw(vec![]), selected, "movement within the visible block");
+    assert_eq!(
+        h.draw(vec![]),
+        selected,
+        "movement within the visible block"
+    );
 
     h.draw(vec![
         egui::Event::PointerMoved(egui::pos2(100.0, 100.0)),
@@ -493,14 +500,38 @@ fn split_markdown_preview_follows_only_a_new_local_block_or_parse() {
     assert!(!manual.iter().any(|(text, _)| text == "Item 78"));
     h.select(80, 9);
     assert_eq!(h.draw(vec![]), manual, "same block after hand scrolling");
+    h.width += 100.0;
+    h.widget.properties["content_mode"] = json!("light");
+    assert_eq!(h.draw(vec![]), manual, "resize and theme change");
+
+    let state = h.docs.call("state", "md", json!({})).unwrap();
+    let remote = source.find("Item 99").unwrap();
+    h.docs
+        .call(
+            "event",
+            "md",
+            json!({"event":"cursor","buffer":state["buffer"],"epoch":state["epoch"],
+                "rev":state["rev"],"event_seq":1,"origin":"human:other",
+                "selections":[{"anchor":remote,"head":remote}]}),
+        )
+        .unwrap();
+    assert_eq!(h.draw(vec![]), manual, "remote caret");
 
     h.docs
-        .call("command", "md", json!({"name":"insert","text":" changed"}))
+        .call(
+            "command",
+            "md",
+            json!({"name":"insert","text":"\n>\n> Updated paragraph"}),
+        )
         .unwrap();
     assert_eq!(h.draw(vec![]), manual, "the current parse is still pending");
     h.docs.call("preview", "md", json!({})).unwrap();
     h.draw(vec![]);
-    assert!(h.draw(vec![]).iter().any(|(text, _)| text.contains("changed")));
+    assert!(
+        h.draw(vec![])
+            .iter()
+            .any(|(text, _)| text.starts_with("Updated paragraph"))
+    );
 }
 
 #[test]
