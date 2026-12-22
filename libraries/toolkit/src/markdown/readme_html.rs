@@ -86,7 +86,10 @@ impl<'a> Iterator for Events<'a> {
             match event {
                 Event::Start(Tag::HtmlBlock) => self.html_block(),
                 Event::InlineHtml(_) if !self.skip_inline => self.inline_run((event, range)),
-                _ => return Some(event),
+                _ => {
+                    self.skip_inline |= literal_opener(self.source, &event, &range);
+                    return Some(event);
+                }
             }
         }
     }
@@ -218,6 +221,31 @@ enum Token<'a> {
     Element(Element<'a>),
 }
 
+/// CommonMark emits the `<` of an incomplete tag or comment as text. A
+/// later HTML event can belong to that incomplete token's content.
+fn literal_opener(source: &str, event: &Event<'_>, range: &Range<usize>) -> bool {
+    if !matches!(event, Event::Text(text) if text.starts_with('<')) {
+        return false;
+    }
+    let Some(tail) = source[range.start..].strip_prefix('<') else {
+        return false;
+    };
+    let name = tail.strip_prefix('/').unwrap_or(tail);
+    let name_len = name
+        .bytes()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == b'-')
+        .count();
+    if !tail.starts_with("!--") && Kind::of(&name[..name_len]) == Kind::Unknown {
+        return false;
+    }
+    let escapes = source.as_bytes()[..range.start]
+        .iter()
+        .rev()
+        .take_while(|c| **c == b'\\')
+        .count();
+    escapes.is_multiple_of(2)
+}
+
 fn whitespace(c: char) -> bool {
     c.is_ascii_whitespace()
 }
@@ -331,6 +359,9 @@ fn inline_events<'a>(
                 code = Some((name, start, depth));
             }
             continue;
+        }
+        if literal_opener(source, event, range) {
+            return None;
         }
         if matches!(event, Event::InlineHtml(_)) {
             let (token, "") = token(&source[range.clone()])? else {
@@ -616,6 +647,7 @@ mod tests {
             "<p>unclosed",
             "<div><img src='logo.svg' alt=\"no closing quote></div>",
             "a <img src='logo.svg' alt=\"no closing quote>",
+            "a <img src='logo.svg' alt=\"no <b>closing</b> quote>",
             "<div><script><b>source</b></script></div>",
             "<style>p { color: red }</style>",
             "<table><tr><td>source</td></tr></table>",
@@ -655,6 +687,8 @@ mod tests {
         }
         for source in [
             "a <!-- never closes",
+            "a <!-- never closes and <b>keeps tags</b>",
+            "a <i>before</i> <!-- never closes and <b>keeps tags</b>",
             "<!-- never closes\n\nkeep <b>all</b> of this",
         ] {
             assert_eq!(readme(source), Document::parse(source), "{source}");
