@@ -66,7 +66,11 @@ const UNADVERTISED_ORIGIN: &str = "unadvertised-origin-assertion";
 const INVALID_ORIGIN: &str = "invalid-origin-assertion";
 static FRAME_REFUSALS: std::sync::LazyLock<std::sync::Mutex<FrameRefusalLogs>> =
     std::sync::LazyLock::new(Default::default);
-fn refusal_totals(mesh: &MeshPeers, frames: &FrameRefusalLogs, operator: bool) -> serde_json::Value {
+fn refusal_totals(
+    mesh: &MeshPeers,
+    frames: &FrameRefusalLogs,
+    operator: bool,
+) -> serde_json::Value {
     let mut totals = serde_json::json!({
         "frame_refusals": frames.iter()
             .filter(|((_, reason), _)| operator || *reason != INVALID_ORIGIN)
@@ -3238,15 +3242,14 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         }
         let orphan_reply = bus_msg.is_uncorrelated_reply();
         let one_way_event = bus_msg.message_type() == Some("event");
-        let assertion = if !orphan_reply && bus_msg.message_type() != Some("response")
-        {
+        let assertion = if !orphan_reply && bus_msg.message_type() != Some("response") {
             match state.peer_context.mesh_peer() {
                 Some((peer, _))
                     if state.remote_identity_mode != AdmissionMode::Off
                         && state
-                        .session_admission
-                        .delivery_identity
-                        .load(Ordering::Relaxed) =>
+                            .session_admission
+                            .delivery_identity
+                            .load(Ordering::Relaxed) =>
                 {
                     OriginAssertion::take(&mut bus_msg, &text, peer)
                 }
@@ -6648,7 +6651,10 @@ async fn handle_noded_command(
                         .map(|(_, log)| log.total())
                         .sum::<u64>()
                 };
-                meta.insert("refusal_totals".into(), refusal_totals(&state.mesh, &frames, operator));
+                meta.insert(
+                    "refusal_totals".into(),
+                    refusal_totals(&state.mesh, &frames, operator),
+                );
                 meta.insert(
                     "unadvertised_origin_assertion_total".into(),
                     total(UNADVERTISED_ORIGIN).into(),
@@ -7715,7 +7721,10 @@ pub(crate) mod tests {
             }
         }
         let logs = super::FRAME_REFUSALS.lock().unwrap();
-        assert_eq!(logs[&("identity-off".into(), super::UNADVERTISED_ORIGIN)].total(), 1);
+        assert_eq!(
+            logs[&("identity-off".into(), super::UNADVERTISED_ORIGIN)].total(),
+            1
+        );
         let text = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
         assert_eq!(text.lines().count(), 18, "{text}");
         for line in text.lines() {
@@ -10837,7 +10846,11 @@ pub(crate) mod tests {
         let info = super::BusMessage::new().with_header("command", "noded.info");
         let operator = bus::native_session::PeerContext {
             identity: bus::native_session::PeerIdentity::UnixPeer { uid: 0, pid: 1 },
-            transport: Some(super::TransportIdentity::LocalUnix { uid: 0, gid: 0, peer_pid: 1 }),
+            transport: Some(super::TransportIdentity::LocalUnix {
+                uid: 0,
+                gid: 0,
+                peer_pid: 1,
+            }),
             address: None,
         };
         for advertised in [true, false] {

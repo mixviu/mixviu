@@ -546,15 +546,31 @@ async fn unadvertised_origin_counter_moves_in_every_identity_posture() {
             declare_query(&service, "echo.identity").await;
             let mut link = fixture_dial(&urls[1], false, posture).await;
 
-            let before = service.client().call("noded", "noded.info", json!({})).await.unwrap();
-            send(&mut link, &fixture_call("unadvertised", &fixture_assertion("alpha"))).await;
+            let before = service
+                .client()
+                .call("noded", "noded.info", json!({}))
+                .await
+                .unwrap();
+            send(
+                &mut link,
+                &fixture_call("unadvertised", &fixture_assertion("alpha")),
+            )
+            .await;
             let delivery = service.recv_shared().await.unwrap();
             assert!(delivery.command().header(ORIGIN_ASSERTION_HEADER).is_none());
             assert_eq!(delivery.caller(), Caller::Anonymous);
-            service.client().respond(delivery.command(), 0, "{}").await.unwrap();
+            service
+                .client()
+                .respond(delivery.command(), 0, "{}")
+                .await
+                .unwrap();
             assert_eq!(receive(&mut link).await.rc(), Some(0));
 
-            let after = service.client().call("noded", "noded.info", json!({})).await.unwrap();
+            let after = service
+                .client()
+                .call("noded", "noded.info", json!({}))
+                .await
+                .unwrap();
             for (before, after) in [
                 (
                     &before["meta"]["unadvertised_origin_assertion_total"],
@@ -565,7 +581,11 @@ async fn unadvertised_origin_counter_moves_in_every_identity_posture() {
                     &after["meta"]["refusal_totals"]["frame_refusals"],
                 ),
             ] {
-                assert_eq!(after.as_u64().unwrap(), before.as_u64().unwrap() + 1, "{posture}");
+                assert_eq!(
+                    after.as_u64().unwrap(),
+                    before.as_u64().unwrap() + 1,
+                    "{posture}"
+                );
             }
         }
     })
@@ -1725,7 +1745,11 @@ async fn allow_commands_reply_with_an_error_when_remote_policy_is_off() {
 #[tokio::test]
 #[ignore = "requires root to exercise a second kernel UID"]
 async fn authenticated_non_operator_cannot_list_or_grant_allows() {
-    assert_eq!(unsafe { libc::geteuid() }, 0, "run as root to exercise a second kernel UID");
+    assert_eq!(
+        unsafe { libc::geteuid() },
+        0,
+        "run as root to exercise a second kernel UID"
+    );
     tokio::time::timeout(Duration::from_secs(20), async {
         let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [false, true], false);
         for (i, root) in roots.iter().enumerate() {
@@ -1771,7 +1795,11 @@ async fn non_operator_allow_child() {
         assert!(meta["unadvertised_origin_assertion_total"].is_u64());
         assert!(meta.get("delivery_identity_links").is_none());
         assert!(meta.get("invalid_origin_assertion_total").is_none());
-        assert!(meta["refusal_totals"].get("malformed_remote_verdicts").is_none());
+        assert!(
+            meta["refusal_totals"]
+                .get("malformed_remote_verdicts")
+                .is_none()
+        );
         let mut new_grant = grant("root", &["probe.other"]);
         new_grant["transport"] = "ws-d2".into();
         for (command, args) in [
