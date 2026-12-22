@@ -4027,6 +4027,134 @@ fn not_ready(error: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    struct Dopus {
+        host: super::Host,
+        ctx: egui::Context,
+        _fixture: tempfile::TempDir,
+    }
+
+    impl Dopus {
+        fn new() -> Self {
+            let fixture = tempfile::tempdir().unwrap();
+            let left = fixture.path().join("left");
+            let right = fixture.path().join("right");
+            std::fs::create_dir(&left).unwrap();
+            std::fs::create_dir(&right).unwrap();
+            for name in ["a", "b", "c", "d"] {
+                std::fs::write(left.join(name), "").unwrap();
+            }
+            let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
+            let args = [
+                "--profile".into(),
+                fixture.path().to_str().unwrap().into(),
+                left.to_str().unwrap().into(),
+                right.to_str().unwrap().into(),
+            ];
+            let mut bundle = super::Bundle::load(&app, &args).unwrap();
+            bundle.manifest.bus = false;
+            let host = super::create_with_theme(
+                bundle,
+                std::sync::Arc::new(|| {}),
+                #[cfg(feature = "test-support")]
+                false,
+                Some(toolkit::Theme::embedded()),
+            );
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            let mut app = Self {
+                host,
+                ctx,
+                _fixture: fixture,
+            };
+            app.settle();
+            app.frame(vec![], egui::Modifiers::NONE);
+            app.frame(vec![], egui::Modifiers::NONE);
+            app
+        }
+
+        fn settle(&mut self) {
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                self.host.pump(&self.ctx);
+                assert!(self.host.error.is_empty(), "{}", self.host.error);
+                if self.host.ready && self.host.inflight.is_empty() {
+                    break;
+                }
+                assert!(std::time::Instant::now() < limit, "Dopus did not settle");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(980.0, 640.0),
+                )),
+                events,
+                modifiers,
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut input);
+            self.ctx
+                .run_ui(input, |ui| self.host.frame(ui))
+                .drop_without_applying_deltas();
+            self.settle();
+        }
+
+        fn click(&mut self, target: &str) {
+            let pos = self.host.view.geometry[target].center();
+            for pressed in [true, false] {
+                self.frame(
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    egui::Modifiers::NONE,
+                );
+            }
+        }
+
+        fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            for pressed in [true, false] {
+                self.frame(
+                    vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    modifiers,
+                );
+            }
+        }
+
+        fn assert_selection(&self, names: &[&str]) {
+            let paths: Vec<_> = self.host.model["values"]["left-tree"]["selected_keys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|key| key.as_str().unwrap().rsplit('/').next().unwrap())
+                .collect();
+            assert_eq!(paths, names);
+        }
+    }
+
+    #[test]
+    fn dopus_arrow_down_selects_next_after_click() {
+        let mut app = Dopus::new();
+        app.click("left-tree.row.0");
+        app.assert_selection(&["a"]);
+        app.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+        app.assert_selection(&["b"]);
+    }
+
     #[test]
     fn not_ready_names_the_failure_once_there_is_one() {
         assert_eq!(
