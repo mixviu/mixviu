@@ -136,6 +136,11 @@ fn dispatch_fields($s,$command,$a,$native,$numbers)
     else raise("UNKNOWN","unknown command; use HELP") end
   catch $message
     $rc=10;$body=$message
+    -- Nothing was typed, so the refusal is not kept: the same request_id may be
+    -- sent again once the pane has its shell.
+    if $message=="pending: Bus session launch unresolved" and $command=="term.type" then
+      return {state:$s,rc:10,body:$wire.pending_refusal($t.pane)}
+    end
   end
   if $mutates and not starts_with($body,"invalid-argument:") and not starts_with($body,"{\"error_code\":\"INVALID_ARGUMENT\"") then
     $s.replies=$wire.remember_fields($s.replies,$command,$original,$numbers,$rc,$body)
