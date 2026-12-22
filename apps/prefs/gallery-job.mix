@@ -13,6 +13,13 @@ on job.run
     if len($result.images)>500 then
       $result.images=slice($result.images,0,500)
       $result.truncated=true
+      -- Only shown tiles may be removed: cut the removable set to the
+      -- retained images so a hidden file is never offered for removal.
+      $kept={}
+      for $path in $result.images
+        if $result.removable[$path] then $kept[$path]=true end
+      end
+      $result.removable=$kept
     end
     reply(0,json_encode($result))
   catch $message reply(10,json_encode({message:$message})) end
