@@ -4067,8 +4067,8 @@ mod tests {
                 _fixture: fixture,
             };
             app.settle();
-            app.frame(vec![], egui::Modifiers::NONE);
-            app.frame(vec![], egui::Modifiers::NONE);
+            app.frame(vec![]);
+            app.frame(vec![]);
             app
         }
 
@@ -4085,14 +4085,13 @@ mod tests {
             }
         }
 
-        fn frame(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
+        fn frame(&mut self, events: Vec<egui::Event>) {
             let mut input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(980.0, 640.0),
                 )),
                 events,
-                modifiers,
                 ..Default::default()
             };
             eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut input);
@@ -4105,8 +4104,7 @@ mod tests {
         fn click(&mut self, target: &str) {
             let pos = self.host.view.geometry[target].center();
             for pressed in [true, false] {
-                self.frame(
-                    vec![
+                self.frame(vec![
                         egui::Event::PointerMoved(pos),
                         egui::Event::PointerButton {
                             pos,
@@ -4114,24 +4112,19 @@ mod tests {
                             pressed,
                             modifiers: egui::Modifiers::NONE,
                         },
-                    ],
-                    egui::Modifiers::NONE,
-                );
+                    ]);
             }
         }
 
         fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
             for pressed in [true, false] {
-                self.frame(
-                    vec![egui::Event::Key {
+                self.frame(vec![egui::Event::Key {
                         key,
                         physical_key: None,
                         pressed,
                         repeat: false,
                         modifiers,
-                    }],
-                    modifiers,
-                );
+                    }]);
             }
         }
 
