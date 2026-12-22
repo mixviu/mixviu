@@ -559,9 +559,7 @@ fn dock_and_split_validate_bounds_and_expose_live_divider_geometry() {
 
 #[test]
 fn a_resized_pane_reports_its_size_once() {
-    let side = |panel: bool| {
-        json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.2,"resizable":true,"panel":panel,"min_fraction":0.1,"max_fraction":0.3},"body":{"edge":"fill","panel":panel}}},"side":{"widget":"text","text":"Side"},"body":{"widget":"text","text":"Body"}})
-    };
+    let side = |panel: bool| json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.2,"resizable":true,"panel":panel,"min_fraction":0.1,"max_fraction":0.3},"body":{"edge":"fill","panel":panel}}},"side":{"widget":"text","text":"Side"},"body":{"widget":"text","text":"Body"}});
     let panes = json!({"root":{"widget":"panes","on_change":"layout.change","children":["a","b","c"],"left_fraction":0.2,"right_fraction":0.4},"a":{"widget":"text","text":"A"},"b":{"widget":"text","text":"B"},"c":{"widget":"text","text":"C"}});
     for (name, source, field) in [
         ("edge", side(false), "fraction"),
