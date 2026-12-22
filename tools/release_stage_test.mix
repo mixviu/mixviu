@@ -48,7 +48,9 @@ try
   write_file($tmp .. "/bin/mixit", "static bootstrap fixture")
   write_file($tmp .. "/bin/mixit-aarch64", "static aarch64 bootstrap fixture")
   for $b in load_data("tools/release-set.conf.mix").binaries write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
-  write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\nnoded fixture\")\n")
+  -- These four each keep a plain units/sysusers.conf.
+  $services = ["maild","monitord","noded","webd"]
+  write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\n" .. join(map($services,fn($n) = $n .. " fixture"),"\\n") .. "\")\n")
   chmod($tmp .. "/bin/mixd",0o755)
   run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$tmp .. "/key"])
   $pub = join(slice(split(trim(read_file($tmp .. "/key.pub"))," "),0,2)," ")
@@ -80,6 +82,19 @@ try
     tar_unpack($archive,$unpacked,{numeric_owner:false})
     for $path in ["allowed_signers","etc/release/allowed_signers"]
       if read_file($unpacked .. "/" .. $path) != $allowed then raise("TEST","wrong lab signer in " .. $profile .. "/" .. $path) end
+    end
+    -- Each service keeps its own account rules in the flat units directory.
+    $shipped = $unpacked .. "/share/mixviu/units/"
+    for $path in lines(trim(run_argv_must(["git","ls-files","services/*/units/*.conf"])))
+      $owner = split($path,"/")[1]
+      if $owner == "indexd" or ($profile == "server" and not contains($services,$owner)) then continue end
+      $name = if starts_with(basename($path),$owner .. ".") then basename($path) else $owner .. "." .. basename($path) end
+      if not is_file($shipped .. $name) or read_file($shipped .. $name) != read_file($path) then
+        raise("TEST",$profile .. " archive does not carry " .. $path .. " as " .. $name)
+      end
+    end
+    for $name in ["sysusers.conf","tmpfiles.conf"]
+      if exists($shipped .. $name) then raise("TEST",$profile .. " archive has an unowned " .. $name) end
     end
   end
   $prefix = $tmp .. "/prefix"
