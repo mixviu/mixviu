@@ -92,6 +92,21 @@ fn wire_refresh_list($id,$push_epoch=nil)
   if $push_epoch!=nil then $args._push_epoch=$push_epoch end
   return wire_start("email.list",$args,nil,$purpose)
 end
+-- A deleted mailbox cannot be listed again. If it is on screen, clear it and
+-- open the inbox, unless another list is already on its way.
+-- Returns true when the inbox was asked for, so no refresh is needed.
+fn wire_leave_mailbox($id,$gone)
+  global $wire_list_targets,$wire_data,$box,$mailbox,$rows,$mail_emails,$message,$selected,$mail_selection,$mail_focus,$mail_everything,$total,$offset,$revision
+  $job=$wire_pending[$wire_list_targets[$id] ?? ""]
+  if $job!=nil and $job.args.mailbox==$gone then $wire_list_targets=delete($wire_list_targets,$id);$job=nil end
+  if ($wire_data[$id] ?? {}).box==$gone then $wire_data[$id]=merge($wire_data[$id],{box:"",message:nil,emails:[],total:0,offset:0}) end
+  if $id!=$active or $box!=$gone then return false end
+  selection_cancel($id)
+  $box="";$mailbox="";$rows=[];$mail_emails=[];$message=nil;$selected=nil;$mail_selection=[];$mail_focus=nil;$mail_everything=false;$total=0;$offset=0;$revision=$revision+1
+  $inbox=filter($boxes,fn($b)=$b.role=="inbox" and $b.id!=$gone)[0]
+  if $job!=nil or $inbox==nil then return false end
+  return wire_start("email.list",{account:$id,mailbox:$inbox.id},nil,"list").rc==0
+end
 -- A live-update catch-up waits for two requests. One that is refused, or not
 -- needed, counts as finished at once.
 fn push_start_catchup($epoch)
@@ -321,7 +336,8 @@ fn wire_apply_completed($d)
   if $job.token!=nil then viu_reply("finish",$job.token,{rc:$answer.rc,body:$answer.body}) end
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
     wire_start("email.mailboxes",{account:$job.account},nil,"boxes")
-    if $job.account==$active then wire_refresh_list($job.account) end
+    $left=$job.command=="email.mailbox.delete" and wire_leave_mailbox($job.account,$job.args.id)
+    if $job.account==$active and not $left then wire_refresh_list($job.account) end
   end
   if $answer.rc==0 and $job.account==$active and ($answer.body.calendars!=nil or $answer.body.books!=nil) then surface_mode($mode) end
   if $answer.rc==0 and contains(["email.event.create","email.event.update","email.event.delete","email.contact.create","email.contact.update","email.contact.delete"],$job.command) then
