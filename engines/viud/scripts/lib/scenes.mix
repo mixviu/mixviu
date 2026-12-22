@@ -3525,6 +3525,8 @@ fn request($s, $command, $args)
       $s = cap_recovery($s, $backup)
       return $s
     elif $command == "reset" then
+      -- Restoring a retired template would only have the next start retire it.
+      require_current_template($s, $s.desired.origins[$name] ?? "")
       return reset_scene($s, $name, $e)
     elif contains(["ready", "confirm", "model"], $command) then
       if not $e.enabled or $e.pid == nil or type($args.generation) != "number" or $e.generation != $args.generation then

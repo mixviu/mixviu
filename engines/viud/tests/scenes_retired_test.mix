@@ -179,6 +179,10 @@ fn edited_and_forked()
   check(len(glob($s.root .. "/.recovery/*")) == 1, "only the parent's copy is in recovery")
   $r = $loader.request($s, "upgrade", {name:"edited"}).response
   check($r.error_code == "SCENES_RETIRED" and $r.context.hint.reason == $reason, "named upgrade refuses with reason")
+  $s = $loader.request($s, "reset", {name:"edited"})
+  check($s.response.error_code == "SCENES_RETIRED" and $s.response.context.hint.reason == $reason, "reset refuses with reason")
+  $s = $loader.upgrade(boot($s.root, $s.templates))
+  $_ = kept($s, "edited", $snapshots.edited)
 end
 
 fn damaged_catalogue()
