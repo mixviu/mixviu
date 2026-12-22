@@ -1050,9 +1050,7 @@ mod tests {
         runtime.event("wait".into(), json!({})).unwrap();
         assert_eq!(
             next(&runtime).error.as_deref(),
-            Some(
-                "behaviour_unavailable: load or callback deadline exceeded; reload required"
-            )
+            Some("behaviour_unavailable: load or callback deadline exceeded; reload required")
         );
     }
 }
