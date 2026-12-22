@@ -74,8 +74,11 @@ fn measure(mode: &str, path: &str) -> Result<(), Box<dyn std::error::Error>> {
             let delta = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.image((texture.as_ref().unwrap().id(), egui::vec2(3840.0, 2160.0)));
             });
-            for (_, entry) in &delta.textures_delta.set {
-                bytes += entry.image.size()[0] * entry.image.size()[1] * 4;
+            for (_, entries) in &delta.textures_delta.set {
+                for entry in entries {
+                    let [width, height] = entry.image.size();
+                    bytes += width * height * 4;
+                }
             }
             black_box(delta.shapes.len());
             uploads += 1;
