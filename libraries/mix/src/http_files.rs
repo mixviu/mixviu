@@ -1202,7 +1202,10 @@ mod tests {
         let (sent, _) = target.join().unwrap();
         assert!(!sent.contains("secret"), "{sent}");
         assert!(sent.contains("yes"), "{sent}");
-        assert!(sent.to_ascii_lowercase().contains("accept-encoding: identity"));
+        assert!(
+            sent.to_ascii_lowercase()
+                .contains("accept-encoding: identity")
+        );
         assert!(matches!(result["status"], Value::Number(200.0)));
         assert!(matches!(&result["final_url"], Value::String(s) if *s == last));
         assert!(!result.contains_key("failed_url"));
@@ -1226,7 +1229,10 @@ mod tests {
         let result = download(url, &path, opts);
         first.join().unwrap();
         let (sent, _) = target.join().unwrap();
-        assert!(sent.to_ascii_lowercase().contains("range: bytes=3-"), "{sent}");
+        assert!(
+            sent.to_ascii_lowercase().contains("range: bytes=3-"),
+            "{sent}"
+        );
         assert!(matches!(result["status"], Value::Number(206.0)));
         assert!(matches!(result["size"], Value::Number(5.0)));
         assert_eq!(std::fs::read(&path).unwrap(), b"hello");
