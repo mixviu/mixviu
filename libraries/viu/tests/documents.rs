@@ -136,6 +136,36 @@ fn document_focus_leaves_later_frames_to_the_field() {
 }
 
 #[test]
+fn document_focus_reaches_the_tab_shown_when_a_dialog_closes() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    seed(&h.docs, "two", "/tmp/two.txt", "");
+    h.frame(&[document("one")], "");
+    h.frame(&[document("one")], "first");
+    assert_eq!(h.text("one"), "first");
+    let dialog = Widget::new(
+        "ask",
+        "dialog-form",
+        "",
+        json!({"open":true,"title":"Name","body":"","instance":1,"field":"","field_fill":true,
+               "choices":[{"id":"ok","label":"OK","default":true,"enabled":true}]}),
+    )
+    .with_properties(json!({"style":"gold"}));
+    for _ in 0..3 {
+        h.frame(&[document("one"), dialog.clone()], "");
+    }
+    // The tab changes behind the open dialog, which keeps the keys.
+    for text in ["", "", "name"] {
+        h.frame(&[document("two"), dialog.clone()], text);
+    }
+    assert_eq!(h.text("two"), "");
+    h.frame(&[document("two")], "");
+    h.frame(&[document("two")], "second");
+    assert_eq!(h.text("two"), "second");
+    assert_eq!(h.text("one"), "first");
+}
+
+#[test]
 fn document_focus_keeps_mail_header_requests_and_read_only_views_respect_them() {
     for read_only in [false, true] {
         let mut h = Keyboard::default();
