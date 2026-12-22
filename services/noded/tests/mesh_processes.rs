@@ -361,12 +361,19 @@ async fn absent_remote_policy_preserves_legacy_delivery_and_history_bytes() {
         let _receiver_ready = connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
         let mut origin = raw_citizen(&roots[0], "maild").await;
         let mut citizen = raw_citizen(&roots[1], "maild").await;
-        while !fs::read_to_string(roots[0].join("noded.log")).unwrap()
-            .contains("Logger observer connection subscribed")
-        {
-            assert!(ready.client().is_connected());
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let subscribed = ready.client()
+                    .call("log", "log.props.get", json!({"path": "lifecycle.tap_subscribed"}))
+                    .await;
+                if subscribed.is_ok_and(|value| value == true) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("history observer did not subscribe");
         let manifest = request("noded", "noded.commands.set", "manifest")
             .with_body(r#"["maild.status"]"#);
         send(&mut origin, &manifest).await;
@@ -389,7 +396,7 @@ async fn absent_remote_policy_preserves_legacy_delivery_and_history_bytes() {
         send(&mut citizen, &response(&delivery)).await;
         assert_eq!(receive(&mut origin).await.rc(), Some(0));
 
-        let history = roots[0].join("log/bus.jsonl");
+        let history = roots[0].join("log/alpha/bus.jsonl");
         let (line, row) = loop {
             let log = fs::read_to_string(&history).unwrap();
             if let Some(record) = log.lines().find_map(|line| {
