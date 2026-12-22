@@ -53,6 +53,7 @@ fn call($e,$s,$method,$args)
   if $method=="Email/query" then return {ids:[],total:0} end
   if $method=="Email/get" then
     if deep_eq($args.properties,["mailboxIds"]) then return {list:map($args.ids,fn($id)={id:$id,mailboxIds:{A:true,B:true}})} end
+    if $mode=="limited" then return $limited end
     return if $mode=="gone" then {notFound:$args.ids} else {list:map($args.ids,fn($id)={id:$id})} end
   end
   if $mode!="confirm" then return {} end
@@ -95,6 +96,21 @@ for $mode in ["gone","present"]
     elif $mode=="gone" then equal($error,"m (notFound)")
     else equal($error,"m (unconfirmed: the server did not answer for this change)") end
   end
+end
+-- A message beyond maild's MIME limits says why it is blank and offers its original.
+$mode="limited"
+$limited={list:[{id:"m",blobId:"raw",size:9,subject:"Parts 1/2",textBody:[],htmlBody:[],attachments:[],bodyValues:{}}],maildMimeLimits:{m:{type:"mimeLimit",description:"limit",blobId:"raw"}}}
+$m=get($e,$s,"m")
+equal([$m.text,$m.html,starts_with($m.unshown,"This email can't be shown"),ends_with($m.unshown,"another program.")],[nil,nil,true,true])
+equal(map($m.attachments,fn($p)=[$p.partId,$p.blobId,$p.size,$p.name,$p.type,$p.undecodable]),[["original","raw",9,"Parts 1-2.eml","message/rfc822",false]])
+$limited.list[0].subject=nil
+equal(get($e,$s,"m").attachments[0].name,"message.eml")
+$limited.list[0].blobId=nil
+$m=get($e,$s,"m")
+equal([$m.attachments,contains($m.unshown,"original")],[[],false])
+for $other in [nil,[],{other:{blobId:"raw"}}]
+  $limited.maildMimeLimits=$other;$m=get($e,$s,"m")
+  equal([$m.unshown,$m.attachments],[nil,[]])
 end
 $text="secret-token person@example.test https://example.test/api Basic dXNlcjpwYXNz Bearer other-token"
 $safe=redact($text,$e,$s)

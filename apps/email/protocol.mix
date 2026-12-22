@@ -175,6 +175,17 @@ fn get($e,$s,$id)
     $m.html=nil
     if len($m.htmlBody ?? [])>0 then $m.html=(($m.bodyValues ?? {})[$m.htmlBody[0].partId] ?? {}).value end
   end
+  -- maild sends no body for a message beyond its MIME limits, and says so here.
+  $limits=$r.maildMimeLimits
+  if type($limits)=="map" and $limits[$id]!=nil then
+    $m.unshown="This email can't be shown: it has too many parts, or parts nested too deeply."
+    $blob=$r.list[0].blobId
+    if type($blob)=="string" and $blob!="" then
+      $m.unshown=$m.unshown.." Its original is attached: save it and open it in another program."
+      $subject=trim(replace(replace($m.subject ?? "","/","-"),"\\","-"))
+      $m.attachments=[{partId:"original",blobId:$blob,size:$r.list[0].size ?? 0,name:(if $subject=="" then "message" else $subject end)..".eml",type:"message/rfc822",disposition:"attachment",cid:nil,undecodable:false}]
+    end
+  end
   return $m
 end
 fn batch($e,$s,$command,$a)
