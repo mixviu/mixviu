@@ -17,12 +17,19 @@ if not is_file($bin .. "/mixit") then
   raise("RELEASE_STATIC", "Supply mixit in --bin DIR from tools/release_static.mix built on CBC at the release commit")
 end
 $deps = require("release_deps.mix")
+$unit_bundle = require("bundle_units.mix")
 $deps.check($bin, load_data("etc/release/deps.conf.mix"))
 $sha = trim(run_argv_must(["git", "rev-parse", "HEAD"]))
 $work = trim(run_argv_must(["mktemp", "-d"]))
 fn place($root, $src, $dst)
   mkdir(dirname($root .. "/" .. $dst), {parents:true})
   copy($src, $root .. "/" .. $dst)
+end
+-- Units share one directory, so a second file of the same name is an error.
+fn place_unit($root, $src)
+  $dst = "share/mixviu/units/" .. $unit_bundle.unit_name($src)
+  if exists($root .. "/" .. $dst) then raise("UNIT_NAME", $src .. ": another service already ships " .. $dst) end
+  place($root, $src, $dst)
 end
 try
   tar_unpack($g.opts.apps, $work .. "/apps", {codec:"none", numeric_owner:false})
@@ -48,10 +55,7 @@ try
   -- retains the full apps bundle. Templates are not enabled by installation.
   for $f in lines(trim(run_argv_must(["git", "ls-files", "etc", "libraries", "services", "engines"])))
     if starts_with($f, "services/indexd/") then
-      if starts_with($f, "services/indexd/units/") then
-        $name = if basename($f) == "sysusers.conf" then "indexd.sysusers.conf" else basename($f) end
-        place($indexd, $f, "share/mixviu/units/" .. $name)
-      end
+      if starts_with($f, "services/indexd/units/") then place_unit($indexd, $f) end
       continue
     end
     if starts_with($f, "etc/") then place($server, $f, $f) end
@@ -60,12 +64,18 @@ try
     end
     $owner = split($f, "/")[1] ?? ""
     if contains($personalities, $owner) or $owner == "mixd" then
-      if contains($f, "/units/") then place($server, $f, "share/mixviu/units/" .. basename($f)) end
+      if contains($f, "/units/") then place_unit($server, $f) end
       if contains($f, "/scripts/") and ends_with($f, ".mix") then
         place($server, $f, "lib/" .. $owner .. "/" .. split($f, "/scripts/")[1])
       end
     end
   end
+  -- The per-host units take their state directories from this one file. The
+  -- server gets the rows of root and of the accounts its units create.
+  $accounts = concat(["root"], map(glob($server .. "/share/mixviu/units/*.sysusers.conf"), fn($c) = split(basename($c), ".")[0]))
+  $rows = filter(split(read_file("share/layout/host.tmpfiles.conf"), "\n"), fn($line) = not starts_with($line, "d ") or all(slice(split($line, " "), 3, 5), fn($name) = contains($accounts, $name)))
+  mkdir($server .. "/share/layout", {parents:true})
+  write_file($server .. "/share/layout/host.tmpfiles.conf", join($rows, "\n"))
   place($indexd, "services/indexd/examples/config.conf.mix", "share/indexd/examples/config.conf.mix")
   for $f in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"] place($server, $f, "share/mixviu/" .. $f) end
   $env_mx = require("env_mx.mix")

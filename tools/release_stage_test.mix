@@ -50,7 +50,9 @@ try
   write_file($tmp .. "/bin/mixit", "static bootstrap fixture")
   write_file($tmp .. "/bin/mixit-aarch64", "static aarch64 bootstrap fixture")
   for $b in load_data("tools/release-set.conf.mix").binaries write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
-  write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\nnoded fixture\")\n")
+  -- These four each keep a plain units/sysusers.conf.
+  $services = ["maild","monitord","noded","webd"]
+  write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\n" .. join(map($services,fn($n) = $n .. " fixture"),"\\n") .. "\")\n")
   chmod($tmp .. "/bin/mixd",0o755)
   run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$tmp .. "/key"])
   $pub = join(slice(split(trim(read_file($tmp .. "/key.pub"))," "),0,2)," ")
@@ -83,6 +85,28 @@ try
     tar_unpack($archive,$unpacked,{numeric_owner:false})
     for $path in ["allowed_signers","etc/release/allowed_signers"]
       if read_file($unpacked .. "/" .. $path) != $allowed then raise("TEST","wrong lab signer in " .. $profile .. "/" .. $path) end
+    end
+    -- Each service keeps its own rules in the flat units directory, under
+    -- these names in both archives.
+    $shipped = $unpacked .. "/share/mixviu/units/"
+    $rules = {"maild.sysusers.conf":"maild/units/sysusers.conf","monitord.sysusers.conf":"monitord/units/sysusers.conf","noded.sysusers.conf":"noded/units/sysusers.conf","webd.sysusers.conf":"webd/units/sysusers.conf","webd.tmpfiles.conf":"webd/units/tmpfiles.conf"}
+    for $name in keys($rules)
+      if not is_file($shipped .. $name) or read_file($shipped .. $name) != read_file("services/" .. $rules[$name]) then
+        raise("TEST",$profile .. " archive does not carry services/" .. $rules[$name] .. " as " .. $name)
+      end
+    end
+    if $profile == "server" then
+      $layout = $unpacked .. "/share/layout/host.tmpfiles.conf"
+      $rows = if is_file($layout) then lines(read_file($layout)) else [] end
+      for $row in ["d @{var}/noded 0750 noded noded -","d @{var}/log/noded 0700 noded noded -","d @{etc}/maild 0750 root maild -","d @{var}/session 0755 root root -"]
+        if not contains($rows,$row) then raise("TEST","server archive lacks the directory rule " .. $row) end
+      end
+      if any($rows,fn($row) = starts_with($row,"d ") and (contains($row," dlnad ") or contains($row," blobd "))) then
+        raise("TEST","server directory rules name an account the archive cannot create")
+      end
+    end
+    for $name in ["sysusers.conf","tmpfiles.conf"]
+      if exists($shipped .. $name) then raise("TEST",$profile .. " archive has an unowned " .. $name) end
     end
   end
   $prefix = $tmp .. "/prefix"
