@@ -50,7 +50,7 @@ $absent=filter($described,fn($name)=not contains($host.commands,$name) and not a
 if len($absent)>0 then raise("CONTRACT","Commands described but not registered: "..json_encode($absent)) end
 -- A registered command with no row is announced as "Mix bundle command". Only these may be.
 $plain=sort(filter($host.commands,fn($name)=not has_key($rows_by_name,$name)))
-if not deep_eq($plain,sort(["prefs.intent","prefs.registry.select","prefs.reset","viu.frame.close","viu.frame.intent"])) then raise("CONTRACT","Commands registered without a description: "..json_encode($plain)) end
+if not deep_eq($plain,sort(["prefs.intent","prefs.registry.select","viu.frame.close","viu.frame.intent"])) then raise("CONTRACT","Commands registered without a description: "..json_encode($plain)) end
 fn check_separators($rows)
   $previous=true
   for $row in $rows
