@@ -119,5 +119,12 @@ check($b.dispatch($s,$body.hint.command,{},$n).rc==0,"the hinted command works")
 check(len($out.state.replies)==len($s.replies),"a held pane keeps the request ID free")
 $out=$b.dispatch($out.state,"term.type",$type,$n)
 check($out.rc==0 and contains($out.body,"pane=1"),"the same request ID types once the shell is up")
-$out=$b.dispatch($s,"term.type",merge($type,{request_id:"other"}),fn($op,$handle,$a)=raise("FAILED","terminal closing"))
-check($out.rc==10 and $out.body=="terminal closing" and len($out.state.replies)==len($s.replies)+1,"other failures are kept and replayed as before")
+for $text in ["terminal closing","pending input queue full (64 KiB)"]
+  $out=$b.dispatch($s,"term.type",merge($type,{request_id:$text}),fn($op,$handle,$a)=raise("FAILED",$text))
+  check($out.rc==10 and $out.body==$text and len($out.state.replies)==len($s.replies)+1,"other failures are kept: "..$text)
+  $again=$b.dispatch($out.state,"term.type",merge($type,{request_id:$text}),$n)
+  check($again.rc==10 and $again.body==$text,"and replayed: "..$text)
+end
+$two=$b.dispatch($s,"term.pane.split",{dir:"v"},$n).state;$id=$two.layout.tabs[$two.layout.active].active_pane
+$body=json_parse($b.dispatch($two,"term.type",{pane:$id,text:"x"},fn($op,$handle,$a)=held_native($op,$handle,$a,true)).body)
+check($id!=1 and contains($body.message,"pane "..to_string($id).." "),"a held split is named as itself")

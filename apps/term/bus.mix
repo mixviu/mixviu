@@ -138,7 +138,7 @@ fn dispatch_fields($s,$command,$a,$native,$numbers)
     $rc=10;$body=$message
     -- Nothing was typed, so the refusal is not kept: the same request_id may be
     -- sent again once the pane has its shell.
-    if $command=="term.type" and starts_with($message,"pending: ") then
+    if $message=="pending: Bus session launch unresolved" and $command=="term.type" then
       return {state:$s,rc:10,body:$wire.pending_refusal($t.pane)}
     end
   end
