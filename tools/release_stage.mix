@@ -71,8 +71,8 @@ try
     end
   end
   -- The per-host units take their state directories from this one file. The
-  -- server gets the rows of accounts it can create: root and its own services.
-  $accounts = concat(["root"], $personalities)
+  -- server gets the rows of root and of the accounts its units create.
+  $accounts = concat(["root"], map(glob($server .. "/share/mixviu/units/*.sysusers.conf"), fn($c) = split(basename($c), ".")[0]))
   $rows = filter(split(read_file("share/layout/host.tmpfiles.conf"), "\n"), fn($line) = not starts_with($line, "d ") or all(slice(split($line, " "), 3, 5), fn($name) = contains($accounts, $name)))
   mkdir($server .. "/share/layout", {parents:true})
   write_file($server .. "/share/layout/host.tmpfiles.conf", join($rows, "\n"))
