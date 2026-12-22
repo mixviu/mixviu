@@ -206,6 +206,7 @@ async fn reload_request(
     e.set_global("wanted_path", Value::String("unused".into()));
     e.set_global("wanted_kind", Value::String("any".into()));
     tx.send(mix::evaluator::IncomingEvent {
+        caller: None,
         generation: 0,
         command: "RELOAD".into(),
         body: "{}".into(),

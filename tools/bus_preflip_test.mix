@@ -5,7 +5,7 @@ fn assert_equal($actual, $expected)
     raise("TEST", "Expected " .. json_encode($expected) .. ", got " .. json_encode($actual))
   end
 end
-$status = {standing_allows:[{service:"mirror"}]}
+$status = {standing_allows:[{service:"mirror",node:"origin.example"}],runtime_allows:[]}
 $v1 = [{name:"mirror"},{name:"hostd"},{name:"health"}]
 $blocked = $check.flip_report($status, $v1, ["valid-user","invalid.user"])
 assert_equal($blocked.ready, false)
@@ -17,4 +17,23 @@ $ready = $check.flip_report($status, $v2, ["valid-user"])
 assert_equal($ready.ready, true)
 assert_equal($ready.blocking_citizens, [])
 assert_equal($ready.invalid_accounts, [])
+for $name in ["agent", "agentd", "workshop", "workshop-123"]
+  $result = $check.flip_report($status, concat($v2, [{name:$name}]), [])
+  assert_equal($result.ready, false)
+  assert_equal(map($result.blocking_citizens, fn($s) = $s.name), [$name])
+  $result = $check.flip_report($status, concat($v2, [{name:$name,meta:{"noded.principal_version":2}}]), [])
+  assert_equal($result.ready, true)
+end
+for $storage in ["standing_allows", "runtime_allows"]
+  $scope = $status
+  $allow = {service:"mirror",node:"origin.example",agent:"allow"}
+  $scope[$storage] = [$allow]
+  $blocked = $check.flip_report($scope, $v2, [])
+  assert_equal($blocked.ready, false)
+  assert_equal($blocked.blocking_allows, [$allow])
+end
+$status.runtime_allows = [{service:"mirror",node:"origin.example",agent:"require"}, {service:"mirror",node:"elsewhere.example"}]
+$reachable = $check.flip_report($status, $v2, [], ["origin.example"])
+assert_equal($reachable.ready, true)
+assert_equal($reachable["agent-reachable"], [$status.standing_allows[0], $status.runtime_allows[0]])
 print("pre-flip checks passed")

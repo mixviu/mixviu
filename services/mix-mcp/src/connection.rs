@@ -13,7 +13,7 @@ pub(crate) struct BrokerConnection(bus::agent_client::BrokerConnection);
 impl BrokerConnection {
     pub(crate) fn new() -> Self {
         let build = buildinfo::build_info!();
-        let provenance = bus::RegisterProvenance {
+        let mut provenance = bus::RegisterProvenance {
             binary: Some("mix-mcp".into()),
             version: Some(build.version.into()),
             git_sha: Some(build.git_sha.into()),
@@ -23,6 +23,7 @@ impl BrokerConnection {
             started_at: Some(buildinfo::now_rfc3339()),
             ..Default::default()
         };
+        provenance.meta.insert(bus::native_session::DECLARED_AGENT.into(), true.into());
         Self(bus::agent_client::BrokerConnection::for_current_agent(
             Some(provenance),
             Some(paths::env::MCP_ALLOW_TCP),

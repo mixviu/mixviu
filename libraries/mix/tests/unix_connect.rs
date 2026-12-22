@@ -442,6 +442,7 @@ end
     .await
     .unwrap();
     tx.send(mix::evaluator::IncomingEvent {
+        caller: None,
         generation: 0,
         command: "go".into(),
         body: "{}".into(),

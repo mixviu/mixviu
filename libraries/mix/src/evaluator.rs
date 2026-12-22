@@ -308,6 +308,9 @@ pub(crate) fn incoming_event_to_mix_value(event: &IncomingEvent) -> Value {
     event_map.insert("command".to_string(), Value::String(event.command.clone()));
     event_map.insert("headers".to_string(), Value::map(headers_map));
     event_map.insert("body".to_string(), Value::String(event.body.clone()));
+    if let Some(caller) = &event.caller {
+        event_map.insert("caller".into(), caller.clone());
+    }
     let mut args = parse_event_args(&event.body);
     if event.headers.get("native-uevent").is_some_and(|v| v == "1")
         && let Value::Map(m) = &mut args
@@ -1065,6 +1068,8 @@ fn push_through_path(
 /// lifted one layer up.
 #[derive(Debug, Clone)]
 pub struct IncomingEvent {
+    /// Caller metadata derived by the host from its verified broker delivery.
+    pub caller: Option<Value>,
     /// Local transport generation, captured on delivery; never a wire header.
     pub generation: u64,
     pub command: String,
@@ -6359,6 +6364,7 @@ impl Evaluator {
         }
         g.lifecycle_commit_queued = true;
         g.pending_local.push_back(IncomingEvent {
+            caller: None,
             generation: 0,
             command: "lifecycle.commit".to_string(),
             headers: std::collections::BTreeMap::new(),
@@ -14383,6 +14389,7 @@ impl Evaluator {
                             ));
                         }
                         self.dispatch_event(IncomingEvent {
+                            caller: None,
                             generation: 0,
                             command: command.clone(),
                             headers: BTreeMap::new(),
@@ -20580,6 +20587,7 @@ mod event_args_tests {
     #[test]
     fn incoming_event_exposes_args_alongside_raw_body() {
         let ev = IncomingEvent {
+            caller: None,
             generation: 0,
             command: "probe.echo".to_string(),
             headers: BTreeMap::new(),
@@ -20613,6 +20621,7 @@ mod event_args_tests {
     fn incoming_event_text_body_has_nil_args() {
         // A plain-text body: args is nil, body carries the raw text.
         let ev = IncomingEvent {
+            caller: None,
             generation: 0,
             command: "probe.echo".to_string(),
             headers: BTreeMap::new(),
@@ -20823,6 +20832,7 @@ mod local_task_tests {
                     assert_eq!(eval.scope.uses_shared_globals(), promoted);
                     eval.execute_script_source(&format!("on load\n global $code\n try require({quoted}) catch $msg, $err\n $code = $err.code\n end\nend")).await.unwrap();
                     eval.dispatch_event(IncomingEvent {
+                        caller: None,
                         generation: 0,
                         command: "load".into(),
                         headers: BTreeMap::new(),
@@ -21068,6 +21078,7 @@ mod local_task_tests {
             .await
             .unwrap();
             let event = |command: &str| IncomingEvent {
+                caller: None,
                 generation: 0,
                 command: command.into(),
                 headers: BTreeMap::new(),

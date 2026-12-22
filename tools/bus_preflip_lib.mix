@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 
-fn flip_report($status, $services, $accounts)
-  if type($status.standing_allows) != "list" or type($services) != "list" then
-    raise("STATUS", "Expected the broker standing allows and citizen list")
+fn flip_report($status, $services, $accounts, $agent_nodes=[])
+  if type($status.standing_allows) != "list" or type($status.runtime_allows) != "list" or type($services) != "list" then
+    raise("STATUS", "Expected the broker allow and citizen lists")
   end
   $caller_aware = ["hostd", "comp", "inputd", "editd", "settingsd", "settings", "agentd", "agent", "maild", "mail"]
   $citizens = []
@@ -13,12 +13,16 @@ fn flip_report($status, $services, $accounts)
     push($citizens, {name:$service.name, principal_version:$version})
     if $version < 2 then
       $standing = any($status.standing_allows, fn($allow) = $allow.service == $service.name)
-      $aware = contains($caller_aware, $service.name)
+      $aware = contains($caller_aware, $service.name) or $service.name == "workshop" or re_match($service.name, "^workshop-[0-9]+$")
       if $standing or $aware then
         push($blocked, {name:$service.name, caller_aware:$aware, standing_allow:$standing})
       end
     end
   end
+  $allows = concat($status.standing_allows, $status.runtime_allows)
+  $blocking_allows = filter($allows, fn($allow) = $allow.agent == "allow")
+  $reachable = filter($allows, fn($allow) = contains($agent_nodes, $allow.node))
   $invalid = filter($accounts, fn($name) = not re_match($name, "^[A-Za-z0-9_-]{1,64}$"))
-  return merge($status, {citizens:$citizens, invalid_accounts:sort($invalid), blocking_citizens:$blocked, ready:len($blocked) == 0})
+  return merge($status, {citizens:$citizens, invalid_accounts:sort($invalid), blocking_citizens:$blocked,
+    blocking_allows:$blocking_allows, "agent-reachable":$reachable, ready:len($blocked) == 0 and len($blocking_allows) == 0})
 end

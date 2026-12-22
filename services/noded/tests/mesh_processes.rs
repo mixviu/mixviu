@@ -162,13 +162,23 @@ async fn receive(socket: &mut RawCitizen) -> BusMessage {
 }
 
 async fn register_raw_citizen(root: &Path, name: &str) -> (RawCitizen, BusMessage) {
+    register_citizen_with_meta(root, name, json!({})).await
+}
+
+async fn register_citizen_with_meta(
+    root: &Path,
+    name: &str,
+    meta: Value,
+) -> (RawCitizen, BusMessage) {
     let stream = UnixStream::connect(root.join("run/bus.sock"))
         .await
         .unwrap();
     let (mut socket, _) = tokio_tungstenite::client_async("ws://localhost/ws", stream)
         .await
         .unwrap();
-    let registration = request("noded", "noded.register", "register").with_header("from", name);
+    let registration = request("noded", "noded.register", "register")
+        .with_header("from", name)
+        .with_body(&meta.to_string());
     send(&mut socket, &registration).await;
     let reply = receive(&mut socket).await;
     assert_eq!(reply.get("id"), Some("register"));
@@ -777,6 +787,41 @@ async fn remote_refused(origin: &mut RawCitizen, message: &BusMessage) -> Value 
     let body: Value = serde_json::from_str(&reply.body).unwrap();
     assert_eq!(body["error"], "remote_not_allowed");
     body
+}
+
+#[tokio::test]
+async fn remote_agent_marker_comes_from_registration_and_reaches_history() {
+    use bus::native_session::{AgentMarker, DeliveryIdentity};
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [true; 2], true);
+        let _origin = connect(&roots[0], "", &urls[0], &mut fixture.children[0]).await;
+        let receiver = connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
+        history_ready(&receiver).await;
+        let mut probe = gate_probe(&roots[1]).await;
+        for (name, command, meta, marker) in [
+            ("mcp-s-example-1234", "probe.peek", json!({}), AgentMarker::Unclassified),
+            ("plain", "probe.notice", json!({"meta":{"agent":true}}), AgentMarker::Agent),
+        ] {
+            let (mut origin, _) = register_citizen_with_meta(&roots[0], name, meta).await;
+            let call = request("probe.beta.bus", command, name);
+            let delivery = echo_probe(&mut origin, &mut probe, &call).await;
+            let identity = DeliveryIdentity::read(&delivery).unwrap().unwrap();
+            assert_eq!(identity.agent, marker);
+            let row = wait_for_history(&roots[1], "beta", |row| {
+                row["command"] == command && row["caller"]["decision"] == "free"
+            })
+            .await;
+            let agent = &row["caller"]["agent"];
+            if marker == AgentMarker::Agent {
+                assert!(agent.as_str().is_some_and(|value| value.starts_with("agent-")));
+            } else {
+                assert!(agent.is_null(), "{row}");
+            }
+        }
+    })
+    .await
+    .expect("remote agent registration and history fixture timed out");
 }
 
 async fn wait_for_history(root: &Path, node: &str, predicate: impl Fn(&Value) -> bool) -> Value {

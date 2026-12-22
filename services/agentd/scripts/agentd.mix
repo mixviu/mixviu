@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
+-- bus-metadata: 2
 -- agentd: coding agents as Bus sessions, over ACP (Agent Client Protocol),
 -- natively or through a driver (see driver: below).
 -- Bus callers start and drive sessions; agentd runs each agent as a child
@@ -192,8 +193,11 @@ fn sender()
   return $h.from ?? $h.broker_service ?? ""
 end
 
--- The agentd session a sender belongs to (its mix-mcp bridge), or nil.
-fn sender_session($from)
+-- The agentd session of a local mix-mcp bridge, or nil.
+fn sender_session()
+  $h = $event.headers ?? {}
+  if $h.broker_origin != "local" then return nil end
+  $from = $h.from ?? ""
   $m = re_find($from, "^mcp-s-([a-z0-9]{4,12})-")
   if len($m) == 0 then return nil end
   return $m[0].groups[0]
@@ -334,7 +338,7 @@ fn session_for($args, $acting)
     fail("UNKNOWN_SESSION", "no session " .. to_string($id))
     return nil
   end
-  if $acting and sender_session(sender()) == $id then
+  if $acting and sender_session() == $id then
     fail("AGENT_SELF", "a session's own agent cannot act on that session")
     return nil
   end
@@ -407,7 +411,7 @@ end
 
 on agent.session.new desc "start an agent session {agent, cwd, mode?, additional_dirs?}; replies {session} at once"
   $from = sender()
-  $parent = sender_session($from)
+  $parent = sender_session()
   if not begin("agent.session.new", "new") then
     -- answered: a retry, or a bad id
   elif $parent != nil and $S.sessions[$parent] != nil and $S.sessions[$parent].parent != nil then
@@ -460,7 +464,7 @@ on agent.session.resume desc "bring back an ended session {session}: same id and
   if begin("agent.session.resume", body().session) then $id = body().session ?? "" end
   if $id != nil then
     $from = sender()
-    $parent = sender_session($from)
+    $parent = sender_session()
     $row = if $a.valid_session_id($id) then $log.session_row($DB, $id) else nil end
     if $row == nil then
       fail("UNKNOWN_SESSION", "no session " .. to_string($id))

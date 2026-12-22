@@ -9,9 +9,30 @@ try
   send noded noded.list body={} timeout=3
   if $rc != 0 then raise("STATUS", "noded.list failed") end
   $services = json_parse($reply)
+  $agent_nodes = []
+  $unreachable_origins = []
+  $origins = {}
+  for $allow in concat($status.standing_allows, $status.runtime_allows)
+    $origins[$allow.node] = true
+  end
+  for $node in sort(keys($origins))
+    try
+      $catalogue = $services
+      if $node != $status.node then
+        send ("noded." .. $node .. ".bus") noded.list body={} timeout=3
+        if $rc != 0 then raise("STATUS", "noded.list failed") end
+        $catalogue = json_parse($reply)
+      end
+      if type($catalogue) != "list" then raise("STATUS", "Expected a citizen list") end
+      if any($catalogue, fn($s) = $s.name == "agent") then push($agent_nodes, $node) end
+    catch $error
+      push($unreachable_origins, {node:$node, error:to_string($error)})
+    end
+  end
   $passwd = run_argv_must(["getent", "passwd"])
   $names = map(filter(lines($passwd), fn($line) = $line != ""), fn($line) = split($line, ":")[0])
-  $report = $check.flip_report($status, $services, $names)
+  $report = $check.flip_report($status, $services, $names, $agent_nodes)
+  $report.unreachable_origins = $unreachable_origins
   print(json_encode($report))
   if not $report.ready then exit(1) end
 catch $error

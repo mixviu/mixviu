@@ -1859,11 +1859,20 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
         // The initial connect can stall for the whole registration budget.
         // A SIGINT/SIGTERM during it answers at once: nothing is registered
         // yet and there is no evaluator to drain, so exit 128+signal.
-        let connect = ::bus::native_client::SupervisedClient::connect_supervised_with_provenance(
-            service_name,
-            &noded_url,
-            Some(provenance),
-        );
+        let mut options = ::bus::native_client::SupervisedClient::connect_options(service_name, &noded_url)
+            .with_provenance(provenance);
+        if source.lines().any(|line| line.trim() == "-- bus-metadata: 2") {
+            let (mut unix, _) = match node_config::NativeEnvironment::capture().resolve() {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    serve_stderr(service_name, "cannot resolve verified broker", &error);
+                    return 1;
+                }
+            };
+            unix.require_native_session = true;
+            options = options.verified_unix(unix);
+        }
+        let connect = options.connect();
         let supervised = match until_shutdown(connect).await {
             Err(signal) => {
                 tracing::info!(

@@ -37,12 +37,13 @@ use super::connection::{Connection, ConnectionOptions};
 use super::contextual::{self, BoundedDeliveryReceiver, BoundedDeliverySender};
 use super::error::{ClientError, RegistrationRejected, SupervisedError};
 use crate::BusMessage;
+use crate::native_session::{Caller, CallerContext};
 
 /// One supervised delivery. Context is captured only on the verified transport
 /// that received this command; it is never reconstructed from public headers.
 pub struct SupervisedDelivery {
     command: IncomingCommand,
-    principal: Option<crate::native_session::BrokerPrincipal>,
+    caller: CallerContext,
     protected_recipient: bool,
 }
 
@@ -50,7 +51,7 @@ impl SupervisedDelivery {
     pub fn legacy(command: IncomingCommand) -> Self {
         Self {
             command,
-            principal: None,
+            caller: CallerContext::Anonymous,
             protected_recipient: false,
         }
     }
@@ -58,7 +59,13 @@ impl SupervisedDelivery {
         &self.command
     }
     pub fn principal(&self) -> Option<&crate::native_session::BrokerPrincipal> {
-        self.principal.as_ref()
+        match self.caller() {
+            Caller::Local(principal) => Some(principal),
+            _ => None,
+        }
+    }
+    pub fn caller(&self) -> Caller<'_> {
+        self.caller.caller()
     }
     pub fn protected_recipient(&self) -> bool {
         self.protected_recipient
@@ -1041,7 +1048,7 @@ impl SupervisorOutgoing {
     fn forward_contextual(
         &self,
         event: BoundedIncomingEvent,
-        principal: Option<crate::native_session::BrokerPrincipal>,
+        caller: CallerContext,
         protected_recipient: bool,
     ) -> ForwardOutcome {
         let Self::ContextualBounded(sender) = self else {
@@ -1055,7 +1062,7 @@ impl SupervisorOutgoing {
             BoundedIncomingEvent::Command(command) => {
                 let delivery = SupervisedDelivery {
                     command,
-                    principal,
+                    caller,
                     protected_recipient,
                 };
                 match sender.try_send(delivery) {
@@ -1239,21 +1246,21 @@ async fn supervisor_run(ctx: &mut SupervisorCtx, mut current_rx: Option<Connecti
                 }
                 maybe = receiver.recv() => {
                     match maybe {
-                        Some((mut command, principal, protected_recipient, refuse)) => {
+                        Some((mut command, caller, protected_recipient, refuse)) => {
                             if let BoundedIncomingEvent::Command(incoming) = &mut command {
                                 incoming.generation = ctx.connection_generation.load(Ordering::SeqCst);
                             }
                             let refuse_rpc = ctx.connection_options.refuse_overflowed_requests;
                             if let SupervisorOutgoing::Contextual(sender) = &ctx.out_tx {
                                 let BoundedIncomingEvent::Command(command) = command else { unreachable!("contextual lane is unbounded") };
-                                if sender.send(SupervisedDelivery { command, principal, protected_recipient }).is_err() { return; }
+                                if sender.send(SupervisedDelivery { command, caller, protected_recipient }).is_err() { return; }
                                 continue;
                             }
                             let outcome = if refuse {
                                 let BoundedIncomingEvent::Command(command) = command else { unreachable!() };
                                 ForwardOutcome::Refused(command)
                             } else if matches!(&ctx.out_tx, SupervisorOutgoing::ContextualBounded(_)) {
-                                ctx.out_tx.forward_contextual(command, principal, protected_recipient)
+                                ctx.out_tx.forward_contextual(command, caller, protected_recipient)
                             } else {
                                 ctx.out_tx.forward(command, refuse_rpc)
                             };

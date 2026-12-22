@@ -356,7 +356,7 @@ impl Runtime {
                                 *local.active.borrow_mut()=is_request.then_some((sequence,caller));
                                 headers.insert("type".into(),if is_request{"request"}else{"event"}.into());
                                 headers.insert("id".into(),sequence.to_string());
-                                let event = IncomingEvent { generation, command, headers, body };
+                                let event = IncomingEvent { caller: None, generation, command, headers, body };
                                 let tasks = tokio::task::LocalSet::new();
                                 rt.block_on(bounded(&worker_stop, deadline, async {
                                     tasks.run_until(eval.dispatch_event(event)).await?;

@@ -4210,6 +4210,14 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                         .command_name()
                         .is_some_and(|command| exempt.contains(&command))
                 {
+                    let mut agent = AgentMarker::Unclassified;
+                    if let Some(service) = service_name.as_deref()
+                        && let Some(entry) = state.registry.read().await.get(service)
+                        && entry.same_channel(&tx)
+                        && entry.info.meta.get(bus::native_session::DECLARED_AGENT).and_then(serde_json::Value::as_bool) == Some(true)
+                    {
+                        agent = AgentMarker::Agent;
+                    }
                     let claim = OriginAssertion {
                         origin_node: state.node_name.clone(),
                         broker_epoch: state.broker_epoch,
@@ -4222,7 +4230,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                                 id: session.instance_id,
                                 role: session.role,
                             }),
-                        agent: AgentMarker::Unclassified,
+                        agent,
                     };
                     match claim.encode() {
                         Ok(encoded) => {
@@ -5249,7 +5257,7 @@ fn allow_actions(enabled: bool) -> serde_json::Value {
             "service": "Target service",
             "commands": "Exact commands",
             "ids?": "Action ids",
-            "agent?": "deny, allow or require",
+            "agent?": "deny, allow or require. agent scope is declaration-based, unbound, until session binding",
             "transport?": "tls or ws-d2. Defaults to the active link transport",
             "seconds?": "Lifetime in seconds",
             "note?": "Operator note"
@@ -6141,9 +6149,16 @@ async fn handle_noded_command(
                     }
                     serde_json::json!({"node":node,"configured":configured,"admitted":admitted})
                 }).collect::<Vec<_>>();
-                let standing = match &state.remote_gate {
-                    Some(gate) => serde_json::json!(gate.store.list().into_iter().filter(|entry| entry["expires_utc"].is_null()).collect::<Vec<_>>()),
-                    None => state.remote_config.as_deref().and_then(|config| config.get("allow")).cloned().unwrap_or_else(|| serde_json::json!([])),
+                let (standing, runtime) = match &state.remote_gate {
+                    Some(gate) => {
+                        let (standing, runtime): (Vec<_>, Vec<_>) = gate.store.list().into_iter()
+                            .partition(|entry| entry["expires_utc"].is_null());
+                        (serde_json::json!(standing), serde_json::json!(runtime))
+                    }
+                    None => (
+                        state.remote_config.as_deref().and_then(|config| config.get("allow")).cloned().unwrap_or_else(|| serde_json::json!([])),
+                        serde_json::json!([]),
+                    ),
                 };
                 respond("0").with_body(&serde_json::json!({
                     "node": state.node_name,
@@ -6152,6 +6167,7 @@ async fn handle_noded_command(
                     "remote_policy": state.remote_identity_mode,
                     "links": links,
                     "standing_allows": standing,
+                    "runtime_allows": runtime,
                     "git_sha": buildinfo::build_info!().git_sha,
                 }).to_string())
             } else {
