@@ -2223,7 +2223,9 @@ impl SceneView {
             let cell_height = if measured {
                 size.height
             } else {
-                (area.bottom() - y).max(0.)
+                // A child that fills its space must not be measured, and
+                // remembered, above its own maximum.
+                (area.bottom() - y).max(0.).min(size.max)
             };
             let rect = egui::Rect::from_min_size(
                 egui::pos2(area.left(), y),
