@@ -1479,7 +1479,10 @@ async fn production_probe_ring_and_printed_grant_command() {
     assert_eq!(links[0]["target"], "beta");
     assert_eq!(links[1]["origin"], "beta");
     assert_eq!(links[1]["target"], "alpha");
-    assert!(links.iter().all(|link| link["advertised"] == true), "{links:?}");
+    assert!(
+        links.iter().all(|link| link["advertised"] == true),
+        "{links:?}"
+    );
     let output = mix_cmd(&roots[1])
         .arg(repo.join("tools/bus_preflip.mix"))
         .output()
