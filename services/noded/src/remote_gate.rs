@@ -15,11 +15,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub(super) const ALLOW_CHANGED: &str = "noded.allow.changed";
-pub(super) const ALLOW_VERBS: &[&str] = &[
-    "noded.allow.grant",
-    "noded.allow.revoke",
-    "noded.allow.list",
-];
 
 // Handshake and link registration still run their own admission checks.
 pub(super) const EXEMPT: &[&str] = &[
@@ -37,7 +32,7 @@ const LOCAL_ONLY: &[&str] = &[
 ];
 
 pub(super) fn never_grant(command: &str) -> bool {
-    ALLOW_VERBS.contains(&command)
+    command.starts_with("noded.allow.")
         || EXEMPT.contains(&command)
         || LOCAL_ONLY.contains(&command)
         || command.starts_with("noded.session.")

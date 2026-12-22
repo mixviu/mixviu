@@ -3218,7 +3218,6 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         }
         let assertion = match assertion {
             Ok(assertion) => assertion,
-            Err(_) if state.remote_identity_mode == AdmissionMode::Observe => None,
             Err(_) => {
                 frame_refused(
                     "invalid-origin-assertion",
@@ -5564,7 +5563,27 @@ async fn route_local(
         }
     } else {
         drop(reg);
-        let mut err = unavailable_service_reply(msg, service, "SERVICE_NOT_FOUND", "not found");
+        let decision = if let Some(gate) = &state.remote_gate {
+            let _fence = state.delivery_fence.read().expect("delivery fence poisoned");
+            admitted_delivery_peer(state, source_ip).map(|peer| {
+                let decision = gate.evaluate(
+                    state.remote_identity_mode, &peer, remote_gate::transport(&state.peer_context),
+                    assertion.as_ref(), service, None, msg, false,
+                );
+                if let (Some(slot), Some(id)) = (&remote_verdict, caller_id.as_deref()) {
+                    let _ = slot.set(decision.verdict(id));
+                }
+                audit = Some(gate_audit(state, &peer, assertion.as_ref(), mesh_from, &decision));
+                decision
+            })
+        } else {
+            None
+        };
+        let mut err = if let Some(refusal) = decision.as_ref().and_then(|decision| decision.refusal.as_ref()) {
+            remote_refusal(caller_id.as_deref().unwrap_or_default(), refusal)
+        } else {
+            unavailable_service_reply(msg, service, "SERVICE_NOT_FOUND", "not found")
+        };
         if let Some(id) = msg.get("id") {
             err.set("id", id);
         }

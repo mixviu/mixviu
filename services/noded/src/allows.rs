@@ -54,7 +54,8 @@ impl Grant {
     pub fn valid(&self) -> bool {
         bus::wire::is_valid_label(&self.node)
             && (self.account == "*" || valid_account_name(&self.account))
-            && (self.service == "noded" || super::valid_service_name(&self.service))
+            && (self.service == "noded"
+                || (super::valid_service_name(&self.service) && !super::is_reserved_service_name(&self.service)))
             && (1..=MAX_COMMANDS).contains(&self.commands.len())
             && self.commands.iter().enumerate().all(|(i, name)| {
                 bus::validate_manifest_name(name, i).is_ok()
@@ -312,5 +313,86 @@ impl Store {
             self.commit(&mut index, entries)?;
         }
         Ok(removed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bus::native_session::{AssertedAccount, HexBytes, OriginAssertion};
+    use serde_json::json;
+
+    struct TestDir(std::path::PathBuf);
+    impl TestDir {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("noded-allows-{:032x}", rand::random::<u128>())))
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn grant() -> Grant {
+        serde_json::from_value(json!({
+            "node":"alpha","account":"alice","service":"probe","commands":["probe.poke"],"note":"example flow"
+        })).unwrap()
+    }
+
+    #[test]
+    fn grant_lists_and_store_have_fixed_bounds() {
+        let mut grant = grant();
+        grant.commands = vec!["probe.poke".into(); MAX_COMMANDS + 1];
+        assert!(!grant.valid());
+        grant.commands = vec!["probe.execute".into()];
+        grant.ids = Some(vec!["example".into(); MAX_IDS]);
+        assert!(grant.valid());
+        grant.ids.as_mut().unwrap().push("overflow".into());
+        assert!(!grant.valid());
+        grant.ids = Some(vec!["x".repeat(MAX_ID_BYTES + 1)]);
+        assert!(!grant.valid());
+        grant.ids = None;
+        grant.commands = vec!["probe.poke".into()];
+        let directory = TestDir::new();
+        let standing = vec![grant.clone(); MAX_GRANTS];
+        let default = |_| Some(MeshTransport::WsD2);
+        let store = Store::open(&directory.0, &standing, default).unwrap();
+        assert_eq!(store.list().len(), MAX_GRANTS);
+        assert!(store.grant(grant.clone(), "root".into()).is_err());
+        assert!(Store::open(&directory.0, &vec![grant; MAX_GRANTS + 1], default).is_err());
+    }
+
+    #[test]
+    fn index_matches_node_account_transport_agent_command_and_id() {
+        let directory = TestDir::new();
+        let store = Store::open(&directory.0, &[], |_| None).unwrap();
+        let mut grant = grant();
+        grant.transport = Some(MeshTransport::Tls);
+        grant.commands = vec!["probe.execute".into()];
+        grant.ids = Some(vec!["read".into()]);
+        let ordinary = store.grant(grant.clone(),"root".into()).unwrap();
+        let find = |assertion: &OriginAssertion, command, id, transport| {
+            store.matching(assertion, "probe", command, id, transport)
+        };
+        let mut assertion = OriginAssertion {
+            origin_node: "alpha".into(), broker_epoch: HexBytes([1; 16]),
+            account: AssertedAccount { name: "alice".into(), uid: 1234, name_resolved: true },
+            session: None, agent: AgentMarker::Unclassified,
+        };
+        assert_eq!(find(&assertion,"probe.execute",Some("read"),MeshTransport::Tls),Some(ordinary.id));
+        assert_eq!(find(&assertion,"probe.execute",Some("write"),MeshTransport::Tls),None);
+        assert_eq!(find(&assertion,"probe.poke",Some("read"),MeshTransport::Tls),None);
+        assert_eq!(find(&assertion,"probe.execute",Some("read"),MeshTransport::WsD2),None);
+        assertion.agent = AgentMarker::Agent;
+        assert_eq!(find(&assertion,"probe.execute",Some("read"),MeshTransport::Tls),None);
+        grant.agent = AgentScope::Require;
+        let agent = store.grant(grant,"root".into()).unwrap();
+        assert_eq!(find(&assertion,"probe.execute",Some("read"),MeshTransport::Tls),Some(agent.id));
+        assertion.account.name = "bob".into();
+        assert_eq!(find(&assertion,"probe.execute",Some("read"),MeshTransport::Tls),None);
+        assertion.account.name = "alice".into();
+        assertion.origin_node = "beta".into();
+        assert_eq!(find(&assertion,"probe.execute",Some("read"),MeshTransport::Tls),None);
     }
 }
