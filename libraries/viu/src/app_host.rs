@@ -579,7 +579,7 @@ impl Host {
             if !self.commands.contains(&r.command) {
                 if let Some(handler) = self.unknown_handler.clone() {
                     if !self.ready {
-                        let _ = r.reply.send((10, json!({"error_code":"NOT_READY"})));
+                        let _ = r.reply.send((10, not_ready(&self.error)));
                         return;
                     }
                     // Preserve authored admission policy without running any
@@ -752,7 +752,7 @@ impl Host {
                 }
             },
             _ if !self.ready => {
-                let _ = r.reply.send((10, json!({"error_code":"NOT_READY"})));
+                let _ = r.reply.send((10, not_ready(&self.error)));
             }
             command if command.starts_with("viu.ui.") => {
                 let result = if self.input_reply.is_some() {
@@ -3998,8 +3998,30 @@ fn contexts_wake(
     })
 }
 
+/// The refusal before the first model. Once the behaviour has failed, say why:
+/// the caller cannot see the window or the journal.
+fn not_ready(error: &str) -> Value {
+    if error.is_empty() {
+        json!({"error_code":"NOT_READY"})
+    } else {
+        json!({"error_code":"NOT_READY","message":error})
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn not_ready_names_the_failure_once_there_is_one() {
+        assert_eq!(
+            super::not_ready(""),
+            serde_json::json!({"error_code":"NOT_READY"})
+        );
+        assert_eq!(
+            super::not_ready("core.mix:13: cannot access field language on nil"),
+            serde_json::json!({"error_code":"NOT_READY","message":"core.mix:13: cannot access field language on nil"})
+        );
+    }
+
     #[test]
     fn client_frame_gives_the_scene_the_full_viewport_width() {
         let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");

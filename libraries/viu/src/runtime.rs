@@ -169,6 +169,15 @@ enum RunFailure {
     OwnerDropped,
 }
 impl RunFailure {
+    /// Why the behaviour stopped, kept for every later refusal. Bounded: a
+    /// script can raise a message of any length.
+    fn cause(&self) -> String {
+        match self {
+            Self::Evaluation(message) => message.chars().take(1000).collect(),
+            Self::Deadline => "load or callback deadline exceeded".into(),
+            Self::OwnerDropped => "owner dropped".into(),
+        }
+    }
     fn message(self) -> String {
         match self {
             Self::Evaluation(message) => message,
@@ -250,6 +259,8 @@ impl Runtime {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let backend = backend.map(|make| make());
             let mut current: Option<(u64, Evaluator, Rc<Local>, SharedBuf, SharedBuf)> = None;
+            // Why `current` is empty: the first failure, not the refusals after it.
+            let mut unavailable = String::from("no behaviour loaded");
             while let Ok(request) = commands.recv() {
                 worker_queued.fetch_sub(1, Ordering::AcqRel);
                 worker_interrupt.store(false, Ordering::Release);
@@ -365,7 +376,7 @@ impl Runtime {
                                 }))
                             }
                             Some(_) => Err(RunFailure::Evaluation("stale_generation: superseded behaviour".into())),
-                            None => Err(RunFailure::Evaluation("behaviour_unavailable: load failed or callback deadline expired; reload required".into())),
+                            None => Err(RunFailure::Evaluation(format!("behaviour_unavailable: {unavailable}; reload required"))),
                         };
                         (generation, sequence, outcome)
                     }
@@ -387,8 +398,12 @@ impl Runtime {
                 if result.is_err() { model = None; model_patch=None; reply=None; }
                 #[cfg(feature = "test-support")]
                 let publications=current.as_ref().map(|(_,_,local,..)|local.publications.borrow_mut().drain(..).collect()).unwrap_or_default();
-                if ((sequence == 0 && result.is_err()) || matches!(&result, Err(RunFailure::Deadline)))
-                    && let Some((_, mut old, ..)) = current.take() { old.close_native_events(); }
+                if let Err(stopped) = &result
+                    && (sequence == 0 || matches!(stopped, RunFailure::Deadline))
+                    && let Some((_, mut old, ..)) = current.take() {
+                    old.close_native_events();
+                    unavailable = stopped.cause();
+                }
                 let (mut deferred,mut answers)=current.as_ref().map(|(_,_,local,..)| {
                     *local.active.borrow_mut()=None;
                     (local.deferred.replace(false),std::mem::take(&mut *local.answers.borrow_mut()))
