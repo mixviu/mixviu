@@ -140,14 +140,15 @@ impl AccountCache {
         resolver: impl FnOnce(u32) -> Result<String, &'static str> + Send + 'static,
     ) -> AssertedAccount {
         let entry = {
-            let mut entries = self.entries.lock().unwrap_or_else(|error| error.into_inner());
+            let mut entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             entries.retain(|_, entry| {
-                entry.value
-                    .get()
-                    .map_or_else(
-                        || Arc::strong_count(entry) > 1 || entry.created.elapsed() < EMPTY_CACHE_TTL,
-                        |(time, _)| time.elapsed() < CACHE_TTL,
-                    )
+                entry.value.get().map_or_else(
+                    || Arc::strong_count(entry) > 1 || entry.created.elapsed() < EMPTY_CACHE_TTL,
+                    |(time, _)| time.elapsed() < CACHE_TTL,
+                )
             });
             if entries.len() < CACHE_LIMIT || entries.contains_key(&uid) {
                 entries.entry(uid).or_default().clone()
@@ -156,22 +157,25 @@ impl AccountCache {
             }
         };
         let lookup = entry.value.get_or_try_init(|| async {
-                let _permit = self.lookups.acquire().await.expect("lookup semaphore");
-                // A running NSS call cannot be cancelled. Keep a separate cap
-                // on blocking jobs after the async lookup releases its slot.
-                let job = self.blocking_jobs.clone().try_acquire_owned()
-                    .map_err(|_| "account lookup workers busy")?;
-                let account = tokio::task::spawn_blocking(move || {
-                    let _job = job;
-                    match resolver(uid) {
-                        Ok(name) => resolved_account(uid, &name),
-                        Err(reason) => unresolved_account(uid, reason),
-                    }
-                })
-                .await
-                .map_err(|_| "lookup task failed")?;
-                Ok((Instant::now(), account))
-            });
+            let _permit = self.lookups.acquire().await.expect("lookup semaphore");
+            // A running NSS call cannot be cancelled. Keep a separate cap
+            // on blocking jobs after the async lookup releases its slot.
+            let job = self
+                .blocking_jobs
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| "account lookup workers busy")?;
+            let account = tokio::task::spawn_blocking(move || {
+                let _job = job;
+                match resolver(uid) {
+                    Ok(name) => resolved_account(uid, &name),
+                    Err(reason) => unresolved_account(uid, reason),
+                }
+            })
+            .await
+            .map_err(|_| "lookup task failed")?;
+            Ok((Instant::now(), account))
+        });
         match tokio::time::timeout(timeout, lookup).await {
             Ok(Ok((_, account))) => account.clone(),
             Ok(Err(reason)) => unresolved_account(uid, reason),
@@ -257,13 +261,17 @@ mod tests {
         assert!(!account.name_resolved);
         assert_eq!(cache.lookups.available_permits(), 1);
         assert_eq!(cache.blocking_jobs.available_permits(), 0);
-        let busy = cache.resolve_with(43, LOOKUP_TIMEOUT, |_| panic!("worker cap bypassed")).await;
+        let busy = cache
+            .resolve_with(43, LOOKUP_TIMEOUT, |_| panic!("worker cap bypassed"))
+            .await;
         assert!(!busy.name_resolved);
 
         finish.send(()).unwrap();
         let job = cache.blocking_jobs.acquire().await.unwrap();
         drop(job);
-        let recovered = cache.resolve_with(42, LOOKUP_TIMEOUT, |_| Ok("test_user".into())).await;
+        let recovered = cache
+            .resolve_with(42, LOOKUP_TIMEOUT, |_| Ok("test_user".into()))
+            .await;
         assert!(recovered.name_resolved);
     }
 
@@ -277,7 +285,9 @@ mod tests {
                 value: OnceCell::new(),
             }),
         );
-        cache.resolve_with(43, LOOKUP_TIMEOUT, |_| Ok("test_user".into())).await;
+        cache
+            .resolve_with(43, LOOKUP_TIMEOUT, |_| Ok("test_user".into()))
+            .await;
         assert!(!cache.entries.lock().unwrap().contains_key(&42));
     }
 
@@ -293,7 +303,9 @@ mod tests {
     fn configured_mode_requires_both_enforcement_interlocks() {
         use AdmissionMode::{Enforce, Observe, Off};
         let mut config = NodedConfig::default();
-        config.extra.insert("remote_policy".into(), "enforce".into());
+        config
+            .extra
+            .insert("remote_policy".into(), "enforce".into());
         for admission in [Off, Observe, Enforce] {
             for frame in [Off, Observe, Enforce] {
                 let mode = configured_mode(&config, admission, frame);

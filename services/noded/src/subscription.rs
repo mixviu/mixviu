@@ -2481,7 +2481,12 @@ command: maild.props.records.changed
         let delivery = bus::parse(&msgs[0]).unwrap();
         assert_eq!(delivery.get("broker_origin"), Some("local"));
         for name in ["broker_peer", "broker_service"] {
-            assert!(!delivery.headers.keys().any(|key| key.eq_ignore_ascii_case(name)));
+            assert!(
+                !delivery
+                    .headers
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case(name))
+            );
         }
         assert!(!msgs[0].contains("Broker_Origin"));
     }
