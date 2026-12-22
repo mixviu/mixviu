@@ -538,6 +538,7 @@ async fn identity_link_enforce_requires_current_advertisement() {
         let (mut fixture, roots, urls, _) =
             spawn_mesh_with_policies([1, 1], "enforce", [None, Some("enforce")], false, Some(0));
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[0]).await;
+        declare_query(&service, "echo.identity").await;
         for advertised in [true, false] {
             let mut link = fixture_dial(&urls[1], advertised).await;
             send(
