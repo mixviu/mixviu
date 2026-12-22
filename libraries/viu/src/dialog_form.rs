@@ -60,25 +60,44 @@ impl Dialogs {
                 })
                 .unwrap_or_default();
             let key = gone.remove(index);
-            close(&self.contexts.remove(&key).unwrap(), key, |ctx, opener| {
+            let ctx = self.contexts.remove(&key).unwrap();
+            let retired = close(&ctx, key, |ctx, opener| {
                 if self.visible.is_empty() {
                     documents.dialog_opener(ctx, opener)
                 } else {
                     opener
                 }
             });
+            // A dialog that replaced this one in the same frame saw its focus
+            // as the opener. Hand on the opener that is still there.
+            if let Some(retired) = retired {
+                for heir in &self.visible {
+                    ctx.data_mut(|d| {
+                        if let Some(mut next) = d.get_temp::<Draft>(*heir)
+                            && next.opener.is_some_and(|id| retired.owned.contains(&id))
+                        {
+                            next.opener = retired.opener;
+                            d.insert_temp(*heir, next);
+                        }
+                    });
+                }
+            }
         }
         !self.visible.is_empty()
     }
 }
 
-fn close(ctx: &Context, key: Id, opener: impl FnOnce(&Context, Option<Id>) -> Option<Id>) {
+fn close(
+    ctx: &Context,
+    key: Id,
+    opener: impl FnOnce(&Context, Option<Id>) -> Option<Id>,
+) -> Option<Draft> {
     let draft = ctx.data_mut(|d| {
         let draft = d.get_temp::<Draft>(key);
         d.remove::<Draft>(key);
         draft
     });
-    if let Some(draft) = draft {
+    if let Some(draft) = &draft {
         Dialog::reset(ctx, draft.dialog);
         // A replacement dialog may already have taken focus this pass.
         let focused = ctx.memory(|m| m.focused());
@@ -89,6 +108,7 @@ fn close(ctx: &Context, key: Id, opener: impl FnOnce(&Context, Option<Id>) -> Op
             ctx.request_repaint();
         }
     }
+    draft
 }
 
 fn text<'a>(value: &'a Value, name: &str) -> &'a str {

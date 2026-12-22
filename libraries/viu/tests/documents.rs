@@ -135,6 +135,44 @@ fn document_focus_leaves_later_frames_to_the_field() {
     assert_eq!(h.text("one"), "");
 }
 
+fn dialog(id: &str) -> Widget {
+    Widget::new(
+        id,
+        "dialog-form",
+        "",
+        json!({"open":true,"title":"Name","body":"","instance":1,"field":"","field_fill":true,
+               "choices":[{"id":"ok","label":"OK","default":true,"enabled":true}]}),
+    )
+    .with_properties(json!({"style":"gold"}))
+}
+
+#[test]
+fn document_focus_returns_after_one_dialog_replaces_another() {
+    for replacement_drawn_first in [false, true] {
+        let mut h = Keyboard::default();
+        seed(&h.docs, "one", "/tmp/one.txt", "");
+        h.frame(&[document("one")], "");
+        for _ in 0..3 {
+            h.frame(&[document("one"), dialog("first")], "");
+        }
+        let mut closed = dialog("first");
+        closed.initial["open"] = json!(false);
+        let second = dialog("second");
+        let controls = if replacement_drawn_first {
+            [document("one"), second, closed]
+        } else {
+            [document("one"), closed, second]
+        };
+        for text in ["", "", "name"] {
+            h.frame(&controls, text);
+        }
+        assert_eq!(h.text("one"), "");
+        h.frame(&[document("one")], "");
+        h.frame(&[document("one")], "back");
+        assert_eq!(h.text("one"), "back");
+    }
+}
+
 #[test]
 fn document_focus_reaches_the_tab_shown_when_a_dialog_closes() {
     let mut h = Keyboard::default();
@@ -143,14 +181,7 @@ fn document_focus_reaches_the_tab_shown_when_a_dialog_closes() {
     h.frame(&[document("one")], "");
     h.frame(&[document("one")], "first");
     assert_eq!(h.text("one"), "first");
-    let dialog = Widget::new(
-        "ask",
-        "dialog-form",
-        "",
-        json!({"open":true,"title":"Name","body":"","instance":1,"field":"","field_fill":true,
-               "choices":[{"id":"ok","label":"OK","default":true,"enabled":true}]}),
-    )
-    .with_properties(json!({"style":"gold"}));
+    let dialog = dialog("ask");
     for _ in 0..3 {
         h.frame(&[document("one"), dialog.clone()], "");
     }
