@@ -1373,7 +1373,7 @@ fn legacy_dkim_sign(cfg: &super::SmtpConfig, data: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 #[path = "../../crates/maild-auth/src/test_dns.rs"]
-mod test_dns;
+pub(super) mod test_dns;
 
 #[cfg(test)]
 mod dkim_dispatch_tests {

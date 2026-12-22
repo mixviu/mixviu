@@ -2143,10 +2143,6 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../../crates/maild-auth/src/test_dns.rs"]
-mod test_dns;
-
-#[cfg(test)]
 mod sieve_vacation_tests {
     #[tokio::test]
     async fn local_filter_missing_target_never_falls_through_when_closed() -> anyhow::Result<()> {
@@ -2363,7 +2359,7 @@ rule: [
                 DmarcDisposition::None,
             ),
         ] {
-            let cache = super::test_dns::OfflineDns {
+            let cache = crate::smtp::delivery::test_dns::OfflineDns {
                 records: [("_dmarc.example.org.".into(), record)].into(),
                 fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(
                     DnsError::InvalidRecordType,
