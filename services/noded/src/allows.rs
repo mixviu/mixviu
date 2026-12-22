@@ -314,7 +314,7 @@ impl Store {
         if !assertion.account.name_resolved {
             return None;
         }
-        let index = self.index.read().expect("allow index poisoned");
+        let index = self.index.read().unwrap_or_else(|error| error.into_inner());
         let now = Utc::now();
         for account in [assertion.account.name.as_str(), "*"] {
             for selector in selector.into_iter().map(Some).chain([None]) {
@@ -341,7 +341,7 @@ impl Store {
         let now = Utc::now();
         self.index
             .read()
-            .expect("allow index poisoned")
+            .unwrap_or_else(|error| error.into_inner())
             .entries
             .values()
             .filter(|entry| entry.expiry() > now)
@@ -379,7 +379,10 @@ impl Store {
     }
 
     pub fn grant(&self, grant: Grant, granted_by: String) -> anyhow::Result<Entry> {
-        let mut index = self.index.write().expect("allow index poisoned");
+        let mut index = self
+            .index
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
         anyhow::ensure!(grant.account != "*", "grant requires one named account");
         anyhow::ensure!(
             index.entries.len() + index.removed_standing.len() < MAX_GRANTS,
@@ -413,7 +416,10 @@ impl Store {
     }
 
     pub fn remove(&self, predicate: impl Fn(&Entry) -> bool) -> anyhow::Result<Vec<Entry>> {
-        let mut index = self.index.write().expect("allow index poisoned");
+        let mut index = self
+            .index
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
         let removed: Vec<_> = index
             .entries
             .values()
@@ -553,6 +559,20 @@ mod tests {
         assert_eq!(removed.len(), 1);
         drop(store);
         assert!(open().list().is_empty());
+    }
+
+    #[test]
+    fn maintenance_panic_preserves_index_for_next_sweep() {
+        let directory = TestDir::new();
+        let store = Store::open(&directory.0, &[grant()], |_| Some(MeshTransport::WsD2)).unwrap();
+        let failed = std::panic::catch_unwind(|| store.maintain(None, |_| panic!("fixture sweep")));
+        assert!(failed.is_err());
+        assert_eq!(store.list().len(), 1);
+        assert!(store.maintenance_due(None, |_| Some(true)));
+        let removed = store.maintain(None, |_| Some(true)).unwrap();
+        assert_eq!(removed.len(), 1);
+        assert!(store.list().is_empty());
+        assert!(!store.maintenance_due(None, |_| Some(true)));
     }
 
     #[test]

@@ -488,9 +488,24 @@ async fn absent_remote_policy_preserves_legacy_delivery_and_history_bytes() {
         let local_delivery = receive(&mut local).await;
         let local_connection = local_delivery.get("broker_connection").unwrap();
         let local_id = local_delivery.get("id").unwrap();
+        let local_principal = local_delivery.get(PRINCIPAL_HEADER).unwrap();
+        let principal: Value = serde_json::from_str(local_principal).unwrap();
+        let legacy_principal = json!({
+            "version": 1,
+            "assurance": "local-unix",
+            "owner_node": "alpha",
+            "unix_uid": unsafe { libc::geteuid() },
+            "unix_gid": unsafe { libc::getegid() },
+            "peer_pid": std::process::id(),
+            "broker_epoch": principal["broker_epoch"],
+            "connection_id": principal["connection_id"],
+            "session": null
+        });
+        assert_eq!(principal, legacy_principal);
         let expected = local_call
             .with_header("broker_connection", local_connection)
             .with_header("broker_origin", "local")
+            .with_header(PRINCIPAL_HEADER, local_principal)
             .with_header("from", "maild")
             .with_header("id", local_id);
         assert_eq!(local_delivery.to_wire(), expected.to_wire());
@@ -1185,7 +1200,11 @@ fn set_remote_mode(root: &Path, mode: &str) {
 #[tokio::test]
 async fn observe_with_no_log_skips_history_permissions_and_creates_no_history() {
     let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [false; 2], false);
-    stop_broker(&mut fixture.children[1]);
+    let stop = |child: &mut Child| {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    };
+    stop(&mut fixture.children[1]);
     set_remote_mode(&roots[1], "observe");
     let history = roots[1].join("log/beta/bus.jsonl");
     fs::create_dir_all(history.parent().unwrap()).unwrap();
@@ -1193,12 +1212,12 @@ async fn observe_with_no_log_skips_history_permissions_and_creates_no_history() 
     fs::set_permissions(&history, fs::Permissions::from_mode(0o644)).unwrap();
     fixture.children[1] = spawn_broker(&roots[1], false);
     connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
-    stop_broker(&mut fixture.children[1]);
+    stop(&mut fixture.children[1]);
     assert_eq!(fs::read_to_string(&history).unwrap(), "untouched");
     fs::remove_file(&history).unwrap();
     fixture.children[1] = spawn_broker(&roots[1], false);
     connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
-    stop_broker(&mut fixture.children[1]);
+    stop(&mut fixture.children[1]);
     assert!(!history.exists());
 }
 
