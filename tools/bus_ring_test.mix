@@ -57,4 +57,8 @@ catch $message
   $detected = contains(to_string($message),"T13")
 end
 $ring.demand($detected and $state.allow == nil,"one-way failure and cleanup")
+$sent = {direction:"mesh_out",message_type:"request",correlation_id:"one",caller:{kind:"query"}}
+$seen = {direction:"mesh_in",message_type:"response",correlation_id:"one"}
+$ring.demand($ring.matched_frames([$sent,$seen],1),"one matched request and reply")
+$ring.demand(not $ring.matched_frames([$sent,$seen,$seen],1),"duplicate reply fails the frame count")
 print("ring pair checks passed")

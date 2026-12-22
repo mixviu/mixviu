@@ -39,8 +39,8 @@ fn pair($call, $source, $target, $mode, $options={})
   $initial = counter($call, $target)
   $cursor = history_cursor($call, $target)
   $outbound_cursor = history_cursor($call, $source)
-  $query = $call($source, $destination, "probe.whoami", {}, {})
   if $source.role == "none" then
+    $query = $call($source, $destination, "probe.whoami", {}, {})
     demand(refusal($query) and $query.body.hint == nil, "T2 peer role none")
     demand(deep_eq($initial, counter($call, $target)), "T2 counters changed")
     return {outcome:"expected refusal", checks:["T2"]}
@@ -57,6 +57,19 @@ fn pair($call, $source, $target, $mode, $options={})
     end
   end
   demand(len($sample) == ($options.samples ?? 50), "T11 sample count")
+  if $options.audit == true and $mode == "enforce" then
+    $frames = false
+    for $attempt = 1 to 10
+      $rows = $call($source,"","history",{after:$outbound_cursor,peer:$target.name},{}).body
+      if matched_frames($rows,len($sample)) then
+        $frames = true
+        break
+      end
+      sleep(0.2)
+    end
+    demand($frames,"T11 one mesh request and reply per query")
+  end
+  $query = $batch.samples[0]
   $sample = sort($sample)
   $p50 = $sample[ceil(len($sample)*0.5)-1]
   $p99 = $sample[ceil(len($sample)*0.99)-1]
@@ -112,7 +125,7 @@ fn pair($call, $source, $target, $mode, $options={})
   $end = counter($call, $target)
   demand($end.notices == $initial.notices and $end.pokes == $initial.pokes + 1, "T13 directed event was delivered")
   if $options.audit == true then
-    $expected = {free:len($sample)+3, allowed:1, refused:4}
+    $expected = {free:len($sample)+2, allowed:1, refused:4}
     if $options.check_expiry then $expected.refused = $expected.refused + 1 end
     $matched = false
     for $attempt = 1 to 10
@@ -136,6 +149,22 @@ fn pair($call, $source, $target, $mode, $options={})
   if $options.baseline_p99 != nil then push($checks,"T11") end
   return {outcome:"passed", checks:$checks, p50_ms:$p50, p99_ms:$p99, allow:$entry.id,
     transport:$query.body.link.transport, epoch:$query.body.link.epoch}
+end
+
+fn matched_frames($rows,$count)
+  $requests = {}
+  $responses = {}
+  for $row in $rows
+    $caller = $row.caller ?? {}
+    $id = $row.correlation_id
+    if $id == nil then continue end
+    if $row.direction == "mesh_out" and $row.message_type == "request" and $caller.kind == "query" then
+      $requests[$id] = ($requests[$id] ?? 0) + 1
+    elif $row.direction == "mesh_in" and $row.message_type == "response" then
+      $responses[$id] = ($responses[$id] ?? 0) + 1
+    end
+  end
+  return len(keys($requests)) == $count and all(keys($requests),fn($id)=$requests[$id]==1 and $responses[$id]==1)
 end
 
 fn decisions($rows)
