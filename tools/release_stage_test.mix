@@ -231,6 +231,37 @@ try
   print("Installed server and desktop version directories are 0755 and release file modes are preserved")
   remove($tmp .. "/missing")
   if not is_file($tmp .. "/prefix/bin/viu") or not is_file($previous .. "/bin/mix") or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","desktop upgrade") end
+  -- Re-running without --profile keeps the installed profile; an explicit
+  -- change warns even with --yes; a receipt that names no profile is refused.
+  $change = "WARNING: changing the profile at " .. $prefix .. " from "
+  $lost = " The new version has no desktop or Mix apps; the previous version stays in " .. $prefix .. ".versions."
+  $fresh_install = map($install,fn($a) = if $a == $prefix then $tmp .. "/default" else $a end)
+  invoke($mix,$fresh_install)
+  if load_data($tmp .. "/default/.mixviu-install").profile != "server" or is_file($tmp .. "/default/bin/viu") then raise("TEST","a fresh prefix did not default to server") end
+  invoke($mix,concat($fresh_install,["--remove"]))
+  $out = invoke($mix,$install)
+  if load_data($receipt).profile != "desktop" or not is_file($prefix .. "/bin/viu") or contains($out,$change) then raise("TEST","an upgrade without --profile did not keep the desktop") end
+  $out = invoke($mix,concat($install,["--profile","server"]))
+  if load_data($receipt).profile != "server" or is_file($prefix .. "/bin/viu") or not contains($out,$change .. "desktop to server." .. $lost) then raise("TEST","an explicit change to server did not warn") end
+  $out = invoke($mix,$install)
+  if load_data($receipt).profile != "server" or is_file($prefix .. "/bin/viu") or contains($out,$change) then raise("TEST","an upgrade without --profile did not keep the server") end
+  $unnamed = [{version:"1.0.0-preview.1"},{version:"1.0.0-preview.1",profile:"bogus"}]
+  for $want in ["server","desktop"]
+    for $bad in $unnamed
+      write_file($receipt,data_encode($bad))
+      $before = read_link($prefix)
+      $r = run_argv(concat([$mix],$install))
+      $rerun = "RECEIPT: " .. $receipt .. " does not name a profile (server or desktop). Rerun with one: mix '" .. $tmp .. "/assets/install.mix' --profile " .. $want .. " --prefix '" .. $prefix .. "' --from '"
+      if $r.exit_code != 1 or not contains($r.stderr,$rerun) or read_link($prefix) != $before then raise("TEST","a receipt without a usable profile was not refused for " .. $want) end
+    end
+    -- The suggested explicit profile works and writes a good receipt.
+    $out = invoke($mix,concat($install,["--profile",$want]))
+    if load_data($receipt).profile != $want or contains($out,$change) then raise("TEST","an explicit profile did not repair the receipt") end
+    if $want == "server" then
+      $out = invoke($mix,concat($install,["--profile","desktop"]))
+      if load_data($receipt).profile != "desktop" or not contains($out,$change .. "server to desktop.") or contains($out,$lost) then raise("TEST","an explicit change to desktop did not warn") end
+    end
+  end
   -- Model a pre-overlay desktop. The legacy receipt predates the indexd key.
   $legacy = read_link($prefix)
   assert_no_indexd("desktop install",walk($legacy,{include_dirs:true}),$legacy .. "/")
@@ -266,7 +297,7 @@ try
   $opted_in = read_link($prefix)
   remove($prefix .. "/bin/indexd")
   $r = run_argv(concat([$mix],$install_base,["--skip-deps"]), {stdin:{null:true},timeout:5})
-  if $r.exit_code != 1 or not contains($r.stderr,$keep_indexd .. "server" .. $keep_source .. " --skip-deps\n") or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $opted_in then
+  if $r.exit_code != 1 or not contains($r.stderr,$keep_indexd .. "desktop" .. $keep_source .. " --skip-deps\n") or contains($r.stderr,$keep_indexd .. "server" .. $keep_source .. " --skip-deps\n") or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $opted_in then
     raise("TEST","installer ignored the indexd receipt")
   end
   $out = invoke($mix,concat($install,["--profile","desktop"]))
