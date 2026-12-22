@@ -1634,6 +1634,45 @@ async fn production_probe_ring_and_printed_grant_command() {
         })
         .collect::<Vec<_>>();
     write(&catalogue, &inventory);
+
+    // Finish the frame audit before readiness sends its own cross-node queries.
+    let run_ring = |mode, outcome, check| {
+        let receipts = fixture.root.join(format!("ring-receipts-{mode}"));
+        let output = mix_cmd(&roots[0])
+            .arg(repo.join("tools/bus_ring.mix"))
+            .arg(&catalogue)
+            .arg(&receipts)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{mode} ring stdout: {} stderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let summary: Value =
+            serde_json::from_slice(&fs::read(receipts.join("summary.json")).unwrap()).unwrap();
+        assert_eq!(summary["passed"], true, "{summary}");
+        let pairs = summary["pairs"].as_array().unwrap();
+        assert_eq!(pairs.len(), 2);
+        for pair in pairs {
+            assert_eq!(pair["outcome"], outcome, "{pair}");
+            assert!(
+                pair["checks"].as_array().unwrap().contains(&json!(check)),
+                "{pair}"
+            );
+        }
+        for name in ["alpha", "beta"] {
+            let zero = json!({
+                "unadvertised_origin_assertion_total":0,
+                "invalid_origin_assertion_total":0
+            });
+            assert_eq!(summary["identity_counters"][name]["before"], zero);
+            assert_eq!(summary["identity_counters"][name]["after"], zero);
+        }
+    };
+    run_ring("enforce", "passed", "T1");
+
     let output = mix_cmd(&roots[0])
         .args(["remote", "readiness"])
         .arg(&catalogue)
@@ -1680,43 +1719,6 @@ async fn production_probe_ring_and_printed_grant_command() {
     let status: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(status["remote_policy"], "enforce");
     assert_eq!(status["ready"], true, "{status}");
-
-    let run_ring = |mode, outcome, check| {
-        let receipts = fixture.root.join(format!("ring-receipts-{mode}"));
-        let output = mix_cmd(&roots[0])
-            .arg(repo.join("tools/bus_ring.mix"))
-            .arg(&catalogue)
-            .arg(&receipts)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{mode} ring stdout: {} stderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let summary: Value =
-            serde_json::from_slice(&fs::read(receipts.join("summary.json")).unwrap()).unwrap();
-        assert_eq!(summary["passed"], true, "{summary}");
-        let pairs = summary["pairs"].as_array().unwrap();
-        assert_eq!(pairs.len(), 2);
-        for pair in pairs {
-            assert_eq!(pair["outcome"], outcome, "{pair}");
-            assert!(
-                pair["checks"].as_array().unwrap().contains(&json!(check)),
-                "{pair}"
-            );
-        }
-        for name in ["alpha", "beta"] {
-            let zero = json!({
-                "unadvertised_origin_assertion_total":0,
-                "invalid_origin_assertion_total":0
-            });
-            assert_eq!(summary["identity_counters"][name]["before"], zero);
-            assert_eq!(summary["identity_counters"][name]["after"], zero);
-        }
-    };
-    run_ring("enforce", "passed", "T1");
 
     let legacy_script = fixture.root.join("legacy_probe.mix");
     fs::write(
