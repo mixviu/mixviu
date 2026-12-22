@@ -534,6 +534,7 @@ struct AppState {
     identity_accounts: Option<Arc<delivery_identity::AccountCache>>,
     remote_identity_mode: AdmissionMode,
     remote_gate: Option<Arc<remote_gate::Gate>>,
+    remote_config: Option<Arc<serde_json::Value>>,
     origin_account: Option<AssertedAccount>,
     identity_connection: Option<HexBytes<16>>,
     manifest_channel: Option<String>,
@@ -1491,6 +1492,7 @@ async fn serve(
         identity_accounts,
         remote_identity_mode,
         remote_gate,
+        remote_config: network.extra.get("remote").cloned().map(Arc::new),
         origin_account: None,
         identity_connection: None,
         manifest_channel: None,
@@ -5220,6 +5222,85 @@ type AllowCommandResult = (
     Option<(&'static str, allows::Entry)>,
 );
 
+fn allow_actions(enabled: bool) -> serde_json::Value {
+    serde_json::json!({"actions": [
+        ("allow.list", "List remote allows", "query", serde_json::json!({})),
+        ("allow.show", "Show a remote allow", "query", serde_json::json!({"id": "Allow id"})),
+        ("allow.revoke", "Revoke a runtime allow", "intent", serde_json::json!({"id": "Runtime allow id"})),
+        ("allow.grant", "Grant a runtime allow", "intent", serde_json::json!({
+            "node": "Caller node",
+            "account": "Caller account or *",
+            "service": "Target service",
+            "commands": "Exact commands",
+            "ids?": "Action ids",
+            "agent?": "deny, allow or require",
+            "transport?": "tls or ws-d2. Defaults to the active link transport",
+            "seconds?": "Lifetime in seconds",
+            "note?": "Operator note"
+        })),
+    ].into_iter().map(|(id, label, class, args)| serde_json::json!({
+        "id": id, "label": label, "class": class, "args": args,
+        "menu": null, "shortcut": null, "checked": null, "schema": null,
+        "enabled": enabled, "reason": (!enabled).then_some("Remote policy is off")
+    })).collect::<Vec<_>>()})
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AllowId {
+    id: String,
+}
+
+async fn execute_allow_action(
+    state: &AppState,
+    connection: &bus::native_session::PeerContext,
+    body: &str,
+) -> AllowCommandResult {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Execute {
+        id: String,
+        #[serde(default = "empty_params")]
+        params: serde_json::Value,
+    }
+    fn empty_params() -> serde_json::Value {
+        serde_json::json!({})
+    }
+    if !identity_map_readable(connection) {
+        return (Err("local_only"), None);
+    }
+    if body.len() > 64 * 1024 {
+        return (Err("invalid_execute"), None);
+    }
+    let Ok(action) = serde_json::from_str::<Execute>(body) else {
+        return (Err("invalid_execute"), None);
+    };
+    let Some(params) = action.params.as_object() else {
+        return (Err("invalid_execute"), None);
+    };
+    match action.id.as_str() {
+        "allow.grant" | "allow.revoke" => {
+            let command = format!("noded.{}", action.id);
+            operator_allow_command(state, connection, &command, &action.params.to_string()).await
+        }
+        "allow.list" if params.is_empty() => {
+            operator_allow_command(state, connection, "noded.allow.list", "").await
+        }
+        "allow.list" => (Err("invalid_execute"), None),
+        "allow.show" => {
+            let Ok(selector) = serde_json::from_value::<AllowId>(action.params) else {
+                return (Err("invalid_execute"), None);
+            };
+            let Some(gate) = &state.remote_gate else {
+                return (Err("remote_policy_off"), None);
+            };
+            let found = gate.store.list().into_iter().find(|row| row["id"] == selector.id);
+            (found.ok_or("unknown_allow"), None)
+        }
+        _ => (Err("unknown_action"), None),
+    }
+}
+
 async fn operator_allow_command(
     state: &AppState,
     connection: &bus::native_session::PeerContext,
@@ -5312,12 +5393,7 @@ async fn operator_allow_command(
                 }
             }
         } else {
-            #[derive(serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Revoke {
-                id: String,
-            }
-            let Ok(revoke) = serde_json::from_str::<Revoke>(&body) else {
+            let Ok(revoke) = serde_json::from_str::<AllowId>(&body) else {
                 return (Err("invalid_revoke"), None);
             };
             match store.remove(|entry| entry.expires_utc.is_some() && entry.id == revoke.id) {
@@ -6027,13 +6103,82 @@ async fn handle_noded_command(
     };
 
     match command {
-        "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list" => {
-            let (answer, change) =
-                operator_allow_command(state, connection, command, &msg.body).await;
+        "noded.remote.status" => {
+            let mut reply = if identity_map_readable(connection) {
+                let authority = state.authority.load();
+                let live = state.live_sessions.read().await;
+                let links = authority.routes.peers().map(|peer| {
+                    let node = peer.name();
+                    let configured = peer.dial_candidates().into_iter()
+                        .map(|endpoint| match endpoint.transport {
+                            mesh_trust::routing::EndpointTransport::Tls => "tls",
+                            mesh_trust::routing::EndpointTransport::WsWg => "ws-d2",
+                        }).collect::<std::collections::BTreeSet<_>>();
+                    let mut admitted = std::collections::BTreeSet::new();
+                    for session in live.values().filter(|session| !session.tx.is_closed()) {
+                        if matches!(&session.identity, PeerIdentity::MeshAdmitted { node: member, .. } if member == node) {
+                            admitted.insert(if matches!(session.transport, Some(TransportIdentity::MeshTls { .. })) {
+                                "tls"
+                            } else {
+                                "ws-d2"
+                            });
+                        }
+                    }
+                    serde_json::json!({"node":node,"configured":configured,"admitted":admitted})
+                }).collect::<Vec<_>>();
+                let standing = match &state.remote_gate {
+                    Some(gate) => serde_json::json!(gate.store.list().into_iter().filter(|entry| entry["expires_utc"].is_null()).collect::<Vec<_>>()),
+                    None => state.remote_config.as_deref().and_then(|config| config.get("allow")).cloned().unwrap_or_else(|| serde_json::json!([])),
+                };
+                respond("0").with_body(&serde_json::json!({
+                    "node": state.node_name,
+                    "admission": state.admission_mode,
+                    "frame_policy": state.frame_policy,
+                    "remote_policy": state.remote_identity_mode,
+                    "links": links,
+                    "standing_allows": standing,
+                    "git_sha": buildinfo::build_info!().git_sha,
+                }).to_string())
+            } else {
+                respond("10").with_body(r#"{"error":"local_only"}"#)
+            };
+            reply.set("command", command);
+            let _ = tx.try_send(reply.to_wire());
+        }
+        "noded.actions" => {
+            let (rc, body) = if identity_map_readable(connection) {
+                ("0", allow_actions(state.remote_gate.is_some()))
+            } else {
+                ("10", serde_json::json!({"error_code": "UNAVAILABLE", "message": "Use the local broker operator account", "error": "local_only"}))
+            };
+            let mut reply = respond(rc);
+            reply.set("command", command);
+            reply.body = body.to_string();
+            let _ = tx.try_send(reply.to_wire());
+        }
+        "noded.execute" | "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list" => {
+            let (answer, change) = if command == "noded.execute" {
+                execute_allow_action(state, connection, &msg.body).await
+            } else {
+                operator_allow_command(state, connection, command, &msg.body).await
+            };
             let mut reply = respond(if answer.is_ok() { "0" } else { "10" });
             reply.set("command", command);
             reply.body = match answer {
                 Ok(value) => value.to_string(),
+                Err(error) if command == "noded.execute" => {
+                    let (code, message) = match error {
+                        "local_only" => ("UNAVAILABLE", "Use the local broker operator account"),
+                        "remote_policy_off" => ("DISABLED", "Remote policy is off"),
+                        "unknown_action" => ("UNKNOWN_ACTION", "Choose an id from noded.actions"),
+                        "unknown_allow" | "unknown_runtime_allow" => ("ARGUMENT", "Allow id does not match an active entry"),
+                        "unknown_member" => ("ARGUMENT", "Caller node is not an active member"),
+                        "transport_required" => ("ARGUMENT", "Specify the link transport"),
+                        "allow_store_failure" => ("UNAVAILABLE", "Could not persist the remote allow change"),
+                        _ => ("ARGUMENT", "Check the parameters in noded.actions"),
+                    };
+                    serde_json::json!({"error_code":code,"message":message,"error":error}).to_string()
+                }
                 Err(error) => serde_json::json!({"error":error}).to_string(),
             };
             let _ = tx.try_send(reply.to_wire());
@@ -8402,6 +8547,7 @@ pub(crate) mod tests {
             identity_accounts: None,
             remote_identity_mode: AdmissionMode::Off,
             remote_gate: None,
+            remote_config: None,
             origin_account: None,
             identity_connection: None,
             manifest_channel: Some(super::next_broker_connection(super::HexBytes([1; 16]))),

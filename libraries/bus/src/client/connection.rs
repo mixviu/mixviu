@@ -141,8 +141,8 @@ pub(crate) struct ConnectionOptions {
 }
 
 impl Connection {
-    pub(crate) fn set_command_names(&self, names: Vec<String>) {
-        self.inner.set_command_names(names);
+    pub(crate) fn set_command_manifest(&self, entries: Vec<crate::CommandManifestEntry>) {
+        self.inner.set_command_manifest(entries);
     }
     pub async fn connect(name: &str, url: &str) -> Result<Self, ClientError> {
         Self::connect_with_options(name, url, &ConnectionOptions::default()).await

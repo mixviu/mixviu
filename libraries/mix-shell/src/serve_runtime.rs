@@ -509,15 +509,18 @@ impl PropTree for MixServeRuntime {
 }
 
 impl ServeRuntime for MixServeRuntime {
-    fn publish_commands<'a>(&'a self, handlers: &'a [String]) -> mix::evaluator::BusFuture<'a, ()> {
+    fn publish_commands<'a>(
+        &'a self,
+        handlers: &'a [(String, Option<mix::ast::HandlerKind>)],
+    ) -> mix::evaluator::BusFuture<'a, ()> {
         Box::pin(async move {
             if let Some(bus) = &self.bus {
-                let handlers = handlers
+                let help_handlers = handlers
                     .iter()
-                    .map(|name| (name.as_str(), None))
+                    .map(|(name, _)| (name.as_str(), None))
                     .collect::<Vec<_>>();
                 let descriptors: Vec<::bus::CommandDescriptor> =
-                    match serde_json::from_str(&self.help_body(&handlers)) {
+                    match serde_json::from_str(&self.help_body(&help_handlers)) {
                         Ok(descriptors) => descriptors,
                         Err(error) => {
                             tracing::warn!(%error, "cannot encode serve command manifest");
@@ -525,7 +528,7 @@ impl ServeRuntime for MixServeRuntime {
                         }
                     };
                 let mut accepted = 0;
-                bus.set_command_names(
+                bus.set_command_manifest(
                     descriptors
                         .into_iter()
                         .map(|command| command.name)
@@ -548,6 +551,21 @@ impl ServeRuntime for MixServeRuntime {
                                 accepted += 1;
                             }
                             valid.is_ok()
+                        })
+                        .map(|name| {
+                            let kind = handlers.iter().find_map(|(command, kind)| {
+                                if command == &name && !self.is_reserved(command) { *kind } else { None }
+                            });
+                            match kind {
+                                Some(kind) => ::bus::CommandManifestEntry::Kind {
+                                    name,
+                                    kind: match kind {
+                                        mix::ast::HandlerKind::Query => ::bus::native_session::RemoteKind::Query,
+                                        mix::ast::HandlerKind::Intent => ::bus::native_session::RemoteKind::Intent,
+                                    },
+                                },
+                                None => ::bus::CommandManifestEntry::Name(name),
+                            }
                         })
                         .collect(),
                 )

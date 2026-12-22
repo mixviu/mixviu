@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 1.0.0
+-- Run on the node as its broker operator. Print one JSON receipt.
+$check = require("bus_preflip_lib.mix")
+try
+  send noded noded.remote.status body={} timeout=3
+  if $rc != 0 then raise("STATUS", "noded.remote.status failed") end
+  $status = json_parse($reply)
+  send noded noded.list body={} timeout=3
+  if $rc != 0 then raise("STATUS", "noded.list failed") end
+  $services = json_parse($reply)
+  $passwd = run_argv_must(["getent", "passwd"])
+  $names = map(filter(lines($passwd), fn($line) = $line != ""), fn($line) = split($line, ":")[0])
+  $report = $check.flip_report($status, $services, $names)
+  print(json_encode($report))
+  if not $report.ready then exit(1) end
+catch $error
+  print(json_encode({ready:false,error:to_string($error)}))
+  exit(2)
+end

@@ -2515,7 +2515,7 @@ pub fn main() -> process::ExitCode {
             // parser; it must never be interpreted as a script-version query.
             matches!(
                 s,
-                "stats" | "lint" | "edit" | "agent" | "peers" | "mesh" | "try" | "install"
+                "stats" | "lint" | "edit" | "agent" | "peers" | "remote" | "mesh" | "try" | "install"
             ) || META_CLI_COMMANDS.contains(&s)
         };
         match script_meta::script_version_request(&args, &reserved) {
@@ -2941,6 +2941,9 @@ fn real_main() -> i32 {
                 // `peers` is shadowed; run it as ./peers.
                 let sub_args: Vec<String> = args[i + 1..].to_vec();
                 return run_peers_cli(&sub_args);
+            }
+            "remote" => {
+                return run_component_cli("remote", "noded", "remote_cli.mix", &args[i + 1..]);
             }
             "edit" => {
                 // `mix edit` owns its exit code (0 edited / 1 absent /

@@ -25,6 +25,9 @@ pub(super) const EXEMPT: &[&str] = &[
 ];
 
 const LOCAL_ONLY: &[&str] = &[
+    "noded.actions",
+    "noded.execute",
+    "noded.remote.status",
     "noded.history.identities",
     "noded.observe.start",
     "noded.observe.stop",
@@ -319,10 +322,8 @@ impl Gate {
                     "transport": transport,
                     "seconds": 60,
                 });
-                let body = serde_json::to_string(&grant.to_string()).expect("string serialises");
-                let source = format!("send noded noded.allow.grant body={body}\nprint($reply)");
                 refusal["hint"] = json!({
-                    "command": format!("mix -c '{}'", source.replace('\'', "'\"'\"'")),
+                    "command": format!("mix remote grant '{}'", grant.to_string().replace('\'', "'\"'\"'")),
                     "reason": "Run on the receiving broker as its operator",
                 });
             }

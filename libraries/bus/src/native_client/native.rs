@@ -492,8 +492,18 @@ fn classify_registration_rejection(body: &str) -> RegistrationRejectionKind {
 struct ManifestState {
     dirty: bool,
     names: Vec<String>,
+    entries: Option<Vec<crate::CommandManifestEntry>>,
     identity: Option<String>,
     generation: u64,
+}
+
+impl ManifestState {
+    fn body(&self) -> String {
+        match &self.entries {
+            Some(entries) => serde_json::to_string(entries).expect("manifest serialises"),
+            None => serde_json::to_string(&self.names).expect("names serialise"),
+        }
+    }
 }
 
 struct ManifestPublisher {
@@ -576,7 +586,7 @@ impl ManifestPublisher {
                         retry_at = None;
                         let state = reader_state.lock().expect("manifest lock poisoned");
                         let Some(identity) = state.identity.clone().filter(|_| state.dirty) else { continue; };
-                        (state.generation, identity, serde_json::to_string(&state.names).expect("names serialize"))
+                        (state.generation, identity, state.body())
                     }
                 };
                 // Drop stale updates before contending for the socket.
@@ -659,7 +669,7 @@ impl ManifestPublisher {
             let _ = self.tx.send((
                 state.generation,
                 identity.clone(),
-                serde_json::to_string(&state.names).expect("names serialize"),
+                state.body(),
             ));
         }
     }
@@ -676,8 +686,18 @@ impl ManifestPublisher {
         names.sort();
         names.dedup();
         let mut state = self.state.lock().expect("manifest lock poisoned");
-        if state.names != names || state.dirty {
+        if state.names != names || state.entries.is_some() || state.dirty {
             state.names = names;
+            state.entries = None;
+            state.generation += 1;
+            self.enqueue(&state);
+        }
+    }
+
+    fn set_entries(&self, entries: Vec<crate::CommandManifestEntry>) {
+        let mut state = self.state.lock().expect("manifest lock poisoned");
+        if state.entries.as_ref() != Some(&entries) || state.dirty {
+            state.entries = Some(entries);
             state.generation += 1;
             self.enqueue(&state);
         }
@@ -685,6 +705,13 @@ impl ManifestPublisher {
 }
 
 impl NodedClient {
+    /// Publish command permissions without replacing the application's HELP.
+    pub fn set_command_manifest(&self, entries: Vec<crate::CommandManifestEntry>) {
+        if let Some(manifest) = &self.manifest {
+            manifest.set_entries(entries);
+        }
+    }
+
     /// Publish names without installing or changing native HELP handling.
     pub fn set_command_names(&self, names: Vec<String>) {
         if let Some(manifest) = &self.manifest {
@@ -710,7 +737,7 @@ impl NodedClient {
         if *commands == body
             && !self.manifest.as_ref().is_some_and(|m| {
                 let state = m.state.lock().expect("manifest lock poisoned");
-                state.dirty || state.names != names
+                state.dirty || state.entries.is_some() || state.names != names
             })
         {
             return;

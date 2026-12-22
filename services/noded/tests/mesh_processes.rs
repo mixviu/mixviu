@@ -906,32 +906,49 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
         let poke = request("probe.beta.bus", "probe.poke", "gate-poke");
         let refusal = remote_refused(&mut origin, &poke).await;
         let hint = refusal["hint"]["command"].as_str().unwrap();
-        let source = hint
-            .strip_prefix("mix -c '")
+        let encoded = hint
+            .strip_prefix("mix remote grant '")
             .unwrap()
             .strip_suffix('\'')
             .unwrap();
-        let tokens = mix::lexer::Lexer::new(source).tokenize().unwrap();
-        assert_eq!(
-            mix::parser::Parser::new(tokens, source)
-                .parse_program()
-                .unwrap()
-                .len(),
-            2
-        );
-        let prefix = "mix -c 'send noded noded.allow.grant body=";
-        let encoded = hint
-            .strip_prefix(prefix)
-            .unwrap()
-            .strip_suffix("\nprint($reply)'")
-            .unwrap();
-        let body: String = serde_json::from_str(encoded).unwrap();
-        let args: Value = serde_json::from_str(&body).unwrap();
+        let args: Value = serde_json::from_str(encoded).unwrap();
         assert_eq!(args["node"], "alpha");
         assert_eq!(args["account"], account);
         assert_eq!(args["service"], "probe");
         assert_eq!(args["commands"], json!(["probe.poke"]));
         assert_eq!(args["transport"], "ws-d2");
+
+        let (rc, discovery) = operator(&mut admin, "noded.actions", json!({})).await;
+        assert_eq!(rc, 0);
+        let actions = discovery["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 4);
+        assert!(actions.iter().all(|row| row["enabled"] == true));
+        let (rc, entry) = operator(
+            &mut admin,
+            "noded.execute",
+            json!({"id":"allow.grant", "params":args}),
+        )
+        .await;
+        assert_eq!(rc, 0, "{entry}");
+        let (rc, listed) = operator(&mut admin, "noded.execute", json!({"id":"allow.list"})).await;
+        assert_eq!(rc, 0);
+        assert_eq!(listed, json!([entry]));
+        let (rc, shown) = operator(
+            &mut admin,
+            "noded.execute",
+            json!({"id":"allow.show", "params":{"id":entry["id"]}}),
+        )
+        .await;
+        assert_eq!((rc, shown), (0, entry.clone()));
+        assert_eq!(
+            operator(
+                &mut admin,
+                "noded.execute",
+                json!({"id":"allow.revoke", "params":{"id":entry["id"]}}),
+            )
+            .await,
+            (0, json!({"id":entry["id"]})),
+        );
 
         for (command, kind) in [
             ("probe.diary", "private"),

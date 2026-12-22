@@ -1774,6 +1774,7 @@ pub(crate) struct HandlerEntry {
     /// runtime as the command's HELP `description`. With multiple handlers on
     /// one command, the first documented one wins.
     doc: Option<String>,
+    kind: Option<crate::ast::HandlerKind>,
     /// Captured at parse time from `StmtKind::On { is_async, .. }`.
     /// `true` means the source declared `on <cmd> async` (Class C);
     /// `false` is a plain `on <cmd>` (Class S).
@@ -2337,7 +2338,10 @@ pub trait BusHandler {
 /// split — the same shape as [`BusHandler`].
 pub trait ServeRuntime {
     /// Publish the declared handler set when a serve generation enters its pump.
-    fn publish_commands<'a>(&'a self, _handlers: &'a [String]) -> BusFuture<'a, ()> {
+    fn publish_commands<'a>(
+        &'a self,
+        _handlers: &'a [(String, Option<crate::ast::HandlerKind>)],
+    ) -> BusFuture<'a, ()> {
         Box::pin(async {})
     }
     /// If `command` is a runtime-reserved command, service it and return
@@ -5499,6 +5503,7 @@ pub(crate) struct EvaluatorGlobals {
     /// citizen-scoped LocalSet and runs its entries sequentially with
     /// C.7e's release/reacquire yield discipline.
     handlers: HashMap<String, Vec<HandlerEntry>>,
+    handlers_published: bool,
     /// SPEC 18 Phase 2 WS3-C.6b — dispatch admission scheduler. Sole
     /// reentrancy gate as of C.6b. As of C.7d/C.7g B1 the only call
     /// shapes are `acquire_writer_dispatch()` (Class S inline path,
@@ -5580,6 +5585,7 @@ impl EvaluatorGlobals {
             trace: false,
             stats: None,
             handlers: HashMap::new(),
+            handlers_published: false,
             scheduler: Rc::new(DispatchScheduler::new()),
             reply_registry: Rc::new(InvocationReplyRegistry::new()),
             task_registry: Rc::new(ClassCTaskRegistry::new()),
@@ -7074,13 +7080,16 @@ impl Evaluator {
     pub async fn run_event_pump(&mut self) -> MixResult<()> {
         let runtime = self.globals.borrow().serve_runtime.clone();
         if let Some(runtime) = runtime {
-            let handlers = self
-                .globals
-                .borrow()
-                .handlers
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>();
+            let handlers = {
+                let mut globals = self.globals.borrow_mut();
+                globals.handlers_published = true;
+                globals.handlers.iter().map(|(name, entries)| {
+                    // A command is free only if every handler explicitly
+                    // declares it a query.
+                    let kind = entries[0].kind.filter(|kind| entries.iter().all(|entry| entry.kind == Some(*kind)));
+                    (name.clone(), kind)
+                }).collect::<Vec<_>>()
+            };
             runtime.publish_commands(&handlers).await;
         }
         let _native_consumer = self.globals.borrow().native_events.enter_pump()?;
@@ -10956,10 +10965,17 @@ impl Evaluator {
 
                 StmtKind::On {
                     command,
+                    kind,
                     doc,
                     is_async,
                     body,
                 } => {
+                    if self.globals.borrow().handlers_published {
+                        return Err(MixError::structured(
+                            "MANIFEST_SEALED",
+                            "Register serve handlers during generation initialisation",
+                        ));
+                    }
                     // Register the handler body. Multiple `on <same-command>`
                     // statements append additional handlers; they fire in
                     // registration order at dispatch time.
@@ -11000,6 +11016,7 @@ impl Evaluator {
                     let entry = HandlerEntry {
                         body: Arc::new(body.clone()),
                         doc: doc.clone(),
+                        kind: *kind,
                         is_async: *is_async,
                     };
                     if entry.is_async {
@@ -19643,6 +19660,7 @@ mod chain_class_tests {
         HandlerEntry {
             body: Arc::new(Vec::new()),
             doc: None,
+            kind: None,
             is_async,
         }
     }

@@ -2048,12 +2048,28 @@ impl Parser {
         // interpolated string) falls through as body, exactly the pre-doc
         // parse.
         let mut doc: Option<String> = None;
+        let mut kind = None;
         let mut is_async = false;
         loop {
             match self.peek() {
                 Token::String(name) if name == "async" && !is_async => {
                     self.advance();
                     is_async = true;
+                }
+                Token::String(name) if name == "kind" && kind.is_none() => {
+                    let Some(permission) = self.peek_next_static_string() else {
+                        break;
+                    };
+                    kind = Some(match permission.as_str() {
+                        "query" => crate::ast::HandlerKind::Query,
+                        "intent" => crate::ast::HandlerKind::Intent,
+                        _ => return Err(MixError::ParseError {
+                            msg: "on: kind must be query or intent".to_string(),
+                            span: self.peek_span(),
+                        }),
+                    });
+                    self.advance();
+                    self.advance();
                 }
                 Token::String(name) if name == "desc" && doc.is_none() => {
                     let Some(text) = self.peek_next_static_string() else {
@@ -2081,6 +2097,7 @@ impl Parser {
 
         Ok(StmtKind::On {
             command,
+            kind,
             doc,
             is_async,
             body,

@@ -30,6 +30,17 @@ pub const MAX_MANIFEST_NAMES: usize = 512;
 pub const MAX_MANIFEST_NAME_BYTES: usize = 64;
 pub const MAX_MANIFEST_NAME_SEGMENTS: usize = 6;
 
+/// One authored command in a service registration manifest.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(untagged)]
+pub enum CommandManifestEntry {
+    Name(String),
+    Kind {
+        name: String,
+        kind: native_session::RemoteKind,
+    },
+}
+
 /// A rejected name or manifest position, in broker return-code precedence order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum ManifestNameError {

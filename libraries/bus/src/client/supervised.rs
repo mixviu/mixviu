@@ -313,7 +313,7 @@ impl SupervisedConnectOptions {
 /// calls through the state-gated methods; the supervisor task reconnects,
 /// re-registers and replays the [`SubscriptionRegistry`] underneath.
 pub struct SupervisedClient {
-    command_names: Arc<std::sync::Mutex<Option<Vec<String>>>>,
+    command_manifest: Arc<std::sync::Mutex<Option<Vec<crate::CommandManifestEntry>>>>,
     deliveries_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<SupervisedDelivery>>>,
     bounded_deliveries_rx: std::sync::Mutex<Option<BoundedDeliveryReceiver>>,
     /// The live connection. Swapped by the supervisor on reconnect under a
@@ -341,12 +341,19 @@ pub struct SupervisedClient {
 
 impl SupervisedClient {
     /// Publish command names alongside HELP, retaining them on reconnect.
-    pub async fn set_command_names(&self, names: Vec<String>) {
+    pub async fn set_command_names(&self, mut names: Vec<String>) {
+        names.sort();
+        names.dedup();
+        self.set_command_manifest(names.into_iter().map(crate::CommandManifestEntry::Name).collect()).await;
+    }
+
+    /// Retain authored permissions across supervisor reconnects.
+    pub async fn set_command_manifest(&self, entries: Vec<crate::CommandManifestEntry>) {
         let live = self.inner.read().await;
-        let mut retained = self.command_names.lock().expect("commands lock poisoned");
-        *retained = Some(names.clone());
+        let mut retained = self.command_manifest.lock().expect("commands lock poisoned");
+        *retained = Some(entries.clone());
         if let Some(connection) = live.as_ref() {
-            connection.set_command_names(names);
+            connection.set_command_manifest(entries);
         }
     }
     /// Start building a supervised connection with explicit options.
@@ -454,8 +461,8 @@ impl SupervisedClient {
         let established = connection.is_some();
         // Retained names must flow through options or set_command_names; launch
         // is private and its pre-established Connection is built from these options.
-        let command_names = Arc::new(std::sync::Mutex::new(
-            connection_options.command_names.clone(),
+        let command_manifest = Arc::new(std::sync::Mutex::new(
+            connection_options.command_names.as_ref().map(|names| names.iter().cloned().map(crate::CommandManifestEntry::Name).collect()),
         ));
         let (state_tx, _) = watch::channel(if established {
             ConnState::Connected
@@ -509,7 +516,7 @@ impl SupervisedClient {
         let subscription_transaction = Arc::new(TokioMutex::new(()));
 
         let supervisor = tokio::spawn(supervisor_loop(SupervisorCtx {
-            command_names: command_names.clone(),
+            command_manifest: command_manifest.clone(),
             inner: inner.clone(),
             state_tx: state_tx.clone(),
             state_publish: state_publish.clone(),
@@ -527,7 +534,7 @@ impl SupervisedClient {
         }));
 
         SupervisedClient {
-            command_names,
+            command_manifest,
             deliveries_rx: std::sync::Mutex::new(contextual_unbounded.then_some(delivery_rx)),
             bounded_deliveries_rx: std::sync::Mutex::new(bounded_delivery_rx),
             inner,
@@ -1079,7 +1086,7 @@ enum ForwardOutcome {
 
 /// Everything the detached supervisor task owns.
 struct SupervisorCtx {
-    command_names: Arc<std::sync::Mutex<Option<Vec<String>>>>,
+    command_manifest: Arc<std::sync::Mutex<Option<Vec<crate::CommandManifestEntry>>>>,
     inner: Arc<RwLock<Option<Arc<Connection>>>>,
     state_tx: watch::Sender<ConnState>,
     state_publish: Arc<std::sync::Mutex<()>>,
@@ -1326,18 +1333,12 @@ async fn supervisor_run(ctx: &mut SupervisorCtx, mut current_rx: Option<Connecti
                 return;
             }
 
-            let mut reconnect_options = ctx.connection_options.clone();
-            reconnect_options.command_names = ctx
-                .command_names
-                .lock()
-                .expect("commands lock poisoned")
-                .clone();
             let connected = tokio::select! {
                 biased;
                 _ = ctx.out_tx.closed() => return,
                 _ = ctx.shutdown_rx.changed() => return,
                 result = Connection::connect_with_options(
-                    &ctx.service_name, &ctx.noded_url, &reconnect_options,
+                    &ctx.service_name, &ctx.noded_url, &ctx.connection_options,
                 ) => result,
             };
             match connected {
@@ -1415,13 +1416,13 @@ async fn supervisor_run(ctx: &mut SupervisorCtx, mut current_rx: Option<Connecti
                     }
                     let connection = Arc::new(connection);
                     let mut live = ctx.inner.write().await;
-                    if let Some(names) = ctx
-                        .command_names
+                    if let Some(entries) = ctx
+                        .command_manifest
                         .lock()
                         .expect("commands lock poisoned")
                         .clone()
                     {
-                        connection.set_command_names(names);
+                        connection.set_command_manifest(entries);
                     }
                     let published = {
                         // Close publishes its terminal state under this same

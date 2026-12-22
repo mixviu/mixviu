@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 1.0.0
+-- Local operator interface to noded's grant store.
+$usage = "usage: mix remote actions | list | show ID | grant JSON | revoke ID"
+$argv = args()
+if $argv == ["--help"] then
+  print($usage)
+  exit(0)
+end
+$verb = $argv[0] ?? ""
+if (contains(["actions", "list"], $verb) and len($argv) == 1) or (contains(["show", "grant", "revoke"], $verb) and len($argv) == 2) then
+  try
+    if $verb == "actions" then
+      send noded noded.actions body={} timeout=3
+    else
+      $params = {}
+      if $verb == "grant" then
+        $params = json_parse($argv[1])
+      elif contains(["show", "revoke"], $verb) then
+        $params.id = $argv[1]
+      end
+      send noded noded.execute body={id:"allow." .. $verb, params:$params} timeout=3
+    end
+    print($reply)
+    exit($rc)
+  catch $error
+    eprint($error)
+    exit(1)
+  end
+end
+eprint($usage)
+exit(64)

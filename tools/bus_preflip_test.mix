@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$check = require("bus_preflip_lib.mix")
+fn assert_equal($actual, $expected)
+  if not deep_eq($actual, $expected) then
+    raise("TEST", "Expected " .. json_encode($expected) .. ", got " .. json_encode($actual))
+  end
+end
+$status = {standing_allows:[{service:"mirror"}]}
+$v1 = [{name:"mirror"},{name:"hostd"},{name:"health"}]
+$blocked = $check.flip_report($status, $v1, ["valid-user","invalid.user"])
+assert_equal($blocked.ready, false)
+assert_equal(map($blocked.blocking_citizens, fn($s) = $s.name), ["mirror","hostd"])
+assert_equal($blocked.invalid_accounts, ["invalid.user"])
+assert_equal(len($blocked.citizens), 3)
+$v2 = [{name:"mirror",meta:{"noded.principal_version":2}},{name:"hostd",meta:{"noded.principal_version":2}},{name:"health"}]
+$ready = $check.flip_report($status, $v2, ["valid-user"])
+assert_equal($ready.ready, true)
+assert_equal($ready.blocking_citizens, [])
+assert_equal($ready.invalid_accounts, [])
+print("pre-flip checks passed")

@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+fn flip_report($status, $services, $accounts)
+  if type($status.standing_allows) != "list" or type($services) != "list" then
+    raise("STATUS", "Expected the broker standing allows and citizen list")
+  end
+  $caller_aware = ["hostd", "comp", "inputd", "editd", "settingsd", "settings", "agentd", "agent", "maild", "mail"]
+  $citizens = []
+  $blocked = []
+  for $service in $services
+    $meta = $service.meta ?? {}
+    $version = $meta["noded.principal_version"] ?? 1
+    push($citizens, {name:$service.name, principal_version:$version})
+    if $version < 2 then
+      $standing = any($status.standing_allows, fn($allow) = $allow.service == $service.name)
+      $aware = contains($caller_aware, $service.name)
+      if $standing or $aware then
+        push($blocked, {name:$service.name, caller_aware:$aware, standing_allow:$standing})
+      end
+    end
+  end
+  $invalid = filter($accounts, fn($name) = not re_match($name, "^[A-Za-z0-9_-]{1,64}$"))
+  return merge($status, {citizens:$citizens, invalid_accounts:sort($invalid), blocking_citizens:$blocked, ready:len($blocked) == 0})
+end

@@ -3640,6 +3640,7 @@ fn parse_on_doc_string() {
                     doc,
                     is_async,
                     body,
+                    ..
                 },
             ..
         } = stmt
