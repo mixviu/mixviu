@@ -327,10 +327,20 @@ the delivered caller and local counters. Its intent increments a counter,
 and its topic and directed notification paths exercise event delivery.
 
 Run `mix tools/bus_preflip.mix` locally as the broker operator before switching
-from observe to enforce. It emits JSON and exits 1 for blocking citizens or
-grants. An optional JSON object maps origin node names to SSH destinations
+from observe to enforce. It emits JSON and exits 1 for blocking citizens,
+grants, unadvertised peer links or non-zero identity counters. Investigate
+any increment in `unadvertised_origin_assertion_total` or
+`invalid-origin-assertion` before flipping.
+An optional JSON object maps origin node names to SSH destinations
 where the operator can read the local citizen list, for example
 `{"example-a":"example-a.example"}`.
+
+`mix remote readiness NODES.json` reads each broker as its local operator
+over SSH. It reports the broker build, remote policy, identity counters
+and both ends of each directed link. It accepts the ring inventory and
+exits 0 when all listed nodes share a build in observe, both counters
+are zero and all directed links advertise. Check the reported build
+against the 2c gold and the inventory against the fleet before the first flip.
 
 `mix tools/bus_ring.mix NODES.json RECEIPTS [OBSERVE_RECEIPTS]` runs each
 ordered cross-node pair. Each input record names a mesh node, the originating
@@ -339,5 +349,9 @@ operator account, its SSH destination and local Bus history file. A node with
 compare p99 latency, a `second_host` on the same node for the second-account
 case, and `health_checks` with local service, command and optional args for
 the post-run monitor. Each pair writes its own JSON receipt. The summary
-records failures and checks exercised, including the post-run monitor.
+records failures, the two broker counters before and after, and checks
+exercised, including the post-run monitor. In enforce, the canary must see
+the origin broker's account even when the local request supplied a different
+account header. Observe deliveries remain anonymous and excluded origins
+must still be refused.
 

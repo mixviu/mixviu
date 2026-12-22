@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $ring = require("bus_ring_lib.mix")
 global $state
-$state = {pokes:0, allow:nil, observe:false, leak_event:false}
+$state = {pokes:0, allow:nil, observe:false, leak_event:false, leak_account:false, forged_calls:0,
+  identity:{unadvertised_origin_assertion_total:0, "invalid-origin-assertion":0}}
 $source = {name:"a",account:"alice"}
 $target = {name:"b",account:"bob"}
 $third = {name:"c",account:"carol"}
@@ -14,6 +15,8 @@ end
 fn fake_call($origin,$destination,$verb,$body,$options)
   if $verb == "probe.count" then
     return {rc:0,body:{pokes:$state.pokes,notices:if $state.leak_event == "delivered" then 1 else 0 end,solicited:0}}
+  elif $verb == "noded.info" then
+    return {rc:0,body:{node:$origin.name,meta:$state.identity}}
   elif $verb == "history" then
     return {rc:0,cursor:{device:"a",inode:"1",offset:0},body:[{seq:1,caller:{decision:"would-refuse"}}]}
   elif $verb == "noded.execute" then
@@ -24,9 +27,15 @@ fn fake_call($origin,$destination,$verb,$body,$options)
     $state.allow = nil
     return {rc:0,body:{id:$body.params.id}}
   elif $origin.role == "none" then
+    if $options.broker_account != nil then $state.forged_calls = $state.forged_calls + 1 end
     return {rc:10,body:{error:"remote_not_allowed"}}
   elif $verb == "probe.whoami" then
     $r = {rc:0,body:if $state.observe then nil else fake_identity($origin,"query",nil) end,elapsed_ms:1}
+    if $options.broker_account != nil then
+      $ring.demand($options.broker_account != $origin.account,"fixture requires a distinct claimed account")
+      $state.forged_calls = $state.forged_calls + 1
+      if $state.leak_account then $r.body.account = $options.broker_account end
+    end
     if $options.samples != nil then return {samples:map(range(1,$options.samples),fn($i)=$r)} end
     return $r
   elif $verb == "probe.notice" and $options.one_way == true then
@@ -49,6 +58,28 @@ $state.observe = true
 $observed = $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),$source,$target,"observe",$opts)
 $ring.demand($observed.outcome == "observed","observe fake pair")
 $state.observe = false
+$ring.demand($state.forged_calls == 3,"account header sent in enforce, none and observe pairs")
+$state.leak_account = true
+$detected = false
+try
+  $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),$source,$target,"enforce",$opts)
+catch $message
+  $detected = contains(to_string($message),"T9")
+end
+$ring.demand($detected,"forged caller reaching the citizen fails the pair")
+$state.leak_account = false
+$read = fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o)
+$before = $ring.identity_counters($read, $source)
+$after = $ring.identity_counters($read, $source)
+$ring.demand(len($ring.identity_counter_errors($source.name,$before,$after)) == 0, "unchanged zero broker counters")
+for $name in keys($before)
+  $state.identity[$name] = 1
+  $after = $ring.identity_counters($read, $source)
+  $errors = $ring.identity_counter_errors($source.name,$before,$after)
+  $ring.demand(len($errors) == 1 and contains($errors[0],$source.name .. " " .. $name),"each broker counter increase fails the ring")
+  $ring.demand(len($ring.identity_counter_errors($source.name,$after,$after)) == 1,"existing nonzero counters fail the ring")
+  $state.identity[$name] = 0
+end
 $state.leak_event = true
 $detected = false
 try

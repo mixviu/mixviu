@@ -66,10 +66,10 @@ else
   $results = []
   for $i = 1 to ($options.samples ?? 1)
     $started = monotonic()
-    if $options.broker_principal == nil then
+    if $options.broker_account == nil then
       send $destination $verb body=$request timeout=3
     else
-      send $destination $verb body=$request timeout=3 broker_principal=$options.broker_principal broker_account=$options.broker_account
+      send $destination $verb body=$request timeout=3 broker_account=$options.broker_account broker_principal="example"
     end
     push($results, {rc:$rc,body:$reply,elapsed_ms:(monotonic()-$started)*1000})
   end
@@ -109,7 +109,10 @@ $allowsets = {}
 $modes = {}
 $commits = {}
 $epochs = {}
+$identity_before = {}
+$identity_receipts = {}
 for $node in $nodes
+  $identity_before[$node.name] = $ring.identity_counters(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o), $node)
   $before[$node.name] = citizens($node)
   $ring.demand(contains($before[$node.name], "probe"), "probe is missing on " .. $node.name)
   $status = node_call($node,"noded","noded.remote.status",{},{})
@@ -199,6 +202,16 @@ if $monitor then
     if len($errors) > 0 then break end
   end
 end
+$read = fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o)
+for $node in $nodes
+  try
+    $after = $ring.identity_counters($read, $node)
+    $identity_receipts[$node.name] = {before:$identity_before[$node.name],after:$after}
+    $errors = concat($errors, $ring.identity_counter_errors($node.name, $identity_before[$node.name], $after))
+  catch $error
+    push($errors, to_string($error))
+  end
+end
 $coverage = {}
 for $pair in $pairs
   for $check in $pair.checks ?? []
@@ -207,7 +220,7 @@ for $pair in $pairs
 end
 if $monitor and len($errors)==0 then $coverage.T12 = len($nodes) end
 if len($errors)==0 then $coverage.T14 = len($nodes) end
-$summary = {passed:len($errors)==0, errors:$errors, modes:$modes, pairs:$pairs,
+$summary = {passed:len($errors)==0, errors:$errors, modes:$modes, pairs:$pairs, identity_counters:$identity_receipts,
   monitored:$monitor, coverage:$coverage, git_sha:keys($commits)[0]}
 write_file($receipt .. "/summary.json",json_encode($summary))
 print(json_encode($summary))

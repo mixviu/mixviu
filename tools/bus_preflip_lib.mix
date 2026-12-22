@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 
-fn flip_report($status, $services, $accounts, $agent_nodes=[])
+fn flip_report($status, $info, $services, $accounts, $agent_nodes=[])
   if type($status.standing_allows) != "list" or type($status.runtime_allows) != "list" or type($services) != "list" then
     raise("STATUS", "Expected the broker allow and citizen lists")
   end
@@ -23,6 +23,21 @@ fn flip_report($status, $services, $accounts, $agent_nodes=[])
   $blocking_allows = filter($allows, fn($allow) = $allow.agent == "allow")
   $reachable = filter($allows, fn($allow) = contains($agent_nodes, $allow.node))
   $invalid = filter($accounts, fn($name) = not re_match($name, "^[A-Za-z0-9_-]{1,64}$"))
+  if $info.node != $status.node then raise("STATUS", "noded.info and operator status disagree on the node name") end
+  $meta = $info.meta ?? {}
+  $links = $meta.delivery_identity_links
+  $blocked_links = if type($links) == "list" then filter($links, fn($link) = $link.advertised != true) else [] end
+  $counters = {}
+  $identity_errors = []
+  if type($links) != "list" then push($identity_errors, "noded.info did not report delivery_identity_links") end
+  for $name in ["unadvertised_origin_assertion_total", "invalid-origin-assertion"]
+    $counters[$name] = $meta[$name]
+    if $meta[$name] != 0 then
+      push($identity_errors, $name .. " must be zero. Investigate before flipping")
+    end
+  end
   return merge($status, {citizens:$citizens, invalid_accounts:sort($invalid), blocking_citizens:$blocked,
-    blocking_allows:$blocking_allows, "agent-reachable":$reachable, ready:len($blocked) == 0 and len($blocking_allows) == 0})
+    blocking_allows:$blocking_allows, "agent-reachable":$reachable, delivery_identity_links:$links,
+    blocking_links:$blocked_links, identity_counters:$counters, identity_errors:$identity_errors,
+    ready:len($blocked) == 0 and len($blocking_allows) == 0 and len($blocked_links) == 0 and len($identity_errors) == 0})
 end

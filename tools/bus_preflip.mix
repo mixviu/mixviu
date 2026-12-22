@@ -10,6 +10,9 @@ try
   send noded noded.remote.status body={} timeout=3
   if $rc != 0 then raise("STATUS", "noded.remote.status failed") end
   $status = $reply
+  send noded noded.info body={} timeout=3
+  if $rc != 0 then raise("STATUS", "noded.info failed") end
+  $info = $reply
   send noded noded.list body={} timeout=3
   if $rc != 0 then raise("STATUS", "noded.list failed") end
   $services = $reply
@@ -51,7 +54,7 @@ READ_ORIGIN
   end
   $passwd = run_argv_must(["getent", "passwd"])
   $names = map(filter(lines($passwd), fn($line) = $line != ""), fn($line) = split($line, ":")[0])
-  $report = $check.flip_report($status, $services, $names, $agent_nodes)
+  $report = $check.flip_report($status, $info, $services, $names, $agent_nodes)
   $report.unreachable_origins = $unreachable_origins
   print(json_encode($report))
   if not $report.ready then exit(1) end

@@ -23,6 +23,30 @@ fn counter($call, $node)
   return $reply.body
 end
 
+fn identity_counters($call, $node)
+  $reply = $call($node, "noded", "noded.info", {}, {})
+  demand($reply.rc == 0 and $reply.body.node == $node.name, "noded.info on " .. $node.name)
+  $meta = $reply.body.meta
+  $counts = {}
+  for $name in ["unadvertised_origin_assertion_total", "invalid-origin-assertion"]
+    demand(type($meta[$name]) == "number" and $meta[$name] >= 0, "noded.info missing " .. $name .. " on " .. $node.name)
+    $counts[$name] = $meta[$name]
+  end
+  return $counts
+end
+
+fn identity_counter_errors($node, $before, $after)
+  $errors = []
+  for $name in keys($before)
+    if $after[$name] != $before[$name] then
+      push($errors, $node .. " " .. $name .. " changed from " .. to_string($before[$name]) .. " to " .. to_string($after[$name]))
+    elif $after[$name] != 0 then
+      push($errors, $node .. " " .. $name .. " was already above zero")
+    end
+  end
+  return $errors
+end
+
 fn operator($call, $node, $id, $params)
   $reply = $call($node, "noded", "noded.execute", {id:$id, params:$params}, {})
   demand($reply.rc == 0, $id .. " on " .. $node.name .. ": " .. json_encode($reply.body))
@@ -40,8 +64,10 @@ fn pair($call, $source, $target, $mode, $options={})
   $initial = counter($call, $target)
   $cursor = history_cursor($call, $target)
   $outbound_cursor = history_cursor($call, $source)
+  -- Always use a value different from the account the origin should assert.
+  $claimed = if $source.account == "ring-forged" then "ring-forged-other" else "ring-forged" end
   if $source.role == "none" then
-    $query = $call($source, $destination, "probe.whoami", {}, {})
+    $query = $call($source, $destination, "probe.whoami", {}, {broker_account:$claimed})
     demand(refusal($query) and $query.body.hint == nil, "T2 peer role none")
     demand(deep_eq($initial, counter($call, $target)), "T2 counters changed")
     return {outcome:"expected refusal", checks:["T2"]}
@@ -83,7 +109,9 @@ fn pair($call, $source, $target, $mode, $options={})
     demand($intent.rc == 0 and $intent.body.caller == nil, "observe intent delivered anonymously")
     $rows = $call($target, "", "history", {origin:$source.name, after:$cursor}, {})
     demand(any($rows.body, fn($r) = $r.caller.decision == "would-refuse"), "observe requires a would-refuse row")
-    return {outcome:"observed", p50_ms:$p50, p99_ms:$p99, checks:["observe"]}
+    $forged = $call($source, $destination, "probe.whoami", {}, {broker_account:$claimed})
+    demand($forged.rc == 0 and $forged.body == nil, "T9 observe caller stays anonymous")
+    return {outcome:"observed", p50_ms:$p50, p99_ms:$p99, checks:["observe","T9"]}
   end
 
   $absent = $call($source, $destination, "probe.unknown", {}, {})
@@ -120,7 +148,7 @@ fn pair($call, $source, $target, $mode, $options={})
     $expired_id = $expiring.id
     push($checks, "T7")
   end
-  $forged = $call($source, $destination, "probe.whoami", {}, {broker_principal:"example",broker_account:"example"})
+  $forged = $call($source, $destination, "probe.whoami", {}, {broker_account:$claimed})
   demand($forged.rc == 0 and allowed_caller($forged.body, $source, "query", nil, $options.epoch), "T9 caller stamping")
   $sent = $call($source, $destination, "probe.notice", {}, {one_way:true})
   demand($sent.rc == 0, "T13 event send")

@@ -1444,6 +1444,42 @@ async fn production_probe_ring_and_printed_grant_command() {
         serde_json::from_slice(&fs::read(receipts.join("summary.json")).unwrap()).unwrap();
     assert_eq!(summary["passed"], true, "{summary}");
     assert_eq!(summary["pairs"].as_array().unwrap().len(), 2);
+    for pair in summary["pairs"].as_array().unwrap() {
+        assert!(pair["checks"].as_array().unwrap().contains(&json!("T9")));
+    }
+    for name in ["alpha", "beta"] {
+        let zero = json!({"unadvertised_origin_assertion_total":0, "invalid-origin-assertion":0});
+        assert_eq!(summary["identity_counters"][name]["before"], zero);
+        assert_eq!(summary["identity_counters"][name]["after"], zero);
+    }
+    let output = mix_cmd(&roots[0])
+        .args(["remote", "readiness"])
+        .arg(&catalogue)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let readiness: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(readiness["ready"], false, "{readiness}");
+    let nodes = readiness["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    for node in nodes {
+        assert_eq!(node["remote_policy"], "enforce", "{node}");
+        assert!(node["build"]["git_sha"].is_string(), "{node}");
+        assert_eq!(node["unadvertised_origin_assertion_total"], 0);
+        assert_eq!(node["invalid-origin-assertion"], 0);
+    }
+    let links = readiness["links"].as_array().unwrap();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0]["origin"], "alpha");
+    assert_eq!(links[0]["target"], "beta");
+    assert_eq!(links[1]["origin"], "beta");
+    assert_eq!(links[1]["target"], "alpha");
+    assert!(links.iter().all(|link| link["advertised"] == true), "{links:?}");
     let output = mix_cmd(&roots[1])
         .arg(repo.join("tools/bus_preflip.mix"))
         .output()
