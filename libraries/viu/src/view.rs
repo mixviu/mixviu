@@ -2853,8 +2853,7 @@ impl SceneView {
                 });
                 if horizontal && placement["resizable"] == true {
                     let fraction = shown.response.rect.width() / area.width().max(1.0);
-                    let moved = (fraction
-                        - placement["fraction"].as_f64().unwrap_or(0.2) as f32)
+                    let moved = (fraction - placement["fraction"].as_f64().unwrap_or(0.2) as f32)
                         .abs()
                         > 1.0 / area.width().max(1.0);
                     self.layout_measured(
