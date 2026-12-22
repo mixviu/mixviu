@@ -313,7 +313,10 @@ mod tests {
     #[test]
     fn manifests_match_main_for_accepted_name_arrays() {
         let legacy_limit = bus::MAX_MANIFEST_NAMES * (bus::MAX_MANIFEST_NAME_BYTES * 6 + 3) + 1;
-        let escaped = format!("[{}]", vec![format!("\"{}\"", "\\u0061".repeat(64)); 512].join(","));
+        let escaped = format!(
+            "[{}]",
+            vec![format!("\"{}\"", "\\u0061".repeat(64)); 512].join(",")
+        );
         assert_eq!(escaped.len(), legacy_limit);
         for body in [
             "[]".to_owned(),
@@ -392,7 +395,10 @@ mod tests {
                 {
                     assert!(
                         BROKER_CONTROL_VERBS.contains(&name)
-                            || matches!(name, "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list"),
+                            || matches!(
+                                name,
+                                "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list"
+                            ),
                         "missing dispatch verb {name}"
                     );
                     dispatched += 1;

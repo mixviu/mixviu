@@ -68,7 +68,10 @@ fn unknown_remote_policy_is_refused_at_startup() {
 #[test]
 fn remote_enforcement_refuses_startup_when_admission_is_off() {
     let stderr = startup_refusal_stderr(Some("enforce"));
-    assert!(stderr.contains("noded.remote_policy enforce requires admission and frame_policy enforce"), "{stderr}");
+    assert!(
+        stderr.contains("noded.remote_policy enforce requires admission and frame_policy enforce"),
+        "{stderr}"
+    );
 }
 
 fn startup_refusal_stderr(remote_policy: Option<&str>) -> String {
@@ -1067,7 +1070,8 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
             let reply = remote_refused(&mut origin, &request("beta.bus", command, command)).await;
             assert!(reply.get("hint").is_none(), "{reply}");
         }
-        let (_, body) = operator(&mut admin, "noded.allow.grant", grant("*", &["probe.poke"])).await;
+        let (_, body) =
+            operator(&mut admin, "noded.allow.grant", grant("*", &["probe.poke"])).await;
         assert_eq!(body["error"], "invalid_grant");
         let topic_event = BusMessage::new()
             .with_header("type", "event")
@@ -1183,7 +1187,8 @@ async fn remote_gate_observe_enforce_rollback_persists_revokes_and_expires() {
         echo_probe(&mut origin, &mut probe, &unmatched).await;
         let observe_unmatched = wait_for_history(&roots[1], "beta", |row| {
             row["seq"].as_u64() > row_seq && row["caller"]["decision"] == "would-refuse"
-        }).await;
+        })
+        .await;
         let observe_event = BusMessage::new()
             .with_header("type", "event")
             .with_header("to", "probe.beta.bus")
@@ -1205,7 +1210,8 @@ async fn remote_gate_observe_enforce_rollback_persists_revokes_and_expires() {
         );
         let observe_allowed = wait_for_history(&roots[1], "beta", |row| {
             row["caller"]["decision"] == "allowed" && row["caller"]["allow"] == entry["id"]
-        }).await;
+        })
+        .await;
         drop((admin, probe));
         stop_broker(&mut fixture.children[1]);
         set_remote_mode(&roots[1], "enforce");
@@ -1220,9 +1226,14 @@ async fn remote_gate_observe_enforce_rollback_persists_revokes_and_expires() {
         );
         remote_refused(&mut origin, &unmatched).await;
         let enforce_unmatched = wait_for_history(&roots[1], "beta", |row| {
-            row["caller"]["decision"] == "refused" && row["caller"]["kind"] == observe_unmatched["caller"]["kind"]
-        }).await;
-        assert_eq!(observe_unmatched["caller"]["allow"], enforce_unmatched["caller"]["allow"]);
+            row["caller"]["decision"] == "refused"
+                && row["caller"]["kind"] == observe_unmatched["caller"]["kind"]
+        })
+        .await;
+        assert_eq!(
+            observe_unmatched["caller"]["allow"],
+            enforce_unmatched["caller"]["allow"]
+        );
         send(
             &mut origin,
             &request("probe.beta.bus", "probe.poke", "in-flight"),

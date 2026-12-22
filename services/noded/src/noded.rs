@@ -1004,8 +1004,7 @@ async fn mesh_incoming_loop(
                 .delivery_fence
                 .read()
                 .expect("delivery fence poisoned");
-            if let (Some(gate), Some(node)) = (&state.remote_gate, authenticated_peer.as_deref())
-            {
+            if let (Some(gate), Some(node)) = (&state.remote_gate, authenticated_peer.as_deref()) {
                 let current = state.authority.load();
                 if mesh_trust::identity::link_refusal(
                     &inbound.context,
@@ -1394,7 +1393,9 @@ async fn serve(
         let store = allows::Store::open(&directory, &options.allow, |node| {
             configured_transport(&initial_authority, node)
         })?;
-        store.maintain(None, |node| inventory_member_deleted(&initial_authority, node))?;
+        store.maintain(None, |node| {
+            inventory_member_deleted(&initial_authority, node)
+        })?;
         Some(Arc::new(remote_gate::Gate::new(store, options)))
     } else {
         None
@@ -5138,11 +5139,19 @@ fn active_member(accepted: &crate::authority::Accepted, node: &str) -> bool {
         .is_some_and(|member| member["status"] == "active" && member["bus"] == true)
 }
 
-fn inventory_member_deleted(authority: &crate::routing::RoutingAuthority, node: &str) -> Option<bool> {
+fn inventory_member_deleted(
+    authority: &crate::routing::RoutingAuthority,
+    node: &str,
+) -> Option<bool> {
     let crate::authority::Posture::Verified(accepted) = &authority.posture else {
         return None;
     };
-    Some(accepted.members_full.get(node).is_none_or(|member| member["status"] == "tombstoned"))
+    Some(
+        accepted
+            .members_full
+            .get(node)
+            .is_none_or(|member| member["status"] == "tombstoned"),
+    )
 }
 
 async fn emit_allow_change(state: &AppState, operation: &str, entry: &allows::Entry) {
@@ -5191,7 +5200,10 @@ async fn remote_allow_maintenance(state: AppState) {
                 .expect("timer requires allow store");
             let now = Some(datetime::Utc::now());
             let authority = state_io.authority.load();
-            if !gate.store.maintenance_due(now, |node| inventory_member_deleted(&authority, node)) {
+            if !gate
+                .store
+                .maintenance_due(now, |node| inventory_member_deleted(&authority, node))
+            {
                 return Ok(Vec::new());
             }
             let _fence = state_io
@@ -5201,7 +5213,8 @@ async fn remote_allow_maintenance(state: AppState) {
             // Catch inside the fence so a failed sweep cannot poison delivery.
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let authority = state_io.authority.load();
-                gate.store.maintain(now, |node| inventory_member_deleted(&authority, node))
+                gate.store
+                    .maintain(now, |node| inventory_member_deleted(&authority, node))
             }))
             .unwrap_or_else(|_| Err(anyhow::anyhow!("allow sweep panicked")))
         })
@@ -6028,7 +6041,9 @@ async fn handle_noded_command(
     };
 
     match command {
-        "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list" if state.remote_gate.is_some() => {
+        "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list"
+            if state.remote_gate.is_some() =>
+        {
             let (answer, change) =
                 operator_allow_command(state, connection, command, &msg.body).await;
             let mut reply = respond(if answer.is_ok() { "0" } else { "10" });
@@ -9064,7 +9079,8 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn standing_allow_survives_bus_down_and_returns_after_inventory_readd() {
-        let directory = std::env::temp_dir().join(format!("noded-standing-{:032x}", rand::random::<u128>()));
+        let directory =
+            std::env::temp_dir().join(format!("noded-standing-{:032x}", rand::random::<u128>()));
         let grant = serde_json::from_value(serde_json::json!({
             "node":"beta","account":"alice","service":"probe","commands":["probe.poke"],"note":"example flow",
             "transport":"ws-d2",
@@ -9073,15 +9089,24 @@ pub(crate) mod tests {
         let open = || super::allows::Store::open(&directory, &standing, |_| None).unwrap();
         let store = open();
         let entry = store.list().pop().unwrap();
-        let mut posture = reload_posture(1, vec![active_route("beta", "192.0.2.2".parse().unwrap(), 4200)]);
-        let crate::authority::Posture::Verified(accepted) = &mut posture else { unreachable!() };
+        let mut posture = reload_posture(
+            1,
+            vec![active_route("beta", "192.0.2.2".parse().unwrap(), 4200)],
+        );
+        let crate::authority::Posture::Verified(accepted) = &mut posture else {
+            unreachable!()
+        };
         let member = serde_json::json!({"name":"beta","status":"active","bus":true});
         accepted.members_full.insert("beta".into(), member.clone());
         let state = reload_test_state(posture.clone(), vec![]).await;
         let reconcile = |store: &super::allows::Store, posture| {
             let mut authority = state.authority.load().as_ref().clone();
             authority.posture = posture;
-            store.maintain(None, |node| super::inventory_member_deleted(&authority, node)).unwrap()
+            store
+                .maintain(None, |node| {
+                    super::inventory_member_deleted(&authority, node)
+                })
+                .unwrap()
         };
         let mut offline = posture.clone();
         if let crate::authority::Posture::Verified(accepted) = &mut offline {
@@ -9112,10 +9137,16 @@ pub(crate) mod tests {
     async fn non_operator_observer_and_tap_receive_no_operator_fields() {
         let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
         let (observer, mut rows) = mpsc::channel(8);
-        state.observe.start(&observer, None, r#"{"body":"redacted"}"#).unwrap();
+        state
+            .observe
+            .start(&observer, None, r#"{"body":"redacted"}"#)
+            .unwrap();
         rows.try_recv().unwrap();
         let (tap, mut frames) = mpsc::channel(8);
-        assert!(super::add_tap(&mut *state.tap_subscribers.write().await, &tap));
+        assert!(super::add_tap(
+            &mut *state.tap_subscribers.write().await,
+            &tap
+        ));
         let fields = serde_json::json!({"caller":{"account":"operator-only"}});
         for (kind, outcome) in [
             ("request", super::ObserveOutcome::Delivered),
@@ -9128,13 +9159,24 @@ pub(crate) mod tests {
                 .with_header("command", "probe.audit")
                 .with_header("id", "audit");
             state.observe.observe(
-                super::Observation::canonical(super::ObserveDirection::MeshIn, outcome, &message, None)
-                    .with_operator_fields(Some(&fields)),
+                super::Observation::canonical(
+                    super::ObserveDirection::MeshIn,
+                    outcome,
+                    &message,
+                    None,
+                )
+                .with_operator_fields(Some(&fields)),
             );
             state.observe.drain_once();
             let row = rows.try_recv().unwrap();
             assert!(!row.contains("operator_fields") && !row.contains("operator-only"));
-            super::broadcast_tap(&state.tap_subscribers, &message.to_wire(), None, Default::default()).await;
+            super::broadcast_tap(
+                &state.tap_subscribers,
+                &message.to_wire(),
+                None,
+                Default::default(),
+            )
+            .await;
             let frame = frames.try_recv().unwrap();
             assert!(!frame.contains("operator_fields") && !frame.contains("operator-only"));
         }

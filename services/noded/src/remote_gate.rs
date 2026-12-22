@@ -216,7 +216,12 @@ impl Budgets {
                 CALLER_REFUSALS,
             )
         } else {
-            (&mut peer.total.work, &mut caller.work, PEER_WORK, CALLER_WORK)
+            (
+                &mut peer.total.work,
+                &mut caller.work,
+                PEER_WORK,
+                CALLER_WORK,
+            )
         };
         if *peer >= peer_max || *caller >= caller_max {
             return false;
@@ -472,7 +477,11 @@ mod tests {
     #[test]
     fn every_broker_control_verb_has_an_explicit_grant_class() {
         for &verb in commands::BROKER_CONTROL_VERBS {
-            assert_ne!(never_grant(verb), READ_ONLY_BROKER_VERBS.contains(&verb), "{verb}");
+            assert_ne!(
+                never_grant(verb),
+                READ_ONLY_BROKER_VERBS.contains(&verb),
+                "{verb}"
+            );
         }
         for &verb in READ_ONLY_BROKER_VERBS {
             assert!(commands::BROKER_CONTROL_VERBS.contains(&verb), "{verb}");

@@ -1407,7 +1407,10 @@ mod tests {
         for command in ["noded.allow.grant", "noded.allow.revoke"] {
             let message = message(command).with_body(r#"{"id":"private-allow-body"}"#);
             manager.observe(Observation::canonical(
-                Direction::Local, Outcome::BrokerHandled, &message, None,
+                Direction::Local,
+                Outcome::BrokerHandled,
+                &message,
+                None,
             ));
             manager.drain_once();
             let wire = rx.try_recv().unwrap();

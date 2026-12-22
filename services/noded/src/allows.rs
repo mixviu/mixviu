@@ -441,11 +441,11 @@ impl Store {
     ) -> bool {
         let index = self.index.read().unwrap_or_else(|error| error.into_inner());
         index.entries.values().any(|entry| {
-            deleted(&entry.grant.node) == Some(true)
-                || now.is_some_and(|now| entry.expiry() <= now)
-        }) || index.removed_standing.iter().any(|id| {
-            deleted(&self.standing[id].grant.node) == Some(false)
-        })
+            deleted(&entry.grant.node) == Some(true) || now.is_some_and(|now| entry.expiry() <= now)
+        }) || index
+            .removed_standing
+            .iter()
+            .any(|id| deleted(&self.standing[id].grant.node) == Some(false))
     }
 
     pub fn maintain(
@@ -453,7 +453,10 @@ impl Store {
         now: Option<DateTime<Utc>>,
         deleted: impl Fn(&str) -> Option<bool>,
     ) -> anyhow::Result<Vec<(&'static str, Entry)>> {
-        let mut index = self.index.write().unwrap_or_else(|error| error.into_inner());
+        let mut index = self
+            .index
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
         let mut entries = index.entries.clone();
         let mut tombstones = index.removed_standing.clone();
         let mut removed = Vec::new();
@@ -471,9 +474,10 @@ impl Store {
             removed.push((operation, entry.clone()));
             false
         });
-        let restored = index.removed_standing.iter().filter(|&id| {
-            deleted(&self.standing[id].grant.node) == Some(false)
-        });
+        let restored = index
+            .removed_standing
+            .iter()
+            .filter(|&id| deleted(&self.standing[id].grant.node) == Some(false));
         for id in restored {
             tombstones.remove(id);
             entries.insert(id.clone(), self.standing[id].clone());
