@@ -491,7 +491,7 @@ fn classify_registration_rejection(body: &str) -> RegistrationRejectionKind {
 #[derive(Default)]
 struct ManifestState {
     dirty: bool,
-    names: Vec<String>,
+    names: Option<Vec<String>>,
     identity: Option<String>,
     generation: u64,
 }
@@ -542,17 +542,17 @@ impl ManifestPublisher {
         descriptors: &RwLock<Option<String>>,
         pending: Arc<StdMutex<PendingMap>>,
     ) -> Self {
-        let mut names: Vec<String> = descriptors
+        let names = descriptors
             .read()
             .expect("commands lock poisoned")
             .as_deref()
             .and_then(|body| serde_json::from_str::<Vec<crate::CommandDescriptor>>(body).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|command| command.name)
-            .collect();
-        names.sort();
-        names.dedup();
+            .map(|commands| {
+                let mut names: Vec<_> = commands.into_iter().map(|command| command.name).collect();
+                names.sort();
+                names.dedup();
+                names
+            });
         let state = Arc::new(StdMutex::new(ManifestState {
             names,
             ..Default::default()
@@ -576,7 +576,8 @@ impl ManifestPublisher {
                         retry_at = None;
                         let state = reader_state.lock().expect("manifest lock poisoned");
                         let Some(identity) = state.identity.clone().filter(|_| state.dirty) else { continue; };
-                        (state.generation, identity, serde_json::to_string(&state.names).expect("names serialize"))
+                        let Some(names) = &state.names else { continue; };
+                        (state.generation, identity, serde_json::to_string(names).expect("names serialize"))
                     }
                 };
                 // Drop stale updates before contending for the socket.
@@ -655,11 +656,14 @@ impl ManifestPublisher {
     }
 
     fn enqueue(&self, state: &ManifestState) {
-        if let Some(identity) = &state.identity {
+        // The broker starts a new registration with an empty manifest. Only
+        // publish a configured manifest so startup cannot overwrite an
+        // acknowledged declaration made by the service over the Bus.
+        if let (Some(identity), Some(names)) = (&state.identity, &state.names) {
             let _ = self.tx.send((
                 state.generation,
                 identity.clone(),
-                serde_json::to_string(&state.names).expect("names serialize"),
+                serde_json::to_string(names).expect("names serialize"),
             ));
         }
     }
@@ -676,8 +680,8 @@ impl ManifestPublisher {
         names.sort();
         names.dedup();
         let mut state = self.state.lock().expect("manifest lock poisoned");
-        if state.names != names || state.dirty {
-            state.names = names;
+        if state.names.as_ref() != Some(&names) || state.dirty {
+            state.names = Some(names);
             state.generation += 1;
             self.enqueue(&state);
         }
@@ -710,7 +714,7 @@ impl NodedClient {
         if *commands == body
             && !self.manifest.as_ref().is_some_and(|m| {
                 let state = m.state.lock().expect("manifest lock poisoned");
-                state.dirty || state.names != names
+                state.dirty || state.names.as_ref() != Some(&names)
             })
         {
             return;
@@ -2605,6 +2609,29 @@ mod native_ingress_regression_tests {
         .unwrap();
     }
 
+    #[tokio::test]
+    async fn registration_only_queues_explicit_manifests() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let publisher = ManifestPublisher {
+            state: Default::default(),
+            tx,
+            task: tokio::spawn(async {}).abort_handle(),
+        };
+
+        publisher.registered(Some("example".into()));
+        // A service can now declare its policy itself. There must be no
+        // queued startup write that could erase that declaration.
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+
+        publisher.set_names(vec![]);
+        assert_eq!(rx.try_recv().unwrap().2, "[]");
+        publisher.set_names(vec!["example.read".into()]);
+        assert_eq!(rx.try_recv().unwrap().2, r#"["example.read"]"#);
+        publisher.registered(None);
+        publisher.registered(Some("example".into()));
+        assert_eq!(rx.try_recv().unwrap().2, r#"["example.read"]"#);
+    }
+
     /// A client over a sink that accepts every write, so only the pending
     /// fence decides whether a call can register and wait.
     #[tokio::test]
@@ -2621,7 +2648,7 @@ mod native_ingress_regression_tests {
         client.manifest = Some(ManifestPublisher {
             state: Arc::new(StdMutex::new(ManifestState {
                 dirty: true,
-                names: vec!["example.read".into()],
+                names: Some(vec!["example.read".into()]),
                 identity: Some("example".into()),
                 generation: 1,
             })),
@@ -2689,6 +2716,7 @@ mod native_ingress_regression_tests {
             }
             request.body
         }
+        publisher.set_names(vec![]);
         publisher.registered(Some("example".into()));
         assert_eq!(answer(&client, &mut received, "25").await, "[]");
         tokio::time::advance(Duration::from_secs(30)).await;
@@ -2739,6 +2767,7 @@ mod native_ingress_regression_tests {
             &client.commands,
             client.pending.clone(),
         ));
+        client.set_command_names(vec![]);
         client
             .manifest
             .as_ref()
@@ -2974,7 +3003,7 @@ mod native_ingress_regression_tests {
             });
         });
         let state = client.manifest.as_ref().unwrap().state.lock().unwrap();
-        assert_eq!(state.names, ["example.last"]);
+        assert_eq!(state.names.as_ref().unwrap(), &["example.last"]);
         let descriptors: Vec<crate::CommandDescriptor> =
             serde_json::from_str(client.commands.read().unwrap().as_ref().unwrap()).unwrap();
         assert_eq!(descriptors[0].name, "example.last");
