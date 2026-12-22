@@ -4303,49 +4303,33 @@ mod tests {
     }
 
     #[test]
-    fn bustap_pause_shortcut_still_works_with_a_focused_row() {
+    fn email_quit_shortcut_still_works_with_a_focused_row() {
         use serde_json::json;
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/bustap");
-        let mut bundle = crate::launch::load(&path, &[]).unwrap();
-        bundle.program.source.push_str(
-            "\non test.observe\n $state=$core.observed($state,$event.args,time())\n $state=publish_bustap($state)\nend\n",
-        );
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/email");
+        let bundle = crate::launch::load(&path, &["--fixture".into()]).unwrap();
         let mut app = HostedApp::new(bundle, tempfile::tempdir_in("/var/tmp").unwrap());
         app.host.dispatch(
-            "test.observe".into(),
-            json!({"seq":1,"message_type":"request","from":"client","to":"example","command":"example.ping"}),
+            "email.fixture".into(),
+            json!({"messages":[{"id":"sample","subject":"Sample message"}]}),
             Default::default(),
             None,
         );
         app.settle();
         app.frame(vec![]);
         app.frame(vec![]);
-        app.click("traffic.key.1");
+        app.click("messages.row.0");
         assert_eq!(
-            app.host.model["table"]["initial"]["rows"][0]["selected"],
-            true
+            app.host.model["table"]["initial"]["focused_key"],
+            "sample"
         );
-        let row = app.host.view.geometry["traffic.key.1"];
-        let row_focused = |ctx: &egui::Context| {
-            ctx.memory(|m| m.focused())
-                .and_then(|id| ctx.read_response(id))
-                .is_some_and(|response| row.contains(response.rect.center()))
-        };
-        for _ in 0..24 {
-            if row_focused(&app.ctx) {
-                break;
-            }
-            app.key(egui::Key::Tab, egui::Modifiers::NONE);
-        }
-        assert!(row_focused(&app.ctx));
-        app.key(egui::Key::P, egui::Modifiers::COMMAND);
-        let pause = app.host.model["shortcuts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|action| action["id"] == "view.pause")
+        let row_focus = app
+            .ctx
+            .memory(|m| m.focused())
+            .and_then(|id| app.ctx.read_response(id))
             .unwrap();
-        assert_eq!(pause["checked"], true);
+        assert_eq!(row_focus.rect, app.host.view.geometry["messages.row.0"]);
+        assert_eq!(app.key(egui::Key::Q, egui::Modifiers::COMMAND), 1);
+        assert_eq!(app.host.model["window_close"], true);
     }
 
     #[test]
