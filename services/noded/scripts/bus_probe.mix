@@ -31,6 +31,6 @@ on probe.solicited
 end
 
 on probe.publish kind "intent" desc "Publish a canary notification locally"
-  $status = publish("probe.solicited", {received:true}, {retain:false})
+  $status = publish("probe.solicited", json_encode({received:true}), {retain:false})
   reply($status, {})
 end

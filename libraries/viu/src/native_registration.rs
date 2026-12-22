@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Initial registration ladder; a reconnect never chooses another identity.
-use bus::{CommandDescriptor, SupervisedClient};
+use bus::{CommandDescriptor, SupervisedClient, SupervisedConnectOptions, SupervisedError};
 use std::{future::Future, time::Duration};
 
 pub(crate) fn provenance() -> bus::RegisterProvenance {
@@ -58,12 +58,15 @@ pub(crate) async fn connect(
     commands: &[CommandDescriptor],
     with_commands: bool,
     enabled: bool,
+    bus_metadata_v2: bool,
+    broker_options: Option<bus::native_client::UnixConnectOptions>,
 ) -> Result<(String, SupervisedClient), String> {
     ladder(base, std::process::id(), enabled, |name| {
         let mut described = commands.to_vec();
         for command in &mut described {
             command.name = rename(&command.name, base, &name);
         }
+        let broker_options = broker_options.clone();
         async move {
             let options = SupervisedClient::connect_options(&name, url)
                 .with_provenance(provenance())
@@ -74,7 +77,7 @@ pub(crate) async fn connect(
             } else {
                 options
             };
-            let attempt = options.connect();
+            let attempt = connect_options(options, bus_metadata_v2, broker_options);
             let answer = if enabled {
                 match tokio::time::timeout(Duration::from_secs(2), attempt).await {
                     Ok(answer) => answer,
@@ -95,6 +98,27 @@ pub(crate) async fn connect(
         }
     })
     .await
+}
+
+pub(crate) async fn connect_options(
+    options: SupervisedConnectOptions,
+    bus_metadata_v2: bool,
+    broker_options: Option<bus::native_client::UnixConnectOptions>,
+) -> Result<SupervisedClient, SupervisedError> {
+    let options = if bus_metadata_v2 {
+        let mut unix = broker_options.map(Ok).unwrap_or_else(|| {
+            bus::client_helpers::BrokerEnvironment::capture().resolve().map(|(unix, _)| unix)
+        })
+            .map_err(|error| SupervisedError::InitialConnectFailed {
+                attempts: 1,
+                source: bus::ClientError::Native(error),
+            })?;
+        unix.require_native_session = true;
+        options.verified_unix(unix)
+    } else {
+        options
+    };
+    options.connect().await
 }
 
 #[cfg(test)]

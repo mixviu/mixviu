@@ -703,18 +703,17 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn hyphenated_service_publishes_props_without_warnings() {
+    async fn each_generation_publishes_its_handlers_and_reserved_commands() {
         // Capture the real client's manifest publication at the broker boundary.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
-        let (published_tx, published_rx) = tokio::sync::oneshot::channel();
+        let (published_tx, mut published_rx) = tokio::sync::mpsc::unbounded_channel();
         let broker = std::thread::spawn(move || {
             let (socket, _) = listener.accept().unwrap();
             socket
                 .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                 .unwrap();
             let mut ws = tungstenite::accept(socket).unwrap();
-            let mut published_tx = Some(published_tx);
             while let Ok(frame) = ws.read() {
                 let tungstenite::Message::Text(text) = frame else {
                     continue;
@@ -723,11 +722,9 @@ mod tests {
                     panic!("invalid broker request: {error}; frame: {text}")
                 });
                 if request.command_name() == Some("noded.commands.set") {
-                    let names: Vec<String> = serde_json::from_str(&request.body)
+                    let manifest: Vec<serde_json::Value> = serde_json::from_str(&request.body)
                         .unwrap_or_else(|error| panic!("invalid manifest: {error}; frame: {text}"));
-                    if let Some(tx) = published_tx.take() {
-                        let _ = tx.send(names);
-                    }
+                    published_tx.send(manifest).unwrap();
                 }
                 let response = ::bus::BusMessage::new()
                     .with_header("type", "response")
@@ -754,16 +751,32 @@ mod tests {
                 .unwrap(),
         );
         let runtime = MixServeRuntime::new("scene-chat").with_bus(client.clone());
-        runtime.publish_commands(&[]).await;
-        let names = tokio::time::timeout(std::time::Duration::from_secs(5), published_rx)
-            .await
-            .expect("manifest publication deadline")
-            .unwrap();
+        use mix::ast::HandlerKind::{Intent, Query};
+        for (handlers, declared) in [
+            (vec![("scene-chat.read".into(), Some(Query)), ("scene-chat.change".into(), Some(Intent))],
+                vec![serde_json::json!({"name":"scene-chat.read","kind":"query"}), serde_json::json!({"name":"scene-chat.change","kind":"intent"})]),
+            (vec![("scene-chat.new".into(), None)], vec![serde_json::json!("scene-chat.new")]),
+        ] {
+            runtime.publish_commands(&handlers).await;
+            let manifest = tokio::time::timeout(std::time::Duration::from_secs(5), published_rx.recv())
+                .await
+                .expect("manifest publication deadline")
+                .unwrap();
+            for op in ["get", "list", "describe"] {
+                assert!(manifest.contains(&serde_json::json!(format!("scene-chat.props.{op}"))));
+            }
+            let actual = manifest.iter().filter(|entry| {
+                let name = entry.as_str().or_else(|| entry["name"].as_str()).unwrap();
+                !runtime.is_reserved(name)
+            }).cloned().collect::<Vec<_>>();
+            assert_eq!(actual.len(), declared.len());
+            for entry in declared {
+                assert!(actual.contains(&entry), "{actual:?}");
+            }
+            runtime.identity.committed_reload();
+        }
         client.close().await;
         broker.join().unwrap();
-        for op in ["get", "list", "describe"] {
-            assert!(names.contains(&format!("scene-chat.props.{op}")));
-        }
         assert!(runtime.manifest_warnings.borrow().1.is_empty());
     }
 

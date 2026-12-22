@@ -24,6 +24,7 @@ pub struct Request {
     pub args: Value,
     pub body: String,
     pub headers: BTreeMap<String, String>,
+    pub caller: Option<Value>,
     pub reply: oneshot::Sender<(u8, Value)>,
     /// An application can request close for this reply. The owner acts only
     /// after the successful response has actually crossed the native transport.
@@ -122,6 +123,47 @@ pub struct Policy {
     pub namespace: Option<String>,
     pub text_replies: bool,
     pub unknown_reply: Option<Value>,
+    pub bus_metadata_v2: bool,
+    #[cfg(feature = "test-support")]
+    pub broker_options: Option<::bus::native_client::UnixConnectOptions>,
+}
+
+impl Policy {
+    fn broker_options(&self) -> Option<::bus::native_client::UnixConnectOptions> {
+        #[cfg(feature = "test-support")]
+        if self.broker_options.is_some() {
+            return self.broker_options.clone();
+        }
+        None
+    }
+}
+
+enum Incoming {
+    Legacy(::bus::native_client::BoundedIncomingReceiver),
+    Verified(::bus::client::BoundedDeliveryReceiver),
+}
+
+impl Incoming {
+    fn take(client: &SupervisedClient) -> Option<Self> {
+        client.deliveries_bounded().map(Self::Verified)
+            .or_else(|| client.incoming_bounded().map(Self::Legacy))
+    }
+
+    async fn recv(&mut self) -> Option<(BoundedIncomingEvent, Option<Value>)> {
+        use ::bus::client::BoundedDeliveryEvent;
+        match self {
+            Self::Legacy(lane) => lane.recv().await.map(|event| (event, None)),
+            Self::Verified(lane) => Some(match lane.recv().await? {
+                BoundedDeliveryEvent::Overflow { dropped } => {
+                    (BoundedIncomingEvent::Overflow { dropped }, None)
+                }
+                BoundedDeliveryEvent::Command(delivery) => {
+                    let caller = delivery.caller_metadata();
+                    (BoundedIncomingEvent::Command(delivery.into_command()), caller)
+                }
+            }),
+        }
+    }
 }
 fn wire_body(value: &Value, text_replies: bool) -> String {
     if text_replies && let Some(text) = value.as_str() {
@@ -400,15 +442,15 @@ impl Endpoint {
                 let text_replies=policy.transport.text_replies;
                 let pid_fallback=policy.transport.pid_fallback;
                 let (registered,native)=if pid_fallback {
-                    tokio::select!{_=&mut stopped=>return,c=crate::native_registration::connect(&name,&url,&commands,help.is_none() && !owner_help,true)=>match c{Ok((registered,c))=>(registered,Arc::new(c)),Err(e)=>{eprintln!("native Bus: {e}");failed.store(true,Ordering::Release);*startup_failed.lock().unwrap_or_else(|e|e.into_inner())=Some(e.to_string());close.store(true,Ordering::Release);wake();return;}}}
+                    tokio::select!{_=&mut stopped=>return,c=crate::native_registration::connect(&name,&url,&commands,help.is_none() && !owner_help,true,policy.transport.bus_metadata_v2,policy.transport.broker_options())=>match c{Ok((registered,c))=>(registered,Arc::new(c)),Err(e)=>{eprintln!("native Bus: {e}");failed.store(true,Ordering::Release);*startup_failed.lock().unwrap_or_else(|e|e.into_inner())=Some(e.to_string());close.store(true,Ordering::Release);wake();return;}}}
                 } else {
                 let options=SupervisedClient::connect_options(&name,&url).with_provenance(crate::native_registration::provenance()).bounded_incoming_rpc(32).fatal_on_registration_rejection(true);
                 let options=if help.is_none() && !owner_help{options.with_commands(commands)}else{options};
-                let native=tokio::select!{_=&mut stopped=>return,c=options.connect()=>match c{Ok(c)=>Arc::new(c),Err(e)=>{eprintln!("native Bus: {e}");failed.store(true,Ordering::Release);*startup_failed.lock().unwrap_or_else(|e|e.into_inner())=Some(e.to_string());close.store(e.registration_rejection_typed().is_some(),Ordering::Release);wake();return;}}};
+                let native=tokio::select!{_=&mut stopped=>return,c=crate::native_registration::connect_options(options,policy.transport.bus_metadata_v2,policy.transport.broker_options())=>match c{Ok(c)=>Arc::new(c),Err(e)=>{eprintln!("native Bus: {e}");failed.store(true,Ordering::Release);*startup_failed.lock().unwrap_or_else(|e|e.into_inner())=Some(e.to_string());close.store(e.registration_rejection_typed().is_some(),Ordering::Release);wake();return;}}};
 
                     (name.clone(),native)
                 };
-                let Some(mut incoming)=native.incoming_bounded()else{return;};
+                let Some(mut incoming)=Incoming::take(&native)else{return;};
                 shared.send_replace(Some(native.clone()));
                 let mut state=native.subscribe_state();
                 let post=|notice:Notice|{if notice_tx.try_send(notice).is_err(){dropped.fetch_add(1,Ordering::Relaxed);}wake();};
@@ -431,7 +473,7 @@ impl Endpoint {
                 }
                 let mut publishing:Option<HintFuture>=None;
                 loop{
-                    let event=tokio::select!{
+                    let (event, caller)=tokio::select!{
                         _=&mut stopped=>break,
                         _=responses.join_next(),if !responses.is_empty()=>continue,
                         hint=hint_rx.recv(),if publishing.is_none()=>{if let Some(hint)=hint {publishing=Some(Box::pin(send_hint(native.clone(),hint)));}continue;},
@@ -473,7 +515,7 @@ impl Endpoint {
                     let deferred=Arc::new(AtomicBool::new(false));
                     let dispatch=Arc::new(Dispatch::default());
                     let reads=read_commands.contains(&routed);
-                    let request=Request{dispatch:dispatch.clone(),from:command.from.clone(),command:routed,args:if command.body.is_empty(){json!({})}else{command.args.clone()},body:command.body.clone(),headers:command.headers.clone(),reply,close_after_reply:close_after_reply.clone(),delivery:delivery.clone(),deferred:deferred.clone()};
+                    let request=Request{dispatch:dispatch.clone(),from:command.from.clone(),command:routed,args:if command.body.is_empty(){json!({})}else{command.args.clone()},body:command.body.clone(),headers:command.headers.clone(),caller,reply,close_after_reply:close_after_reply.clone(),delivery:delivery.clone(),deferred:deferred.clone()};
                     let admitted=tx.try_send(request).is_ok();
                     if admitted{wake();}
                     let native=native.clone();let wake=wake.clone();let close=close.clone();let quit=command.command==quit_command;let service=name.clone();

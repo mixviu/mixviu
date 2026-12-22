@@ -1436,7 +1436,7 @@ pub struct MixServeHandler {
 
 #[cfg(feature = "serve")]
 enum ServeIncoming {
-    Verified(UnboundedReceiver<::bus::native_client::SupervisedDelivery>),
+    Verified(UnboundedReceiver<::bus::SupervisedDelivery>),
     Legacy(UnboundedReceiver<::bus::native_client::IncomingCommand>),
 }
 
