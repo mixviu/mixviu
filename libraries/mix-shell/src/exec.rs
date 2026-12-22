@@ -658,7 +658,9 @@ fn has_mix_statement_head(piece: &str) -> bool {
     if function {
         tail.starts_with('(')
     } else {
-        tail.starts_with('=') && !tail.starts_with("==")
+        // A plain `=` only: not `==`, `=~` or `=>`.
+        tail.strip_prefix('=')
+            .is_some_and(|rest| !rest.starts_with(['=', '~', '>']))
     }
 }
 
@@ -2456,6 +2458,22 @@ mod refusal_tests {
             "line 2: `if` is bash, not Mix — write `if EXPR then … end`. \
              The whole command list was refused; write the Mix form instead."
         );
+    }
+
+    #[test]
+    fn a_comparison_is_not_a_mix_statement() {
+        for head in ["$x =~ y", "$x == y", "$x => y"] {
+            assert!(!has_mix_statement_head(head), "{head}");
+        }
+        for head in ["$x = y", "$x=y", "fn f($a)"] {
+            assert!(has_mix_statement_head(head), "{head}");
+        }
+    }
+
+    #[test]
+    fn a_mix_assignment_with_a_bash_case_keeps_the_bash_hint() {
+        let error = command_refusal("$x = 1\ncase $x in a) echo 1;; esac");
+        assert!(error.contains("`case` is bash, not Mix"), "{error}");
     }
 
     #[test]
