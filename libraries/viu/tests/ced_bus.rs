@@ -210,6 +210,9 @@ end
         );
         let docs = viu::documents::Documents::default();
         fixture::seed(&docs, "1", "/tmp/contract.rs", "λ one\ntwo\n");
+        Self::with_bundle(bundle, docs)
+    }
+    fn with_bundle(bundle: Bundle, docs: viu::documents::Documents) -> Self {
         let calls = viu::calls::Calls::default();
         let timers = viu::timers::Timers::default();
         let (tx, ready) = mpsc::channel();
@@ -267,6 +270,259 @@ end
             .try_recv()
             .expect("synchronous reply")
     }
+    fn event(&mut self, name: &str, body: Value) {
+        self.runtime.event(name.into(), body).unwrap();
+        self.ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let done = self.runtime.try_completion().unwrap();
+        assert!(done.error.is_none(), "{name}: {:?}", done.error);
+    }
+    fn jobs(&mut self, kind: &str) -> Vec<Value> {
+        let (_, state) = self.answered("ced.specimen", json!({}));
+        state["running"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|job| job["kind"] == kind)
+            .cloned()
+            .collect()
+    }
+    fn job(&mut self, kind: &str) -> Value {
+        let jobs = self.jobs(kind);
+        assert_eq!(jobs.len(), 1, "expected one {kind} job");
+        jobs.into_iter().next().unwrap()
+    }
+    fn complete_job(&mut self, job: &Value, rc: u8, body: Value) {
+        self.event(
+            "viu.job.completed",
+            json!({"tag":{"owner":job},"rc":rc,"body":body}),
+        );
+    }
+    fn attach(&mut self, job: &Value) {
+        let key = job["payload"]["document"].as_str().unwrap();
+        if let Some(path) = job["payload"]["args"]["path"].as_str() {
+            fixture::seed(&self.docs, key, path, "file\n");
+        } else {
+            let mut server = editor_model::fake::FakeEditd::new("12345678");
+            let open = server.handle("ced", "edit.open", &json!({"text":""}));
+            assert_eq!(open.rc, 0);
+            self.docs.call("open", key, open.body).unwrap();
+            fixture::settle(&self.docs, key, &mut server);
+        }
+        self.complete_job(job, 0, json!({}));
+        if let Some(classify) = self
+            .jobs("classify")
+            .into_iter()
+            .find(|j| j["payload"]["document"] == key)
+        {
+            self.complete_job(&classify, 0, json!({"kind":"text"}));
+        }
+    }
+}
+
+fn load_session(launch: &[String], path: &std::path::Path, restored: Option<&str>) -> App {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced");
+    let bundle = viu::launch::load(&root, launch).unwrap();
+    let mut app = App::with_bundle(bundle, viu::documents::Documents::default());
+    app.event("bus.connected", json!({}));
+    let load = app.job("session-load");
+    let tabs = restored.map_or_else(Vec::new, |p| {
+        vec![json!({"path":p,"caret":0,"first_line":1})]
+    });
+    app.complete_job(
+        &load,
+        0,
+        json!({"path":path,"value":{"version":1,"active":restored.map(|_| 0),"tabs":tabs,"recent":[]}}),
+    );
+    let probe = app.job("probe");
+    app.complete_job(&probe, 0, json!({"epoch":"12345678"}));
+    app
+}
+
+fn attach_placeholder(app: &mut App) {
+    let open = app.job("open");
+    assert_eq!(open["payload"]["document"], "0");
+    app.attach(&open);
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["active"], 0);
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+    assert!(tabs["tabs"][0]["path"].is_null());
+    assert_eq!(tabs["tabs"][0]["dirty"], false);
+    assert_eq!(tabs["tabs"][0]["phase"], "live");
+}
+
+#[test]
+fn startup_placeholder_depends_on_the_launch_and_restored_tabs() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.json");
+    attach_placeholder(&mut load_session(&[], &path, None));
+
+    let file = "/tmp/ced-start.txt";
+    let mut app = load_session(&[file.into()], &path, None);
+    assert!(app.jobs("open").is_empty());
+    let mut receipt = app.command("ced.open", json!({"paths":[file]}));
+    let open = app.job("open");
+    app.attach(&open);
+    assert_eq!(receipt.try_recv().unwrap().1["tabs"][0]["tab"], 1);
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(tabs["active"], 1);
+
+    let mut app = load_session(&[file.into()], &path, None);
+    let mut receipt = app.command("ced.open", json!({"paths":[file]}));
+    let open = app.job("open");
+    app.complete_job(&open, 10, json!({"message":"File unavailable"}));
+    assert_eq!(receipt.try_recv().unwrap().0, 10);
+    assert!(app.jobs("open").is_empty());
+    let (_, state) = app.answered("ced.specimen", json!({}));
+    assert_eq!(state["tabs"], json!([]));
+    assert_eq!(state["status"], "Failed: File unavailable");
+
+    let mut app = load_session(&[], &path, Some(file));
+    let open = app.job("open");
+    assert_eq!(open["payload"]["args"]["path"], file);
+    app.attach(&open);
+    assert!(app.jobs("open").is_empty());
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(tabs["tabs"][0]["path"], file);
+
+    let mut app = load_session(&[], &path, Some(file));
+    let open = app.job("open");
+    app.complete_job(&open, 10, json!({"message":"File unavailable"}));
+    attach_placeholder(&mut app);
+
+    let mut app = load_session(&[], &path, None);
+    let open = app.job("open");
+    app.complete_job(&open, 10, json!({"message":"Editor unavailable"}));
+    assert!(app.jobs("open").is_empty());
+}
+
+#[test]
+fn later_file_opens_close_the_pristine_placeholder_and_keep_focus() {
+    for paths in [vec!["/tmp/one.txt"], vec!["/tmp/one.txt", "/tmp/two.txt"]] {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = load_session(&[], &root.path().join("session.json"), None);
+        attach_placeholder(&mut app);
+        let mut receipt = app.command("ced.open", json!({"paths":paths}));
+        for open in app.jobs("open") {
+            app.attach(&open);
+        }
+        let (rc, opened) = receipt.try_recv().unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(opened["tabs"][0]["tab"], 1);
+        let close = app.job("close");
+        assert_eq!(close["payload"]["document"], "0");
+        assert_eq!(close["payload"]["force"], false);
+        assert_ne!(close["payload"]["prompt"], true);
+        app.complete_job(&close, 0, json!({}));
+        let (_, tabs) = app.answered("ced.tabs", json!({}));
+        assert_eq!(tabs["tabs"].as_array().unwrap().len(), paths.len());
+        assert_eq!(tabs["active"], paths.len());
+    }
+}
+
+#[test]
+fn later_opens_keep_used_scratch_tabs_and_new_keeps_the_placeholder() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.json");
+    let mut app = load_session(&[], &path, None);
+    attach_placeholder(&mut app);
+    let mut receipt = app.command("ced.new", json!({}));
+    let open = app.job("open");
+    app.attach(&open);
+    assert_eq!(receipt.try_recv().unwrap().1["tab"], 1);
+    assert!(app.jobs("close").is_empty());
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 2);
+    assert_eq!(tabs["active"], 1);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["active"], 0);
+
+    assert_eq!(
+        app.answered("ced.type", json!({"tab":0,"text":"draft"})).0,
+        0
+    );
+    let mut receipt = app.command("ced.open", json!({"paths":["/tmp/later.txt"]}));
+    let open = app.job("open");
+    app.attach(&open);
+    assert_eq!(receipt.try_recv().unwrap().0, 0);
+    assert!(app.jobs("close").is_empty());
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 3);
+    assert_eq!(tabs["active"], 2);
+    let (_, scratch) = app.answered("ced.state", json!({"tab":0,"text":true}));
+    assert_eq!(scratch["text"], "draft");
+}
+
+#[test]
+fn quitting_a_fresh_window_closes_the_placeholder_and_saves_no_tabs() {
+    for command in ["viu.frame.close", "app.quit", "ced.execute", "ced.key"] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.json");
+        let mut app = load_session(&[], &path, None);
+        attach_placeholder(&mut app);
+        let body = if command.starts_with("ced.") {
+            json!({"id":"file.exit"})
+        } else {
+            json!({})
+        };
+        let mut receipt = if command == "ced.key" {
+            app.event(command, body);
+            None
+        } else {
+            Some(app.command(command, body))
+        };
+        if matches!(command, "ced.execute" | "ced.key") {
+            let publish = app.job("action-publish");
+            app.complete_job(&publish, 0, json!({}));
+        }
+        let close = app.job("close");
+        let (_, state) = app.answered("ced.specimen", json!({}));
+        assert_eq!(state["window_close"], false);
+        assert_eq!(close["payload"]["document"], "0");
+        assert_eq!(close["payload"]["force"], false);
+        app.complete_job(&close, 0, json!({}));
+        if let Some(receipt) = receipt.as_mut() {
+            assert_eq!(receipt.try_recv().unwrap().0, 0);
+        }
+        let (_, state) = app.answered("ced.specimen", json!({}));
+        assert_eq!(state["window_close"], true);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(saved["tabs"], json!([]));
+        assert!(saved["active"].is_null());
+    }
+}
+
+#[test]
+fn closing_the_last_placeholder_tab_leaves_the_empty_state() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = load_session(&[], &root.path().join("session.json"), None);
+    attach_placeholder(&mut app);
+    let mut receipt = app.command(
+        "ced.execute",
+        json!({"id":"file.close","params":{"tab":0}}),
+    );
+    let close = app.job("close");
+    app.complete_job(&close, 0, json!({}));
+    assert_eq!(receipt.try_recv().unwrap().0, 0);
+    assert!(app.jobs("open").is_empty());
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs, json!({"tabs":[],"active":null}));
+}
+
+#[test]
+fn a_stalled_placeholder_close_does_not_block_quit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = load_session(&[], &root.path().join("session.json"), None);
+    attach_placeholder(&mut app);
+    let mut quit = app.command("app.quit", json!({}));
+    app.job("close");
+    assert!(quit.try_recv().is_err());
+    app.event("viu.timer", json!({"value":{"kind":"placeholder-exit"}}));
+    assert_eq!(quit.try_recv().unwrap().0, 0);
+    let (_, state) = app.answered("ced.specimen", json!({}));
+    assert_eq!(state["window_close"], true);
 }
 
 #[test]

@@ -6,14 +6,17 @@ fn empty_session()
   return {version:1,active:nil,tabs:[],recent:[]}
 end
 fn session_value($s)
-  $tabs=[]
+  $tabs=[];$active=nil
+  $focus=$s.tabs[$s.active]?.document
   for $t in $s.tabs
+    if $t.document==$s.placeholder then continue end
+    if $t.document==$focus then $active=len($tabs) end
     $m=$s.mail[$t.document]
     $row={path:$t.path,recovery_id:if $t.path==nil or $m!=nil then $t.recovery_id else nil end,caret:$t.selection.head.offset,first_line:max(1,$t.first_line)}
     if $m!=nil then $row.mail={disk:$m.disk,headers:$m.headers} end
     push($tabs,$row)
   end
-  return {version:1,active:if len($s.tabs)>0 then $s.active else nil end,tabs:$tabs,recent:slice($s.recent,0,20),text_light:$s.text_light}
+  return {version:1,active:if len($tabs)>0 then $active ?? 0 else nil end,tabs:$tabs,recent:slice($s.recent,0,20),text_light:$s.text_light}
 end
 fn session_changed($s)
   if not $s.session_loaded or len(keys($s.restore))>0 then return $s end

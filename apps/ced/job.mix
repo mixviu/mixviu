@@ -142,8 +142,10 @@ on job.run
   elif $job.kind=="open" or $job.kind=="reattach" then
     $open=open_recovery($a.args)
     $state=viu_document(if $job.kind=="open" then "open" else "reattach" end,$a.document,$open)
-    send "edit" "edit.list" body={} timeout=5
-    if $rc==0 then $state=viu_document("saved",$a.document,$reply) end
+    if not $a.placeholder then
+      send "edit" "edit.list" body={} timeout=5
+      if $rc==0 then $state=viu_document("saved",$a.document,$reply) end
+    end
     reply(0,json_encode({mail_missing:$open.mail_missing ?? false}));return
   elif $job.kind=="close" then
     send "edit" "edit.close" body={buffer:$a.buffer,force:$a.force} timeout=5
