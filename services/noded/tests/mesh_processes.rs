@@ -1419,6 +1419,29 @@ async fn ready_probe(connection: &bus::native_client::VerifiedConnection) {
     .expect("probe did not answer its local counter command");
 }
 
+async fn ready_probe_links(connections: &[bus::native_client::VerifiedConnection], observe: bool) {
+    for (connection, destination) in connections.iter().zip(["probe.beta.bus", "probe.alpha.bus"]) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let reply = connection
+                    .client()
+                    .call(destination, "probe.whoami", json!({}))
+                    .await;
+                let delivered = match reply {
+                    Ok(value) => observe && value.is_null(),
+                    Err(error) => !observe && error.to_string() == "remote_not_allowed",
+                };
+                if delivered {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("probe route did not become ready: {destination}"));
+    }
+}
+
 #[tokio::test]
 async fn production_probe_ring_and_printed_grant_command() {
     let test_exe = std::env::current_exe().unwrap();
@@ -1488,6 +1511,7 @@ async fn production_probe_ring_and_printed_grant_command() {
         ready_probe(&connection).await;
         ready.push(connection);
     }
+    ready_probe_links(&ready, false).await;
     ready[1]
         .client()
         .call("probe", "probe.publish", json!({}))
@@ -1539,24 +1563,12 @@ async fn production_probe_ring_and_printed_grant_command() {
         row["direction"] == "mesh_out" && row["correlation_id"] == "hint-revoked"
     })
     .await;
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let log = fs::read_to_string(roots[1].join("log/beta/bus.jsonl")).unwrap();
-            let refused = log
-                .lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .filter(|row| {
-                    row["direction"] == "mesh_in" && row["caller"]["decision"] == "refused"
-                })
-                .count();
-            if refused >= 2 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+    wait_for_history(&roots[1], "beta", |row| {
+        row["direction"] == "mesh_in"
+            && row["correlation_id"] == "hint-revoked"
+            && row["caller"]["decision"] == "refused"
     })
-    .await
-    .expect("grant proof history flushed before starting the ring");
+    .await;
     send(
         &mut origin,
         &request("noded", "noded.deregister", "hint-origin-deregister"),
@@ -1621,7 +1633,7 @@ async fn production_probe_ring_and_printed_grant_command() {
 
     // The post-gold follow-up restores handler kinds and the enforce ring.
     // A name-only probe manifest defaults to intents, which observe delivers.
-    drop(ready);
+    ready.clear();
     for (i, root) in roots.iter().enumerate() {
         let probe = &mut fixture.children[i + roots.len()];
         probe.kill().unwrap();
@@ -1635,7 +1647,9 @@ async fn production_probe_ring_and_printed_grant_command() {
         history_ready(&connection).await;
         fixture.children[i + roots.len()] = spawn_probe(root);
         ready_probe(&connection).await;
+        ready.push(connection);
     }
+    ready_probe_links(&ready, true).await;
     let receipts = fixture.root.join("ring-receipts");
     let output = mix_cmd(&roots[0])
         .arg(repo.join("tools/bus_ring.mix"))
