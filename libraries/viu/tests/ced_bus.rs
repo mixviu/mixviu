@@ -277,7 +277,7 @@ fn document_focus_returns_to_ced_after_startup_recovery_closes() {
     )
     .unwrap()
     .scene;
-    let app = App::new();
+    let mut app = App::new();
     app.runtime
         .event("viu.timer".into(), json!({"value":{"kind":"drain"}}))
         .unwrap();
