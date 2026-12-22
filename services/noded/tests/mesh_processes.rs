@@ -1513,7 +1513,12 @@ async fn enforce_refuses_undeclared_verb_after_manifest_owner_disconnects() {
                 .call("noded", "noded.list", json!({}))
                 .await
                 .unwrap();
-            if !services.as_array().unwrap().iter().any(|entry| entry["name"] == "probe") {
+            if !services
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["name"] == "probe")
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;

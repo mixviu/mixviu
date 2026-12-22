@@ -617,7 +617,12 @@ mod tests {
         );
         assertion.account.name_resolved = false;
         assert_eq!(
-            find(&assertion, "probe.execute", Some("read"), MeshTransport::Tls),
+            find(
+                &assertion,
+                "probe.execute",
+                Some("read"),
+                MeshTransport::Tls
+            ),
             None
         );
         assertion.account.name_resolved = true;

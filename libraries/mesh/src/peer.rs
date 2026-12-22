@@ -1866,15 +1866,11 @@ async fn connect_and_publish(
                 // sweep. A response must acquire that same fence before it
                 // can consume a call, so a retired route cannot win the race.
                 let transport = state_read.read().await;
-                let Some(connection) = transport
-                    .connections
-                    .get(&peer_name)
-                    .filter(|connection| {
-                        connection.generation == generation
-                            && connection.connected.load(Ordering::Acquire)
-                            && transport.desired.get(&peer_name) == Some(&connection.target)
-                    })
-                else {
+                let Some(connection) = transport.connections.get(&peer_name).filter(|connection| {
+                    connection.generation == generation
+                        && connection.connected.load(Ordering::Acquire)
+                        && transport.desired.get(&peer_name) == Some(&connection.target)
+                }) else {
                     continue;
                 };
                 let mut calls = pending.lock().expect("pending calls lock poisoned");
