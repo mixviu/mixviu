@@ -333,6 +333,8 @@ impl VerifiedCommand {
         mut self,
         identity: Option<crate::native_session::DeliveryIdentity>,
     ) -> Self {
+        // The native reader sets delivery identity only for mesh-origin
+        // frames, where it leaves the local principal empty.
         if let Some(identity) = identity {
             self.context = VerifiedContext::Remote(identity);
         }

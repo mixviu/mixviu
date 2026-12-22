@@ -597,6 +597,8 @@ pub struct TlsRuntime {
 pub struct MeshPeers {
     legacy: std::sync::RwLock<config::node::LegacyTransport>,
     legacy_started: AtomicBool,
+    count_malformed_verdicts: AtomicBool,
+    malformed_verdicts: AtomicU64,
     config: MeshConfig,
     /// Desired endpoints, active connections and shared attempts have one
     /// linearisation point. Network I/O never runs while this lock is held.
@@ -621,6 +623,8 @@ impl MeshPeers {
         Self {
             legacy: std::sync::RwLock::new(config::node::LegacyTransport::Allow),
             legacy_started: AtomicBool::new(false),
+            count_malformed_verdicts: AtomicBool::new(false),
+            malformed_verdicts: AtomicU64::new(0),
             state: Arc::new(RwLock::new(TransportState {
                 transports: config
                     .peers
@@ -646,6 +650,15 @@ impl MeshPeers {
     /// Get this node's name.
     pub async fn set_frame_enforce(&self, enforce: bool) {
         self.state.write().await.frame_enforce = enforce;
+    }
+
+    /// Enable verdict diagnostics at startup when remote identity is enabled.
+    pub fn set_count_malformed_verdicts(&self, enabled: bool) {
+        self.count_malformed_verdicts.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn malformed_verdict_total(&self) -> u64 {
+        self.malformed_verdicts.load(Ordering::Relaxed)
     }
 
     pub async fn set_tls(&self, tls: Arc<TlsRuntime>) {
@@ -1003,6 +1016,9 @@ impl MeshPeers {
         // Wait for response with timeout
         match tokio::time::timeout(RESPONSE_TIMEOUT, resp_rx).await {
             Ok(Ok(Ok(mut reply))) => {
+                if reply.verdict.is_err() && self.count_malformed_verdicts.load(Ordering::Relaxed) {
+                    self.malformed_verdicts.fetch_add(1, Ordering::Relaxed);
+                }
                 if let Some(request_id) = caller_request_id {
                     reply.message.set("request_id", &request_id);
                 }
@@ -1829,6 +1845,7 @@ async fn connect_and_publish(
                 }
             }
 
+            strip_identity_headers(&mut bus_msg);
             let _ = incoming_tx.send(MeshInbound {
                 context: context.clone(),
                 peer: peer_name.clone(),
@@ -3120,6 +3137,57 @@ mod tests {
         );
         mesh.reconcile_endpoints(HashMap::new(), AuthorityRevision::default())
             .await;
+    }
+
+    #[tokio::test]
+    async fn inbound_events_and_unsolicited_responses_strip_identity_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let beta = peer("beta", listener.local_addr().unwrap());
+        let (mesh, mut incoming) = test_mesh_with_peer(beta.clone());
+        let forged = |message: BusMessage| {
+            message
+                .with_header("Broker_Principal", "fixture-principal")
+                .with_header("BROKER_ACCOUNT", "fixture-account")
+                .with_header("Broker_Remote_Verdict", "fixture-verdict")
+        };
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.send(tungstenite::Message::Ping(Vec::new().into())).await.unwrap();
+            next_bus_frame(&mut socket).await;
+            for kind in ["event", "response"] {
+                let message = forged(BusMessage::new()
+                    .with_header("type", kind)
+                    .with_header("id", "unsolicited")
+                    .with_header("command", "probe.changed"));
+                socket.send(tungstenite::Message::Text(message.to_wire().into())).await.unwrap();
+            }
+            for _ in 0..2 {
+                let request = next_bus_frame(&mut socket).await;
+                let reply = forged(BusMessage::new()
+                    .with_header("type", "response")
+                    .with_header("id", request.get("id").unwrap())
+                    .with_header("rc", "0"));
+                socket.send(tungstenite::Message::Text(reply.to_wire().into())).await.unwrap();
+            }
+        });
+        mesh.ensure_connected(&beta).await.unwrap();
+        for kind in ["event", "response"] {
+            let inbound = tokio::time::timeout(Duration::from_secs(2), incoming.recv())
+                .await.unwrap().unwrap();
+            assert_eq!(inbound.message.message_type(), Some(kind));
+            assert_eq!(inbound.message.get("id"), Some("unsolicited"));
+            for name in ["broker_principal", "broker_account", "broker_remote_verdict"] {
+                assert!(!inbound.message.headers.keys().any(|key| key.eq_ignore_ascii_case(name)));
+            }
+        }
+        let request = BusMessage::new().with_header("command", "probe.echo");
+        for count in [false, true] {
+            mesh.set_count_malformed_verdicts(count);
+            assert_eq!(mesh.call(beta.clone(), request.clone()).await.unwrap().rc(), Some(0));
+            assert_eq!(mesh.malformed_verdict_total(), u64::from(count));
+        }
+        server.await.unwrap();
     }
 
     #[tokio::test]

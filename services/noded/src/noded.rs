@@ -60,9 +60,7 @@ pub(crate) mod history_projection;
 type FrameRefusalLogs = HashMap<(String, &'static str), mesh::DiagnosticLog>;
 static FRAME_REFUSALS: std::sync::LazyLock<std::sync::Mutex<FrameRefusalLogs>> =
     std::sync::LazyLock::new(Default::default);
-static MALFORMED_VERDICTS: AtomicU64 = AtomicU64::new(0);
-
-fn refusal_totals() -> serde_json::Value {
+fn refusal_totals(mesh: &MeshPeers) -> serde_json::Value {
     let frames = FRAME_REFUSALS
         .lock()
         .expect("frame refusal counters poisoned");
@@ -71,7 +69,7 @@ fn refusal_totals() -> serde_json::Value {
         "challenge_refusals": mesh::challenge_refusal_total(),
         "unauthenticated_frames": mesh::unauthenticated_frame_total(),
     });
-    let malformed = MALFORMED_VERDICTS.load(Ordering::Relaxed);
+    let malformed = mesh.malformed_verdict_total();
     if malformed != 0 {
         totals["malformed_remote_verdicts"] = malformed.into();
     }
@@ -1343,6 +1341,7 @@ async fn serve(
     let d2_seed = mesh_config.d2_seed.clone();
     let mesh = Arc::new(MeshPeers::new(mesh_config, mesh_incoming_tx));
     mesh.set_legacy_transport(legacy);
+    mesh.set_count_malformed_verdicts(remote_identity_mode != AdmissionMode::Off);
     if let Some(tls) = &tls {
         mesh.set_tls(tls.clone()).await;
     }
@@ -4033,14 +4032,8 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 let response_node = state.node_name.clone();
                 let msg_id = bus_msg.get("id").map(|s| s.to_string());
                 tokio::spawn(async move {
-                    match mesh.call_with_verdict(peer, bus_msg).await {
-                        Ok(mesh::MeshReply {
-                            message: mut resp,
-                            verdict,
-                        }) => {
-                            if verdict.is_err() {
-                                MALFORMED_VERDICTS.fetch_add(1, Ordering::Relaxed);
-                            }
+                    match mesh.call(peer, bus_msg).await {
+                        Ok(mut resp) => {
                             if !mesh_frame_allowed(
                                 &resp,
                                 &response_peer,
@@ -5852,7 +5845,7 @@ async fn handle_noded_command(
             let mut meta = serde_json::Map::new();
             meta.insert("pending_responses".into(), pending.into());
             meta.insert("pending_responder_closed".into(), responder_closed.into());
-            meta.insert("refusal_totals".into(), refusal_totals());
+            meta.insert("refusal_totals".into(), refusal_totals(&state.mesh));
             meta.insert("tls_inbound".into(), state.tls_refusals.snapshot());
             meta.insert("tls_dial".into(), mesh::tls::DIAL_REFUSALS.snapshot());
             meta.insert("peers".into(), serde_json::Value::Array(state.authority.load().routes.peers().map(|peer| serde_json::json!({ "name": peer.name(), "selected_endpoint": peer.endpoint_info() })).collect()));
@@ -6755,7 +6748,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn refusal_totals_are_live_in_info() {
         let state = mesh_delivery_test_state().await;
-        let before = super::refusal_totals()["frame_refusals"].as_u64().unwrap();
+        let before = super::refusal_totals(&state.mesh)["frame_refusals"].as_u64().unwrap();
         super::frame_refused(
             "test-info",
             "info-peer",
