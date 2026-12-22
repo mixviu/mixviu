@@ -1,0 +1,69 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: ignore MIX-W2401
+-- A list refresh repeats the list on its way, else the one on screen.
+source dirname(script_path()).."/wire.mix"
+$entries=[{id:"local",label:"Local",url:"https://example.test",user:"person@example.test",enabled:true}]
+$active="local";$boxes=[{id:"in",name:"Inbox",role:"inbox"},{id:"work",name:"Work",role:nil}]
+$box="";$rows=[];$offset=0;$total=0;$revision=0;$connected=true;$fixture=false
+$mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_everything=false;$mailbox=""
+$wire_sessions={local:{account:"a",raw:{}}}
+-- Four busy workers keep every job queued, so the test decides when each ends.
+$wire_running={w1:true,w2:true,w3:true,w4:true}
+fn gold_rows($emails)
+  return map($emails,fn($m)={key:$m.id})
+end
+fn push_started($epoch) end
+fn push_finished($epoch) end
+fn equal($got,$want,$what)
+  if not deep_eq($got,$want) then raise("TEST",$what..": expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+fn wanted()
+  return $wire_pending[$wire_list_targets.local]
+end
+fn finish($id,$emails=[])
+  $offset_asked=$wire_pending[$id].args.offset ?? 0
+  wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:0,body:{emails:$emails,total:len($emails),offset:$offset_asked}}})
+end
+fn mark_read()
+  wire_start("email.mark",{account:"local",ids:["m"],read:true},nil,"mutation")
+  $marks=filter(keys($wire_pending),fn($k)=$wire_pending[$k].command=="email.mark")
+  wire_completed({tag:{owner:{id:$marks[0]}},rc:0,body:{rc:0,body:{}}})
+end
+
+equal(wire_refresh_list("local",1),nil,"nothing chosen yet, so nothing to refresh")
+equal($wire_pending,{},"no request for a mailbox with no name")
+
+-- Start-up: live updates connect while the first list is still loading.
+wire_start("email.list",{mailbox:"in"},nil,"list");$first=$wire_list_targets.local
+wire_refresh_list("local",1)
+equal(wanted().args.mailbox,"in","live updates ask for the inbox that is loading")
+equal(wanted().args._push_epoch,1,"the catch-up is still tracked")
+$second=$wire_list_targets.local
+finish($first);finish($second,[{id:"m"}])
+equal($box,"in","the inbox is shown")
+equal(len($rows),1,"with its mail")
+equal($wire_data.local.list_args._push_epoch,nil,"a later refresh does not count as that catch-up")
+
+-- Another mailbox chosen while a message is being marked as read.
+$mail_everything=true
+wire_start("email.list",{mailbox:"work"},nil,"list")
+mark_read()
+equal(wanted().args.mailbox,"work","the chosen mailbox still opens")
+finish($wire_list_targets.local)
+equal([$box,$mail_everything],["work",false],"it opens with nothing selected")
+
+-- A search result opened, and so marked as read.
+wire_start("email.list",{mailbox:"work",query:"invoice",sort:"subject",ascending:true,offset:100},nil,"list")
+finish($wire_list_targets.local,[{id:"m"}])
+mark_read()
+$again=wanted()
+equal([$again.purpose,$again.args.mailbox,$again.args.query,$again.args.sort,$again.args.ascending,$again.args.offset],["refresh-list","work","invoice","subject",true,100],"the search, sort and page stay")
+finish($wire_list_targets.local,[{id:"m"}])
+
+-- A list that fails leaves the one on screen as the one to refresh.
+wire_start("email.list",{mailbox:"gone"},nil,"list")
+wire_completed({tag:{owner:{id:$wire_list_targets.local}},rc:0,body:{rc:10,body:{error_code:"SERVER",message:"no"}}})
+wire_refresh_list("local")
+equal([wanted().args.mailbox,wanted().args.query],["work","invoice"],"a failed list is not asked for again")
+print("email refresh: start-up, mailbox change, search, sort, page and failure pass")
