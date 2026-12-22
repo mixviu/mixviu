@@ -491,12 +491,16 @@ async fn pre_2c_origin_delivers_without_identity_to_enforcing_receiver() {
 async fn fixture_dial(
     url: &str,
     advertised: bool,
+    listener_posture: &str,
 ) -> WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
     let (mut link, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     let challenge = receive(&mut link).await;
     assert_eq!(challenge.command_name(), Some("noded.admit.challenge"));
     let body: Value = serde_json::from_str(&challenge.body).unwrap();
-    assert_eq!(body[DELIVERY_IDENTITY_ADVERTISEMENT], 2);
+    assert_eq!(
+        body[DELIVERY_IDENTITY_ADVERTISEMENT].as_u64(),
+        (listener_posture != "off").then_some(2)
+    );
     let seed = Some(mesh::seed::D2Seed::new([7; 32]));
     let wire =
         mesh::build_admit_response(&challenge, "alpha", &seed, "beta", "example.test", 1).unwrap();
@@ -543,6 +547,63 @@ fn fixture_call(id: &str, assertion: &str) -> BusMessage {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unadvertised_origin_counter_moves_in_every_identity_posture() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        for posture in ["off", "observe", "enforce"] {
+            let (mut fixture, roots, urls, _) =
+                spawn_mesh_with_policies([1, 1], "enforce", [None, Some(posture)], false, Some(0));
+            let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[0]).await;
+            declare_query(&service, "echo.identity").await;
+            let mut link = fixture_dial(&urls[1], false, posture).await;
+
+            let before = service
+                .client()
+                .call("noded", "noded.info", json!({}))
+                .await
+                .unwrap();
+            send(
+                &mut link,
+                &fixture_call("unadvertised", &fixture_assertion("alpha")),
+            )
+            .await;
+            let delivery = service.recv_shared().await.unwrap();
+            assert!(delivery.command().header(ORIGIN_ASSERTION_HEADER).is_none());
+            assert_eq!(delivery.caller(), Caller::Anonymous);
+            service
+                .client()
+                .respond(delivery.command(), 0, "{}")
+                .await
+                .unwrap();
+            assert_eq!(receive(&mut link).await.rc(), Some(0));
+
+            let after = service
+                .client()
+                .call("noded", "noded.info", json!({}))
+                .await
+                .unwrap();
+            for (before, after) in [
+                (
+                    &before["meta"]["unadvertised_origin_assertion_total"],
+                    &after["meta"]["unadvertised_origin_assertion_total"],
+                ),
+                (
+                    &before["meta"]["refusal_totals"]["frame_refusals"],
+                    &after["meta"]["refusal_totals"]["frame_refusals"],
+                ),
+            ] {
+                assert_eq!(
+                    after.as_u64().unwrap(),
+                    before.as_u64().unwrap() + 1,
+                    "{posture}"
+                );
+            }
+        }
+    })
+    .await
+    .expect("unadvertised-origin accounting fixture timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn identity_link_enforce_requires_current_advertisement() {
     tokio::time::timeout(Duration::from_secs(20), async {
         let (mut fixture, roots, urls, _) =
@@ -550,7 +611,7 @@ async fn identity_link_enforce_requires_current_advertisement() {
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[0]).await;
         declare_query(&service, "echo.identity").await;
         for advertised in [true, false] {
-            let mut link = fixture_dial(&urls[1], advertised).await;
+            let mut link = fixture_dial(&urls[1], advertised, "enforce").await;
             send(
                 &mut link,
                 &fixture_call("root", &fixture_assertion("alpha")),
@@ -620,7 +681,7 @@ async fn identity_link_observe_delivers_invalid_repeated_and_transit_assertions(
         let (mut fixture, roots, urls, _) =
             spawn_mesh_with_policies([1, 1], "off", [None, Some("observe")], false, Some(0));
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[0]).await;
-        let mut link = fixture_dial(&urls[1], true).await;
+        let mut link = fixture_dial(&urls[1], true, "observe").await;
         let direct = fixture_assertion("alpha");
         let header = format!("{ORIGIN_ASSERTION_HEADER}: {direct}\n");
         let repeated =
@@ -650,8 +711,66 @@ async fn identity_link_observe_delivers_invalid_repeated_and_transit_assertions(
             .call("noded", "noded.info", json!({}))
             .await
             .unwrap();
-        assert_eq!(info["meta"]["invalid-origin-assertion"], 3);
+        assert_eq!(info["meta"]["invalid_origin_assertion_total"], 3);
         assert_eq!(info["meta"]["unadvertised_origin_assertion_total"], 0);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn identity_link_malformed_challenges_fail_cleanly() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut fixture, roots, urls, listener) =
+            spawn_mesh_with_policies([1, 1], "enforce", [Some("enforce"), None], false, Some(1));
+        let listener = listener.unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        let origin = connect(&roots[0], "caller", &urls[0], &mut fixture.children[0]).await;
+        let headers = Default::default();
+        for body in ["[]", "null", "42", r#""string""#] {
+            let peer = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut link = tokio_tungstenite::accept_async(stream).await.unwrap();
+                send(
+                    &mut link,
+                    &request("noded", "noded.admit.challenge", "malformed").with_body(body),
+                )
+                .await;
+                let next = receive(&mut link).await;
+                assert_eq!(
+                    next.command_name(),
+                    Some("noded.identity.challenge"),
+                    "{body}"
+                );
+                link.close(None).await.unwrap();
+            };
+            let (reply, ()) = tokio::join!(
+                origin.client().call_with_headers_raw(
+                    "echo.beta.bus",
+                    "echo.identity",
+                    &headers,
+                    "{}",
+                ),
+                peer,
+            );
+            let (rc, _, error) = reply.unwrap();
+            assert_eq!(rc, 10, "{body}");
+            assert!(
+                error
+                    .unwrap()
+                    .contains("Dialled peer did not prove its identity"),
+                "{body}"
+            );
+            let info = origin
+                .client()
+                .call("noded", "noded.info", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(info["meta"]["delivery_identity_links"], json!([]), "{body}");
+        }
+        let log = fs::read_to_string(roots[0].join("noded.log")).unwrap();
+        assert!(!log.contains("panicked at"), "{log}");
     })
     .await
     .unwrap();
@@ -672,6 +791,14 @@ async fn identity_link_dialler_interoperates_with_main_and_gates_outbound_assert
             listener.set_nonblocking(true).unwrap();
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             let origin = connect(&roots[0], "caller", &urls[0], &mut fixture.children[0]).await;
+            let mut raw = raw_citizen(&roots[0], "raw-caller").await;
+            let forged_account = fixture_assertion("alpha");
+            let forged_call = forged(request("echo.beta.bus", "echo.identity", "call"))
+                .with_header("BROKER_ACCOUNT", &forged_account)
+                .with_body("{}");
+            let mut forged_event = forged_call.clone();
+            forged_event.set("type", "event");
+            forged_event.set("command", "echo.identity-event");
             let inventory: SignedInventory = serde_json::from_slice(
                 &fs::read(roots[0].join("var/noded/inventory.signed")).unwrap(),
             )
@@ -730,25 +857,49 @@ async fn identity_link_dialler_interoperates_with_main_and_gates_outbound_assert
                 let register = receive(&mut link).await;
                 assert_eq!(register.command_name(), Some("noded.register"));
                 assert_eq!(register.from_addr(), Some("bridge-alpha"));
-                let call = receive(&mut link).await;
-                assert_eq!(call.command_name(), Some("echo.identity"));
-                assert_eq!(call.get(ORIGIN_ASSERTION_HEADER).is_some(), advertised);
-                send(
-                    &mut link,
-                    &response(&call)
-                        .with_header("from", "beta.bus")
-                        .with_body("{}"),
-                )
-                .await;
+                for command in ["echo.identity", "echo.identity-event"] {
+                    let mut frame = receive(&mut link).await;
+                    assert_eq!(frame.command_name(), Some(command));
+                    if advertised {
+                        let wire = frame.to_wire();
+                        assert_ne!(
+                            frame.get(ORIGIN_ASSERTION_HEADER),
+                            Some(forged_account.as_str())
+                        );
+                        let stamped = OriginAssertion::take(&mut frame, &wire, "alpha")
+                            .unwrap()
+                            .unwrap();
+                        assert_ne!(stamped.broker_epoch, HexBytes([1; 16]));
+                    } else {
+                        assert!(frame.get(ORIGIN_ASSERTION_HEADER).is_none(), "{command}");
+                    }
+                    assert_no_forged_headers(&frame);
+                    assert!(
+                        !frame
+                            .headers
+                            .keys()
+                            .any(|key| key.eq_ignore_ascii_case(PRINCIPAL_HEADER))
+                    );
+                    if command == "echo.identity" {
+                        send(
+                            &mut link,
+                            &response(&frame)
+                                .with_header("from", "beta.bus")
+                                .with_body("{}"),
+                        )
+                        .await;
+                    }
+                }
                 link
             };
-            let (result, _link) = tokio::join!(
-                origin
-                    .client()
-                    .call("echo.beta.bus", "echo.identity", json!({})),
-                listener,
-            );
-            assert_eq!(result.unwrap(), json!({}));
+            let client = async {
+                send(&mut raw, &forged_call).await;
+                let reply = receive(&mut raw).await;
+                assert_eq!(reply.rc(), Some(0));
+                assert_eq!(reply.body.trim(), "{}");
+                send(&mut raw, &forged_event).await;
+            };
+            let ((), _link) = tokio::join!(client, listener);
             let info = origin
                 .client()
                 .call("noded", "noded.info", json!({}))
@@ -1508,7 +1659,7 @@ fn grant(account: &str, commands: &[&str]) -> Value {
     json!({"node":"alpha","account":account,"service":"probe","commands":commands,"seconds":120})
 }
 
-fn second_kernel_account(root: &Path) -> bool {
+fn second_kernel_account(root: &Path, child_test: &str) -> bool {
     use std::os::unix::process::CommandExt;
     // CBC commonly runs Cargo unprivileged. The same subprocess fixture is
     // used by native_session_tests; use the existing isolated nobody account.
@@ -1521,12 +1672,7 @@ fn second_kernel_account(root: &Path) -> bool {
     let (uid, gid) = unsafe { ((*account).pw_uid, (*account).pw_gid) };
     assert_ne!(uid, 0);
     let output = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "remote_gate_second_uid_child",
-            "--nocapture",
-        ])
+        .args(["--ignored", "--exact", child_test, "--nocapture"])
         .env_clear()
         .env("NODED_TEST_FIXTURE_ROOT", root)
         .env("NODED_TEST_FIXTURE_UID", uid.to_string())
@@ -1743,7 +1889,7 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
             .unwrap()
             .unwrap();
         assert_eq!(identity.allow.as_deref(), granted["id"].as_str());
-        if !second_kernel_account(&roots[0]) {
+        if !second_kernel_account(&roots[0], "remote_gate_second_uid_child") {
             let (rc, _) = operator(
                 &mut admin,
                 "noded.allow.revoke",
@@ -1972,6 +2118,79 @@ async fn allow_commands_reply_with_an_error_when_remote_policy_is_off() {
         assert_eq!(rc, 10, "{command}");
         assert_eq!(body["error"], "remote_policy_off", "{command}");
     }
+}
+
+#[tokio::test]
+#[ignore = "requires root to exercise a second kernel UID"]
+async fn authenticated_non_operator_cannot_list_or_grant_allows() {
+    assert_eq!(
+        unsafe { libc::geteuid() },
+        0,
+        "run as root to exercise a second kernel UID"
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [false, true], false);
+        for (i, root) in roots.iter().enumerate() {
+            let _ready = connect(root, "", &urls[i], &mut fixture.children[i]).await;
+        }
+        let mut admin = raw_citizen(&roots[1], "operator").await;
+        let mut seeded = grant("root", &["probe.poke"]);
+        seeded["transport"] = "ws-d2".into();
+        let (rc, entry) = operator(&mut admin, "noded.allow.grant", seeded).await;
+        assert_eq!(rc, 0, "{entry}");
+        let (rc, before) = operator(&mut admin, "noded.allow.list", json!({})).await;
+        assert_eq!(rc, 0);
+        assert_eq!(before, json!([entry]));
+
+        for root in &roots {
+            assert!(second_kernel_account(root, "non_operator_allow_child"));
+        }
+
+        let (rc, after) = operator(&mut admin, "noded.allow.list", json!({})).await;
+        assert_eq!(rc, 0);
+        assert_eq!(after, before);
+        eprintln!("operator refusal proven with a second kernel UID in both postures");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "child of the privileged operator refusal process fixture"]
+async fn non_operator_allow_child() {
+    let root = PathBuf::from(std::env::var_os("NODED_TEST_FIXTURE_ROOT").unwrap());
+    let uid: u32 = std::env::var("NODED_TEST_FIXTURE_UID")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(unsafe { libc::geteuid() }, uid);
+    assert_ne!(uid, 0);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut caller = raw_citizen(&root, "second-uid").await;
+        let (rc, info) = operator(&mut caller, "noded.info", json!({})).await;
+        assert_eq!(rc, 0);
+        let meta = &info["meta"];
+        assert!(meta["unadvertised_origin_assertion_total"].is_u64());
+        assert!(meta.get("delivery_identity_links").is_none());
+        assert!(meta.get("invalid_origin_assertion_total").is_none());
+        assert!(
+            meta["refusal_totals"]
+                .get("malformed_remote_verdicts")
+                .is_none()
+        );
+        let mut new_grant = grant("root", &["probe.other"]);
+        new_grant["transport"] = "ws-d2".into();
+        for (command, args) in [
+            ("noded.allow.list", json!({})),
+            ("noded.allow.grant", new_grant),
+        ] {
+            let (rc, body) = operator(&mut caller, command, args).await;
+            assert_eq!(rc, 10, "{command}");
+            assert_eq!(body, json!({"error":"local_only"}), "{command}");
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2337,7 +2556,7 @@ async fn production_mesh(
             for client in [first.client(), service.client()] {
                 let info = client.call("noded", "noded.info", json!({})).await.unwrap();
                 assert_eq!(info["meta"]["unadvertised_origin_assertion_total"], 0);
-                assert_eq!(info["meta"]["invalid-origin-assertion"], 0);
+                assert_eq!(info["meta"]["invalid_origin_assertion_total"], 0);
             }
         }
         phase = "close fixture clients";

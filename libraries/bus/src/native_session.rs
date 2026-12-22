@@ -107,6 +107,7 @@ pub enum TransportIdentity {
 pub struct MeshAdmission {
     pub identity: PeerIdentity,
     pub admitted_node: Option<String>,
+    pub delivery_identity: bool,
     pub last_detail: Option<&'static str>,
     pub response_seen: bool,
 }
