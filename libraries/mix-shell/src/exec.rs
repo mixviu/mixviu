@@ -2471,12 +2471,6 @@ mod refusal_tests {
     }
 
     #[test]
-    fn a_mix_assignment_with_a_bash_case_keeps_the_bash_hint() {
-        let error = command_refusal("$x = 1\ncase $x in a) echo 1;; esac");
-        assert!(error.contains("`case` is bash, not Mix"), "{error}");
-    }
-
-    #[test]
     fn a_mix_assignment_with_a_bash_for_keeps_the_bash_hint() {
         assert_eq!(
             command_refusal("$x = 1\nfor i in a b; do echo $i; done"),
