@@ -1165,6 +1165,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::App as _;
 
     fn offline_shell(ctx: &egui::Context) -> Shell {
         let wake: Wake = Arc::new(|| {});
@@ -1303,6 +1304,197 @@ mod tests {
         assert!(shell.windows.lock().unwrap().is_empty());
         let (rc, body) = result.try_recv().unwrap();
         assert_eq!((rc, &body["error_code"]), (20, &json!("CHOOSER_CLOSED")));
+    }
+
+    fn tick(shell: &mut Shell, ctx: &egui::Context) {
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+            shell.logic(ctx, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    fn until(mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "chooser did not settle");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    fn draw_chooser(shell: &mut Shell, ctx: &egui::Context, id: &str, close: bool) {
+        let child = viewport(id);
+        let mut raw = egui::RawInput {
+            viewport_id: child,
+            ..Default::default()
+        };
+        let info = raw.viewports.entry(child).or_default();
+        if close {
+            info.events.push(egui::ViewportEvent::Close);
+        }
+        let window = shell.windows.lock().unwrap()[id].clone();
+        shell.raw_input_hook(ctx, &mut raw);
+        ctx.run_ui(raw, |ui| window.lock().unwrap().show(ui))
+            .drop_without_applying_deltas();
+    }
+
+    fn open_chooser(shell: &mut Shell, ctx: &egui::Context) -> String {
+        let opened = shell.service.command("choose", &json!({"mode":"open"}), "test");
+        let id = opened["body"]["request"].as_str().unwrap().to_owned();
+        let ready = shell.service.command("ready", &json!({"request":id}), "host");
+        assert_eq!(ready["rc"], 0, "{ready}");
+        tick(shell, ctx);
+        id
+    }
+
+    fn ready_chooser(shell: &mut Shell, ctx: &egui::Context) -> String {
+        ctx.set_embed_viewports(false);
+        let id = open_chooser(shell, ctx);
+        until(|| {
+            tick(shell, ctx);
+            let window = shell.windows.lock().unwrap()[&id].clone();
+            let window = window.lock().unwrap();
+            assert!(window.fatal.is_none(), "{:?}", window.fatal);
+            window.view.is_some()
+        });
+        draw_chooser(shell, ctx, &id, false);
+        id
+    }
+
+    // Hold engine calls until both sides of the race are in the mailbox.
+    fn gated_engine(shell: &mut Shell, gate: &std::path::Path) {
+        shell.engine = Runtime::with_services(
+            32,
+            Arc::new(|| {}),
+            Some(shell.bus.backend()),
+            Services {
+                chooser: Some(shell.service.clone()),
+                ..Default::default()
+            },
+        );
+        let path = shell.app_dir.join("chooser-engine.mix");
+        let source = std::fs::read_to_string(&path).unwrap().replace(
+            "on engine.call\n",
+            &format!(
+                "on engine.call\n  for $i in range(0, 5000)\n    if is_file({}) then break end\n    sleep(0.001)\n  end\n",
+                json!(gate)
+            ),
+        );
+        shell.engine.load(Program {
+            source,
+            path,
+            scene: "files-engine".into(),
+            citizen: "files-engine".into(),
+        }).unwrap();
+    }
+
+    fn queue(shell: &mut Shell, ctx: &egui::Context, command: &str, args: Value) -> Answer {
+        send(ctx, command, args, |request, ctx| shell.request(request, ctx))
+    }
+
+    fn dispatch_escape(shell: &mut Shell, ctx: &egui::Context, id: &str) {
+        draw_chooser(shell, ctx, id, false);
+        draw_chooser(shell, ctx, id, false);
+        until(|| {
+            tick(shell, ctx);
+            shell.windows.lock().unwrap()[id].lock().unwrap().engine_pending
+        });
+    }
+
+    fn finish_close(shell: &mut Shell, ctx: &egui::Context) {
+        until(|| {
+            tick(shell, ctx);
+            shell.pending.is_empty() && shell.windows.lock().unwrap().is_empty()
+        });
+    }
+
+    #[test]
+    fn only_the_winner_of_a_caller_cancel_race_gets_the_outcome() {
+        for caller_first in [false, true] {
+            let ctx = egui::Context::default();
+            let mut shell = offline_shell(&ctx);
+            let dir = tempfile::tempdir().unwrap();
+            let gate = dir.path().join("run-engine");
+            gated_engine(&mut shell, &gate);
+            let id = ready_chooser(&mut shell, &ctx);
+            let mut input = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+            let cancel = |shell: &mut Shell| queue(shell, &ctx, "files.choose.cancel", json!({"request":id}));
+            let mut caller = if caller_first {
+                let reply = cancel(&mut shell);
+                dispatch_escape(&mut shell, &ctx, &id);
+                reply
+            } else {
+                dispatch_escape(&mut shell, &ctx, &id);
+                cancel(&mut shell)
+            };
+            std::fs::write(gate, "").unwrap();
+            finish_close(&mut shell, &ctx);
+            assert_eq!(caller.try_recv().unwrap(), (0, json!({})));
+            let (rc, body) = input.try_recv().unwrap();
+            assert_eq!(rc, 0, "{body}");
+            assert_eq!(body["closed"], true, "{body}");
+            assert_eq!(body.get("outcome"), (!caller_first).then_some(&json!({})), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_queued_input_only_learns_that_the_requester_closed() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let gate = dir.path().join("run-engine");
+        gated_engine(&mut shell, &gate);
+        let id = ready_chooser(&mut shell, &ctx);
+        let mut first = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        let mut second = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        dispatch_escape(&mut shell, &ctx, &id);
+        std::fs::write(gate, "").unwrap();
+        finish_close(&mut shell, &ctx);
+        let (rc, body) = first.try_recv().unwrap();
+        assert_eq!((rc, &body["closed"], body.get("outcome")), (0, &json!(true), Some(&json!({}))), "{body}");
+        let (rc, body) = second.try_recv().unwrap();
+        assert_eq!((rc, &body["closed"], body.get("outcome")), (0, &json!(true), None), "{body}");
+    }
+
+    #[test]
+    fn a_window_sends_only_one_effect_while_its_engine_reply_is_due() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let gate = dir.path().join("run-engine");
+        gated_engine(&mut shell, &gate);
+        let id = ready_chooser(&mut shell, &ctx);
+        let mut reply = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        dispatch_escape(&mut shell, &ctx, &id);
+        draw_chooser(&mut shell, &ctx, &id, true);
+        tick(&mut shell, &ctx);
+        let in_flight = shell.pending.len();
+        std::fs::write(gate, "").unwrap();
+        finish_close(&mut shell, &ctx);
+        assert_eq!(in_flight, 1);
+        assert_eq!(reply.try_recv().unwrap().1["closed"], true);
+    }
+
+    #[test]
+    fn not_ready_includes_the_behaviour_load_error_once_known() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("chooser.mix"), "raise(\"TEST\", \"chooser load failed\")").unwrap();
+        std::fs::write(dir.path().join("chooser.scene.mix"), "").unwrap();
+        shell.app_dir = dir.path().to_owned();
+        let id = open_chooser(&mut shell, &ctx);
+        let mut early = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        draw_chooser(&mut shell, &ctx, &id, false);
+        assert_eq!(early.try_recv().unwrap(), (10, json!({"error_code":"NOT_READY"})));
+        let window = shell.windows.lock().unwrap()[&id].clone();
+        until(|| {
+            tick(&mut shell, &ctx);
+            window.lock().unwrap().fatal.is_some()
+        });
+        let mut late = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        draw_chooser(&mut shell, &ctx, &id, false);
+        let (rc, body) = late.try_recv().unwrap();
+        assert_eq!((rc, &body["error_code"]), (10, &json!("NOT_READY")));
+        assert!(body["message"].as_str().is_some_and(|message| message.contains("chooser load failed")), "{body}");
     }
 
     type Answer = tokio::sync::oneshot::Receiver<(u8, Value)>;
