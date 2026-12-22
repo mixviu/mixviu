@@ -618,7 +618,10 @@ fn a_resized_pane_reports_its_size_once() {
         frame(Vec::new());
         for rest in 0..3 {
             let again = frame(Vec::new());
-            assert!(again.is_empty(), "{name} released {rest}: sent {again:?} again");
+            assert!(
+                again.is_empty(),
+                "{name} released {rest}: sent {again:?} again"
+            );
         }
     }
 }

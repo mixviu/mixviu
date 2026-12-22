@@ -2335,6 +2335,10 @@ impl SceneView {
     /// brings us back here: if it rounds, limits or refuses the size, sending
     /// the same one again on each frame would never let either side rest.
     /// `current` is what the scene holds now, so a later change is sent.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scene node renderers share one traversal signature"
+    )]
     fn layout_measured(
         &self,
         ui: &egui::Ui,
