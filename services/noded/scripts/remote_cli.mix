@@ -7,6 +7,10 @@ if $argv == ["--help"] then
   print($usage)
   exit(0)
 end
+if $argv == ["grant", "--help"] then
+  print($usage .. "\nagent scope is declaration-based, unbound, until session binding")
+  exit(0)
+end
 $verb = $argv[0] ?? ""
 if (contains(["actions", "list"], $verb) and len($argv) == 1) or (contains(["show", "grant", "revoke"], $verb) and len($argv) == 2) then
   try

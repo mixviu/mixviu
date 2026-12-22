@@ -146,7 +146,41 @@ for $node in $nodes
   $after = $ring.operator(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o),$node,"allow.list",{})
   if not deep_eq($allowsets[$node.name], $after) then push($errors, "allow inventory changed on " .. $node.name) end
 end
-$summary = {passed:len($errors)==0, errors:$errors, modes:$modes, pairs:$pairs, git_sha:keys($commits)[0]}
+$monitor = len($errors) == 0 and all($nodes, fn($n) = $n.host != nil and $modes[$n.name] == "enforce")
+if $monitor then
+  $cursors = {}
+  $excluded = map(filter($nodes, fn($n) = $n.role == "none"), fn($n) = $n.name)
+  for $node in $nodes
+    $cursors[$node.name] = $ring.history_cursor(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o), $node)
+  end
+  $deadline = monotonic() + 3600
+  while monotonic() < $deadline
+    sleep(min(60, $deadline - monotonic()))
+    for $node in $nodes
+      try
+        $rows = node_call($node,"","history",{after:$cursors[$node.name],direction:"mesh_in"},{}).body
+        for $row in $rows
+          $caller = $row.caller ?? {}
+          if $caller.decision == "refused" and not contains($excluded,$caller.node) then
+            raise("RING", "T12 unexpected refusal on " .. $node.name .. " at sequence " .. to_string($row.seq))
+          end
+          $cursors[$node.name] = $row.seq
+        end
+        $live = citizens($node)
+        for $service in $node.health_services ?? []
+          $ring.demand(contains($live,$service), "T12 missing " .. $service .. " on " .. $node.name)
+        end
+        $ping = node_call($node,"noded","noded.ping",{},{})
+        $ring.demand($ping.rc == 0 and $ping.body.pong == true,"T12 broker health on " .. $node.name)
+      catch $error
+        push($errors,to_string($error))
+      end
+    end
+    if len($errors) > 0 then break end
+  end
+end
+$summary = {passed:len($errors)==0, errors:$errors, modes:$modes, pairs:$pairs,
+  monitored:$monitor, git_sha:keys($commits)[0]}
 write_file($receipt .. "/summary.json",json_encode($summary))
 print(json_encode($summary))
 if not $summary.passed then exit(1) end

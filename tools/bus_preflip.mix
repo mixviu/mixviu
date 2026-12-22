@@ -3,6 +3,10 @@
 -- Run on the node as its broker operator. Print one JSON receipt.
 $check = require("bus_preflip_lib.mix")
 try
+  $argv = args()
+  if len($argv) > 1 then raise("USAGE", "mix tools/bus_preflip.mix [origin-hosts.json]") end
+  $origin_hosts = if len($argv) == 1 then json_parse(read_file($argv[0])) else {} end
+  if type($origin_hosts) != "map" then raise("USAGE", "Expected an object mapping origin node names to operator SSH destinations") end
   send noded noded.remote.status body={} timeout=3
   if $rc != 0 then raise("STATUS", "noded.remote.status failed") end
   $status = json_parse($reply)
@@ -19,9 +23,25 @@ try
     try
       $catalogue = $services
       if $node != $status.node then
-        send ("noded." .. $node .. ".bus") noded.list body={} timeout=3
-        if $rc != 0 then raise("STATUS", "noded.list failed") end
-        $catalogue = json_parse($reply)
+        if $origin_hosts[$node] == nil then
+          send ("noded." .. $node .. ".bus") noded.list body={} timeout=3
+          if $rc != 0 then raise("STATUS", "noded.list refused; supply an operator SSH destination for this origin") end
+          $catalogue = json_parse($reply)
+        else
+          $result = ssh_mix($origin_hosts[$node], <<READ_ORIGIN
+send noded noded.info body={} timeout=3
+if $rc != 0 then exit(2) end
+$node = json_parse($reply).node
+send noded noded.list body={} timeout=3
+if $rc != 0 then exit(2) end
+print(json_encode({node:$node,citizens:json_parse($reply)}))
+READ_ORIGIN
+            , {timeout:10})
+          if not $result.ok then raise("STATUS", "Could not read the origin citizen inventory") end
+          $remote = json_parse($result.stdout)
+          if $remote.node != $node then raise("STATUS", "Origin replied with a different node name") end
+          $catalogue = $remote.citizens
+        end
       end
       if type($catalogue) != "list" then raise("STATUS", "Expected a citizen list") end
       if any($catalogue, fn($s) = $s.name == "agent") then push($agent_nodes, $node) end

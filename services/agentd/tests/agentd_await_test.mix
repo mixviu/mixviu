@@ -620,7 +620,7 @@ try
   end
   $s = start("resumer")
   $own = "mcp-s-" .. $s .. "-review"
-  citizen($here .. "/fixtures/impostor.mix", $own, $env)
+  citizen($here .. "/fixtures/impostor.mix", $own, merge($env, $pb.client_env_unix($bus)))
   sleep(0.3)
   send $own impostor.call body=json_encode({command: "agent.op.cancel", body: {op: $s}}) timeout=10
   check("own sender cannot op.cancel", $reply.rc == 17 and status($s) == "ready")

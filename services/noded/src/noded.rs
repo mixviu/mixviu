@@ -5261,7 +5261,7 @@ fn allow_actions(enabled: bool) -> serde_json::Value {
         ("allow.revoke", "Revoke a runtime allow", "intent", serde_json::json!({"id": "Runtime allow id"})),
         ("allow.grant", "Grant a runtime allow", "intent", serde_json::json!({
             "node": "Caller node",
-            "account": "Caller account or *",
+            "account": "Caller account",
             "service": "Target service",
             "commands": "Exact commands",
             "ids?": "Action ids",
