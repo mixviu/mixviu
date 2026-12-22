@@ -42,3 +42,27 @@ fn request($a)
   end
   return $r
 end
+-- One point is enough for text and a numbered marker, from a click or the Bus:
+-- text starts there, a marker is centred on it. Text stops at the image's right
+-- edge, so a long line wraps (the document then grows the box downwards) instead
+-- of running off the picture. Anything malformed goes on unchanged, for the
+-- document to refuse; a missing size or text still gets a box, so the refusal
+-- names that field and not the points.
+fn anchored($shape,$image_width)
+  if type($shape)!="map" or not contains(["text","number"],$shape.kind) then return $shape end
+  if type($shape.points)!="list" or len($shape.points)!=1 then return $shape end
+  $at=$shape.points[0]
+  if type($at)!="map" or type($at.x)!="number" or type($at.y)!="number" then return $shape end
+  $size=if type($shape.size)=="number" then $shape.size else 24 end
+  if $shape.kind=="number" then
+    $half=$size*0.8
+    $shape.points=[{x:$at.x-$half,y:$at.y-$half},{x:$at.x+$half,y:$at.y+$half}]
+    return $shape
+  end
+  $lines=split(if type($shape.text)=="string" then $shape.text else "" end,"\n");$longest=1
+  for $line in $lines $longest=max($longest,len($line)) end
+  $room=max($image_width-$at.x,$size*2)
+  $width=min(max($longest*$size*0.62+$size,$size*2),$room)
+  $shape.points=[$at,{x:$at.x+$width,y:$at.y+len($lines)*$size*1.25+$size*0.25}]
+  return $shape
+end
