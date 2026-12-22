@@ -43,7 +43,7 @@ impl LookupSubtable<'_> for SubtableHeader {
         Some(Self {
             nested_extension: (matches!(kind, 7 | 9)
                 && data.get(..4) == Some(&[0, 1, 0, kind as u8]))
-                .then_some(kind),
+            .then_some(kind),
         })
     }
 }
@@ -66,7 +66,10 @@ fn check_layout(
     let malformed = || format!("malformed {name} FeatureVariations");
     let variations = if data.get(2..4).ok_or_else(malformed)? != [0, 0] {
         let offset = u32::from_be_bytes(
-            *data.get(10..).and_then(|tail| tail.first_chunk()).ok_or_else(malformed)?,
+            *data
+                .get(10..)
+                .and_then(|tail| tail.first_chunk())
+                .ok_or_else(malformed)?,
         ) as usize;
         if offset == 0 {
             0
@@ -78,7 +81,11 @@ fn check_layout(
                 return Err(malformed());
             };
             let count = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
-            limit("font layout FeatureVariations record", counts.variations + count, MAX_VARIATIONS)?;
+            limit(
+                "font layout FeatureVariations record",
+                counts.variations + count,
+                MAX_VARIATIONS,
+            )?;
             if records.len() / 8 < count {
                 return Err(malformed());
             }
@@ -88,17 +95,25 @@ fn check_layout(
         0
     };
     counts.variations += variations;
-    charge(remaining, lookups + usize::from(table.features.len()) + variations)?;
+    charge(
+        remaining,
+        lookups + usize::from(table.features.len()) + variations,
+    )?;
 
     let extension_kind = if name == "GSUB" { 7 } else { 9 };
     for index in 0..table.lookups.len() {
-        let lookup = table.lookups.get(index).ok_or_else(|| format!("malformed {name} lookup"))?;
+        let lookup = table
+            .lookups
+            .get(index)
+            .ok_or_else(|| format!("malformed {name} lookup"))?;
         let len = lookup.subtables.len();
         counts.subtables += usize::from(len);
         limit("font layout subtable", counts.subtables, MAX_SUBTABLES)?;
         charge(remaining, usize::from(len))?;
         for index in 0..len {
-            let header = lookup.subtables.get::<SubtableHeader>(index)
+            let header = lookup
+                .subtables
+                .get::<SubtableHeader>(index)
                 .ok_or_else(|| format!("malformed {name} lookup subtable"))?;
             if header.nested_extension == Some(extension_kind) {
                 return Err(format!("font has a nested {name} extension"));
@@ -166,7 +181,13 @@ pub(crate) fn check_face(data: &[u8], index: u32) -> Result<(), String> {
         if name == "morx" {
             check_morx(table, &mut counts, &mut remaining)?;
         } else {
-            check_layout(name, layout.ok_or_else(malformed)?, table, &mut counts, &mut remaining)?;
+            check_layout(
+                name,
+                layout.ok_or_else(malformed)?,
+                table,
+                &mut counts,
+                &mut remaining,
+            )?;
         }
     }
     Ok(())

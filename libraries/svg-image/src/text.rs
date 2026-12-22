@@ -284,7 +284,9 @@ fn validate(doc: &roxmltree::Document<'_>) -> Result<(), String> {
             }
         }
         if nodes > MAX_TEXT_NODES {
-            return Err(format!("SVG text node limit exceeded (maximum {MAX_TEXT_NODES})"));
+            return Err(format!(
+                "SVG text node limit exceeded (maximum {MAX_TEXT_NODES})"
+            ));
         }
         // Bound input to the shaper before checking its actual glyph output.
         if chars > MAX_GLYPHS {

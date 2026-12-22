@@ -91,7 +91,10 @@ fn svg_convert_refuses_excess_font_lookups() {
         layout.extend(words(&[1, 0, 0]));
         refuse_font(
             &liberation_with_table(tag, layout),
-            &format!("{} lookup count 4097 exceeds limit 4096", std::str::from_utf8(tag).unwrap()),
+            &format!(
+                "{} lookup count 4097 exceeds limit 4096",
+                std::str::from_utf8(tag).unwrap()
+            ),
         );
     }
 }
@@ -110,7 +113,10 @@ fn svg_convert_refuses_excess_font_subtables() {
         b"GPOS",
         words(&[1, 0, 10, 12, 14, 0, 0, 0]),
     );
-    refuse_font(&font, "font layout subtable count 32769 exceeds limit 32768");
+    refuse_font(
+        &font,
+        "font layout subtable count 32769 exceeds limit 32768",
+    );
 }
 
 #[test]
@@ -121,13 +127,11 @@ fn svg_convert_counts_morx_towards_the_subtable_limit() {
     }
     let mut gpos = words(&[1, 0, 10, 12, 14, 0, 0, 1, 4, 1, 0, 1, 8]);
     gpos.extend(words(&[1, 8, 0, 0, 1, 1, 36]));
-    let font = font_with_table(
-        liberation_with_table(b"morx", morx),
-        b"GPOS",
-        b"GPOS",
-        gpos,
+    let font = font_with_table(liberation_with_table(b"morx", morx), b"GPOS", b"GPOS", gpos);
+    refuse_font(
+        &font,
+        "font layout subtable count 32769 exceeds limit 32768",
     );
-    refuse_font(&font, "font layout subtable count 32769 exceeds limit 32768");
 }
 
 #[test]
@@ -169,11 +173,19 @@ fn svg_convert_bounds_ccmp_multiple_substitution() {
     let args = ["convert", "in.svg", "out.png", "--font", "test.ttf"];
 
     let start = std::time::Instant::now();
-    fs::write(root.path().join("in.svg"), TEXT_SVG.replace("Hello", &"A".repeat(64))).unwrap();
+    fs::write(
+        root.path().join("in.svg"),
+        TEXT_SVG.replace("Hello", &"A".repeat(64)),
+    )
+    .unwrap();
     ok(&root, &args);
     assert_lettering(&root, "out.png");
 
-    fs::write(root.path().join("in.svg"), TEXT_SVG.replace("Hello", &"A".repeat(65))).unwrap();
+    fs::write(
+        root.path().join("in.svg"),
+        TEXT_SVG.replace("Hello", &"A".repeat(65)),
+    )
+    .unwrap();
     refused(&root, &args, &["SVG glyph limit exceeded (shaped text)"]);
     assert!(start.elapsed() < std::time::Duration::from_secs(30));
 }
