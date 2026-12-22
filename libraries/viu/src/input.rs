@@ -335,12 +335,16 @@ impl Input {
                         .map(|r| r.center())
                         .ok_or_else(|| format!("Target is not visible: {id}"))
                 };
-                let start = if let Some(id) = a["id"].as_str() {
-                    position(id)?
-                } else {
-                    let x = a["x"].as_f64().ok_or("id or x/y required")?;
-                    let y = a["y"].as_f64().ok_or("id or x/y required")?;
-                    finite_point(x, y)?
+                // The drive contract calls a scene id `key`; `id` is the older
+                // spelling of the same target on this surface.
+                let start = match (a["id"].as_str(), a["key"].as_str()) {
+                    (Some(_), Some(_)) => return Err("Pass id or key, not both".into()),
+                    (Some(id), None) | (None, Some(id)) => position(id)?,
+                    (None, None) => {
+                        let x = a["x"].as_f64().ok_or("id, key or x/y required")?;
+                        let y = a["y"].as_f64().ok_or("id, key or x/y required")?;
+                        finite_point(x, y)?
+                    }
                 };
                 now.push(egui::Event::PointerMoved(start));
                 let button = match a["button"].as_str().unwrap_or("left") {
@@ -1010,6 +1014,33 @@ citizen: input
                 &input.now[2],
                 egui::Event::Key { pressed: false, .. }
             ));
+        }
+    }
+    #[test]
+    fn a_click_takes_the_scene_id_as_id_or_key() {
+        let mut view=SceneView::new("---\nscene: 1\nname: input\ncitizen: input\n---\n```mix\n{root:{widget:\"text\",text:\"Input\"}}\n```\n").unwrap();
+        view.geometry.insert(
+            "cancel".into(),
+            egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(30.0, 40.0)),
+        );
+        for target in ["id", "key"] {
+            let mut input = Input::default();
+            input
+                .queue("click", &json!({target:"cancel"}), &mut view)
+                .unwrap();
+            assert!(
+                matches!(&input.now[1],egui::Event::PointerMoved(at) if *at==egui::pos2(20.0, 30.0)),
+                "{target}"
+            );
+        }
+        for (args, message) in [
+            (json!({"id":"cancel","key":"cancel"}), "Pass id or key, not both"),
+            (json!({"key":"missing"}), "Target is not visible: missing"),
+            (json!({"label":"Cancel"}), "id, key or x/y required"),
+        ] {
+            let mut input = Input::default();
+            assert_eq!(input.queue("click", &args, &mut view).unwrap_err(), message);
+            assert!(input.now.is_empty() && input.later.is_empty());
         }
     }
     #[test]
