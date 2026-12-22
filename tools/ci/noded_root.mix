@@ -5,13 +5,13 @@ fn discovery($r)
   if $r.timed_out or $r.stdout_truncated then return {status: "fail"} end
   if not $r.ok then
     if $r.exit_code == 101 and re_match($r.stdout, '(?m)^error: no test target named `mesh_processes`') then
-      return {status: "skip", reason: "Cargo test target noded/mesh_processes is absent"}
+      return {status: "fail", reason: "Cargo test target noded/mesh_processes is absent"}
     end
     return {status: "fail"}
   end
   if contains(lines($r.stdout), $test_name .. ": test") then return {status: "present"} end
   if re_match($r.stdout, '(?m)^\d+ tests?, \d+ benchmarks?\r?$') then
-    return {status: "skip", reason: $test_name .. " is absent from the ignored tests in noded/mesh_processes"}
+    return {status: "fail", reason: $test_name .. " is absent from the ignored tests in noded/mesh_processes"}
   end
   return {status: "fail"}
 end

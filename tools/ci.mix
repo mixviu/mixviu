@@ -179,12 +179,8 @@ fn stage_test_noded_root($mix)
   print(join($list, " "))
   $r = run_argv($list, {env: $test_env, stderr: "stdout", timeout: 540})
   $discovery = $noded.discovery($r)
-  if $discovery.status == "skip" then
-    print("::notice::Skipping test-noded-root: " .. $discovery.reason)
-    return
-  end
-  if $discovery.status == "fail" then
-    raise("NODED_ROOT_TEST", "could not list ignored tests in noded/mesh_processes:\n" .. $r.stdout)
+  if $discovery.status != "present" then
+    raise("NODED_ROOT_TEST", ($discovery.reason ?? "could not list ignored tests in noded/mesh_processes") .. ":\n" .. $r.stdout)
   end
 
   -- The parent launches its own ignored children with the fixture environment.
