@@ -1154,6 +1154,7 @@ mod tests {
                 body: "{}".into(),
                 from: "test".into(),
                 headers: Default::default(),
+                caller: None,
                 reply,
                 close_after_reply: Default::default(),
                 dispatch: Default::default(),

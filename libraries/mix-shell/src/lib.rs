@@ -1859,11 +1859,20 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
         // The initial connect can stall for the whole registration budget.
         // A SIGINT/SIGTERM during it answers at once: nothing is registered
         // yet and there is no evaluator to drain, so exit 128+signal.
-        let connect = ::bus::native_client::SupervisedClient::connect_supervised_with_provenance(
-            service_name,
-            &noded_url,
-            Some(provenance),
-        );
+        let mut options = ::bus::native_client::SupervisedClient::connect_options(service_name, &noded_url)
+            .with_provenance(provenance);
+        if source.lines().any(|line| line.trim() == "-- bus-metadata: 2") {
+            let (mut unix, _) = match node_config::NativeEnvironment::capture().resolve() {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    serve_stderr(service_name, "cannot resolve verified broker", &error);
+                    return 1;
+                }
+            };
+            unix.require_native_session = true;
+            options = options.verified_unix(unix);
+        }
+        let connect = options.connect();
         let supervised = match until_shutdown(connect).await {
             Err(signal) => {
                 tracing::info!(
@@ -2515,7 +2524,15 @@ pub fn main() -> process::ExitCode {
             // parser; it must never be interpreted as a script-version query.
             matches!(
                 s,
-                "stats" | "lint" | "edit" | "agent" | "peers" | "mesh" | "try" | "install"
+                "stats"
+                    | "lint"
+                    | "edit"
+                    | "agent"
+                    | "peers"
+                    | "remote"
+                    | "mesh"
+                    | "try"
+                    | "install"
             ) || META_CLI_COMMANDS.contains(&s)
         };
         match script_meta::script_version_request(&args, &reserved) {
@@ -2941,6 +2958,9 @@ fn real_main() -> i32 {
                 // `peers` is shadowed; run it as ./peers.
                 let sub_args: Vec<String> = args[i + 1..].to_vec();
                 return run_peers_cli(&sub_args);
+            }
+            "remote" => {
+                return run_component_cli("remote", "noded", "remote_cli.mix", &args[i + 1..]);
             }
             "edit" => {
                 // `mix edit` owns its exit code (0 edited / 1 absent /

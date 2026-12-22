@@ -775,7 +775,7 @@ async fn allowlisted_mix_citizen_publishes_handlers_without_changing_help() {
         state.registry.read().await["maild"].info.meta["noded.registration_id"].clone();
     for _ in 0..20 {
         runtime
-            .publish_commands(&["example.read".into(), "a.b.c.d.e.f.g".into()])
+            .publish_commands(&[("example.read".into(), None), ("a.b.c.d.e.f.g".into(), None)])
             .await;
     }
     assert_eq!(

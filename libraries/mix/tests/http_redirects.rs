@@ -162,6 +162,7 @@ async fn run(source: &str) -> String {
 
 fn event(command: &str) -> IncomingEvent {
     IncomingEvent {
+        caller: None,
         generation: 0,
         command: command.into(),
         headers: Default::default(),

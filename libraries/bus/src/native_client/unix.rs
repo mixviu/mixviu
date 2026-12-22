@@ -10,7 +10,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
 use crate::client_helpers::connect_unix_candidates;
-use crate::native_session::BrokerPrincipal;
+use crate::native_session::{BrokerPrincipal, CallerContext};
 use tokio::sync::mpsc;
 
 use crate::native_client::{IncomingCommand, NodedClient};
@@ -304,28 +304,18 @@ pub enum Delivery {
 /// ```
 pub struct VerifiedCommand {
     command: IncomingCommand,
-    context: VerifiedContext,
+    context: CallerContext,
     delivery: Delivery,
 }
 
-enum VerifiedContext {
-    Anonymous,
-    Local(BrokerPrincipal),
-    Remote(crate::native_session::DeliveryIdentity),
-}
-
 impl VerifiedCommand {
-    pub(crate) fn into_parts(self) -> (IncomingCommand, Option<BrokerPrincipal>) {
-        let principal = match self.context {
-            VerifiedContext::Local(principal) => Some(principal),
-            _ => None,
-        };
-        (self.command, principal)
+    pub(crate) fn into_parts(self) -> (IncomingCommand, CallerContext) {
+        (self.command, self.context)
     }
     pub(crate) fn new(command: IncomingCommand, principal: Option<BrokerPrincipal>) -> Self {
         Self {
             command,
-            context: principal.map_or(VerifiedContext::Anonymous, VerifiedContext::Local),
+            context: principal.map_or(CallerContext::Anonymous, CallerContext::Local),
             delivery: Delivery::Command,
         }
     }
@@ -336,7 +326,7 @@ impl VerifiedCommand {
         // The native reader sets delivery identity only for mesh-origin
         // frames, where it leaves the local principal empty.
         if let Some(identity) = identity {
-            self.context = VerifiedContext::Remote(identity);
+            self.context = CallerContext::Remote(identity);
         }
         self
     }
@@ -361,7 +351,7 @@ impl VerifiedCommand {
                 body: String::new(),
                 headers: Default::default(),
             },
-            context: VerifiedContext::Anonymous,
+            context: CallerContext::Anonymous,
             delivery: Delivery::Gap,
         }
     }
@@ -376,25 +366,20 @@ impl VerifiedCommand {
     /// None for unverified senders and direct broker control messages.
     pub fn trusted_context(&self) -> Option<&BrokerPrincipal> {
         match &self.context {
-            VerifiedContext::Local(principal) => Some(principal),
+            CallerContext::Local(principal) => Some(principal),
             _ => None,
         }
     }
     /// Metadata stamped by this broker for a caller on an admitted mesh link.
     pub fn delivery_identity(&self) -> Option<&crate::native_session::DeliveryIdentity> {
         match &self.context {
-            VerifiedContext::Remote(identity) => Some(identity),
+            CallerContext::Remote(identity) => Some(identity),
             _ => None,
         }
     }
 
     pub fn caller(&self) -> crate::native_session::Caller<'_> {
-        use crate::native_session::Caller;
-        match (self.trusted_context(), self.delivery_identity()) {
-            (Some(principal), _) => Caller::Local(principal),
-            (_, Some(identity)) => Caller::Remote(identity),
-            _ => Caller::Anonymous,
-        }
+        self.context.caller()
     }
 }
 

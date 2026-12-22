@@ -661,6 +661,7 @@ async fn require_inside_handler_and_cache_across_invocations() {
     let mut eval = Evaluator::with_output(Box::new(stdout.clone()), Box::new(stderr.clone()));
     eval.execute(&stmts).await.unwrap();
     let mk = || IncomingEvent {
+        caller: None,
         generation: 0,
         command: "bump".to_string(),
         headers: std::collections::BTreeMap::new(),
@@ -720,6 +721,7 @@ async fn module_lambda_reads_globals_live_when_required_inside_handler() {
     let mut eval = Evaluator::with_output(Box::new(stdout.clone()), Box::new(stderr.clone()));
     eval.execute(&stmts).await.unwrap();
     eval.dispatch_event(IncomingEvent {
+        caller: None,
         generation: 0,
         command: "read".to_string(),
         headers: std::collections::BTreeMap::new(),
@@ -770,6 +772,7 @@ async fn module_top_level_reply_is_refused_inside_handlers() {
     let mut eval = Evaluator::with_output(Box::new(stdout.clone()), Box::new(stderr.clone()));
     eval.execute(&stmts).await.unwrap();
     eval.dispatch_event(IncomingEvent {
+        caller: None,
         generation: 0,
         command: "poke".to_string(),
         headers: std::collections::BTreeMap::new(),

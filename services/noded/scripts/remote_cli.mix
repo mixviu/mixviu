@@ -1,0 +1,137 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 1.0.0
+-- Local operator interface to noded's grant store.
+$usage = "usage: mix remote actions | list | show ID | grant JSON | revoke ID | readiness NODES.json"
+
+-- Inventory hosts must log in as root or the broker user.
+fn readiness_node($node)
+  $source = <<READ_STATUS
+$url = trim(env("MIX_NODED_URL", ""))
+if $url != "" and not starts_with($url, "unix:///") then
+  raise("READINESS", "noded.info delivery_identity_links needs a local operator read over Unix")
+end
+send noded noded.info body={} timeout=3
+if $rc != 0 then exit(2) end
+$info = $reply
+send noded noded.remote.status body={} timeout=3
+$policy = if $rc == 0 and $reply.node == $info.node then $reply.remote_policy else nil end
+print(json_encode({info:$info,remote_policy:$policy}))
+READ_STATUS
+  if $node.socket != nil then
+    $result = run_argv([which("mix"), "-"], {stdin:$source,timeout:10,
+      env:{MIX_BUS_SOCKET:$node.socket,MIX_NODED_URL:"unix://" .. $node.socket,MIX_BROKER_ACCOUNT:$node.broker_account}})
+  else
+    $result = ssh_mix($node.host, $source, {timeout:10})
+  end
+  if not $result.ok then raise("READINESS", "Could not read noded.info: " .. trim($result.stderr)) end
+  $snapshot = json_parse(trim($result.stdout))
+  $info = $snapshot.info
+  if $info.node != $node.name then raise("READINESS", "Broker reports node " .. to_string($info.node)) end
+  $meta = $info.meta ?? {}
+  for $field in ["delivery_identity_links", "unadvertised_origin_assertion_total", "invalid_origin_assertion_total"]
+    $expected = if $field == "delivery_identity_links" then "list" else "number" end
+    if type($meta[$field]) != $expected then
+      raise("READINESS", "noded.info " .. $field .. " needs a local operator read")
+    end
+  end
+  for $link in $meta.delivery_identity_links
+    if $link.advertised != true and $link.advertised != false then
+      raise("READINESS", "noded.info delivery_identity_links.advertised for " .. to_string($link.peer) .. " needs a local operator read")
+    end
+  end
+  return {name:$node.name,build:$info.noded,remote_policy:$snapshot.remote_policy,
+    delivery_identity_links:$meta.delivery_identity_links,
+    unadvertised_origin_assertion_total:$meta.unadvertised_origin_assertion_total,
+    invalid_origin_assertion_total:$meta.invalid_origin_assertion_total}
+end
+
+fn advertisements($node, $peer, $direction)
+  if $node.error != nil then return [] end
+  $links = filter($node.delivery_identity_links, fn($link) = $link.peer == $peer and $link.direction == $direction)
+  return map($links, fn($link) = $link.advertised == true)
+end
+
+fn readiness($inventory)
+  if type($inventory) != "list" or len($inventory) < 2 then raise("USAGE", "Supply at least two inventory nodes") end
+  $seen = {}
+  for $node in $inventory
+    if type($node.name) != "string" or not re_match($node.name, "^[A-Za-z0-9_-]{1,64}$") or $seen[$node.name] == true then
+      raise("USAGE", "Invalid or duplicate inventory node name")
+    end
+    if ($node.host != nil) == ($node.socket != nil) then raise("USAGE", "Supply host or fixture socket for " .. $node.name) end
+    $seen[$node.name] = true
+  end
+  $nodes = []
+  $builds = {}
+  $ready = true
+  for $node in $inventory
+    try
+      $row = readiness_node($node)
+      $sha = ($row.build ?? {}).git_sha
+      if type($sha) == "string" and $sha != "" then $builds[$sha] = true else $ready = false end
+      if $row.remote_policy != "observe" or $row.unadvertised_origin_assertion_total != 0 or $row.invalid_origin_assertion_total != 0 then
+        $ready = false
+      end
+      push($nodes, $row)
+    catch $error
+      $ready = false
+      push($nodes, {name:$node.name,error:to_string($error)})
+    end
+  end
+  $links = []
+  for $origin in $nodes
+    for $target in $nodes
+      if $origin.name == $target.name then continue end
+      -- Both ends report a peer advertisement. Empty lists identify which
+      -- end has no live link, and multiple reports must all advertise.
+      $outbound = advertisements($origin, $target.name, "outbound")
+      $inbound = advertisements($target, $origin.name, "inbound")
+      $advertised = len($outbound) > 0 and len($inbound) > 0 and all(concat($outbound,$inbound), fn($flag) = $flag)
+      if not $advertised then $ready = false end
+      push($links, {origin:$origin.name,target:$target.name,outbound:$outbound,inbound:$inbound,advertised:$advertised})
+    end
+  end
+  return {ready:$ready and len(keys($builds)) == 1,nodes:$nodes,links:$links}
+end
+$argv = args()
+if deep_eq($argv, ["--help"]) then
+  print($usage)
+  exit(0)
+end
+if deep_eq($argv, ["grant", "--help"]) then
+  print($usage .. "\nagent scope is declaration-based, unbound, until session binding")
+  exit(0)
+end
+$verb = $argv[0] ?? ""
+if $verb == "readiness" and len($argv) == 2 then
+  try
+    $report = readiness(json_parse(read_file($argv[1])))
+    print(json_encode($report))
+    exit(if $report.ready then 0 else 1 end)
+  catch $error
+    eprint($error)
+    exit(2)
+  end
+end
+if (contains(["actions", "list"], $verb) and len($argv) == 1) or (contains(["show", "grant", "revoke"], $verb) and len($argv) == 2) then
+  try
+    if $verb == "actions" then
+      send noded noded.actions body={} timeout=3
+    else
+      $params = {}
+      if $verb == "grant" then
+        $params = json_parse($argv[1])
+      elif contains(["show", "revoke"], $verb) then
+        $params.id = $argv[1]
+      end
+      send noded noded.execute body={id:"allow." .. $verb, params:$params} timeout=3
+    end
+    print(json_encode($reply))
+    exit($rc)
+  catch $error
+    eprint($error)
+    exit(1)
+  end
+end
+eprint($usage)
+exit(64)

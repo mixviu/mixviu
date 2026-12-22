@@ -15,6 +15,8 @@ pub const PRINCIPAL_VERSIONS_HEADER: &str = "principal_versions";
 pub const DELIVERY_IDENTITY_EXTENSION: &str = "delivery-identity";
 pub const DELIVERY_IDENTITY_ADVERTISEMENT: &str = "delivery_identity";
 pub const DELIVERY_IDENTITY_VERSION: u8 = 2;
+/// Registration provenance key. This is an unbound local declaration.
+pub const DECLARED_AGENT: &str = "agent";
 const MAX_ASSERTION_BYTES: usize = 1024;
 const MAX_VERDICT_BYTES: usize = 1024;
 
@@ -25,6 +27,33 @@ pub enum Caller<'a> {
     Local(&'a BrokerPrincipal),
     Remote(&'a DeliveryIdentity),
     Anonymous,
+}
+
+impl<'a> Caller<'a> {
+    pub fn local(self) -> Option<&'a BrokerPrincipal> {
+        match self {
+            Self::Local(principal) => Some(principal),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) enum CallerContext {
+    #[default]
+    Anonymous,
+    Local(BrokerPrincipal),
+    Remote(DeliveryIdentity),
+}
+
+impl CallerContext {
+    pub(crate) fn caller(&self) -> Caller<'_> {
+        match self {
+            Self::Local(principal) => Caller::Local(principal),
+            Self::Remote(identity) => Caller::Remote(identity),
+            Self::Anonymous => Caller::Anonymous,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

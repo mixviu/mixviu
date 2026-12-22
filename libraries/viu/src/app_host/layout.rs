@@ -247,6 +247,7 @@ mod tests {
                 args: json!({}),
                 body: "{}".into(),
                 headers: [("broker_origin".into(), "mesh".into())].into(),
+                caller: None,
                 reply,
                 close_after_reply: Default::default(),
                 delivery: Default::default(),

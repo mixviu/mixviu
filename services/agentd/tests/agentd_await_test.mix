@@ -170,10 +170,11 @@ try
   sleep(0.3)
   check("non-agent forged publication stays pending", row($aid).state == "pending" and status($s) == "waiting" and outbox_count($s) == 0)
   send agent ops.op.done body=json_encode({op: "untrusted", state: "done"}) timeout=1
-  check("non-agent forged command stays pending", row($aid).state == "pending" and status($s) == "waiting")
-  write_file($tmp .. "/ops.json", json_encode({untrusted: {op: "untrusted", state: "done", query_fail: true}}))
-  send agent ops.op.done body=json_encode({op: "untrusted", state: "done"}) timeout=1
-  check("failed authoritative query stays pending", row($aid).state == "pending" and status($s) == "waiting" and outbox_count($s) == 0)
+  check("undeclared direct command is refused", $rc == 10 and row($aid).state == "pending" and status($s) == "waiting")
+  write_file($tmp .. "/ops.json", json_encode({"failed-query": {op: "failed-query", state: "done", query_fail: true}}))
+  $failed = register($s, "failed-query", {})
+  check("failed authoritative query stays pending", row($failed).state == "pending" and status($s) == "waiting" and outbox_count($s) == 0)
+  call("agent.await.cancel", {await: $failed})
   op_done("untrusted", "cancelled")
   check("verified non-agent outcome delivered", wait_await($aid, "delivered") and json_parse(row($aid).outcome).state == "cancelled")
   send agent ops.op.done body=json_encode({op: "untrusted", state: "failed", reason: "forged-late"}) timeout=1
@@ -204,16 +205,16 @@ try
     close_session($s)
   end
 
-  for each $path in ["catchup", "direct"]
+  for each $path in ["catchup", "publication"]
     $s = start("resumer")
     $op = "query-deadline-field-" .. $path
-    if $path == "direct" then $aid = register($s, $op, {}) end
+    if $path == "publication" then $aid = register($s, $op, {}) end
     $rows = json_parse(read_file($tmp .. "/ops.json"))
     $rows[$op] = {op: $op, state: "done", deadline: true}
     write_file($tmp .. "/ops.json", json_encode($rows))
     if $path == "catchup" then $aid = register($s, $op, {})
-    else send agent ops.op.done body=json_encode({op: $op, state: "done", deadline: true}) timeout=1 end
-    check("queried terminal cannot inject deadline flag " .. $path, wait_await($aid, "delivered") and json_parse(row($aid).outcome).deadline == nil and outbox_count($s) == 0)
+    else send ops ops.emit body=json_encode({op: $op, state: "done", deadline: true}) timeout=2 end
+    check("terminal outcome cannot inject deadline flag " .. $path, wait_await($aid, "delivered") and json_parse(row($aid).outcome).deadline == nil and outbox_count($s) == 0)
     close_session($s)
   end
 
@@ -226,7 +227,7 @@ try
   prompt($s, "wait")
   wait_status($s, "waiting")
   send agent ops.op.done body=json_encode({op: "query-wrong-op", state: "done"}) timeout=1
-  check("wrong-op event query stays pending", row($aid).state == "pending" and status($s) == "waiting" and len(outcomes($s)) == 0)
+  check("wrong-op direct command is refused", $rc == 10 and row($aid).state == "pending" and status($s) == "waiting" and len(outcomes($s)) == 0)
   op_done("query-wrong-op", "done")
   check("correct outcome after wrong-op reply delivered once", wait_await($aid, "delivered") and json_parse(row($aid).outcome).op == "query-wrong-op" and len(outcomes($s)) == 1 and outbox_count($s) == 0)
   close_session($s)
@@ -620,7 +621,7 @@ try
   end
   $s = start("resumer")
   $own = "mcp-s-" .. $s .. "-review"
-  citizen($here .. "/fixtures/impostor.mix", $own, $env)
+  citizen($here .. "/fixtures/impostor.mix", $own, merge($env, $pb.client_env_unix($bus)))
   sleep(0.3)
   send $own impostor.call body=json_encode({command: "agent.op.cancel", body: {op: $s}}) timeout=10
   check("own sender cannot op.cancel", $reply.rc == 17 and status($s) == "ready")

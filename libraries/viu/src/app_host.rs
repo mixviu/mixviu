@@ -475,16 +475,17 @@ impl Host {
         headers: BTreeMap<String, String>,
         reply: Option<Reply>,
     ) {
-        self.dispatch_body(command, body, None, headers, reply);
+        self.dispatch_body(command, body, None, (headers, None), reply);
     }
     fn dispatch_body(
         &mut self,
         command: String,
         mut body: Value,
         raw: Option<String>,
-        mut headers: BTreeMap<String, String>,
+        metadata: (BTreeMap<String, String>, Option<Value>),
         reply: Option<Reply>,
     ) {
+        let (mut headers, caller) = metadata;
         if reply.is_none()
             && !headers.contains_key("viu-call")
             && body.is_object()
@@ -510,10 +511,12 @@ impl Host {
         if let Some(token) = &token {
             headers.insert("viu-call".into(), token.clone());
         }
-        let submitted = match raw {
-            Some(raw) => self.runtime.event_with_body(command, raw, headers),
-            None => self.runtime.event_with_headers(command, body, headers),
-        };
+        let submitted = self.runtime.event_with_metadata(
+            command,
+            raw.unwrap_or_else(|| body.to_string()),
+            headers,
+            caller,
+        );
         match submitted {
             Ok(seq) => {
                 self.inflight.insert(seq);
@@ -586,7 +589,7 @@ impl Host {
                     // window facility for an undeclared headless command.
                     r.headers.insert("viu-unknown-command".into(), r.command);
                     let raw = self.preserve_request_body.then_some(r.body);
-                    self.dispatch_body(handler, r.args, raw, r.headers, Some(r.reply));
+                    self.dispatch_body(handler, r.args, raw, (r.headers, r.caller), Some(r.reply));
                     return;
                 }
                 let _ = r.reply.send((
@@ -785,7 +788,7 @@ impl Host {
                     let before = self.runtime.sequence();
                     headers.insert("viu-call".into(), token);
                     let raw = self.preserve_request_body.then_some(r.body);
-                    self.dispatch_body(r.command, r.args, raw, headers, None);
+                    self.dispatch_body(r.command, r.args, raw, (headers, r.caller), None);
                     let after = self.runtime.sequence();
                     if after != before {
                         self.retained.insert(after, r.deferred);
@@ -2632,6 +2635,9 @@ fn create_with_theme(
                     namespace: bundle.manifest.command_namespace.clone(),
                     text_replies: bundle.manifest.text_replies,
                     unknown_reply: bundle.manifest.unknown_reply.clone(),
+                    bus_metadata_v2: bundle.manifest.bus_metadata_v2,
+                    #[cfg(feature = "test-support")]
+                    broker_options: bundle.broker_options.clone(),
                 },
                 // No running instance took the files (see the activation
                 // above), so this new one opens them once it is registered.

@@ -772,6 +772,9 @@ fire-and-forget `emit` + a topic reply instead.
 
 `subscribe("topic.name")` registers interest in a [topic](bus.md) so topic
 deliveries reach a matching `on` handler; `unsubscribe("topic.name")` drops it.
+Declare `on "topic.*"` to handle topic deliveries that have no exact command
+handler. The topic and command stay available in `$event`. The fallback is
+omitted from the command manifest and HELP.
 Both are builtins that require a live broker — unlike `send`/`emit`, they
 **raise** rather than no-op when no broker is reachable (a script must not believe
 it subscribed when it didn't).

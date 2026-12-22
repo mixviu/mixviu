@@ -298,8 +298,8 @@ impl Drop for IncomingUse<'_> {
 /// The guard's invariant: it holds `Some(receiver)` while the caller is
 /// awaiting, and `None` only after `take()` has extracted the receiver (which
 /// only happens at the end of a successful await path in `next_incoming`).
-struct ReceiverGuard<'a> {
-    slot: &'a RefCell<Option<UnboundedReceiver<::bus::native_client::IncomingCommand>>>,
+struct ReceiverGuard<'a, R> {
+    slot: &'a RefCell<Option<R>>,
     /// Flag that the drop impl sets if it fails to restore the receiver.
     /// The outer `MixBusHandler` checks this and sets `incoming_broken`
     /// so subsequent `next_incoming` calls can short-circuit with a
@@ -313,17 +313,17 @@ struct ReceiverGuard<'a> {
     /// Live incarnation counter — read at `Drop` time to compare with
     /// `generation_at_take`.
     generation_now: &'a Cell<u64>,
-    receiver: Option<UnboundedReceiver<::bus::native_client::IncomingCommand>>,
+    receiver: Option<R>,
 }
 
-impl<'a> ReceiverGuard<'a> {
+impl<'a, R> ReceiverGuard<'a, R> {
     /// Take the receiver out of the slot into a new guard.
     ///
     /// Returns `None` if the slot is empty (either not yet initialized or
     /// already held by another guard — the latter indicates a reentrant call,
     /// which is not supported and should short-circuit to end-of-stream).
     fn take(
-        slot: &'a RefCell<Option<UnboundedReceiver<::bus::native_client::IncomingCommand>>>,
+        slot: &'a RefCell<Option<R>>,
         broken_flag: &'a RefCell<bool>,
         generation: &'a Cell<u64>,
     ) -> Option<Self> {
@@ -338,14 +338,14 @@ impl<'a> ReceiverGuard<'a> {
     }
 
     /// Get a mutable reference to the receiver for awaiting.
-    fn as_mut(&mut self) -> &mut UnboundedReceiver<::bus::native_client::IncomingCommand> {
+    fn as_mut(&mut self) -> &mut R {
         self.receiver
             .as_mut()
             .expect("ReceiverGuard receiver taken before drop")
     }
 }
 
-impl<'a> Drop for ReceiverGuard<'a> {
+impl<R> Drop for ReceiverGuard<'_, R> {
     fn drop(&mut self) {
         if let Some(receiver) = self.receiver.take() {
             // Generation check: if `reconnect()` ran during the
@@ -1097,6 +1097,7 @@ impl BusHandler for MixBusHandler {
 
             match result {
                 Some(cmd) => Some(IncomingEvent {
+                    caller: None,
                     generation: cmd.generation,
                     command: cmd.command,
                     headers: cmd.headers,
@@ -1412,7 +1413,7 @@ pub struct MixServeHandler {
     /// construction (it survives reconnects underneath). `None` here
     /// means it was already taken — a programming error — and
     /// `next_incoming` reports closed rather than silently going deaf.
-    incoming: RefCell<Option<UnboundedReceiver<::bus::native_client::IncomingCommand>>>,
+    incoming: RefCell<Option<ServeIncoming>>,
     /// Sticky "fatal shutdown / no receiver" flag (see [`MixBusHandler`]
     /// for the rationale; identical RAII discipline via [`ReceiverGuard`]).
     incoming_closed: RefCell<bool>,
@@ -1434,13 +1435,45 @@ pub struct MixServeHandler {
 }
 
 #[cfg(feature = "serve")]
+enum ServeIncoming {
+    Verified(UnboundedReceiver<::bus::SupervisedDelivery>),
+    Legacy(UnboundedReceiver<::bus::native_client::IncomingCommand>),
+}
+
+#[cfg(feature = "serve")]
+impl ServeIncoming {
+    async fn recv(&mut self) -> Option<IncomingEvent> {
+        let (cmd, caller) = match self {
+            Self::Legacy(rx) => (rx.recv().await?, None),
+            Self::Verified(rx) => {
+                let delivery = rx.recv().await?;
+                let caller = delivery
+                    .caller_metadata()
+                    .map(|value| json_to_value(&value));
+                (delivery.into_command(), caller)
+            }
+        };
+        Some(IncomingEvent {
+            caller,
+            generation: cmd.generation,
+            command: cmd.command,
+            headers: cmd.headers,
+            body: cmd.body,
+        })
+    }
+}
+
+#[cfg(feature = "serve")]
 impl MixServeHandler {
     /// Wrap a connected [`SupervisedClient`]. Takes its outward
     /// incoming receiver immediately; the supervisor keeps that
     /// receiver alive across reconnects.
     pub fn new(supervised: std::sync::Arc<::bus::native_client::SupervisedClient>) -> Self {
         let service_name = supervised.service_name().to_string();
-        let incoming = supervised.incoming();
+        let incoming = supervised
+            .deliveries()
+            .map(ServeIncoming::Verified)
+            .or_else(|| supervised.incoming().map(ServeIncoming::Legacy));
         MixServeHandler {
             connection_state: tokio::sync::Mutex::new(supervised.subscribe_state()),
             delivered_connection: Cell::new(0),
@@ -1463,6 +1496,7 @@ impl MixServeHandler {
         )
         .await;
         IncomingEvent {
+            caller: None,
             generation: 0,
             command: command.into(),
             headers: BTreeMap::new(),
@@ -1967,12 +2001,7 @@ impl BusHandler for MixServeHandler {
             drop(guard);
 
             match result {
-                Some(cmd) => Some(IncomingEvent {
-                    generation: cmd.generation,
-                    command: cmd.command,
-                    headers: cmd.headers,
-                    body: cmd.body,
-                }),
+                Some(event) => Some(event),
                 None => {
                     // §3.3: the supervisor's outward receiver yields
                     // `None` ONLY on a fatal shutdown — never on a

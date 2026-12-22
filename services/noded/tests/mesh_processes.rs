@@ -206,13 +206,23 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream
 }
 
 async fn register_raw_citizen(root: &Path, name: &str) -> (RawCitizen, BusMessage) {
+    register_citizen_with_meta(root, name, json!({})).await
+}
+
+async fn register_citizen_with_meta(
+    root: &Path,
+    name: &str,
+    meta: Value,
+) -> (RawCitizen, BusMessage) {
     let stream = UnixStream::connect(root.join("run/bus.sock"))
         .await
         .unwrap();
     let (mut socket, _) = tokio_tungstenite::client_async("ws://localhost/ws", stream)
         .await
         .unwrap();
-    let registration = request("noded", "noded.register", "register").with_header("from", name);
+    let registration = request("noded", "noded.register", "register")
+        .with_header("from", name)
+        .with_body(&meta.to_string());
     send(&mut socket, &registration).await;
     let reply = receive(&mut socket).await;
     assert_eq!(reply.get("id"), Some("register"));
@@ -1296,6 +1306,60 @@ async fn remote_refused(origin: &mut RawCitizen, message: &BusMessage) -> Value 
     body
 }
 
+#[tokio::test]
+async fn remote_agent_marker_comes_from_registration_and_reaches_history() {
+    use bus::native_session::{AgentMarker, DeliveryIdentity};
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [true; 2], true);
+        let _origin = connect(&roots[0], "", &urls[0], &mut fixture.children[0]).await;
+        let receiver = connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
+        history_ready(&receiver).await;
+        let mut probe = gate_probe(&roots[1]).await;
+        let mut previous = 0;
+        for (name, command, meta, marker) in [
+            (
+                "mcp-s-example-1234",
+                "probe.peek",
+                json!({}),
+                AgentMarker::Unclassified,
+            ),
+            (
+                "plain",
+                "probe.notice",
+                json!({"meta":{"agent":true}}),
+                AgentMarker::Agent,
+            ),
+        ] {
+            let (mut origin, _) = register_citizen_with_meta(&roots[0], name, meta).await;
+            let call = request("probe.beta.bus", command, name);
+            let delivery = echo_probe(&mut origin, &mut probe, &call).await;
+            let identity = DeliveryIdentity::read(&delivery).unwrap().unwrap();
+            assert_eq!(identity.agent, marker);
+            let row = wait_for_history(&roots[1], "beta", |row| {
+                row["direction"] == "mesh_in"
+                    && row["caller"]["node"] == "alpha"
+                    && row["caller"]["decision"] == "free"
+                    && row["seq"].as_u64().is_some_and(|seq| seq > previous)
+            })
+            .await;
+            previous = row["seq"].as_u64().unwrap();
+            let agent = &row["caller"]["agent"];
+            if marker == AgentMarker::Agent {
+                assert!(
+                    agent
+                        .as_str()
+                        .is_some_and(|value| value.starts_with("agent-"))
+                );
+            } else {
+                assert!(agent.is_null(), "{row}");
+            }
+        }
+    })
+    .await
+    .expect("remote agent registration and history fixture timed out");
+}
+
 async fn wait_for_history(root: &Path, node: &str, predicate: impl Fn(&Value) -> bool) -> Value {
     let path = root.join("log").join(node).join("bus.jsonl");
     tokio::time::timeout(Duration::from_secs(8), async {
@@ -1335,6 +1399,339 @@ async fn history_ready(conn: &bus::native_client::VerifiedConnection) {
     })
     .await
     .expect("logger did not subscribe");
+}
+
+async fn ready_probe(connection: &bus::native_client::VerifiedConnection) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if connection
+                .client()
+                .call("probe", "probe.count", json!({}))
+                .await
+                .is_ok_and(|value| value["pokes"].is_number())
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("probe did not answer its local counter command");
+}
+
+async fn ready_probe_links(connections: &[bus::native_client::VerifiedConnection], observe: bool) {
+    for (connection, destination) in connections
+        .iter()
+        .zip(["probe.beta.bus", "probe.alpha.bus"])
+    {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let reply = connection
+                    .client()
+                    .call(destination, "probe.whoami", json!({}))
+                    .await;
+                let delivered = match reply {
+                    Ok(value) => observe && value.is_null(),
+                    Err(error) => !observe && error.to_string() == "remote_not_allowed",
+                };
+                if delivered {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("probe route did not become ready: {destination}"));
+    }
+}
+
+#[tokio::test]
+async fn production_probe_ring_and_printed_grant_command() {
+    let test_exe = std::env::current_exe().unwrap();
+    let bin = test_exe.parent().unwrap().parent().unwrap();
+    let mix = std::env::var_os("MIX_TEST_MIX_EXE").map_or_else(|| bin.join("mix"), PathBuf::from);
+    if !mix.is_file() || !mix.with_file_name("mixd").is_file() {
+        eprintln!("production probe fixture requires the mix and mixd engines");
+        return;
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let account = Command::new("id").arg("-un").output().unwrap();
+    assert!(account.status.success());
+    let account = String::from_utf8(account.stdout).unwrap();
+    let account = account.trim();
+    let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [true; 2], true);
+    let prefix = fixture.root.join("prefix");
+    fs::create_dir_all(prefix.join("lib/noded")).unwrap();
+    fs::copy(
+        repo.join("services/noded/scripts/remote_cli.mix"),
+        prefix.join("lib/noded/remote_cli.mix"),
+    )
+    .unwrap();
+    let mix_cmd = |root: &Path| {
+        let mut command = Command::new(&mix);
+        let endpoint = root.join("run/bus.sock");
+        command
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", mix.parent().unwrap().display()),
+            )
+            .env("HOME", root.join("home"))
+            .env("MIX_PREFIX", &prefix)
+            .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
+            .env("MIX_RUN", root.join("run"))
+            .env("MIX_VAR", root.join("var"))
+            .env("MIX_BUS_SOCKET", &endpoint)
+            .env("MIX_NODED_URL", format!("unix://{}", endpoint.display()))
+            .env("MIX_BROKER_ACCOUNT", account);
+        command
+    };
+    let probe_script = repo.join("services/noded/scripts/bus_probe.mix");
+    let lint = mix_cmd(&roots[0])
+        .arg("lint")
+        .arg(&probe_script)
+        .output()
+        .unwrap();
+    assert!(
+        lint.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lint.stdout)
+    );
+    let spawn_probe = |root: &Path| {
+        let mut probe = mix_cmd(root);
+        probe
+            .arg("--serve")
+            .arg(&probe_script)
+            .args(["--name", "probe", "--no-prelude"])
+            .stderr(fs::File::create(root.join("probe.err")).unwrap());
+        probe.spawn().unwrap()
+    };
+    let mut ready = Vec::new();
+    for (i, root) in roots.iter().enumerate() {
+        let connection = connect(root, "", &urls[i], &mut fixture.children[i]).await;
+        history_ready(&connection).await;
+        fixture.children.push(spawn_probe(root));
+        ready_probe(&connection).await;
+        ready.push(connection);
+    }
+    ready_probe_links(&ready, false).await;
+    ready[1]
+        .client()
+        .call("probe", "probe.publish", json!({}))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let counters = ready[1]
+                .client()
+                .call("probe", "probe.count", json!({}))
+                .await
+                .unwrap();
+            if counters["solicited"] == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("solicited event was delivered");
+    let mut origin = raw_citizen(&roots[0], "hint-origin").await;
+    let poke = request("probe.beta.bus", "probe.poke", "hint-poke");
+    let refused = remote_refused(&mut origin, &poke).await;
+    let hint = refused["hint"]["command"].as_str().unwrap();
+    let result = mix_cmd(&roots[1]).args(["-c", hint]).output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let entry: Value = serde_json::from_slice(&result.stdout).unwrap();
+    send(&mut origin, &poke).await;
+    let reply = receive(&mut origin).await;
+    assert_eq!(reply.rc(), Some(0), "{}", reply.body);
+    let receipt: Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(receipt["caller"]["allow"], entry["id"]);
+    let allowed = wait_for_history(&roots[1], "beta", |row| {
+        row["direction"] == "mesh_in"
+            && row["caller"]["decision"] == "allowed"
+            && row["caller"]["allow"] == entry["id"]
+    })
+    .await;
+    let allowed_seq = allowed["seq"].as_u64().unwrap();
+    let result = mix_cmd(&roots[1])
+        .args(["remote", "revoke", entry["id"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let revoked = request("probe.beta.bus", "probe.poke", "hint-revoked");
+    remote_refused(&mut origin, &revoked).await;
+    wait_for_history(&roots[0], "alpha", |row| {
+        row["direction"] == "mesh_out" && row["correlation_id"] == "hint-revoked"
+    })
+    .await;
+    wait_for_history(&roots[1], "beta", |row| {
+        row["direction"] == "mesh_in"
+            && row["caller"]["decision"] == "refused"
+            && row["seq"].as_u64().is_some_and(|seq| seq > allowed_seq)
+    })
+    .await;
+    send(
+        &mut origin,
+        &request("noded", "noded.deregister", "hint-origin-deregister"),
+    )
+    .await;
+    assert_eq!(receive(&mut origin).await.rc(), Some(0));
+    drop(origin);
+    let catalogue = fixture.root.join("ring.json");
+    let inventory = ["alpha", "beta"]
+        .into_iter()
+        .zip(&roots)
+        .map(|(name, root)| {
+            json!({"name":name, "account":account, "broker_account":account,
+            "socket":root.join("run/bus.sock"),
+            "history":root.join("log").join(name).join("bus.jsonl")})
+        })
+        .collect::<Vec<_>>();
+    write(&catalogue, &inventory);
+    let output = mix_cmd(&roots[0])
+        .args(["remote", "readiness"])
+        .arg(&catalogue)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let readiness: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(readiness["ready"], false, "{readiness}");
+    let nodes = readiness["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    for node in nodes {
+        assert_eq!(node["remote_policy"], "enforce", "{node}");
+        assert!(node["build"]["git_sha"].is_string(), "{node}");
+        assert_eq!(node["unadvertised_origin_assertion_total"], 0);
+        assert_eq!(node["invalid_origin_assertion_total"], 0);
+    }
+    let links = readiness["links"].as_array().unwrap();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0]["origin"], "alpha");
+    assert_eq!(links[0]["target"], "beta");
+    assert_eq!(links[1]["origin"], "beta");
+    assert_eq!(links[1]["target"], "alpha");
+    assert!(
+        links.iter().all(|link| link["advertised"] == true),
+        "{links:?}"
+    );
+    let output = mix_cmd(&roots[1])
+        .arg(repo.join("tools/bus_preflip.mix"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(status["remote_policy"], "enforce");
+    assert_eq!(status["ready"], true, "{status}");
+
+    // The post-gold follow-up restores handler kinds and the enforce ring.
+    // A name-only probe manifest defaults to intents, which observe delivers.
+    ready.clear();
+    for (i, root) in roots.iter().enumerate() {
+        let probe = &mut fixture.children[i + roots.len()];
+        probe.kill().unwrap();
+        probe.wait().unwrap();
+        stop_broker(&mut fixture.children[i]);
+        set_remote_mode(root, "observe");
+    }
+    for (i, root) in roots.iter().enumerate() {
+        fixture.children[i] = spawn_broker(root, true);
+        let connection = connect(root, "", &urls[i], &mut fixture.children[i]).await;
+        history_ready(&connection).await;
+        fixture.children[i + roots.len()] = spawn_probe(root);
+        ready_probe(&connection).await;
+        ready.push(connection);
+    }
+    ready_probe_links(&ready, true).await;
+    let receipts = fixture.root.join("ring-receipts");
+    let output = mix_cmd(&roots[0])
+        .arg(repo.join("tools/bus_ring.mix"))
+        .arg(&catalogue)
+        .arg(&receipts)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: Value =
+        serde_json::from_slice(&fs::read(receipts.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["passed"], true, "{summary}");
+    assert_eq!(summary["pairs"].as_array().unwrap().len(), 2);
+    for pair in summary["pairs"].as_array().unwrap() {
+        assert_eq!(pair["outcome"], "observed");
+        assert!(pair["checks"].as_array().unwrap().contains(&json!("T9")));
+    }
+    for name in ["alpha", "beta"] {
+        let zero =
+            json!({"unadvertised_origin_assertion_total":0, "invalid_origin_assertion_total":0});
+        assert_eq!(summary["identity_counters"][name]["before"], zero);
+        assert_eq!(summary["identity_counters"][name]["after"], zero);
+    }
+
+    // Model an SSH login whose Unix peer UID gets the public noded.info view.
+    let ssh = fixture.root.join("ssh");
+    fs::write(
+        &ssh,
+        format!(
+            "#!{}\nprint(json_encode({{info:{{node:\"beta\",meta:{{unadvertised_origin_assertion_total:0}}}}}}))\n",
+            mix.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut redacted = inventory;
+    redacted[1] = json!({"name":"beta","host":"beta.example"});
+    write(&catalogue, &redacted);
+    let output = mix_cmd(&roots[0])
+        .env(
+            "PATH",
+            format!(
+                "{}:{}:/usr/bin:/bin",
+                fixture.root.display(),
+                mix.parent().unwrap().display()
+            ),
+        )
+        .args(["remote", "readiness"])
+        .arg(&catalogue)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let readiness: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(readiness["ready"], false, "{readiness}");
+    assert!(
+        readiness["nodes"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("delivery_identity_links needs a local operator read"),
+        "{readiness}"
+    );
+    assert!(
+        status["citizens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|citizen| citizen["name"] == "probe" && citizen["principal_version"] == 2)
+    );
 }
 
 fn grant(account: &str, commands: &[&str]) -> Value {
@@ -1446,32 +1843,92 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
         let poke = request("probe.beta.bus", "probe.poke", "gate-poke");
         let refusal = remote_refused(&mut origin, &poke).await;
         let hint = refusal["hint"]["command"].as_str().unwrap();
-        let source = hint
-            .strip_prefix("mix -c '")
+        let encoded = hint
+            .strip_prefix("mix remote grant '")
             .unwrap()
             .strip_suffix('\'')
             .unwrap();
-        let tokens = mix::lexer::Lexer::new(source).tokenize().unwrap();
-        assert_eq!(
-            mix::parser::Parser::new(tokens, source)
-                .parse_program()
-                .unwrap()
-                .len(),
-            2
-        );
-        let prefix = "mix -c 'send noded noded.allow.grant body=";
-        let encoded = hint
-            .strip_prefix(prefix)
-            .unwrap()
-            .strip_suffix("\nprint($reply)'")
-            .unwrap();
-        let body: String = serde_json::from_str(encoded).unwrap();
-        let args: Value = serde_json::from_str(&body).unwrap();
+        let args: Value = serde_json::from_str(encoded).unwrap();
         assert_eq!(args["node"], "alpha");
         assert_eq!(args["account"], account);
         assert_eq!(args["service"], "probe");
         assert_eq!(args["commands"], json!(["probe.poke"]));
         assert_eq!(args["transport"], "ws-d2");
+
+        let (rc, discovery) = operator(&mut admin, "noded.actions", json!({})).await;
+        assert_eq!(rc, 0);
+        let actions = discovery["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 4);
+        assert!(actions.iter().all(|row| row["enabled"] == true));
+        let (rc, entry) = operator(
+            &mut admin,
+            "noded.execute",
+            json!({"id":"allow.grant", "params":args}),
+        )
+        .await;
+        assert_eq!(rc, 0, "{entry}");
+        let (rc, listed) = operator(&mut admin, "noded.execute", json!({"id":"allow.list"})).await;
+        assert_eq!(rc, 0);
+        assert_eq!(listed, json!([entry]));
+        let (rc, shown) = operator(
+            &mut admin,
+            "noded.execute",
+            json!({"id":"allow.show", "params":{"id":entry["id"]}}),
+        )
+        .await;
+        assert_eq!((rc, shown), (0, entry.clone()));
+        assert_eq!(
+            operator(
+                &mut admin,
+                "noded.execute",
+                json!({"id":"allow.revoke", "params":{"id":entry["id"]}}),
+            )
+            .await,
+            (0, json!({"id":entry["id"]})),
+        );
+
+        let discovery_commands = ["noded.list", "noded.inventory"];
+        for command in discovery_commands {
+            let body = remote_refused(&mut origin, &request("beta.bus", command, command)).await;
+            assert!(body.get("hint").is_some(), "{body}");
+        }
+        let mut discovery_grant = grant(&account, &discovery_commands);
+        discovery_grant["service"] = "noded".into();
+        let (rc, discovery_grant) =
+            operator(&mut admin, "noded.allow.grant", discovery_grant).await;
+        assert_eq!(rc, 0, "{discovery_grant}");
+        for command in discovery_commands {
+            send(&mut origin, &request("beta.bus", command, command)).await;
+            let reply = receive(&mut origin).await;
+            assert_eq!(reply.rc(), Some(0), "{}", reply.body);
+            let body: Value = serde_json::from_str(&reply.body).unwrap();
+            match command {
+                "noded.list" => assert!(
+                    body.as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row["name"] == "probe")
+                ),
+                "noded.inventory" => assert_eq!(body["posture"], "verified"),
+                _ => unreachable!(),
+            }
+        }
+        let history = remote_refused(
+            &mut origin,
+            &request("beta.bus", "noded.history.identities", "identity-map"),
+        )
+        .await;
+        assert!(history.get("hint").is_none(), "{history}");
+        assert_eq!(
+            operator(
+                &mut admin,
+                "noded.allow.revoke",
+                json!({"id":discovery_grant["id"]})
+            )
+            .await
+            .0,
+            0
+        );
 
         for (command, kind) in [
             ("probe.diary", "private"),

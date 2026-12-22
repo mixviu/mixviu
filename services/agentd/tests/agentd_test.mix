@@ -269,7 +269,7 @@ try
   check("the human's answer reached the agent", saw("updated " .. $s .. " ", "agent_message_chunk perm:deny"))
 
   -- The session's own agent cannot act on it (sender mcp-s-<id>-...).
-  push($pids, citizen($impostor, "mcp-s-" .. $s .. "-1f2e", $env, "impostor.log"))
+  push($pids, citizen($impostor, "mcp-s-" .. $s .. "-1f2e", merge($env, $pb.client_env_unix($bus)), "impostor.log"))
   sleep(1.5)
   $self = call("mcp-s-" .. $s .. "-1f2e", "impostor.call", {command: "agent.session.prompt", body: {session: $s, content: "x"}})
   check("a session's own sender is refused AGENT_SELF", $self.rc == 0 and $self.v.rc == 17)

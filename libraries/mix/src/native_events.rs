@@ -806,6 +806,7 @@ impl Queue {
 
 pub(crate) fn event(command: &str, body: serde_json::Value) -> IncomingEvent {
     IncomingEvent {
+        caller: None,
         generation: 0,
         command: command.into(),
         headers: BTreeMap::new(),

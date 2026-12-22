@@ -187,6 +187,7 @@ enum Request {
         String,
         bool,
         BTreeMap<String, String>,
+        Option<Json>,
         Option<NativeContext>,
     ),
     Forget(u64, u64),
@@ -347,16 +348,17 @@ impl Runtime {
                         current = Some((generation, eval, local, stdout, stderr));
                         (generation, 0, outcome.map(|_| ()))
                     }
-                    Request::Event(generation, sequence, command, body, is_request, mut headers, native) => {
+                    Request::Event(generation, sequence, command, body, is_request, mut headers, caller, native) => {
                         let _native_scope = native.map(|enter| enter());
                         let outcome = match current.as_mut() {
                             Some((active, eval, local, ..)) if *active == generation => {
                                 local.is_request.set(is_request);
-                                let caller=headers.get("viu-request-caller").or_else(||headers.get("from")).cloned().unwrap_or_else(||"viu-client".into());
-                                *local.active.borrow_mut()=is_request.then_some((sequence,caller));
+                                let sender=headers.get("viu-request-caller").or_else(||headers.get("from")).cloned().unwrap_or_else(||"viu-client".into());
+                                *local.active.borrow_mut()=is_request.then_some((sequence,sender));
                                 headers.insert("type".into(),if is_request{"request"}else{"event"}.into());
                                 headers.insert("id".into(),sequence.to_string());
-                                let event = IncomingEvent { generation, command, headers, body };
+                                let caller = caller.map(from_json).transpose().unwrap_or_default();
+                                let event = IncomingEvent { caller, generation, command, headers, body };
                                 let tasks = tokio::task::LocalSet::new();
                                 rt.block_on(bounded(&worker_stop, deadline, async {
                                     tasks.run_until(eval.dispatch_event(event)).await?;
@@ -469,7 +471,17 @@ impl Runtime {
         body: String,
         headers: BTreeMap<String, String>,
     ) -> Result<u64, Refusal> {
-        self.submit_body(command, body, true, headers, None)
+        self.event_with_metadata(command, body, headers, None)
+    }
+
+    pub(crate) fn event_with_metadata(
+        &mut self,
+        command: String,
+        body: String,
+        headers: BTreeMap<String, String>,
+        caller: Option<Json>,
+    ) -> Result<u64, Refusal> {
+        self.submit_body(command, body, true, headers, (caller, None))
     }
 
     /// Native Bus topic delivery has no reply obligation. It uses the same
@@ -494,7 +506,13 @@ impl Runtime {
         headers: BTreeMap<String, String>,
         native: Option<NativeContext>,
     ) -> Result<u64, Refusal> {
-        self.submit_body(command, args.to_string(), is_request, headers, native)
+        self.submit_body(
+            command,
+            args.to_string(),
+            is_request,
+            headers,
+            (None, native),
+        )
     }
 
     fn submit_body(
@@ -503,7 +521,7 @@ impl Runtime {
         body: String,
         is_request: bool,
         headers: BTreeMap<String, String>,
-        native: Option<NativeContext>,
+        (caller, native): (Option<Json>, Option<NativeContext>),
     ) -> Result<u64, Refusal> {
         let sequence = self.sequence.checked_add(1).expect("sequence overflow");
         self.enqueue(Request::Event(
@@ -513,6 +531,7 @@ impl Runtime {
             body,
             is_request,
             headers,
+            caller,
             native,
         ))?;
         self.sequence = sequence;

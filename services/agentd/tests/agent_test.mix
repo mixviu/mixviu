@@ -155,6 +155,9 @@ end
 check("50 minted ids are valid and distinct", $distinct)
 check("session ids refuse dashes and capitals", not $a.valid_session_id("ab-cd") and not $a.valid_session_id("ABCD"))
 check("session ids fit mix-mcp's 4-12", not $a.valid_session_id("abc") and not $a.valid_session_id("abcdefghijklm"))
+check("local bridge retains its session", $a.sender_session({broker_origin:"local",from:"mcp-s-ab12-1234"}) == "ab12")
+check("mesh bridge name confers no session", $a.sender_session({broker_origin:"mesh",from:"mcp-s-ab12-1234",broker_service:"mcp-s-ab12-1234"}) == nil)
+check("unstamped bridge name confers no session", $a.sender_session({from:"mcp-s-ab12-1234"}) == nil)
 
 -- Frames.
 $init = json_parse(trim($a.initialize_frame(1)))
