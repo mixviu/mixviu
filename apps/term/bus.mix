@@ -61,7 +61,7 @@ fn dispatch_fields($s,$command,$a,$native,$numbers)
   $original=$a
   $a=$wire.materialise($a,$numbers)
   if $command=="term.type" and $a.instance!=nil and $a.instance!=$s.identity.instance then
-    return {state:$s,rc:10,body:json_encode({error_code:"INVALID_ARGUMENT",message:"instance "..to_string($a.instance).." is not this term process (instance="..to_string($s.identity.instance).."); re-read term.panes"})}
+    return {state:$s,rc:10,body:$wire.target_refusal("instance "..to_string($a.instance).." is not this term process (instance="..to_string($s.identity.instance)..")")}
   end
   -- Resolve before replay only for argument disagreement. Stale selectors are
   -- state outcomes and must replay the original result after a close.
@@ -70,7 +70,7 @@ fn dispatch_fields($s,$command,$a,$native,$numbers)
       $target=$model.resolve($s.layout,$a.pane,$a.tab)
     catch $message
       if starts_with($message,"invalid-argument:") then
-        return {state:$s,rc:10,body:if $command=="term.type" then json_encode({error_code:"INVALID_ARGUMENT",message:slice($message,18)}) else $message end}
+        return {state:$s,rc:10,body:if $command=="term.type" then $wire.target_refusal(slice($message,18)) else $message end}
       end
     end
   end
