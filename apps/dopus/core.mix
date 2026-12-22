@@ -271,6 +271,46 @@ fn dp_select_key($pane,$key,$ctrl,$shift)
   else raise("INVALID_ARGUMENT","Not a selection key") end
   return dp_pick($pane,$paths[$index],$ctrl,$shift)
 end
+fn dp_glob_matches($name,$pattern)
+  $name=chars($name)
+  $i=0;$j=0;$star=-1;$suffix=0
+  while $i<len($name)
+    if $pattern[$j]=="*" then
+      $star=$j;$suffix=$i;$j=$j+1
+    elif $pattern[$j]=="?" or $pattern[$j]==$name[$i] then
+      $i=$i+1;$j=$j+1
+    elif $star>=0 then
+      -- Try consuming one more character with the last star.
+      $suffix=$suffix+1;$i=$suffix;$j=$star+1
+    else return false end
+  end
+  while $pattern[$j]=="*" $j=$j+1 end
+  return $j==len($pattern)
+end
+fn dp_select($pane,$names,$glob,$extend)
+  $requested={}
+  for $name in $names $requested[$name]=false end
+  $pattern=if $glob==nil then [] else chars($glob) end
+  $selected={}
+  if $extend then for $path in $pane.selected_paths $selected[$path]=true end end
+  $paths=[];$last=nil
+  for $row in $pane.entries
+    $by_path=has_key($requested,$row.path)
+    $by_name=$row.depth==0 and has_key($requested,$row.name)
+    if $by_path then $requested[$row.path]=true end
+    if $by_name then $requested[$row.name]=true end
+    if $by_path or $by_name or ($glob!=nil and $row.depth==0 and dp_glob_matches($row.name,$pattern)) then
+      $last=$row.path
+      $selected[$last]=true
+    end
+    if $selected[$row.path] ?? false then push($paths,$row.path) end
+  end
+  $missing=filter($names,fn($n)=not $requested[$n])
+  if $glob!=nil and $last==nil then return {missing:[$glob]} end
+  if len($missing)>0 then return {missing:unique($missing)} end
+  $pane.selected=$last;$pane.anchor=$last;$pane.selected_paths=unique($paths)
+  return {pane:$pane}
+end
 fn dp_expand($pane,$path)
   $row=filter($pane.entries,fn($r)=$r.path==$path and $r.dir)
   if len($row)!=1 then raise("NOT_FOUND","Folder row is not in the current tree") end

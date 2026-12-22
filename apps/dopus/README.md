@@ -54,6 +54,21 @@ toggles. `dopus.open` with a pane target changes its location and preserves
 the active pane.
 Pane actions set the active pane but do not move keyboard focus out of a focused widget.
 
+To copy `harbour.jpg` from the left pane into the right pane, send these
+Bus requests to Dopus:
+
+```text
+dopus.select {"pane":"left","names":["harbour.jpg"]}
+dopus.execute {"id":"file.copy-other-pane","params":{"pane":"left"}}
+```
+
+The selection reply is `{"pane":0,"count":1,"selected":["/home/user/Pictures/harbour.jpg"]}`
+if the left pane lists `/home/user/Pictures`. The reply uses the same
+zero-based pane index as `dopus.state`. With no `pane`, selection targets
+the active pane. Set `extend:true` to add to the existing selection.
+You can use `glob:"*.jpg"` in place of `names` to select matching names
+in the pane's folder. A `NOT_FOUND` reply leaves the selection intact.
+
 The selection line uses listing metadata; directories and symlinks contribute
 no known bytes to multi-select totals. Completed notices clear on selection,
 active-pane change or navigation, together with `dialog_status`. Busy notices

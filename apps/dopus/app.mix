@@ -85,8 +85,20 @@ on dopus.initialise
   dp_start($event.args)
   reply(0,json_encode({ready:true}))
 end
+fn dp_validate_select($a)
+  if type($a)!="map" then raise("INVALID_ARGUMENT","body must be an object") end
+  for $key in keys($a)
+    if not contains(["names","glob","pane","extend"],$key) then raise("INVALID_ARGUMENT","Unknown field: "..$key) end
+  end
+  if has_key($a,"names")==has_key($a,"glob") then raise("INVALID_ARGUMENT","Supply exactly one of names or glob") end
+  if has_key($a,"names") and (type($a.names)!="list" or len($a.names)==0 or any($a.names,fn($n)=type($n)!="string")) then raise("INVALID_ARGUMENT","names must be a non-empty list of strings") end
+  if has_key($a,"glob") and (type($a.glob)!="string" or $a.glob=="") then raise("INVALID_ARGUMENT","glob must be a non-empty string") end
+  if $a.glob!=nil and len($a.glob)>256 then raise("INVALID_ARGUMENT","glob must be at most 256 characters") end
+  if has_key($a,"pane") and not contains(["left","right","active",0,1],$a.pane) then raise("INVALID_ARGUMENT","pane must be left, right, active, 0 or 1") end
+  if has_key($a,"extend") and type($a.extend)!="bool" then raise("INVALID_ARGUMENT","extend must be boolean") end
+end
 fn dp_request($request)
-  if starts_with(($request.args ?? {}).id ?? "","theme.mode-") and $request.args.id!="theme.mode-toggle" then $request.args.id="view.mode."..slice($request.args.id,len("theme.mode-")) end
+  if $request.command!="dopus.select" and starts_with(($request.args ?? {}).id ?? "","theme.mode-") and $request.args.id!="theme.mode-toggle" then $request.args.id="view.mode."..slice($request.args.id,len("theme.mode-")) end
   global $state, $row_cache, $contract
   if $state==nil then reply(10,json_encode({error_code:"NOT_READY"}))
   else
@@ -119,6 +131,10 @@ fn dp_request($request)
           $candidate.active=$active
         end
         $candidate.reply={accepted:len($paths),opened:len($paths)>0}
+      elif $name=="dopus.select" then
+        dp_validate_select($a)
+        $candidate=$app.dp_action($candidate,$contract,"selection.first",{pane:$a.pane},{names:$a.names ?? [],glob:$a.glob,extend:$a.extend ?? false})
+        if $candidate.reply.error_code!=nil then reply(10,json_encode($candidate.reply));return end
       elif $name=="dopus.theme.set" then
         if $candidate.headless ?? false then raise("HEADLESS","theme selection needs the windowed app (headless paints nothing)") end
         $invalid=nil
@@ -365,6 +381,9 @@ on viu.keymap.changed
 end
 on dopus.open
   dp_request({command:"dopus.open",args:$event.args})
+end
+on dopus.select
+  dp_request({command:"dopus.select",args:$event.args})
 end
 on dopus.theme.set
   dp_request({command:"dopus.theme.set",args:$event.args})

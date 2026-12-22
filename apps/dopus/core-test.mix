@@ -83,6 +83,22 @@ $before=$p
 dptest_assert(dptest_refuses(fn()=$dp.dp_pick($p,"missing",false,false)),"missing row refuses")
 dptest_assert(deep_eq($p,$before),"refused selection leaves input state intact")
 push($checks,"tree-selection")
+$first=$base.."/left/first.txt";$second=$base.."/left/second.txt";$inside=$base.."/left/Folder/inside.txt"
+$named=$dp.dp_select($p,["second.txt","first.txt",$first],nil,false).pane
+dptest_assert(deep_eq($named.selected_paths,[$first,$second]) and $named.selected==$second and $named.anchor==$second,"names replace in listing order with the last match focused and anchored")
+$extended=$dp.dp_select($named,[$inside,"first.txt"],nil,true).pane
+dptest_assert(deep_eq($extended.selected_paths,[$inside,$first,$second]) and $extended.selected==$first and $extended.anchor==$first,"extend adds an exact expanded path without duplicates")
+$pattern=$dp.dp_select($p,[],"*.t?t",false).pane
+dptest_assert(deep_eq($pattern.selected_paths,[$first,$second]),"glob matches root names only")
+$before_named=$named
+$miss=$dp.dp_select($named,["link","missing","inside.txt",".hidden"],nil,true)
+dptest_assert(deep_eq($miss,{missing:["missing","inside.txt",".hidden"]}) and deep_eq($named,$before_named),"missing name, hidden row or plain name of nested row refuses the entire request")
+dptest_assert(deep_eq($dp.dp_select($named,[],"*.TXT",false),{missing:["*.TXT"]}),"glob with no case-sensitive match refuses")
+$shown=$dp.dp_pane({path:$p.path,show_hidden:true})
+dptest_assert($dp.dp_select($shown,[], ".hid*",false).pane.selected==$p.path.."/.hidden","hidden row matches when shown")
+dptest_assert($dp.dp_glob_matches("[a].+1",chars("[a].+?")) and not $dp.dp_glob_matches("[a]x+1",chars("[a].+?")) and not $dp.dp_glob_matches("a.+1",chars("[a].+?")) and not $dp.dp_glob_matches("[a].-1",chars("[a].+?")),"bracket, dot and plus are literal")
+dptest_assert(not $dp.dp_glob_matches(repeat("a",255),chars("*a*a*a*a*b")),"star-heavy glob refuses a 255-character mismatch")
+push($checks,"selection-by-name-and-glob")
 $refreshed=$dp.dp_refresh($p)
 dptest_assert(deep_eq($refreshed.selected_paths,$p.selected_paths),"projection refresh preserves current selection")
 $relisted=$dp.dp_relist($p)

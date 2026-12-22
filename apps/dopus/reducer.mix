@@ -235,7 +235,7 @@ fn dp_legacy_dialog($s,$contract,$a)
   end
   return $s
 end
-fn dp_action($s,$contract,$id,$params)
+fn dp_action($s,$contract,$id,$params,$selection=nil)
   if type($params)!="map" then raise("INVALID_ARGUMENT","Action params must be a map") end
   for $key in keys($params)
     if not (contains(["pane","ctrl","shift"],$key) or ($key=="path" and contains(["place.open","nav.go"],$id)) or ($key=="name" and contains(["file.new-folder","file.rename"],$id)) or ($key=="from" and $id=="file.rename") or ($key=="confirm" and $id=="file.delete")) then raise("INVALID_ARGUMENT","Unknown action parameter: "..$key) end
@@ -288,6 +288,7 @@ fn dp_action($s,$contract,$id,$params)
   elif starts_with($id,"view.sort-") then
     $key=slice($id,len("view.sort-"));$p.ascending=if $p.sort==$key then not $p.ascending else true end;$p.sort=$key;$s.panes[$i]=$dp.dp_refresh($p)
   elif starts_with($id,"selection.") then
+    if $selection!=nil then return dp_select($s,$i,$selection) end
     $keys={next:"ArrowDown",previous:"ArrowUp",first:"Home",last:"End"}
     $s.panes[$i]=$dp.dp_select_key($p,$keys[slice($id,10)],$params.ctrl ?? false,$params.shift ?? false)
   elif $id=="file.new-folder" then
@@ -337,6 +338,25 @@ fn dp_action($s,$contract,$id,$params)
     $s.form.live=true;$s.form.choice_layout="list";$s.form.choices=dp_search_choices($s,$contract)
   elif $id=="app.quit" then $s=dp_persist($s)
   else raise("UNKNOWN_ACTION",$id) end
+  return $s
+end
+fn dp_select($s,$i,$selection)
+  $p=$s.panes[$i]
+  $result=$dp.dp_select($p,$selection.names,$selection.glob,$selection.extend)
+  if $result.missing!=nil then
+    $message=if $selection.glob!=nil then "No listed name matches " else "Rows missing from the listing: " end
+    $message=$message..join(map($result.missing,fn($n)=json_encode($n)),", ")
+    $hint={command:"dopus.state",body:{},reason:"Check the target pane's folder, then use a displayed name or an absolute path to an expanded row."}
+    if not $p.show_hidden and any($result.missing,fn($name)=starts_with($name,".")) then
+      $message=$message..". Hidden files are off."
+      $hint={command:"dopus.execute",body:{id:"view.toggle-hidden",params:{pane:$i}},reason:"Show hidden files in the target pane, then retry. Toggling hidden files clears that pane's selection and collapses its expanded folders."}
+    end
+    $s.reply={error_code:"NOT_FOUND",message:$message,hint:$hint}
+    return $s
+  end
+  $s.panes[$i]=$result.pane
+  $paths=$result.pane.selected_paths
+  $s.reply={pane:$i,count:len($paths),selected:$paths}
   return $s
 end
 fn dp_intent($s,$contract,$a)
