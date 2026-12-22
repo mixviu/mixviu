@@ -620,8 +620,10 @@ fn dock_resize_native_events_and_admission_share_the_declared_fraction_bounds() 
 
 #[test]
 fn a_resized_pane_reports_its_size_once() {
-    let side = |panel: bool| json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.2,"resizable":true,"panel":panel,"min_fraction":0.1,"max_fraction":0.3},"body":{"edge":"fill","panel":panel}}},"side":{"widget":"text","text":"Side"},"body":{"widget":"text","text":"Body"}});
-    let panes = json!({"root":{"widget":"panes","on_change":"layout.change","children":["a","b","c"],"left_fraction":0.2,"right_fraction":0.4},"a":{"widget":"text","text":"A"},"b":{"widget":"text","text":"B"},"c":{"widget":"text","text":"C"}});
+    // An egui panel shrinks to its contents, so the resized one holds a dock,
+    // which fills its width.
+    let side = |panel: bool| json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.2,"resizable":true,"panel":panel,"min_fraction":0.1,"max_fraction":0.3},"body":{"edge":"fill","panel":panel}}},"side":{"widget":"dock","children":["label"],"placements":{"label":{"edge":"fill"}}},"label":{"widget":"text","text":"Label"},"body":{"widget":"text","text":"Body"}});
+    let panes = json!({"root":{"widget":"panes","on_change":"layout.change","children":["a","b","c"],"left_fraction":0.2,"right_fraction":0.4},"a":{"widget":"dock","children":["label"],"placements":{"label":{"edge":"fill"}}},"label":{"widget":"text","text":"Label"},"b":{"widget":"text","text":"B"},"c":{"widget":"text","text":"C"}});
     for (name, source, field) in [
         ("edge", side(false), "fraction"),
         ("panel", side(true), "fraction"),
