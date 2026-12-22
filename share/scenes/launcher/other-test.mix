@@ -31,13 +31,21 @@ $calls.rows=[]
 ui_row_action({args:{item:{id:"other:firefox"}}})
 check(any($calls.rows,fn($c)=$c.command=="releases.install" and $c.args.app=="firefox"),"Other click installs in place")
 check(any($calls.rows,fn($c)=$c.command=="apps.launch" and $c.args.id=="firefox"),"Other install opens Firefox")
+check($calls.rows[len($calls.rows)-1].command=="scenes.close","Other install and launch closes the panel last")
 $calls.rows=[]
 ui_launcher_launch({args:{id:"firefox"}})
 check($calls.rows[0].command=="releases.install" and any($calls.rows,fn($c)=$c.command=="apps.launch"),"missing pin installs then launches")
+check($calls.rows[len($calls.rows)-1].command=="scenes.close","launcher.launch closes the panel after an install")
+$calls.rows=[]
+$calls.launch_fail=true
+ui_launcher_launch({args:{id:"firefox"}})
+check(not $calls.last.ok and not any($calls.rows,fn($c)=$c.command=="scenes.close"),"an app that cannot start leaves the panel open")
+check(contains(model().status,"could not start: fixture launch failure"),"the open panel says why the app did not start")
+$calls.launch_fail=false
 $calls.rows=[]
 $calls.release_rc=1
 ui_launcher_launch({args:{id:"firefox"}})
-check(not any($calls.rows,fn($c)=$c.command=="apps.launch"),"failed install never launches")
+check(not any($calls.rows,fn($c)=$c.command=="apps.launch" or $c.command=="scenes.close"),"failed install never launches or closes the panel")
 $calls.release_rc=0
 $calls.rows=[]
 ui_details({args:{item:{id:"other:thunderbird"}}})
