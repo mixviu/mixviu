@@ -879,6 +879,14 @@ pub fn admit_canvas(current: &Value, action: &str, payload: &Value) -> Result<()
 }
 
 pub fn validate_fill(value: &Value) -> Result<(), String> {
+    if !value["video"].is_null()
+        && (value["retained"] != true
+            || value["video"].as_str().is_none_or(|path| {
+                path.len() > 4096 || path.contains('\0') || !std::path::Path::new(path).is_absolute()
+            }))
+    {
+        return Err("video wallpaper requires a retained fill and an absolute path".into());
+    }
     let design = matches!(
         value["colour"].as_str(),
         Some("design.canvas" | "design.dock" | "design.base")

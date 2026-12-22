@@ -4,8 +4,9 @@ use egui::{Color32, ColorImage, ImageData};
 use media_av1::{DecodedFrame, Decoder, Error};
 use media_webm::Reader;
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
     io::BufReader,
+    os::unix::fs::OpenOptionsExt,
     sync::{Arc, Condvar, Mutex, Weak},
     time::{Duration, Instant},
 };
@@ -155,7 +156,14 @@ pub struct DecodeStats {
 
 impl Clip {
     pub fn open(path: &str) -> Result<Self, Error> {
-        let file = File::open(path).map_err(|e| Error(e.to_string()))?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|e| Error(e.to_string()))?;
+        if !file.metadata().map_err(|e| Error(e.to_string()))?.is_file() {
+            return Err(Error("video wallpaper must be a regular file".into()));
+        }
         let reader = Reader::open(BufReader::new(file)).map_err(|e| Error(e.to_string()))?;
         let metadata = reader.metadata().map_err(|e| Error(e.to_string()))?;
         let track = metadata.tracks.iter().find(|t| t.codec == "V_AV1")

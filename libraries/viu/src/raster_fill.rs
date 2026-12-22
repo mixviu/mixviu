@@ -106,7 +106,7 @@ fn paint(ui: &Ui, slot: &Slot, rect: Rect, alpha: f32) {
     );
 }
 impl Fill {
-    fn video(&mut self, ui: &Ui, path: Option<&str>, rect: Rect, fit: Fit) -> Result<bool, String> {
+    fn video(&mut self, ui: &Ui, path: Option<&str>, rect: Rect, fit: Fit, colour: Color32) -> Result<bool, String> {
         let Some(path) = path else {
             self.video = None;
             return Ok(false);
@@ -151,6 +151,7 @@ impl Fill {
             rect.min + vec2(p.max[0], p.max[1]),
         );
         let uv = Rect::from_min_max(pos2(p.uv.min[0], p.uv.min[1]), pos2(p.uv.max[0], p.uv.max[1]));
+        ui.painter().rect_filled(rect, 0.0, colour);
         ui.painter().image(video.texture.as_ref().unwrap().1.id(), dest, uv, Color32::WHITE);
         Ok(true)
     }
@@ -237,7 +238,16 @@ impl Fill {
             slot.base = colour;
             slot.fit = fit;
         }
-        let shows = if let Some(slot) = &self.current {
+        let has_video = match self.video(ui, value["video"].as_str(), rect, fit, colour) {
+            Ok(ready) => ready,
+            Err(message) => {
+                error = Some(message);
+                false
+            }
+        };
+        let shows = if has_video {
+            "video"
+        } else if let Some(slot) = &self.current {
             if let Some(previous) = self.previous.as_ref().filter(|_| progress < 1.0) {
                 ui.painter().rect_filled(rect, 0.0, previous.base);
                 paint(ui, previous, rect, 1.0);
@@ -268,14 +278,6 @@ impl Fill {
                 "theme"
             } else {
                 "colour"
-            }
-        };
-        let shows = match self.video(ui, value["video"].as_str(), rect, fit) {
-            Ok(true) => "video",
-            Ok(false) => shows,
-            Err(message) => {
-                error = Some(message);
-                shows
             }
         };
         self.status =

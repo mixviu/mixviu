@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run on a CBC checkout. The directory is caller-owned and outside the repo.
+$dir = args()[0]
+if $dir == nil or not starts_with($dir, "/") then raise("USAGE", "supply an absolute lab directory") end
+fn command($argv)
+  print(run_argv_must($argv, {timeout: 3600, stdout:"inherit", stderr:"inherit"}))
+end
+mkdir($dir)
+$welcome = path_join($dir, "welcome.webm")
+$busy = path_join($dir, "busy.webm")
+$url = "https://github.com/mixviu/mixart/releases/download/welcome-ailien-alpha2-2026-12-22/welcome-ailien.webm"
+if not is_file($welcome) then command(["curl", "-fsSL", "--retry", "2", "-o", $welcome, $url]) end
+$sha = hash_file($welcome, "sha256")
+print({welcome:$welcome, sha256:$sha})
+if $sha != "65447cf84516973804521e5d881d4787255a6f44383b71c751748983be7916d3" then
+  raise("FIXTURE", "welcome SHA-256 mismatch")
+end
+$profile = "release-fast"
+$meta = json_parse(run_argv_must(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
+command(["cargo", "build", "--locked", "--profile", $profile, "-p", "lib-viu", "--example", "wallpaper_video_lab"])
+$built = path_join($meta.target_directory, $profile)
+$exe = path_join($built, "examples/wallpaper_video_lab")
+if not is_file($busy) then
+  command(["cargo", "build", "--locked", "--profile", $profile, "-p", "av"])
+  $av = path_join($built, "av")
+  command([$exe, "fixture", path_join($dir, "frames")])
+  $timeline = path_join($dir, "busy.json")
+  write_file($timeline, json_encode({version:1,duration_s:2,
+    video:{width:3840,height:2160,fps:30,segments:[{frames:"frames",at_s:0,duration_s:2}],crossfades:[]},
+    audio:{sample_rate:48000,channels:2,sources:[],master:{integrated_lufs:-14,true_peak_dbtp:-1}},
+    encode:{speed:10,qp:100,tile_cols:2,tile_rows:1,threads:6,chunks:1,keyint_s:1}}))
+  command([$av, "render", $timeline, "--out", $busy])
+  command([$av, "frame", $welcome, path_join($dir, "welcome.png"), "--at", "0"])
+  command([$av, "frame", $busy, path_join($dir, "busy.png"), "--at", "0"])
+end
+print({busy:$busy, sha256:hash_file($busy, "sha256")})
+command(["lscpu"])
+for $path in [$welcome, $busy]
+  for $mode in ["still", "decode", "all", "changed", "small"]
+    print({path:$path, mode:$mode})
+    command(["/usr/bin/time", "-f", "user_s=%U sys_s=%S elapsed_s=%e peak_rss_kib=%M", $exe, $mode, $path])
+  end
+end
