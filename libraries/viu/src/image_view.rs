@@ -33,6 +33,7 @@ struct Slot {
     texture: Option<TextureHandle>,
     texture_options: egui::TextureOptions,
     answered: bool,
+    error: Option<String>,
     pixels: Option<std::sync::Arc<crate::raster::Pixels>>,
     _lease: Option<crate::raster::TextureLease>,
     frame: usize,
@@ -43,7 +44,7 @@ struct Slot {
 pub(crate) struct Images {
     fills: BTreeMap<String, crate::raster_fill::Fill>,
     rasters: Option<crate::raster::Rasters>,
-    decoder: crate::thumbnail::Decoder<Key>,
+    decoder: crate::thumbnail::Decoder<Key, Result<Option<egui::ColorImage>, String>>,
     slots: BTreeMap<String, Slot>,
     visible: BTreeSet<String>,
     capacity: usize,
@@ -53,7 +54,9 @@ impl Default for Images {
         Self {
             fills: BTreeMap::new(),
             rasters: None,
-            decoder: crate::thumbnail::Decoder::new("viu-preview-decode"),
+            decoder: crate::thumbnail::Decoder::with_decoder("viu-preview-decode", |path| {
+                Ok(crate::thumbnail::decode(path))
+            }),
             slots: BTreeMap::new(),
             visible: BTreeSet::new(),
             capacity: 16,
@@ -70,12 +73,12 @@ impl Images {
     pub fn document() -> Self {
         Self {
             decoder: crate::thumbnail::Decoder::with_decoder("viu-document-decode", |path| {
-                let document = crate::annotation::document::Document::open(path).ok()?;
+                let document = crate::annotation::document::Document::open(path)?;
                 let (w, h) = document.dimensions();
-                Some(egui::ColorImage::from_rgba_unmultiplied(
+                Ok(Some(egui::ColorImage::from_rgba_unmultiplied(
                     [w as usize, h as usize],
                     document.original().as_raw(),
-                ))
+                )))
             }),
             ..Self::default()
         }
@@ -86,7 +89,7 @@ impl Images {
     pub fn media() -> Self {
         Self {
             decoder: crate::thumbnail::Decoder::with_decoder("viu-media-decode", |path| {
-                crate::media_preview::decode(path, "image/png").ok()
+                crate::media_preview::decode(path, "image/png").map(Some)
             }),
             capacity: 1024,
             ..Self::default()
@@ -95,7 +98,9 @@ impl Images {
 
     pub fn surface() -> Self {
         Self {
-            decoder: crate::thumbnail::Decoder::with_decoder("viu-surface-decode", decode_surface),
+            decoder: crate::thumbnail::Decoder::with_decoder("viu-surface-decode", |path| {
+                decode_surface(path).map(Some)
+            }),
             ..Self::default()
         }
     }
@@ -430,6 +435,7 @@ impl Images {
                                 texture: None,
                                 texture_options: egui::TextureOptions::LINEAR,
                                 answered: true,
+                                error: None,
                                 pixels: Some(pixels),
                                 _lease: Some(lease),
                                 frame: 0,
@@ -454,6 +460,7 @@ impl Images {
                         texture: None,
                         texture_options: egui::TextureOptions::LINEAR,
                         answered: !accepted && value["natural"] != true,
+                        error: None,
                         pixels: None,
                         _lease: None,
                         frame: 0,
@@ -474,13 +481,19 @@ impl Images {
         for ((id, path), image) in self.decoder.drain() {
             if let Some(slot) = self.slots.get_mut(&id).filter(|s| s.path == path) {
                 slot.answered = true;
-                slot.texture = image.map(|image| {
-                    ui.ctx().load_texture(
-                        format!("preview:{id}:{path}"),
-                        image,
-                        egui::TextureOptions::LINEAR,
-                    )
-                });
+                match image {
+                    Ok(image) => {
+                        slot.error = None;
+                        slot.texture = image.map(|image| {
+                            ui.ctx().load_texture(
+                                format!("preview:{id}:{path}"),
+                                image,
+                                egui::TextureOptions::LINEAR,
+                            )
+                        });
+                    }
+                    Err(error) => slot.error = Some(error),
+                }
             }
         }
         let ppp = ui.ctx().pixels_per_point();
@@ -703,6 +716,9 @@ impl Images {
             })
             .response
         } else {
+            if let Some(error) = self.slots.get(id).and_then(|s| s.error.as_deref()) {
+                return ui.put(rect, egui::Label::new(error).wrap());
+            }
             if value["canvas"] == true {
                 return ui.allocate_rect(rect, egui::Sense::hover());
             }
@@ -899,43 +915,38 @@ pub fn validate_fill(value: &Value) -> Result<(), String> {
     }
     validate(value)
 }
-pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage> {
-    let bytes = thumbs::cache::read_regular(path, 32 * 1024 * 1024).ok()?;
-    if crate::svg_image::looks_like(&bytes) {
-        let svg = crate::svg_image::Svg::parse(&bytes).ok()?;
-        let rgba = svg.render(svg.size).ok()?;
-        return Some(egui::ColorImage::from_rgba_unmultiplied(
-            [svg.size[0] as usize, svg.size[1] as usize],
-            rgba.as_raw(),
-        ));
-    }
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    if !matches!(
-        reader.format(),
-        Some(
-            image::ImageFormat::Png
-                | image::ImageFormat::Jpeg
-                | image::ImageFormat::WebP
-                | image::ImageFormat::Gif
-        )
-    ) {
-        return None;
-    }
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    reader.limits(limits);
-    let image = crate::raster_decode::decode_upright(reader).ok()?.upright();
-    if u64::from(image.width()) * u64::from(image.height()) > 16_777_216 {
-        return None;
-    }
-    let image = image.to_rgba8();
-    Some(egui::ColorImage::from_rgba_unmultiplied(
-        [image.width() as usize, image.height() as usize],
-        image.as_raw(),
+pub(crate) fn decode_surface(path: &std::path::Path) -> Result<egui::ColorImage, String> {
+    use crate::raster_decode::{decode_avif, decode_bounded_upright, raster_format};
+    use image::ImageFormat;
+
+    const MAX_PIXELS: u64 = 16_777_216;
+    let bytes = thumbs::cache::read_regular(path, 32 * 1024 * 1024).map_err(|e| e.to_string())?;
+    let rgba = if crate::svg_image::looks_like(&bytes) {
+        // SVG has its own 8 Mi-pixel cap, checked before rendering.
+        let svg = crate::svg_image::Svg::parse(&bytes)?;
+        svg.render(svg.size)?
+    } else {
+        match raster_format(&bytes, Some(path)) {
+            Some(ImageFormat::Avif) => decode_avif(&bytes, MAX_PIXELS, Some(path))?,
+            Some(
+                format @ (ImageFormat::Png
+                | ImageFormat::Jpeg
+                | ImageFormat::WebP
+                | ImageFormat::Gif),
+            ) => {
+                let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(8192);
+                limits.max_image_height = Some(8192);
+                limits.max_alloc = Some(128 * 1024 * 1024);
+                decode_bounded_upright(reader, limits, MAX_PIXELS)?.into_rgba8()
+            }
+            _ => return Err("unsupported image format".into()),
+        }
+    };
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
     ))
 }
 
@@ -1017,6 +1028,36 @@ pub(crate) fn decode_document(path: &std::path::Path) -> Option<egui::ColorImage
 #[cfg(test)]
 mod retained_tests {
     use super::*;
+
+    #[test]
+    fn successful_surface_retry_clears_previous_decode_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retry.png");
+        std::fs::write(&path, b"broken").unwrap();
+        let mut images = Images::surface();
+        let ctx = egui::Context::default();
+        let value = serde_json::json!({"phase": "ready", "path": path});
+        let draw_until = |images: &mut Images, ready: fn(&Slot) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                ctx.run_ui(Default::default(), |ui| {
+                    images.draw(ui, "retry", &value);
+                })
+                .drop_without_applying_deltas();
+                if ready(&images.slots["retry"]) {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        draw_until(&mut images, |slot| slot.error.is_some());
+        std::fs::write(&path, thumbs::png::blank()).unwrap();
+        let key = ("retry".into(), path.to_str().unwrap().to_owned());
+        assert!(images.decoder.ask(&key, &path, &ctx));
+        draw_until(&mut images, |slot| slot.texture.is_some());
+        assert!(images.slots["retry"].error.is_none());
+    }
 
     #[test]
     fn checkerboard_texture_changes_sampling_at_one_physical_pixel() {

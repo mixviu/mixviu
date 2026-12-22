@@ -5,13 +5,14 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["decode-asm"]
+default = ["decode-asm", "encode"]
+encode = ["dep:media-frame", "dep:rav1e"]
 decode-asm = ["rav1d/asm"]
-asm = ["rav1e/asm", "decode-asm"]
+asm = ["encode", "rav1e/asm", "decode-asm"]
 
 [dependencies]
-media-frame = { path = "../frame" }
-rav1e = { version = "=0.8.1", default-features = false, features = ["threading"] }
+media-frame = { path = "../frame", optional = true }
+rav1e = { version = "=0.8.1", optional = true, default-features = false, features = ["threading"] }
 rav1d = { version = "=1.1.1", git = "https://github.com/memorysafety/rav1d", rev = "2e7216c20ac2a75de204d6c8d7268b75a45959b4", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 libc = "0.2"
 
@@ -25,3 +26,16 @@ tempfile.workspace = true
 [[example]]
 name = "av1enc"
 test = true
+required-features = ["encode"]
+
+[[example]]
+name = "first_numbers"
+required-features = ["encode"]
+
+[[test]]
+name = "decode"
+required-features = ["encode"]
+
+[[test]]
+name = "webm"
+required-features = ["encode"]

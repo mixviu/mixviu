@@ -311,6 +311,8 @@ impl Rasters {
                     let text = svg.as_ref().is_some_and(|s| s.text);
                     let format = if svg.is_some() {
                         "SVG".to_owned()
+                    } else if raster_decode::is_avif(&bytes, Path::new(value)) {
+                        "AVIF".to_owned()
                     } else {
                         format!(
                             "{:?}",

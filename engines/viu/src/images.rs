@@ -520,7 +520,7 @@ fn raster_with_cache(path: &Path, cache: &Mutex<RasterCache>) -> Option<Raster> 
     {
         return Some(handle.clone());
     }
-    let pixels = image::open(path).ok()?.into_rgba8();
+    let pixels = viu::raster_decode::open_raster(path, viu::raster_decode::MAX_PIXELS).ok()?;
     let handle = Raster::from_rgba(
         pixels.width() as usize,
         pixels.height() as usize,

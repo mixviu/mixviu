@@ -5310,6 +5310,7 @@ dependencies = [
  "libc",
  "macros",
  "maildoc",
+ "media-av1",
  "media-vfl",
  "mimedb",
  "model",

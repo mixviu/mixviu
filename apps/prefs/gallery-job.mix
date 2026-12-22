@@ -32,7 +32,7 @@ on job.run
               $file=starts_with($real,$canonical.."/") and viu_files("stat",{path:$real}).is_file
             catch $message $file=false end
           end
-          if $file and contains(["png","jpg","jpeg","webp"],lower(split($entry.name,".")[len(split($entry.name,"."))-1])) then
+          if $file and contains(["png","jpg","jpeg","webp","avif"],lower(split($entry.name,".")[len(split($entry.name,"."))-1])) then
             push($images,$entry.path)
             if len($images)==500 then $truncated=true;break end
           end

@@ -73,7 +73,7 @@ foreign: {
       exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
     "mailcraft-tnef": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
       exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
-    "rav1d": {kind: "asm", via: "nasm", exit: "asm feature off (pure-Rust fallback)", only: ["media-av1", "av"], by: "Mark", on: "2026-11-14"},
+    "rav1d": {kind: "asm", via: "nasm", exit: "asm feature off (pure-Rust fallback)", only: ["media-av1", "av", "lib-viu", "viu"], by: "Mark", on: "2026-12-22", reason: "2026-12-22-welcome-wallpaper-default.md admits pure-Rust AVIF decoding in viu"},
     "rav1e": {kind: "asm", via: "nasm", exit: "asm feature off (pure-Rust fallback)", only: ["media-av1", "av"], by: "Mark", on: "2026-11-14"},
     "craft-video": {kind: "rust", via: "av H.264 decoder, H.264 and VP8 encoders", exit: "replace with an in-tree implementation or retire MP4 support", only: ["av"], by: "Mark", on: "2026-12-15"},
     "craft-media": {kind: "rust", via: "av ISO BMFF and Ogg muxers and demuxers", exit: "replace with in-tree implementations or retire the corresponding containers", only: ["av"], by: "Mark", on: "2026-12-15"},

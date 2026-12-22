@@ -289,7 +289,7 @@ sizing even when `row_fit` is true. Omit the key to retain fixed-height rows.
 The application SceneView accepts known `icon:` names, the bundled
 `brand:cyclops` SVG, and retained `raster:` handles supplied by its native
 raster store. Display dimensions are 1..16384 logical pixels. File paths are
-admitted by the owning app before painting: Deck confines PNG/JPEG files to
+admitted by the owning app before painting: Deck confines PNG/JPEG/AVIF files to
 the deck directory, decodes them under the existing raster budgets at open,
 and replaces paths with scoped handles. SceneView never opens authored paths
 on the render thread. `scene.validate {source, model?}` now performs the same

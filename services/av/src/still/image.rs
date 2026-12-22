@@ -67,60 +67,7 @@ impl SampleType {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cicp {
-    pub primaries: u16,
-    pub transfer: u16,
-    #[cfg(feature = "image-avif")]
-    pub matrix: u16,
-    pub full_range: bool,
-}
-
-impl Cicp {
-    fn primaries(self) -> u16 {
-        if self.primaries == 2 {
-            1
-        } else {
-            self.primaries
-        }
-    }
-
-    pub fn is_hdr(self) -> bool {
-        matches!(self.transfer, 16 | 18)
-    }
-
-    fn profile(self) -> Result<Profile> {
-        let transfer = if self.transfer == 2 {
-            13
-        } else {
-            self.transfer
-        };
-        rgb_profiles::profile(self.primaries(), transfer, self.is_hdr())
-    }
-
-    pub fn linear_rgb(self, rgb: [f32; 3]) -> [f32; 3] {
-        let white = craft_color::REFERENCE_WHITE_NITS as f32;
-        if self.transfer == 16 {
-            return rgb.map(|v| {
-                craft_color::pq_eotf(v.clamp(0.0, 1.0)) * (craft_color::PQ_PEAK_NITS as f32 / white)
-            });
-        }
-        let scene = rgb.map(|v| craft_color::hlg_inverse_oetf(v.clamp(0.0, 1.0)));
-        let [r, g, b] = luma_weights(self.primaries());
-        let gain = (r * scene[0] + g * scene[1] + b * scene[2])
-            .max(0.0)
-            .powf(0.2);
-        scene.map(|v| v * gain * (1000.0 / white))
-    }
-}
-
-pub fn luma_weights(primaries: u16) -> [f32; 3] {
-    match primaries {
-        1 | 2 => [0.2126, 0.7152, 0.0722],
-        12 => [0.2290, 0.6917, 0.0793],
-        _ => [0.2627, 0.6780, 0.0593],
-    }
-}
+pub use media_av1::avif::{Cicp, luma_weights};
 
 #[derive(Default)]
 pub struct Metadata {
@@ -269,7 +216,17 @@ impl Image {
         let profile = if let Some(icc) = &self.icc {
             Profile::parse(icc)?
         } else if let Some(cicp) = self.cicp.filter(|_| space == ColorSpace::Rgb) {
-            cicp.profile()?
+            let primaries = if cicp.primaries == 2 {
+                1
+            } else {
+                cicp.primaries
+            };
+            let transfer = if cicp.transfer == 2 {
+                13
+            } else {
+                cicp.transfer
+            };
+            rgb_profiles::profile(primaries, transfer, cicp.is_hdr())?
         } else {
             return Ok(self.to_rgba8());
         };

@@ -16,7 +16,8 @@ pub fn looks_like(bytes: &[u8]) -> bool {
 impl Svg {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let svg = svg_image::Svg::parse(bytes, svg_image::Text::Ignore, |bytes| {
-            crate::raster_decode::decode_original(bytes, "embedded SVG image").map(|_| ())
+            crate::raster_decode::decode_original_with_path(bytes, "embedded SVG image", None)
+                .map(|_| ())
         })?;
         let (width, height) = svg.size();
         let size = [width, height];
