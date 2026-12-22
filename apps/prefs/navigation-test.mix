@@ -34,14 +34,18 @@ for $contract in [json_parse(read_file(path_join($dir,"bus.json"))),json_parse(r
 end
 -- The app answers HELP and app.describe from bus.json; viu registers contract.json's rows on the Bus.
 $rows_by_name={}
-for $row in json_parse(read_file(path_join($dir,"contract.json"))).host.command_metadata
+$host=json_parse(read_file(path_join($dir,"contract.json"))).host
+for $row in $host.command_metadata
   $rows_by_name[$row.name]=$row
 end
 $bus_rows=json_parse(read_file(path_join($dir,"bus.json"))).commands
 for $row in $bus_rows
   if not deep_eq($rows_by_name[$row.name],$row) then raise("CONTRACT","contract.json and bus.json must describe "..$row.name.." alike") end
 end
-if len(keys($rows_by_name))!=len($bus_rows) then raise("CONTRACT","contract.json must not list a command bus.json leaves out") end
+if len($host.command_metadata)!=len($bus_rows) then raise("CONTRACT","contract.json must not list a command bus.json leaves out") end
+-- A registered command with no row is announced as "Mix bundle command". Only these may be.
+$plain=sort(filter($host.commands,fn($name)=not has_key($rows_by_name,$name)))
+if not deep_eq($plain,sort(["prefs.intent","prefs.registry.select","prefs.reset","viu.frame.close","viu.frame.intent"])) then raise("CONTRACT","Commands registered without a description: "..json_encode($plain)) end
 fn check_separators($rows)
   $previous=true
   for $row in $rows
