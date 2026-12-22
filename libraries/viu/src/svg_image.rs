@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Bounded, self-contained SVGs. No filesystem resolver or text/font feature.
-use resvg::usvg;
-pub const MAX_BYTES: usize = 1024 * 1024;
-pub const MAX_NODES: usize = 4096;
-pub const MAX_PIXELS: u64 = 8 * 1024 * 1024;
-pub const MAX_SIDE: u32 = 8192;
+pub use svg_image::{MAX_BYTES, MAX_NODES, MAX_PIXELS, MAX_SIDE};
 pub struct Svg {
-    tree: usvg::Tree,
+    svg: svg_image::Svg,
     pub text: bool,
     pub size: [u32; 2],
 }
@@ -17,163 +13,23 @@ pub fn looks_like(bytes: &[u8]) -> bool {
             .starts_with('<')
     })
 }
-fn references(s: &str) -> Result<(), String> {
-    // CSS escapes/imports are deliberately outside this bounded SVG profile.
-    if s.contains('\\') || s.to_ascii_lowercase().contains("@import") {
-        return Err("SVG external/CSS references are refused".into());
-    }
-    let lower = s.to_ascii_lowercase();
-    let mut rest = lower.as_str();
-    while let Some(i) = rest.find("url(") {
-        rest = &rest[i + 4..];
-        let end = rest.find(')').ok_or("SVG invalid URL")?;
-        if !rest[..end]
-            .trim()
-            .trim_matches(['\'', '"'])
-            .starts_with('#')
-        {
-            return Err("SVG external URL is refused".into());
-        }
-        rest = &rest[end + 1..];
-    }
-    Ok(())
-}
 impl Svg {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() > MAX_BYTES {
-            return Err("SVG input exceeds 1 MiB limit".into());
-        }
-        let source = std::str::from_utf8(bytes).map_err(|_| "SVG must be UTF-8")?;
-        let mut reader = quick_xml::Reader::from_str(source);
-        let mut count = 0;
-        let mut depth = 0usize;
-        let mut text = false;
-        loop {
-            use quick_xml::events::Event;
-            let event = reader.read_event().map_err(|e| format!("SVG XML: {e}"))?;
-            let empty = matches!(&event, Event::Empty(_));
-            match event {
-                Event::Start(e) | Event::Empty(e) => {
-                    count += 1;
-                    if count > MAX_NODES {
-                        return Err("SVG node limit exceeded".into());
-                    }
-                    let name = e.local_name();
-                    let name = name.as_ref();
-                    text |= name == b"text";
-                    // Avoid recursive use/marker expansion and expensive filter graphs.
-                    if matches!(
-                        name,
-                        b"use" | b"filter" | b"marker" | b"script" | b"foreignObject"
-                    ) {
-                        return Err("SVG use/filter/marker/script/foreignObject is outside the bounded profile".into());
-                    }
-                    for a in e.attributes() {
-                        let a = a.map_err(|e| e.to_string())?;
-                        let v = a
-                            .decoded_and_normalized_value(
-                                quick_xml::XmlVersion::Implicit1_0,
-                                reader.decoder(),
-                            )
-                            .map_err(|e| e.to_string())?;
-                        references(&v)?;
-                        if a.key.local_name().as_ref() == b"href"
-                            && !v.starts_with('#')
-                            && !v.starts_with("data:")
-                        {
-                            return Err("SVG external href is refused".into());
-                        }
-                    }
-                    if !empty {
-                        depth += 1;
-                    }
-                    if depth > 128 {
-                        return Err("SVG depth limit exceeded".into());
-                    }
-                    // Empty tags do not contribute to nesting (computed below from source events).
-                }
-                Event::End(_) => {
-                    depth = depth.saturating_sub(1);
-                }
-                Event::DocType(_) => return Err("SVG DTD/entities are refused".into()),
-                Event::Text(e) => references(
-                    &quick_xml::escape::unescape(&e.decode().map_err(|e| e.to_string())?)
-                        .map_err(|e| e.to_string())?,
-                )?,
-                Event::CData(e) => references(&e.decode().map_err(|e| e.to_string())?)?,
-                Event::Eof => break,
-                _ => {}
-            }
-        }
-        let mut options = usvg::Options::default();
-        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, AtomicU64, Ordering},
-        };
-        let rejected = Arc::new(AtomicBool::new(false));
-        let failed = rejected.clone();
-        let embedded_pixels = AtomicU64::new(0);
-        // Embedded raster images use our existing dimension/decoder limits;
-        // nested SVG documents are refused rather than escaping this parser budget.
-        options.image_href_resolver.resolve_data = Box::new(move |_, bytes, _| {
-            if failed.load(Ordering::Acquire) || looks_like(&bytes) {
-                return None;
-            }
-            let decoded = match crate::raster_decode::decode_original(&bytes, "embedded SVG image")
-            {
-                Ok(decoded) => decoded,
-                Err(_) => {
-                    failed.store(true, Ordering::Release);
-                    return None;
-                }
-            };
-            let pixels = u64::from(decoded.size[0]) * u64::from(decoded.size[1]);
-            if embedded_pixels
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                    n.checked_add(pixels).filter(|n| *n <= MAX_PIXELS)
-                })
-                .is_err()
-            {
-                failed.store(true, Ordering::Release);
-                return None;
-            }
-            match image::guess_format(&bytes).ok()? {
-                image::ImageFormat::Png => Some(usvg::ImageKind::PNG(bytes)),
-                image::ImageFormat::Jpeg => Some(usvg::ImageKind::JPEG(bytes)),
-                image::ImageFormat::Gif => Some(usvg::ImageKind::GIF(bytes)),
-                image::ImageFormat::WebP => Some(usvg::ImageKind::WEBP(bytes)),
-                _ => None,
-            }
-        });
-        let tree = usvg::Tree::from_str(source, &options).map_err(|e| format!("SVG: {e}"))?;
-        if rejected.load(Ordering::Acquire) {
-            return Err("SVG embedded image invalid or over pixel budget".into());
-        }
-        let size = tree.size().to_int_size();
-        let size = [size.width(), size.height()];
+        let svg = svg_image::Svg::parse(bytes, svg_image::Text::Ignore, |bytes| {
+            crate::raster_decode::decode_original(bytes, "embedded SVG image").map(|_| ())
+        })?;
+        let (width, height) = svg.size();
+        let size = [width, height];
         check(size)?;
-        Ok(Self { tree, text, size })
+        Ok(Self {
+            text: svg.has_text,
+            svg,
+            size,
+        })
     }
+
     pub fn render(&self, size: [u32; 2]) -> Result<image::RgbaImage, String> {
-        check(size)?;
-        let mut pixmap =
-            tiny_skia::Pixmap::new(size[0], size[1]).ok_or("SVG allocation refused")?;
-        let scale = tiny_skia::Transform::from_scale(
-            size[0] as f32 / self.tree.size().width(),
-            size[1] as f32 / self.tree.size().height(),
-        );
-        resvg::render(&self.tree, scale, &mut pixmap.as_mut());
-        // tiny-skia is premultiplied; image/raster textures use straight RGBA.
-        let mut data = pixmap.take();
-        for p in data.chunks_exact_mut(4) {
-            if p[3] > 0 {
-                for i in 0..3 {
-                    p[i] = ((u32::from(p[i]) * 255 + u32::from(p[3]) / 2) / u32::from(p[3]))
-                        .min(255) as u8;
-                }
-            }
-        }
+        let data = self.svg.render((size[0], size[1]))?;
         image::RgbaImage::from_raw(size[0], size[1], data).ok_or("SVG pixel shape".into())
     }
 }
@@ -197,13 +53,7 @@ pub fn fit_budget(size: [u32; 2]) -> [u32; 2] {
 }
 fn check(size: [u32; 2]) -> Result<(), String> {
     crate::raster_decode::check_dimensions(size[0], size[1])?;
-    if size[0] > MAX_SIDE || size[1] > MAX_SIDE {
-        return Err("SVG output side limit exceeded".into());
-    }
-    if u64::from(size[0]) * u64::from(size[1]) > MAX_PIXELS {
-        return Err("SVG output pixel limit exceeded".into());
-    }
-    Ok(())
+    svg_image::check_size((size[0], size[1]))
 }
 
 #[cfg(test)]

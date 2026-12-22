@@ -309,7 +309,10 @@ fn convert(args: &Args) -> Result<u8> {
             && max.is_none()
             && size.is_none()
         {
-            if format == Some(Format::Gif) && Format::from_path(input).is_none() {
+            if format == Some(Format::Gif)
+                && Format::from_path(input).is_none()
+                && !extension(input).eq_ignore_ascii_case("svg")
+            {
                 if args.has("--dry-run") {
                     return receipt(
                         json!({"published":false, "command":"gif", "input":input, "output":output}),
@@ -383,7 +386,13 @@ fn convert(args: &Args) -> Result<u8> {
                 ),
             );
         }
-        if Format::from_path(input).is_none() {
+        if extension(input).eq_ignore_ascii_case("svg") {
+            #[cfg(not(feature = "image-svg"))]
+            return hint::refuse(
+                "SVG input requires an av build with image-svg enabled",
+                "cargo build --release -p av --features image-svg".into(),
+            );
+        } else if Format::from_path(input).is_none() {
             return hint::refuse(
                 "av does not support this image input extension. Use ffmpeg first.",
                 hint::image(input, |png| args.convert_command(png, output, &[], None)),
@@ -399,11 +408,29 @@ fn convert(args: &Args) -> Result<u8> {
     let mut pending = Vec::new();
     for (input, output) in &jobs {
         let format = Format::from_path(output).expect("validated output format");
-        let source = Format::from_path(input).expect("validated input format");
-        let picture = still::decode(source, &still::read(input)?)?;
+        let source = Format::from_path(input);
+        let picture = if let Some(source) = source {
+            still::decode(source, &still::read(input)?)?
+        } else {
+            #[cfg(feature = "image-svg")]
+            {
+                let svg = av::svg::Svg::read(fs::File::open(input)?)?;
+                let (w, h) = svg.size();
+                let target = size
+                    .or_else(|| max.map(|cap| still::fit(w, h, cap)))
+                    .unwrap_or((w, h));
+                still::Picture {
+                    image: still::rgba(target.0, target.1, svg.render(target)?)?,
+                    depth: 8,
+                    frames: 1,
+                }
+            }
+            #[cfg(not(feature = "image-svg"))]
+            unreachable!("validated input format")
+        };
         if picture.frames > 1 {
             let path = output.with_extension("webm");
-            let command = if matches!(source, Format::Gif | Format::Webp) {
+            let command = if matches!(source, Some(Format::Gif | Format::Webp)) {
                 args.convert_command(
                     input,
                     &path,
