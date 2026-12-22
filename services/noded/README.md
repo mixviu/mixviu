@@ -373,7 +373,10 @@ the shared inventory fields. The SSH
 login must be root or the broker user so the ring can read the counters over
 the local Unix socket. A node with
 `role: "none"` must be refused in enforce. In observe, its probe must reach
-the target and leave a matching would-refuse row in the target's history.
+the target and leave a would-refuse request in the target's inbound mesh
+history after the cursor. The ring requires both `peer` and `caller.node`
+to name the source and accepts the probe verb or the projected `unknown`
+command.
 Supply the observe receipts to
 compare p99 latency, a `second_host` on the same node for the second-account
 case, and `health_checks` with local service, command and optional args for

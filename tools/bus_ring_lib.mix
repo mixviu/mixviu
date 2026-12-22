@@ -68,8 +68,8 @@ fn require_would_refuse($call, $source, $target, $cursor, $command)
       $rows = $call($target, "", "history", {direction:"mesh_in",origin:$source.name,after:$cursor}, {})
       if $rows.rc == 0 then
         if any($rows.body, fn($r) = $r.message_type == "request" and
-          $r.peer == $source.name and $r.command == $command and
-          $r.caller.decision == "would-refuse") then return end
+          $r.peer == $source.name and ($r.command == $command or $r.command == "unknown") and
+          $r.caller.decision == "would-refuse" and $r.caller.node == $source.name) then return end
         $read_ok = true
       else
         $last_error = "rc=" .. to_string($rows.rc) .. ": " .. to_string($rows.error ?? $rows.body ?? "unknown")

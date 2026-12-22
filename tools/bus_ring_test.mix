@@ -2,7 +2,7 @@
 $ring = require("bus_ring_lib.mix")
 global $state
 $state = {pokes:0, allow:nil, mode:"enforce", observed_command:nil, leak_event:false, leak_account:false, forged_calls:0,
-  position_reply:nil, history_type:"request", history_peer:"a", history_error:nil, history_reads:0,
+  position_reply:nil, history_type:"request", history_peer:"a", history_caller_node:"a", history_error:nil, history_reads:0,
   identity:{unadvertised_origin_assertion_total:0, "invalid_origin_assertion_total":0}}
 $source = {name:"a",account:"alice"}
 $target = {name:"b",account:"bob"}
@@ -33,8 +33,8 @@ fn fake_call($origin,$destination,$verb,$body,$options)
       if $state.history_error == "raised" then raise("RING", "b history rc=" .. to_string($rc) .. ": " .. $error) end
       return {rc:$rc,error:$error}
     end
-    return {rc:0,body:[{seq:1,peer:$state.history_peer,message_type:$state.history_type,
-      command:$state.observed_command,caller:{decision:"would-refuse"}}]}
+    return {rc:0,body:[{seq:1,direction:"mesh_in",peer:$state.history_peer,message_type:$state.history_type,
+      command:$state.observed_command,caller:{decision:"would-refuse",node:$state.history_caller_node}}]}
   elif $verb == "noded.execute" then
     if $body.id == "allow.grant" then
       $state.allow = $body.params
@@ -82,13 +82,15 @@ $read = fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o)
 $absent = $ring.pair($read,$none,$target,"enforce",$opts)
 $ring.demand($absent.outcome == "expected refusal" and contains($absent.checks,"T2"),"enforce none pair")
 $state.mode = "observe"
-$state.observed_command = "probe.poke"
+$state.observed_command = "unknown"
 $observed = $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),$source,$target,"observe",$opts)
 $ring.demand($observed.outcome == "observed","observe fake pair")
 $ring.demand($state.forged_calls == 3,"account header sent in enforce, none and observe pairs")
-$state.observed_command = "probe.whoami"
 $observed = $ring.pair($read,$none,$target,"observe",$opts)
 $ring.demand($observed.outcome == "observed" and contains($observed.checks,"observe"),"observe none pair")
+$state.observed_command = "probe.whoami"
+$observed = $ring.pair($read,$none,$target,"observe",$opts)
+$ring.demand($observed.outcome == "observed","observe none pair accepts a vouched command")
 
 $forged_calls = $state.forged_calls
 for $reply in [{rc:0,cursor:nil}, {rc:7,cursor:{device:"a",inode:"1",offset:0}}]
@@ -99,11 +101,14 @@ for $reply in [{rc:0,cursor:nil}, {rc:7,cursor:{device:"a",inode:"1",offset:0}}]
 end
 $state.position_reply = nil
 
-for $row in [{command:"probe.poke",kind:"request",peer:"a"},
-  {command:"probe.whoami",kind:"reply",peer:"a"}, {command:"probe.whoami",kind:"request",peer:"c"}]
+for $row in [{command:"probe.poke",kind:"request",peer:"a",node:"a"},
+  {command:"unknown",kind:"response",peer:"a",node:"a"},
+  {command:"unknown",kind:"request",peer:"a",node:"c"},
+  {command:"unknown",kind:"request",peer:"c",node:"a"}]
   $state.observed_command = $row.command
   $state.history_type = $row.kind
   $state.history_peer = $row.peer
+  $state.history_caller_node = $row.node
   $message = observe_none_error($read,$none,$target)
   $ring.demand(contains($message,"Missing would-refuse history on b for a -> b (probe.whoami)"),
     "observe none rejects unrelated would-refuse history: " .. to_string($row))
