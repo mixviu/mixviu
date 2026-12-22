@@ -1002,3 +1002,47 @@ impl BusHandler for Local {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deadline_is_the_cause_in_later_refusals() {
+        let (tx, wakes) = mpsc::channel();
+        let mut runtime = Runtime::with_deadline(
+            2,
+            Arc::new(move || {
+                let _ = tx.send(());
+            }),
+            None,
+            Services::default(),
+            Duration::from_millis(200),
+        );
+        let next = |runtime: &Runtime| {
+            wakes
+                .recv_timeout(Duration::from_secs(5))
+                .expect("completion wakes the host");
+            runtime.try_completion().expect("completion after wake")
+        };
+        runtime
+            .load(Program {
+                path: PathBuf::from("/tmp/viu-test.mix"),
+                source: "on wait async; sleep(5); end".into(),
+                scene: "test".into(),
+                citizen: "scene-test".into(),
+            })
+            .unwrap();
+        assert!(next(&runtime).error.is_none());
+        runtime.event("wait".into(), json!({})).unwrap();
+        let stopped = next(&runtime);
+        assert!(!stopped.behaviour_available, "{:?}", stopped.error);
+        runtime.event("wait".into(), json!({})).unwrap();
+        assert_eq!(
+            next(&runtime).error.as_deref(),
+            Some(
+                "behaviour_unavailable: load or callback deadline exceeded; reload required"
+            )
+        );
+    }
+}
