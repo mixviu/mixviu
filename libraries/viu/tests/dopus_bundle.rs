@@ -731,7 +731,10 @@ fn headless_dopus_select_uses_the_live_pane_listing() {
         json!({"pane":"right","names":["harbour.jpg"]}),
     );
     assert_eq!(selected.rc, 0, "{:?}", selected.body);
-    assert_eq!(selected.body, json!({"pane":1,"count":1,"selected":[photo]}));
+    assert_eq!(
+        selected.body,
+        json!({"pane":1,"count":1,"selected":[photo]})
+    );
     let before = call("dopus.state", json!({})).body;
     assert_eq!(before["panes"][0]["active"], true);
     assert_eq!(before["panes"][1]["selected"], json!(photo));
