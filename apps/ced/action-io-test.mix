@@ -16,13 +16,13 @@ for $id in keys($io.specs)
     end
   end
 end
--- Every command a refusal hints at is one Ced declares.
+-- Every command a hint in these two files names is one Ced declares.
 $declared=json_parse(read_file(path_join(dirname(script_path()),"contract.json"))).commands
 $hinted=[]
 for $file in ["action-io.mix","bus.mix"]
   $hinted=concat($hinted,map(re_find(read_file(path_join(dirname(script_path()),$file)),"command:\"[^\"]*\""),fn($m)=slice($m.match,9,len($m.match)-1)))
 end
-check(contains($hinted,"ced.tabs") and contains($hinted,"ced.actions") and contains($hinted,"ced.execute"),"find the hinted commands")
+for $command in ["ced.tabs","ced.actions","ced.execute"] check(contains($hinted,$command),"expected a hint naming "..$command..", found "..join($hinted,", ")) end
 for $command in $hinted check(contains($declared,$command),"hinted command is not declared: "..$command) end
 $replace=filter($rows,fn($r)=$r.id=="search.replace_all")[0]
 check(starts_with($replace.args.pattern,"string"),"pattern is a required string")
