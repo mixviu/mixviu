@@ -11,7 +11,7 @@ use editor_model::{
 use serde_json::{Value, json};
 mod tools;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     hash::{BuildHasher, Hasher},
     sync::{Arc, Mutex},
 };
@@ -63,7 +63,7 @@ pub struct Documents(Arc<Mutex<State>>);
 
 #[derive(Default)]
 pub(crate) struct Focus {
-    previous: BTreeMap<egui::Id, (egui::Id, u64)>,
+    previous: HashMap<egui::Id, (egui::Id, u64)>,
     panes: Vec<FocusPane>,
 }
 
@@ -83,8 +83,10 @@ impl Focus {
         ctx: &egui::Context,
         opener: Option<egui::Id>,
     ) -> Option<egui::Id> {
-        let owner = opener
-            .and_then(|id| ctx.data(|d| d.get_temp::<egui::Id>(id.with("document-focus-owner"))));
+        let owner = opener.and_then(|id| {
+            let marker = id.with("document-focus-owner");
+            ctx.data(|d| d.get_temp::<egui::Id>(marker))
+        });
         if opener.is_some() && owner.is_none() {
             return opener;
         }
@@ -103,7 +105,7 @@ impl Focus {
 
     pub(crate) fn finish_frame(&mut self, dialog_open: bool) -> bool {
         let mut focused = false;
-        let mut shown = BTreeMap::new();
+        let mut shown = HashMap::new();
         for pane in self.panes.drain(..) {
             let response = pane.response;
             let ctx = &response.ctx;
