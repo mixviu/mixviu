@@ -64,6 +64,13 @@ dptest_assert($app.dp_config($started).right.path==$base.."/right","a path given
 $saved.left.path=$base.."/lost";write_file($base.."/profile/config.conf.mix",data_encode($saved))
 $started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_path()),paths:[]})
 dptest_assert($started.info==$base.."/lost and "..$base.."/gone could not be found, so Home is shown instead","the status line names both missing folders")
+$twice=$saved;$twice.right.path=$twice.left.path
+mkdir($base.."/twice");write_file($base.."/twice/config.conf.mix",data_encode($twice))
+$started=$app.dp_initialise({profile:$base.."/twice",app_dir:dirname(script_path()),paths:[]})
+dptest_assert($started.info==$base.."/lost could not be found, so Home is shown instead","one folder missing from both panes is named once")
+write_file($base.."/twice/config.conf.mix","{left:")
+$started=$app.dp_initialise({profile:$base.."/twice",app_dir:dirname(script_path()),paths:[]})
+dptest_assert(starts_with($started.info,"Configuration retained:"),"a configuration warning is shown first")
 $started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_path()),paths:[$base.."/left"]})
 dptest_assert($started.panes[0].path==$base.."/left" and $started.info==$base.."/gone could not be found, so Home is shown instead","one path given at start leaves the other pane's notice")
 

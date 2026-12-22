@@ -51,6 +51,7 @@ fn dp_initialise($a)
   end
   $panes=[$dp.dp_pane($config.left),$dp.dp_pane($config.right)]
   -- Kept until the pane moves, so a folder on an unplugged drive is saved again.
+  -- Choosing Home while already there is not a move.
   for $i=0 to 1 $panes[$i].missing=$missing[$i] end
   for $i=0 to min(1,len($a.paths ?? [])-1)
     if $panes[$i].path!=$dp.dp_path($original_paths[$i]) then $panes[$i].back=[$dp.dp_path($original_paths[$i])] end
