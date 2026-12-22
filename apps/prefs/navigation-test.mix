@@ -32,6 +32,16 @@ for $contract in [json_parse(read_file(path_join($dir,"bus.json"))),json_parse(r
   if not deep_eq(sort($listed),$names) then raise("SECTION","The contract must list every section name: "..json_encode($listed)) end
   for $name in $listed $n.set_section($s,{name:$name}) end
 end
+-- HELP answers from contract.json, app.describe from bus.json.
+$rows_by_name={}
+for $row in json_parse(read_file(path_join($dir,"contract.json"))).host.command_metadata
+  $rows_by_name[$row.name]=$row
+end
+$bus_rows=json_parse(read_file(path_join($dir,"bus.json"))).commands
+for $row in $bus_rows
+  if not deep_eq($rows_by_name[$row.name],$row) then raise("CONTRACT","contract.json and bus.json must describe "..$row.name.." alike") end
+end
+if len(keys($rows_by_name))!=len($bus_rows) then raise("CONTRACT","contract.json must not list a command bus.json leaves out") end
 fn check_separators($rows)
   $previous=true
   for $row in $rows
@@ -43,4 +53,4 @@ fn check_separators($rows)
   if $previous then raise("MENU","A menu must not end with a separator") end
 end
 for $menu in json_parse(read_file(path_join($dir,"menus.json"))).menus check_separators($menu.rows) end
-print("prefs navigation: read-only page-row search, software selection/groups, section names and refusals, and menu separators pass")
+print("prefs navigation: read-only page-row search, software selection/groups, section names and refusals, matching contracts, and menu separators pass")
