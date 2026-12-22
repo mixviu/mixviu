@@ -4318,10 +4318,7 @@ mod tests {
         app.frame(vec![]);
         app.frame(vec![]);
         app.click("messages.row.0");
-        assert_eq!(
-            app.host.model["table"]["initial"]["focused_key"],
-            "sample"
-        );
+        assert_eq!(app.host.model["table"]["initial"]["focused_key"], "sample");
         let row_focus = app
             .ctx
             .memory(|m| m.focused())
