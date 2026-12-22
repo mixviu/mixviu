@@ -1599,7 +1599,8 @@ async fn production_probe_ring_and_printed_grant_command() {
         assert!(pair["checks"].as_array().unwrap().contains(&json!("T9")));
     }
     for name in ["alpha", "beta"] {
-        let zero = json!({"unadvertised_origin_assertion_total":0, "invalid_origin_assertion_total":0});
+        let zero =
+            json!({"unadvertised_origin_assertion_total":0, "invalid_origin_assertion_total":0});
         assert_eq!(summary["identity_counters"][name]["before"], zero);
         assert_eq!(summary["identity_counters"][name]["after"], zero);
     }
@@ -1662,7 +1663,14 @@ async fn production_probe_ring_and_printed_grant_command() {
     redacted[1] = json!({"name":"beta","host":"beta.example"});
     write(&catalogue, &redacted);
     let output = mix_cmd(&roots[0])
-        .env("PATH", format!("{}:{}:/usr/bin:/bin", fixture.root.display(), mix.parent().unwrap().display()))
+        .env(
+            "PATH",
+            format!(
+                "{}:{}:/usr/bin:/bin",
+                fixture.root.display(),
+                mix.parent().unwrap().display()
+            ),
+        )
         .args(["remote", "readiness"])
         .arg(&catalogue)
         .output()
