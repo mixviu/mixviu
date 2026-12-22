@@ -728,13 +728,14 @@ async fn dialled_mesh_ingress_strips_forged_identity_from_events_and_keeps_frame
 
 #[tokio::test]
 async fn dialled_mesh_replies_strip_forged_identity_count_bad_verdicts_and_check_source() {
-    let malformed_before = super::MALFORMED_VERDICTS.load(Ordering::Relaxed);
     for mode in [AdmissionMode::Observe, AdmissionMode::Enforce] {
         for from in ["noded", "hostd.gamma.bus", "hostd.beta.bus"] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let (mut state, _incoming, _peer) =
                 policy_mesh_state(listener.local_addr().unwrap()).await;
             state.frame_policy = mode;
+            let mesh = state.mesh.clone();
+            mesh.set_count_malformed_verdicts(true);
             let (stop, stopped) = oneshot::channel();
             let (answered, answer_sent) = oneshot::channel();
             let (event_seen, event_on_wire) = oneshot::channel();
@@ -828,6 +829,7 @@ async fn dialled_mesh_replies_strip_forged_identity_count_bad_verdicts_and_check
                 assert_eq!(reply.get("request_id"), Some("correlation-probe"));
                 assert_identity_headers_absent(&reply);
             }
+            assert_eq!(mesh.malformed_verdict_total(), 1);
             let _ = stop.send(());
             server.await.unwrap();
             local.abort();
@@ -836,5 +838,4 @@ async fn dialled_mesh_replies_strip_forged_identity_count_bad_verdicts_and_check
             std::fs::remove_dir(root).unwrap();
         }
     }
-    assert!(super::MALFORMED_VERDICTS.load(Ordering::Relaxed) >= malformed_before + 6);
 }
