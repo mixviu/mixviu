@@ -7,12 +7,16 @@ try
   if len($argv) > 1 then raise("USAGE", "mix tools/bus_preflip.mix [origin-hosts.json]") end
   $origin_hosts = if len($argv) == 1 then json_parse(read_file($argv[0])) else {} end
   if type($origin_hosts) != "map" then raise("USAGE", "Expected an object mapping origin node names to operator SSH destinations") end
+  $url = trim(env("MIX_NODED_URL", ""))
+  if $url != "" and not starts_with($url, "unix:///") then
+    raise("STATUS", "noded.info delivery_identity_links needs a local operator read over Unix")
+  end
+  send noded noded.info body={} timeout=3
+  if $rc != 0 then raise("STATUS", "noded.info failed") end
+  $identity = $check.identity_status($reply)
   send noded noded.remote.status body={} timeout=3
   if $rc != 0 then raise("STATUS", "noded.remote.status failed") end
   $status = $reply
-  send noded noded.info body={} timeout=3
-  if $rc != 0 then raise("STATUS", "noded.info failed") end
-  $info = $reply
   send noded noded.list body={} timeout=3
   if $rc != 0 then raise("STATUS", "noded.list failed") end
   $services = $reply
@@ -54,7 +58,7 @@ READ_ORIGIN
   end
   $passwd = run_argv_must(["getent", "passwd"])
   $names = map(filter(lines($passwd), fn($line) = $line != ""), fn($line) = split($line, ":")[0])
-  $report = $check.flip_report($status, $info, $services, $names, $agent_nodes)
+  $report = $check.flip_report($status, $identity, $services, $names, $agent_nodes)
   $report.unreachable_origins = $unreachable_origins
   print(json_encode($report))
   if not $report.ready then exit(1) end

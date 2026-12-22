@@ -2,7 +2,7 @@
 $ring = require("bus_ring_lib.mix")
 global $state
 $state = {pokes:0, allow:nil, observe:false, leak_event:false, leak_account:false, forged_calls:0,
-  identity:{unadvertised_origin_assertion_total:0, "invalid-origin-assertion":0}}
+  identity:{unadvertised_origin_assertion_total:0, "invalid_origin_assertion_total":0}}
 $source = {name:"a",account:"alice"}
 $target = {name:"b",account:"bob"}
 $third = {name:"c",account:"carol"}
@@ -80,6 +80,14 @@ for $name in keys($before)
   $ring.demand(len($ring.identity_counter_errors($source.name,$after,$after)) == 1,"existing nonzero counters fail the ring")
   $state.identity[$name] = 0
 end
+$non_operator = fn($n,$d,$v,$b,$o) = {rc:0,body:{node:$n.name,meta:{unadvertised_origin_assertion_total:0}}}
+$message = ""
+try
+  $ring.identity_counters($non_operator, $source)
+catch $error
+  $message = to_string($error)
+end
+$ring.demand(contains($message,"invalid_origin_assertion_total on a needs a local operator read"),"redacted broker counter fails the ring")
 $state.leak_event = true
 $detected = false
 try

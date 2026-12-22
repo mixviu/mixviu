@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 1.0.0
 -- mix tools/bus_ring.mix nodes.json receipt-dir [baseline-receipt-dir]
--- Each node specifies name, account, host and history (absolute JSONL path).
+-- Each node specifies name, account, operator SSH host and history (absolute JSONL path).
 -- For example, name "a", host "a.example", account "operator".
 -- Set role "none" for a node configured as a refused origin.
 -- A fixture can supply socket and broker_account instead of host.
@@ -27,6 +27,12 @@ end
 mkdir($receipt, {parents:true})
 
 $script = <<RING_CALL
+if $verb == "noded.info" then
+  $url = trim(env("MIX_NODED_URL", ""))
+  if $url != "" and not starts_with($url, "unix:///") then
+    raise("RING", "noded.info invalid_origin_assertion_total needs a local operator read over Unix")
+  end
+end
 if $verb == "history" then
   $file = stat($history_path)
   $cursor = {device:$file.dev,inode:$file.ino,offset:$file.size}

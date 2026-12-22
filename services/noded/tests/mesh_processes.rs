@@ -1568,7 +1568,7 @@ async fn production_probe_ring_and_printed_grant_command() {
     assert_eq!(receive(&mut origin).await.rc(), Some(0));
     drop(origin);
     let catalogue = fixture.root.join("ring.json");
-    let nodes = ["alpha", "beta"]
+    let inventory = ["alpha", "beta"]
         .into_iter()
         .zip(&roots)
         .map(|(name, root)| {
@@ -1577,7 +1577,7 @@ async fn production_probe_ring_and_printed_grant_command() {
             "history":root.join("log").join(name).join("bus.jsonl")})
         })
         .collect::<Vec<_>>();
-    write(&catalogue, &nodes);
+    write(&catalogue, &inventory);
     let receipts = fixture.root.join("ring-receipts");
     let output = mix_cmd(&roots[0])
         .arg(repo.join("tools/bus_ring.mix"))
@@ -1599,7 +1599,7 @@ async fn production_probe_ring_and_printed_grant_command() {
         assert!(pair["checks"].as_array().unwrap().contains(&json!("T9")));
     }
     for name in ["alpha", "beta"] {
-        let zero = json!({"unadvertised_origin_assertion_total":0, "invalid-origin-assertion":0});
+        let zero = json!({"unadvertised_origin_assertion_total":0, "invalid_origin_assertion_total":0});
         assert_eq!(summary["identity_counters"][name]["before"], zero);
         assert_eq!(summary["identity_counters"][name]["after"], zero);
     }
@@ -1622,7 +1622,7 @@ async fn production_probe_ring_and_printed_grant_command() {
         assert_eq!(node["remote_policy"], "enforce", "{node}");
         assert!(node["build"]["git_sha"].is_string(), "{node}");
         assert_eq!(node["unadvertised_origin_assertion_total"], 0);
-        assert_eq!(node["invalid-origin-assertion"], 0);
+        assert_eq!(node["invalid_origin_assertion_total"], 0);
     }
     let links = readiness["links"].as_array().unwrap();
     assert_eq!(links.len(), 2);
@@ -1646,6 +1646,37 @@ async fn production_probe_ring_and_printed_grant_command() {
     let status: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(status["remote_policy"], "enforce");
     assert_eq!(status["ready"], true, "{status}");
+
+    // Model an SSH login whose Unix peer UID gets the public noded.info view.
+    let ssh = fixture.root.join("ssh");
+    fs::write(
+        &ssh,
+        format!(
+            "#!{}\nprint(json_encode({{info:{{node:\"beta\",meta:{{unadvertised_origin_assertion_total:0}}}}}}))\n",
+            mix.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut redacted = inventory;
+    redacted[1] = json!({"name":"beta","host":"beta.example"});
+    write(&catalogue, &redacted);
+    let output = mix_cmd(&roots[0])
+        .env("PATH", format!("{}:{}:/usr/bin:/bin", fixture.root.display(), mix.parent().unwrap().display()))
+        .args(["remote", "readiness"])
+        .arg(&catalogue)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let readiness: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(readiness["ready"], false, "{readiness}");
+    assert!(
+        readiness["nodes"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("delivery_identity_links needs a local operator read"),
+        "{readiness}"
+    );
     assert!(
         status["citizens"]
             .as_array()

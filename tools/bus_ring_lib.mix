@@ -26,10 +26,10 @@ end
 fn identity_counters($call, $node)
   $reply = $call($node, "noded", "noded.info", {}, {})
   demand($reply.rc == 0 and $reply.body.node == $node.name, "noded.info on " .. $node.name)
-  $meta = $reply.body.meta
+  $meta = $reply.body.meta ?? {}
   $counts = {}
-  for $name in ["unadvertised_origin_assertion_total", "invalid-origin-assertion"]
-    demand(type($meta[$name]) == "number" and $meta[$name] >= 0, "noded.info missing " .. $name .. " on " .. $node.name)
+  for $name in ["unadvertised_origin_assertion_total", "invalid_origin_assertion_total"]
+    demand(type($meta[$name]) == "number" and $meta[$name] >= 0, "noded.info " .. $name .. " on " .. $node.name .. " needs a local operator read")
     $counts[$name] = $meta[$name]
   end
   return $counts
