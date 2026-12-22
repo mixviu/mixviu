@@ -103,11 +103,16 @@ $limited={list:[{id:"m",blobId:"raw",size:9,subject:"Parts 1/2",textBody:[],html
 $m=get($e,$s,"m")
 equal([$m.text,$m.html,starts_with($m.unshown,"This email can't be shown"),ends_with($m.unshown,"another program.")],[nil,nil,true,true])
 equal(map($m.attachments,fn($p)=[$p.partId,$p.blobId,$p.size,$p.name,$p.type,$p.undecodable]),[["original","raw",9,"Parts 1-2.eml","message/rfc822",false]])
-$limited.list[0].subject=nil
-equal(get($e,$s,"m").attachments[0].name,"message.eml")
+for $odd in [nil,7,{a:1}]
+  $limited.list[0].subject=$odd;$limited.list[0].size=$odd;$m=get($e,$s,"m")
+  equal([$m.attachments[0].name,$m.attachments[0].size],["message.eml",if $odd==7 then 7 else 0 end])
+end
 $limited.list[0].blobId=nil
-$m=get($e,$s,"m")
-equal([$m.attachments,contains($m.unshown,"original")],[[],false])
+equal(get($e,$s,"m").attachments[0].blobId,"raw")
+for $entry in [{type:"mimeLimit"},{blobId:7},"limit"]
+  $limited.maildMimeLimits.m=$entry;$m=get($e,$s,"m")
+  equal([$m.attachments,contains($m.unshown,"original")],[[],false])
+end
 for $other in [nil,[],{other:{blobId:"raw"}}]
   $limited.maildMimeLimits=$other;$m=get($e,$s,"m")
   equal([$m.unshown,$m.attachments],[nil,[]])

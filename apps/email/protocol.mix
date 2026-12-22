@@ -178,12 +178,13 @@ fn get($e,$s,$id)
   -- maild sends no body for a message beyond its MIME limits, and says so here.
   $limits=$r.maildMimeLimits
   if type($limits)=="map" and $limits[$id]!=nil then
-    $m.unshown="This email can't be shown: it has too many parts, or parts nested too deeply."
-    $blob=$r.list[0].blobId
+    $m.unshown="This email can't be shown: it is too complex for the mail server to read."
+    $blob=if type($limits[$id])=="map" and $limits[$id].blobId!=nil then $limits[$id].blobId else $r.list[0].blobId end
     if type($blob)=="string" and $blob!="" then
       $m.unshown=$m.unshown.." Its original is attached: save it and open it in another program."
-      $subject=trim(replace(replace($m.subject ?? "","/","-"),"\\","-"))
-      $m.attachments=[{partId:"original",blobId:$blob,size:$r.list[0].size ?? 0,name:(if $subject=="" then "message" else $subject end)..".eml",type:"message/rfc822",disposition:"attachment",cid:nil,undecodable:false}]
+      $subject=if type($m.subject)=="string" then trim(replace(replace($m.subject,"/","-"),"\\","-")) else "" end
+      $size=$r.list[0].size
+      $m.attachments=[{partId:"original",blobId:$blob,size:if type($size)=="number" then $size else 0 end,name:(if $subject=="" then "message" else $subject end)..".eml",type:"message/rfc822",disposition:"attachment",cid:nil,undecodable:false}]
     end
   end
   return $m
