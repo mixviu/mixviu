@@ -32,7 +32,7 @@ for $contract in [json_parse(read_file(path_join($dir,"bus.json"))),json_parse(r
   if not deep_eq(sort($listed),$names) then raise("SECTION","The contract must list every section name: "..json_encode($listed)) end
   for $name in $listed $n.set_section($s,{name:$name}) end
 end
--- HELP answers from contract.json, app.describe from bus.json.
+-- The app answers HELP and app.describe from bus.json; viu registers contract.json's rows on the Bus.
 $rows_by_name={}
 for $row in json_parse(read_file(path_join($dir,"contract.json"))).host.command_metadata
   $rows_by_name[$row.name]=$row
