@@ -91,14 +91,19 @@ for $case in [["rename",$rename],["mkdir",$mkdir]]
   forms_test_check($clash.form.open and $clash.form.error!="" and $clash.form.field=="taken.txt","a taken name stays in the "..$case[0].." dialog with the reason")
   forms_test_check($clash.reply.error_code=="CONFLICT" and deep_eq($clash.reservation.operation,$case[1]),"a taken name answers CONFLICT and keeps the "..$case[0].." pending")
 end
--- The window redraws the field only for a new dialog instance.
+-- A name refused over the Bus answers the caller and leaves the dialog alone.
 $open=$app.dp_form({next_token:0,form:$app.dp_closed_form(),reservation:nil,busy:false,reply:{}},"rename","Rename","","mine.txt",$rename)
+$open.form.field="half typ"
 for $case in [["taken.txt","CONFLICT"],["a/b","ARGUMENT"]]
   $refused=$app.dp_legacy_dialog($open,nil,{answer:"ok",name:$case[0]})
-  forms_test_check($refused.form.open and $refused.reply.error_code==$case[1] and $refused.form.field==$case[0],"a refused Bus name stays in the dialog: "..$case[0])
-  forms_test_check($refused.form.instance>$open.form.instance and $refused.form.instance==$refused.next_token,"a refused Bus name reopens the field: "..$case[0])
+  forms_test_check($refused.reply.error_code==$case[1],"a refused Bus name answers "..$case[1])
+  forms_test_check(deep_eq($refused.form,$open.form) and deep_eq($refused.reservation,$open.reservation),"a refused Bus name leaves the dialog as it was: "..$case[0])
 end
-$retry=$app.dp_legacy_dialog($open,nil,{answer:"ok"})
-forms_test_check(not $retry.form.open,"an answer without a name still uses the text in the dialog")
+$open.form.field="a/b"
+$refused=$app.dp_legacy_dialog($open,nil,{answer:"ok"})
+forms_test_check($refused.form.open and $refused.form.error!="" and $refused.reply.error_code=="ARGUMENT","an invalid name already in the dialog shows its reason")
+$open.form.field="mine.txt"
+$same=$app.dp_legacy_dialog($open,nil,{answer:"ok"})
+forms_test_check(not $same.form.open,"an answer without a name uses the text in the dialog")
 run_argv_must(["rm","-r","--",$folder])
-print(json_encode({checks:42,result:"passed"}))
+print(json_encode({checks:43,result:"passed"}))
