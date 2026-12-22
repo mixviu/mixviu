@@ -38,6 +38,22 @@ write_file($base.."/left/Folder/inside.txt","inside")
 symlink("first.txt",$base.."/left/link")
 symlink("absent",$base.."/left/dangling")
 chmod($base.."/left/Folder",0o750)
+-- A remembered folder that is gone opens Home and says so.
+$viu_read_optional=fn($path)=if is_file($path) then {found:true,text:read_file($path)} else {found:false,text:""} end
+$app=require("reducer.mix")
+$home=env("HOME","/")
+mkdir($base.."/profile")
+$saved=require("config.mix").dp_defaults()
+$saved.left.path=$base.."/left";$saved.right.path=$base.."/gone"
+write_file($base.."/profile/config.conf.mix",data_encode($saved))
+$started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_path()),paths:[]})
+dptest_assert($started.panes[0].path==$base.."/left","an existing remembered folder is kept")
+dptest_assert($started.panes[1].path==$home and $started.panes[1].error==nil,"a missing remembered folder opens Home")
+$other=$dp.dp_restore_folder($base.."/left/first.txt/inner")
+dptest_assert($other.path==$base.."/left/first.txt/inner" and $other.notice=="","any other failure keeps the folder and its error")
+dptest_assert($started.info==$base.."/gone no longer exists, so Home is shown instead","the status line names the missing folder")
+$started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_path()),paths:[$base.."/left",$base.."/right"]})
+dptest_assert($started.panes[1].path==$base.."/right" and $started.info==$dp.dp_idle_info,"a path given at start needs no notice")
 
 dptest_assert($dp.dp_size(1536)=="1.5 KiB","binary size formatting")
 dptest_assert($dp.dp_permissions(0o4755)=="rwsr-xr-x (4755)","special permission bits")
