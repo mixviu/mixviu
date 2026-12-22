@@ -1249,17 +1249,19 @@ async fn production_mesh(
     session_caller: bool,
     identity: bool,
 ) {
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let (mut fixture, roots, urls) = spawn_mesh(
-            dialler_epoch,
-            listener_epoch,
-            frame_policy,
-            [identity; 2],
-            false,
-        );
+    let (mut fixture, roots, urls) = spawn_mesh(
+        dialler_epoch,
+        listener_epoch,
+        frame_policy,
+        [identity; 2],
+        false,
+    );
+    let mut phase = "connect to the two brokers";
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
         let first = connect(&roots[0], "caller-one", &urls[0], &mut fixture.children[0]).await;
         let second = connect(&roots[0], "caller-two", &urls[0], &mut fixture.children[0]).await;
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[1]).await;
+        phase = "declare the query and allocate the session";
         if identity {
             declare_query(&service, "echo.tag").await;
         }
@@ -1275,6 +1277,7 @@ async fn production_mesh(
         } else {
             None
         };
+        phase = "read both brokers' inventory and peer status";
         for client in [first.client(), second.client(), service.client()] {
             let inventory = client
                 .call("noded", "noded.inventory", json!({}))
@@ -1342,10 +1345,12 @@ async fn production_mesh(
             if session_caller {
                 assert!(checked, "session caller delivery assertions must run");
             }
+            Ok(())
         };
         // Both fresh connections use the same call counter. The mesh must
         // restore each caller's correlation ID without exchanging their replies.
-        let (one, two, ()) = tokio::join!(
+        phase = "correlate the two simultaneous mesh requests";
+        let (one, two, ()) = tokio::try_join!(
             first
                 .client()
                 .call("echo.beta.bus", "echo.tag", json!({"tag":"one"})),
@@ -1353,11 +1358,13 @@ async fn production_mesh(
                 .client()
                 .call("echo.beta.bus", "echo.tag", json!({"tag":"two"})),
             responder
-        );
-        assert_eq!(one.unwrap(), json!({"tag":"one"}));
-        assert_eq!(two.unwrap(), json!({"tag":"two"}));
+        )
+        .expect("simultaneous mesh requests");
+        assert_eq!(one, json!({"tag":"one"}));
+        assert_eq!(two, json!({"tag":"two"}));
         // Alpha's outgoing transport is registered on beta as bridge-alpha.
         // It is visible in discovery but is not a command-serving endpoint.
+        phase = "check link-lane refusals";
         for command in ["HELP", "x.ping"] {
             let reply = tokio::time::timeout(
                 Duration::from_millis(250),
@@ -1376,6 +1383,7 @@ async fn production_mesh(
                 reply => panic!("expected link refusal, got {reply:?}"),
             }
         }
+        phase = "deregister the recipient with a request in flight";
         let drain = async {
             let delivery = service.recv_shared().await.unwrap();
             let command = delivery.command();
@@ -1399,6 +1407,7 @@ async fn production_mesh(
             }
             reply => panic!("expected shutdown refusal, got {reply:?}"),
         }
+        phase = "check a missing mesh node and local ping";
         assert!(
             first
                 .client()
@@ -1414,6 +1423,7 @@ async fn production_mesh(
                 .unwrap()["pong"],
             true
         );
+        phase = "close fixture clients";
         if session_caller {
             // Deregistration refuses an attached session; close disconnects its binding.
             first.client().close().await;
@@ -1423,6 +1433,13 @@ async fn production_mesh(
         second.client().deregister().await.unwrap();
         service.client().close().await;
     })
-    .await
-    .expect("native two-process mesh acceptance deadline");
+    .await;
+    if result.is_err() {
+        for root in &roots {
+            if let Ok(log) = fs::read_to_string(root.join("noded.log")) {
+                eprintln!("{log}");
+            }
+        }
+        panic!("native two-process mesh acceptance deadline while trying to {phase}");
+    }
 }
