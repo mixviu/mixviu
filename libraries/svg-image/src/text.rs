@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::shaping::{self, GrowthError};
+use super::shaping;
 use resvg::usvg::{self, roxmltree};
 use std::{
     collections::{BTreeSet, HashSet},
@@ -19,15 +19,9 @@ const MAX_FONT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TEXT_NODES: usize = 256;
 const MAX_GLYPHS: usize = 4096;
 const MAX_FONT_FACES: u32 = 256;
-// Allow four scalars for canonical decomposition, then twice that for
-// script-specific splits and twice again for dotted-circle insertion.
-// rustybuzz's ot_shape_normalize and script shapers perform these steps.
-const NON_ASCII_SHAPING_HEADROOM: usize = 4 * 2 * 2;
-
 #[derive(Clone)]
 pub struct Fonts {
     db: Arc<fontdb::Database>,
-    growth: usize,
     // fontdb reopens font sources as it shapes and outlines text.
     _files: Arc<Vec<File>>,
 }
@@ -52,7 +46,6 @@ impl Fonts {
             return Err(format!("SVG expects 1 to {MAX_FONT_FILES} font files"));
         }
         let mut db = fontdb::Database::new();
-        let mut growth = 1;
         let mut files = Vec::new();
         for path in paths {
             let name = path.to_string_lossy();
@@ -108,28 +101,18 @@ impl Fonts {
                 if face.families.is_empty() {
                     return Err(error("font face has no family records"));
                 }
-                let face_growth = db
-                    .with_face_data(face.id, shaping::growth)
-                    .ok_or(GrowthError::Font("could not read font face"))
-                    .and_then(|growth| growth)
+                db.with_face_data(face.id, shaping::check_face)
+                    .ok_or_else(|| error("could not read font face"))?
                     .map_err(|cause| {
-                        let detail = match cause {
-                            GrowthError::Font(cause) => {
-                                format!("glyph expansion cannot be bounded: {cause}")
-                            }
-                            GrowthError::Variation(cause) => format!(
-                                "glyph expansion cannot be bounded: {cause}. Use a static instance of the same family, for example --font Inter-SemiBold.ttf for Inter."
-                            ),
-                        };
-                        error(&detail)
+                        error(&format!(
+                            "{cause}. SVG text in av needs fonts that cannot add glyphs. Use a font without complex-script expansions, such as Inter, Noto Sans or Liberation Sans."
+                        ))
                     })?;
-                growth = growth.max(face_growth);
             }
             files.push(file);
         }
         Ok(Self {
             db: Arc::new(db),
-            growth,
             _files: Arc::new(files),
         })
     }
@@ -234,7 +217,7 @@ impl Fonts {
     }
 
     pub(crate) fn validate(&self, doc: &roxmltree::Document<'_>) -> Result<(), String> {
-        validate(doc, self.growth)
+        validate(doc)
     }
 }
 
@@ -261,10 +244,9 @@ fn snapshot_font(file: File) -> io::Result<(File, u64)> {
     Ok((snapshot, size))
 }
 
-fn validate(doc: &roxmltree::Document<'_>, growth: usize) -> Result<(), String> {
+fn validate(doc: &roxmltree::Document<'_>) -> Result<(), String> {
     let mut nodes = 0;
     let mut chars = 0;
-    let mut shaping_input: usize = 0;
     for node in doc.descendants() {
         if node.is_element() {
             match node.tag_name().name() {
@@ -286,16 +268,6 @@ fn validate(doc: &roxmltree::Document<'_>, growth: usize) -> Result<(), String> 
             }
             if node.is_text() && node.ancestors().any(|n| n.has_tag_name("text")) {
                 chars += source.chars().count();
-                shaping_input += source
-                    .chars()
-                    .map(|c| {
-                        if c.is_ascii() {
-                            1
-                        } else {
-                            NON_ASCII_SHAPING_HEADROOM
-                        }
-                    })
-                    .sum::<usize>();
             }
         }
         if nodes > MAX_TEXT_NODES {
@@ -304,9 +276,6 @@ fn validate(doc: &roxmltree::Document<'_>, growth: usize) -> Result<(), String> 
         // Bound input to the shaper before checking its actual glyph output.
         if chars > MAX_GLYPHS {
             return Err("SVG glyph limit exceeded (text input)".into());
-        }
-        if growth > 1 && shaping_input.saturating_mul(growth) > MAX_GLYPHS {
-            return Err("SVG glyph limit exceeded before shaping (font substitutions)".into());
         }
     }
     Ok(())

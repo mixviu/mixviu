@@ -39,6 +39,7 @@ Image commands accept --dry-run. Image quality is 0–100 (default 80).
 Convert accepts PNG, JPEG, AVIF, WebP, GIF and SVG inputs. Render timeline stills accept PNG and SVG.
 SVG needs the image-svg feature. Convert uses the SVG size or viewBox unless --size or --max-size is given.
 Repeat --font FILE to supply local font files for SVG text.
+SVG text in av only accepts fonts that cannot add glyphs during shaping.
 Image commands, probe, decode, render and audio accept --json for refusal receipts.
 WebP supports lossy and lossless writes. GIF and video conversions use the image track.
 --strip drops EXIF and XMP, and --srgb converts colours to sRGB and drops the ICC profile.

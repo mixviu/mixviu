@@ -60,7 +60,8 @@ viewBox supplying missing dimensions. The default `image-svg` feature enables
 SVG input. Embed referenced images before rasterising an SVG.
 
 SVG text requires explicit local font files. Repeat `--font FILE` for each
-file, up to eight files of 32 MiB each. av never reads system fonts or
+file, up to eight files of 32 MiB each. SVG text in av only accepts fonts
+that cannot add glyphs during shaping. av never reads system fonts or
 fontconfig. Name a family provided by the supplied files in the SVG.
 SVG font URLs, embedded fonts and `@font-face` are refused. Without font
 files, convert the text to paths before rasterising the SVG.
