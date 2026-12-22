@@ -19,7 +19,10 @@ fn empty_override_is_unset() {
 #[test]
 fn finds_profile_in_both_cargo_layouts_with_or_without_target_triple() {
     let target = Path::new("/build/custom-target");
-    for profile in [target.join("debug"), target.join("x86_64-unknown-linux-gnu/debug")] {
+    for profile in [
+        target.join("debug"),
+        target.join("x86_64-unknown-linux-gnu/debug"),
+    ] {
         for relative in [
             "capture",
             "deps/capture-0123",
