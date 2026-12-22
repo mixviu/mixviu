@@ -149,9 +149,9 @@ on job.run
     reply(0,json_encode({mail_missing:$open.mail_missing ?? false}));return
   elif $job.kind=="close" then
     if $a.placeholder then
-      $ced_core=require("core.mix")
+      $ced_session=require("session.mix")
       $t=viu_document("state",$a.document,{})
-      if $t.buffer!=$a.buffer or not $ced_core.pristine($t) then reply(10,"{}");return end
+      if $t.buffer!=$a.buffer or not $ced_session.pristine($t) then reply(10,"{}");return end
     end
     send "edit" "edit.close" body={buffer:$a.buffer,force:$a.force} timeout=5
     reply($rc,json_encode($reply ?? $result));return

@@ -2,6 +2,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Session/recovery policy belongs to the application. Native bindings only
 -- resolve paths, hold mirrors and perform bounded durable file replacement.
+-- Job workers load this file too, so nothing here may need the running app at load.
+fn pristine($t)
+  return $t.path==nil and $t.rev==0 and not $t.dirty and $t.pending==0 and not $t.inflight
+end
 fn empty_session()
   return {version:1,active:nil,tabs:[],recent:[]}
 end
