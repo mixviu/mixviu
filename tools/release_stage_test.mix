@@ -185,16 +185,27 @@ try
   assert_no_indexd("server install",walk($previous,{include_dirs:true}),$previous .. "/")
   $receipt = $prefix .. "/.mixviu-install"
   $valid_receipt = read_file($receipt)
-  -- C1 CSI, a bidi override and a line separator must not reach the terminal.
-  $unsafe = ["\u{9b}", "\u{202e}", "\u{2028}"]
-  $corrupt_receipt = "invalid " .. join($unsafe, "x") .. " receipt"
+  $corrupt_receipt = "invalid receipt"
   write_file($receipt,$corrupt_receipt)
   $versions_before = sort(glob($prefix .. ".versions/*"))
   $r = run_argv(concat([$mix],$install,["--profile","server"]))
   if $r.exit_code != 1 or not contains($r.stderr,"RECEIPT: cannot read or parse " .. $receipt) or not contains($r.stderr,"Restore a valid receipt and rerun with an explicit --profile") or read_link($prefix) != $previous or read_file($receipt) != $corrupt_receipt or not deep_eq(sort(glob($prefix .. ".versions/*")),$versions_before) then
     raise("TEST","corrupt receipt did not refuse without touching the install")
   end
-  if any($unsafe, fn($c) = contains($r.stderr,$c)) then raise("TEST","receipt error printed a control or bidi character") end
+  -- C1 CSI, a bidi override and a line separator must not reach the terminal.
+  -- The parser quotes only the first bad character, so each gets its own receipt.
+  for $unsafe in ["\u{9b}", "\u{202e}", "\u{2028}"]
+    write_file($receipt,"invalid " .. $unsafe)
+    $quoted = ""
+    try
+      load_data($receipt)
+    catch $message
+      $quoted = to_string($message)
+    end
+    if not contains($quoted,$unsafe) then raise("TEST","parser error no longer quotes the bad character; the check below proves nothing") end
+    $r = run_argv(concat([$mix],$install,["--profile","server"]))
+    if $r.exit_code != 1 or not contains($r.stderr,"RECEIPT: cannot read or parse ") or contains($r.stderr,$unsafe) then raise("TEST","receipt error printed a control or bidi character") end
+  end
   -- A receipt that parses but is not a map is refused the same way.
   write_file($receipt,"[1, 2]")
   $r = run_argv(concat([$mix],$install,["--profile","server"]))
@@ -225,7 +236,7 @@ try
   assert_no_indexd("desktop install",walk($legacy,{include_dirs:true}),$legacy .. "/")
   write_file($legacy .. "/.mixviu-install", data_encode({version:"1.0.0-preview.1",profile:"desktop"}))
   symlink("mixd",$legacy .. "/bin/indexd")
-  $keep_indexd = "mix install.mix --with-indexd --prefix '" .. $prefix .. "' --profile "
+  $keep_indexd = "mix '" .. $tmp .. "/assets/install.mix' --with-indexd --prefix '" .. $prefix .. "' --profile "
   -- The hint carries this run's --from, --trust, --skip-deps and --yes, so it
   -- does the same upgrade.
   $keep_source = " --from '" .. $tmp .. "/assets' --trust '" .. $tmp .. "/allowed_signers'"

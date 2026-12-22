@@ -151,10 +151,10 @@ try
   if $managed and not $with_indexd and ($previous.indexd == true or exists($p .. "/bin/indexd",{follow_symlinks:false})) then
     -- Carry this run's release source, pin and choices, so the suggested
     -- command does the same upgrade (offline and pinned ones included).
-    $keep = "mix install.mix --with-indexd --prefix " .. shell_quote($p) .. " --profile " .. $profile
-    if $g.opts.version != nil then $keep = $keep .. " --version " .. shell_quote($g.opts.version) end
     -- Absolute paths, so the command means the same thing from any directory.
     $absolute = fn($x) = if starts_with($x, "/") then $x else cwd() .. "/" .. $x end
+    $keep = "mix " .. shell_quote($absolute(script_path())) .. " --with-indexd --prefix " .. shell_quote($p) .. " --profile " .. $profile
+    if $g.opts.version != nil then $keep = $keep .. " --version " .. shell_quote($g.opts.version) end
     if $g.opts.from != nil then $keep = $keep .. " --from " .. shell_quote($absolute($g.opts.from)) end
     if $g.opts.trust != nil then $keep = $keep .. " --trust " .. shell_quote($absolute($g.opts.trust)) end
     if $g.opts["skip-deps"] ?? false then $keep = $keep .. " --skip-deps" end
