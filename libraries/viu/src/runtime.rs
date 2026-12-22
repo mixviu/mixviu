@@ -148,6 +148,8 @@ pub struct Completion {
     pub model_revision: Option<u64>,
     pub(crate) model_patch: Option<crate::model_patch::Patch>,
     pub error: Option<String>,
+    /// `error` only repeats why the behaviour had already stopped.
+    pub refused: bool,
     pub elapsed: Duration,
     pub stdout: String,
     pub stderr: String,
@@ -176,6 +178,8 @@ pub(crate) fn brief(error: &str) -> String {
 
 enum RunFailure {
     Evaluation(String),
+    /// No behaviour is loaded; holds the cause of the failure that ended it.
+    Unavailable(String),
     Deadline,
     OwnerDropped,
 }
@@ -184,6 +188,7 @@ impl RunFailure {
     fn cause(&self) -> String {
         match self {
             Self::Evaluation(message) => brief(message),
+            Self::Unavailable(cause) => cause.clone(),
             Self::Deadline => "behaviour deadline exceeded".into(),
             Self::OwnerDropped => "owner dropped".into(),
         }
@@ -191,6 +196,9 @@ impl RunFailure {
     fn message(self) -> String {
         match self {
             Self::Evaluation(message) => message,
+            Self::Unavailable(cause) => {
+                format!("behaviour_unavailable: {cause}; reload required")
+            }
             Self::Deadline => "behaviour deadline exceeded; reload required".into(),
             Self::OwnerDropped => "owner dropped".into(),
         }
@@ -389,7 +397,7 @@ impl Runtime {
                                 }))
                             }
                             Some(_) => Err(RunFailure::Evaluation("stale_generation: superseded behaviour".into())),
-                            None => Err(RunFailure::Evaluation(format!("behaviour_unavailable: {unavailable}; reload required"))),
+                            None => Err(RunFailure::Unavailable(unavailable.clone())),
                         };
                         (generation, sequence, outcome)
                     }
@@ -430,13 +438,14 @@ impl Runtime {
                 }
                 let (mut deferred_token,mut deferred_answers)=current.as_ref().map(|(_,_,local,..)|(local.prefs_deferred.borrow_mut().take(),std::mem::take(&mut *local.prefs_answers.borrow_mut()))).unwrap_or_default();
                 if result.is_err(){deferred_token=None;deferred_answers.clear();}
+                let refused = matches!(&result, Err(RunFailure::Unavailable(_)));
                 let completion = Completion {
                     #[cfg(feature = "test-support")]
                     publications,
                     command: probe_command,
                     #[cfg(feature = "test-support")]
                     cpu_elapsed: crate::app_host::test_support::thread_cpu().saturating_sub(cpu_start),
-                    generation, sequence, model, model_revision, model_patch, error: result.err().map(RunFailure::message), elapsed: start.elapsed(), stdout, stderr, behaviour_available: current.is_some(),reply,deferred,answers,deferred_token,deferred_answers };
+                    generation, sequence, model, model_revision, model_patch, error: result.err().map(RunFailure::message), refused, elapsed: start.elapsed(), stdout, stderr, behaviour_available: current.is_some(),reply,deferred,answers,deferred_token,deferred_answers };
                 if results.send(completion).is_err() { break; }
                 wake();
             }
@@ -1038,7 +1047,7 @@ mod tests {
         runtime
             .load(Program {
                 path: PathBuf::from("/tmp/viu-test.mix"),
-                source: "on wait async; sleep(5); end".into(),
+                source: "on wait async; sleep(60); end".into(),
                 scene: "test".into(),
                 citizen: "scene-test".into(),
             })

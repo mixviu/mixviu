@@ -1330,7 +1330,11 @@ impl Host {
             }
             if let Some(error) = done.error.as_ref() {
                 eprintln!("viu callback {}: {error}", done.sequence);
-                self.error = error.clone();
+                // A refusal only repeats why the behaviour stopped: keep the
+                // first error for the window and for `NOT_READY`.
+                if !done.refused || self.error.is_empty() {
+                    self.error = error.clone();
+                }
             } else if done.model.is_some() || done.model_patch.is_some() {
                 self.error.clear();
             }
@@ -1619,8 +1623,9 @@ impl Host {
             if !self.error.is_empty()
                 && let Some(token) = self.deferred.remove(&done.sequence)
             {
+                let error = done.error.as_ref().unwrap_or(&self.error);
                 self.calls
-                    .finish(&token, 10, json!({"error":self.error}), false);
+                    .finish(&token, 10, json!({"error":error}), false);
             }
 
             if let Some(reply) = self.pending.remove(&done.sequence) {
@@ -1645,7 +1650,10 @@ impl Host {
                     continue;
                 }
                 let answer = if !self.error.is_empty() {
-                    (10, json!({"error":self.error}))
+                    (
+                        10,
+                        json!({"error":done.error.as_ref().unwrap_or(&self.error)}),
+                    )
                 } else if let Some(r) = done.reply {
                     (r.rc, r.body)
                 } else {
@@ -4024,6 +4032,40 @@ mod tests {
         let message = long["message"].as_str().unwrap();
         assert_eq!(message.chars().count(), 1001);
         assert!(message.ends_with('…'));
+    }
+
+    #[test]
+    fn a_refused_callback_does_not_replace_the_first_error() {
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let mut bundle = super::Bundle::load(&app, &[]).unwrap();
+        bundle.program.source = "raise(\"LAB\",\"first cause\")".into();
+        let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+        let ctx = egui::Context::default();
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while host.error.is_empty() {
+            assert!(std::time::Instant::now() < limit, "the load never failed");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            host.pump(&ctx);
+        }
+        let first = host.error.clone();
+        assert!(first.contains("first cause"), "{first}");
+        assert!(!first.contains("behaviour_unavailable"), "{first}");
+        for _ in 0..2 {
+            host.dispatch(
+                "bump".into(),
+                serde_json::json!({}),
+                Default::default(),
+                None,
+            );
+            assert!(!host.inflight.is_empty(), "the event was not queued");
+            while !host.inflight.is_empty() {
+                assert!(std::time::Instant::now() < limit, "no refusal arrived");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                host.pump(&ctx);
+            }
+            assert_eq!(host.error, first);
+        }
+        assert_eq!(super::not_ready(&host.error)["message"], first.as_str());
     }
 
     #[test]
