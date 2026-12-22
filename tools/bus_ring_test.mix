@@ -2,7 +2,7 @@
 $ring = require("bus_ring_lib.mix")
 global $state
 $state = {pokes:0, allow:nil, mode:"enforce", observed_command:nil, leak_event:false, leak_account:false, forged_calls:0,
-  position_reply:nil, history_type:"request", history_error:nil, history_reads:0,
+  position_reply:nil, history_type:"request", history_peer:"a", history_error:nil, history_reads:0,
   identity:{unadvertised_origin_assertion_total:0, "invalid_origin_assertion_total":0}}
 $source = {name:"a",account:"alice"}
 $target = {name:"b",account:"bob"}
@@ -25,13 +25,16 @@ fn fake_call($origin,$destination,$verb,$body,$options)
     $ring.demand($origin.name == "b" and $body.origin == "a" and $body.direction == "mesh_in" and
       deep_eq($body.after,$cursor),"fixture requires new inbound history for a -> b")
     $state.history_reads = $state.history_reads + 1
-    if $state.history_error != nil then
+    if $state.history_error == "once" then
+      if $state.history_reads == 1 then return {rc:7} end
+    elif $state.history_error != nil then
       $rc = if $state.history_reads == 10 then 9 else 7 end
       $error = "fixture read failure " .. to_string($state.history_reads)
       if $state.history_error == "raised" then raise("RING", "b history rc=" .. to_string($rc) .. ": " .. $error) end
       return {rc:$rc,error:$error}
     end
-    return {rc:0,body:[{seq:1,message_type:$state.history_type,command:$state.observed_command,caller:{decision:"would-refuse"}}]}
+    return {rc:0,body:[{seq:1,peer:$state.history_peer,message_type:$state.history_type,
+      command:$state.observed_command,caller:{decision:"would-refuse"}}]}
   elif $verb == "noded.execute" then
     if $body.id == "allow.grant" then
       $state.allow = $body.params
@@ -96,14 +99,22 @@ for $reply in [{rc:0,cursor:nil}, {rc:7,cursor:{device:"a",inode:"1",offset:0}}]
 end
 $state.position_reply = nil
 
-for $row in [{command:"probe.poke",kind:"request"}, {command:"probe.whoami",kind:"reply"}]
+for $row in [{command:"probe.poke",kind:"request",peer:"a"},
+  {command:"probe.whoami",kind:"reply",peer:"a"}, {command:"probe.whoami",kind:"request",peer:"c"}]
   $state.observed_command = $row.command
   $state.history_type = $row.kind
+  $state.history_peer = $row.peer
   $message = observe_none_error($read,$none,$target)
   $ring.demand(contains($message,"Missing would-refuse history on b for a -> b (probe.whoami)"),
     "observe none rejects unrelated would-refuse history: " .. to_string($row))
 end
-$state.history_type = "request"
+
+$state.history_error = "once"
+$state.history_reads = 0
+$message = observe_none_error($read,$none,$target)
+$ring.demand(contains($message,"Missing would-refuse history on b for a -> b (probe.whoami); last read error: rc=7: unknown") and
+  $state.history_reads == 10,"observe none retains a read error after successful non-matching reads")
+$state.history_peer = "a"
 
 for $failure in ["returned","raised"]
   $state.history_error = $failure
@@ -162,7 +173,7 @@ catch $message
 end
 $ring.demand($detected and $state.allow == nil,"one-way failure and cleanup")
 $sent = {direction:"mesh_out",message_type:"request",correlation_id:"one",caller:{kind:"query"}}
-$seen = {direction:"mesh_in",message_type:"response",correlation_id:"one"}
+$seen = {direction:"mesh_in",peer:"a",message_type:"response",correlation_id:"one"}
 $ring.demand($ring.matched_frames([$sent,$seen],1),"one matched request and reply")
 $ring.demand(not $ring.matched_frames([$sent,$seen,$seen],1),"duplicate reply fails the frame count")
 print("ring pair checks passed")

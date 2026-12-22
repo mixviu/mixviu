@@ -68,10 +68,11 @@ fn require_would_refuse($call, $source, $target, $cursor, $command)
       $rows = $call($target, "", "history", {direction:"mesh_in",origin:$source.name,after:$cursor}, {})
       if $rows.rc == 0 then
         if any($rows.body, fn($r) = $r.message_type == "request" and
-          $r.command == $command and $r.caller.decision == "would-refuse") then return end
+          $r.peer == $source.name and $r.command == $command and
+          $r.caller.decision == "would-refuse") then return end
         $read_ok = true
       else
-        $last_error = "rc=" .. to_string($rows.rc) .. ": " .. to_string($rows.error ?? $rows.body)
+        $last_error = "rc=" .. to_string($rows.rc) .. ": " .. to_string($rows.error ?? $rows.body ?? "unknown")
       end
     catch $error
       $last_error = to_string($error)
@@ -82,8 +83,9 @@ fn require_would_refuse($call, $source, $target, $cursor, $command)
     raise("RING", "Cannot read would-refuse history on " .. $target.name .. " for " ..
       $source.name .. " -> " .. $target.name .. " (" .. $command .. "): " .. $last_error)
   end
+  $detail = if $last_error == nil then "" else "; last read error: " .. $last_error end
   raise("RING", "Missing would-refuse history on " .. $target.name .. " for " ..
-    $source.name .. " -> " .. $target.name .. " (" .. $command .. ")")
+    $source.name .. " -> " .. $target.name .. " (" .. $command .. ")" .. $detail)
 end
 
 fn pair($call, $source, $target, $mode, $options={})
