@@ -129,7 +129,7 @@ on viu.job.completed
         if $t.path!=nil then $state.recent=slice(concat([$t.path],filter($state.recent,fn($p)=$p!=$t.path)),0,20) end
       elif $job.kind=="close" then
         $v=viu_document("close",$job.payload.document,{})
-        $state=$ced_core.closed_tab($state,$job.payload.document,$job.payload.keep_focus ?? false)
+        $state=$ced_core.closed_tab($state,$job.payload.document,$job.payload.placeholder ?? false)
         $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document)
       end
     else
@@ -146,11 +146,12 @@ on viu.job.completed
         if $state.restore_selection!=nil then $state.restore_selection=delete($state.restore_selection,$job.payload.document) end
       end
       if $job.kind=="close" then
-        $dirty=$completion.body.reason=="dirty"
+        $body=if type($completion.body)=="map" then $completion.body else {} end
+        $dirty=$body.reason=="dirty"
         if $dirty and ($job.payload.prompt ?? false) then $state.close_dialog=$job.payload.document end
         for $token in keys($state.waits)
           $w=$state.waits[$token]
-          if $w.kind=="close" and $w.tab==to_number($job.payload.document) then $state=$ced_bus.finish_call($state,$token,10,{error_code:"CONFLICT",message:$completion.body.message ?? "Close refused",reason:if $dirty then "dirty" else "refused" end}) end
+          if $w.kind=="close" and $w.tab==to_number($job.payload.document) then $state=$ced_bus.finish_call($state,$token,10,{error_code:"CONFLICT",message:$body.message ?? "Close refused",reason:if $dirty then "dirty" else "refused" end}) end
         end
       end
       if $job.kind=="reattach" then $state.reattach_wait[$job.payload.document]=true;viu_timer($job.payload.document..":reattach",30000,{kind:"reattach",document:$job.payload.document}) end

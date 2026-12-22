@@ -512,17 +512,23 @@ fn closing_the_last_placeholder_tab_leaves_the_empty_state() {
 }
 
 #[test]
-fn a_stalled_placeholder_close_does_not_block_quit() {
-    let root = tempfile::tempdir().unwrap();
-    let mut app = load_session(&[], &root.path().join("session.json"), None);
-    attach_placeholder(&mut app);
-    let mut quit = app.command("app.quit", json!({}));
-    app.job("close");
-    assert!(quit.try_recv().is_err());
-    app.event("viu.timer", json!({"value":{"kind":"placeholder-exit"}}));
-    assert_eq!(quit.try_recv().unwrap().0, 0);
-    let (_, state) = app.answered("ced.specimen", json!({}));
-    assert_eq!(state["window_close"], true);
+fn a_stalled_or_unavailable_editd_does_not_block_quit() {
+    for stalled in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = load_session(&[], &root.path().join("session.json"), None);
+        attach_placeholder(&mut app);
+        let mut quit = app.command("app.quit", json!({}));
+        let close = app.job("close");
+        assert!(quit.try_recv().is_err());
+        if stalled {
+            app.event("viu.timer", json!({"value":{"kind":"placeholder-exit"}}));
+        } else {
+            app.complete_job(&close, 20, json!("editd unavailable"));
+        }
+        assert_eq!(quit.try_recv().unwrap().0, 0);
+        let (_, state) = app.answered("ced.specimen", json!({}));
+        assert_eq!(state["window_close"], true);
+    }
 }
 
 #[test]

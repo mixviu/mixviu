@@ -70,7 +70,7 @@ fn closed_tab($s,$document,$keep_focus=false)
   $s.restore=delete($s.restore,$document)
   if $s.launch_focus==$document then $s.launch_focus=nil end
   if $s.placeholder==$document then $s.placeholder=nil end
-  return focus_document($s,$focus)
+  return if $keep_focus then focus_document($s,$focus) else $s end
 end
 fn startup_drained($s)
   return $s.session_loaded and len(keys($s.restore))==0 and not any(concat($s.queue,values($s.running)),fn($j)=contains(["session-load","open"],$j.kind))
@@ -92,7 +92,7 @@ fn close_placeholder($s)
   $t=viu_document("state",$s.placeholder,{})
   if not pristine($t) then $s.placeholder=nil;return $s end
   if any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="close" and $j.payload.document==$s.placeholder) then return $s end
-  return queue_job($s,"close",{document:$t.document,buffer:$t.buffer,force:false,keep_focus:true})
+  return queue_job($s,"close",{document:$t.document,buffer:$t.buffer,force:false,placeholder:true})
 end
 fn quit_pending($s)
   $wait_for_placeholder=$s.placeholder!=nil and $s.placeholder_exit_wait
