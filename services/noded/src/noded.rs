@@ -4941,12 +4941,15 @@ fn gate_audit(
     decision: &remote_gate::Decision,
 ) -> GateAudit {
     let fields = (decision.record && state.observe.is_active()).then(|| {
-        let caller = remote_gate::caller(
+        let mut caller = remote_gate::caller(
             &state.registry, node, assertion, from,
             (state.remote_identity_mode == AdmissionMode::Enforce && decision.refusal.is_none())
                 .then_some("peer-admitted"),
             Some(&decision.verdict("")),
         );
+        if decision.work_limited {
+            caller["limit"] = "work".into();
+        }
         serde_json::json!({"caller":caller})
     });
     GateAudit { node: node.into(), record: decision.record, fields }

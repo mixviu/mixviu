@@ -119,17 +119,19 @@ const CALLER_REFUSALS: usize = 8;
 struct Budget {
     work: usize,
     refusal_rows: usize,
+    work_limit_reported: bool,
 }
 
 struct Budgets {
     since: Instant,
     peer: HashMap<String, Budget>,
     caller: HashMap<(String, String), Budget>,
+    overflow_reported: bool,
 }
 
 impl Default for Budgets {
     fn default() -> Self {
-        Self { since: Instant::now(), peer: HashMap::new(), caller: HashMap::new() }
+        Self { since: Instant::now(), peer: HashMap::new(), caller: HashMap::new(), overflow_reported: false }
     }
 }
 
@@ -159,6 +161,13 @@ impl Budgets {
         *caller += 1;
         true
     }
+
+    fn first_work_limit(&mut self, node: &str) -> bool {
+        let reported = self.peer.get_mut(node).map_or(&mut self.overflow_reported, |peer| {
+            &mut peer.work_limit_reported
+        });
+        !std::mem::replace(reported, true)
+    }
 }
 
 pub(super) struct Decision {
@@ -167,6 +176,7 @@ pub(super) struct Decision {
     pub allow: Option<String>,
     pub refusal: Option<Value>,
     pub record: bool,
+    pub work_limited: bool,
 }
 
 impl Decision {
@@ -240,7 +250,8 @@ impl Gate {
                 return json!({"error": "remote_work_limit", "kind": kind});
             }
             let mut refusal = json!({"error": "remote_not_allowed", "kind": kind});
-            if let Some(account) = account
+            if message.message_type() != Some("event")
+                && let Some(account) = account
                 && !never_grant(command)
                 && bus::validate_manifest_name(command, 0).is_ok()
                 && (!selector || selected.is_some())
@@ -264,9 +275,13 @@ impl Gate {
             }
             refusal
         });
-        let record = !matches!(decision, RemoteDecision::Refused | RemoteDecision::WouldRefuse)
-            || self.budgets.lock().expect("remote budgets poisoned").remaining(node, name, true);
-        Decision { kind, decision, allow, refusal, record }
+        let record = if matches!(decision, RemoteDecision::Refused | RemoteDecision::WouldRefuse) {
+            let mut budgets = self.budgets.lock().expect("remote budgets poisoned");
+            if allowed_work { budgets.remaining(node, name, true) } else { budgets.first_work_limit(node) }
+        } else {
+            true
+        };
+        Decision { kind, decision, allow, refusal, record, work_limited: !allowed_work }
     }
 }
 
@@ -319,6 +334,8 @@ mod tests {
             assert!(!budget.remaining("alpha", account, true));
         }
         assert!(!budget.remaining("alpha", "eve", true));
+        assert!(budget.first_work_limit("alpha"));
+        assert!(!budget.first_work_limit("alpha"));
         budget.since -= Duration::from_secs(1);
         assert!(budget.remaining("alpha", "alice", false));
         assert!(budget.remaining("alpha", "alice", true));

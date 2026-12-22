@@ -288,3 +288,31 @@ or its effective UID, or writable by group or others (including a writable
 POSIX ACL mask). Protect the config's parent directories from replacement too.
 Refusals carry only configured name, kernel UID/PID and transport in Bus history
 and a warning in the journal, including with `--no-log`.
+## Remote delivery policy
+
+Set `noded.remote_policy` in `node.conf.mix`. An absent setting selects
+`off` and retains the existing wire and history format. `observe` records
+the receiving broker's proposed decisions and requires a private Bus history
+file. `enforce` requires admission and frame policy to be in `enforce`.
+The enabled mode is in `noded.ping` under `meta.remote_policy`.
+
+A recipient can publish names or descriptors through `noded.commands.set`.
+Descriptors accept `kind: "query" | "private" | "intent"` and an optional
+`selector: "id"` for `execute`. Bare and undeclared commands are intents.
+Directed remote events require an intent allow. A topic publish already
+permitted by the gate still uses the receiving broker's subscription records
+for delivery.
+
+The local operator can use `noded.allow.grant`, `noded.allow.list` and
+`noded.allow.revoke`. A grant names `node`, `account`, `service` and exact
+`commands`. Optional fields are `agent` (`deny`, `allow` or `require`),
+`ids`, `transport`, `seconds` and `note`. Runtime grants default to eight
+hours and can last at most 30 days. When the caller has a single live inbound
+transport, the broker uses it for an omitted transport. Specify `tls` or
+`ws-d2` when the link is offline or has multiple transports.
+
+Standing allows use the `noded.remote.allow` array in the root-owned config.
+They require one named account, the default agent scope and an operator note.
+`noded.remote.never_free` adds exact commands to the broker's floor.
+`noded.remote.peers` maps node names to `query` or `none`.
+
