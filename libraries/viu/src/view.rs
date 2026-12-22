@@ -1502,7 +1502,8 @@ impl SceneView {
                             ui.add(egui::Image::from_bytes("bytes://viu/cyclops.svg",include_bytes!("../../../share/brand/logos/alien-cyclops.svg").as_slice()).fit_to_exact_size(Vec2::new(w,h)));
                         } else if let Some(icon)=text(node,"src").strip_prefix("icon:").and_then(crate::icons::Icon::from_name) {
                             let size=image_extent(node);let w=size.x;let h=size.y;
-                            ui.add(crate::icons::image_of(ui.ctx(),icon,w,ui.visuals().text_color()).fit_to_exact_size(Vec2::new(w,h)));
+                            let colour=node_colour(ui.ctx(),node).unwrap_or(ui.visuals().text_color());
+                            ui.add(crate::icons::image_of(ui.ctx(),icon,w,colour).fit_to_exact_size(Vec2::new(w,h)));
                         } else if text(node,"src").starts_with("raster:") {
                             let size=image_extent(node);let w=size.x;let h=size.y;
                             ui.allocate_ui(Vec2::new(w,h), |ui| {
