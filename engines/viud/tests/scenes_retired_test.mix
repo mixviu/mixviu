@@ -301,6 +301,7 @@ fn interrupted_retirement($point)
   check(row($next, $name) == nil and len($next.response.retired) == 1 and not is_dir($dir) and
     $after.origins[$name] == nil and $after.templates[$name] == nil and not contains($after.enabled, $name),
     $point .. ": interrupted retirement finishes on startup")
+  check(len(filter(values($after.backup_records), fn($r) = $r.retiring != nil)) == 0, $point .. ": no finished backup keeps the mark")
   $receipt = $next.response.retired[0]
   check($receipt.name == $name and $receipt.template == "apps" and $receipt.reason == $reason and
     is_dir($receipt.recovery) and deep_eq(tree($receipt.recovery), $original) and

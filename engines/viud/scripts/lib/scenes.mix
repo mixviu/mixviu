@@ -3154,6 +3154,13 @@ fn finish_removal($s, $name, $backup, $reason = nil)
     if $s.desired.retired == nil then $s.desired.retired = {} end
     $s.desired.retired[$name] = {template:$origin,
       reason:$reason, at:time(), recovery:substr($backup, len($s.root) + 1)}
+    -- The mark means unfinished; a later scene of this name must not match it.
+    -- A crash before the move leaves a second marked record, so clear them all.
+    for $rel in keys($s.desired.backup_records ?? {})
+      if $s.desired.backup_records[$rel].name == $name then
+        $s.desired.backup_records[$rel] = delete($s.desired.backup_records[$rel], "retiring")
+      end
+    end
     $s.desired.retired = retirement_records($s.desired.retired)
   end
   $s = persist($s)
