@@ -44,8 +44,30 @@ fn advertisements($node, $peer, $direction)
   return map($links, fn($link) = $link.advertised == true)
 end
 
+fn probe_query_errors($origin, $target)
+  if $origin == nil then return ["No eligible origin with an advertised link to check probe queries"] end
+  -- lint: ignore MIX-W2402
+  $source = <<CHECK_QUERIES
+$errors = []
+for $command in ["probe.whoami", "probe.count"]
+  send $destination $command body={} timeout=3
+  if ($rc == 10 and $reply.error == "remote_not_allowed" and $reply.kind == "intent") or ($rc == 0 and $command == "probe.whoami" and $reply.kind == "intent") then
+    push($errors, $command .. " is an intent under enforce. Deploy bus_probe.mix with kind query")
+  elif $rc != 0 then
+    push($errors, $command .. " failed with rc " .. to_string($rc) .. ": " .. to_string($reply))
+  elif $command == "probe.whoami" and $reply.kind != "query" then
+    push($errors, $command .. " did not receive query attribution under enforce")
+  end
+end
+print(json_encode($errors))
+CHECK_QUERIES
+  $result = $operator.run_operator($origin, $source, {destination:"probe." .. $target .. ".bus"})
+  if not $result.ok then return ["Could not check probe queries from " .. $origin.name .. ": " .. trim($result.stderr)] end
+  return json_parse(trim($result.stdout))
+end
+
 fn readiness($inventory)
-  $operator.node_inventory($inventory, 2)
+  $inventory_by_name = $operator.node_inventory($inventory, 2)
   $nodes = []
   $builds = {}
   $ready = true
@@ -78,6 +100,13 @@ fn readiness($inventory)
       if not $advertised then $ready = false end
       push($links, {origin:$origin.name,target:$target.name,outbound:$outbound,inbound:$inbound,advertised:$advertised})
     end
+  end
+  for $i = 0 to len($nodes) - 1
+    $node = $nodes[$i]
+    if $node.remote_policy != "enforce" then continue end
+    $candidates = filter($links, fn($link) = $link.target == $node.name and $link.advertised and $inventory_by_name[$link.origin].role != "none")
+    $origin = if len($candidates) == 0 then nil else $inventory_by_name[$candidates[0].origin] end
+    $nodes[$i].probe_query_errors = probe_query_errors($origin, $node.name)
   end
   return {ready:$ready and len(keys($builds)) == 1,nodes:$nodes,links:$links}
 end
