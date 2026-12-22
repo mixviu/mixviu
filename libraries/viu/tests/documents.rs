@@ -93,7 +93,11 @@ fn document_focus_leaves_find_in_charge_and_does_not_retry_after_find_hides() {
     let controls = [find(), document("one")];
     h.frame(&controls, "");
     let events = h.frame(&controls, "needle");
-    assert!(events.iter().any(|e| e.id == "find" && e.value["pattern"] == "needle"));
+    assert!(
+        events
+            .iter()
+            .any(|e| e.id == "find" && e.value["pattern"] == "needle")
+    );
     assert_eq!(h.text("one"), "");
 
     let controls = [document("one")];
@@ -112,7 +116,11 @@ fn document_focus_leaves_later_frames_to_the_field() {
     h.frame(&controls, "");
     h.frame(&controls, "");
     let events = h.frame(&controls, "new focus");
-    assert!(events.iter().any(|e| e.id == "find" && e.value["pattern"] == "new focus"));
+    assert!(
+        events
+            .iter()
+            .any(|e| e.id == "find" && e.value["pattern"] == "new focus")
+    );
     assert_eq!(h.text("one"), "");
 }
 
@@ -123,16 +131,25 @@ fn document_focus_keeps_mail_header_requests_and_read_only_views_respect_them() 
         seed(&h.docs, "one", "/tmp/one.txt", "");
         let header = Widget::new(
             "headers",
-            "form-fields",
+            "header-form",
             "Mail headers",
-            json!([{"id":"subject","label":"Subject","value":"","focus":true,"focus_instance":1}]),
+            json!({
+                "enabled":true,"focus_instance":1,
+                "fields":[{"id":"subject","label":"Subject","value":"","visible":true,"actions":[],"focus":true}],
+                "attachments":[],"attachment_label":"Attachments","attach_label":"Attach…","remove_label":"Remove",
+                "chooser":{"open":false,"title":"Attach…","directory":"/"}
+            }),
         );
         let mut editor = document("one");
         editor.properties["read_only"] = json!(read_only);
         let controls = [header, editor];
         h.frame(&controls, "");
         let events = h.frame(&controls, "subject");
-        assert!(events.iter().any(|e| e.id == "headers" && e.value[0]["value"] == "subject"));
+        assert!(
+            events
+                .iter()
+                .any(|e| e.id == "headers" && e.value["subject"] == "subject")
+        );
         assert_eq!(h.text("one"), "");
     }
 }

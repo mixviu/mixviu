@@ -792,6 +792,7 @@ impl SceneView {
         }
         self.geometry
             .extend(self.widgets.geometry.iter().map(|(id, r)| (id.clone(), *r)));
+        self.focus_error = self.widgets.finish_frame().err();
         if self.collect_widget_rects {
             let focused = ui
                 .ctx()
@@ -813,7 +814,6 @@ impl SceneView {
             }
             self.collect_widget_rects = false;
         }
-        self.focus_error = self.widgets.finish_frame().err();
         self.shown_revision = Some(self.revision);
         events
     }

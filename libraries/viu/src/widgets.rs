@@ -1163,6 +1163,7 @@ pub struct Widgets {
     media: Option<crate::image_view::Images>,
     editors: crate::editor::Editors,
     documents: crate::documents::Documents,
+    document_focus: crate::documents::Focus,
     canvases: Option<crate::image_view::Images>,
     rasters: Option<crate::raster::Rasters>,
     compositions: BTreeMap<String, crate::composition::Composition>,
@@ -1284,7 +1285,8 @@ impl Widgets {
     /// Call once after drawing an application frame (including individual
     /// `widget` calls). A disappeared target must not latch future replies.
     pub fn finish_frame(&mut self) -> Result<(), String> {
-        self.dialogs.finish_frame();
+        let dialog_open = self.dialogs.finish_frame(&self.document_focus);
+        self.text_input_active |= self.document_focus.finish_frame(dialog_open);
         self.compositions
             .retain(|id, _| self.visible_compositions.contains(id));
         self.terminal_views.finish_frame();
@@ -1345,7 +1347,6 @@ impl Widgets {
     ) {
         let id = &widget.id;
         if widget.kind == "dialog-form" && value["open"] != true {
-            self.dialogs.hide(ui.ctx(), id);
             return;
         }
         if widget.kind == "dialog-form" && widget.properties["style"] != "command-search" {
@@ -1827,13 +1828,14 @@ impl Widgets {
                 } else {
                     None
                 };
-                let response = if value.is_object() {
-                    self.documents.draw(ui, widget, value, selection, events)
+                if value.is_object() {
+                    self.documents
+                        .draw(ui, widget, value, selection, events, &mut self.document_focus)
                 } else {
-                    self.editors.draw(ui, widget, value, selection, events)
-                };
-                self.text_input_active |= response.has_focus();
-                response
+                    let response = self.editors.draw(ui, widget, value, selection, events);
+                    self.text_input_active |= response.has_focus();
+                    response
+                }
             }
             "editor" if widget.properties["read_only"] == true => {
                 // An immutable native text buffer permits selection/copy but

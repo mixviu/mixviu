@@ -61,6 +61,82 @@ impl Default for State {
 #[derive(Clone, Default)]
 pub struct Documents(Arc<Mutex<State>>);
 
+#[derive(Default)]
+pub(crate) struct Focus {
+    previous: BTreeMap<egui::Id, (egui::Id, u64)>,
+    panes: Vec<FocusPane>,
+}
+
+struct FocusPane {
+    owner: egui::Id,
+    widget: String,
+    identity: u64,
+    response: egui::Response,
+    editable: bool,
+}
+
+impl Focus {
+    /// A dialog can outlive the document that opened it. Resolve a document
+    /// opener to the pane now shown by that control.
+    pub(crate) fn dialog_opener(
+        &self,
+        ctx: &egui::Context,
+        opener: Option<egui::Id>,
+    ) -> Option<egui::Id> {
+        let owner = match opener {
+            Some(id) => match ctx.data(|d| d.get_temp::<egui::Id>(id.with("document-focus-owner"))) {
+                Some(owner) => Some(owner),
+                None => return opener,
+            },
+            None => None,
+        };
+        self.panes
+            .iter()
+            .find(|pane| {
+                pane.editable
+                    && pane.response.ctx.viewport_id() == ctx.viewport_id()
+                    && owner.is_none_or(|owner| pane.owner == owner)
+            })
+            .map(|pane| pane.response.id)
+    }
+
+    pub(crate) fn finish_frame(&mut self, dialog_open: bool) -> bool {
+        let mut focused = false;
+        let mut shown = BTreeMap::new();
+        for pane in self.panes.drain(..) {
+            let response = pane.response;
+            let ctx = &response.ctx;
+            let current = (response.id, pane.identity);
+            shown.insert(pane.owner, current);
+            let previous = self.previous.get(&pane.owner).copied();
+            if pane.editable
+                && previous != Some(current)
+                && !dialog_open
+                && ctx.memory(|m| {
+                    m.top_modal_layer().is_none()
+                        && m.focused()
+                            .is_none_or(|id| previous.is_some_and(|(old, _)| id == old))
+                })
+                && !toolkit::menu::is_open(ctx)
+                && !toolkit::titlebar::window_menu_open(ctx, ctx.viewport_id())
+                && !egui::Popup::is_any_open(ctx)
+            {
+                response.request_focus();
+                ctx.request_repaint();
+            }
+            if response.has_focus() {
+                focused = true;
+                ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::unique("viu-editor-focused"), true);
+                    d.insert_temp(crate::widgets::focus_key(), pane.widget);
+                });
+            }
+        }
+        self.previous = shown;
+        focused
+    }
+}
+
 /// Mix numbers arrive as JSON floats. Admit exact, safe whole numbers only.
 fn normalize(value: Value) -> Result<Value, String> {
     Ok(match value {
@@ -591,13 +667,14 @@ impl Documents {
         }
         Ok(value)
     }
-    pub fn draw(
+    pub(crate) fn draw(
         &self,
         ui: &mut egui::Ui,
         widget: &crate::widgets::Widget,
         value: &Value,
         selection: Option<[usize; 2]>,
         events: &mut Vec<crate::widgets::Intent>,
+        focus: &mut Focus,
     ) -> egui::Response {
         let Some(key) = value["document"].as_str() else {
             return ui.colored_label(egui::Color32::RED, "missing document handle");
@@ -635,9 +712,16 @@ impl Documents {
             &view,
             content_padding(widget, 0.0),
         );
-        if out.response.has_focus() {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::unique("viu-editor-focused"), true));
+        if !ui.is_sizing_pass() {
+            let owner = ui.make_persistent_id((&widget.id, "document-focus"));
+            ui.data_mut(|d| d.insert_temp(out.response.id.with("document-focus-owner"), owner));
+            focus.panes.push(FocusPane {
+                owner,
+                widget: widget.id.clone(),
+                identity: doc.identity,
+                response: out.response.clone(),
+                editable: !view.read_only && out.response.enabled(),
+            });
         }
         if let Some(items) = widget.properties.get("context_menu") {
             let entries = crate::native_menu::context_entries(items, None);

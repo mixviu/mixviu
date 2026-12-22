@@ -15,6 +15,12 @@ Mix opens/closes handles through `viu_document`, drains outgoing requests,
 chooses when to apply them, and delivers editd replies/events. Root and Jobs
 share the same document owner. Application-local traffic stays in process.
 
+An editable document pane takes keyboard focus once when it appears or changes
+handles, provided no other control or menu owns the keyboard. Closing a dialog
+restores its opener, with the visible editable pane as a fallback when the
+dialog opened without a focused control. Read-only panes and Markdown previews
+skip automatic focus.
+
 The retained editor supplies virtualised lines, cursor and selection,
 Unicode/grapheme motion, mouse selection, IME preedit/commit, clipboard events,
 soft wrap, line numbers, overwrite, indentation/comments and line operations.
