@@ -61,7 +61,10 @@ fn anchored($shape,$image_width,$image_height)
     $shape.points=[{x:$at.x-$half,y:$at.y-$half},{x:$at.x+$half,y:$at.y+$half}]
     return $shape
   end
-  $lines=split(if type($shape.text)=="string" then $shape.text else "" end,"\n");$longest=1;$word=1
+  -- Text past the document's own limits is refused there; do not measure it here.
+  $lines=split(if type($shape.text)=="string" and len($shape.text)<=4096 then $shape.text else "" end,"\n")
+  if len($lines)>16 then $lines=[""] end
+  $longest=1;$word=1
   for $line in $lines
     $longest=max($longest,len($line))
     for $part in split($line," ") $word=max($word,len($part)) end

@@ -25,12 +25,19 @@ for $case in [
   -- Room for the longest word: it wraps where it was clicked, three rows high.
   [{x:910.5,y:50},"Hello to you",[{x:910.5,y:50},{x:999.5,y:80}]],
   [{x:900,y:795},"Hello to Hello",[{x:900,y:720},{x:1000,y:750}]],
+  -- It slides, then still wraps: three rows up from the bottom.
+  [{x:995,y:795},"Hello to you",[{x:918,y:720},{x:1000,y:750}]],
+  -- Text the document refuses for its length or line count gets a plain small box.
+  [{x:100,y:50},repeat("w",4097),[{x:100,y:50},{x:140,y:80}]],
+  [{x:100,y:50},repeat("w\n",16),[{x:100,y:50},{x:140,y:80}]],
+  -- Taller than the image: it starts at the top, and the document refuses it.
+  [{x:100,y:50},join(map(range(0,15),fn($i)="w"),"\n"),[{x:100,y:0},{x:300,y:2025}],100],
   -- Wider than the image, and a point outside it, which does not slide.
   [{x:500,y:50},repeat("w",200),[{x:0,y:50},{x:1000,y:80}]],
   [{x:1100,y:50},"Hello",[{x:1100,y:50},{x:1140,y:80}]],
   [{x:-5,y:50},"Hello",[{x:-5,y:50},{x:77,y:80}]]
 ]
-  $got=$c.anchored(merge($text,{points:[$case[0]],text:$case[1]}),1000,800).points
+  $got=$c.anchored(merge($text,{points:[$case[0]],text:$case[1],size:$case[3] ?? 20}),1000,800).points
   if not deep_eq($got,$case[2]) then raise("ANCHOR","label by an edge: "..json_encode([$case[0],$case[1],$got])) end
 end
 $mark=$c.anchored({kind:"number",points:[{x:100,y:50}],size:20,number:1},1000,800).points
