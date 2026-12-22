@@ -501,14 +501,62 @@ fn quitting_a_fresh_window_closes_the_placeholder_and_saves_no_tabs() {
 }
 
 #[test]
+fn quitting_after_typing_keeps_the_scratch_in_editd_and_the_session() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.json");
+    let mut app = load_session(&[], &path, None);
+    attach_placeholder(&mut app);
+    assert_eq!(
+        app.answered("ced.type", json!({"tab":0,"text":"draft"})).0,
+        0
+    );
+    let mut quit = app.command("app.quit", json!({}));
+    assert!(app.jobs("close").is_empty());
+    assert_eq!(quit.try_recv().unwrap().0, 0);
+    let (_, state) = app.answered("ced.specimen", json!({}));
+    assert_eq!(state["window_close"], true);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(saved["tabs"].as_array().unwrap().len(), 1);
+    assert!(saved["tabs"][0]["path"].is_null());
+    assert!(saved["tabs"][0]["recovery_id"].is_string());
+    assert_eq!(saved["active"], 0);
+}
+
+#[test]
+fn opening_a_recovered_document_closes_the_pristine_placeholder() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = load_session(&[], &root.path().join("session.json"), None);
+    attach_placeholder(&mut app);
+    app.event("viu.timer", json!({"value":{"kind":"recovery-survey"}}));
+    let survey = app.job("recovered-list");
+    app.complete_job(
+        &survey,
+        0,
+        json!({"buffers":[{"buffer":"b9","recovery_id":"kept","path":null,"bytes":5,"recovered":true,"holders":[]}]}),
+    );
+    app.event(
+        "ced.intent",
+        json!({"id":"recovered-dialog","action":"answer","value":{"choice":"recover:b9"}}),
+    );
+    let open = app.job("open");
+    assert_eq!(open["payload"]["args"]["recovery_id"], "kept");
+    app.attach(&open);
+    let close = app.job("close");
+    assert_eq!(close["payload"]["document"], "0");
+    assert_eq!(close["payload"]["force"], false);
+    app.complete_job(&close, 0, json!({}));
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(tabs["tabs"][0]["tab"], 1);
+    assert_eq!(tabs["active"], 1);
+}
+
+#[test]
 fn closing_the_last_placeholder_tab_leaves_the_empty_state() {
     let root = tempfile::tempdir().unwrap();
     let mut app = load_session(&[], &root.path().join("session.json"), None);
     attach_placeholder(&mut app);
-    let mut receipt = app.command(
-        "ced.execute",
-        json!({"id":"file.close","params":{"tab":0}}),
-    );
+    let mut receipt = app.command("ced.execute", json!({"id":"file.close","params":{"tab":0}}));
     let close = app.job("close");
     app.complete_job(&close, 0, json!({}));
     assert_eq!(receipt.try_recv().unwrap().0, 0);
