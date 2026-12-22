@@ -485,7 +485,11 @@ end
     assert_eq!(model["values"]["gold-title"], "MixViu DOpus");
     assert_eq!(model["values"]["caption-title"], "MixViu DOpus");
     assert_eq!(model["window_title"], "MixViu DOpus");
-    let mut view = viu::gold_frame::mount(&bundle.scene, model.clone()).unwrap();
+    // The application host adds these sizes to every model.
+    let mut framed = model.clone();
+    framed["__viu_metrics"] =
+        json!({"item_spacing_x":8,"item_spacing_y":8,"control_row_height":32});
+    let mut view = viu::gold_frame::mount(&bundle.scene, framed).unwrap();
     assert!(view.has_control_kind("navigation-list"));
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
