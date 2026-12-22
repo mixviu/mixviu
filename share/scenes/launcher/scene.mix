@@ -7,15 +7,15 @@ model: {"count":"0 apps","empty":true,"empty_text":"No MixViu apps installed","q
 ---
 ```mix
 root: {"background":"panel.background","children":["top","list_box"],"enter":"menu","exit":"menu","fill":true,"widget":"column"}
-top: {"children":["head","search","tabs","status","empty"],"gap":"design.panel_section_gap","padding":"design.panel_card_inset","padding_bottom":"design.panel_section_gap","shrink":0,"widget":"column"}
+top: {"children":["head","search","tabs","status_box","empty"],"gap":"design.panel_section_gap","padding":"design.panel_card_inset","padding_bottom":"design.panel_section_gap","shrink":0,"widget":"column"}
 list_box: {"children":["list"],"fill":true,"padding_x":"design.panel_card_inset","padding_bottom":"design.panel_card_inset","scroll":true,"widget":"column"}
 head: {"align":"center","children":["head_t","head_fill","head_n"],"gap":8,"widget":"row"}
 head_t: {"bold":true,"color":"panel.foreground","size":18,"text":"Applications","widget":"text"}
 head_fill: {"widget":"spacer"}
 head_n: {"color":"panel.muted","size":11,"text":"= $model.count","widget":"text"}
 search: {"on_change":"filter","on_submit":"launch_first","placeholder":"Search…","value":"= $model.query","field_style":"legacy","widget":"field","width":380}
-status: {"children":["status_t"],"hidden":"= $model.status == \"\"","tooltip":"= {title: $model.status}","widget":"column"}
-status_t: {"color":"panel.muted","elide":true,"size":11,"text":"= $model.status","widget":"text"}
+status_box: {"children":["status"],"hidden":"= $model.status == \"\"","tooltip":"= {title: $model.status}","widget":"column"}
+status: {"color":"panel.muted","elide":true,"size":11,"text":"= $model.status","widget":"text"}
 list: {"fill":true,"gap":"design.panel_card_gap","on_click":"pick","on_context":"details","row":"app_row","row_height":52,"rows":"= $model.rows","scroll":false,"widget":"list"}
 app_row: {"align":"center","background":"= $item.cells[7]","children":["app_icon","app_col","app_running","app_progress","app_open","app_badge","app_remove"],"gap":"design.panel_inline_gap","height":52,"hover":"panel.hover","padding":8,"radius":8,"tooltip":"= if $item.tip != nil then {title: $item.tip} else nil end","widget":"row"}
 app_icon: {"h":32,"src":"= $item.cells[2]","w":32,"widget":"image"}
