@@ -2649,6 +2649,7 @@ mod native_ingress_regression_tests {
             state: Arc::new(StdMutex::new(ManifestState {
                 dirty: true,
                 names: vec!["example.read".into()],
+                entries: vec![crate::CommandManifestEntry::Name("example.read".into())],
                 identity: Some("example".into()),
                 generation: 1,
             })),

@@ -101,7 +101,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
         incoming.recv().await,
         Some((
             BoundedIncomingEvent::Overflow { dropped: 96 },
-            None,
+            CallerContext::Anonymous,
             true,
             false
         ))
@@ -132,7 +132,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
         incoming.recv().await,
         Some((
             BoundedIncomingEvent::Overflow { dropped: 1 },
-            None,
+            CallerContext::Anonymous,
             true,
             false
         ))
@@ -172,7 +172,7 @@ async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
             body: String::new(),
             headers: Default::default(),
         };
-        match outgoing.forward_contextual(BoundedIncomingEvent::Command(command), None, false) {
+        match outgoing.forward_contextual(BoundedIncomingEvent::Command(command), CallerContext::Anonymous, false) {
             ForwardOutcome::Sent => {}
             ForwardOutcome::Refused(command) => {
                 assert!(refused.insert(command.id.unwrap()));
@@ -190,7 +190,7 @@ async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
         assert!(delivered.insert(delivery.command().id.clone().unwrap()));
     }
     assert_eq!(refused.len() + delivered.len(), 100);
-    outgoing.forward_contextual(BoundedIncomingEvent::Overflow { dropped: 96 }, None, true);
+    outgoing.forward_contextual(BoundedIncomingEvent::Overflow { dropped: 96 }, CallerContext::Anonymous, true);
     assert!(matches!(
         receiver.recv().await,
         Some(BoundedDeliveryEvent::Overflow { dropped: 96 })
@@ -206,7 +206,7 @@ async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
             headers: Default::default(),
         };
         assert!(matches!(
-            outgoing.forward_contextual(BoundedIncomingEvent::Command(notice), None, true),
+            outgoing.forward_contextual(BoundedIncomingEvent::Command(notice), CallerContext::Anonymous, true),
             ForwardOutcome::Sent
         ));
     }
@@ -280,10 +280,10 @@ async fn connection_commands_progress_with_controls_replenished_on_every_poll() 
                 }
             }
             let event = futures_util::poll!(std::pin::pin!(lane.recv()));
-            let std::task::Poll::Ready(Some((event, principal, _, refused))) = event else {
+            let std::task::Poll::Ready(Some((event, caller, _, refused))) = event else {
                 panic!("queued work must be ready")
             };
-            assert!(principal.is_none());
+            assert!(matches!(caller, CallerContext::Anonymous));
             if let BoundedIncomingEvent::Command(command) = event
                 && !refused
             {
