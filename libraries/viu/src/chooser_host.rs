@@ -1194,7 +1194,12 @@ mod tests {
         }
     }
 
-    fn ask(shell: &mut Shell, ctx: &egui::Context, command: &str, args: Value) -> Option<(u8, Value)> {
+    fn ask(
+        shell: &mut Shell,
+        ctx: &egui::Context,
+        command: &str,
+        args: Value,
+    ) -> Option<(u8, Value)> {
         let (reply, mut result) = tokio::sync::oneshot::channel();
         shell.request(
             Request {
@@ -1225,7 +1230,12 @@ mod tests {
         ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
         assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-1");
         // Not drawn yet, so it closes at once; it stays listed until a frame.
-        assert_eq!(ask(&mut shell, &ctx, "files.view.close", json!({})).unwrap().0, 0);
+        assert_eq!(
+            ask(&mut shell, &ctx, "files.view.close", json!({}))
+                .unwrap()
+                .0,
+            0
+        );
         ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
         assert_eq!(shell.viewers.len(), 2);
         assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-2");
@@ -1234,12 +1244,21 @@ mod tests {
         shell.viewers["view-2"].lock().unwrap().closing = true;
         ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
         assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-3");
-        let (rc, body) = ask(&mut shell, &ctx, "files.view.state", json!({"viewport":"view-2"})).unwrap();
+        let (rc, body) = ask(
+            &mut shell,
+            &ctx,
+            "files.view.state",
+            json!({"viewport":"view-2"}),
+        )
+        .unwrap();
         assert_eq!((rc, &body["viewport"]), (0, &json!("view-2")));
 
         ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
         let (rc, body) = bare(&mut shell).unwrap();
-        assert_eq!((rc, &body["message"]), (10, &json!("2 viewers are open, so the viewport is needed")));
+        assert_eq!(
+            (rc, &body["message"]),
+            (10, &json!("2 viewers are open, so the viewport is needed"))
+        );
     }
 
     /// Open one request, map its window and leave one driven input waiting.
