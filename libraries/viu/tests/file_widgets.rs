@@ -558,6 +558,72 @@ fn dock_and_split_validate_bounds_and_expose_live_divider_geometry() {
 }
 
 #[test]
+fn a_resized_pane_reports_its_size_once() {
+    let side = |panel: bool| {
+        json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.2,"resizable":true,"panel":panel,"min_fraction":0.1,"max_fraction":0.3},"body":{"edge":"fill","panel":panel}}},"side":{"widget":"text","text":"Side"},"body":{"widget":"text","text":"Body"}})
+    };
+    let panes = json!({"root":{"widget":"panes","on_change":"layout.change","children":["a","b","c"],"left_fraction":0.2,"right_fraction":0.4},"a":{"widget":"text","text":"A"},"b":{"widget":"text","text":"B"},"c":{"widget":"text","text":"C"}});
+    for (name, source, field) in [
+        ("edge", side(false), "fraction"),
+        ("panel", side(true), "fraction"),
+        ("panes", panes, "left"),
+    ] {
+        let mut view = SceneView::new(&scene(source)).unwrap();
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut observed = Vec::new();
+            let mut out = ctx.run_ui(input, |ui| observed = view.show(ui));
+            out.textures_delta.clear();
+            observed
+        };
+        let at = |x: f32| egui::pos2(x, 200.0);
+        let button = |x: f32, pressed| egui::Event::PointerButton {
+            pos: at(x),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for _ in 0..3 {
+            frame(Vec::new());
+        }
+        assert!(frame(Vec::new()).is_empty(), "{name} is at rest");
+        // The scene never changes, like an app that refuses the new size.
+        frame(vec![egui::Event::PointerMoved(at(160.0))]);
+        frame(vec![button(160.0, true)]);
+        let mut sent = Vec::new();
+        for x in [140.0, 100.0, 40.0] {
+            sent.extend(frame(vec![egui::Event::PointerMoved(at(x))]));
+            sent.extend(frame(Vec::new()));
+        }
+        assert!(!sent.is_empty(), "{name} was not resized");
+        for event in &sent {
+            let value = event.body["value"][field].as_f64().unwrap();
+            if name != "panes" {
+                assert!((0.1 - 1e-6..=0.3).contains(&value), "{name} sent {value}");
+            }
+        }
+        for held in 0..3 {
+            let again = frame(Vec::new());
+            assert!(again.is_empty(), "{name} held {held}: sent {again:?} again");
+        }
+        frame(vec![button(40.0, false)]);
+        frame(Vec::new());
+        for rest in 0..3 {
+            let again = frame(Vec::new());
+            assert!(again.is_empty(), "{name} released {rest}: sent {again:?} again");
+        }
+    }
+}
+
+#[test]
 fn dock_resize_native_events_and_admission_share_the_declared_fraction_bounds() {
     let source = scene(
         json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.2,"resizable":true,"min_fraction":0.1,"max_fraction":0.3},"body":{"edge":"fill"}}},"side":{"widget":"text","text":"Sidebar"},"body":{"widget":"text","text":"Body"}}),
