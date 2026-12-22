@@ -1,0 +1,18 @@
+[package]
+name = "svg-image"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded, self-contained SVG rasterisation"
+
+[dependencies]
+resvg.workspace = true
+# Match usvg's data URI parser and resvg's raster header parsers.
+data-url = "=0.3.2"
+gif = "=0.13.3"
+zune-jpeg = { version = "=0.4.21", default-features = false }
+
+[lints]
+workspace = true
