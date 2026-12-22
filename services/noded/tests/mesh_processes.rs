@@ -1450,7 +1450,16 @@ async fn production_probe_ring_and_printed_grant_command() {
     let test_exe = std::env::current_exe().unwrap();
     let bin = test_exe.parent().unwrap().parent().unwrap();
     let mix = std::env::var_os("MIX_TEST_MIX_EXE").map_or_else(|| bin.join("mix"), PathBuf::from);
-    if !mix.is_file() || !mix.with_file_name("mixd").is_file() {
+    let mixd = std::env::var_os("MIX_TEST_MIXD_EXE")
+        .map_or_else(|| mix.with_file_name("mixd"), PathBuf::from);
+    if !mix.is_file() || !mixd.is_file() {
+        assert!(
+            std::env::var_os("MIX_TEST_MIX_EXE").is_none()
+                && std::env::var_os("MIX_TEST_MIXD_EXE").is_none(),
+            "explicit fixture binaries are missing: mix={}, mixd={}",
+            mix.display(),
+            mixd.display()
+        );
         eprintln!("production probe fixture requires the mix and mixd engines");
         return;
     }
@@ -1462,20 +1471,24 @@ async fn production_probe_ring_and_printed_grant_command() {
     let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [true; 2], true);
     let prefix = fixture.root.join("prefix");
     fs::create_dir_all(prefix.join("lib/noded")).unwrap();
-    fs::copy(
-        repo.join("services/noded/scripts/remote_cli.mix"),
-        prefix.join("lib/noded/remote_cli.mix"),
-    )
-    .unwrap();
+    for script in ["remote_cli.mix", "operator_read.mix"] {
+        fs::copy(
+            repo.join("services/noded/scripts").join(script),
+            prefix.join("lib/noded").join(script),
+        )
+        .unwrap();
+    }
+    let engine_path = format!(
+        "{}:{}:/usr/bin:/bin",
+        mix.parent().unwrap().display(),
+        mixd.parent().unwrap().display()
+    );
     let mix_cmd = |root: &Path| {
         let mut command = Command::new(&mix);
         let endpoint = root.join("run/bus.sock");
         command
             .env_clear()
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", mix.parent().unwrap().display()),
-            )
+            .env("PATH", &engine_path)
             .env("HOME", root.join("home"))
             .env("MIX_PREFIX", &prefix)
             .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
@@ -1591,7 +1604,12 @@ async fn production_probe_ring_and_printed_grant_command() {
         .into_iter()
         .zip(&roots)
         .map(|(name, root)| {
-            json!({"name":name, "account":account, "broker_account":account,
+            let kind = if name == "alpha" {
+                "system"
+            } else {
+                "desk-session"
+            };
+            json!({"name":name, "kind":kind, "account":account, "broker_account":account,
             "socket":root.join("run/bus.sock"),
             "history":root.join("log").join(name).join("bus.jsonl")})
         })
@@ -1630,6 +1648,8 @@ async fn production_probe_ring_and_printed_grant_command() {
     );
     let output = mix_cmd(&roots[1])
         .arg(repo.join("tools/bus_preflip.mix"))
+        .arg(&catalogue)
+        .arg("beta")
         .output()
         .unwrap();
     assert!(
@@ -1700,17 +1720,11 @@ async fn production_probe_ring_and_printed_grant_command() {
     .unwrap();
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
     let mut redacted = inventory;
-    redacted[1] = json!({"name":"beta","host":"beta.example"});
+    redacted[1] = json!({"name":"beta","host":"beta.example","kind":"desk-session",
+        "socket": roots[1].join("run/bus.sock")});
     write(&catalogue, &redacted);
     let output = mix_cmd(&roots[0])
-        .env(
-            "PATH",
-            format!(
-                "{}:{}:/usr/bin:/bin",
-                fixture.root.display(),
-                mix.parent().unwrap().display()
-            ),
-        )
+        .env("PATH", format!("{}:{engine_path}", fixture.root.display()))
         .args(["remote", "readiness"])
         .arg(&catalogue)
         .output()

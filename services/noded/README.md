@@ -327,17 +327,38 @@ the delivered caller and local counters. Its intent increments a counter,
 and its topic and directed notification paths exercise event delivery.
 
 Run `mix tools/bus_preflip.mix` on the node as root or the broker user over
-the local Unix socket before switching from observe to enforce. It emits
-JSON and exits 1 for blocking citizens,
-grants, unadvertised peer links or non-zero identity counters. Investigate
+the local Unix socket before switching from observe to enforce. To select
+the target broker from the shared inventory, run
+`mix tools/bus_preflip.mix NODES.json example-desk`. Pre-flip reads the
+account list on the target and the citizen list over each grant origin's
+local broker. Include the grant origins in the inventory. When running on
+the target directly, a legacy JSON map of origin names to SSH destinations
+can still be supplied for origins with working Unix socket discovery.
+
+Pre-flip emits JSON and exits 1 for blocking citizens or grants, peer
+links without an advertised flag, non-zero identity counters, invalid
+account names or unreachable grant origins. Every configured peer in
+`noded.remote.status.links` must have an advertised link. Investigate
 any increment in `unadvertised_origin_assertion_total` or
 `invalid_origin_assertion_total` before flipping.
-An optional JSON object maps origin node names to SSH destinations
-where the operator can read the local citizen list, for example
-`{"example-a":"example-a.example"}`.
 
-`mix remote readiness NODES.json` logs into each node over SSH as root or
-the broker user and reads its local Unix socket. It reports the broker
+Each inventory record has a node `name` and a broker `kind` of `system`
+or `desk-session`. Set `socket` to the absolute Unix socket path on that
+node. A desk session can instead use `session_env`, the absolute path to
+its systemd session environment file. The tools load that file with
+`systemd-run --user` under the desk user's login, which needs access to
+the active user manager. Set `host` to the operator's SSH destination.
+Omit `host` only for a broker on the machine running the tool.
+
+```json
+[
+  {"name":"example-system","host":"system.example","kind":"system","socket":"/run/example/system/bus.sock"},
+  {"name":"example-desk","host":"operator@desk.example","kind":"desk-session","session_env":"/etc/example/session/5.env"}
+]
+```
+
+`mix remote readiness NODES.json` reads each local Unix socket as root or
+the broker user. It reports the broker
 build, remote policy, identity counters
 and both ends of each directed link. It accepts the ring inventory and
 exits 0 when all listed nodes share a build in observe, both counters
@@ -347,7 +368,8 @@ Readiness and pre-flip fail if the link flags or either counter are missing.
 
 `mix tools/bus_ring.mix NODES.json RECEIPTS [OBSERVE_RECEIPTS]` runs each
 ordered cross-node pair. Each input record names a mesh node, the originating
-operator account, its SSH destination and local Bus history file. The SSH
+operator `account` and absolute local Bus `history` file in addition to
+the shared inventory fields. The SSH
 login must be root or the broker user so the ring can read the counters over
 the local Unix socket. A node with
 `role: "none"` is checked as a refused origin. Supply the observe receipts to

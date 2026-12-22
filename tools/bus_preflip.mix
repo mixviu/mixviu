@@ -1,25 +1,59 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 1.0.0
--- Run on the node as its broker operator. Print one JSON receipt.
+-- Print one JSON receipt for the selected broker.
 $check = require("bus_preflip_lib.mix")
+$operator = require("../services/noded/scripts/operator_read.mix")
+
+fn snapshot($node, $target)
+  -- lint: ignore MIX-W2402
+  $source = <<READ_BROKER
+send noded noded.info body={} timeout=3
+if $rc != 0 then raise("STATUS", "noded.info failed") end
+$info = $reply
+send noded noded.remote.status body={} timeout=3
+if $rc != 0 then raise("STATUS", "noded.remote.status needs a local operator read") end
+$status = $reply
+send noded noded.list body={} timeout=3
+if $rc != 0 then raise("STATUS", "noded.list failed") end
+$services = $reply
+$accounts = []
+if $target then
+  $passwd = run_argv_must(["getent", "passwd"])
+  $accounts = map(filter(lines($passwd), fn($line) = $line != ""), fn($line) = split($line, ":")[0])
+end
+print(json_encode({info:$info,status:$status,services:$services,accounts:$accounts}))
+READ_BROKER
+  $result = $operator.run_operator($node, $source, {target:$target}, 15)
+  if not $result.ok then raise("STATUS", ($node.name ?? "Local broker") .. ": " .. trim($result.stderr)) end
+  $read = json_parse(trim($result.stdout))
+  if $node.name != nil and ($read.info.node != $node.name or $read.status.node != $node.name) then
+    raise("STATUS", "Broker for " .. $node.name .. " replied with a different node name")
+  end
+  return $read
+end
+
 try
   $argv = args()
-  if len($argv) > 1 then raise("USAGE", "mix tools/bus_preflip.mix [origin-hosts.json]") end
-  $origin_hosts = if len($argv) == 1 then json_parse(read_file($argv[0])) else {} end
-  if type($origin_hosts) != "map" then raise("USAGE", "Expected an object mapping origin node names to operator SSH destinations") end
-  $url = trim(env("MIX_NODED_URL", ""))
-  if $url != "" and not starts_with($url, "unix:///") then
-    raise("STATUS", "noded.info delivery_identity_links needs a local operator read over Unix")
+  $nodes = {}
+  $target = {}
+  if len($argv) == 2 then
+    $nodes = $operator.node_inventory(json_parse(read_file($argv[0])), 1)
+    $target = $nodes[$argv[1]]
+    if $target == nil then raise("USAGE", "Missing inventory entry for " .. $argv[1]) end
+  elif len($argv) == 1 then
+    $hosts = json_parse(read_file($argv[0]))
+    if type($hosts) != "map" then raise("USAGE", "Expected an object mapping origins to operator SSH destinations") end
+    for $name in keys($hosts)
+      $host = $hosts[$name]
+      if type($host) != "string" or trim($host) == "" then raise("USAGE", "Inventory node " .. $name .. " needs a non-empty host") end
+      $nodes[$name] = {name:$name,host:$host}
+    end
+  elif len($argv) != 0 then
+    raise("USAGE", "mix tools/bus_preflip.mix [NODES.json TARGET | origin-hosts.json]")
   end
-  send noded noded.info body={} timeout=3
-  if $rc != 0 then raise("STATUS", "noded.info failed") end
-  $identity = $check.identity_status($reply)
-  send noded noded.remote.status body={} timeout=3
-  if $rc != 0 then raise("STATUS", "noded.remote.status failed") end
-  $status = $reply
-  send noded noded.list body={} timeout=3
-  if $rc != 0 then raise("STATUS", "noded.list failed") end
-  $services = $reply
+  $read = snapshot($target, true)
+  $identity = $check.identity_status($read.info)
+  $status = $read.status
   $agent_nodes = []
   $unreachable_origins = []
   $origins = {}
@@ -28,27 +62,10 @@ try
   end
   for $node in sort(keys($origins))
     try
-      $catalogue = $services
+      $catalogue = $read.services
       if $node != $status.node then
-        if $origin_hosts[$node] == nil then
-          send ("noded." .. $node .. ".bus") noded.list body={} timeout=3
-          if $rc != 0 then raise("STATUS", "noded.list refused; supply an operator SSH destination for this origin") end
-          $catalogue = $reply
-        else
-          $result = ssh_mix($origin_hosts[$node], <<READ_ORIGIN
-send noded noded.info body={} timeout=3
-if $rc != 0 then exit(2) end
-$node = $reply.node
-send noded noded.list body={} timeout=3
-if $rc != 0 then exit(2) end
-print(json_encode({node:$node,citizens:$reply}))
-READ_ORIGIN
-            , {timeout:10})
-          if not $result.ok then raise("STATUS", "Could not read the origin citizen inventory") end
-          $remote = json_parse($result.stdout)
-          if $remote.node != $node then raise("STATUS", "Origin replied with a different node name") end
-          $catalogue = $remote.citizens
-        end
+        if $nodes[$node] == nil then raise("STATUS", "Missing operator inventory entry for " .. $node) end
+        $catalogue = snapshot($nodes[$node], false).services
       end
       if type($catalogue) != "list" then raise("STATUS", "Expected a citizen list") end
       if any($catalogue, fn($s) = $s.name == "agent") then push($agent_nodes, $node) end
@@ -56,10 +73,7 @@ READ_ORIGIN
       push($unreachable_origins, {node:$node, error:to_string($error)})
     end
   end
-  $passwd = run_argv_must(["getent", "passwd"])
-  $names = map(filter(lines($passwd), fn($line) = $line != ""), fn($line) = split($line, ":")[0])
-  $report = $check.flip_report($status, $identity, $services, $names, $agent_nodes)
-  $report.unreachable_origins = $unreachable_origins
+  $report = $check.flip_report($status, $identity, $read.services, $read.accounts, $agent_nodes, $unreachable_origins)
   print(json_encode($report))
   if not $report.ready then exit(1) end
 catch $error

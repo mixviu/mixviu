@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 1.0.0
 -- mix tools/bus_ring.mix nodes.json receipt-dir [baseline-receipt-dir]
--- Each node specifies name, account, operator SSH host and history (absolute JSONL path).
--- For example, name "a", host "a.example", account "operator".
+-- Each node specifies name, account, broker endpoint, operator SSH host and history.
 -- Set role "none" for a node configured as a refused origin.
 -- A fixture can supply socket and broker_account instead of host.
 $ring = require("bus_ring_lib.mix")
+$operator = require("../services/noded/scripts/operator_read.mix")
 $argv = args()
 if len($argv) < 2 or len($argv) > 3 then
   eprint("usage: mix tools/bus_ring.mix NODES.json RECEIPTS [OBSERVE_RECEIPTS]")
@@ -14,25 +14,17 @@ end
 $nodes = json_parse(read_file($argv[0]))
 $receipt = $argv[1]
 $baseline = $argv[2]
-$ring.demand(type($nodes) == "list" and len($nodes) >= 2, "supply at least two nodes")
-$names = {}
+$operator.node_inventory($nodes, 2)
 for $node in $nodes
-  $ring.demand(re_match($node.name, "^[A-Za-z0-9_-]{1,64}$") and $names[$node.name] == nil, "invalid or duplicate node name")
-  $ring.demand(re_match($node.account, "^[A-Za-z0-9_-]{1,64}$"), "invalid assertion account")
-  $ring.demand($node.role == nil or $node.role == "none", "invalid node role")
-  $ring.demand(starts_with($node.history, "/"), "history must be an absolute path")
-  $ring.demand(($node.host != nil) != ($node.socket != nil), "supply host or fixture socket")
-  $names[$node.name] = true
+  $ring.demand(type($node.account) == "string" and re_match($node.account, "^[A-Za-z0-9_-]{1,64}$"),
+    "Inventory node " .. $node.name .. " needs a valid account")
+  $ring.demand($node.role == nil or $node.role == "none", "Invalid role for " .. $node.name)
+  $ring.demand($operator.absolute_path($node.history), "Inventory node " .. $node.name .. " needs an absolute history path")
 end
 mkdir($receipt, {parents:true})
 
+-- lint: ignore MIX-W2402
 $script = <<RING_CALL
-if $verb == "noded.info" then
-  $url = trim(env("MIX_NODED_URL", ""))
-  if $url != "" and not starts_with($url, "unix:///") then
-    raise("RING", "noded.info invalid_origin_assertion_total needs a local operator read over Unix")
-  end
-end
 if $verb == "history" then
   $file = stat($history_path)
   $cursor = {device:$file.dev,inode:$file.ino,offset:$file.size}
@@ -89,17 +81,7 @@ RING_CALL
 
 fn node_call($node, $destination, $verb, $request, $options)
   $bindings = {destination:$destination,verb:$verb,request:$request,options:$options,history_path:$node.history}
-  if $node.socket != nil then
-    $source = $script
-    for $key in keys($bindings)
-      $source = "$" .. $key .. "=" .. data_encode($bindings[$key]) .. "\n" .. $source
-    end
-    $mix = which("mix")
-    $result = run_argv([$mix,"-"], {stdin:$source,env:{MIX_BUS_SOCKET:$node.socket,
-      MIX_NODED_URL:"unix://"..$node.socket,MIX_BROKER_ACCOUNT:$node.broker_account},timeout:20})
-  else
-    $result = ssh_mix($node.host, $script, {bindings:$bindings,timeout:20})
-  end
+  $result = $operator.run_operator($node, $script, $bindings, 20)
   if not $result.ok then raise("RING", $node.name .. " " .. $verb .. ": " .. $result.stderr) end
   return json_parse(trim($result.stdout))
 end
@@ -153,7 +135,7 @@ for $source in $nodes
         $optfile = $baseline .. "/" .. $stem .. ".json"
         if is_file($optfile) then $opts.baseline_p99 = json_parse(read_file($optfile)).p99_ms end
       end
-      $opts.check_expiry = $target.socket == nil and $source.role != "none" and $expiry[$target.name] == nil
+      $opts.check_expiry = $target.host != nil and $source.role != "none" and $expiry[$target.name] == nil
       $row = $ring.pair(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o),$source,$target,$modes[$target.name],$opts)
       if contains($row.checks, "T7") then $expiry[$target.name] = true end
     catch $error
