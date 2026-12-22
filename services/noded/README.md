@@ -372,13 +372,14 @@ operator `account` and absolute local Bus `history` file in addition to
 the shared inventory fields. The SSH
 login must be root or the broker user so the ring can read the counters over
 the local Unix socket. A node with
-`role: "none"` is checked as a refused origin. Supply the observe receipts to
+`role: "none"` must be refused in enforce. In observe, its probe must reach
+the target and leave a matching would-refuse row in the target's history.
+Supply the observe receipts to
 compare p99 latency, a `second_host` on the same node for the second-account
 case, and `health_checks` with local service, command and optional args for
 the post-run monitor. Each pair writes its own JSON receipt. The summary
 records failures, the two broker counters before and after, and checks
 exercised, including the post-run monitor. In enforce, the canary must see
 the origin broker's account even when the local request supplied a different
-account header. Observe deliveries remain anonymous and excluded origins
-must still be refused.
+account header. Observe deliveries remain anonymous.
 
