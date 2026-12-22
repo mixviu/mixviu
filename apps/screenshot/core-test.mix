@@ -10,20 +10,35 @@ for $r in [{mode:"unknown"},{mode:"window"},{mode:"screen",window:{id:1,generati
 end
 print("screenshot: four valid capture shapes and nine refusals pass")
 $text={kind:"text",points:[{x:100,y:50}],size:20,text:"Hello"}
-$box=$c.anchored($text,1000).points
+$box=$c.anchored($text,1000,800).points
 if not deep_eq($box,[{x:100,y:50},{x:182,y:80}]) then raise("ANCHOR","one-point text box: "..json_encode($box)) end
-$two=$c.anchored(merge($text,{text:"Hello\nto you"}),1000).points
-if not deep_eq($two,[{x:100,y:50},{x:194.4,y:105}]) then raise("ANCHOR","two-line text box: "..json_encode($two)) end
-$edge=$c.anchored(merge($text,{text:repeat("wide ",80)}),1000).points
+$two=$c.anchored(merge($text,{text:"Hello\nto you"}),1000,800).points
+if not deep_eq($two,[{x:100,y:50},{x:195,y:105}]) then raise("ANCHOR","two-line text box: "..json_encode($two)) end
+$edge=$c.anchored(merge($text,{text:repeat("wide ",80)}),1000,800).points
 if $edge[1].x!=1000 then raise("ANCHOR","long text must stop at the image edge: "..json_encode($edge)) end
-$past=$c.anchored(merge($text,{points:[{x:995,y:50}]}),1000).points
-if $past[1].x!=1035 then raise("ANCHOR","text by the edge keeps room for a glyph: "..json_encode($past)) end
-$mark=$c.anchored({kind:"number",points:[{x:100,y:50}],size:20,number:1},1000).points
+-- [point, text, box]: a label by an edge slides just far enough to fit.
+for $case in [
+  [{x:995,y:50},"Hello",[{x:918,y:50},{x:1000,y:80}]],
+  [{x:918,y:50},"Hello",[{x:918,y:50},{x:1000,y:80}]],
+  [{x:100,y:795},"Hello",[{x:100,y:770},{x:182,y:800}]],
+  [{x:1000,y:800},"Hello",[{x:918,y:770},{x:1000,y:800}]],
+  -- Room for the longest word: it wraps where it was clicked, three rows high.
+  [{x:910.5,y:50},"Hello to you",[{x:910.5,y:50},{x:999.5,y:80}]],
+  [{x:900,y:795},"Hello to Hello",[{x:900,y:720},{x:1000,y:750}]],
+  -- Wider than the image, and a point outside it, which does not slide.
+  [{x:500,y:50},repeat("w",200),[{x:0,y:50},{x:1000,y:80}]],
+  [{x:1100,y:50},"Hello",[{x:1100,y:50},{x:1140,y:80}]],
+  [{x:-5,y:50},"Hello",[{x:-5,y:50},{x:77,y:80}]]
+]
+  $got=$c.anchored(merge($text,{points:[$case[0]],text:$case[1]}),1000,800).points
+  if not deep_eq($got,$case[2]) then raise("ANCHOR","label by an edge: "..json_encode([$case[0],$case[1],$got])) end
+end
+$mark=$c.anchored({kind:"number",points:[{x:100,y:50}],size:20,number:1},1000,800).points
 if not deep_eq($mark,[{x:84,y:34},{x:116,y:66}]) then raise("ANCHOR","marker must be centred: "..json_encode($mark)) end
 for $size in [nil,-20,5000,"20"]
-  if not deep_eq($c.anchored({kind:"text",points:[{x:1,y:1}],size:$size},1000).points,[{x:1,y:1},{x:49,y:37}]) then raise("ANCHOR","a bad size or text must not read as bad points: "..json_encode($size)) end
+  if not deep_eq($c.anchored({kind:"text",points:[{x:1,y:1}],size:$size},1000,800).points,[{x:1,y:1},{x:49,y:37}]) then raise("ANCHOR","a bad size or text must not read as bad points: "..json_encode($size)) end
 end
 for $same in [merge($text,{points:[{x:1,y:2},{x:30,y:40}]}),{kind:"arrow",points:[{x:1,y:1}]},merge($text,{points:[]}),merge($text,{points:[{x:"1",y:1}]}),merge($text,{points:nil}),nil]
-  if not deep_eq($c.anchored($same,1000),$same) then raise("ANCHOR","must pass through unchanged: "..json_encode($same)) end
+  if not deep_eq($c.anchored($same,1000,800),$same) then raise("ANCHOR","must pass through unchanged: "..json_encode($same)) end
 end
 print("screenshot: one-point text and marker boxes, edge wrap and pass-through pass")
