@@ -740,10 +740,7 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
         let delivered = receive(&mut probe).await;
         send(&mut probe, &response(&delivered)).await;
         assert_eq!(receive(&mut admin).await.rc(), Some(0));
-        let tapped = receive(&mut tap).await;
-        assert_eq!(tapped.command_name(), Some("probe.local"));
-        assert_eq!(tapped.get(PRINCIPAL_HEADER), None);
-        assert_no_forged_headers(&tapped);
+        assert!(tokio::time::timeout(Duration::from_millis(200), receive(&mut tap)).await.is_err());
 
         let poke = request("probe.beta.bus", "probe.poke", "gate-poke");
         let refusal = remote_refused(&mut origin, &poke).await;
@@ -918,8 +915,14 @@ async fn remote_gate_observe_enforce_rollback_persists_revokes_and_expires() {
         wait_for_history(&roots[1],"beta",|row| row["allow_change"]["operation"] == "expired"
             && row["allow_change"]["allow"]["id"] == expiring["id"]).await;
         remote_refused(&mut next,&request("probe.beta.bus","probe.poke","after-expiry")).await;
+        send(&mut origin,&request("probe.beta.bus","probe.peek","dropped-reply")).await;
+        assert_eq!(receive(&mut probe).await.command_name(),Some("probe.peek"));
         drop((admin,probe));
         stop_broker(&mut fixture.children[1]);
+        assert_eq!(receive(&mut origin).await.rc(),Some(10));
+        let row = wait_for_history(&roots[0],"alpha",|row| row["correlation_id"] == "dropped-reply"
+            && row["direction"] == "mesh_out").await;
+        assert_eq!(row["caller"]["decision"],"unknown");
         set_remote_mode(&roots[1], "observe");
         fixture.children[1] = spawn_broker(&roots[1], true);
         let _ready = connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;

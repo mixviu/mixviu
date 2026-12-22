@@ -5227,7 +5227,12 @@ async fn route_local(
     let reply_to_caller = |observe: &ObserveManager, reply: &BusMessage| {
         if !one_way_event {
             let mut reply = reply.clone();
-            attach_remote_verdict(&mut reply, remote_verdict.as_deref().and_then(std::sync::OnceLock::get));
+            let verdict = remote_verdict.as_deref().and_then(std::sync::OnceLock::get);
+            attach_remote_verdict(&mut reply, verdict);
+            if verdict.is_some_and(|verdict| verdict.decision == bus::native_session::RemoteDecision::Refused) {
+                let _ = caller_tx.try_send(reply.to_wire());
+                return;
+            }
             deliver_observed_response(
                 observe,
                 caller_tx,

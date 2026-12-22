@@ -17,6 +17,7 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_GRANTS: usize = 256;
 const MAX_COMMANDS: usize = 32;
 const MAX_IDS: usize = 64;
+const MAX_INDEX_KEYS: usize = 32_768;
 pub(super) const MAX_ID_BYTES: usize = 128;
 const MAX_SECONDS: u64 = 30 * 24 * 60 * 60;
 
@@ -51,6 +52,11 @@ fn default_lifetime() -> u64 {
 }
 
 impl Grant {
+    fn index_keys(&self) -> usize {
+        self.commands.len() * self.ids.as_ref().map_or(1, Vec::len)
+            * if self.agent == AgentScope::Allow { 2 } else { 1 }
+    }
+
     pub fn valid(&self) -> bool {
         bus::wire::is_valid_label(&self.node)
             && (self.account == "*" || valid_account_name(&self.account))
@@ -113,6 +119,14 @@ type Matches = BTreeSet<(DateTime<Utc>, String)>;
 struct Index {
     entries: BTreeMap<String, Entry>,
     by_scope: HashMap<Scope, Matches>,
+    removed_standing: BTreeSet<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Durable {
+    entries: Vec<Entry>,
+    removed_standing: BTreeSet<String>,
 }
 
 impl Index {
@@ -172,6 +186,7 @@ impl Store {
         );
         let name = OsStr::new(FILE_NAME);
         let mut entries = BTreeMap::new();
+        let mut removed_standing = BTreeSet::new();
         let now = Utc::now();
         match config::atomic::open_nested(&directory, Path::new(name)) {
             Ok(file) => {
@@ -183,9 +198,12 @@ impl Store {
                 let mut bytes = Vec::new();
                 file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes)?;
                 anyhow::ensure!(bytes.len() <= MAX_BYTES, "remote allow state exceeds limit");
-                let saved: Vec<Entry> = serde_json::from_slice(&bytes)?;
-                anyhow::ensure!(saved.len() <= MAX_GRANTS, "too many durable allows");
-                for entry in saved {
+                let saved: Durable = serde_json::from_slice(&bytes)?;
+                anyhow::ensure!(
+                    saved.entries.len() <= MAX_GRANTS && saved.removed_standing.len() <= MAX_GRANTS,
+                    "too many durable allows"
+                );
+                for entry in saved.entries {
                     anyhow::ensure!(
                         entry.grant.valid()
                             && entry.grant.transport.is_some()
@@ -197,12 +215,14 @@ impl Store {
                     );
                     entries.insert(entry.id.clone(), entry);
                 }
+                removed_standing = saved.removed_standing;
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
         anyhow::ensure!(entries.len() + standing.len() <= MAX_GRANTS, "too many allows");
-        for (number, grant) in standing.iter().enumerate() {
+        let mut configured = BTreeSet::new();
+        for grant in standing {
             let mut grant = grant.clone();
             anyhow::ensure!(
                 grant.valid()
@@ -216,7 +236,12 @@ impl Store {
             );
             grant.transport = grant.transport.or_else(|| default_transport(&grant.node));
             anyhow::ensure!(grant.transport.is_some(), "standing allow needs a link transport");
-            let id = format!("standing-{}", number + 1);
+            let stable = blake3::hash(&serde_json::to_vec(&grant)?).to_hex();
+            let id = format!("standing-{}", &stable[..32]);
+            anyhow::ensure!(configured.insert(id.clone()), "duplicate standing allow");
+            if removed_standing.contains(&id) {
+                continue;
+            }
             entries.insert(id.clone(), Entry {
                 id,
                 grant,
@@ -225,9 +250,23 @@ impl Store {
                 granted_at: now,
             });
         }
-        let mut index = Index { entries, ..Index::default() };
+        anyhow::ensure!(
+            entries.values().map(|entry| entry.grant.index_keys()).sum::<usize>() <= MAX_INDEX_KEYS,
+            "too many allow selectors"
+        );
+        let mut index = Index { entries, removed_standing, ..Index::default() };
         index.rebuild();
-        Ok(Self { directory, index: RwLock::new(index) })
+        let store = Self { directory, index: RwLock::new(index) };
+        {
+            let mut index = store.index.write().expect("allow index poisoned");
+            let mut current = index.removed_standing.clone();
+            current.retain(|id| configured.contains(id));
+            if current != index.removed_standing {
+                let entries = index.entries.clone();
+                store.commit(&mut index, entries, current)?;
+            }
+        }
+        Ok(store)
     }
 
     pub fn matching(
@@ -270,13 +309,22 @@ impl Store {
             .filter(|entry| entry.expiry() > now).map(Entry::wire).collect()
     }
 
-    fn commit(&self, index: &mut Index, entries: BTreeMap<String, Entry>) -> anyhow::Result<()> {
-        let runtime = entries.values().filter(|entry| entry.expires_utc.is_some()).collect::<Vec<_>>();
-        let bytes = serde_json::to_vec(&runtime)?;
+    fn commit(
+        &self,
+        index: &mut Index,
+        entries: BTreeMap<String, Entry>,
+        removed_standing: BTreeSet<String>,
+    ) -> anyhow::Result<()> {
+        let durable = Durable {
+            entries: entries.values().filter(|entry| entry.expires_utc.is_some()).cloned().collect(),
+            removed_standing,
+        };
+        let bytes = serde_json::to_vec(&durable)?;
         anyhow::ensure!(bytes.len() <= MAX_BYTES, "remote allow state exceeds limit");
         let result = config::atomic::replace_in(&self.directory, OsStr::new(FILE_NAME), &bytes);
         if result.is_ok() || result.as_ref().is_err_and(|error| error.may_have_replaced) {
             index.entries = entries;
+            index.removed_standing = durable.removed_standing;
             index.rebuild();
         }
         Ok(result?)
@@ -285,6 +333,11 @@ impl Store {
     pub fn grant(&self, grant: Grant, granted_by: String) -> anyhow::Result<Entry> {
         let mut index = self.index.write().expect("allow index poisoned");
         anyhow::ensure!(index.entries.len() < MAX_GRANTS, "allow limit reached");
+        anyhow::ensure!(
+            index.entries.values().map(|entry| entry.grant.index_keys()).sum::<usize>()
+                + grant.index_keys() <= MAX_INDEX_KEYS,
+            "allow selector limit reached"
+        );
         let now = Utc::now();
         let entry = Entry {
             id: format!("{:032x}", rand::random::<u128>()),
@@ -295,7 +348,8 @@ impl Store {
         };
         let mut entries = index.entries.clone();
         entries.insert(entry.id.clone(), entry.clone());
-        self.commit(&mut index, entries)?;
+        let removed_standing = index.removed_standing.clone();
+        self.commit(&mut index, entries, removed_standing)?;
         Ok(entry)
     }
 
@@ -307,10 +361,14 @@ impl Store {
         let removed: Vec<_> = index.entries.values().filter(|entry| predicate(entry)).cloned().collect();
         if !removed.is_empty() {
             let mut entries = index.entries.clone();
+            let mut removed_standing = index.removed_standing.clone();
             for entry in &removed {
                 entries.remove(&entry.id);
+                if entry.expires_utc.is_none() {
+                    removed_standing.insert(entry.id.clone());
+                }
             }
-            self.commit(&mut index, entries)?;
+            self.commit(&mut index, entries, removed_standing)?;
         }
         Ok(removed)
     }
@@ -355,12 +413,29 @@ mod tests {
         grant.ids = None;
         grant.commands = vec!["probe.poke".into()];
         let directory = TestDir::new();
-        let standing = vec![grant.clone(); MAX_GRANTS];
-        let default = |_| Some(MeshTransport::WsD2);
+        let standing: Vec<_> = (0..MAX_GRANTS).map(|index| {
+            let mut entry = grant.clone();
+            entry.note = format!("example flow {index}");
+            entry
+        }).collect();
+        let default = |_: &str| Some(MeshTransport::WsD2);
         let store = Store::open(&directory.0, &standing, default).unwrap();
         assert_eq!(store.list().len(), MAX_GRANTS);
         assert!(store.grant(grant.clone(), "root".into()).is_err());
         assert!(Store::open(&directory.0, &vec![grant; MAX_GRANTS + 1], default).is_err());
+    }
+
+    #[test]
+    fn removed_member_standing_allow_does_not_return_after_restart() {
+        let directory = TestDir::new();
+        let standing = [grant()];
+        let open = || Store::open(&directory.0, &standing, |_| Some(MeshTransport::WsD2)).unwrap();
+        let store = open();
+        assert_eq!(store.list().len(), 1);
+        let removed = store.remove(|entry| entry.grant.node == "alpha").unwrap();
+        assert_eq!(removed.len(), 1);
+        drop(store);
+        assert!(open().list().is_empty());
     }
 
     #[test]
