@@ -9170,11 +9170,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn non_operator_observer_and_tap_receive_no_operator_fields() {
         let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
-        state.observe.set_projector(super::history_projection::Projector {
-            registry: state.registry.clone(),
-            authority: state.authority.clone(),
-            node: state.node_name.clone(),
-        });
+        state
+            .observe
+            .set_projector(super::history_projection::Projector {
+                registry: state.registry.clone(),
+                authority: state.authority.clone(),
+                node: state.node_name.clone(),
+            });
         let (history, mut audit) = mpsc::channel(8);
         state.observe.start_history(&history, None, "{}").unwrap();
         audit.try_recv().unwrap();
@@ -9205,18 +9207,21 @@ pub(crate) mod tests {
                 &message.to_wire(),
                 None,
                 Default::default(),
-                Some(super::Observation::canonical(
-                    super::ObserveDirection::MeshIn,
-                    outcome,
-                    &message,
-                    None,
-                )
-                .with_operator_fields(Some(&fields))),
+                Some(
+                    super::Observation::canonical(
+                        super::ObserveDirection::MeshIn,
+                        outcome,
+                        &message,
+                        None,
+                    )
+                    .with_operator_fields(Some(&fields)),
+                ),
             )
             .await;
             state.observe.drain_once();
             let operator_row = bus::parse(&audit.try_recv().unwrap()).unwrap();
-            let operator_body: serde_json::Value = serde_json::from_str(&operator_row.body).unwrap();
+            let operator_body: serde_json::Value =
+                serde_json::from_str(&operator_row.body).unwrap();
             assert_eq!(operator_body["operator_fields"], fields);
             let row = rows.try_recv().unwrap();
             assert!(!row.contains("operator_fields") && !row.contains("operator-only"));

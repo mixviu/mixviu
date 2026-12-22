@@ -236,7 +236,10 @@ impl Store {
         let mut configured = BTreeMap::new();
         for grant in standing {
             let mut grant = grant.clone();
-            anyhow::ensure!(grant.account != "*", "standing allow requires one named account");
+            anyhow::ensure!(
+                grant.account != "*",
+                "standing allow requires one named account"
+            );
             anyhow::ensure!(
                 grant.valid()
                     && grant.agent == AgentScope::Deny

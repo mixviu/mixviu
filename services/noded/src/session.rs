@@ -1707,7 +1707,12 @@ pub(super) mod queue_tests {
         principal.connection_id = HexBytes([3; 16]);
         let (tx, _rx) = mpsc::channel(1);
         sessions.connect(&principal, &tx, Default::default(), Default::default());
-        let second = allocate(&mut sessions, &mut *registry.write().await, &principal, 1001);
+        let second = allocate(
+            &mut sessions,
+            &mut *registry.write().await,
+            &principal,
+            1001,
+        );
         let second_view = &sessions.records[&second].view;
         let second_identity = format!("{:02x?}", second_view.instance_id.0);
         assert!(registry.read().await.contains_key(&second_view.name));

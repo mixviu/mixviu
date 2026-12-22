@@ -83,7 +83,10 @@ fn wildcard_standing_allow_is_refused_at_startup() {
             "transport":"ws-d2","note":"example flow"
         }]}
     }));
-    assert!(stderr.contains("standing allow requires one named account"), "{stderr}");
+    assert!(
+        stderr.contains("standing allow requires one named account"),
+        "{stderr}"
+    );
 }
 
 fn startup_refusal_stderr(noded: Value) -> String {
@@ -1194,10 +1197,17 @@ async fn allow_commands_reply_with_an_error_when_remote_policy_is_off() {
     let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [false; 2], history_enabled);
     let _ready = connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
     let mut admin = raw_citizen(&roots[1], "operator").await;
-    for command in ["noded.allow.grant", "noded.allow.revoke", "noded.allow.list"] {
-        let (rc, body) = tokio::time::timeout(Duration::from_secs(2), operator(&mut admin, command, json!({})))
-            .await
-            .unwrap_or_else(|_| panic!("{command} must reply in off mode"));
+    for command in [
+        "noded.allow.grant",
+        "noded.allow.revoke",
+        "noded.allow.list",
+    ] {
+        let (rc, body) = tokio::time::timeout(
+            Duration::from_secs(2),
+            operator(&mut admin, command, json!({})),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{command} must reply in off mode"));
         assert_eq!(rc, 10, "{command}");
         assert_eq!(body["error"], "remote_policy_off", "{command}");
     }
