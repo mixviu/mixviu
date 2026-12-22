@@ -3142,10 +3142,55 @@ fn upgrade($s, $retry = false, $only = nil)
   end
 end
 
+fn finish_removal($s, $name, $backup, $reason = nil)
+  $origin = $s.desired.origins[$name]
+  $s.desired.origins = delete($s.desired.origins, $name)
+  if $s.desired.templates != nil then $s.desired.templates = delete($s.desired.templates, $name) end
+  if $s.desired.forks != nil then $s.desired.forks = delete($s.desired.forks, $name) end
+  if $reason != nil then
+    -- Commit the receipt with the removal so a failed write can restore both.
+    if $s.desired.retired == nil then $s.desired.retired = {} end
+    $s.desired.retired[$name] = {template:$origin,
+      reason:$reason, at:time(), recovery:substr($backup, len($s.root) + 1)}
+    $s.desired.retired = retirement_records($s.desired.retired)
+  end
+  $s = persist($s)
+  $s.scenes = delete($s.scenes, $name)
+  $s.upgrades = delete($s.upgrades ?? {}, $name)
+  if $reason != nil then
+    eprint("<6>scenes retired: " .. json_encode({scene:$name, template:$origin, reason:$reason, recovery:$backup}))
+  end
+  return $s
+end
+
+fn interrupted_backup($s, $name, $origin)
+  $records = $s.desired.backup_records ?? {}
+  $newest = {path:nil, time:nil}
+  for $rel in sort(keys($records))
+    $r = $records[$rel]
+    if $r.name != $name or $r.template != $origin or not starts_with($rel, ".recovery/" .. $name .. "-") then continue end
+    $path = $s.root .. "/" .. $rel
+    if not backup_matches($path, $r) then continue end
+    $st = stat($path, {follow_symlinks:false})
+    $at = $st.ctime + $st.ctime_nsec / 1000000000
+    if $newest.time == nil or $at > $newest.time then $newest = {path:$path, time:$at} end
+  end
+  return $newest.path
+end
+
 fn retire_scene($s, $name, $origin, $dir, $reason)
   $p = $s.desired.promoting ?? {}
   if contains([$p.from, $p.to, ($s.desired.resetting ?? {}).name], $name) then return $s end
   try
+    if not is_dir($dir) then
+      if exists($dir, {follow_symlinks:false}) or contains($s.desired.enabled, $name) then return $s end
+      -- The remove path durably registers the backup before moving the directory.
+      $backup = interrupted_backup($s, $name, $origin)
+      if $backup == nil then return $s end
+      -- Keep a newly completed backup for this loader's lifetime, as for a fresh move.
+      $s.recovery_boot = filter($s.recovery_boot, fn($n) = $n != basename($backup))
+      return finish_removal($s, $name, $backup, $reason)
+    end
     $old = ($s.desired.templates ?? {})[$name]
     $local = $old == nil ? nil : template_record($dir, $origin)
     if not code_equal($local, $old) then
@@ -3156,7 +3201,6 @@ fn retire_scene($s, $name, $origin, $dir, $reason)
     $s = request($s, "remove", {name:$name})
     $s.retirement = nil
     if $s.rc != 0 then raise($s.response.error_code, $s.response.message, $s.response.context) end
-    eprint("<6>scenes retired: " .. json_encode({scene:$name, template:$origin, reason:$reason, recovery:$s.response.recovery}))
   catch $message, $error
     $s.rc = 0
     $s = upgrade_failure($s, $name, $message, $error.code, $error.details, false)
@@ -3202,12 +3246,12 @@ fn upgrade_inner($s, $retry, $only)
     $s.upgrades = delete($s.upgrades ?? {}, $name)
     if ($s.desired.forks ?? {})[$name] != nil then continue end
     $dir = $s.root .. "/" .. $name
-    if not is_dir($dir) then continue end
     $origin = $s.desired.origins[$name]
     if has_key($retired, $origin) then
       $s = retire_scene($s, $name, $origin, $dir, $retired[$origin].reason)
       continue
     end
+    if not is_dir($dir) then continue end
     $tmp = nil
     try
       require_review_capacity($s, $name)
@@ -3499,17 +3543,7 @@ fn request($s, $command, $args)
           $moved = true
         end
         if $retirement != nil then fault($s, "remove:moved") end
-        $s.desired.origins = delete($s.desired.origins, $name)
-        if $s.desired.templates != nil then $s.desired.templates = delete($s.desired.templates, $name) end
-        if $s.desired.forks != nil then $s.desired.forks = delete($s.desired.forks, $name) end
-        if $retirement != nil then
-          -- Commit the receipt with the removal so a failed write can restore both.
-          if $s.desired.retired == nil then $s.desired.retired = {} end
-          $s.desired.retired[$name] = {template:$retirement.expected.template,
-            reason:$retirement.reason, at:time(), recovery:substr($backup, len($s.root) + 1)}
-          $s.desired.retired = retirement_records($s.desired.retired)
-        end
-        $s = persist($s)
+        $s = finish_removal($s, $name, $backup, ($retirement ?? {}).reason)
       catch $message, $error
         if $retirement != nil then
           if $moved then recovery_move($s, $backup, $installation) end
@@ -3519,8 +3553,6 @@ fn request($s, $command, $args)
         end
         raise($error.code, $message, $error.details)
       end
-      $s.scenes = delete($s.scenes, $name)
-      $s.upgrades = delete($s.upgrades ?? {}, $name)
       $s.response = {name:$name, recovery:$backup}
       $s = cap_recovery($s, $backup)
       return $s

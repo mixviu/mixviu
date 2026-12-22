@@ -249,6 +249,64 @@ fn failed_retirement()
   check(row($s, "b-retire") == nil and len($s.response.retired) == 1 and deep_eq(tree($s.response.retired[0].recovery), $original), "next start completes retirement")
 end
 
+$crash_writes = {saved:[]}
+
+fn capture_state($path, $source, $opts)
+  $receipt = write_atomic($path, $source, $opts)
+  $crash_writes.saved = push($crash_writes.saved, read_file($path))
+  return $receipt
+end
+
+fn interrupted_retirement($point)
+  $name = "interrupted"
+  $s = install(fixture($point), $name)
+  $dir = $s.root .. "/" .. $name
+  $original = tree($dir)
+  declare_retirement($s)
+  $crash_writes.saved = []
+  $s.io.write_state = fn($a,$b,$c) = capture_state($a,$b,$c)
+  $clean = $loader.upgrade($s)
+  check(len($clean.response.retired) == 1 and row($clean, $name) == nil, "clean retirement supplies the crash fixture")
+  $backup = $clean.response.retired[0].recovery
+  $rel = substr($backup, len($s.root) + 1)
+  -- Restore the precise durable state after registration and before the receipt.
+  $saved = filter($crash_writes.saved, fn($raw) = data_parse($raw).origins[$name] == "apps" and
+    (data_parse($raw).backup_records ?? {})[$rel] != nil)
+  check(len($saved) == 1 and not contains(data_parse($saved[0]).enabled, $name), "captured a disabled scene with a registered backup")
+  $state_path = $s.root .. "/state.conf.mix"
+  write_atomic($state_path, $saved[0], {durability:"full", mode:0o600})
+  if $point == "before-move" then $loader.recovery_move($s, $backup, $dir) end
+  if $point == "missing-backup" then remove_dir($backup) end
+
+  $next = boot($s.root, $s.templates)
+  check(row($next, $name) != nil, "interrupted scene is known on startup")
+  $crash_writes.saved = []
+  $next.io.write_state = fn($a,$b,$c) = capture_state($a,$b,$c)
+  $next = $loader.upgrade($next)
+  if $point == "missing-backup" then
+    $r = row($next, $name)
+    check($r.installed == false and $r.upgrade == nil and len($next.response.retired) == 0 and
+      len($crash_writes.saved) == 0 and read_file($state_path) == $saved[0], "missing backup leaves the repairable row and state intact")
+    return
+  end
+  $after = load_data($state_path)
+  check(row($next, $name) == nil and len($next.response.retired) == 1 and not is_dir($dir) and
+    $after.origins[$name] == nil and $after.templates[$name] == nil and not contains($after.enabled, $name),
+    $point .. ": interrupted retirement finishes on startup")
+  $receipt = $next.response.retired[0]
+  check($receipt.name == $name and $receipt.template == "apps" and $receipt.reason == $reason and
+    is_dir($receipt.recovery) and deep_eq(tree($receipt.recovery), $original) and
+    deep_eq(ls($s.root .. "/.recovery"), [basename($receipt.recovery)]), $point .. ": exactly one byte-identical recovery copy")
+  if $point == "after-move" then
+    check($receipt.recovery == $backup and len($crash_writes.saved) == 1, "resume uses the registered recovery copy and saves once")
+  end
+  $finished = read_file($state_path)
+  $next = $loader.upgrade(boot($s.root, $s.templates))
+  check(row($next, $name) == nil and deep_eq($next.response.retired, [$receipt]) and
+    read_file($state_path) == $finished and deep_eq(ls($s.root .. "/.recovery"), [basename($receipt.recovery)]),
+    $point .. ": second start changes nothing")
+end
+
 fn plain_remove()
   $root = $tmp .. "/plain"
   $dir = $root .. "/plain"
@@ -273,6 +331,9 @@ try
   edited_and_forked()
   damaged_catalogue()
   failed_retirement()
+  for $point in ["before-move", "missing-backup", "after-move"]
+    interrupted_retirement($point)
+  end
   print("PASS retired scenes")
 finally
   for $child in $host.children
