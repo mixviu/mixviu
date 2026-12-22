@@ -66,17 +66,17 @@ const UNADVERTISED_ORIGIN: &str = "unadvertised-origin-assertion";
 const INVALID_ORIGIN: &str = "invalid-origin-assertion";
 static FRAME_REFUSALS: std::sync::LazyLock<std::sync::Mutex<FrameRefusalLogs>> =
     std::sync::LazyLock::new(Default::default);
-fn refusal_totals(mesh: &MeshPeers) -> serde_json::Value {
-    let frames = FRAME_REFUSALS
-        .lock()
-        .expect("frame refusal counters poisoned");
+fn refusal_totals(mesh: &MeshPeers, frames: &FrameRefusalLogs, operator: bool) -> serde_json::Value {
     let mut totals = serde_json::json!({
-        "frame_refusals": frames.values().map(mesh::DiagnosticLog::total).sum::<u64>(),
+        "frame_refusals": frames.iter()
+            .filter(|((_, reason), _)| operator || *reason != INVALID_ORIGIN)
+            .map(|(_, log)| log.total())
+            .sum::<u64>(),
         "challenge_refusals": mesh::challenge_refusal_total(),
         "unauthenticated_frames": mesh::unauthenticated_frame_total(),
     });
     let malformed = mesh.malformed_verdict_total();
-    if malformed != 0 {
+    if operator && malformed != 0 {
         totals["malformed_remote_verdicts"] = malformed.into();
     }
     totals
@@ -141,9 +141,6 @@ fn frame_refused_at(
     posture: AdmissionMode,
     now: Instant,
 ) {
-    if reason == UNADVERTISED_ORIGIN && posture == AdmissionMode::Off {
-        return;
-    }
     tracing::debug!(
         event = "frame.refused",
         reason,
@@ -163,6 +160,7 @@ fn frame_refused_at(
     };
     if let Some((count, total)) = count {
         match reason {
+            UNADVERTISED_ORIGIN if posture == AdmissionMode::Off => {}
             UNADVERTISED_ORIGIN => tracing::warn!(
                 event = "frame.refused",
                 reason,
@@ -3240,13 +3238,12 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         }
         let orphan_reply = bus_msg.is_uncorrelated_reply();
         let one_way_event = bus_msg.message_type() == Some("event");
-        let assertion = if state.remote_identity_mode != AdmissionMode::Off
-            && !orphan_reply
-            && bus_msg.message_type() != Some("response")
+        let assertion = if !orphan_reply && bus_msg.message_type() != Some("response")
         {
             match state.peer_context.mesh_peer() {
                 Some((peer, _))
-                    if state
+                    if state.remote_identity_mode != AdmissionMode::Off
+                        && state
                         .session_admission
                         .delivery_identity
                         .load(Ordering::Relaxed) =>
@@ -6638,8 +6635,32 @@ async fn handle_noded_command(
             let mut meta = serde_json::Map::new();
             meta.insert("pending_responses".into(), pending.into());
             meta.insert("pending_responder_closed".into(), responder_closed.into());
-            meta.insert("refusal_totals".into(), refusal_totals(&state.mesh));
-            if state.remote_identity_mode != AdmissionMode::Off {
+            // Diagnostics that depend on negotiated identity are for operators.
+            let operator = identity_map_readable(connection);
+            {
+                let frames = FRAME_REFUSALS
+                    .lock()
+                    .expect("frame refusal counters poisoned");
+                let total = |reason| {
+                    frames
+                        .iter()
+                        .filter(|((_, key), _)| *key == reason)
+                        .map(|(_, log)| log.total())
+                        .sum::<u64>()
+                };
+                meta.insert("refusal_totals".into(), refusal_totals(&state.mesh, &frames, operator));
+                meta.insert(
+                    "unadvertised_origin_assertion_total".into(),
+                    total(UNADVERTISED_ORIGIN).into(),
+                );
+                if operator && state.remote_identity_mode != AdmissionMode::Off {
+                    meta.insert(
+                        "invalid_origin_assertion_total".into(),
+                        total(INVALID_ORIGIN).into(),
+                    );
+                }
+            }
+            if operator && state.remote_identity_mode != AdmissionMode::Off {
                 let mut links: Vec<_> = state
                     .mesh
                     .delivery_identity_links()
@@ -6660,24 +6681,6 @@ async fn handle_noded_command(
                         serde_json::json!({"peer": peer, "direction": direction, "advertised": advertised})
                     }).collect::<Vec<_>>()
                 ));
-                let frames = FRAME_REFUSALS
-                    .lock()
-                    .expect("frame refusal counters poisoned");
-                let total = |reason| {
-                    frames
-                        .iter()
-                        .filter(|((_, key), _)| *key == reason)
-                        .map(|(_, log)| log.total())
-                        .sum::<u64>()
-                };
-                meta.insert(
-                    "unadvertised_origin_assertion_total".into(),
-                    total(UNADVERTISED_ORIGIN).into(),
-                );
-                meta.insert(
-                    "invalid_origin_assertion_total".into(),
-                    total(INVALID_ORIGIN).into(),
-                );
             }
             meta.insert("tls_inbound".into(), state.tls_refusals.snapshot());
             meta.insert("tls_dial".into(), mesh::tls::DIAL_REFUSALS.snapshot());
@@ -7589,7 +7592,11 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn refusal_totals_are_live_in_info() {
         let state = mesh_delivery_test_state().await;
-        let before = super::refusal_totals(&state.mesh)["frame_refusals"]
+        let before = super::refusal_totals(
+            &state.mesh,
+            &super::FRAME_REFUSALS.lock().unwrap(),
+            false,
+        )["frame_refusals"]
             .as_u64()
             .unwrap();
         super::frame_refused(
@@ -7708,6 +7715,7 @@ pub(crate) mod tests {
             }
         }
         let logs = super::FRAME_REFUSALS.lock().unwrap();
+        assert_eq!(logs[&("identity-off".into(), super::UNADVERTISED_ORIGIN)].total(), 1);
         let text = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
         assert_eq!(text.lines().count(), 18, "{text}");
         for line in text.lines() {
@@ -10827,6 +10835,11 @@ pub(crate) mod tests {
         assert!(super::track_mesh_session(&state, "link", "192.0.2.2", &tx, &close).await);
 
         let info = super::BusMessage::new().with_header("command", "noded.info");
+        let operator = bus::native_session::PeerContext {
+            identity: bus::native_session::PeerIdentity::UnixPeer { uid: 0, pid: 1 },
+            transport: Some(super::TransportIdentity::LocalUnix { uid: 0, gid: 0, peer_pid: 1 }),
+            address: None,
+        };
         for advertised in [true, false] {
             super::handle_noded_command(
                 &info,
@@ -10834,7 +10847,7 @@ pub(crate) mod tests {
                 &state,
                 &mut None,
                 "diagnostics",
-                &state.peer_context,
+                &operator,
                 &mut super::ObserveOutcome::BrokerHandled,
             )
             .await;

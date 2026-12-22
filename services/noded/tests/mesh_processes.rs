@@ -481,12 +481,16 @@ async fn pre_2c_origin_delivers_without_identity_to_enforcing_receiver() {
 async fn fixture_dial(
     url: &str,
     advertised: bool,
+    listener_posture: &str,
 ) -> WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
     let (mut link, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     let challenge = receive(&mut link).await;
     assert_eq!(challenge.command_name(), Some("noded.admit.challenge"));
     let body: Value = serde_json::from_str(&challenge.body).unwrap();
-    assert_eq!(body[DELIVERY_IDENTITY_ADVERTISEMENT], 2);
+    assert_eq!(
+        body[DELIVERY_IDENTITY_ADVERTISEMENT].as_u64(),
+        (listener_posture != "off").then_some(2)
+    );
     let seed = Some(mesh::seed::D2Seed::new([7; 32]));
     let wire =
         mesh::build_admit_response(&challenge, "alpha", &seed, "beta", "example.test", 1).unwrap();
@@ -533,6 +537,43 @@ fn fixture_call(id: &str, assertion: &str) -> BusMessage {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unadvertised_origin_counter_moves_in_every_identity_posture() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        for posture in ["off", "observe", "enforce"] {
+            let (mut fixture, roots, urls, _) =
+                spawn_mesh_with_policies([1, 1], "enforce", [None, Some(posture)], false, Some(0));
+            let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[0]).await;
+            declare_query(&service, "echo.identity").await;
+            let mut link = fixture_dial(&urls[1], false, posture).await;
+
+            let before = service.client().call("noded", "noded.info", json!({})).await.unwrap();
+            send(&mut link, &fixture_call("unadvertised", &fixture_assertion("alpha"))).await;
+            let delivery = service.recv_shared().await.unwrap();
+            assert!(delivery.command().header(ORIGIN_ASSERTION_HEADER).is_none());
+            assert_eq!(delivery.caller(), Caller::Anonymous);
+            service.client().respond(delivery.command(), 0, "{}").await.unwrap();
+            assert_eq!(receive(&mut link).await.rc(), Some(0));
+
+            let after = service.client().call("noded", "noded.info", json!({})).await.unwrap();
+            for (before, after) in [
+                (
+                    &before["meta"]["unadvertised_origin_assertion_total"],
+                    &after["meta"]["unadvertised_origin_assertion_total"],
+                ),
+                (
+                    &before["meta"]["refusal_totals"]["frame_refusals"],
+                    &after["meta"]["refusal_totals"]["frame_refusals"],
+                ),
+            ] {
+                assert_eq!(after.as_u64().unwrap(), before.as_u64().unwrap() + 1, "{posture}");
+            }
+        }
+    })
+    .await
+    .expect("unadvertised-origin accounting fixture timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn identity_link_enforce_requires_current_advertisement() {
     tokio::time::timeout(Duration::from_secs(20), async {
         let (mut fixture, roots, urls, _) =
@@ -540,7 +581,7 @@ async fn identity_link_enforce_requires_current_advertisement() {
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[0]).await;
         declare_query(&service, "echo.identity").await;
         for advertised in [true, false] {
-            let mut link = fixture_dial(&urls[1], advertised).await;
+            let mut link = fixture_dial(&urls[1], advertised, "enforce").await;
             send(
                 &mut link,
                 &fixture_call("root", &fixture_assertion("alpha")),
@@ -610,7 +651,7 @@ async fn identity_link_observe_delivers_invalid_repeated_and_transit_assertions(
         let (mut fixture, roots, urls, _) =
             spawn_mesh_with_policies([1, 1], "off", [None, Some("observe")], false, Some(0));
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[0]).await;
-        let mut link = fixture_dial(&urls[1], true).await;
+        let mut link = fixture_dial(&urls[1], true, "observe").await;
         let direct = fixture_assertion("alpha");
         let header = format!("{ORIGIN_ASSERTION_HEADER}: {direct}\n");
         let repeated =
@@ -799,6 +840,8 @@ async fn identity_link_dialler_interoperates_with_main_and_gates_outbound_assert
                             .unwrap()
                             .unwrap();
                         assert_ne!(stamped.broker_epoch, HexBytes([1; 16]));
+                    } else {
+                        assert!(frame.get(ORIGIN_ASSERTION_HEADER).is_none(), "{command}");
                     }
                     assert_no_forged_headers(&frame);
                     assert!(
@@ -1680,11 +1723,9 @@ async fn allow_commands_reply_with_an_error_when_remote_policy_is_off() {
 }
 
 #[tokio::test]
+#[ignore = "requires root to exercise a second kernel UID"]
 async fn authenticated_non_operator_cannot_list_or_grant_allows() {
-    if unsafe { libc::geteuid() } != 0 {
-        eprintln!("second UID unavailable: test runner has no setuid authority");
-        return;
-    }
+    assert_eq!(unsafe { libc::geteuid() }, 0, "run as root to exercise a second kernel UID");
     tokio::time::timeout(Duration::from_secs(20), async {
         let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [false, true], false);
         for (i, root) in roots.iter().enumerate() {
@@ -1724,6 +1765,13 @@ async fn non_operator_allow_child() {
     assert_ne!(uid, 0);
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut caller = raw_citizen(&root, "second-uid").await;
+        let (rc, info) = operator(&mut caller, "noded.info", json!({})).await;
+        assert_eq!(rc, 0);
+        let meta = &info["meta"];
+        assert!(meta["unadvertised_origin_assertion_total"].is_u64());
+        assert!(meta.get("delivery_identity_links").is_none());
+        assert!(meta.get("invalid_origin_assertion_total").is_none());
+        assert!(meta["refusal_totals"].get("malformed_remote_verdicts").is_none());
         let mut new_grant = grant("root", &["probe.other"]);
         new_grant["transport"] = "ws-d2".into();
         for (command, args) in [
