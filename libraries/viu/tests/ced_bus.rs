@@ -184,6 +184,9 @@ struct App {
 }
 impl App {
     fn new() -> Self {
+        Self::start().0
+    }
+    fn start() -> (Self, String, Value) {
         let mut bundle = Bundle::load(
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced"),
             &[],
@@ -230,13 +233,17 @@ end
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         let first = runtime.try_completion().unwrap();
         assert!(first.error.is_none(), "{:?}", first.error);
-        Self {
-            runtime,
-            ready,
-            calls,
-            timers,
-            docs,
-        }
+        (
+            Self {
+                runtime,
+                ready,
+                calls,
+                timers,
+                docs,
+            },
+            bundle.scene,
+            first.model.unwrap(),
+        )
     }
     fn command(&mut self, name: &str, body: Value) -> tokio::sync::oneshot::Receiver<(u8, Value)> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -267,6 +274,53 @@ end
             .try_recv()
             .expect("synchronous reply")
     }
+}
+
+#[test]
+fn document_focus_returns_to_ced_after_startup_recovery_closes() {
+    let (app, scene, mut model) = App::start();
+    model["values"]["recovered-dialog"]["open"] = json!(true);
+    let mut waiting = model.clone();
+    waiting["has_document"] = json!(false);
+    let mut view = viu::gold_frame::mount(&scene, waiting).unwrap();
+    view.set_documents(app.docs.clone());
+    let ctx = egui::Context::default();
+    viu::appearance::install(&ctx);
+    let frame = |view: &mut viu::view::SceneView, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    };
+    frame(&mut view, vec![]);
+    let dialog_focus = ctx.memory(|m| m.focused()).expect("recovery control focused");
+    view.apply_model(model.clone()).unwrap();
+    frame(&mut view, vec![]);
+    frame(&mut view, vec![egui::Event::Text("blocked".into())]);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(dialog_focus));
+    assert_eq!(
+        app.docs.call("read", "1", json!({})).unwrap()["text"],
+        "λ one\ntwo\n"
+    );
+
+    model["values"]["recovered-dialog"]["open"] = json!(false);
+    view.apply_model(model).unwrap();
+    frame(&mut view, vec![]);
+    frame(&mut view, vec![egui::Event::Text("resumed ".into())]);
+    assert_eq!(
+        app.docs.call("read", "1", json!({})).unwrap()["text"],
+        "resumed λ one\ntwo\n"
+    );
 }
 
 #[test]
