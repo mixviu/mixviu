@@ -31,6 +31,7 @@ end
 --   STAGE: fmt | env-registry | env | mix-services | mix-hygiene | clippy | viud | foreign | test | mix-lint | mix-lint-baseline | release-mix | all
 --   env-registry needs only the running Mix and git; --mix never bootstraps it.
 --   test-noded-root (in all): run the ignored second-UID noded process test as root.
+--     Measured cost: 0.2 minutes on cbc3. Review: 5 January 2027.
 --   release-mix (not in all): release build of mix, refused if it links the test hooks.
 --   stage-install [--dir DIR] (not in all): copy the built debug engine and
 --   service binaries, by name, into DIR/bin (default target/stage-install,
@@ -156,22 +157,42 @@ fn mix_test_env($abs)
   return {MIX_TEST_E2E_EXE: $abs, MIX_TEST_MIX_EXE: $abs}
 end
 
-fn stage_test_noded_root($mix)
-  $started = monotonic()
-  if trim(run_argv_must(["id", "-u"])) != "0" then
+fn is_root()
+  return trim(run_argv_must(["id", "-u"])) == "0"
+end
+
+fn require_noded_root()
+  if not is_root() then
     raise("ROOT_REQUIRED", "test-noded-root requires root (effective UID 0) to exercise a second kernel UID")
   end
-  -- The parent launches its own ignored children with the fixture environment.
-  $test = "authenticated_non_operator_cannot_list_or_grant_allows"
-  $argv = ["cargo", "test", "--locked", "-p", "noded", "--test", "mesh_processes", "--",
-    "--ignored", "--exact", $test, "--test-threads=1", "--nocapture"]
-  print(join($argv, " "))
-  $r = run_argv($argv, {env: mix_test_env(recipe_path($mix)), stderr: "stdout", timeout: 14400})
-  print($r.stdout)
-  $q = require("ci/quarantine.mix")
-  if $q.classification($r) != "pass" then
-    raise("NODED_ROOT_TEST", "test-noded-root expected one passing test: " .. $test)
+end
+
+fn stage_test_noded_root($mix)
+  $started = monotonic()
+  require_noded_root()
+  $noded = require("ci/noded_root.mix")
+  $cargo = ["cargo", "test", "--locked", "--color", "never", "-p", "noded", "--test", "mesh_processes", "--"]
+  $test_env = mix_test_env(recipe_path($mix))
+  $list = concat($cargo, ["--list", "--ignored"])
+  print(join($list, " "))
+  $r = run_argv($list, {env: $test_env, stderr: "stdout", timeout: 540})
+  $discovery = $noded.discovery($r)
+  if $discovery.status == "skip" then
+    print("::notice::Skipping test-noded-root: " .. $discovery.reason)
+    return
   end
+  if $discovery.status == "fail" then
+    raise("NODED_ROOT_TEST", "could not list ignored tests in noded/mesh_processes:\n" .. $r.stdout)
+  end
+
+  -- The parent launches its own ignored children with the fixture environment.
+  $argv = concat($cargo, ["--ignored", "--exact", $noded.test_name, "--test-threads=1", "--nocapture"])
+  print(join($argv, " "))
+  $r = run_argv($argv, {env: $test_env, stderr: "stdout", timeout: 60})
+  if not $noded.proven($r) then
+    raise("NODED_ROOT_TEST", "expected one passing test and the second-UID proof from " .. $noded.test_name .. ":\n" .. $r.stdout)
+  end
+  print($r.stdout)
   print("test-noded-root duration_ms=" .. to_string(round((monotonic() - $started) * 1000)))
 end
 
@@ -203,11 +224,13 @@ fn stage_test($mix)
   if $stage == "all" then
     internal_step("test-noded-root", $test_env)
   elif env("GITHUB_ACTIONS") == "true" then
-    if trim(run_argv_must(["id", "-u"])) == "0" then
+    if is_root() then
       internal_step("test-noded-root", $test_env)
     else
       print("::notice::Skipping test-noded-root on this GitHub runner: the second-UID test requires root (effective UID 0)")
     end
+  else
+    print("::notice::Skipping test-noded-root in the standalone test stage; the full gate runs it")
   end
   stage_capture($mix, $test_env)
   run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"]), $test_env)
@@ -844,6 +867,7 @@ fn stage_mix_lint($mix, $unrun)
   run_step([$mix, "tools/hygiene_gate_test.mix"])
   run_step([$mix, "tools/ci/lint_context_test.mix", $mix])
   run_step([$mix, "tools/ci/quarantine_test.mix"])
+  run_step([$mix, "tools/ci/noded_root_test.mix"])
   run_step([$mix, "tools/ci/retry_scope_check.mix"])
   run_step([$mix, "tools/ci/capture-retry-test.mix"])
   run_step([$mix, "tools/ci/keep-going-test.mix"])
@@ -1108,6 +1132,7 @@ end
 
 fn full_gate()
   global $all_records, $gate_state
+  require_noded_root()
   $source = $o.opts.resume
   $out = env("CI_EVIDENCE_OUT", "")
   if $source != nil and ($out == "" or recipe_path($source) == recipe_path($out)) then
