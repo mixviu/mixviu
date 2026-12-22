@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $ring = require("bus_ring_lib.mix")
 global $state
-$state = {pokes:0, allow:nil, observe:false, leak_event:false, leak_account:false, forged_calls:0,
+$state = {pokes:0, allow:nil, mode:"enforce", observed_command:nil, leak_event:false, leak_account:false, forged_calls:0,
+  position_reply:nil, history_type:"request", history_peer:"a", history_caller_node:"a", history_error:nil, history_reads:0,
   identity:{unadvertised_origin_assertion_total:0, "invalid_origin_assertion_total":0}}
 $source = {name:"a",account:"alice"}
 $target = {name:"b",account:"bob"}
@@ -18,7 +19,22 @@ fn fake_call($origin,$destination,$verb,$body,$options)
   elif $verb == "noded.info" then
     return {rc:0,body:{node:$origin.name,meta:$state.identity}}
   elif $verb == "history" then
-    return {rc:0,cursor:{device:"a",inode:"1",offset:0},body:[{seq:1,caller:{decision:"would-refuse"}}]}
+    $cursor = {device:"a",inode:"1",offset:0}
+    $ring.demand($state.mode != "off","off must not read history")
+    if $body.position == true then return $state.position_reply ?? {rc:0,cursor:$cursor} end
+    $ring.demand($origin.name == "b" and $body.origin == "a" and $body.direction == "mesh_in" and
+      deep_eq($body.after,$cursor),"fixture requires new inbound history for a -> b")
+    $state.history_reads = $state.history_reads + 1
+    if $state.history_error == "once" then
+      if $state.history_reads == 1 then return {rc:7} end
+    elif $state.history_error != nil then
+      $rc = if $state.history_reads == 10 then 9 else 7 end
+      $error = "fixture read failure " .. to_string($state.history_reads)
+      if $state.history_error == "raised" then raise("RING", "b history rc=" .. to_string($rc) .. ": " .. $error) end
+      return {rc:$rc,error:$error}
+    end
+    return {rc:0,body:[{seq:1,direction:"mesh_in",peer:$state.history_peer,message_type:$state.history_type,
+      command:$state.observed_command,caller:{decision:"would-refuse",node:$state.history_caller_node}}]}
   elif $verb == "noded.execute" then
     if $body.id == "allow.grant" then
       $state.allow = $body.params
@@ -26,39 +42,105 @@ fn fake_call($origin,$destination,$verb,$body,$options)
     end
     $state.allow = nil
     return {rc:0,body:{id:$body.params.id}}
-  elif $origin.role == "none" then
+  elif $origin.role == "none" and $state.mode == "enforce" then
     if $options.broker_account != nil then $state.forged_calls = $state.forged_calls + 1 end
     return {rc:10,body:{error:"remote_not_allowed"}}
   elif $verb == "probe.whoami" then
-    $r = {rc:0,body:if $state.observe then nil else fake_identity($origin,"query",nil) end,elapsed_ms:1}
+    $r = {rc:0,body:if $state.mode == "enforce" then fake_identity($origin,"query",nil) else nil end,elapsed_ms:1}
     if $options.broker_account != nil then
       $ring.demand($options.broker_account != $origin.account,"fixture requires a distinct claimed account")
       $state.forged_calls = $state.forged_calls + 1
-      if $state.leak_account then $r.body.account = $options.broker_account end
+      if $state.leak_account then $r.body = merge($r.body ?? {}, {account:$options.broker_account}) end
     end
     if $options.samples != nil then return {samples:map(range(1,$options.samples),fn($i)=$r)} end
     return $r
   elif $verb == "probe.notice" and $options.one_way == true then
     if $state.leak_event then $state.leak_event = "delivered" end
     return {rc:0}
-  elif $verb == "probe.poke" and ($state.observe or ($state.allow != nil and $state.allow.node == $origin.name and $state.allow.account == $origin.account)) then
+  elif $verb == "probe.poke" and ($state.mode == "observe" or ($state.allow != nil and $state.allow.node == $origin.name and $state.allow.account == $origin.account)) then
     $state.pokes = $state.pokes + 1
-    $caller = if $state.observe then nil else fake_identity($origin,"intent","fixture-allow") end
+    $caller = if $state.mode == "observe" then nil else fake_identity($origin,"intent","fixture-allow") end
     return {rc:0,body:{pokes:$state.pokes,caller:$caller}}
   end
   return {rc:10,body:{error:"remote_not_allowed",kind:"intent",hint:{command:"example"}}}
 end
 
+fn observe_none_error($call,$source,$target)
+  try
+    $ring.pair($call,$source,$target,"observe")
+  catch $error
+    return to_string($error)
+  end
+  return ""
+end
+
 $opts = {samples:2,baseline_p99:1,epoch:1,third:$third,second_account:merge($source,{account:"bob"})}
 $passed = $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),$source,$target,"enforce",$opts)
 $ring.demand($passed.outcome == "passed" and contains($passed.checks,"T5") and contains($passed.checks,"T8") and $state.allow == nil,"enforce fake pair")
-$absent = $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),merge($source,{role:"none"}),$target,"enforce",$opts)
-$ring.demand($absent.outcome == "expected refusal","none fake pair")
-$state.observe = true
+$none = merge($source,{role:"none"})
+$read = fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o)
+$absent = $ring.pair($read,$none,$target,"enforce",$opts)
+$ring.demand($absent.outcome == "expected refusal" and contains($absent.checks,"T2"),"enforce none pair")
+$state.mode = "observe"
+$state.observed_command = "unknown"
 $observed = $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),$source,$target,"observe",$opts)
 $ring.demand($observed.outcome == "observed","observe fake pair")
-$state.observe = false
 $ring.demand($state.forged_calls == 3,"account header sent in enforce, none and observe pairs")
+$observed = $ring.pair($read,$none,$target,"observe",$opts)
+$ring.demand($observed.outcome == "observed" and contains($observed.checks,"observe"),"observe none pair")
+$state.observed_command = "probe.whoami"
+$observed = $ring.pair($read,$none,$target,"observe",$opts)
+$ring.demand($observed.outcome == "observed","observe none pair accepts a vouched command")
+
+$forged_calls = $state.forged_calls
+for $reply in [{rc:0,cursor:nil}, {rc:7,cursor:{device:"a",inode:"1",offset:0}}]
+  $state.position_reply = $reply
+  $message = observe_none_error($read,$none,$target)
+  $ring.demand(contains($message,"Cannot read history cursor on b (rc=" .. to_string($reply.rc) .. ")") and
+    $state.forged_calls == $forged_calls,"observe none requires a successful cursor read before delivery")
+end
+$state.position_reply = nil
+
+for $row in [{command:"probe.poke",kind:"request",peer:"a",node:"a"},
+  {command:"unknown",kind:"response",peer:"a",node:"a"},
+  {command:"unknown",kind:"request",peer:"a",node:"c"},
+  {command:"unknown",kind:"request",peer:"c",node:"a"}]
+  $state.observed_command = $row.command
+  $state.history_type = $row.kind
+  $state.history_peer = $row.peer
+  $state.history_caller_node = $row.node
+  $message = observe_none_error($read,$none,$target)
+  $ring.demand(contains($message,"Missing would-refuse history on b for a -> b (probe.whoami)"),
+    "observe none rejects unrelated would-refuse history: " .. to_string($row))
+end
+
+$state.history_error = "once"
+$state.history_reads = 0
+$message = observe_none_error($read,$none,$target)
+$ring.demand(contains($message,"Missing would-refuse history on b for a -> b (probe.whoami); last read error: rc=7: unknown") and
+  $state.history_reads == 10,"observe none retains a read error after successful non-matching reads")
+$state.history_peer = "a"
+
+for $failure in ["returned","raised"]
+  $state.history_error = $failure
+  $state.history_reads = 0
+  $message = observe_none_error($read,$none,$target)
+  $ring.demand(contains($message,"Cannot read would-refuse history on b for a -> b (probe.whoami)") and
+    contains($message,"rc=9: fixture read failure 10") and $state.history_reads == 10,
+    "observe none reports the last history read failure: " .. $failure)
+end
+$state.history_error = nil
+
+$state.leak_account = true
+$message = observe_none_error($read,$none,$target)
+$ring.demand(contains($message,"observe probe.whoami must be anonymous for a -> b"),
+  "observe none rejects a caller assertion")
+$state.leak_account = false
+
+$state.mode = "off"
+$off = $ring.pair($read,$none,$target,"off",$opts)
+$ring.demand($off.outcome == "passed" and contains($off.checks,"off"),"off none pair delivers")
+$state.mode = "enforce"
 $state.leak_account = true
 $detected = false
 try
@@ -68,7 +150,6 @@ catch $message
 end
 $ring.demand($detected,"forged caller reaching the citizen fails the pair")
 $state.leak_account = false
-$read = fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o)
 $before = $ring.identity_counters($read, $source)
 $after = $ring.identity_counters($read, $source)
 $ring.demand(len($ring.identity_counter_errors($source.name,$before,$after)) == 0, "unchanged zero broker counters")
@@ -97,7 +178,7 @@ catch $message
 end
 $ring.demand($detected and $state.allow == nil,"one-way failure and cleanup")
 $sent = {direction:"mesh_out",message_type:"request",correlation_id:"one",caller:{kind:"query"}}
-$seen = {direction:"mesh_in",message_type:"response",correlation_id:"one"}
+$seen = {direction:"mesh_in",peer:"a",message_type:"response",correlation_id:"one"}
 $ring.demand($ring.matched_frames([$sent,$seen],1),"one matched request and reply")
 $ring.demand(not $ring.matched_frames([$sent,$seen,$seen],1),"duplicate reply fails the frame count")
 print("ring pair checks passed")

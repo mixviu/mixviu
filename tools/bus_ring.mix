@@ -82,7 +82,11 @@ RING_CALL
 fn node_call($node, $destination, $verb, $request, $options)
   $bindings = {destination:$destination,verb:$verb,request:$request,options:$options,history_path:$node.history}
   $result = $operator.run_operator($node, $script, $bindings, 20)
-  if not $result.ok then raise("RING", $node.name .. " " .. $verb .. ": " .. $result.stderr) end
+  if not $result.ok then
+    $stderr = trim($result.stderr ?? "")
+    $error = if $stderr != "" then $stderr else to_string($result.error ?? "unknown") end
+    raise("RING", $node.name .. " " .. $verb .. " rc=" .. to_string($result.exit_code) .. ": " .. $error)
+  end
   return json_parse(trim($result.stdout))
 end
 
