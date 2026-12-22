@@ -235,6 +235,12 @@ builtin_table! {
     ("acos", CapabilityClass::Pure,            "math",    "Arccosine in radians (domain [-1, 1], else NaN) (v0.19.0)", contract!((x: number) -> number)),
     ("atan", CapabilityClass::Pure,            "math",    "Arctangent in radians (v0.19.0)", contract!((x: number) -> number)),
     ("atan2", CapabilityClass::Pure,           "math",    "Angle in radians of the point (x, y): atan2(y, x) (v0.19.0)", contract!((y: number, x: number) -> number)),
+    ("sinh", CapabilityClass::Pure,             "math",    "Hyperbolic sine", contract!((x: number) -> number)),
+    ("cosh", CapabilityClass::Pure,             "math",    "Hyperbolic cosine", contract!((x: number) -> number)),
+    ("tanh", CapabilityClass::Pure,             "math",    "Hyperbolic tangent (result in [-1, 1])", contract!((x: number) -> number)),
+    ("asinh", CapabilityClass::Pure,            "math",    "Inverse hyperbolic sine", contract!((x: number) -> number)),
+    ("acosh", CapabilityClass::Pure,            "math",    "Inverse hyperbolic cosine (domain [1, inf], else NaN)", contract!((x: number) -> number)),
+    ("atanh", CapabilityClass::Pure,            "math",    "Inverse hyperbolic tangent (domain [-1, 1], ±1→±inf, else NaN)", contract!((x: number) -> number)),
     ("pi", CapabilityClass::Pure,              "math",    "The constant π (v0.19.0)", contract!(() -> number)),
     ("e", CapabilityClass::Pure,               "math",    "Euler's number e (v0.19.0)", contract!(() -> number)),
     ("random", CapabilityClass::Pure,          "math",    "random() -> float in [0,1); random(min, max) -> integer in [min, max] inclusive (v0.23.0)", contract!((min?: number, max?: number) -> number; arities[0, 2])),
@@ -567,6 +573,12 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> MixResult<Option<Value>> {
         "asin" => builtin_unary_math("asin", args, f64::asin),
         "acos" => builtin_unary_math("acos", args, f64::acos),
         "atan" => builtin_unary_math("atan", args, f64::atan),
+        "sinh" => builtin_unary_math("sinh", args, f64::sinh),
+        "cosh" => builtin_unary_math("cosh", args, f64::cosh),
+        "tanh" => builtin_unary_math("tanh", args, f64::tanh),
+        "asinh" => builtin_unary_math("asinh", args, f64::asinh),
+        "acosh" => builtin_unary_math("acosh", args, f64::acosh),
+        "atanh" => builtin_unary_math("atanh", args, f64::atanh),
         "pow" => builtin_binary_math("pow", args, f64::powf),
         "log" => builtin_binary_math("log", args, f64::log),
         "atan2" => builtin_binary_math("atan2", args, f64::atan2),
@@ -40256,13 +40268,17 @@ mod char_aware_tests {
             // Math (v0.19.0) — pure f64 numerics, no host authority.
             "abs",
             "acos",
+            "acosh",
             "asin",
+            "asinh",
             "atan",
             "atan2",
+            "atanh",
             "cbrt",
             "ceil",
             "clamp",
             "cos",
+            "cosh",
             "e",
             "exp",
             "floor",
@@ -40279,8 +40295,10 @@ mod char_aware_tests {
             "round",
             "sign",
             "sin",
+            "sinh",
             "sqrt",
             "tan",
+            "tanh",
             "trunc",
         ];
         for &name in BUILTIN_NAMES {
@@ -40931,6 +40949,23 @@ mod math_tests {
     }
 
     #[test]
+    fn hyperbolic_values_and_domains() {
+        let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} != {want}");
+        close(num("sinh", &[1.0]), 1.1752011936438014);
+        close(num("cosh", &[1.0]), 1.5430806348152437);
+        close(num("tanh", &[1.0]), 0.7615941559557649);
+        close(num("asinh", &[1.1752011936438014]), 1.0);
+        close(num("acosh", &[1.5430806348152437]), 1.0);
+        close(num("atanh", &[0.7615941559557649]), 1.0);
+        // Large inputs saturate; the exp(x) formula would give inf/inf = NaN.
+        assert_eq!(num("tanh", &[1000.0]), 1.0);
+        assert_eq!(num("tanh", &[-1000.0]), -1.0);
+        assert!(num("acosh", &[0.5]).is_nan());
+        assert_eq!(num("atanh", &[1.0]), f64::INFINITY);
+        assert!(num("atanh", &[1.5]).is_nan());
+    }
+
+    #[test]
     fn min_max_variadic_list_and_nan_skip() {
         assert_eq!(num("min", &[3.0, 1.0, 2.0]), 1.0);
         assert_eq!(num("max", &[3.0, 1.0, 2.0]), 3.0);
@@ -41104,7 +41139,7 @@ mod math_tests {
         for name in [
             "round", "floor", "ceil", "trunc", "abs", "sign", "sqrt", "cbrt", "pow", "exp", "ln",
             "log10", "log2", "log", "min", "max", "clamp", "hypot", "sin", "cos", "tan", "asin",
-            "acos", "atan", "atan2", "pi", "e",
+            "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "pi", "e",
         ] {
             assert!(is_builtin(name), "{name} missing from is_builtin()");
         }

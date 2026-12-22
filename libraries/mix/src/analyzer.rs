@@ -3172,6 +3172,12 @@ const PURE_BUILTINS: &[&str] = &[
     "acos",
     "atan",
     "atan2",
+    "sinh",
+    "cosh",
+    "tanh",
+    "asinh",
+    "acosh",
+    "atanh",
     "pi",
     "e",
     // collections

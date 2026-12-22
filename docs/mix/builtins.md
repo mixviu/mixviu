@@ -164,6 +164,12 @@ Since 0.29.0 every builtin carries a structured contract — per-argument names/
   acos            Arccosine in radians (domain [-1, 1], else NaN) (v0.19.0)
   atan            Arctangent in radians (v0.19.0)
   atan2           Angle in radians of the point (x, y): atan2(y, x) (v0.19.0)
+  sinh            Hyperbolic sine
+  cosh            Hyperbolic cosine
+  tanh            Hyperbolic tangent (result in [-1, 1])
+  asinh           Inverse hyperbolic sine
+  acosh           Inverse hyperbolic cosine (domain [1, inf], else NaN)
+  atanh           Inverse hyperbolic tangent (domain [-1, 1], ±1→±inf, else NaN)
   pi              The constant π (v0.19.0)
   e               Euler's number e (v0.19.0)
   random          random() -> float in [0,1); random(min, max) -> integer in [min, max] inclusive (v0.23.0)
