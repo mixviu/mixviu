@@ -609,6 +609,10 @@ fn a_split_divider_keeps_the_pressed_point_under_the_pointer() {
                 (moved - wanted).abs() < 0.01,
                 "{axis} moved {moved} points, not {wanted}"
             );
+            // An app answers each ratio with a new frame. Held still, the
+            // divider must not turn that frame into another event.
+            let (observed, _) = frame(Vec::new());
+            assert!(observed.is_empty(), "{axis} sent {observed:?} again");
         }
     }
 }
