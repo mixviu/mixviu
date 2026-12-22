@@ -612,6 +612,8 @@ pub fn parse_layout(source: &str) -> Result<BTreeMap<Root, PathBuf>> {
 
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod binaries_tests;
 
 #[cfg(test)]
 mod tests {

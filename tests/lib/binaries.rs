@@ -50,7 +50,7 @@ pub fn profile_dir(manifest: &str) -> PathBuf {
             // The prebuilt CI lane can run a harness beside its supplied engines.
             let noded = override_path(std::env::var_os("MIX_TEST_NODED_EXE"))?;
             let bin = noded.parent()?.canonicalize().ok()?;
-            exe.starts_with(&bin).then_some(bin)
+            prebuilt_profile(&exe, bin)
         })
         .unwrap_or_else(|| {
             panic!(
@@ -61,43 +61,31 @@ pub fn profile_dir(manifest: &str) -> PathBuf {
         })
 }
 
-fn profile_under_target<'a>(exe: &'a Path, target: &Path) -> Option<&'a Path> {
-    exe.ancestors()
-        .skip(1)
-        .find(|dir| dir.parent() == Some(target))
+pub(super) fn profile_under_target<'a>(exe: &'a Path, target: &Path) -> Option<&'a Path> {
+    let dir = exe.parent()?;
+    let profile = if dir.ends_with("deps") {
+        dir.parent()?
+    } else if dir.ends_with("out") {
+        dir.ancestors()
+            .nth(3)
+            .filter(|build| build.ends_with("build"))
+            .and_then(Path::parent)
+            .unwrap_or(dir)
+    } else {
+        dir
+    };
+    // An explicit Cargo target inserts the target triple before the profile.
+    let parent = profile.parent()?;
+    (parent == target || parent.parent() == Some(target)).then_some(profile)
 }
 
-fn override_path(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+pub(super) fn prebuilt_profile(exe: &Path, canonical_noded_bin: PathBuf) -> Option<PathBuf> {
+    exe.starts_with(&canonical_noded_bin)
+        .then_some(canonical_noded_bin)
+}
+
+pub(super) fn override_path(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
     value.filter(|value| !value.is_empty()).map(PathBuf::from)
-}
-
-#[test]
-fn empty_override_is_unset() {
-    assert_eq!(override_path(Some("".into())), override_path(None));
-    assert_eq!(
-        override_path(Some("mix".into())),
-        Some(PathBuf::from("mix"))
-    );
-}
-
-#[test]
-fn finds_profile_in_both_cargo_layouts() {
-    let target = Path::new("/build/custom-target");
-    let profile = target.join("debug");
-    for relative in [
-        "deps/capture-0123",
-        "build/headless/0123/out/capture-0123",
-        "deps/ci-capture-tests",
-    ] {
-        assert_eq!(
-            profile_under_target(&profile.join(relative), target),
-            Some(profile.as_path())
-        );
-    }
-    assert_eq!(
-        profile_under_target(Path::new("/opt/mix/bin/capture"), target),
-        None
-    );
 }
 
 fn executable(path: &Path) -> bool {

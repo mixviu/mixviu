@@ -172,7 +172,6 @@ pulldown-cmark = { version = "=0.12.2", default-features = false }
 buildinfo = { path = "libraries/buildinfo" }
 bus = { path = "libraries/bus", default-features = false }
 config = { path = "libraries/config" }
-# The Mix lexer is opt-in (ced enables it); a plain-text editor does not need Mix.
 logging = { path = "libraries/logging" }
 mix = { path = "libraries/mix", package = "lib-mix" }
 props = { path = "libraries/props" }
