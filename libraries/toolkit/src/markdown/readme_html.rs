@@ -642,8 +642,14 @@ mod tests {
             ("<p align='center'>\n\nx\n\n</p>", "x"),
             ("<p><b>x</b> <em>y</em><br>z</p>", "**x** *y*  \nz"),
             ("**a <i>b</i> c**", "**a *b* c**"),
-            ("<p>Tom &amp; Jerry&nbsp;&copy;</p>", "Tom &amp; Jerry&nbsp;&copy;"),
-            ("<p>AT&T && &unknown; &#x41;</p>", "AT&T && &unknown; &#x41;"),
+            (
+                "<p>Tom &amp; Jerry&nbsp;&copy;</p>",
+                "Tom &amp; Jerry&nbsp;&copy;",
+            ),
+            (
+                "<p>AT&T && &unknown; &#x41;</p>",
+                "AT&T && &unknown; &#x41;",
+            ),
             ("<p>a < b, 2 <3 <</p>", "a < b, 2 <3 <"),
             ("<p><code>Vec&lt;T&gt;</code></p>", "`Vec<T>`"),
             ("a <code>Vec&lt;T&gt;</code>", "a `Vec<T>`"),
