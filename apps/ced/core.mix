@@ -105,8 +105,9 @@ fn reopen_late_text($s,$document)
   return queue_job($s,"open",{document:$key,args:{text:$text,language:"text"},late_text:true})
 end
 fn quit_pending($s)
-  $wait_for_placeholder=$s.placeholder!=nil and $s.placeholder_exit_wait
-  return any(concat($s.queue,values($s.running)),fn($j)=contains(["session-save","action-publish"],$j.kind) or $j.payload.late_text==true or ($wait_for_placeholder and $j.payload.document==$s.placeholder and contains(["open","close"],$j.kind)))
+  -- A late key makes the placeholder an ordinary tab, but its close still counts.
+  $wait=$s.placeholder_exit_wait==true
+  return any(concat($s.queue,values($s.running)),fn($j)=contains(["session-save","action-publish"],$j.kind) or $j.payload.late_text==true or ($wait and contains(["open","close"],$j.kind) and ($j.payload.placeholder==true or $j.payload.document==$s.placeholder)))
 end
 fn begin_exit($s)
   $ced_session=require("session.mix")
