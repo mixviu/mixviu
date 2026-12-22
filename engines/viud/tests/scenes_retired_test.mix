@@ -1,0 +1,278 @@
+-- Headless loader tests with real installation and recovery directories.
+$loader = require("../scripts/lib/scenes.mix")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/scenes-retired.XXXXXXXX"]))
+
+fn check($ok, $message)
+  if not $ok then raise("SCENES_RETIRED_TEST", $message) end
+end
+
+fn row($s, $name)
+  $listed = $loader.request($s, "list", {names:[$name]})
+  check($listed.rc == 0, "scenes.list succeeded")
+  return $listed.response.scenes[0]
+end
+
+
+$mix = env("MIX_TEST_MIX_EXE", "/proc/" .. to_string(pid()) .. "/exe")
+$host = {children:[], mounted:{}, deltas:[]}
+$reason = "replaced by the launcher"
+
+fn rpc($target, $command, $body)
+  if $command == "noded.props.get" then return {services:{registered:[]}} end
+  if $command == "shell.scene.validate" then return {revision:1} end
+  if $command == "shell.scene.load" then
+    $host.mounted[$loader.document($body.source).name] = true
+    return {revision:1}
+  end
+  if $command == "shell.scene.unload" then
+    $host.mounted = delete($host.mounted, $body.scene)
+    return {scene:$body.scene}
+  end
+  raise("SCENES_RETIRED_TEST", "unexpected host request: " .. $command)
+end
+
+fn launch($dir)
+  $child = spawn([$mix, "-c", read_file($dir .. "/behaviour.mix")], {die_with_parent:true})
+  $host.children = push($host.children, $child)
+  return $child
+end
+
+fn stop_child($child)
+  $_ = kill($child, 15)
+end
+
+fn notify($delta)
+  $host.deltas = push($host.deltas, $delta)
+  return true
+end
+
+fn open_gallery($s, $args)
+  $host.gallery = $args
+  $s.editor_first_run_pending = true
+  return $s
+end
+
+fn boot($root, $templates)
+  $s = $loader.initial($root, $templates, "fake-shell", "scenes", {
+    rpc:fn($a,$b,$c) = rpc($a,$b,$c), check:fn($a,$b) = {}, launch:fn($a,$b,$c,$d,$e) = launch($a),
+    stop:fn($a,$b) = stop_child($a), notify:fn($a) = notify($a)})
+  $s.host_live = true
+  $s.first_run_enabled = false
+  return $loader.rescan($s, false)
+end
+
+fn write_template($dir, $name, $behaviour = false)
+  mkdir($dir)
+  write_file($dir .. "/scene.mix", "---\nscene: 1\nname: " .. $name .. "\ncitizen: scene-" .. $name ..
+    "\nwindow: {\"kind\":\"edge\",\"edge\":\"right\"}\n---\n" .. "```mix\nroot: {widget: text, text: 'fixture'}\n" .. "```\n")
+  write_file($dir .. "/template.conf.mix", "{title:\"Fixture\"}\n")
+  if $behaviour then write_file($dir .. "/behaviour.mix", "sleep(30)\n") end
+end
+
+fn install($s, $name, $template = "apps")
+  $s = $loader.request($s, "install", {template:$template, name:$name, enable:true})
+  check($s.rc == 0 and row($s, $name).installed, "installed fixture: " .. json_encode($s.response))
+  return $s
+end
+
+fn fixture($case, $behaviour = false)
+  $root = $tmp .. "/" .. $case .. "/installed"
+  $templates = $tmp .. "/" .. $case .. "/templates"
+  mkdir($root)
+  write_template($templates .. "/apps", "apps", $behaviour)
+  return boot($root, $templates)
+end
+
+fn list_data()
+  return {schema_version:1, retired:{apps:{since:"2026-12-13", reason:$reason}}}
+end
+
+fn declare_retirement($s)
+  write_file($s.templates .. "/retired.conf.mix", data_encode(list_data()))
+end
+
+fn tree($dir)
+  $out = {}
+  for $path in walk($dir)
+    if is_file($path) then $out[substr($path, len($dir) + 1)] = read_file($path) end
+  end
+  return $out
+end
+
+fn kept($s, $name, $snapshot)
+  $r = row($s, $name)
+  check($r.installed and $r.enabled and $r.mounted and deep_eq(tree($s.root .. "/" .. $name), $snapshot), $name .. " stays installed, enabled, mounted and unchanged")
+  return $r
+end
+
+-- Cases 1 and 2 use each catalogue shape with the same removal assertions.
+fn unedited($case, $leftover)
+  $s = fixture($case, true)
+  $s.host_live = false
+  $s = install($s, "quoin-apps")
+  $root = $s.root
+  $name = "quoin-apps"
+  $dir = $root .. "/" .. $name
+  write_file($dir .. "/settings.conf.mix", "{custom:true}\n")
+  $snapshot = tree($dir)
+  if not $leftover then remove_dir($s.templates .. "/apps") end
+  declare_retirement($s)
+  $s = boot($root, $s.templates)
+  if $leftover then
+    $s.first_run_enabled = true
+    $s.editor_app = true
+    $s.services = [env("APPS_SERVICE", "apps")]
+    $s.editor_frontend = {open:fn($a,$b) = open_gallery($a,$b)}
+  end
+  $child = $s.scenes[$name].pid
+  check(process_alive($child), "behaviour was running before retirement")
+  $host.deltas = []
+  $s = $loader.changed($s)
+  $s = $loader.changed($loader.upgrade($s))
+  $view = $loader.request($s, "list", {}).response
+  check(not is_dir($dir) and row($s, $name) == nil and not has_key($host.mounted, $name), "retirement drops install, row and mount")
+  $deadline = monotonic() + 1
+  while process_alive($child) and monotonic() < $deadline sleep(0.01) end
+  check(not process_alive($child), "retirement stops the real behaviour process")
+  $state = load_data($root .. "/state.conf.mix")
+  check(not contains($state.enabled, $name) and $state.origins[$name] == nil and $state.templates[$name] == nil, "retirement clears desired installation")
+  check($view.needs_setup and len($view.retired) == 1 and $view.retired[0].name == $name and $view.retired[0].template == "apps" and $view.retired[0].reason == $reason, "inventory reports retirement and first-run eligibility")
+  $backup = $view.retired[0].recovery
+  check(deep_eq(glob($root .. "/.recovery/" .. $name .. "-*"), [$backup]) and deep_eq(tree($backup), $snapshot), "exactly one byte-identical recovery copy")
+  check(len($host.deltas) == 2 and deep_eq($host.deltas[1].removed, [$name]) and deep_eq($host.deltas[1].retired, $view.retired), "one inventory delta for removal and its receipt")
+  if $leftover then
+    check($s.editor_first_run_pending and deep_eq($host.gallery, {view:"gallery", first_run:true}), "last retirement opens the first-run gallery")
+  end
+  $before = read_file($root .. "/state.conf.mix")
+  $s = $loader.upgrade(boot($root, $s.templates))
+  check(row($s, $name) == nil and deep_eq(ls($root .. "/.recovery"), [basename($backup)]) and read_file($root .. "/state.conf.mix") == $before, "second start is idempotent")
+  if $leftover then
+    check(len($loader.request($s, "templates", {}).response.templates) == 0, "leftover template is omitted")
+    $r = $loader.request($s, "install", {template:"apps"}).response
+    check($r.error_code == "SCENES_RETIRED" and $r.context.hint.reason == $reason and $r.context.hint.recovery == $backup, "install refuses with reason and recovery hint")
+  end
+end
+
+fn edited_and_forked()
+  $s = fixture("kept")
+  for $name in ["edited", "unrecorded", "parent"]
+    $s = install($s, $name)
+  end
+  $s = $loader.request($s, "fork", {name:"parent", as:"forked"})
+  check($s.rc == 0, "fork created")
+  append_file($s.root .. "/edited/scene.mix", "\n-- user's edit\n")
+  $snapshots = {}
+  for $name in ["edited", "unrecorded", "forked"]
+    $snapshots[$name] = tree($s.root .. "/" .. $name)
+  end
+  $s.desired.templates = delete($s.desired.templates, "unrecorded")
+  $s = $loader.persist($s)
+  declare_retirement($s)
+  $s = $loader.upgrade(boot($s.root, $s.templates))
+  for $name in ["edited", "unrecorded"]
+    $r = kept($s, $name, $snapshots[$name])
+    check($r.template_retired and $r.stale and $r.upgrade.error_code == "SCENES_RETIRED" and $r.upgrade.retryable == false and
+      $r.upgrade.reason == "template retired (" .. $reason .. "): Remove or keep", $name .. " has a standing retirement notice")
+  end
+  $r = kept($s, "forked", $snapshots.forked)
+  check($r.template_retired and not $r.stale and $r.forked_from == "parent" and row($s, "parent") == nil, "fork stays current while parent retires")
+  check(len(glob($s.root .. "/.recovery/*")) == 1, "only the parent's copy is in recovery")
+  $r = $loader.request($s, "upgrade", {name:"edited"}).response
+  check($r.error_code == "SCENES_RETIRED" and $r.context.hint.reason == $reason, "named upgrade refuses with reason")
+end
+
+fn damaged_catalogue()
+  $s = install(fixture("damage"), "damaged")
+  $catalogue = $s.templates
+  $path = $catalogue .. "/retired.conf.mix"
+  $state = read_file($s.root .. "/state.conf.mix")
+  $snapshot = tree($s.root .. "/damaged")
+  remove_dir($catalogue)
+  for $case in ["missing-root", "empty-root", "partial-root", "parse", "schema", "symlink", "directory", "oversize", "editor", "lib", "bad-name", "count"]
+    if $case == "empty-root" then mkdir($catalogue) end
+    if $case == "partial-root" then write_template($catalogue .. "/other", "other") end
+    $invalid = not contains(["missing-root", "empty-root", "partial-root"], $case)
+    if $case == "symlink" then
+      write_file($tmp .. "/retired-target", data_encode(list_data()))
+      run_argv_must(["ln", "-s", $tmp .. "/retired-target", $path])
+    elif $case == "directory" then
+      mkdir($path)
+    elif $invalid then
+      $v = list_data()
+      if $case == "schema" then $v.schema_version = 2 end
+      if $case == "editor" or $case == "lib" then $v.retired[$case] = $v.retired.apps end
+      if $case == "bad-name" then $v.retired["../bad"] = $v.retired.apps end
+      if $case == "count" then
+        for $i = 1 to 128 $v.retired["retired-" .. to_string($i)] = $v.retired.apps end
+      end
+      $raw = data_encode($v)
+      if $case == "parse" then $raw = "{" end
+      if $case == "oversize" then $raw = $raw .. lpad("", 65536, " ") end
+      write_file($path, $raw)
+    end
+    $after = $loader.upgrade(boot($s.root, $catalogue))
+    $r = kept($after, "damaged", $snapshot)
+    check($r.stale and $r.upgrade.error_code == "SCENES_TEMPLATE" and not $r.template_retired, $case .. " retains today's missing-template notice")
+    check(($after.response.retired_list_error != nil) == $invalid and len($after.response.retired) == 0 and
+      read_file($s.root .. "/state.conf.mix") == $state, $case .. " leaves desired state byte-identical")
+    if $case == "directory" then remove_dir($path)
+    elif $invalid then remove($path) end
+  end
+end
+
+fn failed_retirement()
+  $s = fixture("failure")
+  for $name in ["a-edited", "b-retire"]
+    $s = install($s, $name)
+  end
+  write_template($s.templates .. "/other", "other")
+  $s = install($s, "z-other", "other")
+  remove_dir($s.templates .. "/other")
+  append_file($s.root .. "/a-edited/scene.mix", "\n-- user edit\n")
+  $edited = tree($s.root .. "/a-edited")
+  $original = tree($s.root .. "/b-retire")
+  $other = tree($s.root .. "/z-other")
+  $state = read_file($s.root .. "/state.conf.mix")
+  declare_retirement($s)
+  $s.faults = ["remove:moved"]
+  $s = $loader.upgrade($s)
+  $failed = kept($s, "b-retire", $original)
+  check($failed.upgrade.error_code == "SCENES_FAULT" and $failed.upgrade.retryable == false, "mid-removal failure is recorded without retry")
+  check(kept($s, "a-edited", $edited).upgrade.error_code == "SCENES_RETIRED", "request catch preserves the notice already collected")
+  check(kept($s, "z-other", $other).upgrade.error_code == "SCENES_TEMPLATE", "pass continues to later scenes")
+  check(len(ls($s.root .. "/.recovery")) == 0 and read_file($s.root .. "/state.conf.mix") == $state, "failed move rolls back installation and desired state")
+  $s = $loader.upgrade(boot($s.root, $s.templates))
+  check(row($s, "b-retire") == nil and len($s.response.retired) == 1 and deep_eq(tree($s.response.retired[0].recovery), $original), "next start completes retirement")
+end
+
+fn plain_remove()
+  $root = $tmp .. "/plain"
+  $dir = $root .. "/plain"
+  mkdir($dir)
+  write_file($dir .. "/scene.mix", "test removal\n")
+  $s = $loader.rescan($loader.initial($root, $tmp .. "/templates", "fake-shell", "scenes", {}), false)
+  check(row($s, "plain").installed, "plain installation is listed")
+  $s = $loader.request($s, "remove", {name:"plain"})
+  check($s.rc == 0 and row($s, "plain") == nil, "plain removal immediately drops the row")
+  $s = $loader.filesystem($s, {changes:[{old_path:$dir, path:$s.response.recovery}]})
+  check(row($s, "plain") == nil, "plain removal's filesystem move must not resurrect the row")
+  $s.desired.enabled = ["missing-enabled"]
+  $s.desired.origins["missing-origin"] = "apps"
+  $s = $loader.rescan($loader.persist($s), false)
+  check(row($s, "missing-enabled").enabled and row($s, "missing-origin").installed == false, "missing directories keep rows when desired state can be repaired")
+end
+
+try
+  plain_remove()
+  unedited("absent", false)
+  unedited("leftover", true)
+  edited_and_forked()
+  damaged_catalogue()
+  failed_retirement()
+  print("PASS retired scenes")
+finally
+  for $child in $host.children
+    if process_alive($child) then stop_child($child) end
+  end
+  remove_dir($tmp)
+end
