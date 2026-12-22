@@ -553,6 +553,26 @@ impl Shell {
         }
     }
 
+    /// Viewers that are staying. A closed one is kept until its last frame.
+    fn open_viewers(&self) -> Vec<&String> {
+        self.viewers
+            .iter()
+            .filter(|(_, window)| {
+                let window = window.lock().unwrap();
+                !window.closed && !window.closing
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// The viewer that a command without a viewport means.
+    fn only_viewer(&self) -> Option<String> {
+        match self.open_viewers()[..] {
+            [id] => Some(id.clone()),
+            _ => None,
+        }
+    }
+
     fn engine_call(
         &mut self,
         command: &str,
@@ -612,10 +632,7 @@ impl Shell {
                 let id = request.args["viewport"]
                     .as_str()
                     .map(str::to_owned)
-                    .or_else(|| {
-                        (self.viewers.len() == 1)
-                            .then(|| self.viewers.keys().next().unwrap().clone())
-                    });
+                    .or_else(|| self.only_viewer());
                 if let Some((id, window)) = id.and_then(|id| self.viewers.get(&id).map(|w| (id, w)))
                 {
                     let mut window = window.lock().unwrap();
@@ -642,13 +659,22 @@ impl Shell {
                                 return;
                             }
                         };
+                        window.closing |= command == "files.view.close";
                         window.request(request);
                         ctx.request_repaint_of(viewport(&id));
                     }
                 } else {
+                    let message = if request.args["viewport"].is_string() {
+                        "No open viewer has that viewport".to_owned()
+                    } else {
+                        match self.open_viewers().len() {
+                            0 => "No viewer is open".to_owned(),
+                            open => format!("{open} viewers are open, so the viewport is needed"),
+                        }
+                    };
                     let _ = request
                         .reply
-                        .send((10, json!({"error_code":"INVALID_VIEWPORT","message":"No open viewer has that viewport","hint":"Pass the viewport id from the files.view reply, e.g. {\"viewport\":\"view-1\"}; it may be omitted only while exactly one viewer is open"})));
+                        .send((10, json!({"error_code":"INVALID_VIEWPORT","message":message,"hint":"Pass the viewport id from the files.view reply, e.g. {\"viewport\":\"view-1\"}; it may be omitted only while exactly one viewer is open"})));
                 }
             }
             "HELP" | "app.describe" => {
@@ -1166,6 +1192,54 @@ mod tests {
             last_ui: Default::default(),
             app: "dopus".into(),
         }
+    }
+
+    fn ask(shell: &mut Shell, ctx: &egui::Context, command: &str, args: Value) -> Option<(u8, Value)> {
+        let (reply, mut result) = tokio::sync::oneshot::channel();
+        shell.request(
+            Request {
+                command: command.into(),
+                body: args.to_string(),
+                args,
+                from: "test".into(),
+                headers: Default::default(),
+                reply,
+                close_after_reply: Default::default(),
+                dispatch: Default::default(),
+                delivery: Default::default(),
+                deferred: Default::default(),
+            },
+            ctx,
+        );
+        result.try_recv().ok()
+    }
+
+    #[test]
+    fn a_closing_viewer_is_not_the_one_a_bare_command_means() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let bare = |shell: &mut Shell| ask(shell, &ctx, "files.view.state", json!({}));
+        let (rc, body) = bare(&mut shell).unwrap();
+        assert_eq!((rc, &body["message"]), (10, &json!("No viewer is open")));
+
+        ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
+        assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-1");
+        // Not drawn yet, so it closes at once; it stays listed until a frame.
+        assert_eq!(ask(&mut shell, &ctx, "files.view.close", json!({})).unwrap().0, 0);
+        ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
+        assert_eq!(shell.viewers.len(), 2);
+        assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-2");
+
+        // A running app answers the close itself, some frames later.
+        shell.viewers["view-2"].lock().unwrap().closing = true;
+        ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
+        assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-3");
+        let (rc, body) = ask(&mut shell, &ctx, "files.view.state", json!({"viewport":"view-2"})).unwrap();
+        assert_eq!((rc, &body["viewport"]), (0, &json!("view-2")));
+
+        ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
+        let (rc, body) = bare(&mut shell).unwrap();
+        assert_eq!((rc, &body["message"]), (10, &json!("2 viewers are open, so the viewport is needed")));
     }
 
     /// Open one request, map its window and leave one driven input waiting.

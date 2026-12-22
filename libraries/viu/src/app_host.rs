@@ -2863,6 +2863,8 @@ pub(crate) struct ProviderWindow {
     host: Host,
     requests: std::collections::VecDeque<Request>,
     pub closed: bool,
+    /// A close was passed on; the window goes once its app has answered.
+    pub closing: bool,
     fullscreen: Option<bool>,
     pending_session: Option<Value>,
     /// Requests are held until the app is ready, but never past this point.
@@ -2887,6 +2889,7 @@ impl ProviderWindow {
             host,
             requests: std::collections::VecDeque::new(),
             closed: false,
+            closing: false,
             fullscreen: None,
             pending_session: None,
             hold_until: Instant::now() + PROVIDER_READY_HOLD,
