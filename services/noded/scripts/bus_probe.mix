@@ -14,7 +14,9 @@ on probe.whoami kind "query" desc "Describe the verified caller metadata"
 end
 
 on probe.count kind "query" desc "Read the canary counters"
-  reply(0, {pokes:$pokes, notices:$notices, solicited:$solicited})
+  $counters = {pokes:$pokes, notices:$notices, solicited:$solicited}
+  if $event.caller != nil then $counters.kind = $event.caller.kind end
+  reply(0, $counters)
 end
 
 on probe.poke desc "Increment the canary counter"

@@ -1733,6 +1733,33 @@ async fn production_probe_ring_and_printed_grant_command() {
     beta_probe.wait().unwrap();
     *beta_probe = spawn_probe(&roots[1], &legacy_script);
     ready_probe(&ready[1]).await;
+    for command in ["probe.whoami", "probe.count"] {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let reply = ready[0]
+                    .client()
+                    .call_with_headers_raw_within(
+                        "probe.beta.bus",
+                        command,
+                        &Default::default(),
+                        "{}",
+                        Duration::from_millis(500),
+                    )
+                    .await;
+                if reply.is_ok_and(|(rc, body, _)| {
+                    rc == 10
+                        && serde_json::from_str::<Value>(&body).is_ok_and(|body| {
+                            body["error"] == "remote_not_allowed" && body["kind"] == "intent"
+                        })
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("Timed out waiting for probe.beta.bus {command} intent refusal"));
+    }
     let output = mix_cmd(&roots[0])
         .args(["remote", "readiness"])
         .arg(&catalogue)
@@ -1741,6 +1768,7 @@ async fn production_probe_ring_and_printed_grant_command() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let readiness: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(readiness["ready"], false, "{readiness}");
+    assert_eq!(readiness["nodes"][0]["probe_query_errors"], json!([]));
     let errors = readiness["nodes"][1]["probe_query_errors"]
         .as_array()
         .unwrap();
