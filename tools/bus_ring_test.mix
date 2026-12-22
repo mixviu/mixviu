@@ -12,6 +12,7 @@ $matching = {node:"beta.example",git_sha:"build-a"}
 $ring.demand($ring.one_build([$build,$matching]) == "build-a", "matching build ids pass")
 $missing = {node:"beta.example"}
 $empty = {node:"beta.example",git_sha:""}
+$blank = {node:"beta.example",git_sha:" \t\n"}
 $invalid = "noded.remote.status on beta.example needs a non-empty git_sha"
 for $test in [
     {statuses:[{node:"alpha.example"},$missing], error:"noded.remote.status on alpha.example needs a non-empty git_sha"},
@@ -19,6 +20,8 @@ for $test in [
     {statuses:[$build,{node:"beta.example",git_sha:nil}], error:$invalid},
     {statuses:[{node:"alpha.example",git_sha:""},$empty], error:"noded.remote.status on alpha.example needs a non-empty git_sha"},
     {statuses:[$build,$empty], error:$invalid},
+    {statuses:[merge($blank,{node:"alpha.example"}),$blank], error:"noded.remote.status on alpha.example needs a non-empty git_sha"},
+    {statuses:[$build,$blank], error:$invalid},
     {statuses:[$build,{node:"beta.example",git_sha:42}], error:$invalid},
     {statuses:[$build,{node:"beta.example",git_sha:"build-b"}], error:"brokers have different builds"}]
   $message = ""

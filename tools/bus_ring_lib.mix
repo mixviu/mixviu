@@ -8,7 +8,7 @@ fn one_build($statuses)
   $builds = {}
   for $status in $statuses
     $sha = $status.git_sha
-    demand(type($sha) == "string" and $sha != "", "noded.remote.status on " .. $status.node .. " needs a non-empty git_sha")
+    demand(type($sha) == "string" and trim($sha) != "", "noded.remote.status on " .. $status.node .. " needs a non-empty git_sha")
     $builds[$sha] = true
   end
   $ids = keys($builds)
