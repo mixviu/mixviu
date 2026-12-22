@@ -9637,6 +9637,7 @@ pub(crate) mod tests {
             None,
             None,
             false,
+            None,
         );
         tokio::pin!(route);
         assert!(futures_util::poll!(&mut route).is_pending());
@@ -9695,6 +9696,7 @@ pub(crate) mod tests {
             None,
             None,
             false,
+            None,
         );
         tokio::pin!(route);
         assert!(futures_util::poll!(&mut route).is_pending());
@@ -10271,6 +10273,7 @@ pub(crate) mod tests {
             Some("desktopctl"),
             Some("epoch-1"),
             false,
+            None,
         );
         tokio::pin!(route);
         // Poll directly to the held pending lock. Registry ownership is no
@@ -10285,7 +10288,6 @@ pub(crate) mod tests {
         tokio::time::timeout(
             Duration::from_secs(3),
             apply_inventory_reload(&state, revoked_delivery_posture(&state)),
-            None,
         )
         .await
         .unwrap();

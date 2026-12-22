@@ -36,7 +36,7 @@ pub(super) fn configured_mode(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PrincipalVersions {
     pub v1: bool,
     pub v2: bool,
