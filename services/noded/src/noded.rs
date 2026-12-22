@@ -6932,10 +6932,11 @@ pub(crate) mod tests {
             .set_default();
         // Refresh callsites that parallel tests may have hit without a subscriber.
         tracing::callsite::rebuild_interest_cache();
+        let reasons = ["test-reason-one", super::UNADVERTISED_ORIGIN, super::INVALID_ORIGIN];
         {
             let mut logs = super::FRAME_REFUSALS.lock().unwrap();
             for peer in ["coalesce-alpha", "coalesce-beta"] {
-                for reason in ["test-reason-one", "test-reason-two"] {
+                for reason in reasons {
                     logs.remove(&(peer.to_owned(), reason));
                 }
             }
@@ -6943,7 +6944,7 @@ pub(crate) mod tests {
         let now = std::time::Instant::now();
         for second in 0..180 {
             for peer in ["coalesce-alpha", "coalesce-beta"] {
-                for reason in ["test-reason-one", "test-reason-two"] {
+                for reason in reasons {
                     super::frame_refused_at(
                         reason,
                         peer,
@@ -6956,9 +6957,9 @@ pub(crate) mod tests {
         }
         let logs = super::FRAME_REFUSALS.lock().unwrap();
         let text = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
-        assert_eq!(text.lines().count(), 12, "{text}");
+        assert_eq!(text.lines().count(), 18, "{text}");
         for peer in ["coalesce-alpha", "coalesce-beta"] {
-            for reason in ["test-reason-one", "test-reason-two"] {
+            for reason in reasons {
                 assert_eq!(logs[&(peer.to_owned(), reason)].total(), 180);
                 assert_eq!(
                     text.lines()
@@ -6968,6 +6969,12 @@ pub(crate) mod tests {
                 );
             }
         }
+        assert!(text.lines().any(|line| {
+            line.contains(super::UNADVERTISED_ORIGIN) && line.contains("WARN")
+        }));
+        assert!(text.lines().any(|line| {
+            line.contains(super::INVALID_ORIGIN) && line.contains("would-refuse")
+        }));
     }
     // The 2026-04-28 log-feedback regression below floods a service subscribed
     // to its own tap. Drops are deduped and warnings coalesced per call site.

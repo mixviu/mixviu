@@ -560,13 +560,6 @@ async fn identity_link_enforce_requires_current_advertisement() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
-        let log = fs::read_to_string(roots[1].join("noded.log")).unwrap();
-        assert!(
-            log.lines().any(
-                |line| line.contains("unadvertised-origin-assertion") && line.contains("alpha")
-            ),
-            "{log}"
-        );
     })
     .await
     .unwrap();
@@ -610,16 +603,6 @@ async fn identity_link_observe_delivers_invalid_repeated_and_transit_assertions(
             .unwrap();
         assert_eq!(info["meta"]["invalid-origin-assertion"], 3);
         assert_eq!(info["meta"]["unadvertised_origin_assertion_total"], 0);
-        let log = fs::read_to_string(roots[1].join("noded.log")).unwrap();
-        assert_eq!(
-            log.lines()
-                .filter(|line| line.contains("invalid-origin-assertion")
-                    && line.contains("would-refuse")
-                    && line.contains("alpha"))
-                .count(),
-            1,
-            "{log}"
-        );
     })
     .await
     .unwrap();
