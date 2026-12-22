@@ -436,6 +436,18 @@ fn inline_events<'a>(
                 }
                 _ => {}
             }
+            // As in HTML, white space after a <br> adds nothing.
+            if matches!(events.last(), Some(Event::HardBreak)) {
+                match event {
+                    Event::SoftBreak => continue,
+                    Event::Text(text) => {
+                        let text = text.trim_start_matches(whitespace);
+                        events.push(Event::Text(text.to_owned().into()));
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             events.push(event.clone());
         }
     }
@@ -460,12 +472,17 @@ struct BlockEvents<'a> {
 }
 
 impl BlockEvents<'_> {
+    /// As in HTML, white space after a `<br>` adds nothing.
+    fn after_break(&self) -> bool {
+        matches!(self.events.last(), Some(Event::HardBreak))
+    }
+
     fn inline(&mut self) {
         if !self.paragraph && !self.heading {
             self.events.push(Event::Start(Tag::Paragraph));
             self.paragraph = true;
         }
-        if self.soft_break && self.text_seen {
+        if self.soft_break && self.text_seen && !self.after_break() {
             self.events.push(Event::SoftBreak);
         }
         self.soft_break = false;
@@ -477,7 +494,7 @@ impl BlockEvents<'_> {
                 self.soft_break = true;
             }
             let mut text = text.trim_end_matches('\r');
-            if self.soft_break || !self.text_seen {
+            if self.soft_break || !self.text_seen || self.after_break() {
                 text = text.trim_start_matches(whitespace);
             }
             if !text.is_empty() {
@@ -620,6 +637,11 @@ mod tests {
             ("<code>**x**</code>", "`**x**`"),
             ("<kbd>x</kbd>", "`x`"),
             ("x<br>y", "x  \ny"),
+            ("x<br>\ny", "x  \ny"),
+            ("x<br> y", "x  \ny"),
+            ("<p>x<br>\n  y</p>", "x  \ny"),
+            ("<p>x<br> <b>y</b></p>", "x  \n**y**"),
+            ("<p>x<br>\n  <a href=\"/y\">y</a></p>", "x  \n[y](/y)"),
             (
                 "<a href='https://example.invalid'>x</a>",
                 "[x](https://example.invalid)",
