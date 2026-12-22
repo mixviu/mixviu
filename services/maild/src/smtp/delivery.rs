@@ -1519,13 +1519,18 @@ byAbwh4+HiZ5JISoRZpiZqy67aJNVoXmdtb/E9mi7ozzytpxMNql\n\
         let dns = OfflineDns {
             records: [(
                 "k1._domainkey.mail.example.org.".into(),
-                TxtRecord::DomainKey(Arc::new(DomainKey::parse(txt.trim_end().as_bytes()).unwrap())),
-            )].into(),
+                TxtRecord::DomainKey(Arc::new(
+                    DomainKey::parse(txt.trim_end().as_bytes()).unwrap(),
+                )),
+            )]
+            .into(),
             fallback: None,
         };
         let parsed = AuthenticatedMessage::parse(&signed).unwrap();
         let auth = MessageAuthenticator::new_cloudflare().unwrap();
-        let output = auth.verify_dkim(Parameters::new(&parsed).with_cache(&dns)).await;
+        let output = auth
+            .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
+            .await;
         assert_eq!(output.len(), 1);
         assert_eq!(output[0].result(), &DkimResult::Pass);
     }

@@ -203,9 +203,24 @@ async fn dkim_parse_errors_are_not_reported_twice() {
 #[tokio::test]
 async fn unsupported_and_malformed_signatures_each_emit_one_neutral_verdict() {
     for (algorithm, headers, extra, error) in [
-        ("rsa-sha1", "from", "", mail_auth::Error::Dkim(DkimError::UnsupportedAlgorithm)),
-        ("rsa-sha256", "subject", "", mail_auth::Error::Dkim(DkimError::FromNotSigned)),
-        ("rsa-sha256", "from", "; s=duplicate", mail_auth::Error::Parse),
+        (
+            "rsa-sha1",
+            "from",
+            "",
+            mail_auth::Error::Dkim(DkimError::UnsupportedAlgorithm),
+        ),
+        (
+            "rsa-sha256",
+            "subject",
+            "",
+            mail_auth::Error::Dkim(DkimError::FromNotSigned),
+        ),
+        (
+            "rsa-sha256",
+            "from",
+            "; s=duplicate",
+            mail_auth::Error::Parse,
+        ),
     ] {
         let raw = format!(
             "DKIM-Signature: v=1; a={algorithm}; d=example.org; s=mail; h={headers}; bh=AAAA; b=AAAA{extra}\r\n\

@@ -93,10 +93,9 @@ pub fn public_record(pem: &[u8]) -> Result<String> {
         let PrivateKeyDer::Pkcs8(der) = der else {
             return Err(Error::KeyLoad("Ed25519 requires PKCS8".into()));
         };
-        let key = mail_auth::crypto::Ed25519Key::from_pkcs8_maybe_unchecked_der(
-            der.secret_pkcs8_der(),
-        )
-        .map_err(|e| Error::KeyLoad(format!("Ed25519 private key: {e}")))?;
+        let key =
+            mail_auth::crypto::Ed25519Key::from_pkcs8_maybe_unchecked_der(der.secret_pkcs8_der())
+                .map_err(|e| Error::KeyLoad(format!("Ed25519 private key: {e}")))?;
         return Ok(format!(
             "v=DKIM1; k=ed25519; p={}",
             base64_encode(&key.public_key())
@@ -209,11 +208,14 @@ pub(crate) mod tests {
     use crate::signer::{MailAuthSigner, Signer};
     use crate::types::{Canon, DkimSignerConfig, Domain, HeaderSpec, default_signed_headers};
 
-    pub(crate) async fn result_for_printed_record(txt: &str, message: &[u8]) -> mail_auth::DkimResult {
+    pub(crate) async fn result_for_printed_record(
+        txt: &str,
+        message: &[u8],
+    ) -> mail_auth::DkimResult {
         use crate::test_dns::OfflineDns;
         use mail_auth::{
-            AuthenticatedMessage, MessageAuthenticator, Parameters, TxtRecord,
-            dkim::DomainKey, dns::TxtRecordParser,
+            AuthenticatedMessage, MessageAuthenticator, Parameters, TxtRecord, dkim::DomainKey,
+            dns::TxtRecordParser,
         };
         let cache = OfflineDns {
             records: Default::default(),
@@ -223,7 +225,9 @@ pub(crate) mod tests {
         };
         let parsed = AuthenticatedMessage::parse(message).unwrap();
         let auth = MessageAuthenticator::new_cloudflare().unwrap();
-        let outcomes = auth.verify_dkim(Parameters::new(&parsed).with_cache(&cache)).await;
+        let outcomes = auth
+            .verify_dkim(Parameters::new(&parsed).with_cache(&cache))
+            .await;
         assert_eq!(outcomes.len(), 1);
         outcomes[0].result().clone()
     }

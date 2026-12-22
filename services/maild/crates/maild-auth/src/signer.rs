@@ -413,14 +413,35 @@ hello world\r\n";
     const RING_RSA_TXT: &str = include_str!("../tests/fixtures/ring-rsa-dkim.txt");
 
     #[tokio::test]
+    async fn ring_ed25519_pkcs8_key_keeps_its_dns_record() {
+        // Public PKCS#8 v2 fixture from ring's ed25519_test_public_key_coverage.
+        let pem = b"-----BEGIN PRIVATE KEY-----\n\
+MFECAQEwBQYDK2VwBCIEIK3BpJ7oyV0+ISBYqk1FhL7ddzXR7+nKfGOiBQ658apJ\n\
+gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
+-----END PRIVATE KEY-----\n";
+        let txt = "v=DKIM1; k=ed25519; p=WAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=";
+        assert_eq!(public_record(pem).unwrap(), txt);
+        let mut cfg = rsa_cfg("example.org", "2026a", true);
+        cfg.algorithm = DkimAlgorithm::Ed25519Sha256;
+        cfg.private_key_pem = pem.to_vec();
+        let signature = sign_with_config(&cfg, TEST_MESSAGE).unwrap();
+        let signed = [signature.as_slice(), TEST_MESSAGE].concat();
+        assert_eq!(result_for_printed_record(txt, &signed).await, DkimResult::Pass);
+    }
+
+    #[tokio::test]
     async fn ring_signature_and_new_signatures_verify_against_published_rsa_txt() {
         use rsa::{PrivateKey, pkcs1::DecodeRsaPrivateKey, pkcs8::EncodePrivateKey};
 
         let txt = RING_RSA_TXT.trim_end();
         assert_eq!(public_record(RSA_TEST_PEM).unwrap(), txt);
-        let old_header = include_str!("../tests/fixtures/ring-rsa-dkim.header").replace('\n', "\r\n");
+        let old_header =
+            include_str!("../tests/fixtures/ring-rsa-dkim.header").replace('\n', "\r\n");
         let old_message = [old_header.as_bytes(), TEST_MESSAGE].concat();
-        assert_eq!(result_for_printed_record(txt, &old_message).await, DkimResult::Pass);
+        assert_eq!(
+            result_for_printed_record(txt, &old_message).await,
+            DkimResult::Pass
+        );
 
         let pkcs8 = PrivateKey::from_pkcs1_pem(std::str::from_utf8(RSA_TEST_PEM).unwrap())
             .unwrap()
@@ -463,8 +484,9 @@ hello world\r\n";
         };
         use std::sync::Arc;
 
-        let key = RsaKey::<Sha256>::from_key_der(PrivateKeyDer::from_pem_slice(RSA_TEST_PEM).unwrap())
-            .unwrap();
+        let key =
+            RsaKey::<Sha256>::from_key_der(PrivateKeyDer::from_pem_slice(RSA_TEST_PEM).unwrap())
+                .unwrap();
         let sealer = ArcSealer::from_key(key)
             .domain("example.org")
             .selector("2026a")
@@ -472,8 +494,11 @@ hello world\r\n";
         let dns = OfflineDns {
             records: [(
                 "2026a._domainkey.example.org.".into(),
-                TxtRecord::DomainKey(Arc::new(DomainKey::parse(RING_RSA_TXT.trim_end().as_bytes()).unwrap())),
-            )].into(),
+                TxtRecord::DomainKey(Arc::new(
+                    DomainKey::parse(RING_RSA_TXT.trim_end().as_bytes()).unwrap(),
+                )),
+            )]
+            .into(),
             fallback: None,
         };
         let auth = MessageAuthenticator::new_cloudflare().unwrap();
@@ -481,10 +506,16 @@ hello world\r\n";
         let mut message = TEST_MESSAGE.to_vec();
         for count in 0..=2 {
             let parsed = AuthenticatedMessage::parse(&message).unwrap();
-            let output = auth.verify_arc(Parameters::new(&parsed).with_cache(&dns)).await;
+            let output = auth
+                .verify_arc(Parameters::new(&parsed).with_cache(&dns))
+                .await;
             let mapped = map_arc(&output, 2);
             assert_eq!(mapped.instance_count, count);
-            let expected = if count == 0 { ArcChainValidation::None } else { ArcChainValidation::Pass };
+            let expected = if count == 0 {
+                ArcChainValidation::None
+            } else {
+                ArcChainValidation::Pass
+            };
             assert_eq!(mapped.chain_validation, expected);
             if count < 2 {
                 let set = sealer.seal(&parsed, &ar, &output).unwrap().to_header();
@@ -493,8 +524,13 @@ hello world\r\n";
         }
         message.extend_from_slice(b"changed\r\n");
         let parsed = AuthenticatedMessage::parse(&message).unwrap();
-        let output = auth.verify_arc(Parameters::new(&parsed).with_cache(&dns)).await;
-        assert_eq!(map_arc(&output, 2).chain_validation, ArcChainValidation::Fail);
+        let output = auth
+            .verify_arc(Parameters::new(&parsed).with_cache(&dns))
+            .await;
+        assert_eq!(
+            map_arc(&output, 2).chain_validation,
+            ArcChainValidation::Fail
+        );
     }
 
     fn rsa_cfg(domain: &str, selector: &str, active: bool) -> DkimSignerConfig {
@@ -516,9 +552,7 @@ hello world\r\n";
     }
 
     fn ed25519_cfg(domain: &str, selector: &str) -> DkimSignerConfig {
-        // Generate a fresh PKCS8 DER on each test invocation; ring's
-        // generate_pkcs8 returns the raw DER bytes which we wrap into
-        // a PEM envelope so the same PEM-loading path is exercised.
+        // Wrap the generated PKCS#8 DER in PEM to exercise the key loader.
         let pkcs8_der = Ed25519Key::generate_pkcs8().expect("generate_pkcs8");
         let pem = pkcs8_der_to_pem(&pkcs8_der);
         DkimSignerConfig {
