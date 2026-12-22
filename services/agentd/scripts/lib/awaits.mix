@@ -327,24 +327,6 @@ fn await_query($row, $deadline)
   end
 end
 
--- Mix handler names are static. Register a validated, literal handler via
--- native source; there is one handler per subscribed service, never per op.
-fn await_subscribe($service)
-  if $S.await_services[$service] == nil then
-    $path = env("TMPDIR", "/tmp") .. "/agentd-handler-" .. uuid() .. ".mix"
-    write_file($path, "on " .. json_encode($service .. ".op.done") .. "\n  await_event()\nend\n")
-    try
-      -- The handler name is dynamic, so it can only be registered by source.
-      -- lint: ignore MIX-W2401
-      source $path
-    finally
-      run_argv_must(["rm", "-f", $path])
-    end
-    $S.await_services[$service] = true
-  end
-  subscribe($service .. ".op.done")
-end
-
 fn await_event()
   $topic = $event.headers.topic ?? $event.command
   $out = body()
@@ -360,6 +342,12 @@ fn await_event()
   end
   await_drain()
   await_arm()
+end
+
+on "topic.*"
+  if $event.headers.topic == $event.command and ends_with($event.command, ".op.done") then
+    await_event()
+  end
 end
 
 fn await_operation($topic, $out)
@@ -434,7 +422,7 @@ on agent.session.await desc "await an operation {session, service, op, deadline_
     $deadline = if $b.deadline_s != nil then time() + $b.deadline_s else nil end
     sqlexec($DB, "INSERT INTO awaits (id, session, service, op, deadline, note, suspend, state, created) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
       [$key, $id, $b.service, $b.op, $deadline, $b.note, if $b.suspend ?? true then 1 else 0 end, time()])
-    await_subscribe($b.service)
+    subscribe($b.service .. ".op.done")
     $row = sqlexec($DB, "SELECT * FROM awaits WHERE id = ?", [$key])[0]
     await_query($row, false)
     $state = sqlexec($DB, "SELECT state FROM awaits WHERE id = ?", [$key])[0].state
@@ -494,7 +482,7 @@ end
 
 on bus.connected
   for each $row in sqlexec($DB, "SELECT * FROM awaits WHERE state = 'pending'")
-    await_subscribe($row.service)
+    subscribe($row.service .. ".op.done")
     await_query($row, false)
   end
   await_drain()
@@ -537,6 +525,6 @@ for each $id in $recovered_ends
   op_finished($id)
 end
 for each $row in sqlexec($DB, "SELECT DISTINCT service FROM awaits WHERE state = 'pending'")
-  await_subscribe($row.service)
+  subscribe($row.service .. ".op.done")
 end
 await_arm()

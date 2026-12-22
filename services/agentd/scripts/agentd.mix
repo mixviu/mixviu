@@ -151,7 +151,7 @@ $log.expire($DB, time() - $CONF.log_keep_days * 86400)
 -- terms[tid] = {session, watch, tail: {lines, bytes, truncated}, limit,
 -- exit: nil | {exitCode, signal}, waiters: [rpc ids]}; tid = "t<n>".
 $S = {sessions: {}, rpc: 0, notify: {}, cmd: nil, terms: {}, term_seq: 0,
-  await_services: {}, await_deadline: nil, await_clock: nil, await_timer: nil}
+  await_deadline: nil, await_clock: nil, await_timer: nil}
 
 subscribe("notify.changed")
 

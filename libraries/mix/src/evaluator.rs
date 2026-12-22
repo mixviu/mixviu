@@ -1077,6 +1077,8 @@ pub struct IncomingEvent {
     pub body: String,
 }
 
+const TOPIC_FALLBACK: &str = "topic.*";
+
 /// SPEC 18 Phase 2 WS3-C.7c — opaque per-citizen invocation id.
 ///
 /// `u64` (not `Uuid`) because the registry is per-citizen process-
@@ -6908,13 +6910,23 @@ impl Evaluator {
         // at once (UNKNOWN_COMMAND) rather than dropped: dropping it left
         // the caller waiting out its whole timeout and then blaming the
         // mesh for a mistyped command. Topic deliveries stay silent.
-        let entries: Vec<HandlerEntry> = self
-            .globals
-            .borrow()
-            .handlers
-            .get(&event.command)
-            .cloned()
-            .unwrap_or_default();
+        let entries: Vec<HandlerEntry> = {
+            let globals = self.globals.borrow();
+            let handlers = &globals.handlers;
+            let is_topic = event.headers.contains_key("topic")
+                && event.headers.contains_key("topic_seq")
+                && !event.headers.contains_key("id")
+                && matches!(
+                    event.headers.get("type").map(String::as_str),
+                    None | Some("event")
+                );
+            handlers
+                .get(&event.command)
+                .filter(|_| event.command != TOPIC_FALLBACK)
+                .or_else(|| is_topic.then(|| handlers.get(TOPIC_FALLBACK)).flatten())
+                .cloned()
+                .unwrap_or_default()
+        };
         if entries.is_empty() {
             self.refuse_unknown_command(&event).await;
             return Ok(());
@@ -7092,6 +7104,7 @@ impl Evaluator {
                 globals
                     .handlers
                     .iter()
+                    .filter(|(name, _)| name.as_str() != TOPIC_FALLBACK)
                     .map(|(name, entries)| {
                         // A command is free only if every handler explicitly
                         // declares it a query.
@@ -7258,6 +7271,7 @@ impl Evaluator {
                             let handler_cmds: Vec<(&str, Option<&str>)> = if ev.command == "HELP" {
                                 g.handlers
                                     .iter()
+                                    .filter(|(cmd, _)| cmd.as_str() != TOPIC_FALLBACK)
                                     .map(|(cmd, entries)| {
                                         // First documented handler wins.
                                         let doc = entries.iter().find_map(|e| e.doc.as_deref());
