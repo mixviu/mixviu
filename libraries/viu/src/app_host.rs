@@ -1624,8 +1624,7 @@ impl Host {
                 && let Some(token) = self.deferred.remove(&done.sequence)
             {
                 let error = done.error.as_ref().unwrap_or(&self.error);
-                self.calls
-                    .finish(&token, 10, json!({"error":error}), false);
+                self.calls.finish(&token, 10, json!({"error":error}), false);
             }
 
             if let Some(reply) = self.pending.remove(&done.sequence) {
