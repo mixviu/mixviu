@@ -30,7 +30,7 @@ end
 $code = 0
 $dir = nil
 try
-  $made = run_argv(["mktemp", "-d", path_join(dirname($output), ".av-thumbnail.XXXXXX")], {timeout: 10})
+  $made = run_argv(["mktemp", "-d", "--", path_join(dirname($output), ".av-thumbnail.XXXXXX")], {timeout: 10})
   if not $made.ok then raise("OUTPUT", "cannot write beside " .. $output .. ": " .. trim($made.stderr)) end
   $dir = trim($made.stdout)
   $still = $input

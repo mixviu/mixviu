@@ -16,7 +16,7 @@ try
   write_file($tmp .. "/prefix/bin/av", "#!" .. $mix .. "\n" .. join([
     '$a = args()',
     'if exists($a[2]) or not ends_with($a[2], ".png") then eprint("refused " .. $a[2]);exit(1) end',
-    'if contains($a[1], "bad") then eprint("cannot decode");exit(1) end',
+    'if starts_with(basename($a[1]), "bad") then eprint("cannot decode");exit(1) end',
     'write_file($a[2], $a[0] .. " " .. basename($a[1]))'
   ], "\n") .. "\n")
   chmod($tmp .. "/prefix/bin/av", 0o755)
