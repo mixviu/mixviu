@@ -8,6 +8,7 @@
 //! recipients on a verified broker connection may trust a principal header.
 
 mod bootstrap;
+mod delivery_identity;
 mod principal;
 mod record;
 #[cfg(test)]
@@ -15,6 +16,7 @@ mod tests;
 mod transcript;
 
 pub use bootstrap::*;
+pub use delivery_identity::*;
 pub use principal::*;
 pub use record::*;
 pub use transcript::*;
@@ -105,6 +107,7 @@ pub enum TransportIdentity {
 pub struct MeshAdmission {
     pub identity: PeerIdentity,
     pub admitted_node: Option<String>,
+    pub delivery_identity: bool,
     pub last_detail: Option<&'static str>,
     pub response_seen: bool,
 }

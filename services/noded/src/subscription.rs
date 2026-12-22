@@ -764,6 +764,7 @@ impl SubscriptionBroker {
         ) {
             return Err(PublishError::ReservedName);
         }
+        bus::native_session::strip_identity_headers(&mut inner);
         bus::native_session::stamp_principal(&mut inner, principal)
             .map_err(|_| PublishError::MalformedPayload)?;
         let traffic_class = if principal.is_some() {
@@ -2455,8 +2456,15 @@ command: maild.props.records.changed
         broker.subscribe_topic("t", "v", sub_tx).await;
 
         // Attempt to pre-seed topic_seq=9999 and topic=evil.
-        let malicious =
-            "---\ncommand: ui.batch\ntopic: evil\ntopic_seq: 9999\n---\n[]\n".to_string();
+        let malicious = BusMessage::new()
+            .with_header("command", "ui.batch")
+            .with_header("topic", "evil")
+            .with_header("topic_seq", "9999")
+            .with_header("Broker_Origin", "mesh")
+            .with_header("Broker_Peer", "forged-peer")
+            .with_header("Broker_Service", "forged-service")
+            .with_body("[]")
+            .to_wire();
         let (seq, _, _) = broker
             .publish("t", &malicious, "p", pub_tx, true)
             .await
@@ -2470,6 +2478,17 @@ command: maild.props.records.changed
         assert!(msgs[0].contains("topic_seq: 1"));
         assert!(!msgs[0].contains("topic: evil"));
         assert!(!msgs[0].contains("topic_seq: 9999"));
+        let delivery = bus::parse(&msgs[0]).unwrap();
+        assert_eq!(delivery.get("broker_origin"), Some("local"));
+        for name in ["broker_peer", "broker_service"] {
+            assert!(
+                !delivery
+                    .headers
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case(name))
+            );
+        }
+        assert!(!msgs[0].contains("Broker_Origin"));
     }
 
     #[tokio::test]

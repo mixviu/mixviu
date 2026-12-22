@@ -1833,8 +1833,12 @@ pub(super) mod queue_tests {
                     info,
                 } = entry;
                 assert_eq!(*origin, old.origin);
-                let commands::Manifest { names } = commands;
+                let commands::Manifest {
+                    names,
+                    principal_versions,
+                } = commands;
                 assert_eq!(*names, old.commands.names);
+                assert_eq!(*principal_versions, old.commands.principal_versions);
                 assert!(tx.same_channel(&old.tx));
                 assert_eq!(*traffic_class, old.traffic_class);
                 assert!(Arc::ptr_eq(protected_responses, &old.protected_responses));

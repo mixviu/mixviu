@@ -177,6 +177,7 @@ pub(super) const DEFAULT_ALLOWLIST: &[&str] = &[
 #[derive(Clone, Default)]
 pub(super) struct Manifest {
     pub names: HashSet<String>,
+    pub principal_versions: super::delivery_identity::PrincipalVersions,
 }
 
 impl Manifest {

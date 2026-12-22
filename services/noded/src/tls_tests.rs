@@ -928,7 +928,7 @@ async fn tls_d2_binding_refuses_zero_relay_and_another_member() {
         let challenge = BusMessage::new()
             .with_header("id", &issued.id)
             .with_body(&issued.body);
-        let wire = mesh::build_bound_admit_response(
+        let (wire, _) = mesh::build_bound_admit_response(
             &challenge,
             node,
             &Some(mesh::seed::D2Seed::new([seed; 32])),
@@ -936,6 +936,7 @@ async fn tls_d2_binding_refuses_zero_relay_and_another_member() {
             "example.test",
             1,
             &binding,
+            false,
         )
         .unwrap();
         let outcome = super::process_admit_response(
@@ -947,7 +948,7 @@ async fn tls_d2_binding_refuses_zero_relay_and_another_member() {
         )
         .await;
         assert_eq!(
-            matches!(outcome, Some(super::AdmitOutcome::Admit(_, _))),
+            matches!(outcome, Some(super::AdmitOutcome::Admit(..))),
             accepted
         );
         let snapshot = verifier.authority.load_full();
