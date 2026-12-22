@@ -18,7 +18,9 @@ $past=$c.anchored(merge($text,{points:[{x:995,y:50}]}),1000).points
 if $past[1].x!=1035 then raise("ANCHOR","text by the edge keeps room for a glyph: "..json_encode($past)) end
 $mark=$c.anchored({kind:"number",points:[{x:100,y:50}],size:20,number:1},1000).points
 if not deep_eq($mark,[{x:84,y:34},{x:116,y:66}]) then raise("ANCHOR","marker must be centred: "..json_encode($mark)) end
-if len($c.anchored({kind:"text",points:[{x:1,y:1}]},1000).points)!=2 then raise("ANCHOR","a missing size or text must not read as bad points") end
+for $size in [nil,-20,5000,"20"]
+  if not deep_eq($c.anchored({kind:"text",points:[{x:1,y:1}],size:$size},1000).points,[{x:1,y:1},{x:49,y:37}]) then raise("ANCHOR","a bad size or text must not read as bad points: "..json_encode($size)) end
+end
 for $same in [merge($text,{points:[{x:1,y:2},{x:30,y:40}]}),{kind:"arrow",points:[{x:1,y:1}]},merge($text,{points:[]}),merge($text,{points:[{x:"1",y:1}]}),merge($text,{points:nil}),nil]
   if not deep_eq($c.anchored($same,1000),$same) then raise("ANCHOR","must pass through unchanged: "..json_encode($same)) end
 end

@@ -46,14 +46,14 @@ end
 -- text starts there, a marker is centred on it. Text stops at the image's right
 -- edge, so a long line wraps (the document then grows the box downwards) instead
 -- of running off the picture. Anything malformed goes on unchanged, for the
--- document to refuse; a missing size or text still gets a box, so the refusal
+-- document to refuse; a missing or bad size or text still gets a box, so the refusal
 -- names that field and not the points.
 fn anchored($shape,$image_width)
   if type($shape)!="map" or not contains(["text","number"],$shape.kind) then return $shape end
   if type($shape.points)!="list" or len($shape.points)!=1 then return $shape end
   $at=$shape.points[0]
   if type($at)!="map" or type($at.x)!="number" or type($at.y)!="number" then return $shape end
-  $size=if type($shape.size)=="number" then $shape.size else 24 end
+  $size=if type($shape.size)=="number" and $shape.size>=8 and $shape.size<=1024 then $shape.size else 24 end
   if $shape.kind=="number" then
     $half=$size*0.8
     $shape.points=[{x:$at.x-$half,y:$at.y-$half},{x:$at.x+$half,y:$at.y+$half}]
