@@ -1193,32 +1193,6 @@ mod tests {
         }
     }
 
-    fn ask(
-        shell: &mut Shell,
-        ctx: &egui::Context,
-        command: &str,
-        args: Value,
-    ) -> Option<(u8, Value)> {
-        let (reply, mut result) = tokio::sync::oneshot::channel();
-        shell.request(request(command, args, reply), ctx);
-        result.try_recv().ok()
-    }
-
-    fn request(command: &str, args: Value, reply: Reply) -> Request {
-        Request {
-            command: command.into(),
-            body: args.to_string(),
-            args,
-            from: "test".into(),
-            headers: Default::default(),
-            reply,
-            close_after_reply: Default::default(),
-            dispatch: Default::default(),
-            delivery: Default::default(),
-            deferred: Default::default(),
-        }
-    }
-
     #[test]
     fn a_closing_viewer_is_not_the_one_a_bare_command_means() {
         let ctx = egui::Context::default();
@@ -1241,9 +1215,9 @@ mod tests {
         assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-2");
 
         // A running app answers the close itself, some frames later.
-        let (reply, _answer) = tokio::sync::oneshot::channel();
-        let close = request("viewer.close", json!({}), reply);
-        shell.viewers["view-2"].lock().unwrap().request(close);
+        let _answer = send(&ctx, "viewer.close", json!({}), |close, _| {
+            shell.viewers["view-2"].lock().unwrap().request(close)
+        });
         ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
         assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-3");
         let (rc, body) = ask(
@@ -1331,17 +1305,20 @@ mod tests {
         assert_eq!((rc, &body["error_code"]), (20, &json!("CHOOSER_CLOSED")));
     }
 
-    fn provider_text_scale_follows(key: &str) {
-        let ctx = egui::Context::default();
-        ctx.set_embed_viewports(false);
-        let mut shell = offline_shell(&ctx);
-        shell.session.snapshot = json!({"state":{"values":{}},"appearance":{}});
-        let (reply, mut result) = tokio::sync::oneshot::channel();
-        shell.request(
+    type Answer = tokio::sync::oneshot::Receiver<(u8, Value)>;
+
+    fn send(
+        ctx: &egui::Context,
+        command: &str,
+        args: Value,
+        to: impl FnOnce(Request, &egui::Context),
+    ) -> Answer {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        to(
             Request {
-                command: "files.view".into(),
-                args: json!({}),
-                body: "{}".into(),
+                command: command.into(),
+                body: args.to_string(),
+                args,
                 from: "test".into(),
                 headers: Default::default(),
                 reply,
@@ -1350,9 +1327,27 @@ mod tests {
                 delivery: Default::default(),
                 deferred: Default::default(),
             },
-            &ctx,
+            ctx,
         );
-        let (rc, body) = result.try_recv().unwrap();
+        result
+    }
+
+    fn ask(
+        shell: &mut Shell,
+        ctx: &egui::Context,
+        command: &str,
+        args: Value,
+    ) -> Option<(u8, Value)> {
+        let to = |request, ctx: &egui::Context| shell.request(request, ctx);
+        send(ctx, command, args, to).try_recv().ok()
+    }
+
+    fn provider_text_scale_follows(key: &str) {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut shell = offline_shell(&ctx);
+        shell.session.snapshot = json!({"state":{"values":{}},"appearance":{}});
+        let (rc, body) = ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
         assert_eq!(rc, 0, "{body}");
         let id = body["viewport"].as_str().unwrap();
         let child = viewport(id);
