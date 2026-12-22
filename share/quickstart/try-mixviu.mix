@@ -934,7 +934,8 @@ fn path_inside($root,$base,$path)
 end
 
 fn prepare_session_dirs($root,$vt,$uid,$gid)
-  -- Folders whose contents belong to the session user; rows below them are checked.
+  -- Folders whose contents belong to the session user; rows below them are
+  -- checked. guest_session_dirs lists a parent before its children.
   $owned = [$GUEST_HOME]
   for $row in guest_session_dirs($vt)
     $base = filter($owned,fn($dir)=starts_with($row.path,$dir .. "/"))[0]
@@ -944,7 +945,7 @@ fn prepare_session_dirs($root,$vt,$uid,$gid)
     else
       $path = path_inside($root,$base,$row.path)
       if $path == nil then
-        eprint("Left alone: " .. $row.path .. " is a link that leaves " .. $base .. ".")
+        eprint("Left alone: " .. $row.path .. " leads out of " .. $base .. ".")
         continue
       end
     end
@@ -1445,6 +1446,7 @@ fn test_guest_resume($base,$catalogue)
     remove($link)
     rename($link .. "-kept",$link)
   end
+  remove_dir($outside)
   print("Desktop session parity, state ownership and XWayland policy tests PASS")
 
   -- Give the host and guest distinct files at the same absolute target.
