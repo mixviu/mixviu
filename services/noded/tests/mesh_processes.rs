@@ -65,6 +65,15 @@ fn unknown_remote_policy_is_refused_at_startup() {
     );
 }
 
+#[test]
+fn remote_enforcement_refuses_startup_when_admission_is_off() {
+    let stderr = startup_refusal_stderr(Some("enforce"));
+    assert!(
+        stderr.contains("noded.remote_policy enforce requires admission and frame_policy enforce"),
+        "{stderr}"
+    );
+}
+
 fn startup_refusal_stderr(remote_policy: Option<&str>) -> String {
     let root = std::env::temp_dir().join(format!(
         "noded-no-authority-{:032x}",
@@ -458,6 +467,25 @@ async fn absent_remote_policy_preserves_legacy_delivery_and_history_bytes() {
         let _receiver_ready = connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
         let mut origin = raw_citizen(&roots[0], "maild").await;
         let mut citizen = raw_citizen(&roots[1], "maild").await;
+        let (rc, ping) = operator(&mut origin, "noded.ping", json!({})).await;
+        assert_eq!(rc, 0);
+        assert!(ping.pointer("/meta/remote_policy").is_none());
+        assert!(ping.get("remote_policy").is_none());
+        assert!(ping["extensions"].get("delivery-identity").is_none());
+        let mut local = raw_citizen(&roots[0], "local-probe").await;
+        let local_call = request("local-probe", "probe.local", "local-off").with_body("{}");
+        send(&mut origin, &local_call).await;
+        let local_delivery = receive(&mut local).await;
+        let local_connection = local_delivery.get("broker_connection").unwrap();
+        let local_id = local_delivery.get("id").unwrap();
+        let expected = local_call
+            .with_header("broker_connection", local_connection)
+            .with_header("broker_origin", "local")
+            .with_header("from", "maild")
+            .with_header("id", local_id);
+        assert_eq!(local_delivery.to_wire(), expected.to_wire());
+        send(&mut local, &response(&local_delivery)).await;
+        assert_eq!(receive(&mut origin).await.rc(), Some(0));
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let subscribed = ready.client()
@@ -1051,26 +1079,29 @@ async fn remote_gate_grant_matrix_transport_events_and_history_privacy() {
         )
         .await;
         assert_eq!(receive(&mut probe).await.rc(), Some(0));
-        let mut permission = grant(&account, &["topic.publish"]);
-        permission["service"] = "noded".into();
-        assert_eq!(
-            operator(&mut admin, "noded.allow.grant", permission)
-                .await
-                .0,
-            0
-        );
+        for command in ["topic.publish", "noded.commands.set"] {
+            let mut permission = grant(&account, &[command]);
+            permission["service"] = "noded".into();
+            let (_, body) = operator(&mut admin, "noded.allow.grant", permission).await;
+            assert_eq!(body["error"], "invalid_grant");
+            let reply = remote_refused(&mut origin, &request("beta.bus", command, command)).await;
+            assert!(reply.get("hint").is_none(), "{reply}");
+        }
+        let (_, body) =
+            operator(&mut admin, "noded.allow.grant", grant("*", &["probe.poke"])).await;
+        assert_eq!(body["error"], "invalid_grant");
         let topic_event = BusMessage::new()
             .with_header("type", "event")
             .with_header("command", "probe.solicited");
         send(
-            &mut origin,
-            &request("beta.bus", "topic.publish", "publish")
+            &mut admin,
+            &request("noded", "topic.publish", "publish")
                 .with_header("name", topic)
                 .with_header("retain", "false")
                 .with_body(&topic_event.to_wire()),
         )
         .await;
-        assert_eq!(receive(&mut origin).await.rc(), Some(0));
+        assert_eq!(receive(&mut admin).await.rc(), Some(0));
         assert_eq!(receive(&mut probe).await.get("topic"), Some(topic));
 
         let row = wait_for_history(&roots[0], "alpha", |row| {
@@ -1104,6 +1135,26 @@ fn set_remote_mode(root: &Path, mode: &str) {
     let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     config["noded"]["remote_policy"] = mode.into();
     write(&path, &config);
+}
+
+#[tokio::test]
+async fn observe_with_no_log_skips_history_permissions_and_creates_no_history() {
+    let (mut fixture, roots, urls) = spawn_mesh(1, 1, "enforce", [false; 2], false);
+    stop_broker(&mut fixture.children[1]);
+    set_remote_mode(&roots[1], "observe");
+    let history = roots[1].join("log/beta/bus.jsonl");
+    fs::create_dir_all(history.parent().unwrap()).unwrap();
+    fs::write(&history, "untouched").unwrap();
+    fs::set_permissions(&history, fs::Permissions::from_mode(0o644)).unwrap();
+    fixture.children[1] = spawn_broker(&roots[1], false);
+    connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
+    stop_broker(&mut fixture.children[1]);
+    assert_eq!(fs::read_to_string(&history).unwrap(), "untouched");
+    fs::remove_file(&history).unwrap();
+    fixture.children[1] = spawn_broker(&roots[1], false);
+    connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
+    stop_broker(&mut fixture.children[1]);
+    assert!(!history.exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1148,6 +1199,13 @@ async fn remote_gate_observe_enforce_rollback_persists_revokes_and_expires() {
         })
         .await;
         assert_eq!(row["caller"]["allow"], Value::Null);
+        let row_seq = row["seq"].as_u64();
+        let unmatched = request("probe.beta.bus", "probe.unmatched", "flip-unmatched");
+        echo_probe(&mut origin, &mut probe, &unmatched).await;
+        let observe_unmatched = wait_for_history(&roots[1], "beta", |row| {
+            row["seq"].as_u64() > row_seq && row["caller"]["decision"] == "would-refuse"
+        })
+        .await;
         let observe_event = BusMessage::new()
             .with_header("type", "event")
             .with_header("to", "probe.beta.bus")
@@ -1167,6 +1225,10 @@ async fn remote_gate_observe_enforce_rollback_persists_revokes_and_expires() {
                 .get(PRINCIPAL_HEADER)
                 .is_none()
         );
+        let observe_allowed = wait_for_history(&roots[1], "beta", |row| {
+            row["caller"]["decision"] == "allowed" && row["caller"]["allow"] == entry["id"]
+        })
+        .await;
         drop((admin, probe));
         stop_broker(&mut fixture.children[1]);
         set_remote_mode(&roots[1], "enforce");
@@ -1178,6 +1240,16 @@ async fn remote_gate_observe_enforce_rollback_persists_revokes_and_expires() {
         assert_eq!(
             operator(&mut admin, "noded.ping", json!({})).await.1["meta"]["remote_policy"],
             "enforce"
+        );
+        remote_refused(&mut origin, &unmatched).await;
+        let enforce_unmatched = wait_for_history(&roots[1], "beta", |row| {
+            row["caller"]["decision"] == "refused"
+                && row["caller"]["kind"] == observe_unmatched["caller"]["kind"]
+        })
+        .await;
+        assert_eq!(
+            observe_unmatched["caller"]["allow"],
+            enforce_unmatched["caller"]["allow"]
         );
         send(
             &mut origin,
@@ -1211,6 +1283,9 @@ async fn remote_gate_observe_enforce_rollback_persists_revokes_and_expires() {
         .await;
         assert_eq!(row["caller"]["decision"], "allowed");
         assert_eq!(row["caller"]["allow"], entry["id"]);
+        for field in ["kind", "decision", "allow"] {
+            assert_eq!(observe_allowed["caller"][field], row["caller"][field]);
+        }
         let mut expiring = grant(&account, &["probe.poke"]);
         expiring["seconds"] = 1.into();
         let (rc, expiring) = operator(&mut admin, "noded.allow.grant", expiring).await;

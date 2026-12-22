@@ -1005,9 +1005,7 @@ async fn mesh_incoming_loop(
                 .delivery_fence
                 .read()
                 .expect("delivery fence poisoned");
-            if let (Some(gate), Some(node)) = (&state.remote_gate, authenticated_peer.as_deref())
-                && msg.message_type() == Some("event")
-            {
+            if let (Some(gate), Some(node)) = (&state.remote_gate, authenticated_peer.as_deref()) {
                 let current = state.authority.load();
                 if mesh_trust::identity::link_refusal(
                     &inbound.context,
@@ -1018,8 +1016,9 @@ async fn mesh_incoming_loop(
                 {
                     continue;
                 }
-                // The dialled receive lane carries no broker-held record
-                // linking an addressed event to a local subscription.
+                // Correlated replies are consumed by MeshPeers. Anything
+                // reaching this lane has neither a verified assertion nor
+                // a broker-held subscription record.
                 let decision = gate.evaluate(
                     state.remote_identity_mode,
                     node,
@@ -1028,7 +1027,6 @@ async fn mesh_incoming_loop(
                     &service,
                     None,
                     &msg,
-                    false,
                 );
                 audit = Some(gate_audit(&state, node, None, None, &decision));
                 if decision.refusal.is_some() {
@@ -1395,6 +1393,9 @@ async fn serve(
             .join(&node);
         let store = allows::Store::open(&directory, &options.allow, |node| {
             configured_transport(&initial_authority, node)
+        })?;
+        store.maintain(None, |node| {
+            inventory_member_deleted(&initial_authority, node)
         })?;
         Some(Arc::new(remote_gate::Gate::new(store, options)))
     } else {
@@ -2560,10 +2561,17 @@ async fn apply_inventory_reload(state: &AppState, new: crate::authority::Posture
         if let Some(tls) = &state.tls {
             *tls.authority.write().expect("TLS authority poisoned") = next.tls_keys.clone();
         }
-        remove_inactive_allows(state)
+        state.remote_gate.as_ref().map_or_else(Vec::new, |gate| {
+            gate.store
+                .maintain(None, |node| inventory_member_deleted(&next, node))
+                .unwrap_or_else(|error| {
+                    tracing::error!(%error, "Cannot persist member allow changes");
+                    Vec::new()
+                })
+        })
     };
-    for entry in removed {
-        emit_allow_change(state, "member_removed", &entry).await;
+    for (operation, entry) in removed {
+        emit_allow_change(state, operation, &entry).await;
     }
     if let crate::authority::Posture::Verified(accepted) = &next.posture {
         reload_revocation_teardown(state, accepted).await;
@@ -3766,7 +3774,6 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                             "noded",
                             None,
                             &bus_msg,
-                            false,
                         );
                         let audit = gate_audit(&state, &node, assertion.as_ref(), None, &decision);
                         if audit.record {
@@ -3812,7 +3819,6 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                             "noded",
                             None,
                             &bus_msg,
-                            false,
                         );
                         let audit = gate_audit(&state, &peer, assertion.as_ref(), None, &decision);
                         let verdict = bus_msg.get("id").map(|id| decision.verdict(id));
@@ -4194,10 +4200,15 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 // The assertion consumed at ingress is never forwarded. Only
                 // a Unix connection on this broker can create a new assertion.
                 let mut origin_assertion = None;
+                let exempt = if state.remote_identity_mode == AdmissionMode::Off {
+                    commands::BROKER_CONTROL_VERBS
+                } else {
+                    remote_gate::EXEMPT
+                };
                 if let Some(account) = &state.origin_account
                     && !bus_msg
                         .command_name()
-                        .is_some_and(|command| remote_gate::EXEMPT.contains(&command))
+                        .is_some_and(|command| exempt.contains(&command))
                 {
                     let claim = OriginAssertion {
                         origin_node: state.node_name.clone(),
@@ -5130,18 +5141,19 @@ fn active_member(accepted: &crate::authority::Accepted, node: &str) -> bool {
         .is_some_and(|member| member["status"] == "active" && member["bus"] == true)
 }
 
-fn remove_inactive_allows(state: &AppState) -> Vec<allows::Entry> {
-    let authority = state.authority.load();
-    match (&state.remote_gate, &authority.posture) {
-        (Some(gate), crate::authority::Posture::Verified(accepted)) => gate
-            .store
-            .remove(|entry| !active_member(accepted, &entry.grant.node))
-            .unwrap_or_else(|error| {
-                tracing::error!(%error, "Cannot persist member allow removal");
-                Vec::new()
-            }),
-        _ => Vec::new(),
-    }
+fn inventory_member_deleted(
+    authority: &crate::routing::RoutingAuthority,
+    node: &str,
+) -> Option<bool> {
+    let crate::authority::Posture::Verified(accepted) = &authority.posture else {
+        return None;
+    };
+    Some(
+        accepted
+            .members_full
+            .get(node)
+            .is_none_or(|member| member["status"] == "tombstoned"),
+    )
 }
 
 async fn emit_allow_change(state: &AppState, operation: &str, entry: &allows::Entry) {
@@ -5184,35 +5196,39 @@ async fn remote_allow_maintenance(state: AppState) {
         timer.tick().await;
         let state_io = state.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let _fence = state_io
-                .delivery_fence
-                .write()
-                .expect("delivery fence poisoned");
-            let removed = remove_inactive_allows(&state_io);
             let gate = state_io
                 .remote_gate
                 .as_ref()
                 .expect("timer requires allow store");
-            let now = datetime::Utc::now();
-            let expired = gate
+            let now = Some(datetime::Utc::now());
+            let authority = state_io.authority.load();
+            if !gate
                 .store
-                .remove(|entry| entry.expires_utc.is_some_and(|expiry| expiry <= now));
-            (removed, expired)
+                .maintenance_due(now, |node| inventory_member_deleted(&authority, node))
+            {
+                return Ok(Vec::new());
+            }
+            let _fence = state_io
+                .delivery_fence
+                .write()
+                .expect("delivery fence poisoned");
+            // Catch inside the fence so a failed sweep cannot poison delivery.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let authority = state_io.authority.load();
+                gate.store
+                    .maintain(now, |node| inventory_member_deleted(&authority, node))
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("allow sweep panicked")))
         })
         .await;
-        let Ok((removed, expired)) = result else {
-            return;
-        };
-        for entry in removed {
-            emit_allow_change(&state, "member_removed", &entry).await;
-        }
-        match expired {
-            Ok(entries) => {
-                for entry in entries {
-                    emit_allow_change(&state, "expired", &entry).await;
+        match result {
+            Ok(Ok(changes)) => {
+                for (operation, entry) in changes {
+                    emit_allow_change(&state, operation, &entry).await;
                 }
             }
-            Err(error) => tracing::error!(%error, "Cannot persist allow expiry"),
+            Ok(Err(error)) => tracing::error!(%error, "Cannot maintain remote allows"),
+            Err(error) => tracing::error!(%error, "Remote allow maintenance task failed"),
         }
     }
 }
@@ -5351,7 +5367,7 @@ async fn operator_allow_command(
             let Ok(mut grant) = serde_json::from_str::<allows::Grant>(&body) else {
                 return (Err("invalid_grant"), None);
             };
-            if !grant.valid() {
+            if grant.account == "*" || !grant.valid() {
                 return (Err("invalid_grant"), None);
             }
             let authority = state.authority.load();
@@ -5638,7 +5654,6 @@ async fn route_local(
                         service,
                         permission,
                         msg,
-                        false,
                     );
                     if let (Some(slot), Some(id)) = (&remote_verdict, caller_id.as_deref()) {
                         let _ = slot.set(decision.verdict(id));
@@ -5879,7 +5894,6 @@ async fn route_local(
                     service,
                     None,
                     msg,
-                    false,
                 );
                 if let (Some(slot), Some(id)) = (&remote_verdict, caller_id.as_deref()) {
                     let _ = slot.set(decision.verdict(id));
@@ -6157,7 +6171,10 @@ async fn handle_noded_command(
             reply.body = body.to_string();
             let _ = tx.try_send(reply.to_wire());
         }
-        "noded.execute" | "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list" => {
+        "noded.execute"
+        | "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list"
+            if command == "noded.execute" || state.remote_gate.is_some() =>
+        {
             let (answer, change) = if command == "noded.execute" {
                 execute_allow_action(state, connection, &msg.body).await
             } else {
@@ -6743,7 +6760,6 @@ async fn handle_noded_command(
                 let mut body: serde_json::Value =
                     serde_json::from_str(&resp.body).expect("static ping JSON");
                 body["extensions"][DELIVERY_IDENTITY_EXTENSION] = DELIVERY_IDENTITY_VERSION.into();
-                body["remote_policy"] = serde_json::json!(state.remote_identity_mode);
                 body["meta"]["remote_policy"] = serde_json::json!(state.remote_identity_mode);
                 resp.body = body.to_string();
             }
@@ -9207,6 +9223,111 @@ pub(crate) mod tests {
         });
         ready_rx.await.expect("broker bind");
         Some(format!("ws://{listen}/ws"))
+    }
+
+    #[tokio::test]
+    async fn standing_allow_survives_bus_down_and_returns_after_inventory_readd() {
+        let directory =
+            std::env::temp_dir().join(format!("noded-standing-{:032x}", rand::random::<u128>()));
+        let grant = serde_json::from_value(serde_json::json!({
+            "node":"beta","account":"alice","service":"probe","commands":["probe.poke"],"note":"example flow",
+            "transport":"ws-d2",
+        })).unwrap();
+        let standing = [grant];
+        let open = || super::allows::Store::open(&directory, &standing, |_| None).unwrap();
+        let store = open();
+        let entry = store.list().pop().unwrap();
+        let mut posture = reload_posture(
+            1,
+            vec![active_route("beta", "192.0.2.2".parse().unwrap(), 4200)],
+        );
+        let crate::authority::Posture::Verified(accepted) = &mut posture else {
+            unreachable!()
+        };
+        let member = serde_json::json!({"name":"beta","status":"active","bus":true});
+        accepted.members_full.insert("beta".into(), member.clone());
+        let state = reload_test_state(posture.clone(), vec![]).await;
+        let reconcile = |store: &super::allows::Store, posture| {
+            let mut authority = state.authority.load().as_ref().clone();
+            authority.posture = posture;
+            store
+                .maintain(None, |node| {
+                    super::inventory_member_deleted(&authority, node)
+                })
+                .unwrap()
+        };
+        let mut offline = posture.clone();
+        if let crate::authority::Posture::Verified(accepted) = &mut offline {
+            accepted.members_full.get_mut("beta").unwrap()["bus"] = false.into();
+        }
+        assert!(reconcile(&store, offline).is_empty());
+        assert_eq!(store.list()[0]["id"], entry["id"]);
+        assert!(reconcile(&store, posture.clone()).is_empty());
+        assert_eq!(store.list()[0]["id"], entry["id"]);
+
+        let mut deleted = posture.clone();
+        if let crate::authority::Posture::Verified(accepted) = &mut deleted {
+            accepted.members_full.remove("beta");
+        }
+        assert_eq!(reconcile(&store, deleted)[0].0, "member_removed");
+        assert!(store.list().is_empty());
+        drop(store);
+        let store = open();
+        assert!(store.list().is_empty());
+        assert!(reconcile(&store, posture).is_empty());
+        assert_eq!(store.list()[0]["id"], entry["id"]);
+        drop(store);
+        assert_eq!(open().list()[0]["id"], entry["id"]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn non_operator_observer_and_tap_receive_no_operator_fields() {
+        let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
+        let (observer, mut rows) = mpsc::channel(8);
+        state
+            .observe
+            .start(&observer, None, r#"{"body":"redacted"}"#)
+            .unwrap();
+        rows.try_recv().unwrap();
+        let (tap, mut frames) = mpsc::channel(8);
+        assert!(super::add_tap(
+            &mut *state.tap_subscribers.write().await,
+            &tap
+        ));
+        let fields = serde_json::json!({"caller":{"account":"operator-only"}});
+        for (kind, outcome) in [
+            ("request", super::ObserveOutcome::Delivered),
+            ("response", super::ObserveOutcome::Delivered),
+            ("event", super::ObserveOutcome::Delivered),
+            ("request", super::ObserveOutcome::Rejected),
+        ] {
+            let message = BusMessage::new()
+                .with_header("type", kind)
+                .with_header("command", "probe.audit")
+                .with_header("id", "audit");
+            state.observe.observe(
+                super::Observation::canonical(
+                    super::ObserveDirection::MeshIn,
+                    outcome,
+                    &message,
+                    None,
+                )
+                .with_operator_fields(Some(&fields)),
+            );
+            state.observe.drain_once();
+            let row = rows.try_recv().unwrap();
+            assert!(!row.contains("operator_fields") && !row.contains("operator-only"));
+            super::broadcast_tap(
+                &state.tap_subscribers,
+                &message.to_wire(),
+                None,
+                Default::default(),
+            )
+            .await;
+            let frame = frames.try_recv().unwrap();
+            assert!(!frame.contains("operator_fields") && !frame.contains("operator-only"));
+        }
     }
 
     #[tokio::test]

@@ -34,10 +34,45 @@ const LOCAL_ONLY: &[&str] = &[
     "noded.tap",
 ];
 
+const BROKER_MUTATIONS: &[&str] = &[
+    "noded.identity.response",
+    "noded.admit.challenge",
+    "noded.commands.set",
+    "topic.publish",
+    "topic.subscribe",
+    "topic.unsubscribe",
+    "topic.clear",
+    "ui.subscribe",
+    "ui.unsubscribe",
+    "noded.props.subscribe_grant",
+    "noded.props.watch",
+    "props.watch",
+];
+
+#[cfg(test)]
+pub(super) const READ_ONLY_BROKER_VERBS: &[&str] = &[
+    "noded.ping",
+    "noded.list",
+    "noded.info",
+    "noded.peers",
+    "noded.inventory",
+    "topic.subscriber_count",
+    "topic.list",
+    "noded.props.get",
+    "noded.props.list",
+    "noded.props.describe",
+    "spec.get",
+    "spec.v2.get",
+    "log.props.get",
+    "log.props.list",
+    "log.props.describe",
+];
+
 pub(super) fn never_grant(command: &str) -> bool {
     command.starts_with("noded.allow.")
         || EXEMPT.contains(&command)
         || LOCAL_ONLY.contains(&command)
+        || BROKER_MUTATIONS.contains(&command)
         || command.starts_with("noded.session.")
 }
 
@@ -128,7 +163,7 @@ pub(super) struct Gate {
 }
 
 const MAX_PEERS: usize = 1024;
-const MAX_CALLERS: usize = 4096;
+const MAX_CALLERS_PER_PEER: usize = 64;
 const PEER_WORK: usize = 512;
 const CALLER_WORK: usize = 256;
 const PEER_REFUSALS: usize = 32;
@@ -138,13 +173,18 @@ const CALLER_REFUSALS: usize = 8;
 struct Budget {
     work: usize,
     refusal_rows: usize,
+}
+
+#[derive(Default)]
+struct PeerBudget {
+    total: Budget,
+    callers: HashMap<String, Budget>,
     work_limit_reported: bool,
 }
 
 struct Budgets {
     since: Instant,
-    peer: HashMap<String, Budget>,
-    caller: HashMap<(String, String), Budget>,
+    peer: HashMap<String, PeerBudget>,
     overflow_reported: bool,
 }
 
@@ -153,7 +193,6 @@ impl Default for Budgets {
         Self {
             since: Instant::now(),
             peer: HashMap::new(),
-            caller: HashMap::new(),
             overflow_reported: false,
         }
     }
@@ -164,24 +203,28 @@ impl Budgets {
         if self.since.elapsed() >= Duration::from_secs(1) {
             *self = Self::default();
         }
-        let peer = node.to_owned();
-        let caller = (peer.clone(), account.to_owned());
-        if (self.peer.len() == MAX_PEERS && !self.peer.contains_key(&peer))
-            || (self.caller.len() == MAX_CALLERS && !self.caller.contains_key(&caller))
-        {
+        if self.peer.len() >= MAX_PEERS && !self.peer.contains_key(node) {
             return false;
         }
-        let peer = self.peer.entry(peer).or_default();
-        let caller = self.caller.entry(caller).or_default();
+        let peer = self.peer.entry(node.to_owned()).or_default();
+        if peer.callers.len() >= MAX_CALLERS_PER_PEER && !peer.callers.contains_key(account) {
+            return false;
+        }
+        let caller = peer.callers.entry(account.to_owned()).or_default();
         let (peer, caller, peer_max, caller_max) = if refusal {
             (
-                &mut peer.refusal_rows,
+                &mut peer.total.refusal_rows,
                 &mut caller.refusal_rows,
                 PEER_REFUSALS,
                 CALLER_REFUSALS,
             )
         } else {
-            (&mut peer.work, &mut caller.work, PEER_WORK, CALLER_WORK)
+            (
+                &mut peer.total.work,
+                &mut caller.work,
+                PEER_WORK,
+                CALLER_WORK,
+            )
         };
         if *peer >= peer_max || *caller >= caller_max {
             return false;
@@ -241,15 +284,10 @@ impl Gate {
         service: &str,
         permission: Option<commands::Permission>,
         message: &BusMessage,
-        solicited_event: bool,
     ) -> Decision {
         let command = message.command_name().unwrap_or_default();
         let kind = if message.message_type() == Some("event") {
-            if solicited_event {
-                RemoteKind::Query
-            } else {
-                RemoteKind::Intent
-            }
+            RemoteKind::Intent
         } else if sensitive(command) && permission.is_some_and(|p| p.kind == RemoteKind::Query) {
             RemoteKind::Intent
         } else {
@@ -268,7 +306,7 @@ impl Gate {
         let selector = commands::execute(command)
             && permission
                 .is_some_and(|permission| permission.selector == Some(commands::Selector::Id));
-        let body = (selector && allowed_work && mode == AdmissionMode::Enforce)
+        let body = (selector && allowed_work)
             .then(|| serde_json::from_str::<Value>(&message.body).ok())
             .flatten();
         let selected = body
@@ -276,8 +314,7 @@ impl Gate {
             .and_then(|value| value.get("id"))
             .and_then(Value::as_str)
             .filter(|id| (1..=allows::MAX_ID_BYTES).contains(&id.len()));
-        let allow = if mode == AdmissionMode::Enforce
-            && !disabled
+        let allow = if !disabled
             && allowed_work
             && kind != RemoteKind::Query
             && (!selector || selected.is_some())
@@ -421,5 +458,34 @@ mod tests {
             "session-overflow"
         );
         assert!(registry.identity_map().is_empty());
+    }
+
+    #[test]
+    fn caller_key_caps_are_isolated_by_peer() {
+        let mut budgets = Budgets::default();
+        for i in 0..MAX_CALLERS_PER_PEER * 2 {
+            assert_eq!(
+                budgets.remaining("alpha", &format!("caller-{i}"), false),
+                i < MAX_CALLERS_PER_PEER
+            );
+        }
+        assert_eq!(budgets.peer["alpha"].callers.len(), MAX_CALLERS_PER_PEER);
+        assert!(budgets.remaining("alpha", "caller-0", false));
+        assert!(budgets.remaining("beta", "new-caller", false));
+        assert_eq!(budgets.peer["beta"].callers.len(), 1);
+    }
+
+    #[test]
+    fn every_broker_control_verb_has_an_explicit_grant_class() {
+        for &verb in commands::BROKER_CONTROL_VERBS {
+            assert_ne!(
+                never_grant(verb),
+                READ_ONLY_BROKER_VERBS.contains(&verb),
+                "{verb}"
+            );
+        }
+        for &verb in READ_ONLY_BROKER_VERBS {
+            assert!(commands::BROKER_CONTROL_VERBS.contains(&verb), "{verb}");
+        }
     }
 }

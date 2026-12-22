@@ -1399,6 +1399,30 @@ mod tests {
     }
 
     #[test]
+    fn body_subscriber_cannot_read_allow_grant_or_revoke_payloads() {
+        let manager = manager();
+        let (tx, mut rx) = mpsc::channel(8);
+        start(&manager, &tx, r#"{"body":"redacted"}"#);
+        rx.try_recv().unwrap();
+        for command in ["noded.allow.grant", "noded.allow.revoke"] {
+            let message = message(command).with_body(r#"{"id":"private-allow-body"}"#);
+            manager.observe(Observation::canonical(
+                Direction::Local,
+                Outcome::BrokerHandled,
+                &message,
+                None,
+            ));
+            manager.drain_once();
+            let wire = rx.try_recv().unwrap();
+            let row: Value = serde_json::from_str(&bus::parse(&wire).unwrap().body).unwrap();
+            assert_eq!(row["command"], command);
+            assert_eq!(row["payload_omitted"], "policy");
+            assert!(row.get("payload").is_none());
+            assert!(!wire.contains("private-allow-body"));
+        }
+    }
+
+    #[test]
     fn filter_validation_enforces_limits_and_anchored_globs() {
         assert!(anchored_glob_matches("maild.*", "maild.account.list"));
         assert!(!anchored_glob_matches("maild.*", "xmaild.account.list"));

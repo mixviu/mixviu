@@ -293,8 +293,9 @@ and a warning in the journal, including with `--no-log`.
 Set `noded.remote_policy` in `node.conf.mix`. An absent setting selects
 `off` and retains the existing wire and history format. `observe` records
 the receiving broker's proposed decisions and requires a private Bus history
-file. `enforce` requires admission and frame policy to be in `enforce`.
-The enabled mode is in `noded.ping` under `meta.remote_policy`.
+file unless started with `--no-log`. `enforce` requires admission and frame
+policy to be in `enforce`. If `noded.ping` omits `meta.remote_policy`, the
+mode is `off`.
 
 A recipient can publish names or descriptors through `noded.commands.set`.
 Descriptors accept `kind: "query" | "private" | "intent"` and an optional
@@ -305,7 +306,9 @@ for delivery.
 
 The local operator can use `noded.allow.grant`, `noded.allow.list` and
 `noded.allow.revoke`. A grant names `node`, `account`, `service` and exact
-`commands`. Optional fields are `agent` (`deny`, `allow` or `require`),
+`commands`. Both runtime and standing allows require one named account.
+The wildcard `account: "*"` is refused. Optional fields are `agent`
+(`deny`, `allow` or `require`),
 `ids`, `transport`, `seconds` and `note`. Runtime grants default to eight
 hours and can last at most 30 days. When the caller has a single live inbound
 transport, the broker uses it for an omitted transport. Specify `tls` or

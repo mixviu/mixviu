@@ -727,6 +727,53 @@ async fn dialled_mesh_ingress_strips_forged_identity_from_events_and_keeps_frame
 }
 
 #[tokio::test]
+async fn dialled_request_goes_through_remote_policy_before_delivery() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for mode in [AdmissionMode::Observe, AdmissionMode::Enforce] {
+        let (mut state, incoming, peer) = policy_mesh_state(listener.local_addr().unwrap()).await;
+        state.frame_policy = AdmissionMode::Enforce;
+        state.remote_identity_mode = mode;
+        let directory = std::env::temp_dir().join(format!("noded-direct-gate-{:032x}", rand::random::<u128>()));
+        let store = super::allows::Store::open(&directory, &[], |_| None).unwrap();
+        state.remote_gate = Some(Arc::new(super::remote_gate::Gate::new(store, Default::default())));
+        let (target, mut received) = mpsc::channel(8);
+        state.registry.write().await.insert("recipient".into(), super::ServiceEntry {
+            origin: super::Origin::Client,
+            commands: Default::default(),
+            tx: target,
+            info: Default::default(),
+            traffic_class: Default::default(),
+            protected_responses: Default::default(),
+        });
+        let receiver = tokio::spawn(super::mesh_incoming_loop(incoming, state.clone()));
+        let driver = tokio::spawn(async move { state.mesh.send(peer, BusMessage::empty()).await.unwrap() });
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        socket.send(WsMessage::Ping(Vec::new().into())).await.unwrap();
+        prove_policy_peer(&mut socket).await;
+        assert_eq!(next_mesh_frame(&mut socket).await.command_name(), Some("noded.register"));
+        driver.await.unwrap();
+        let message = BusMessage::new()
+            .with_header("from", "hostd.beta.bus")
+            .with_header("to", "recipient.alpha.bus")
+            .with_header("type", "request")
+            .with_header("id", "direct")
+            .with_header("command", "probe.direct");
+        socket.send(WsMessage::Text(message.to_wire().into())).await.unwrap();
+        let delivery = tokio::time::timeout(Duration::from_millis(500), received.recv()).await;
+        match mode {
+            AdmissionMode::Observe => assert!(delivery.unwrap().is_some()),
+            AdmissionMode::Enforce => assert!(delivery.is_err()),
+            _ => unreachable!(),
+        }
+        drop(socket);
+        receiver.abort();
+        let _ = receiver.await;
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn dialled_mesh_replies_strip_forged_identity_count_bad_verdicts_and_check_source() {
     for mode in [AdmissionMode::Observe, AdmissionMode::Enforce] {
         for from in ["noded", "hostd.gamma.bus", "hostd.beta.bus"] {

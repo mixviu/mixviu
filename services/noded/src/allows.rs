@@ -177,6 +177,7 @@ impl Index {
 pub(super) struct Store {
     directory: File,
     index: RwLock<Index>,
+    standing: BTreeMap<String, Entry>,
 }
 
 impl Store {
@@ -232,7 +233,7 @@ impl Store {
             entries.len() + standing.len() <= MAX_GRANTS,
             "too many allows"
         );
-        let mut configured = BTreeSet::new();
+        let mut configured = BTreeMap::new();
         for grant in standing {
             let mut grant = grant.clone();
             anyhow::ensure!(
@@ -255,24 +256,25 @@ impl Store {
             );
             let stable = blake3::hash(&serde_json::to_vec(&grant)?).to_hex();
             let id = format!("standing-{}", &stable[..32]);
-            anyhow::ensure!(configured.insert(id.clone()), "duplicate standing allow");
-            if removed_standing.contains(&id) {
-                continue;
-            }
-            entries.insert(
-                id.clone(),
-                Entry {
-                    id,
-                    grant,
-                    expires_utc: None,
-                    granted_by: "config".into(),
-                    granted_at: now,
-                },
+            let entry = Entry {
+                id: id.clone(),
+                grant,
+                expires_utc: None,
+                granted_by: "config".into(),
+                granted_at: now,
+            };
+            anyhow::ensure!(
+                configured.insert(id.clone(), entry.clone()).is_none(),
+                "duplicate standing allow"
             );
+            if !removed_standing.contains(&id) {
+                entries.insert(id, entry);
+            }
         }
         anyhow::ensure!(
-            entries
+            configured
                 .values()
+                .chain(entries.values().filter(|entry| entry.expires_utc.is_some()))
                 .map(|entry| entry.grant.index_keys())
                 .sum::<usize>()
                 <= MAX_INDEX_KEYS,
@@ -287,11 +289,12 @@ impl Store {
         let store = Self {
             directory,
             index: RwLock::new(index),
+            standing: configured,
         };
         {
             let mut index = store.index.write().expect("allow index poisoned");
             let mut current = index.removed_standing.clone();
-            current.retain(|id| configured.contains(id));
+            current.retain(|id| store.standing.contains_key(id));
             if current != index.removed_standing {
                 let entries = index.entries.clone();
                 store.commit(&mut index, entries, current)?;
@@ -362,22 +365,32 @@ impl Store {
         };
         let bytes = serde_json::to_vec(&durable)?;
         anyhow::ensure!(bytes.len() <= MAX_BYTES, "remote allow state exceeds limit");
+        let mut next = Index {
+            entries,
+            removed_standing: durable.removed_standing,
+            ..Index::default()
+        };
+        next.rebuild();
         let result = config::atomic::replace_in(&self.directory, OsStr::new(FILE_NAME), &bytes);
         if result.is_ok() || result.as_ref().is_err_and(|error| error.may_have_replaced) {
-            index.entries = entries;
-            index.removed_standing = durable.removed_standing;
-            index.rebuild();
+            *index = next;
         }
         Ok(result?)
     }
 
     pub fn grant(&self, grant: Grant, granted_by: String) -> anyhow::Result<Entry> {
         let mut index = self.index.write().expect("allow index poisoned");
-        anyhow::ensure!(index.entries.len() < MAX_GRANTS, "allow limit reached");
+        anyhow::ensure!(grant.account != "*", "grant requires one named account");
+        anyhow::ensure!(
+            index.entries.len() + index.removed_standing.len() < MAX_GRANTS,
+            "allow limit reached"
+        );
         anyhow::ensure!(
             index
                 .entries
                 .values()
+                .filter(|entry| entry.expires_utc.is_some())
+                .chain(self.standing.values())
                 .map(|entry| entry.grant.index_keys())
                 .sum::<usize>()
                 + grant.index_keys()
@@ -417,6 +430,60 @@ impl Store {
                 }
             }
             self.commit(&mut index, entries, removed_standing)?;
+        }
+        Ok(removed)
+    }
+
+    pub fn maintenance_due(
+        &self,
+        now: Option<DateTime<Utc>>,
+        deleted: impl Fn(&str) -> Option<bool>,
+    ) -> bool {
+        let index = self.index.read().unwrap_or_else(|error| error.into_inner());
+        index.entries.values().any(|entry| {
+            deleted(&entry.grant.node) == Some(true) || now.is_some_and(|now| entry.expiry() <= now)
+        }) || index
+            .removed_standing
+            .iter()
+            .any(|id| deleted(&self.standing[id].grant.node) == Some(false))
+    }
+
+    pub fn maintain(
+        &self,
+        now: Option<DateTime<Utc>>,
+        deleted: impl Fn(&str) -> Option<bool>,
+    ) -> anyhow::Result<Vec<(&'static str, Entry)>> {
+        let mut index = self
+            .index
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut entries = index.entries.clone();
+        let mut tombstones = index.removed_standing.clone();
+        let mut removed = Vec::new();
+        entries.retain(|id, entry| {
+            let operation = if deleted(&entry.grant.node) == Some(true) {
+                if entry.expires_utc.is_none() {
+                    tombstones.insert(id.clone());
+                }
+                "member_removed"
+            } else if now.is_some_and(|now| entry.expiry() <= now) {
+                "expired"
+            } else {
+                return true;
+            };
+            removed.push((operation, entry.clone()));
+            false
+        });
+        let restored = index
+            .removed_standing
+            .iter()
+            .filter(|&id| deleted(&self.standing[id].grant.node) == Some(false));
+        for id in restored {
+            tombstones.remove(id);
+            entries.insert(id.clone(), self.standing[id].clone());
+        }
+        if !removed.is_empty() || tombstones != index.removed_standing {
+            self.commit(&mut index, entries, tombstones)?;
         }
         Ok(removed)
     }
