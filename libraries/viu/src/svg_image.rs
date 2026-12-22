@@ -60,6 +60,20 @@ fn check(size: [u32; 2]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn svg_text_is_ignored_and_still_reported() {
+        let doc = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><text x='1' y='14'>x</text></svg>";
+        let svg = Svg::parse(doc).unwrap();
+        assert!(svg.text);
+        assert!(
+            svg.render(svg.size)
+                .unwrap()
+                .pixels()
+                .all(|p| p.0 == [0; 4])
+        );
+    }
+
     #[test]
     fn svg_limits_references_and_alpha() {
         let doc = |body: &str| {

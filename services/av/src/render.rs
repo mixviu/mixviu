@@ -43,6 +43,10 @@ struct Still {
     file: std::fs::File,
     #[cfg(feature = "image-svg")]
     svg: bool,
+    #[cfg(feature = "image-svg")]
+    svg_fonts: Vec<PathBuf>,
+    #[cfg(feature = "image-svg")]
+    font_base: Option<PathBuf>,
     scaled: std::sync::Mutex<HashMap<(usize, usize), Arc<Bgra>>>,
     #[cfg(test)]
     decodes: std::sync::atomic::AtomicUsize,
@@ -108,8 +112,44 @@ fn composite_channel(channel: u8, alpha: u8) -> u8 {
 }
 
 #[cfg(feature = "image-svg")]
-fn decode_svg(file: std::fs::File, width: usize, height: usize) -> Result<Bgra> {
-    let svg = crate::svg::Svg::read(file)?;
+fn read_svg(
+    file: impl io::Read,
+    fonts: &[PathBuf],
+    font_base: Option<&Path>,
+) -> Result<crate::svg::Svg> {
+    use crate::svg::{Fonts, Svg, Text};
+    let text = if fonts.is_empty() {
+        Text::Refuse
+    } else if let Some(base) = font_base {
+        Text::Fonts(Fonts::load_with(fonts, |path| {
+            if path.as_os_str().is_empty()
+                || path.components().any(|part| {
+                    !matches!(
+                        part,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    )
+                })
+            {
+                return Err(
+                    "timeline font paths must be relative to the timeline directory".into(),
+                );
+            }
+            open_confined_image(base, &base.join(path)).map_err(|e| e.to_string())
+        })?)
+    } else {
+        Text::Fonts(Fonts::load(fonts)?)
+    };
+    Ok(Svg::read_with_text(file, text).map_err(|error| {
+        if error == crate::svg::TEXT_NEEDS_FONTS {
+            format!("{error}. Supply --font (e.g. av render timeline.json --out out.webm --font /path/Inter.ttf), or convert text to paths first.")
+        } else {
+            error
+        }
+    })?)
+}
+
+#[cfg(feature = "image-svg")]
+fn decode_svg(svg: crate::svg::Svg, width: usize, height: usize) -> Result<Bgra> {
     let (w, h) = svg.size();
     let (sw, sh) = fit_frame(w as usize, h as usize, width, height);
     let mut pixels = svg.render((sw as u32, sh as u32))?;
@@ -200,21 +240,36 @@ fn open_frames(base: &Path, relative: &Path) -> Result<(Input, u64, u64)> {
         u64::from(height),
     ))
 }
-fn open_still(base: &Path, relative: &Path, _canvas: (usize, usize)) -> Result<(Input, u64, u64)> {
+fn open_still(
+    base: &Path,
+    relative: &Path,
+    _canvas: (usize, usize),
+    fonts: &[PathBuf],
+    _cli_fonts: &[PathBuf],
+) -> Result<(Input, u64, u64)> {
     let base = std::fs::canonicalize(base)?;
     let file = open_confined_image(&base, &base.join(relative))?;
     let png_size = || -> Result<(u32, u32)> {
         let reader = png_reader(&file)?;
         Ok((reader.info().width, reader.info().height))
     };
-    let svg = relative
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+    let svg = is_svg(relative);
+    if !svg && !fonts.is_empty() {
+        return refuse("fonts require an SVG still");
+    }
+    #[cfg(feature = "image-svg")]
+    let (svg_fonts, font_base) = if !svg {
+        (&[][..], None)
+    } else if fonts.is_empty() {
+        (_cli_fonts, None)
+    } else {
+        (fonts, Some(base))
+    };
     #[cfg(feature = "image-svg")]
     let (w, h) = if svg {
         let size = (_canvas.0 as u32, _canvas.1 as u32);
         crate::svg::check_size(size)?;
-        crate::svg::Svg::read(&file)?;
+        read_svg(&file, svg_fonts, font_base.as_deref())?;
         size
     } else {
         png_size()?
@@ -230,6 +285,10 @@ fn open_still(base: &Path, relative: &Path, _canvas: (usize, usize)) -> Result<(
             file,
             #[cfg(feature = "image-svg")]
             svg,
+            #[cfg(feature = "image-svg")]
+            svg_fonts: svg_fonts.to_vec(),
+            #[cfg(feature = "image-svg")]
+            font_base,
             scaled: Default::default(),
             #[cfg(test)]
             decodes: Default::default(),
@@ -238,6 +297,12 @@ fn open_still(base: &Path, relative: &Path, _canvas: (usize, usize)) -> Result<(
         u64::from(h),
     ))
 }
+
+fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+}
+
 const SOURCE_LIMIT: usize = 256;
 use std::collections::{HashMap, HashSet};
 struct VflSource {
@@ -250,8 +315,9 @@ struct VflSource {
 struct SourceCatalog {
     paths: HashMap<PathBuf, Arc<VflSource>>,
     resolved: HashMap<PathBuf, Arc<VflSource>>,
-    stills: HashMap<PathBuf, (Input, u64, u64)>,
+    stills: HashMap<(PathBuf, Vec<PathBuf>), (Input, u64, u64)>,
     frames: HashMap<PathBuf, (Input, u64, u64)>,
+    cli_fonts: Vec<PathBuf>,
     #[cfg(test)]
     opens: usize,
     #[cfg(test)]
@@ -564,6 +630,7 @@ struct Segment {
     at_s: f64,
     solid: Option<[u8; 3]>,
     still: bool,
+    fonts: Vec<PathBuf>,
     frames: bool,
 }
 #[derive(Deserialize)]
@@ -571,6 +638,7 @@ struct Segment {
 struct SegmentSpec {
     path: Option<PathBuf>,
     still: Option<PathBuf>,
+    fonts: Option<Vec<PathBuf>>,
     frames: Option<PathBuf>,
     solid: Option<serde_json::Value>,
     from_slot: Option<u64>,
@@ -593,6 +661,12 @@ impl TryFrom<SegmentSpec> for Segment {
             at_s: s.at_s,
             ..Self::default()
         };
+        if let Some(fonts) = s.fonts {
+            if !s.still.as_deref().is_some_and(is_svg) {
+                return Err("render: fonts require an SVG still".into());
+            }
+            out.fonts = fonts;
+        }
         if let Some(path) = s.path {
             if s.duration_s.is_some() {
                 return Err("render: segment_kind_fields".into());
@@ -714,6 +788,9 @@ impl Timeline {
         }
         // Pure lexical preflight: reject excess source names before any VFL open.
         let paths = source_paths(&v.segments)?;
+        if !catalog.cli_fonts.is_empty() && !v.segments.iter().any(|s| s.still && is_svg(&s.path)) {
+            return refuse("--font requires an SVG still");
+        }
         if self.audio.sample_rate != 48000 {
             return refuse("audio_sample_rate");
         }
@@ -785,11 +862,21 @@ impl Timeline {
                 }
                 source
             } else if s.still {
-                if let Some(source) = catalog.stills.get(&relative) {
+                let key = (relative, s.fonts.clone());
+                if let Some(source) = catalog.stills.get(&key) {
                     source.clone()
                 } else {
-                    let source = open_still(base, &relative, (v.width, v.height))?;
-                    catalog.stills.insert(relative, source.clone());
+                    if catalog.stills.len() >= SOURCE_LIMIT {
+                        return refuse("too_many_sources");
+                    }
+                    let source = open_still(
+                        base,
+                        &key.0,
+                        (v.width, v.height),
+                        &s.fonts,
+                        &catalog.cli_fonts,
+                    )?;
+                    catalog.stills.insert(key, source.clone());
                     source
                 }
             } else {
@@ -994,7 +1081,8 @@ impl Source {
                 let mut decoded = || scale_frame(decode_png(&independent)?, width, height, stats);
                 #[cfg(feature = "image-svg")]
                 let image = if still.svg {
-                    decode_svg(independent, width, height)?
+                    let svg = read_svg(independent, &still.svg_fonts, still.font_base.as_deref())?;
+                    decode_svg(svg, width, height)?
                 } else {
                     decoded()?
                 };
@@ -1551,11 +1639,22 @@ fn run_inner(
     progress.event("input", "start", serde_json::json!({}));
     let path = Path::new(args.first().ok_or("render: missing timeline")?);
     let mut out = None;
+    let mut cli_fonts = Vec::new();
     let mut limits = Limits::default();
     let mut i = 1;
     while i < args.len() {
-        let value = args.get(i + 1).ok_or("missing_option_value")?;
-        match args[i].to_str() {
+        let option = args[i].to_str();
+        let value = args.get(i + 1);
+        if option == Some("--font") {
+            let value = value
+                .filter(|value| !value.to_string_lossy().starts_with("--"))
+                .ok_or("missing value for --font. Prefix paths starting with -- with ./")?;
+            cli_fonts.push(value.into());
+            i += 2;
+            continue;
+        }
+        let value = value.ok_or("missing_option_value")?;
+        match option {
             Some("--out") if out.is_none() => out = Some(Path::new(value)),
             Some("--cpu") if limits.cpu.is_none() => {
                 limits.cpu = Some(media_audio::cli::cpu_limit(value)?)
@@ -1564,6 +1663,14 @@ fn run_inner(
             _ => return Err("unknown_or_duplicate_option".into()),
         }
         i += 2;
+    }
+    #[cfg(feature = "image-svg")]
+    if cli_fonts.len() > crate::svg::MAX_FONT_FILES {
+        return Err(format!(
+            "SVG accepts at most {} font files",
+            crate::svg::MAX_FONT_FILES
+        )
+        .into());
     }
     let out = out.ok_or("render: missing --out")?;
     let format = match out.extension().and_then(|ext| ext.to_str()) {
@@ -1580,7 +1687,11 @@ fn run_inner(
     let mut t: Timeline = serde_json::from_slice(&read_timeline(file)?)?;
     t.limits = limits;
     let requested = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
-    let (mut starts, directories) = t.validate(&base)?;
+    let mut catalog = SourceCatalog {
+        cli_fonts,
+        ..Default::default()
+    };
+    let (mut starts, directories) = t.validate_sources(&base, &mut catalog)?;
     if let Format::Mp4(options) = format {
         if !options.keyint_fits(t.video.fps) {
             let _ = media_audio::cli::diagnostic(format_args!(

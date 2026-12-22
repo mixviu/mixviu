@@ -20,11 +20,11 @@ const USAGE: &str = concat!(
     "Licence: ",
     env!("CARGO_PKG_LICENSE"),
     "\n\n",
-    "usage: av render TIMELINE.json --out FILE.webm|FILE.mp4 [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
+    "usage: av render TIMELINE.json --out FILE.webm|FILE.mp4 [--font FILE] [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
        av audio TIMELINE.json --out FILE.webm|FILE.opus|FILE.m4a|FILE.mp4|FILE.mp3|FILE.flac|FILE.ogg [--wav FILE.wav] [--cpu N] [--mem BYTES] [--progress] [FORMAT OPTIONS]
        av decode FILE.webm|FILE.opus|FILE.mp4|FILE.m4a|FILE.mp3|FILE.flac|FILE.ogg [--y4m OUT.y4m] [--framemd5 OUT.txt] [--wav OUT.wav] [--max-output-bytes N]
        av probe FILE.webm|FILE.opus|FILE.mp4|FILE.m4a|FILE.wav|FILE.mp3|FILE.flac|FILE.ogg
-       av convert IN OUT [--quality N | --lossless] [--max-size N | --size WxH] [--strip] [--srgb]
+       av convert IN OUT [--quality N | --lossless] [--max-size N | --size WxH] [--font FILE] [--strip] [--srgb]
        av convert FILES... --to png|jpg|avif|webp|gif --out DIR [CONVERT OPTIONS]
        av frame VIDEO OUT.png|OUT.jpg|OUT.avif|OUT.webp --at TIME
        av thumbs VIDEO DIR --every 10s [--max-size N]
@@ -38,6 +38,8 @@ const USAGE: &str = concat!(
 Image commands accept --dry-run. Image quality is 0–100 (default 80).
 Convert accepts PNG, JPEG, AVIF, WebP, GIF and SVG inputs. Render timeline stills accept PNG and SVG.
 SVG needs the image-svg feature. Convert uses the SVG size or viewBox unless --size or --max-size is given.
+Repeat --font FILE to supply local font files for SVG text.
+SVG text is limited to 7 text elements, 4,096 input characters and 4,096 shaped glyphs per document.
 Image commands, probe, decode, render and audio accept --json for refusal receipts.
 WebP supports lossy and lossless writes. GIF and video conversions use the image track.
 --strip drops EXIF and XMP, and --srgb converts colours to sRGB and drops the ICC profile.
@@ -133,7 +135,7 @@ fn main() -> ExitCode {
             let _ = writeln!(io::stdout().lock(), "{USAGE}");
             return ExitCode::SUCCESS;
         }
-        "render" => &["--out", "--cpu", "--mem"],
+        "render" => &["--out", "--cpu", "--mem", "--font"],
         "audio" => &["--out", "--cpu", "--mem", "--wav"],
         "decode" => &["--y4m", "--framemd5", "--wav", "--max-output-bytes"],
         "probe" => &[],

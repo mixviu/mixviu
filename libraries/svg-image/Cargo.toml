@@ -7,8 +7,14 @@ license.workspace = true
 repository.workspace = true
 description = "Bounded, self-contained SVG rasterisation"
 
+[features]
+text = ["resvg/text", "dep:fontdb", "dep:libc", "dep:ttf-parser"]
+
 [dependencies]
 resvg.workspace = true
+fontdb = { version = "=0.23.0", default-features = false, features = ["fs"], optional = true }
+libc = { workspace = true, optional = true }
+ttf-parser = { version = "=0.25.1", optional = true, default-features = false, features = ["apple-layout", "opentype-layout", "variable-fonts"] }
 # Match usvg's data URI parser and resvg's raster header parsers.
 data-url = "=0.3.2"
 gif = "=0.13.3"
