@@ -340,7 +340,8 @@ fn wire_apply_completed($d)
   if $job.token!=nil then viu_reply("finish",$job.token,{rc:$answer.rc,body:$answer.body}) end
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
     wire_start("email.mailboxes",{account:$job.account},nil,"boxes")
-    $left=$job.command=="email.mailbox.delete" and wire_leave_mailbox($job.account,$job.args.id)
+    $left=false
+    if $job.command=="email.mailbox.delete" then $left=wire_leave_mailbox($job.account,$job.args.id) end
     if $job.account==$active and not $left then wire_refresh_list($job.account) end
   end
   if $answer.rc==0 and $job.account==$active and ($answer.body.calendars!=nil or $answer.body.books!=nil) then surface_mode($mode) end

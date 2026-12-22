@@ -97,8 +97,8 @@ $wire_data.other={box:"gone",message:{id:"x"},emails:[{id:"x"}],total:1,offset:0
 equal(wire_leave_mailbox("other","gone"),false,"no list is asked for")
 equal($wire_data.other,{box:"",message:nil,emails:[],total:0,offset:0,list_args:{}},"nothing of it is kept")
 equal([$box,len($rows)],["in",1],"the account on screen is left alone")
--- With no inbox to open, nothing is shown and nothing is asked for.
-$boxes=[{id:"work",name:"Work",role:nil}]
+-- The only inbox is deleted. The folder list still names it, but it is not
+-- asked for again.
 delete_box("in")
 equal([$box,wanted()],["",nil],"no list is asked for")
 wire_start("email.list",{mailbox:"work"},nil,"list");finish($wire_list_targets.local)
