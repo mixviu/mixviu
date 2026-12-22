@@ -133,6 +133,8 @@ $answer_boxes={mailboxes:map($boxes,fn($b)=merge($b,{unreadEmails:0}))}
 $session_kept=$wire_sessions
 $wire_sessions={};wire_refresh_boxes("local")
 equal($wire_data.local.boxes_error,"Not connected","a refused request says why")
+equal(wire_boxes_notice("local")," — The folder list may be out of date until the account connects","and does not offer a Refresh that would be refused")
+equal(wire_boxes_notice("other"),"","another account's status line stays clean")
 equal(($wire_data.other ?? {}).boxes_error,nil,"for its own account only")
 $wire_sessions=$session_kept;wire_refresh_boxes("local");finish_boxes(0,$answer_boxes)
 equal($wire_data.local.boxes_error,nil,"a new folder list clears it")
@@ -141,13 +143,39 @@ equal($wire_data.local.boxes_error,"no answer","after a change, a failed request
 -- Its list arrives while another account is on screen.
 wire_refresh_boxes("local");$active="other";finish_boxes(0,$answer_boxes);$active="local"
 equal($wire_data.local.boxes_error,nil,"and is cleared from another account too")
--- Two requests: the newer one brings the list, then the older one fails.
-wire_refresh_boxes("local");$older=$wire_box_targets.local;$job=$wire_pending[$older]
-wire_refresh_boxes("local");$newer=$wire_box_targets.local
-wire_completed({tag:{owner:{id:$newer}},rc:0,body:{rc:0,body:$answer_boxes}});finish_boxes(10,{error_code:"SERVER",message:"no answer"})
+-- Answers can come in any order: what counts is when each was asked for.
+fn ask_boxes()
+  wire_refresh_boxes("local")
+  return "email-wire-"..to_string($wire_sequence)
+end
+fn answer_boxes($id,$rc)
+  $body=if $rc==0 then $answer_boxes else {error_code:"SERVER",message:"no answer"} end
+  wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:$rc,body:$body}})
+end
+$older=ask_boxes();$newer=ask_boxes()
+answer_boxes($newer,0);answer_boxes($older,10)
 equal($wire_data.local.boxes_error,nil,"an older failure says nothing about a newer list")
-wire_boxes_lost($newer,$job,"Mail worker unavailable")
-equal($wire_data.local.boxes_error,"Mail worker unavailable","a newest request that never started is reported")
+$older=ask_boxes();$newer=ask_boxes()
+answer_boxes($newer,10);answer_boxes($older,0)
+equal($wire_data.local.boxes_error,"no answer","an older list does not hide a newer failure")
+equal(wire_boxes_notice("local")," — The folder list may be out of date. Refresh to load it again (no answer)","the status line says so")
+answer_boxes(ask_boxes(),0)
+equal(wire_boxes_notice("local"),"","and stops when a new list arrives")
+$older=ask_boxes()
+$wire_sessions={};wire_refresh_boxes("local");$wire_sessions=$session_kept
+answer_boxes($older,0)
+equal($wire_data.local.boxes_error,"Not connected","nor does it hide a newer refusal")
+answer_boxes(ask_boxes(),0)
+$older=ask_boxes();push_catchup();$newer="email-wire-"..to_string($wire_sequence)
+answer_boxes($older,10);answer_boxes($newer,10)
+equal($wire_data.local.boxes_error,"no answer","a catch-up does not hide an earlier failure")
+push_catchup();finish_boxes(0,$answer_boxes)
+equal($wire_data.local.boxes_error,nil,"the list a catch-up brings clears it")
+-- With a worker free, this test has no viu host to start the job.
+$busy_kept=$wire_running;$wire_waiting=[];$wire_running={}
+wire_refresh_boxes("local")
+equal($wire_data.local.boxes_error,"Mail worker unavailable","a request that never started is reported")
+$wire_running=$busy_kept
 wire_refresh_boxes("local");finish_boxes(0,$answer_boxes)
 wire_refresh_boxes("")
 equal($wire_data[""],nil,"with no account there is nothing to report")
