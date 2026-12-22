@@ -166,9 +166,8 @@ fn releases_op($op, $app, $launch = nil)
   $state.errors[$app] = $code == 0 ? nil : $state.result
   schedule()
   if $code == 0 and $launch != nil then
-    $reloaded = $r.call($APPS, "apps.reload", {})
-    if not $reloaded.ok then return $reloaded end
-    $out = $r.call($APPS, "apps.launch", {id:$launch})
+    $out = $r.call($APPS, "apps.reload", {})
+    if $out.ok then $out = $r.call($APPS, "apps.launch", {id:$launch}) end
     if not $out.ok then
       $state.result = "Installed " .. $app .. "; could not start: " .. to_string($out.value.message ?? $out.value)
       publish_view()

@@ -43,6 +43,12 @@ check(not $calls.last.ok and not any($calls.rows,fn($c)=$c.command=="scenes.clos
 check(contains(model().status,"could not start: fixture launch failure"),"the open panel says why the app did not start")
 $calls.launch_fail=false
 $calls.rows=[]
+$calls.reload_fail=true
+ui_launcher_launch({args:{id:"firefox"}})
+check(not $calls.last.ok and not any($calls.rows,fn($c)=$c.command=="apps.launch" or $c.command=="scenes.close"),"an app list that cannot reload launches nothing and leaves the panel open")
+check(contains(model().status,"could not start: fixture reload failure"),"the open panel says why the new app was not started")
+$calls.reload_fail=false
+$calls.rows=[]
 $calls.release_rc=1
 ui_launcher_launch({args:{id:"firefox"}})
 check(not any($calls.rows,fn($c)=$c.command=="apps.launch" or $c.command=="scenes.close"),"failed install never launches or closes the panel")
