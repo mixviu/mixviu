@@ -1315,7 +1315,11 @@ mod tests {
         }
         let mut idat = Vec::new();
         let mut iloc = vec![1, 0, 0, 0, 0x22, 0, 0, 3];
-        for (id, data) in [(1, grid_header.as_slice()), (2, solid.as_slice()), (3, second_tile)] {
+        for (id, data) in [
+            (1, grid_header.as_slice()),
+            (2, solid.as_slice()),
+            (3, second_tile),
+        ] {
             iloc.extend([0, id, 0, 1, 0, 0, 0, 1]);
             iloc.extend((idat.len() as u16).to_be_bytes());
             iloc.extend((data.len() as u16).to_be_bytes());
@@ -1328,7 +1332,11 @@ mod tests {
             bmff_box(b"colr", b"nclx\0\x01\0\x10\0\x01\0"),
         ];
         let mut ipma = vec![0, 0, 0, 0, 0, 0, 0, 3, 0, 1, 1, 2, 0, 2, 1, 1, 0, 3];
-        ipma.extend(if pq_nclx { [2, 1, 3].as_slice() } else { &[1, 1] });
+        ipma.extend(if pq_nclx {
+            [2, 1, 3].as_slice()
+        } else {
+            &[1, 1]
+        });
         let iprp = [bmff_box(b"ipco", &props.concat()), bmff_box(b"ipma", &ipma)].concat();
         let mut iref = vec![0; 4];
         iref.extend(bmff_box(b"dimg", &[0, 1, 0, 2, 0, 2, 0, 3]));
@@ -1341,7 +1349,11 @@ mod tests {
             bmff_box(b"iprp", &iprp),
             bmff_box(b"idat", &idat),
         ];
-        [bmff_box(b"ftyp", b"avif\0\0\0\0avif"), bmff_box(b"meta", &meta.concat())].concat()
+        [
+            bmff_box(b"ftyp", b"avif\0\0\0\0avif"),
+            bmff_box(b"meta", &meta.concat()),
+        ]
+        .concat()
     }
 
     #[test]
