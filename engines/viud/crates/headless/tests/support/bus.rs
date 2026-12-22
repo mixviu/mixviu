@@ -13,13 +13,7 @@ pub fn binary(name: &str) -> PathBuf {
     if name == "noded" {
         return test_binaries::binary(name, env!("CARGO_MANIFEST_DIR"));
     }
-    std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(name)
+    test_binaries::profile_dir(env!("CARGO_MANIFEST_DIR")).join(name)
 }
 
 pub struct Bus {

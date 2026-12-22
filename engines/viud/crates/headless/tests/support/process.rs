@@ -314,22 +314,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         !label.is_empty(),
         "headless process label must be non-empty"
     );
-    let binary = std::env::var_os("MIX_TEST_VIUD_EXE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("viud")
-        });
-    assert!(
-        binary.is_file(),
-        "build viud with backend-headless before this test: {}",
-        binary.display()
-    );
+    let binary = crate::test_binaries::binary("viud", env!("CARGO_MANIFEST_DIR"));
     let root = std::env::temp_dir().join(format!("viud-headless-{}-{label}", std::process::id()));
     fs::create_dir(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
@@ -403,22 +388,7 @@ fn spawn_options(options: Options<'_>) -> Process {
             command.env("MIX_INSTANCE", "headless-test");
         }
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-        let viu = std::env::var_os(paths::env::test::TEST_VIU_EXE)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::current_exe()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .join("viu")
-            });
-        assert!(
-            viu.is_file(),
-            "build viu before the OSD tests: {}",
-            viu.display()
-        );
+        let viu = crate::test_binaries::binary("viu", env!("CARGO_MANIFEST_DIR"));
         command
             .env(
                 paths::env::test::TEST_VIUD_OSD_BUNDLE,

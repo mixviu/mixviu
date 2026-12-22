@@ -3,6 +3,8 @@
 //! Read default DMA-BUF feedback over the real headless Wayland socket.
 #[path = "support/process.rs"]
 mod process;
+#[path = "../../../../../tests/lib/binaries.rs"]
+mod test_binaries;
 
 use std::{
     fs::{self, File},
