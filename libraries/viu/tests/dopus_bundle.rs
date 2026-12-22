@@ -516,6 +516,11 @@ end
         let pane = view.geometry[&format!("{side}-pane")];
         let table = view.geometry[&format!("{side}-tree.background")];
         let summary = view.geometry[&format!("{side}-summary-row")];
+        let address = view.geometry[&format!("{side}-location")];
+        assert!(
+            pane.top() <= address.top() && address.bottom() <= table.top(),
+            "{side}: address {address:?} above table {table:?}"
+        );
         assert!(
             table.bottom() <= summary.top() && summary.bottom() <= pane.bottom(),
             "{side}: table {table:?}, summary {summary:?}, pane {pane:?}"
