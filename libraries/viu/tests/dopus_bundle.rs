@@ -489,19 +489,22 @@ end
     assert!(view.has_control_kind("navigation-list"));
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
-    ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1040., 680.),
-            )),
-            ..Default::default()
-        },
-        |ui| {
-            view.show(ui);
-        },
-    )
-    .drop_without_applying_deltas();
+    // Row heights settle over the first frames.
+    for _ in 0..3 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1040., 680.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
     assert!(view.geometry.contains_key("gold-header"));
     assert!(view.geometry.contains_key("left-tree"));
     // Each pane's folder and file count stays above the pane's outline.
