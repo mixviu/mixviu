@@ -74,6 +74,17 @@ fn document_focus_takes_text_on_open_without_a_click() {
 }
 
 #[test]
+fn document_focus_is_ready_when_a_loading_document_becomes_editable() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    let mut loading = document("one");
+    loading.properties["read_only"] = json!(true);
+    h.frame(&[loading], "");
+    h.frame(&[document("one")], "ready");
+    assert_eq!(h.text("one"), "ready");
+}
+
+#[test]
 fn document_focus_follows_the_selected_tab() {
     let mut h = Keyboard::default();
     seed(&h.docs, "one", "/tmp/one.txt", "");

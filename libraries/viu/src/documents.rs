@@ -72,7 +72,6 @@ struct FocusPane {
     widget: String,
     identity: u64,
     response: egui::Response,
-    editable: bool,
 }
 
 impl Focus {
@@ -96,7 +95,7 @@ impl Focus {
         self.panes
             .iter()
             .find(|pane| {
-                pane.editable
+                pane.response.enabled()
                     && pane.response.ctx.viewport_id() == ctx.viewport_id()
                     && owner.is_none_or(|owner| pane.owner == owner)
             })
@@ -112,10 +111,12 @@ impl Focus {
             let current = (response.id, pane.identity);
             shown.insert(pane.owner, current);
             let previous = self.previous.get(&pane.owner).copied();
-            if pane.editable
+            if response.enabled()
                 && previous != Some(current)
                 && !dialog_open
                 && ctx.memory(|m| {
+                    // A replaced tab has no response this frame. Its old
+                    // focus ID can linger until the frame ends.
                     m.top_modal_layer().is_none()
                         && m.focused()
                             .is_none_or(|id| previous.is_some_and(|(old, _)| id == old))
@@ -727,7 +728,6 @@ impl Documents {
                 widget: widget.id.clone(),
                 identity: doc.identity,
                 response: out.response.clone(),
-                editable: !view.read_only && out.response.enabled(),
             });
         }
         if let Some(items) = widget.properties.get("context_menu") {
