@@ -18,14 +18,15 @@ Use `--engines DIR` to reuse binaries without compiling. The directory needs
 existing Rust host harness so its host bindings, process isolation and
 per-script arguments remain identical to `all`. Stage smoke likewise uses
 the paths test harness. Provide these as `ci-app-mix-tests` and
-`ci-paths-tests`, or leave exactly one matching executable in `DIR/deps/`.
+`ci-paths-tests`, or leave exactly one matching executable under
+`DIR/deps/` or `DIR/build/*/*/out/`.
 An installed engine directory needs those helpers copied alongside it first.
 Missing or ambiguous helpers fail; this mode never builds replacements.
 
 The serial capture suite runs only when changed paths select `headless`
 through `outside-consumers.conf.mix` and the workspace consumer graph.
 Unmapped paths select capture. Supply `deps/ci-capture-tests` (or one matching
-`deps/capture-*`), the testkit lock/layer/screenshot clients, a compositor built
+`capture-*` under either Cargo layout), the testkit lock/layer/screenshot clients, a compositor built
 with `backend-native,test-support` (`ci-capture-viud` or `viud`), and a host built
 with `viu/test-support` as `viu` (the OSD fixture checks that executable name).
 The host's echo-hold fixture
@@ -33,8 +34,8 @@ is checked before the suite. Its ordinary tests and the ignored
 `review_`, `placement_` and `moved_window_clip` filters run serially, as in
 `all`. `--base REF` also controls this selection; `--base HEAD` selects no
 capture. The final line reports total, without-capture and capture times.
-Capture helpers retain Cargo's `deps/` layout because they find sibling
-clients one directory above. Build those helpers from the checkout being tested.
+The named capture helper uses `deps/` for compatibility with older engine
+sets. Build those helpers from the checkout being tested.
 
 Without `--engines`, the stage builds the four engines separately, plus the
 service binaries and host test helpers it needs. Maintainer agents run this
