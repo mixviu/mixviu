@@ -83,13 +83,14 @@ impl Focus {
         ctx: &egui::Context,
         opener: Option<egui::Id>,
     ) -> Option<egui::Id> {
-        let owner = match opener {
-            Some(id) => match ctx.data(|d| d.get_temp::<egui::Id>(id.with("document-focus-owner"))) {
-                Some(owner) => Some(owner),
-                None => return opener,
-            },
-            None => None,
-        };
+        let owner = opener
+            .and_then(|id| ctx.data(|d| d.get_temp::<egui::Id>(id.with("document-focus-owner"))));
+        if opener.is_some() && owner.is_none() {
+            return opener;
+        }
+        if menu_open(ctx) {
+            return None;
+        }
         self.panes
             .iter()
             .find(|pane| {
@@ -117,9 +118,7 @@ impl Focus {
                         && m.focused()
                             .is_none_or(|id| previous.is_some_and(|(old, _)| id == old))
                 })
-                && !toolkit::menu::is_open(ctx)
-                && !toolkit::titlebar::window_menu_open(ctx, ctx.viewport_id())
-                && !egui::Popup::is_any_open(ctx)
+                && !menu_open(ctx)
             {
                 response.request_focus();
                 ctx.request_repaint();
@@ -135,6 +134,12 @@ impl Focus {
         self.previous = shown;
         focused
     }
+}
+
+fn menu_open(ctx: &egui::Context) -> bool {
+    toolkit::menu::is_open(ctx)
+        || toolkit::titlebar::window_menu_open(ctx, ctx.viewport_id())
+        || egui::Popup::is_any_open(ctx)
 }
 
 /// Mix numbers arrive as JSON floats. Admit exact, safe whole numbers only.

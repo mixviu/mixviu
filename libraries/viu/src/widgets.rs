@@ -1829,8 +1829,14 @@ impl Widgets {
                     None
                 };
                 if value.is_object() {
-                    self.documents
-                        .draw(ui, widget, value, selection, events, &mut self.document_focus)
+                    self.documents.draw(
+                        ui,
+                        widget,
+                        value,
+                        selection,
+                        events,
+                        &mut self.document_focus,
+                    )
                 } else {
                     let response = self.editors.draw(ui, widget, value, selection, events);
                     self.text_input_active |= response.has_focus();

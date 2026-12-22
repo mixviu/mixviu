@@ -303,7 +303,9 @@ fn document_focus_returns_to_ced_after_startup_recovery_closes() {
         .drop_without_applying_deltas();
     };
     frame(&mut view, vec![]);
-    let dialog_focus = ctx.memory(|m| m.focused()).expect("recovery control focused");
+    let dialog_focus = ctx
+        .memory(|m| m.focused())
+        .expect("recovery control focused");
     view.apply_model(model.clone()).unwrap();
     frame(&mut view, vec![]);
     frame(&mut view, vec![egui::Event::Text("blocked".into())]);
