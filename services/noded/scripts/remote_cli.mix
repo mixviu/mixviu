@@ -3,13 +3,10 @@
 -- Local operator interface to noded's grant store.
 $usage = "usage: mix remote actions | list | show ID | grant JSON | revoke ID | readiness NODES.json"
 
+$operator = require("operator_read.mix")
 -- Inventory hosts must log in as root or the broker user.
 fn readiness_node($node)
   $source = <<READ_STATUS
-$url = trim(env("MIX_NODED_URL", ""))
-if $url != "" and not starts_with($url, "unix:///") then
-  raise("READINESS", "noded.info delivery_identity_links needs a local operator read over Unix")
-end
 send noded noded.info body={} timeout=3
 if $rc != 0 then exit(2) end
 $info = $reply
@@ -17,12 +14,7 @@ send noded noded.remote.status body={} timeout=3
 $policy = if $rc == 0 and $reply.node == $info.node then $reply.remote_policy else nil end
 print(json_encode({info:$info,remote_policy:$policy}))
 READ_STATUS
-  if $node.socket != nil then
-    $result = run_argv([which("mix"), "-"], {stdin:$source,timeout:10,
-      env:{MIX_BUS_SOCKET:$node.socket,MIX_NODED_URL:"unix://" .. $node.socket,MIX_BROKER_ACCOUNT:$node.broker_account}})
-  else
-    $result = ssh_mix($node.host, $source, {timeout:10})
-  end
+  $result = $operator.run_operator($node, $source)
   if not $result.ok then raise("READINESS", "Could not read noded.info: " .. trim($result.stderr)) end
   $snapshot = json_parse(trim($result.stdout))
   $info = $snapshot.info
@@ -52,15 +44,7 @@ fn advertisements($node, $peer, $direction)
 end
 
 fn readiness($inventory)
-  if type($inventory) != "list" or len($inventory) < 2 then raise("USAGE", "Supply at least two inventory nodes") end
-  $seen = {}
-  for $node in $inventory
-    if type($node.name) != "string" or not re_match($node.name, "^[A-Za-z0-9_-]{1,64}$") or $seen[$node.name] == true then
-      raise("USAGE", "Invalid or duplicate inventory node name")
-    end
-    if ($node.host != nil) == ($node.socket != nil) then raise("USAGE", "Supply host or fixture socket for " .. $node.name) end
-    $seen[$node.name] = true
-  end
+  $operator.node_inventory($inventory, 2)
   $nodes = []
   $builds = {}
   $ready = true

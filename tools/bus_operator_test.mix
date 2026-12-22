@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$operator = require("../services/noded/scripts/operator_read.mix")
+$ring = require("bus_ring_lib.mix")
+$mix = realpath("/proc/self/exe")
+$root = env("TMPDIR", "/tmp") .. "/example-operator-" .. uuid()
+mkdir($root, {parents:true})
+try
+  $system = {name:"example-system",kind:"system",socket:$root .. "/system.sock"}
+  $desk = {name:"example-desk",kind:"desk-session",session_env:$root .. "/session.env"}
+  $operator.node_inventory([$system, $desk], 2)
+  $session_url = "unix://" .. $root .. "/session.sock"
+  write_file($desk.session_env, "MIX_NODED_URL=" .. $session_url .. "\n")
+  $systemd = <<SYSTEMD_FIXTURE
+$argv = args()
+if len($argv) != 7 or not deep_eq(slice($argv,0,4), ["--user","--wait","--pipe","--collect"]) or
+    not starts_with($argv[4], "--property=EnvironmentFile=") or $argv[5] != "/opt/mix/bin/mix" or $argv[6] != "-" then
+  raise("TEST", "Expected a user unit with a piped canonical Mix command")
+end
+$file = slice($argv[4], len("--property=EnvironmentFile="))
+$url = trim(slice(read_file($file), len("MIX_NODED_URL=")))
+$result = run_argv([realpath("/proc/self/exe"), "-"], {stdin:read_stdin(), env:{MIX_NODED_URL:$url}})
+print_raw($result.stdout)
+eprint($result.stderr)
+exit($result.exit_code)
+SYSTEMD_FIXTURE
+  write_file($root .. "/systemd-run", "#!" .. $mix .. "\n" .. $systemd)
+  run_argv_must(["chmod", "700", $root .. "/systemd-run"])
+  export PATH = $root .. ":" .. env("PATH")
+  $source = 'print(json_encode({url:env("MIX_NODED_URL"),name:$fixture_node}))'
+  for $fixture in [{node:$system,url:"unix://" .. $system.socket},{node:$desk,url:$session_url}]
+    $result = $operator.run_operator($fixture.node, $source, {fixture_node:$fixture.node.name})
+    $ring.demand($result.ok, to_string($result))
+    $ring.demand(deep_eq(json_parse(trim($result.stdout)), {url:$fixture.url,name:$fixture.node.name}), "Selected broker endpoint and bindings")
+  end
+  write_file($desk.session_env, "MIX_NODED_URL=ws://broker.example/ws\n")
+  $result = $operator.run_operator($desk, $source, {fixture_node:$desk.name})
+  $ring.demand(not $result.ok and contains($result.stderr,"local operator read over Unix"), "TCP session endpoint refused")
+  for $fixture in [
+      {node:{name:"example-system",kind:"system",host:"system.example"},field:"socket"},
+      {node:{name:"example-desk",kind:"desk-session",host:"desk.example"},field:"session_env"},
+      {node:{name:"example-unknown",host:"unknown.example"},field:"kind"}]
+    $message = ""
+    try
+      $operator.node_inventory([$fixture.node], 1)
+    catch $error
+      $message = to_string($error)
+    end
+    $ring.demand(contains($message,$fixture.node.name) and contains($message,$fixture.field), "Missing inventory field names the node and field")
+  end
+finally
+  run_argv_must(["rm", "-r", "--", $root])
+end
+print("operator broker fixtures passed")

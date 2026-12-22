@@ -21,7 +21,7 @@ fn identity_status($info)
   return {node:$info.node,links:$links,counters:$counters}
 end
 
-fn flip_report($status, $identity, $services, $accounts, $agent_nodes=[])
+fn flip_report($status, $identity, $services, $accounts, $agent_nodes=[], $unreachable_origins=[])
   if type($status.standing_allows) != "list" or type($status.runtime_allows) != "list" or type($services) != "list" then
     raise("STATUS", "Expected the broker allow and citizen lists")
   end
@@ -45,7 +45,20 @@ fn flip_report($status, $identity, $services, $accounts, $agent_nodes=[])
   $reachable = filter($allows, fn($allow) = contains($agent_nodes, $allow.node))
   $invalid = filter($accounts, fn($name) = not re_match($name, "^[A-Za-z0-9_-]{1,64}$"))
   if $identity.node != $status.node then raise("STATUS", "noded.info and operator status disagree on the node name") end
+  if type($status.links) != "list" then raise("STATUS", "Expected the configured peer list in noded.remote.status.links") end
   $blocked_links = filter($identity.links, fn($link) = not $link.advertised)
+  $reported = {}
+  for $link in $identity.links
+    $reported[$link.peer] = true
+  end
+  for $peer in $status.links
+    if type($peer.node) != "string" or $peer.node == "" then
+      raise("STATUS", "Expected a peer node name in noded.remote.status.links")
+    end
+    if $reported[$peer.node] != true then
+      push($blocked_links, {peer:$peer.node, reason:"configured peer has no advertised link"})
+    end
+  end
   $identity_errors = []
   for $name in keys($identity.counters)
     if $identity.counters[$name] != 0 then
@@ -53,7 +66,9 @@ fn flip_report($status, $identity, $services, $accounts, $agent_nodes=[])
     end
   end
   return merge($status, {citizens:$citizens, invalid_accounts:sort($invalid), blocking_citizens:$blocked,
-    blocking_allows:$blocking_allows, "agent-reachable":$reachable, delivery_identity_links:$identity.links,
+    blocking_allows:$blocking_allows, "agent-reachable":$reachable, unreachable_origins:$unreachable_origins,
+    delivery_identity_links:$identity.links,
     blocking_links:$blocked_links, identity_counters:$identity.counters, identity_errors:$identity_errors,
-    ready:len($blocked) == 0 and len($blocking_allows) == 0 and len($blocked_links) == 0 and len($identity_errors) == 0})
+    ready:len($blocked) == 0 and len($blocking_allows) == 0 and len($blocked_links) == 0 and
+      len($identity_errors) == 0 and len($invalid) == 0 and len($unreachable_origins) == 0})
 end

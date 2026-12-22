@@ -93,7 +93,7 @@ $detected = false
 try
   $ring.pair(fn($n,$d,$v,$b,$o)=fake_call($n,$d,$v,$b,$o),$source,$target,"enforce",$opts)
 catch $message
-  $detected = contains(to_string($message),"T13")
+  $detected = contains(to_string($message),"T13 unallowed directed event must be refused")
 end
 $ring.demand($detected and $state.allow == nil,"one-way failure and cleanup")
 $sent = {direction:"mesh_out",message_type:"request",correlation_id:"one",caller:{kind:"query"}}

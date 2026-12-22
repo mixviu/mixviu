@@ -154,7 +154,7 @@ fn pair($call, $source, $target, $mode, $options={})
   demand($sent.rc == 0, "T13 event send")
   -- The sender awaits a query on the same connection after emitting.
   $end = counter($call, $target)
-  demand($end.notices == $initial.notices and $end.pokes == $initial.pokes + 1, "T13 directed event was delivered")
+  demand($end.notices == $initial.notices and $end.pokes == $initial.pokes + 1, "T13 unallowed directed event must be refused")
   if $options.audit == true then
     $expected = {free:len($sample)+2, allowed:1, refused:4}
     if $options.check_expiry then $expected.refused = $expected.refused + 1 end
