@@ -184,7 +184,7 @@ impl RunFailure {
     fn cause(&self) -> String {
         match self {
             Self::Evaluation(message) => brief(message),
-            Self::Deadline => "load or callback deadline exceeded".into(),
+            Self::Deadline => "behaviour deadline exceeded".into(),
             Self::OwnerDropped => "owner dropped".into(),
         }
     }
@@ -1047,10 +1047,14 @@ mod tests {
         runtime.event("wait".into(), json!({})).unwrap();
         let stopped = next(&runtime);
         assert!(!stopped.behaviour_available, "{:?}", stopped.error);
+        assert_eq!(
+            stopped.error.as_deref(),
+            Some("behaviour deadline exceeded; reload required")
+        );
         runtime.event("wait".into(), json!({})).unwrap();
         assert_eq!(
             next(&runtime).error.as_deref(),
-            Some("behaviour_unavailable: load or callback deadline exceeded; reload required")
+            Some("behaviour_unavailable: behaviour deadline exceeded; reload required")
         );
     }
 }
