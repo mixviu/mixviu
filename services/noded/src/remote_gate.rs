@@ -484,7 +484,7 @@ mod tests {
                 "{verb}"
             );
         }
-        for &verb in READ_ONLY_BROKER_VERBS {
+        for &verb in READ_ONLY_BROKER_VERBS.iter().chain(BROKER_MUTATIONS) {
             assert!(commands::BROKER_CONTROL_VERBS.contains(&verb), "{verb}");
         }
     }

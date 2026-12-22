@@ -237,8 +237,11 @@ impl Store {
         for grant in standing {
             let mut grant = grant.clone();
             anyhow::ensure!(
+                grant.account != "*",
+                "standing allow requires one named account"
+            );
+            anyhow::ensure!(
                 grant.valid()
-                    && grant.account != "*"
                     && grant.agent == AgentScope::Deny
                     && grant.service != "noded"
                     && grant.ids.is_none()
@@ -316,22 +319,20 @@ impl Store {
         }
         let index = self.index.read().unwrap_or_else(|error| error.into_inner());
         let now = Utc::now();
-        for account in [assertion.account.name.as_str(), "*"] {
-            for selector in selector.into_iter().map(Some).chain([None]) {
-                let scope = Scope {
-                    node: assertion.origin_node.clone(),
-                    account: account.into(),
-                    service: service.into(),
-                    command: command.into(),
-                    selector: selector.map(str::to_owned),
-                    tls: transport == MeshTransport::Tls,
-                    agent: assertion.agent == AgentMarker::Agent,
-                };
-                if let Some((expiry, id)) = index.by_scope.get(&scope).and_then(Matches::last)
-                    && *expiry > now
-                {
-                    return Some(id.clone());
-                }
+        for selector in selector.into_iter().map(Some).chain([None]) {
+            let scope = Scope {
+                node: assertion.origin_node.clone(),
+                account: assertion.account.name.clone(),
+                service: service.into(),
+                command: command.into(),
+                selector: selector.map(str::to_owned),
+                tls: transport == MeshTransport::Tls,
+                agent: assertion.agent == AgentMarker::Agent,
+            };
+            if let Some((expiry, id)) = index.by_scope.get(&scope).and_then(Matches::last)
+                && *expiry > now
+            {
+                return Some(id.clone());
             }
         }
         None
@@ -465,7 +466,7 @@ impl Store {
             .unwrap_or_else(|error| error.into_inner());
         let mut entries = index.entries.clone();
         let mut tombstones = index.removed_standing.clone();
-        let mut removed = Vec::new();
+        let mut changes = Vec::new();
         entries.retain(|id, entry| {
             let operation = if deleted(&entry.grant.node) == Some(true) {
                 if entry.expires_utc.is_none() {
@@ -477,7 +478,7 @@ impl Store {
             } else {
                 return true;
             };
-            removed.push((operation, entry.clone()));
+            changes.push((operation, entry.clone()));
             false
         });
         let restored = index
@@ -486,12 +487,14 @@ impl Store {
             .filter(|&id| deleted(&self.standing[id].grant.node) == Some(false));
         for id in restored {
             tombstones.remove(id);
-            entries.insert(id.clone(), self.standing[id].clone());
+            let entry = &self.standing[id];
+            entries.insert(id.clone(), entry.clone());
+            changes.push(("restored", entry.clone()));
         }
-        if !removed.is_empty() || tombstones != index.removed_standing {
+        if !changes.is_empty() {
             self.commit(&mut index, entries, tombstones)?;
         }
-        Ok(removed)
+        Ok(changes)
     }
 }
 
