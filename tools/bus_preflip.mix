@@ -9,10 +9,10 @@ try
   if type($origin_hosts) != "map" then raise("USAGE", "Expected an object mapping origin node names to operator SSH destinations") end
   send noded noded.remote.status body={} timeout=3
   if $rc != 0 then raise("STATUS", "noded.remote.status failed") end
-  $status = json_parse($reply)
+  $status = $reply
   send noded noded.list body={} timeout=3
   if $rc != 0 then raise("STATUS", "noded.list failed") end
-  $services = json_parse($reply)
+  $services = $reply
   $agent_nodes = []
   $unreachable_origins = []
   $origins = {}
@@ -26,15 +26,15 @@ try
         if $origin_hosts[$node] == nil then
           send ("noded." .. $node .. ".bus") noded.list body={} timeout=3
           if $rc != 0 then raise("STATUS", "noded.list refused; supply an operator SSH destination for this origin") end
-          $catalogue = json_parse($reply)
+          $catalogue = $reply
         else
           $result = ssh_mix($origin_hosts[$node], <<READ_ORIGIN
 send noded noded.info body={} timeout=3
 if $rc != 0 then exit(2) end
-$node = json_parse($reply).node
+$node = $reply.node
 send noded noded.list body={} timeout=3
 if $rc != 0 then exit(2) end
-print(json_encode({node:$node,citizens:json_parse($reply)}))
+print(json_encode({node:$node,citizens:$reply}))
 READ_ORIGIN
             , {timeout:10})
           if not $result.ok then raise("STATUS", "Could not read the origin citizen inventory") end

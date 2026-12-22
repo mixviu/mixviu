@@ -71,11 +71,7 @@ else
     else
       send $destination $verb body=$request timeout=3 broker_principal=$options.broker_principal broker_account=$options.broker_account
     end
-    $body = nil
-    if $reply != "" then
-      try $body = json_parse($reply) catch $error $body = $reply end
-    end
-    push($results, {rc:$rc,body:$body,elapsed_ms:(monotonic()-$started)*1000})
+    push($results, {rc:$rc,body:$reply,elapsed_ms:(monotonic()-$started)*1000})
   end
   if $options.samples == nil then
     print(json_encode($results[0]))
