@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Native jobs own waits; request receipts remain held across callbacks.
 -- lint: globals ctx entries active session boxes box rows total offset selected message reader account mailbox connected revision serial status fixture c
--- lint: globals push_reset push_started push_finished
+-- lint: globals push push_reset push_started push_finished
 $account_policy=require("accounts.mix")
 $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
@@ -91,6 +91,14 @@ fn wire_refresh_list($id,$push_epoch=nil)
   $args.account=$id
   if $push_epoch!=nil then $args._push_epoch=$push_epoch end
   return wire_start("email.list",$args,nil,$purpose)
+end
+-- A live-update catch-up waits for two requests. One that is refused, or not
+-- needed, counts as finished at once.
+fn push_start_catchup($epoch)
+  $out=wire_start("email.mailboxes",{account:$push.account,_push_epoch:$epoch},nil,"boxes")
+  if $out.rc!=0 then push_finished($epoch) end
+  $out=wire_refresh_list($push.account,$epoch)
+  if $out==nil or $out.rc!=0 then push_finished($epoch) end
 end
 fn wire_pump()
   global $wire_waiting,$wire_running,$wire_pending

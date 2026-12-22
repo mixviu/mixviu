@@ -3,6 +3,7 @@
 -- lint: ignore MIX-W2401
 -- A list refresh repeats the list on its way, else the one on screen.
 source dirname(script_path()).."/wire.mix"
+source dirname(script_path()).."/push.mix"
 $entries=[{id:"local",label:"Local",url:"https://example.test",user:"person@example.test",enabled:true}]
 $active="local";$boxes=[{id:"in",name:"Inbox",role:"inbox"},{id:"work",name:"Work",role:nil}]
 $box="";$rows=[];$offset=0;$total=0;$revision=0;$connected=true;$fixture=false
@@ -13,8 +14,6 @@ $wire_running={w1:true,w2:true,w3:true,w4:true}
 fn gold_rows($emails)
   return map($emails,fn($m)={key:$m.id})
 end
-fn push_started($epoch) end
-fn push_finished($epoch) end
 fn equal($got,$want,$what)
   if not deep_eq($got,$want) then raise("TEST",$what..": expected "..json_encode($want)..", got "..json_encode($got)) end
 end
@@ -66,4 +65,27 @@ wire_start("email.list",{mailbox:"gone"},nil,"list")
 wire_completed({tag:{owner:{id:$wire_list_targets.local}},rc:0,body:{rc:10,body:{error_code:"SERVER",message:"no"}}})
 wire_refresh_list("local")
 equal([wanted().args.mailbox,wanted().args.query],["work","invoice"],"a failed list is not asked for again")
-print("email refresh: start-up, mailbox change, search, sort, page and failure pass")
+-- A live-update catch-up ends whichever of its two requests is left out.
+fn end_all()
+  for $id in keys($wire_pending)
+    $boxes_asked=$wire_pending[$id].command=="email.mailboxes"
+    if $boxes_asked then wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:0,body:{mailboxes:map($boxes,fn($b)=merge($b,{unreadEmails:0}))}}})
+    else finish($id) end
+  end
+end
+end_all()
+$push.account="local"
+push_catchup()
+equal([$push.phase,$push.remaining],["queued",2],"both requests are awaited")
+wire_start("email.list",{mailbox:"in"},nil,"list")
+end_all()
+equal([$push.phase,$box],["idle","in"],"a replaced list still ends the catch-up")
+$box="";$wire_list_targets={}
+push_catchup()
+equal([$push.phase,$push.remaining],["queued",1],"a list that is not needed counts as finished")
+end_all()
+equal($push.phase,"idle","so the mailboxes alone end the catch-up")
+$wire_sessions={}
+push_catchup()
+equal([$push.phase,$wire_pending],["idle",{}],"a refused catch-up ends at once")
+print("email refresh: start-up, mailbox change, search, sort, page, failure and catch-up pass")

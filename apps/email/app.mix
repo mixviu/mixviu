@@ -94,12 +94,6 @@ end
 fn push_session()
   return if $push_window_open and not $chrome.window_close and not $compose_owner_closing then $wire_sessions[$push.account] else nil end
 end
-fn push_start_catchup($epoch)
-  $out=wire_start("email.mailboxes",{account:$push.account,_push_epoch:$epoch},nil,"boxes")
-  if $out.rc!=0 then push_finished($epoch) end
-  $out=wire_refresh_list($push.account,$epoch)
-  if $out==nil or $out.rc!=0 then push_finished($epoch) end
-end
 include "surface.mix"
 include "navigation.mix"
 include "selection.mix"
