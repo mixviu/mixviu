@@ -270,6 +270,8 @@ pub(crate) mod tests {
         );
         assert!(parsed.parsed().is_ok());
         let private = rsa::PrivateKey::from_pkcs1_pem(&mat.private_pem).unwrap();
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+        assert_zeroize_on_drop(&private);
         let digest = Sha256::digest(b"generated DKIM key round trip");
         let signature = private
             .sign(rsa::Pkcs1v15Sign::new_unprefixed(), &digest)
@@ -306,7 +308,7 @@ pub(crate) mod tests {
             domain: Domain::new("example.org"),
             selector: "k1".into(),
             algorithm: mat.algorithm,
-            private_key_pem: mat.private_pem.as_bytes().to_vec(),
+            private_key_pem: Zeroizing::new(mat.private_pem.as_bytes().to_vec()),
             canonicalization: (Canon::Relaxed, Canon::Relaxed),
             headers_to_sign: default_signed_headers(),
             active_for_signing: true,
@@ -344,7 +346,7 @@ pub(crate) mod tests {
             domain: Domain::new("example.org"),
             selector: "ed1".into(),
             algorithm: mat.algorithm,
-            private_key_pem: mat.private_pem.as_bytes().to_vec(),
+            private_key_pem: Zeroizing::new(mat.private_pem.as_bytes().to_vec()),
             canonicalization: (Canon::Relaxed, Canon::Relaxed),
             headers_to_sign: vec![
                 HeaderSpec::Oversign("From".into()),

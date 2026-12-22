@@ -375,6 +375,7 @@ mod tests {
     use super::*;
     use crate::keygen::{public_record, tests::result_for_printed_record};
     use mail_auth::{DkimResult, dkim::DkimError};
+    use zeroize::Zeroizing;
 
     // mail-auth's published RSA-2048 test key — fine to embed verbatim
     // (their test fixture, distributed under Apache-2.0/MIT). Keeping
@@ -418,6 +419,7 @@ Date: Tue, 19 May 2026 10:00:00 +1000\r\n\
 \r\n\
 hello world\r\n";
 
+    // The DNS record and ring-signed header use mail-auth's published RSA test key.
     const RING_RSA_TXT: &str = include_str!("../tests/fixtures/ring-rsa-dkim.txt");
 
     #[tokio::test]
@@ -431,7 +433,7 @@ gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
         assert_eq!(public_record(pem).unwrap(), txt);
         let mut cfg = rsa_cfg("example.org", "2026a", true);
         cfg.algorithm = DkimAlgorithm::Ed25519Sha256;
-        cfg.private_key_pem = pem.to_vec();
+        cfg.private_key_pem = Zeroizing::new(pem.to_vec());
         let signature = sign_with_config(&cfg, TEST_MESSAGE).unwrap();
         let signed = [signature.as_slice(), TEST_MESSAGE].concat();
         assert_eq!(
@@ -462,7 +464,7 @@ gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
         for pem in [RSA_TEST_PEM, pkcs8_pem.as_slice()] {
             assert_eq!(public_record(pem).unwrap(), txt);
             let mut cfg = rsa_cfg("example.org", "2026a", true);
-            cfg.private_key_pem = pem.to_vec();
+            cfg.private_key_pem = Zeroizing::new(pem.to_vec());
             let header = sign_with_config(&cfg, message).unwrap();
             let with_trailing_whitespace = [header.as_slice(), message, b" \t\r\n"].concat();
             assert_eq!(
@@ -596,7 +598,7 @@ gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
             domain: Domain::new(domain),
             selector: selector.into(),
             algorithm: DkimAlgorithm::RsaSha256,
-            private_key_pem: RSA_TEST_PEM.to_vec(),
+            private_key_pem: Zeroizing::new(RSA_TEST_PEM.to_vec()),
             canonicalization: (Canon::Relaxed, Canon::Relaxed),
             headers_to_sign: vec![
                 HeaderSpec::Oversign("From".into()),
@@ -609,15 +611,25 @@ gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
         }
     }
 
+    #[test]
+    fn signer_config_debug_redacts_private_key() {
+        let mut cfg = rsa_cfg("example.org", "2026a", true);
+        cfg.private_key_pem = Zeroizing::new(b"private-key-test-marker".to_vec());
+        let debug = format!("{cfg:?}");
+        assert!(debug.contains("private_key_pem: \"<redacted>\""));
+        assert!(!debug.contains("private-key-test-marker"));
+        assert!(!debug.contains(&format!("{:?}", cfg.private_key_pem.as_slice())));
+    }
+
     fn ed25519_cfg(domain: &str, selector: &str) -> DkimSignerConfig {
         // Wrap the generated PKCS#8 DER in PEM to exercise the key loader.
-        let pkcs8_der = Ed25519Key::generate_pkcs8().expect("generate_pkcs8");
+        let pkcs8_der = Zeroizing::new(Ed25519Key::generate_pkcs8().expect("generate_pkcs8"));
         let pem = pkcs8_der_to_pem(&pkcs8_der);
         DkimSignerConfig {
             domain: Domain::new(domain),
             selector: selector.into(),
             algorithm: DkimAlgorithm::Ed25519Sha256,
-            private_key_pem: pem.into_bytes(),
+            private_key_pem: Zeroizing::new(pem.as_bytes().to_vec()),
             canonicalization: (Canon::Relaxed, Canon::Relaxed),
             headers_to_sign: vec![
                 HeaderSpec::Single("From".into()),
@@ -629,13 +641,14 @@ gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
         }
     }
 
-    fn pkcs8_der_to_pem(der: &[u8]) -> String {
+    fn pkcs8_der_to_pem(der: &[u8]) -> Zeroizing<String> {
         // Manual PEM encoder — `-----BEGIN PRIVATE KEY-----` is the
         // PKCS8 label. base64 with 64-char wrap matches OpenSSL output
         // and is what `PrivateKeyDer::from_pem_slice` expects.
         use std::fmt::Write as _;
-        let b64 = base64_encode(der);
-        let mut out = String::from("-----BEGIN PRIVATE KEY-----\n");
+        let b64 = Zeroizing::new(base64_encode(der));
+        let mut out = Zeroizing::new(String::with_capacity(b64.len() + b64.len().div_ceil(64) + 64));
+        out.push_str("-----BEGIN PRIVATE KEY-----\n");
         for chunk in b64.as_bytes().chunks(64) {
             writeln!(out, "{}", std::str::from_utf8(chunk).unwrap()).unwrap();
         }
@@ -900,7 +913,7 @@ trailing\r\n";
 
     #[test]
     fn detect_algorithm_ed25519_pkcs8() {
-        let pkcs8_der = Ed25519Key::generate_pkcs8().expect("generate_pkcs8");
+        let pkcs8_der = Zeroizing::new(Ed25519Key::generate_pkcs8().expect("generate_pkcs8"));
         let pem = pkcs8_der_to_pem(&pkcs8_der);
         let alg = detect_algorithm(pem.as_bytes()).expect("detect");
         assert_eq!(alg, DkimAlgorithm::Ed25519Sha256);

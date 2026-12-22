@@ -31482,7 +31482,8 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
 
     let mut map = indexmap::IndexMap::new();
     map.insert("algorithm".into(), Value::String(algorithm.into()));
-    // The returned Mix map owns its string. Wipe the keygen buffers on drop.
+    // The intermediate private DER, base64 and PEM buffers are wiped on drop.
+    // The caller owns the returned Mix string, which does not zeroise on drop.
     map.insert(
         "private_pem".into(),
         Value::String(private_pem.as_str().to_owned()),

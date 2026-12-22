@@ -9,6 +9,7 @@
 
 use std::net::IpAddr;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 // ---- Domain newtype (placeholder until mail-types lands) ----
 
@@ -288,7 +289,7 @@ pub struct DkimSignerConfig {
     pub domain: Domain,
     pub selector: String,
     pub algorithm: DkimAlgorithm,
-    pub private_key_pem: Vec<u8>,
+    pub private_key_pem: Zeroizing<Vec<u8>>,
     pub canonicalization: (Canon, Canon),
     pub headers_to_sign: Vec<HeaderSpec>,
     pub active_for_signing: bool,
@@ -307,10 +308,7 @@ impl std::fmt::Debug for DkimSignerConfig {
             .field("domain", &self.domain)
             .field("selector", &self.selector)
             .field("algorithm", &self.algorithm)
-            .field(
-                "private_key_pem",
-                &format_args!("<{} bytes redacted>", self.private_key_pem.len()),
-            )
+            .field("private_key_pem", &"<redacted>")
             .field("canonicalization", &self.canonicalization)
             .field("headers_to_sign", &self.headers_to_sign)
             .field("active_for_signing", &self.active_for_signing)

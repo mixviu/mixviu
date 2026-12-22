@@ -3,6 +3,7 @@
 
 //! Outbound delivery worker — polls queue, delivers via SMTP with STARTTLS, handles retries.
 
+use std::io::Read;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -12,6 +13,7 @@ use mail_auth::crypto::{RsaKey, Sha256};
 use mail_auth::dkim::DkimSigner;
 use mail_auth::headers::HeaderWriter;
 use rustls_pki_types::{PrivateKeyDer, pem::PemObject};
+use zeroize::Zeroizing;
 
 use ::props::RecordKey;
 use ::props::store::StoreError;
@@ -1319,7 +1321,7 @@ async fn dkim_sign(cfg: &super::SmtpConfig, data: &[u8]) -> Option<Vec<u8>> {
 
 /// Legacy single-key signer keyed by `dkim_selector` +
 /// `dkim_private_key`, with `d=` pinned to the daemon hostname.
-/// Stays synchronous — it does one `std::fs::read_to_string` per call
+/// Stays synchronous — it reads the PEM file once per call
 /// plus an in-memory mail-auth invocation; wrapping in async buys
 /// nothing. Returns `None` when no key is configured (the entire
 /// pre-`[[dkim.domain]]` no-DKIM deployment shape) or when key
@@ -1328,13 +1330,13 @@ fn legacy_dkim_sign(cfg: &super::SmtpConfig, data: &[u8]) -> Option<Vec<u8>> {
     let selector = cfg.dkim_selector.as_deref()?;
     let key_path = cfg.dkim_private_key.as_deref()?;
 
-    let key_pem = match std::fs::read_to_string(key_path) {
-        Ok(k) => k,
-        Err(e) => {
-            tracing::error!(error = %e, path = key_path, "Failed to read DKIM private key");
-            return None;
-        }
-    };
+    let mut key_pem = Zeroizing::new(String::new());
+    if let Err(e) =
+        std::fs::File::open(key_path).and_then(|mut file| file.read_to_string(&mut key_pem))
+    {
+        tracing::error!(error = %e, path = key_path, "Failed to read DKIM private key");
+        return None;
+    }
 
     let pk = match PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
         .map_err(|e| e.to_string())
@@ -1431,7 +1433,7 @@ byAbwh4+HiZ5JISoRZpiZqy67aJNVoXmdtb/E9mi7ozzytpxMNql\n\
             domain: Domain::new(domain),
             selector: selector.into(),
             algorithm: DkimAlgorithm::RsaSha256,
-            private_key_pem: RSA_TEST_PEM.as_bytes().to_vec(),
+            private_key_pem: Zeroizing::new(RSA_TEST_PEM.as_bytes().to_vec()),
             canonicalization: (Canon::Relaxed, Canon::Relaxed),
             headers_to_sign: vec![
                 HeaderSpec::Oversign("From".into()),
