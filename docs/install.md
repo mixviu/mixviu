@@ -67,8 +67,9 @@ enable services or start a session. Review and configure the templates before
 enabling them. Their `@{prefix}` placeholders need your chosen prefix.
 Beside the units, `<service>.sysusers.conf` declares a service's account and
 `<service>.tmpfiles.conf` its directories. `share/layout/host.tmpfiles.conf`
-declares the directories of the per-host services, `noded` included. Create
-the accounts first, then the directories, then start the units.
+declares the directories of the per-host services, `noded` included. Replace
+the `@{...}` placeholders in these files too. Create the accounts first, then
+the directories, then start the units.
 On first start with an empty scene directory, the shipped desktop scene
 service installs and enables the factory scenes, including the top bar and
 launcher. Existing scene profiles keep their layout.
