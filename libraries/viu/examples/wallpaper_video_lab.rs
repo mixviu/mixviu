@@ -43,6 +43,7 @@ fn measure(mode: &str, path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut render = Vec::new();
     let mut compare = Duration::ZERO;
     let mut convert = Duration::ZERO;
+    let mut first_convert = Duration::ZERO;
     let mut first_decoded = Duration::ZERO;
     let mut last_pts = 0;
     let stats = clip.walk(|frame| {
@@ -54,16 +55,17 @@ fn measure(mode: &str, path: &str) -> Result<(), Box<dyn std::error::Error>> {
         if mode == "decode" {
             return Ok(());
         }
-        if mode == "still" && frames > 1 {
-            return Err(Error("still sample complete".into()));
-        }
         let at = Instant::now();
         let changed = previous.as_ref().is_none_or(|old| !same(old, &frame));
         compare += at.elapsed();
         if changed || mode == "all" {
             let at = Instant::now();
             let image: ColorImage = rgb(&frame, if mode == "small" { 2 } else { 1 })?;
-            convert += at.elapsed();
+            let duration = at.elapsed();
+            convert += duration;
+            if frames == 1 {
+                first_convert = duration;
+            }
             let at = Instant::now();
             texture_bytes = image.pixels.len() * 4;
             if let Some(texture) = &mut texture {
@@ -84,6 +86,9 @@ fn measure(mode: &str, path: &str) -> Result<(), Box<dyn std::error::Error>> {
             uploads += 1;
             render.push(at.elapsed().as_secs_f64() * 1000.0);
         }
+        if mode == "still" {
+            return Err(Error("still sample complete".into()));
+        }
         previous = Some(frame);
         Ok(())
     });
@@ -99,12 +104,26 @@ fn measure(mode: &str, path: &str) -> Result<(), Box<dyn std::error::Error>> {
     render.sort_by(f64::total_cmp);
     let p95 = render.get((render.len() * 95).div_ceil(100).saturating_sub(1));
     println!(
-        "mode={mode} frames={frames} uploads={uploads} texture_bytes={texture_bytes} delta_bytes_including_font={bytes} first_decode_ms={:.3} compare_ms={:.3} convert_ms={:.3} egui_delta_p95_ms={p95:?} wall_ms={:.3} last_pts_ns={last_pts} default_interval_ns={}",
+        "mode={mode} frames={frames} uploads={uploads} texture_bytes={texture_bytes} delta_bytes_including_font={bytes} first_decode_ms={:.3} first_convert_ms={:.3} compare_ms={:.3} convert_ms={:.3} egui_delta_p95_ms={p95:?} wall_ms={:.3} last_pts_ns={last_pts} default_interval_ns={}",
         first_decoded.as_secs_f64() * 1000.0,
+        first_convert.as_secs_f64() * 1000.0,
         compare.as_secs_f64() * 1000.0,
         convert.as_secs_f64() * 1000.0,
         start.elapsed().as_secs_f64() * 1000.0,
         clip.interval.as_nanos(),
+    );
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: getrusage writes a complete rusage to writable storage on success.
+    let usage = unsafe {
+        if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        usage.assume_init()
+    };
+    let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1_000_000.0;
+    println!(
+        "user_s={:.6} sys_s={:.6} peak_rss_kib={}",
+        seconds(usage.ru_utime), seconds(usage.ru_stime), usage.ru_maxrss
     );
     Ok(())
 }

@@ -34,7 +34,7 @@ struct Control {
 pub(crate) struct Source(Arc<Control>);
 
 fn control_id() -> egui::Id {
-    egui::Id::new("lab-wallpaper-video-control")
+    egui::Id::unique("lab-wallpaper-video-control")
 }
 
 pub(crate) fn set_visible(ctx: &egui::Context, visible: bool) {
@@ -152,6 +152,7 @@ pub struct DecodeStats {
     pub keyframes: usize,
     pub adjacent_equal_packets: usize,
     pub decode: Duration,
+    pub slowest_packet: Duration,
 }
 
 impl Clip {
@@ -198,7 +199,9 @@ impl Clip {
                 callback_time += at.elapsed();
                 result
             })?;
-            stats.decode += at.elapsed().saturating_sub(callback_time);
+            let decode = at.elapsed().saturating_sub(callback_time);
+            stats.decode += decode;
+            stats.slowest_packet = stats.slowest_packet.max(decode);
             previous_packet = Some(packet.data);
         }
         decoder.finish(emit)?;

@@ -38,6 +38,6 @@ command(["lscpu"])
 for $path in [$welcome, $busy]
   for $mode in ["still", "decode", "all", "changed", "small"]
     print({path:$path, mode:$mode})
-    command(["/usr/bin/time", "-f", "user_s=%U sys_s=%S elapsed_s=%e peak_rss_kib=%M", $exe, $mode, $path])
+    command([$exe, $mode, $path])
   end
 end
