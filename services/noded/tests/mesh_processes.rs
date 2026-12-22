@@ -611,13 +611,8 @@ async fn identity_link_observe_delivers_invalid_repeated_and_transit_assertions(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn identity_link_malformed_challenges_fail_cleanly() {
     tokio::time::timeout(Duration::from_secs(20), async {
-        let (mut fixture, roots, urls, listener) = spawn_mesh_with_policies(
-            [1, 1],
-            "enforce",
-            [Some("enforce"), None],
-            false,
-            Some(1),
-        );
+        let (mut fixture, roots, urls, listener) =
+            spawn_mesh_with_policies([1, 1], "enforce", [Some("enforce"), None], false, Some(1));
         let listener = listener.unwrap();
         listener.set_nonblocking(true).unwrap();
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
@@ -633,7 +628,11 @@ async fn identity_link_malformed_challenges_fail_cleanly() {
                 )
                 .await;
                 let next = receive(&mut link).await;
-                assert_eq!(next.command_name(), Some("noded.identity.challenge"), "{body}");
+                assert_eq!(
+                    next.command_name(),
+                    Some("noded.identity.challenge"),
+                    "{body}"
+                );
                 link.close(None).await.unwrap();
             };
             let (reply, ()) = tokio::join!(
@@ -648,10 +647,16 @@ async fn identity_link_malformed_challenges_fail_cleanly() {
             let (rc, _, error) = reply.unwrap();
             assert_eq!(rc, 10, "{body}");
             assert!(
-                error.unwrap().contains("Dialled peer did not prove its identity"),
+                error
+                    .unwrap()
+                    .contains("Dialled peer did not prove its identity"),
                 "{body}"
             );
-            let info = origin.client().call("noded", "noded.info", json!({})).await.unwrap();
+            let info = origin
+                .client()
+                .call("noded", "noded.info", json!({}))
+                .await
+                .unwrap();
             assert_eq!(info["meta"]["delivery_identity_links"], json!([]), "{body}");
         }
         let log = fs::read_to_string(roots[0].join("noded.log")).unwrap();
@@ -747,14 +752,22 @@ async fn identity_link_dialler_interoperates_with_main_and_gates_outbound_assert
                     assert_eq!(frame.command_name(), Some(command));
                     if advertised {
                         let wire = frame.to_wire();
-                        assert_ne!(frame.get(ORIGIN_ASSERTION_HEADER), Some(forged_account.as_str()));
+                        assert_ne!(
+                            frame.get(ORIGIN_ASSERTION_HEADER),
+                            Some(forged_account.as_str())
+                        );
                         let stamped = OriginAssertion::take(&mut frame, &wire, "alpha")
                             .unwrap()
                             .unwrap();
                         assert_ne!(stamped.broker_epoch, HexBytes([1; 16]));
                     }
                     assert_no_forged_headers(&frame);
-                    assert!(!frame.headers.keys().any(|key| key.eq_ignore_ascii_case(PRINCIPAL_HEADER)));
+                    assert!(
+                        !frame
+                            .headers
+                            .keys()
+                            .any(|key| key.eq_ignore_ascii_case(PRINCIPAL_HEADER))
+                    );
                     if command == "echo.identity" {
                         send(
                             &mut link,

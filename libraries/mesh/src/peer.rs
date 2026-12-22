@@ -361,7 +361,9 @@ fn challenge_diagnostic(
             peer,
             mesh,
             local_epoch,
-            received_verifier = body.get("verifying_broker_node").and_then(serde_json::Value::as_str),
+            received_verifier = body
+                .get("verifying_broker_node")
+                .and_then(serde_json::Value::as_str),
             received_mesh = body.get("mesh_fqdn").and_then(serde_json::Value::as_str),
             count,
             total,
@@ -372,7 +374,9 @@ fn challenge_diagnostic(
             peer,
             mesh,
             local_epoch,
-            challenge_epoch = body.get("inventory_epoch").and_then(serde_json::Value::as_u64),
+            challenge_epoch = body
+                .get("inventory_epoch")
+                .and_then(serde_json::Value::as_u64),
             count,
             total,
             "Answering admission challenge despite inventory epoch skew (coalesced)"
@@ -1496,18 +1500,20 @@ async fn connect_and_publish(
             if let Ok(bus_msg) = bus::parse(&t) {
                 if bus_msg.command_name() == Some("noded.admit.challenge") {
                     let authority = state.read().await.keys.clone();
-                    if let Some((resp_wire, advertised)) = authority.as_ref().and_then(|(keys, mesh)| {
-                        build_bound_admit_response(
-                            &bus_msg,
-                            &node_name,
-                            &d2_seed,
-                            &peer.name,
-                            mesh,
-                            keys.epoch(),
-                            tls_peer.as_ref().map(|(_, hash)| hash).unwrap_or(&[0; 32]),
-                            advertise_delivery_identity,
-                        )
-                    }) {
+                    if let Some((resp_wire, advertised)) =
+                        authority.as_ref().and_then(|(keys, mesh)| {
+                            build_bound_admit_response(
+                                &bus_msg,
+                                &node_name,
+                                &d2_seed,
+                                &peer.name,
+                                mesh,
+                                keys.epoch(),
+                                tls_peer.as_ref().map(|(_, hash)| hash).unwrap_or(&[0; 32]),
+                                advertise_delivery_identity,
+                            )
+                        })
+                    {
                         peer_advertised = advertised;
                         // A send failure here means the connection died —
                         // bail rather than store it. The write is bounded and

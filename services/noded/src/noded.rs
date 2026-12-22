@@ -3148,7 +3148,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         {
             match state.peer_context.mesh_peer() {
                 Some((peer, _))
-                    if state.session_admission.delivery_identity.load(Ordering::Relaxed) =>
+                    if state
+                        .session_admission
+                        .delivery_identity
+                        .load(Ordering::Relaxed) =>
                 {
                     OriginAssertion::take(&mut bus_msg, &text, peer)
                 }
@@ -9924,7 +9927,9 @@ pub(crate) mod tests {
                 body["meta"]["delivery_identity_links"],
                 serde_json::json!([{"peer":"beta","direction":"inbound","advertised":advertised}])
             );
-            state.session_admission.apply(super::AdmitOutcome::Refuse("malformed-response"));
+            state
+                .session_admission
+                .apply(super::AdmitOutcome::Refuse("malformed-response"));
         }
     }
 
