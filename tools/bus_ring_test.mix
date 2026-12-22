@@ -8,6 +8,34 @@ $source = {name:"a",account:"alice"}
 $target = {name:"b",account:"bob"}
 $third = {name:"c",account:"carol"}
 
+$build = {node:"alpha.example",git_sha:"build-a"}
+$matching = {node:"beta.example",git_sha:"build-a"}
+$ring.demand($ring.one_build([$build,$matching]) == "build-a", "matching build ids pass")
+$padded = {node:"beta.example",git_sha:"build-a\n"}
+$ring.demand($ring.one_build([$build,$padded]) == "build-a", "build ids match after trimming")
+$missing = {node:"beta.example"}
+$empty = {node:"beta.example",git_sha:""}
+$blank = {node:"beta.example",git_sha:" \t\n"}
+$invalid = "noded.remote.status on beta.example needs a non-empty git_sha"
+for $test in [
+    {statuses:[{node:"alpha.example"},$missing], error:"noded.remote.status on alpha.example needs a non-empty git_sha"},
+    {statuses:[$build,$missing], error:$invalid},
+    {statuses:[$build,{node:"beta.example",git_sha:nil}], error:$invalid},
+    {statuses:[{node:"alpha.example",git_sha:""},$empty], error:"noded.remote.status on alpha.example needs a non-empty git_sha"},
+    {statuses:[$build,$empty], error:$invalid},
+    {statuses:[merge($blank,{node:"alpha.example"}),$blank], error:"noded.remote.status on alpha.example needs a non-empty git_sha"},
+    {statuses:[$build,$blank], error:$invalid},
+    {statuses:[$build,{node:"beta.example",git_sha:42}], error:$invalid},
+    {statuses:[$build,{node:"beta.example",git_sha:"build-b"}], error:"brokers have different builds"}]
+  $message = ""
+  try
+    $ring.one_build($test.statuses)
+  catch $error
+    $message = to_string($error)
+  end
+  $ring.demand(contains($message,$test.error), "build id check expected " .. $test.error .. ", got " .. $message)
+end
+
 fn fake_identity($origin,$kind,$id)
   return {version:2,assurance:"peer-admitted",node:$origin.name,account:$origin.account,
     agent:nil,kind:$kind,allow:$id,link:{transport:"ws-d2",epoch:1}}

@@ -99,7 +99,7 @@ end
 $before = {}
 $allowsets = {}
 $modes = {}
-$commits = {}
+$statuses = []
 $epochs = {}
 $identity_before = {}
 $identity_receipts = {}
@@ -114,14 +114,14 @@ for $node in $nodes
     $ring.demand($status.body.admission == "enforce" and $status.body.frame_policy == "enforce","enforce mode interlock")
   end
   $modes[$node.name] = $status.body.remote_policy
-  $commits[$status.body.git_sha] = true
+  push($statuses, $status.body)
   $inventory = node_call($node,"noded","noded.inventory",{},{})
   $ring.demand($inventory.rc == 0 and $inventory.body.posture == "verified" and $inventory.body.epoch > 0,
     "verified inventory on " .. $node.name)
   $epochs[$node.name] = $inventory.body.epoch
   $allowsets[$node.name] = $ring.operator(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o),$node,"allow.list",{})
 end
-$ring.demand(len(keys($commits)) == 1, "brokers have different builds")
+$git_sha = $ring.one_build($statuses)
 
 $pairs = []
 $errors = []
@@ -213,7 +213,7 @@ end
 if $monitor and len($errors)==0 then $coverage.T12 = len($nodes) end
 if len($errors)==0 then $coverage.T14 = len($nodes) end
 $summary = {passed:len($errors)==0, errors:$errors, modes:$modes, pairs:$pairs, identity_counters:$identity_receipts,
-  monitored:$monitor, coverage:$coverage, git_sha:keys($commits)[0]}
+  monitored:$monitor, coverage:$coverage, git_sha:$git_sha}
 write_file($receipt .. "/summary.json",json_encode($summary))
 print(json_encode($summary))
 if not $summary.passed then exit(1) end
