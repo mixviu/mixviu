@@ -491,7 +491,10 @@ enum Pending {
         delivery: Arc<AtomicU8>,
         choose: bool,
     },
-    Window { id: String, driven: bool },
+    Window {
+        id: String,
+        driven: bool,
+    },
     Internal,
 }
 struct Shell {
@@ -1332,7 +1335,10 @@ mod tests {
     fn until(mut done: impl FnMut() -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !done() {
-            assert!(std::time::Instant::now() < deadline, "chooser did not settle");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "chooser did not settle"
+            );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
@@ -1354,9 +1360,13 @@ mod tests {
     }
 
     fn open_chooser(shell: &mut Shell, ctx: &egui::Context) -> String {
-        let opened = shell.service.command("choose", &json!({"mode":"open"}), "test");
+        let opened = shell
+            .service
+            .command("choose", &json!({"mode":"open"}), "test");
         let id = opened["body"]["request"].as_str().unwrap().to_owned();
-        let ready = shell.service.command("ready", &json!({"request":id}), "host");
+        let ready = shell
+            .service
+            .command("ready", &json!({"request":id}), "host");
         assert_eq!(ready["rc"], 0, "{ready}");
         tick(shell, ctx);
         id
@@ -1393,10 +1403,7 @@ mod tests {
             .unwrap()
             .replace(
                 "on engine.call\n",
-                &format!(
-                    "on engine.call\n  wait_for({})\n",
-                    json!(gate)
-                ),
+                &format!("on engine.call\n  wait_for({})\n", json!(gate)),
             )
             .replace(
                 "if $answer.outcome!=nil then\n",
@@ -1408,16 +1415,21 @@ mod tests {
         let source = format!(
             "fn wait_for($path)\n  for $i in range(0, 5000)\n    if is_file($path) then return nil end\n    sleep(0.001)\n  end\nend\n{source}"
         );
-        shell.engine.load(Program {
-            source,
-            path,
-            scene: "files-engine".into(),
-            citizen: "files-engine".into(),
-        }).unwrap();
+        shell
+            .engine
+            .load(Program {
+                source,
+                path,
+                scene: "files-engine".into(),
+                citizen: "files-engine".into(),
+            })
+            .unwrap();
     }
 
     fn queue(shell: &mut Shell, ctx: &egui::Context, command: &str, args: Value) -> Answer {
-        send(ctx, command, args, |request, ctx| shell.request(request, ctx))
+        send(ctx, command, args, |request, ctx| {
+            shell.request(request, ctx)
+        })
     }
 
     fn dispatch_escape(shell: &mut Shell, ctx: &egui::Context, id: &str) {
@@ -1425,7 +1437,10 @@ mod tests {
         draw_chooser(shell, ctx, id, false);
         until(|| {
             tick(shell, ctx);
-            shell.windows.lock().unwrap()[id].lock().unwrap().engine_pending
+            shell.windows.lock().unwrap()[id]
+                .lock()
+                .unwrap()
+                .engine_pending
         });
     }
 
@@ -1446,7 +1461,9 @@ mod tests {
             gated_engine(&mut shell, &gate);
             let id = ready_chooser(&mut shell, &ctx);
             let mut input = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
-            let cancel = |shell: &mut Shell| queue(shell, &ctx, "files.choose.cancel", json!({"request":id}));
+            let cancel = |shell: &mut Shell| {
+                queue(shell, &ctx, "files.choose.cancel", json!({"request":id}))
+            };
             let mut caller = if caller_first {
                 let reply = cancel(&mut shell);
                 dispatch_escape(&mut shell, &ctx, &id);
@@ -1459,14 +1476,21 @@ mod tests {
             until(|| shell.service.prepared().is_empty());
             tick(&mut shell, &ctx);
             assert!(shell.windows.lock().unwrap().contains_key(&id));
-            assert_eq!(input.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty));
+            assert_eq!(
+                input.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            );
             std::fs::write(gate.with_extension("reply"), "").unwrap();
             finish_close(&mut shell, &ctx);
             assert_eq!(caller.try_recv().unwrap(), (0, json!({})));
             let (rc, body) = input.try_recv().unwrap();
             assert_eq!(rc, 0, "{body}");
             assert_eq!(body["closed"], true, "{body}");
-            assert_eq!(body.get("outcome"), (!caller_first).then_some(&json!({})), "{body}");
+            assert_eq!(
+                body.get("outcome"),
+                (!caller_first).then_some(&json!({})),
+                "{body}"
+            );
         }
     }
 
@@ -1485,9 +1509,17 @@ mod tests {
         std::fs::write(gate, "").unwrap();
         finish_close(&mut shell, &ctx);
         let (rc, body) = first.try_recv().unwrap();
-        assert_eq!((rc, &body["closed"], body.get("outcome")), (0, &json!(true), Some(&json!({}))), "{body}");
+        assert_eq!(
+            (rc, &body["closed"], body.get("outcome")),
+            (0, &json!(true), Some(&json!({}))),
+            "{body}"
+        );
         let (rc, body) = second.try_recv().unwrap();
-        assert_eq!((rc, &body["closed"], body.get("outcome")), (0, &json!(true), None), "{body}");
+        assert_eq!(
+            (rc, &body["closed"], body.get("outcome")),
+            (0, &json!(true), None),
+            "{body}"
+        );
     }
 
     #[test]
@@ -1515,14 +1547,29 @@ mod tests {
         let ctx = egui::Context::default();
         let mut shell = offline_shell(&ctx);
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("chooser.mix"), "raise(\"TEST\", \"chooser load failed\")").unwrap();
+        let path = dir.path().join("chooser.mix");
+        std::fs::write(&path, "on chooser.open\n  reply(0, \"{}\")\nend\n").unwrap();
         std::fs::write(dir.path().join("chooser.scene.mix"), "").unwrap();
         shell.app_dir = dir.path().to_owned();
         let id = open_chooser(&mut shell, &ctx);
         let mut early = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
         draw_chooser(&mut shell, &ctx, &id, false);
-        assert_eq!(early.try_recv().unwrap(), (10, json!({"error_code":"NOT_READY"})));
+        assert_eq!(
+            early.try_recv().unwrap(),
+            (10, json!({"error_code":"NOT_READY"}))
+        );
         let window = shell.windows.lock().unwrap()[&id].clone();
+        window
+            .lock()
+            .unwrap()
+            .worker
+            .load(Program {
+                source: "raise(\"TEST\", \"chooser load failed\")".into(),
+                path,
+                scene: "chooser".into(),
+                citizen: "files-window".into(),
+            })
+            .unwrap();
         until(|| {
             tick(&mut shell, &ctx);
             window.lock().unwrap().fatal.is_some()
@@ -1531,7 +1578,12 @@ mod tests {
         draw_chooser(&mut shell, &ctx, &id, false);
         let (rc, body) = late.try_recv().unwrap();
         assert_eq!((rc, &body["error_code"]), (10, &json!("NOT_READY")));
-        assert!(body["message"].as_str().is_some_and(|message| message.contains("chooser load failed")), "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("chooser load failed")),
+            "{body}"
+        );
         let mut undrawn = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
         tick(&mut shell, &ctx);
         assert_eq!(undrawn.try_recv().unwrap(), (10, body));
