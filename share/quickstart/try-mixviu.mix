@@ -925,15 +925,37 @@ fn make_private_dir($path)
   return nil
 end
 
+-- This runs as root, and the session user can replace any folder below one of
+-- their own with a link. Resolve the path, and return nil if it leaves $base.
+fn path_inside($root,$base,$path)
+  $resolved = guest_path($root,$path)
+  if starts_with($resolved,guest_path($root,$base) .. "/") then return $resolved end
+  return nil
+end
+
 fn prepare_session_dirs($root,$vt,$uid,$gid)
+  -- Folders whose contents belong to the session user; rows below them are checked.
+  $owned = [$GUEST_HOME]
   for $row in guest_session_dirs($vt)
-    $path = guest_path($root,$row.path)
+    $base = filter($owned,fn($dir)=starts_with($row.path,$dir .. "/"))[0]
+    if $base == nil then
+      push($owned,$row.path)
+      $path = guest_path($root,$row.path)
+    else
+      $path = path_inside($root,$base,$row.path)
+      if $path == nil then
+        eprint("Left alone: " .. $row.path .. " is a link that leaves " .. $base .. ".")
+        continue
+      end
+    end
     mkdir($path,{parents:true})
     $st = stat($path)
     if $st.perm != $row.mode then chmod($path,$row.mode) end
     if $st.uid != $uid or $st.gid != $gid then chown($path,$uid,$gid) end
   end
-  $preferences = guest_path($root,$GUEST_HOME .. "/.config/mix/preferences.json",false)
+  $config = path_inside($root,$GUEST_HOME,$GUEST_HOME .. "/.config/mix")
+  if $config == nil then return nil end
+  $preferences = $config .. "/preferences.json"
   if not exists($preferences,{follow_symlinks:false}) then
     -- No preferences yet means a new home; written last, so a retry finishes it.
     create_home_folders($root,$uid,$gid)
@@ -1407,6 +1429,22 @@ fn test_guest_resume($base,$catalogue)
   if exists($p.root .. "/state/absent",{follow_symlinks:false}) then raise("TEST","a home link was followed") end
   if stat($home .. "/Music").perm != 0o700 or not stat($user_dirs,{follow_symlinks:false}).is_file then raise("TEST","a stopped run was not finished") end
   if exists($home .. "/.mixviu-new",{follow_symlinks:false}) or exists($home .. "/.config/.user-dirs.new",{follow_symlinks:false}) then raise("TEST","a temporary name was left behind") end
+  -- A link that leaves the user's folder gives them nothing: its target keeps
+  -- its mode and gains no files. The other folders are still set up.
+  $outside = $p.root .. "/elsewhere"
+  mkdir($outside);chmod($outside,0o755)
+  for $link in [$home .. "/.config/mix",$p.root .. "/state/apps"]
+    rename($link,$link .. "-kept")
+    symlink("/elsewhere",$link)
+  end
+  remove_dir($p.root .. "/state/editd")
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if stat($outside).perm != 0o755 or len(ls($outside)) != 0 then raise("TEST","a link out of a session folder was followed") end
+  if stat($p.root .. "/state/editd").uid != $owner then raise("TEST","a skipped link stopped the other folders") end
+  for $link in [$home .. "/.config/mix",$p.root .. "/state/apps"]
+    remove($link)
+    rename($link .. "-kept",$link)
+  end
   print("Desktop session parity, state ownership and XWayland policy tests PASS")
 
   -- Give the host and guest distinct files at the same absolute target.
