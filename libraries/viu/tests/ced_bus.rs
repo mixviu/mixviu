@@ -184,9 +184,6 @@ struct App {
 }
 impl App {
     fn new() -> Self {
-        Self::start().0
-    }
-    fn start() -> (Self, String, Value) {
         let mut bundle = Bundle::load(
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced"),
             &[],
@@ -233,17 +230,13 @@ end
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         let first = runtime.try_completion().unwrap();
         assert!(first.error.is_none(), "{:?}", first.error);
-        (
-            Self {
-                runtime,
-                ready,
-                calls,
-                timers,
-                docs,
-            },
-            bundle.scene,
-            first.model.unwrap(),
-        )
+        Self {
+            runtime,
+            ready,
+            calls,
+            timers,
+            docs,
+        }
     }
     fn command(&mut self, name: &str, body: Value) -> tokio::sync::oneshot::Receiver<(u8, Value)> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -278,7 +271,18 @@ end
 
 #[test]
 fn document_focus_returns_to_ced_after_startup_recovery_closes() {
-    let (app, scene, mut model) = App::start();
+    let scene = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced"),
+        &[],
+    )
+    .unwrap()
+    .scene;
+    let app = App::new();
+    app.runtime
+        .event("viu.timer".into(), json!({"value":{"kind":"drain"}}))
+        .unwrap();
+    app.ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut model = app.runtime.try_completion().unwrap().model.unwrap();
     model["values"]["recovered-dialog"]["open"] = json!(true);
     let mut waiting = model.clone();
     waiting["has_document"] = json!(false);
