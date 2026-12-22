@@ -573,9 +573,11 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> MixResult<Option<Value>> {
         "asin" => builtin_unary_math("asin", args, f64::asin),
         "acos" => builtin_unary_math("acos", args, f64::acos),
         "atan" => builtin_unary_math("atan", args, f64::atan),
-        "sinh" => builtin_unary_math("sinh", args, f64::sinh),
-        "cosh" => builtin_unary_math("cosh", args, f64::cosh),
-        "tanh" => builtin_unary_math("tanh", args, f64::tanh),
+        // glibc 2.44 gave sinh and cosh new symbol versions, so a binary built
+        // there and using them does not start on an older server.
+        "sinh" => builtin_unary_math("sinh", args, libm::sinh),
+        "cosh" => builtin_unary_math("cosh", args, libm::cosh),
+        "tanh" => builtin_unary_math("tanh", args, libm::tanh),
         "asinh" => builtin_unary_math("asinh", args, f64::asinh),
         "acosh" => builtin_unary_math("acosh", args, f64::acosh),
         "atanh" => builtin_unary_math("atanh", args, f64::atanh),
