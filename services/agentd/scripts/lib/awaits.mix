@@ -50,7 +50,7 @@ on agent.op.cancel desc "close a session operation and cancel its awaits {op}"
     fail("USAGE", "op must be a non-empty string")
     return
   end
-  if sender_session(sender()) == $id then
+  if sender_session() == $id then
     fail("AGENT_SELF", "a session's own agent cannot act on that session")
     return
   end
