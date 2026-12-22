@@ -349,8 +349,10 @@ fn shapes_long_text(root: &tempfile::TempDir, font: &str, family: &str) {
             .replace("Hello", &"Hello".repeat(400)),
     )
     .unwrap();
-    ok(root, &["convert", "in.svg", "out.png", "--font", font]);
-    assert_lettering(root, "out.png");
+    // One output per font: av refuses to overwrite an existing file.
+    let output = format!("out-{font}.png");
+    ok(root, &["convert", "in.svg", &output, "--font", font]);
+    assert_lettering(root, &output);
 }
 
 #[test]
