@@ -30,6 +30,11 @@ pub fn parse(source: &str) -> Document {
 }
 
 pub fn parse_with_options(source: &str, parse_options: ParseOptions) -> Document {
+    if parse_options.readme_html && super::readme_html::literal_angles(source) {
+        return Document {
+            blocks: vec![Block::Paragraph(plain(source))],
+        };
+    }
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let parser = Parser::new_ext(source, options);
