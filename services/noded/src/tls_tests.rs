@@ -947,7 +947,7 @@ async fn tls_d2_binding_refuses_zero_relay_and_another_member() {
         )
         .await;
         assert_eq!(
-            matches!(outcome, Some(super::AdmitOutcome::Admit(_, _))),
+            matches!(outcome, Some(super::AdmitOutcome::Admit(..))),
             accepted
         );
         let snapshot = verifier.authority.load_full();

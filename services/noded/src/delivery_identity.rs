@@ -23,7 +23,13 @@ pub(super) fn configured_mode(
         None => Ok(AdmissionMode::Off),
         Some(value) => match value.as_str() {
             Some("off") => Ok(AdmissionMode::Off),
-            Some("observe") => Ok(AdmissionMode::Observe),
+            Some("observe") => {
+                anyhow::ensure!(
+                    admission == AdmissionMode::Enforce,
+                    "noded.remote_policy observe requires admission enforce"
+                );
+                Ok(AdmissionMode::Observe)
+            }
             Some("enforce") => {
                 anyhow::ensure!(
                     admission == AdmissionMode::Enforce && frame_policy == AdmissionMode::Enforce,
@@ -147,7 +153,10 @@ impl AccountCache {
             entries.retain(|_, entry| {
                 entry.value.get().map_or_else(
                     || Arc::strong_count(entry) > 1 || entry.created.elapsed() < EMPTY_CACHE_TTL,
-                    |(time, _)| time.elapsed() < CACHE_TTL,
+                    |(time, account)| {
+                        time.elapsed()
+                            < if account.name_resolved { CACHE_TTL } else { EMPTY_CACHE_TTL }
+                    },
                 )
             });
             if entries.len() < CACHE_LIMIT || entries.contains_key(&uid) {
@@ -185,7 +194,7 @@ impl AccountCache {
 }
 
 fn resolved_account(uid: u32, name: &str) -> AssertedAccount {
-    if !valid_account_name(name) {
+    if name == INVALID_ACCOUNT || !valid_account_name(name) {
         return unresolved_account(uid, "unsafe account name");
     }
     AssertedAccount {
@@ -299,6 +308,29 @@ mod tests {
         assert!(!account.name_resolved);
     }
 
+    #[tokio::test]
+    async fn failed_account_lookup_expires_after_five_seconds() {
+        let cache = AccountCache::default();
+        let failed = cache
+            .resolve_with(42, LOOKUP_TIMEOUT, |_| Err("account lookup failed"))
+            .await;
+        assert!(!failed.name_resolved);
+        let cached = cache
+            .resolve_with(42, LOOKUP_TIMEOUT, |_| panic!("failure should be cached"))
+            .await;
+        assert_eq!(cached, failed);
+
+        let expired = CachedAccount {
+            created: Instant::now(),
+            value: OnceCell::new_with(Some((Instant::now() - Duration::from_secs(5), failed))),
+        };
+        cache.entries.lock().unwrap().insert(42, Arc::new(expired));
+        let recovered = cache
+            .resolve_with(42, LOOKUP_TIMEOUT, |_| Ok("test_user".into()))
+            .await;
+        assert!(recovered.name_resolved);
+    }
+
     #[test]
     fn configured_mode_requires_both_enforcement_interlocks() {
         use AdmissionMode::{Enforce, Observe, Off};
@@ -323,7 +355,7 @@ mod tests {
 
     #[test]
     fn unsafe_account_name_has_explicit_fallback() {
-        for name in ["with.dot", "with space", "", "é", &"a".repeat(65)] {
+        for name in [INVALID_ACCOUNT, "with.dot", "with space", "", "é", &"a".repeat(65)] {
             let account = resolved_account(42, name);
             assert_eq!(account.name, INVALID_ACCOUNT);
             assert_eq!(account.uid, 42);

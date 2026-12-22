@@ -20,7 +20,10 @@ use tokio::sync::{RwLock, RwLockReadGuard, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite;
 
 use base64::Engine as _;
-use bus::native_session::{RemoteVerdict, WireError, strip_identity_headers};
+use bus::native_session::{
+    DELIVERY_IDENTITY_ADVERTISEMENT, DELIVERY_IDENTITY_VERSION, ORIGIN_ASSERTION_HEADER,
+    RemoteVerdict, WireError, strip_identity_headers,
+};
 use bus::wire::{BusMessage, BusTarget};
 use mesh_trust::admission::{AdmissionTranscript, sign_admission_transcript};
 pub use mesh_trust::routing::DEFAULT_NODED_PORT;
@@ -473,6 +476,8 @@ pub struct MeshInboundGuard<'a> {
 /// A connection to a remote broker with send/receive channels.
 struct RemoteBroker {
     context: bus::native_session::PeerContext,
+    /// This connection's challenge advertised v2 and its reverse proof passed.
+    delivery_identity: bool,
     /// The exact resolved transport target this connection owns. A later
     /// inventory epoch may retain the name while changing its mesh address;
     /// such a call must not reuse this connection.
@@ -560,6 +565,7 @@ struct TransportState {
     tls: Option<Arc<TlsRuntime>>,
     tls_keys: Arc<mesh_trust::identity::TlsAuthority>,
     frame_enforce: bool,
+    advertise_delivery_identity: bool,
     keys: Option<(mesh_trust::identity::KeyAuthority, String)>,
     desired: HashMap<String, SocketAddr>,
     revision: AuthorityRevision,
@@ -635,6 +641,7 @@ impl MeshPeers {
                 tls: None,
                 tls_keys: Default::default(),
                 frame_enforce: false,
+                advertise_delivery_identity: false,
                 keys: None,
                 desired,
                 revision: AuthorityRevision::default(),
@@ -650,6 +657,21 @@ impl MeshPeers {
     /// Get this node's name.
     pub async fn set_frame_enforce(&self, enforce: bool) {
         self.state.write().await.frame_enforce = enforce;
+    }
+
+    pub async fn set_advertise_delivery_identity(&self, enabled: bool) {
+        self.state.write().await.advertise_delivery_identity = enabled;
+    }
+
+    pub async fn delivery_identity_links(&self) -> Vec<(String, bool)> {
+        self.state
+            .read()
+            .await
+            .connections
+            .iter()
+            .filter(|(_, link)| link.connected.load(Ordering::Acquire))
+            .map(|(peer, link)| (peer.clone(), link.delivery_identity))
+            .collect()
     }
 
     /// Enable verdict diagnostics at startup when remote identity is enabled.
@@ -998,6 +1020,9 @@ impl MeshPeers {
 
         // Send the message with the id
         let mut msg = msg;
+        if !connection.delivery_identity {
+            msg.headers.remove(ORIGIN_ASSERTION_HEADER);
+        }
         msg.originate_mesh(&self.config.node_name);
         let caller_request_id = msg.get("request_id").map(str::to_owned);
         msg.forward_mesh().map_err(anyhow::Error::msg)?;
@@ -1049,6 +1074,9 @@ impl MeshPeers {
         msg.forward_mesh().map_err(anyhow::Error::msg)?;
         let node_name = peer.name.clone();
         let connection = self.ensure_connected(&peer).await?;
+        if !connection.delivery_identity {
+            msg.headers.remove(ORIGIN_ASSERTION_HEADER);
+        }
         let state = self.state.read().await;
         self.validate_outbound_locked(&state, &peer, &connection)?;
         connection
@@ -1348,7 +1376,7 @@ async fn connect_and_publish(
 
     // Nagle off on this end too: TCP_NODELAY is per socket, so the remote
     // broker's accept hook cannot cover the side that dialled.
-    let (tls, candidates) = {
+    let (tls, candidates, advertise_delivery_identity) = {
         let state = state.read().await;
         (
             state.tls.clone(),
@@ -1357,6 +1385,7 @@ async fn connect_and_publish(
                 .get(&peer.name)
                 .cloned()
                 .unwrap_or_default(),
+            state.advertise_delivery_identity,
         )
     };
     let connect = async {
@@ -1420,6 +1449,7 @@ async fn connect_and_publish(
 
     let (mut ws_sink, mut ws_stream_rx) = ws_stream.split();
     let mut early_inbound = None;
+    let mut peer_advertised = false;
 
     // SPEC 13 §9a (2-c-1c) — D2 admission prover. A 2-c broker's FIRST frame
     // is a `noded.admit.challenge`; respond with a signed transcript BEFORE
@@ -1451,7 +1481,7 @@ async fn connect_and_publish(
             if let Ok(bus_msg) = bus::parse(&t) {
                 if bus_msg.command_name() == Some("noded.admit.challenge") {
                     let authority = state.read().await.keys.clone();
-                    if let Some(resp_wire) = authority.as_ref().and_then(|(keys, mesh)| {
+                    if let Some(mut resp_wire) = authority.as_ref().and_then(|(keys, mesh)| {
                         build_bound_admit_response(
                             &bus_msg,
                             &node_name,
@@ -1462,6 +1492,18 @@ async fn connect_and_publish(
                             tls_peer.as_ref().map(|(_, hash)| hash).unwrap_or(&[0; 32]),
                         )
                     }) {
+                        if advertise_delivery_identity {
+                            peer_advertised = serde_json::from_str::<serde_json::Value>(&bus_msg.body)
+                                .ok()
+                                .and_then(|body| body[DELIVERY_IDENTITY_ADVERTISEMENT].as_u64())
+                                == Some(u64::from(DELIVERY_IDENTITY_VERSION));
+                            let mut response = bus::parse(&resp_wire).expect("built admission response");
+                            let mut body: serde_json::Value =
+                                serde_json::from_str(&response.body).expect("built admission JSON");
+                            body[DELIVERY_IDENTITY_ADVERTISEMENT] = DELIVERY_IDENTITY_VERSION.into();
+                            response.body = body.to_string();
+                            resp_wire = response.to_wire();
+                        }
                         // A send failure here means the connection died —
                         // bail rather than store it. The write is bounded and
                         // cancellable like every other await on this path: a
@@ -1583,6 +1625,7 @@ async fn connect_and_publish(
     let mut reader_cancel = connection_cancel.subscribe();
     let connection = Arc::new(RemoteBroker {
         context: context.clone(),
+        delivery_identity: peer_advertised && context.mesh_peer().is_some(),
         target,
         generation,
         tx,
@@ -2289,6 +2332,7 @@ mod tests {
         let (cancel, _cancel_rx) = watch::channel(false);
         Arc::new(RemoteBroker {
             context: Default::default(),
+            delivery_identity: false,
             target,
             generation: uuid::Uuid::new_v4(),
             tx,
@@ -3429,6 +3473,7 @@ mod tests {
             tls: None,
             tls_keys: Default::default(),
             frame_enforce: false,
+            advertise_delivery_identity: false,
             keys: None,
             desired: HashMap::from([("beta".into(), target)]),
             revision: AuthorityRevision::default(),
