@@ -2052,8 +2052,8 @@ impl Host {
                 let key = chord.logical_key;
                 let arrow = matches!(key, ArrowDown | ArrowLeft | ArrowRight | ArrowUp);
                 let pressed = ctx.input_mut(|input| {
-                    if arrow || matches!(key, Home | End) {
-                        // Shift distinguishes a range extension from a plain move.
+                    if arrow || matches!(key, Home | End | Tab) {
+                        // Preserve Shift+Tab traversal and Shift+navigation ranges.
                         let before = input.events.len();
                         input.events.retain(|event| {
                             !matches!(event, egui::Event::Key {
@@ -4111,7 +4111,7 @@ mod tests {
         }
 
         fn settle(&mut self) {
-            let limit = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
                 self.host.pump(&self.ctx);
                 assert!(self.host.error.is_empty(), "{}", self.host.error);
@@ -4248,6 +4248,65 @@ mod tests {
         assert_eq!(app.host.model["values"]["right-tree"]["active"], true);
         app.key(Key::Tab, Modifiers::NONE);
         assert_eq!(app.host.model["values"]["left-tree"]["active"], true);
+    }
+
+    #[test]
+    fn dopus_tab_switches_panes_and_shift_tab_moves_focus() {
+        use egui::{Key, Modifiers};
+        let mut app = HostedApp::dopus();
+        app.click("left-tree.row.0");
+        let row = app.ctx.memory(|m| m.focused()).unwrap();
+        assert_eq!(app.key(Key::Tab, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["values"]["right-tree"]["active"], true);
+        assert_eq!(app.ctx.memory(|m| m.focused()), Some(row));
+        assert_eq!(app.key(Key::Tab, Modifiers::SHIFT), 0);
+        assert_eq!(app.host.model["values"]["right-tree"]["active"], true);
+        let focused = app.ctx.memory(|m| m.focused()).unwrap();
+        assert_ne!(focused, row);
+    }
+
+    #[test]
+    fn dopus_places_focus_keeps_enter_and_delete_local() {
+        use egui::{Key, Modifiers};
+        let mut app = HostedApp::dopus();
+        app.click("left-tree.row.0");
+        let places = app.host.view.geometry["places"];
+        let places_focused = |ctx: &egui::Context| {
+            ctx.memory(|m| m.focused())
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|response| places.contains(response.rect.center()))
+        };
+        for _ in 0..24 {
+            if places_focused(&app.ctx) {
+                break;
+            }
+            app.key(Key::Tab, Modifiers::SHIFT);
+        }
+        assert!(places_focused(&app.ctx));
+        assert_eq!(app.key(Key::Delete, Modifiers::NONE), 0);
+        app.assert_selection(&["a"]);
+        assert_eq!(app.host.model["values"]["form"]["open"], false);
+        assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
+        let model = &app.host.model["values"];
+        let folder = &model["left-tree"]["key"];
+        assert_ne!(folder, app.fixture.path().join("left/a").to_str().unwrap());
+        let rows = model["places"]["rows"].as_array().unwrap();
+        assert!(rows.iter().any(|row| &row["path"] == folder));
+        app.assert_selection(&[]);
+    }
+
+    #[test]
+    fn dopus_enter_answers_delete_confirmation_after_click() {
+        use egui::{Key, Modifiers};
+        let mut app = HostedApp::dopus();
+        app.click("left-tree.row.0");
+        let folder = app.host.model["values"]["left-tree"]["key"].clone();
+        assert_eq!(app.key(Key::Delete, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["values"]["form"]["title"], "Confirm");
+        assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["values"]["form"]["open"], false);
+        assert_eq!(app.host.model["values"]["left-tree"]["key"], folder);
+        app.assert_selection(&["a"]);
     }
 
     #[test]

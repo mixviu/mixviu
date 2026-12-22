@@ -90,6 +90,13 @@ dptest_assert($unfocused.selected==$unfocused.selected_paths[0],"select all on a
 $keys=$started
 $keys.active=1
 $keys.panes[0]=$dp.dp_pick($p,$paths[1],false,false)
+$keys.panes[1]=$dp.dp_pane({path:$base.."/right"})
+for $field in ["selected","anchor"]
+  $stale=$keys
+  $stale.panes[0][$field]=$base.."/left/gone"
+  $recovered=$app.dp_action($stale,$contract,"selection.all",{pane:"left"}).panes[0]
+  dptest_assert($recovered[$field]==$paths[0],"select all restores a stale "..$field.." to the first visible row")
+end
 for $case in [["extend-next",2,1,3],["extend-next",3,1,4],["extend-previous",2,1,3],["extend-first",0,0,2],["extend-last",len($paths)-1,1,len($paths)]]
   $keys=$app.dp_action($keys,$contract,"selection."..$case[0],{pane:"left"})
   $pane=$keys.panes[0]
@@ -101,6 +108,11 @@ dptest_assert($all.panes[0].selected==$pane.selected and $all.panes[0].anchor==$
 for $id in ["all","extend-next","extend-previous","extend-first","extend-last"]
   dptest_assert(deep_eq($app.dp_action($all,$contract,"selection."..$id,{}),$all),$id.." leaves the empty active pane alone")
 end
+$stale=$all
+$stale.dialog_status="Previous dialog"
+$stale.info=$stale.dialog_status
+$cleared=$app.dp_action($stale,$contract,"selection.all",{})
+dptest_assert($cleared.dialog_status==nil and $cleared.info==$dp.dp_idle_info and deep_eq($cleared.panes,$all.panes),"select all in an empty pane clears the previous dialog status")
 push($checks,"keyboard-selection-actions")
 $first=$base.."/left/first.txt";$second=$base.."/left/second.txt";$inside=$base.."/left/Folder/inside.txt"
 $named=$dp.dp_select($p,["second.txt","first.txt",$first],nil,false).pane

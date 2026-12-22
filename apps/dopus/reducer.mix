@@ -249,7 +249,6 @@ fn dp_action($s,$contract,$id,$params,$selection=nil)
   if $id=="place.open" then return dp_go($s,$i,$params.path) end
   if not any($contract.actions,fn($a)=$a.id==$id) then raise("UNKNOWN_ACTION",to_string($id)) end
   $id=$contract.action_aliases[$id] ?? $id
-  if $id=="selection.all" and len($s.panes[$i].entries)==0 then return $s end
   if $id=="theme.mode-toggle" then return dp_action($s,$contract,if $s.appearance.mode=="dark" then "view.mode.light" else "view.mode.dark" end,$params) end
   if $s.dialog_status!=nil and (starts_with($id,"nav.") or starts_with($id,"selection.") or contains(["view.refresh","view.toggle-hidden"],$id)) then $s.dialog_status=nil;$s.info=$dp.dp_idle_info end
   $p=$s.panes[$i]
@@ -291,9 +290,10 @@ fn dp_action($s,$contract,$id,$params,$selection=nil)
   elif starts_with($id,"selection.") then
     if $selection!=nil then return dp_select($s,$i,$selection) end
     if $id=="selection.all" then
+      if len($p.entries)==0 then return $s end
       $p.selected_paths=map($p.entries,fn($r)=$r.path)
-      $p.selected=$p.selected ?? $p.selected_paths[0]
-      $p.anchor=$p.anchor ?? $p.selected
+      if not contains($p.selected_paths,$p.selected) then $p.selected=$p.selected_paths[0] end
+      if not contains($p.selected_paths,$p.anchor) then $p.anchor=$p.selected_paths[0] end
       $s.panes[$i]=$p
     else
       $extend=starts_with($id,"selection.extend-")
