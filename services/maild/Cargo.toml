@@ -47,7 +47,7 @@ datetime.workspace = true
 clap.workspace = true
 directories.workspace = true
 hex.workspace = true
-hickory-resolver.workspace = true
+hickory-resolver = { workspace = true, features = ["tls-ring", "dnssec-ring", "rustls-platform-verifier"] }
 hmac.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -63,6 +63,7 @@ rpassword.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
+rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

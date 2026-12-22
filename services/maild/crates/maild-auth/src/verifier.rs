@@ -79,53 +79,40 @@ impl MailAuthVerifier {
     /// Run an SPF check, branching on whether MAIL FROM is empty (per
     /// RFC 7208 §2.4 the HELO identity becomes the SPF identity in
     /// that case).
-    async fn run_spf(&self, peer_ip: IpAddr, envelope_from: &str, helo: &str) -> SpfBranch {
+    async fn run_spf<'a>(
+        &'a self,
+        peer_ip: IpAddr,
+        envelope_from: &'a str,
+        helo: &'a str,
+    ) -> (SpfBranch, SpfParameters<'a>) {
         let host_identity = self.config.host_identity.as_str();
         let auth = self.auth();
 
         if envelope_from.is_empty() {
             // HELO branch
-            let params = SpfParameters::verify_ehlo(peer_ip, helo, host_identity);
+            let params = SpfParameters::helo(peer_ip, helo, host_identity);
             let fut = auth.verify_spf(params);
             let out = match timeout(self.config.spf_timeout, fut).await {
                 Ok(out) => out,
                 Err(_) => SpfOutput::new(helo.to_string()).with_result(MaSpfResult::TempError),
             };
-            SpfBranch::Helo {
+            (SpfBranch::Helo {
                 domain: helo.to_string(),
                 output: out,
-            }
+            }, params)
         } else {
-            // MAIL FROM branch — check the MAIL FROM identity ONLY.
-            //
-            // Deliberately NOT `SpfParameters::verify()`: that is
-            // mail-auth's "both identities" helper, and it checks HELO
-            // *first*, returning the HELO result unless HELO passes —
-            // MAIL FROM is only evaluated when HELO already passed.
-            // Since most MTAs publish no SPF record at their HELO
-            // hostname, that yields `none` (or the HELO domain's
-            // `fail`) for virtually every sender, which we would then
-            // mislabel as `smtp.mailfrom=`. Observed 2026-08-10:
-            // outlook.com mail via HELO
-            // mail-japanwestazolkn190120001.outbound.protection.outlook.com
-            // reported spf=none, while the MAIL FROM identity is a
-            // clean pass via include:spf2.outlook.com.
-            //
-            // This output also feeds DMARC's SPF-alignment leg, so the
-            // wrong identity here silently costs DMARC passes for any
-            // sender without a valid aligned DKIM signature.
-            let params =
-                SpfParameters::verify_mail_from(peer_ip, helo, host_identity, envelope_from);
+            // Use the MAIL FROM identity for both SPF and DMARC alignment.
+            let params = SpfParameters::mail_from(peer_ip, helo, host_identity, envelope_from);
             let fut = auth.verify_spf(params);
             let out = match timeout(self.config.spf_timeout, fut).await {
                 Ok(out) => out,
                 Err(_) => SpfOutput::new(extract_domain(envelope_from).to_string())
                     .with_result(MaSpfResult::TempError),
             };
-            SpfBranch::MailFrom {
+            (SpfBranch::MailFrom {
                 domain: extract_domain(envelope_from).to_string(),
                 output: out,
-            }
+            }, params)
         }
     }
 }
@@ -136,6 +123,12 @@ enum SpfBranch {
 }
 
 impl SpfBranch {
+    fn domain(&self) -> &str {
+        match self {
+            SpfBranch::MailFrom { domain, .. } | SpfBranch::Helo { domain, .. } => domain,
+        }
+    }
+
     fn output(&self) -> &SpfOutput {
         match self {
             SpfBranch::MailFrom { output, .. } | SpfBranch::Helo { output, .. } => output,
@@ -210,20 +203,16 @@ impl Verifier for MailAuthVerifier {
         let dkim_mapped = map_dkim(&dkim_outputs, self.config.max_dkim_signatures);
 
         // 5. SPF
-        let spf_branch = self.run_spf(peer_ip, envelope_from, helo).await;
+        let (spf_branch, spf_params) = self.run_spf(peer_ip, envelope_from, helo).await;
 
-        // 6. DMARC — depends on parsed message, dkim outputs, SPF
-        //    output, and an org-domain function. Phase 1 ships
-        //    `naive_org_domain`; PSL replacement is a Phase 2 task.
-        let envelope_domain = extract_domain(envelope_from).to_string();
-        let dmarc_params: DmarcParameters<'_, fn(&str) -> &str> = DmarcParameters {
-            message: &parsed,
-            dkim_output: &dkim_outputs,
-            dkim2_output: None,
-            rfc5321_mail_from_domain: &envelope_domain,
-            spf_output: spf_branch.output(),
-            domain_suffix_fn: naive_org_domain as fn(&str) -> &str,
-        };
+        // 6. DMARC walks DNS to find policy and alignment. Use the same
+        //    SPF identity, including HELO for a null reverse-path.
+        let dmarc_params = DmarcParameters::new(
+            &parsed,
+            &dkim_outputs,
+            spf_branch.domain(),
+            spf_branch.output(),
+        );
         let dmarc_out = match timeout(
             self.config.dmarc_timeout,
             self.auth().verify_dmarc(dmarc_params),
@@ -247,17 +236,11 @@ impl Verifier for MailAuthVerifier {
         // 8. Compose Authentication-Results header. `mail_auth`
         //    renders the wire-format string; we capture structured
         //    field views so consumers don't reparse.
-        let header_from_for_dkim = parsed.from.first().cloned().unwrap_or_default();
-        let mut ar = AuthenticationResults::new(&host_identity)
+        let header_from_for_dkim = parsed.from_addresses().first().map_or("", String::as_str);
+        let ar = AuthenticationResults::new(&host_identity)
             .with_iprev_result(&iprev_out, peer_ip)
-            .with_dkim_results(&dkim_outputs, &header_from_for_dkim);
-        ar = match &spf_branch {
-            SpfBranch::MailFrom { output, .. } => {
-                ar.with_spf_mailfrom_result(output, peer_ip, envelope_from, helo)
-            }
-            SpfBranch::Helo { output, .. } => ar.with_spf_ehlo_result(output, peer_ip, helo),
-        };
-        ar = ar
+            .with_dkim_results(&dkim_outputs, header_from_for_dkim)
+            .with_spf_result(spf_branch.output(), &spf_params)
             .with_arc_result(&arc_out, peer_ip)
             .with_dmarc_result(&dmarc_out);
         let rendered = format!("Authentication-Results: {ar}\r\n");
@@ -313,7 +296,7 @@ impl Verifier for MailAuthVerifier {
         envelope_from: &str,
         helo: &str,
     ) -> Result<SpfCheck> {
-        let branch = self.run_spf(peer_ip, envelope_from, helo).await;
+        let (branch, _) = self.run_spf(peer_ip, envelope_from, helo).await;
         Ok(branch.to_check())
     }
 }

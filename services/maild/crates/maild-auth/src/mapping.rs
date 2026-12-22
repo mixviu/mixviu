@@ -68,7 +68,7 @@ pub(crate) fn map_iprev(out: &IprevOutput, peer_ip: IpAddr) -> OurIprevResult {
 
 /// Report every unparseable DKIM-Signature header as `neutral`.
 ///
-/// mail-auth 0.11 `verify_dkim` surfaces only `Error::Dkim(_)` parse
+/// mail-auth's `verify_dkim` surfaces only `Error::Dkim(_)` parse
 /// errors; others (`MissingParameters`, `Base64`, ...) yield no output,
 /// so a broken signature would look unsigned. RFC 8601 §2.7.1 defines
 /// `neutral` as "signed, but the signature contained syntax errors", which
@@ -78,11 +78,11 @@ pub fn surface_dkim_parse_errors<'x>(
     parsed: &AuthenticatedMessage<'x>,
     outputs: &mut Vec<DkimOutput<'x>>,
 ) {
-    for header in &parsed.errors {
+    for header in parsed.errors() {
         if header.name.eq_ignore_ascii_case(b"DKIM-Signature")
             && !matches!(header.header, MaError::Dkim(_))
         {
-            outputs.push(DkimOutput::neutral(header.header.clone()));
+            outputs.push(DkimResult::Neutral(header.header.clone()).into());
         }
     }
 }
@@ -170,7 +170,6 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
     let policy_published = map_policy(out.policy());
     let spf_aligned = dmarc_result_passed(out.spf_result());
     let dkim_aligned = dmarc_result_passed(out.dkim_result());
-    let any_pass = spf_aligned || dkim_aligned;
 
     // mail_auth's DmarcOutput does not give us the published vs.
     // evaluated split directly; we treat the policy stored on the
@@ -178,20 +177,15 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
     // pick the relevant policy (sp vs p).
     let policy_evaluated = policy_published;
 
-    let outcome = if any_pass {
-        DmarcOutcome::Pass
-    } else if out.dmarc_record().is_none() {
-        DmarcOutcome::None
-    } else {
-        // Derive the alignment kind we *attempted* — relaxed by default
-        // per spec convention; the verifier itself doesn't expose
-        // strict-vs-relaxed in the output, so we report Relaxed (the
-        // common case) when the record is present and neither side
-        // aligned. NotAligned would be a stronger signal but mail-auth
-        // doesn't surface that distinction.
-        DmarcOutcome::Fail {
+    let outcome = match out.result() {
+        MaDmarcResult::Pass => DmarcOutcome::Pass,
+        MaDmarcResult::Fail(_) => DmarcOutcome::Fail {
             policy: policy_evaluated,
             alignment: Alignment::Relaxed,
+        },
+        // The wire header reports the error. Apply no policy without a verdict.
+        MaDmarcResult::None | MaDmarcResult::TempError(_) | MaDmarcResult::PermError(_) => {
+            DmarcOutcome::None
         }
     };
 
@@ -222,7 +216,7 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
 // ---- ARC ----------------------------------------------------------
 
 pub(crate) fn map_arc(out: &ArcOutput<'_>, max_instances: u32) -> ArcResult {
-    let instance_count = out.sets().len() as u32;
+    let instance_count = out.chain().len() as u32;
     let chain_validation = match out.result() {
         DkimResult::Pass => ArcChainValidation::Pass,
         DkimResult::None => ArcChainValidation::None,
@@ -239,8 +233,7 @@ pub(crate) fn map_arc(out: &ArcOutput<'_>, max_instances: u32) -> ArcResult {
     // claim about whether their inbound chain was already passing. We
     // approximate this by checking if any AAR set claims a prior pass;
     // mail_auth doesn't expose that field directly, so for Phase 1 we
-    // anchor it to the same outcome as the chain (later phases can
-    // mine `out.sets()[0].results` once we add an AAR parser).
+    // anchor it to the same outcome as the chain.
     let oldest_pass_chain = matches!(chain_validation, ArcChainValidation::Pass);
     ArcResult {
         chain_validation,
@@ -251,8 +244,8 @@ pub(crate) fn map_arc(out: &ArcOutput<'_>, max_instances: u32) -> ArcResult {
 
 // ---- DMARC org-domain helper -------------------------------------
 
-/// Cheap org-domain extractor used as the `domain_suffix_fn` for
-/// `mail_auth::DmarcParameters`. Returns the rightmost two labels
+/// Cheap org-domain extractor used for DMARC report grouping.
+/// Returns the rightmost two labels
 /// (e.g. `mail.example.co.uk` → `co.uk`, which is wrong for ccTLDs but
 /// correct for plain TLDs). Phase 1 ships this; Phase 2 swaps in a PSL
 /// implementation. Documented as a known limitation in the spec.

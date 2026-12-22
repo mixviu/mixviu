@@ -8,9 +8,10 @@ use std::sync::Arc;
 use anyhow::Result;
 use hickory_resolver::{Resolver, TokioResolver};
 
-use mail_auth::common::crypto::RsaKey;
-use mail_auth::common::headers::HeaderWriter;
+use mail_auth::crypto::{RsaKey, Sha256};
 use mail_auth::dkim::DkimSigner;
+use mail_auth::headers::HeaderWriter;
+use rustls_pki_types::{PrivateKeyDer, pem::PemObject};
 
 use ::props::RecordKey;
 use ::props::store::StoreError;
@@ -1335,8 +1336,10 @@ fn legacy_dkim_sign(cfg: &super::SmtpConfig, data: &[u8]) -> Option<Vec<u8>> {
         }
     };
 
-    #[allow(deprecated)]
-    let pk = match RsaKey::from_pkcs8_pem(&key_pem).or_else(|_| RsaKey::from_rsa_pem(&key_pem)) {
+    let pk = match PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
+        .map_err(|e| e.to_string())
+        .and_then(|der| RsaKey::<Sha256>::from_key_der(der).map_err(|e| e.to_string()))
+    {
         Ok(k) => k,
         Err(e) => {
             tracing::error!(error = %e, "Failed to parse DKIM RSA key");

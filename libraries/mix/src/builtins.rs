@@ -31376,7 +31376,7 @@ mod sqlopen_mode_tests {
 // map ready to write to disk + paste into a DNS TXT record:
 //   {algorithm, private_pem, public_b64, dns_txt_record}
 //
-// Uses `rsa` and `mail-auth` directly rather than `maild-auth::keygen`
+// Uses `mail-auth` directly instead of `maild-auth::keygen`
 // to avoid a cargo dep cycle (mix-maild-auth ↔ mix via
 // optional mix-lib-client → mix-lib-config → mix
 // edges; cargo's cycle check is feature-blind across optional deps).
@@ -31385,9 +31385,7 @@ mod sqlopen_mode_tests {
 
 #[cfg(feature = "dkim")]
 fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
-    use getrandom::SysRng;
-    use mail_auth::common::crypto::Ed25519Key;
-    use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey};
+    use mail_auth::dkim::generate::DkimKeyPair;
 
     if args.is_empty() {
         return Err(MixError::RuntimeError {
@@ -31451,18 +31449,12 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
 
     let (algorithm, private_pem, public_b64, dns_txt_record) = match spec {
         Spec::Rsa(bits) => {
-            let rsa_error = |e: &dyn std::fmt::Display| MixError::RuntimeError {
+            let pair = DkimKeyPair::generate_rsa(bits).map_err(|e| MixError::RuntimeError {
                 span: None,
                 msg: format!("dkim_keygen: rsa: {e}"),
-            };
-            let private = rsa::PrivateKey::new(&mut SysRng, bits).map_err(|e| rsa_error(&e))?;
-            let private_der = private.to_pkcs1_der().map_err(|e| rsa_error(&e))?;
-            let public_der = private
-                .as_public_key()
-                .to_pkcs1_der()
-                .map_err(|e| rsa_error(&e))?;
-            let pem = dkim_pem_encode("RSA PRIVATE KEY", private_der.as_bytes());
-            let pubb64 = dkim_base64_encode(public_der.as_bytes());
+            })?;
+            let pem = dkim_pem_encode("RSA PRIVATE KEY", pair.private_key());
+            let pubb64 = dkim_base64_encode(pair.public_key());
             (
                 "rsa-sha256",
                 pem,
@@ -31471,14 +31463,12 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
             )
         }
         Spec::Ed25519 => {
-            let ed25519_error = |e| MixError::RuntimeError {
+            let pair = DkimKeyPair::generate_ed25519().map_err(|e| MixError::RuntimeError {
                 span: None,
                 msg: format!("dkim_keygen: ed25519: {e}"),
-            };
-            let private_der = Ed25519Key::generate_pkcs8().map_err(ed25519_error)?;
-            let key = Ed25519Key::from_pkcs8_der(&private_der).map_err(ed25519_error)?;
-            let pem = dkim_pem_encode("PRIVATE KEY", &private_der);
-            let pubb64 = dkim_base64_encode(&key.public_key());
+            })?;
+            let pem = dkim_pem_encode("PRIVATE KEY", pair.private_key());
+            let pubb64 = dkim_base64_encode(pair.public_key());
             (
                 "ed25519-sha256",
                 pem,

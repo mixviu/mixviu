@@ -3,8 +3,9 @@
 
 //! DKIM keypair generation — RSA-2048 (PKCS1 PEM) and Ed25519 (PKCS8 PEM).
 //!
-//! Emits the on-disk formats [`crate::signer::sign_with_config`] reads,
-//! plus the matching `_domainkey` DNS TXT record snippet.
+//! Thin wrapper around `mail_auth::dkim::generate::DkimKeyPair` that
+//! emits the on-disk shapes [`crate::signer::sign_with_config`] expects
+//! to read back, plus the matching `_domainkey` DNS TXT record snippet.
 //!
 //! Output materials:
 //! - `private_pem`: ready to drop into `mix:var/maild/dkim/...`
@@ -20,9 +21,8 @@
 
 use crate::error::{Error, Result};
 use crate::types::DkimAlgorithm;
-use getrandom::SysRng;
-use mail_auth::common::crypto::Ed25519Key;
-use rsa::{PrivateKey, pkcs1::EncodeRsaPrivateKey, pkcs8::EncodePublicKey};
+use mail_auth::dkim::generate::DkimKeyPair;
+use rsa::{pkcs1::DecodeRsaPublicKey, pkcs8::EncodePublicKey};
 
 /// What to generate. Bits for RSA must be ≥ 1024 — 2048 is the modern
 /// default; 1024 is still accepted for legacy interop but flagged by
@@ -41,8 +41,7 @@ pub struct DkimKeyMaterial {
     pub dns_txt_record: String,
 }
 
-/// Generate a fresh keypair. RSA uses the `rsa` crate and Ed25519 uses
-/// mail-auth's `ring` backend.
+/// Generate a fresh keypair using mail-auth's RustCrypto backend.
 pub fn generate(spec: KeySpec) -> Result<DkimKeyMaterial> {
     match spec {
         KeySpec::Rsa { bits } => {
@@ -51,14 +50,12 @@ pub fn generate(spec: KeySpec) -> Result<DkimKeyMaterial> {
                     "RSA key size {bits} is below the 1024-bit floor"
                 )));
             }
-            let key = PrivateKey::new(&mut SysRng, bits)
+            let pair = DkimKeyPair::generate_rsa(bits)
                 .map_err(|e| Error::KeyLoad(format!("RSA keygen: {e}")))?;
-            let private = key
-                .to_pkcs1_der()
-                .map_err(|e| Error::KeyLoad(format!("RSA private key: {e}")))?;
-            let private_pem = pem_encode("RSA PRIVATE KEY", private.as_bytes());
+            let private_pem = pem_encode("RSA PRIVATE KEY", pair.private_key());
+            let key = rsa::PublicKey::from_pkcs1_der(pair.public_key())
+                .map_err(|e| Error::KeyLoad(format!("RSA public key: {e}")))?;
             let public = key
-                .as_public_key()
                 .to_public_key_der()
                 .map_err(|e| Error::KeyLoad(format!("RSA SPKI: {e}")))?;
             let public_b64 = base64_encode(public.as_bytes());
@@ -71,12 +68,10 @@ pub fn generate(spec: KeySpec) -> Result<DkimKeyMaterial> {
             })
         }
         KeySpec::Ed25519 => {
-            let private = Ed25519Key::generate_pkcs8()
+            let pair = DkimKeyPair::generate_ed25519()
                 .map_err(|e| Error::KeyLoad(format!("Ed25519 keygen: {e}")))?;
-            let key = Ed25519Key::from_pkcs8_der(&private)
-                .map_err(|e| Error::KeyLoad(format!("Ed25519 private key: {e}")))?;
-            let private_pem = pem_encode("PRIVATE KEY", &private);
-            let public_b64 = base64_encode(&key.public_key());
+            let private_pem = pem_encode("PRIVATE KEY", pair.private_key());
+            let public_b64 = pair.encoded_public_key();
             let dns_txt_record = format!("v=DKIM1; k=ed25519; p={public_b64}");
             Ok(DkimKeyMaterial {
                 algorithm: DkimAlgorithm::Ed25519Sha256,
@@ -98,22 +93,24 @@ pub fn public_record(pem: &[u8]) -> Result<String> {
         let PrivateKeyDer::Pkcs8(der) = der else {
             return Err(Error::KeyLoad("Ed25519 requires PKCS8".into()));
         };
-        let key = Ed25519Key::from_pkcs8_maybe_unchecked_der(der.secret_pkcs8_der())
-            .map_err(|e| Error::KeyLoad(format!("Ed25519 private key: {e}")))?;
+        let key = mail_auth::crypto::Ed25519Key::from_pkcs8_maybe_unchecked_der(
+            der.secret_pkcs8_der(),
+        )
+        .map_err(|e| Error::KeyLoad(format!("Ed25519 private key: {e}")))?;
         return Ok(format!(
             "v=DKIM1; k=ed25519; p={}",
             base64_encode(&key.public_key())
         ));
     }
     let key = match der {
-        PrivateKeyDer::Pkcs1(der) => PrivateKey::from_pkcs1_der(der.secret_pkcs1_der())
+        PrivateKeyDer::Pkcs1(der) => rsa::PrivateKey::from_pkcs1_der(der.secret_pkcs1_der())
             .map_err(|e| Error::KeyLoad(e.to_string()))?,
-        PrivateKeyDer::Pkcs8(der) => PrivateKey::from_pkcs8_der(der.secret_pkcs8_der())
+        PrivateKeyDer::Pkcs8(der) => rsa::PrivateKey::from_pkcs8_der(der.secret_pkcs8_der())
             .map_err(|e| Error::KeyLoad(e.to_string()))?,
         _ => return Err(Error::KeyLoad("unsupported RSA private key".into())),
     };
     let public = key
-        .as_public_key()
+        .to_public_key()
         .to_public_key_der()
         .map_err(|e| Error::KeyLoad(e.to_string()))?;
     Ok(format!(
@@ -179,7 +176,8 @@ fn pem_encode(label: &str, der: &[u8]) -> String {
 fn base64_encode(bytes: &[u8]) -> String {
     const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let (chunks, remainder) = bytes.as_chunks::<3>();
+    let chunks = bytes.chunks_exact(3);
+    let remainder = chunks.remainder();
     for c in chunks {
         let n = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
         for shift in [18, 12, 6, 0] {
@@ -206,49 +204,26 @@ fn base64_encode(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::signer::{MailAuthSigner, Signer};
     use crate::types::{Canon, DkimSignerConfig, Domain, HeaderSpec, default_signed_headers};
 
-    /// Satisfy the verifier's real DNS lookup with the exact printed record.
-    /// Any cache miss would be a test failure; no resolver traffic is needed.
-    struct PublishedKey(mail_auth::Txt);
-
-    impl mail_auth::ResolverCache<Box<str>, mail_auth::Txt> for PublishedKey {
-        fn get<Q>(&self, _: &Q) -> Option<mail_auth::Txt>
-        where
-            Box<str>: std::borrow::Borrow<Q>,
-            Q: std::hash::Hash + Eq + ?Sized,
-        {
-            Some(self.0.clone())
-        }
-
-        fn remove<Q>(&self, _: &Q) -> Option<mail_auth::Txt>
-        where
-            Box<str>: std::borrow::Borrow<Q>,
-            Q: std::hash::Hash + Eq + ?Sized,
-        {
-            None
-        }
-
-        fn insert(&self, _: Box<str>, _: mail_auth::Txt, _: std::time::Instant) {
-            panic!("published record must satisfy the DNS lookup");
-        }
-    }
-
-    fn verify_printed_record(txt: &str, message: &[u8]) {
+    pub(crate) async fn verify_printed_record(txt: &str, message: &[u8]) {
+        use crate::test_dns::OfflineDns;
         use mail_auth::{
-            AuthenticatedMessage, DkimResult, MessageAuthenticator, Parameters,
-            common::{parse::TxtRecordParser, verify::DomainKey},
+            AuthenticatedMessage, DkimResult, MessageAuthenticator, Parameters, TxtRecord,
+            TxtRecordParser, dkim::DomainKey,
         };
-        let cache = PublishedKey(mail_auth::Txt::DomainKey(std::sync::Arc::new(
-            DomainKey::parse(txt.as_bytes()).unwrap(),
-        )));
+        let cache = OfflineDns {
+            records: Default::default(),
+            fallback: Some(TxtRecord::DomainKey(std::sync::Arc::new(
+                DomainKey::parse(txt.as_bytes()).unwrap(),
+            ))),
+        };
         let parsed = AuthenticatedMessage::parse(message).unwrap();
         let auth = MessageAuthenticator::new_cloudflare().unwrap();
-        let outcomes =
-            tokio_test_block_on(auth.verify_dkim(Parameters::new(&parsed).with_txt_cache(&cache)));
+        let outcomes = auth.verify_dkim(Parameters::new(&parsed).with_cache(&cache)).await;
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0].result(), &DkimResult::Pass);
     }
@@ -257,7 +232,6 @@ mod tests {
     fn printed_rsa_spki_parses_independently_and_verifies_generated_signature() {
         use base64::{Engine, engine::general_purpose::STANDARD};
         use rsa::{
-            PublicKey,
             pkcs1::DecodeRsaPrivateKey,
             pkcs8::DecodePublicKey,
             sha2::Sha256,
@@ -274,10 +248,10 @@ mod tests {
             "1.2.840.113549.1.1.1"
         );
         assert!(parsed.parsed().is_ok());
-        let private = PrivateKey::from_pkcs1_pem(&mat.private_pem).unwrap();
+        let private = rsa::PrivateKey::from_pkcs1_pem(&mat.private_pem).unwrap();
         let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new_unprefixed(private);
         let signature = signer.sign(b"generated DKIM key round trip");
-        let public = PublicKey::from_public_key_der(&der).unwrap();
+        let public = rsa::PublicKey::from_public_key_der(&der).unwrap();
         rsa::pkcs1v15::VerifyingKey::<Sha256>::new_unprefixed(public)
             .verify(b"generated DKIM key round trip", &signature)
             .unwrap();
@@ -322,7 +296,7 @@ mod tests {
         tokio_test_block_on(signer.sign_dkim(&mut msg, &Domain::new("example.org")))
             .expect("sign with generated rsa key");
         assert!(msg.starts_with(b"DKIM-Signature: "));
-        verify_printed_record(&mat.dns_txt_record, &msg);
+        tokio_test_block_on(verify_printed_record(&mat.dns_txt_record, &msg));
     }
 
     #[test]
@@ -358,7 +332,7 @@ mod tests {
         tokio_test_block_on(signer.sign_dkim(&mut msg, &Domain::new("example.org")))
             .expect("sign with generated ed25519 key");
         assert!(msg.starts_with(b"DKIM-Signature: "));
-        verify_printed_record(&mat.dns_txt_record, &msg);
+        tokio_test_block_on(verify_printed_record(&mat.dns_txt_record, &msg));
     }
 
     #[test]

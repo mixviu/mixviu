@@ -14,8 +14,9 @@
 
 use crate::error::{Error, Result};
 use crate::types::*;
-use mail_auth::common::crypto::{Ed25519Key, RsaKey, Sha256};
+use mail_auth::crypto::{Ed25519Key, RsaKey, Sha256};
 use mail_auth::dkim::{Canonicalization, DkimSigner};
+use mail_auth::headers::HeaderWriter;
 use rustls_pki_types::{PrivateKeyDer, pem::PemObject};
 use std::collections::HashMap;
 
@@ -279,15 +280,8 @@ fn parse_tlv(input: &[u8]) -> Option<Tlv<'_>> {
 /// Sign `message` per `cfg`, returning the wire-format
 /// `DKIM-Signature: …\r\n` header bytes ready to prepend.
 ///
-/// Uses `DkimSigner::sign_streaming()` rather than `sign()` deliberately:
-/// mail-auth 0.7.5's non-streaming `sign()` hashes the body with the
-/// header canonicalization (`Canonicalization::canonicalize` at
-/// canonicalize.rs:319-320 calls `self.ch.canonical_body(...)`), so a
-/// mixed config like `(Simple, Relaxed)` writes `c=simple/relaxed` on the
-/// wire but computes `bh=` with the Simple body canon — every verifier
-/// rejects it. The streaming path (`streaming.rs:117, 184`) feeds
-/// `self.template.cb` into `BodyHasher::new`, which is what RFC 6376
-/// requires. Don't switch to `sign()` again until upstream is fixed.
+/// The streaming signer applies the configured header and body
+/// canonicalization separately.
 fn sign_with_config(cfg: &DkimSignerConfig, message: &[u8]) -> Result<Vec<u8>> {
     let header_canon = map_canon(cfg.canonicalization.0);
     let body_canon = map_canon(cfg.canonicalization.1);

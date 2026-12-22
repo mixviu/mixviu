@@ -24,6 +24,8 @@ pub mod keygen;
 pub mod mapping;
 pub mod resolver;
 pub mod signer;
+#[cfg(test)]
+mod test_dns;
 pub mod types;
 pub mod verifier;
 
