@@ -1,4 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Included in agentd.mix, which supplies this state and the session helpers.
+-- lint: globals a, acp, CONF, DB, log, S
+-- lint: ignore-file MIX-E1102
 -- Session outcomes survive pruning and restart. Persist before publishing.
 fn op_view($id)
   $rows = sqlexec($DB, "SELECT * FROM sessions WHERE id = ?", [$id])

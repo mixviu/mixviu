@@ -78,6 +78,9 @@ fn pair($call, $source, $target, $mode, $options={})
   for $result in $batch.samples
     push($sample, $result.elapsed_ms)
     if $mode == "enforce" then
+      if refusal($result) and $result.body.kind == "intent" then
+        raise("RING", "T1: probe.whoami is an intent. Run the ring in observe until the post-gold PR restores the query kind.")
+      end
       demand($result.rc == 0 and allowed_caller($result.body, $source, "query", nil, $options.epoch), "T1 query attribution")
     else
       demand($result.rc == 0 and $result.body == nil, "observe query has no caller assertion")
@@ -107,8 +110,17 @@ fn pair($call, $source, $target, $mode, $options={})
   $intent = $call($source, $destination, "probe.poke", {}, {})
   if $mode == "observe" then
     demand($intent.rc == 0 and $intent.body.caller == nil, "observe intent delivered anonymously")
-    $rows = $call($target, "", "history", {origin:$source.name, after:$cursor}, {})
-    demand(any($rows.body, fn($r) = $r.caller.decision == "would-refuse"), "observe requires a would-refuse row")
+    demand($intent.body.pokes == $initial.pokes + 1, "observe intent incremented the counter")
+    $recorded = false
+    for $attempt = 1 to 10
+      $rows = $call($target, "", "history", {origin:$source.name, after:$cursor}, {})
+      if any($rows.body, fn($r) = $r.caller.decision == "would-refuse") then
+        $recorded = true
+        break
+      end
+      sleep(0.2)
+    end
+    demand($recorded, "observe requires a would-refuse row")
     $forged = $call($source, $destination, "probe.whoami", {}, {broker_account:$claimed})
     demand($forged.rc == 0 and $forged.body == nil, "T9 observe caller stays anonymous")
     return {outcome:"observed", p50_ms:$p50, p99_ms:$p99, checks:["observe","T9"]}
