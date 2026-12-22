@@ -2621,7 +2621,10 @@ mod native_ingress_regression_tests {
         publisher.registered(Some("example".into()));
         // A service can now declare its policy itself. There must be no
         // queued startup write that could erase that declaration.
-        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
 
         publisher.set_names(vec![]);
         assert_eq!(rx.try_recv().unwrap().2, "[]");
