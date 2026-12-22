@@ -61,11 +61,15 @@ impl Default for PrincipalVersions {
     }
 }
 
-/// An absent declaration preserves the existing registration default or the
-/// version set already negotiated by a successful registration.
+/// Off mode ignores the header. In active modes an absent declaration
+/// preserves the registration default or the versions already negotiated.
 pub(super) fn declared_versions(
+    mode: AdmissionMode,
     message: &BusMessage,
 ) -> Result<Option<PrincipalVersions>, &'static str> {
+    if mode == AdmissionMode::Off {
+        return Ok(None);
+    }
     let mut fields = message
         .headers
         .iter()

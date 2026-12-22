@@ -467,6 +467,13 @@ async fn absent_remote_policy_preserves_legacy_delivery_and_history_bytes() {
         let _receiver_ready = connect(&roots[1], "", &urls[1], &mut fixture.children[1]).await;
         let mut origin = raw_citizen(&roots[0], "maild").await;
         let mut citizen = raw_citizen(&roots[1], "maild").await;
+        let registration = request("noded", "noded.register", "legacy-register")
+            .with_header("from", "maild")
+            .with_header("principal_versions", "[2]");
+        send(&mut origin, &registration).await;
+        let registered = receive(&mut origin).await;
+        assert_eq!(registered.rc(), Some(0));
+        assert_eq!(registered.body, r#"{"registered": "maild"}"#);
         let (rc, ping) = operator(&mut origin, "noded.ping", json!({})).await;
         assert_eq!(rc, 0);
         assert!(ping.pointer("/meta/remote_policy").is_none());
@@ -515,9 +522,12 @@ async fn absent_remote_policy_preserves_legacy_delivery_and_history_bytes() {
         .await
         .expect("history observer did not subscribe");
         let manifest = request("noded", "noded.commands.set", "manifest")
+            .with_header("principal_versions", "[2]")
             .with_body(r#"["maild.status"]"#);
         send(&mut origin, &manifest).await;
-        assert_eq!(receive(&mut origin).await.rc(), Some(0));
+        let manifest_reply = receive(&mut origin).await;
+        assert_eq!(manifest_reply.rc(), Some(0));
+        assert!(manifest_reply.body.is_empty());
 
         let call = request("maild.beta.bus", "maild.status", "default-off")
             .with_header("request_id", "wire-proof")

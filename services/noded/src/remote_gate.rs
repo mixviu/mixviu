@@ -283,9 +283,9 @@ impl Gate {
         message: &BusMessage,
     ) -> Decision {
         let command = message.command_name().unwrap_or_default();
-        let kind = if message.message_type() == Some("event") {
-            RemoteKind::Intent
-        } else if sensitive(command) && permission.is_some_and(|p| p.kind == RemoteKind::Query) {
+        let kind = if message.message_type() == Some("event")
+            || (sensitive(command) && permission.is_some_and(|p| p.kind == RemoteKind::Query))
+        {
             RemoteKind::Intent
         } else {
             commands::kind(command, permission, &self.options.never_free)

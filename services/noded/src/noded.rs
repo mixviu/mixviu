@@ -6163,8 +6163,9 @@ async fn handle_noded_command(
                 return;
             }
 
-            let declared_versions = match delivery_identity::declared_versions(msg) {
-                Ok(versions) => versions,
+            let versions = delivery_identity::declared_versions(state.remote_identity_mode, msg);
+            let principal_versions = match versions {
+                Ok(versions) => versions.unwrap_or_default(),
                 Err(error) => {
                     let mut response = respond("10");
                     response.set("error", error);
@@ -6172,7 +6173,6 @@ async fn handle_noded_command(
                     return;
                 }
             };
-            let principal_versions = declared_versions.unwrap_or_default();
             // Build the registry record from the provenance the citizen
             // supplied in the register body (all optional — absent for an
             // old citizen) plus the broker-stamped binding time.
@@ -6323,7 +6323,7 @@ async fn handle_noded_command(
 
             let mut resp = respond("0");
             resp.body = format!(r#"{{"registered": "{}"}}"#, from);
-            if state.remote_identity_mode != AdmissionMode::Off || declared_versions.is_some() {
+            if state.remote_identity_mode != AdmissionMode::Off {
                 let version = principal_versions.negotiated();
                 resp.body = serde_json::json!({"registered": from, "principal_version": version})
                     .to_string();
@@ -6336,7 +6336,8 @@ async fn handle_noded_command(
         "noded.commands.set" => {
             debug_assert!(state.manifest_channel.is_some());
             let decoded = commands::decode(&msg.body);
-            let principal_versions = delivery_identity::declared_versions(msg);
+            let principal_versions =
+                delivery_identity::declared_versions(state.remote_identity_mode, msg);
             let mut registry = state.registry.write().await;
             let entry = service_name
                 .as_deref()
@@ -6500,12 +6501,10 @@ async fn handle_noded_command(
                             .unwrap_or_else(|| {
                                 serde_json::to_value(&reg[name].info).expect("service info")
                             });
-                        let version = reg
-                            .get(name)
-                            .map_or(1, |entry| entry.commands.principal_versions.negotiated());
-                        if state.remote_identity_mode != AdmissionMode::Off
-                            || version == DELIVERY_IDENTITY_VERSION
-                        {
+                        if state.remote_identity_mode != AdmissionMode::Off {
+                            let version = reg
+                                .get(name)
+                                .map_or(1, |entry| entry.commands.principal_versions.negotiated());
                             service["meta"]["noded.principal_version"] = version.into();
                         }
                         service
