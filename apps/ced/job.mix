@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
 $ced_mail=require("mail.mix")
+$ced_session=require("session.mix")
 $show=require("../../libraries/viu/mix/window-show.mix")
 fn compositor($service,$command,$body)
   send $service $command body=$body timeout=15
@@ -149,7 +150,6 @@ on job.run
     reply(0,json_encode({mail_missing:$open.mail_missing ?? false}));return
   elif $job.kind=="close" then
     if $a.placeholder then
-      $ced_session=require("session.mix")
       $t=viu_document("state",$a.document,{})
       if $t.buffer!=$a.buffer or not $ced_session.pristine($t) then reply(10,"{}");return end
     end

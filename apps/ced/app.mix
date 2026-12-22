@@ -133,8 +133,8 @@ on viu.job.completed
         $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document)
       end
     else
+      $state.last_job_error={kind:$job.kind,rc:$completion.rc,body:$completion.body}
       if $job.kind!="close" then
-        $state.last_job_error={kind:$job.kind,rc:$completion.rc,body:$completion.body}
         $message=if type($completion.body)=="map" then $completion.body?.message else nil end
         $state.status="Failed: "..if type($message)=="string" then $message else "The operation failed." end;$state.status_failure=$job.kind
       end
