@@ -37,10 +37,24 @@ end
     .await
     .unwrap();
     let deliveries = [
-        ("ops.op.done", vec![("topic", "ops.op.done"), ("topic_seq", "1")]),
-        ("known.topic", vec![("topic", "known.topic"), ("topic_seq", "2")]),
+        (
+            "ops.op.done",
+            vec![("topic", "ops.op.done"), ("topic_seq", "1")],
+        ),
+        (
+            "known.topic",
+            vec![("topic", "known.topic"), ("topic_seq", "2")],
+        ),
         ("topic.*", vec![]),
-        ("unknown.request", vec![("id", "1"), ("type", "request"), ("topic", "unknown.request"), ("topic_seq", "3")]),
+        (
+            "unknown.request",
+            vec![
+                ("id", "1"),
+                ("type", "request"),
+                ("topic", "unknown.request"),
+                ("topic_seq", "3"),
+            ],
+        ),
     ];
     for (command, headers) in deliveries {
         eval.dispatch_event(IncomingEvent {
