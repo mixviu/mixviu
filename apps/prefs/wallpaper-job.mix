@@ -1,0 +1,7 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$operation=require("wallpaper-operation.mix")
+on job.run
+  $result=$operation.perform($event.args)
+  reply($result.rc,json_encode($result.body))
+end

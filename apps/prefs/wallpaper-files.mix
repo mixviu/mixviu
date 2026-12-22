@@ -1,0 +1,253 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$media=require("../../share/scenes/lib/wallpaper-media.mix")
+
+fn local_path($path)
+  return type($path)=="string" and starts_with($path,"/") and byte_length($path)<=4096 and not re_match($path,"[[:cntrl:]]")
+end
+
+fn refusal($path)
+  if not local_path($path) then return {message:"Choose an absolute local wallpaper path"} end
+  if $media.supported($path) then return nil end
+  $in=shell_quote($path)
+  $out=shell_quote($path..".av1.webm")
+  $frame="av frame "..$in.." "..shell_quote($path..".avif").." --at 0"
+  $mp4=$media.extension($path)=="mp4"
+  $reason="Wallpapers use AVIF, JPEG, PNG, WebP or AV1/Opus WebM."
+  $target=shell_quote($path..".avif")
+  if $mp4 then
+    $reason="MP4 is not a wallpaper format. Use external ffmpeg for AV1/Opus WebM or av frame for a still from a supported MP4."
+    $command="ffmpeg -i "..$in.." -c:v libaom-av1 -c:a libopus "..$out.." && av probe "..$out.." --json"
+  elif $media.extension($path)=="gif" then
+    $command="av convert "..$in.." "..$target
+  else
+    $reason=$reason.." av does not support this image input extension. Use external ffmpeg first."
+    $png=shell_quote($path..".png")
+    $command="ffmpeg -i "..$in.." -frames:v 1 "..$png.." && av convert "..$png.." "..$target
+  end
+  return {message:$reason,hint:{reason:$reason,command:$command,still:if $mp4 then $frame else nil end}}
+end
+
+fn check_media($path)
+  $bad=refusal($path)
+  if $bad!=nil then
+    $hint=$bad.hint
+    $message=$bad.message
+    if $hint!=nil then $message=$message.." Try: "..$hint.command end
+    if $hint!=nil and $hint.still!=nil then $message=$message.." Still: "..$hint.still end
+    raise("WALLPAPER_MEDIA",$message,{hint:$hint})
+  end
+end
+
+fn check_setting($key,$value)
+  if $value==nil then return end
+  if image_key($key) then check_media($value)
+  elif contains(["wallpaper.slideshow.images","wallpaper.custom_images"],$key) and type($value)=="list" then
+    for $path in $value check_media($path) end
+  end
+end
+
+fn lock_folder($root)
+  $lock=path_join($root,".mixviu-wallpapers.lock")
+  if not flock($lock,{wait:3}) then raise("BUSY","The personal wallpaper folder is in use") end
+  return $lock
+end
+
+fn copy_items($root,$paths)
+  return import_items($root,$paths,{}).copies
+end
+
+fn clean_interrupted_removals($root,$entries)
+  for $entry in $entries
+    if re_match($entry,"^\\.removed-wallpaper-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$") then
+      $path=path_join($root,$entry)
+      if stat($path,{follow_symlinks:false}).is_file then remove($path) end
+    end
+  end
+end
+
+fn import_items($root,$paths,$wanted)
+  for $path in $paths
+    check_media($path)
+    if not is_file($path) then raise("WALLPAPER_FILE","Wallpaper is missing: "..$path) end
+  end
+  if len($paths)==0 and (len(keys($wanted))==0 or not is_dir($root)) then return {copies:[],matches:{}} end
+  if len($paths)>0 then mkdir($root,{parents:true}) end
+  $requested=$root
+  $root=realpath($root)
+  $lock=lock_folder($root)
+  try
+    $saved=[]
+    $hashes={};$digests={}
+    $entries=sort(ls($root))
+    clean_interrupted_removals($root,$entries)
+    for $entry in $entries
+      $path=path_join($root,$entry)
+      if $media.supported($path) and stat($path,{follow_symlinks:false}).is_file then
+        $digest=hash_file($path,"sha256")
+        $digests[$path]=$digest
+        if $hashes[$digest]==nil then $hashes[$digest]=$path end
+      end
+    end
+    $dir=dir_open($root)
+    try
+      for $src in $paths
+        $digest=hash_file($src,"sha256")
+        $same_name=path_join($root,basename($src))
+        $dest=if $digests[$same_name]==$digest then $same_name else $hashes[$digest] end
+        if $dest==nil then
+          $name=basename($src)
+          $stem=$media.stem($src)
+          $ext=$media.extension($src)
+          $ordinal=2
+          while exists(path_join($root,$name),{follow_symlinks:false})
+            $name=$stem.."-"..to_string($ordinal).."."..$ext
+            $ordinal=$ordinal+1
+          end
+          $part=".wallpaper-"..uuid()
+          $tmp=path_join($root,$part)
+          try
+            copy($src,$tmp)
+            if hash_file($tmp,"sha256")!=$digest then raise("WALLPAPER_FILE","Wallpaper changed during copy: "..$src) end
+            dir_rename($dir,$part,$name)
+          finally
+            remove($tmp)
+          end
+          $dest=path_join($root,$name)
+          $hashes[$digest]=$dest
+          $digests[$dest]=$digest
+        end
+        push($saved,path_join($requested,basename($dest)))
+      end
+    finally
+      dir_close($dir)
+    end
+    $matches={}
+    for $path in keys($wanted)
+      $match=$hashes[$wanted[$path]]
+      if $match!=nil then $matches[$path]=path_join($requested,basename($match)) end
+    end
+    return {copies:$saved,matches:$matches}
+  finally
+    funlock($lock)
+  end
+end
+
+fn removable($root,$path)
+  if not local_path($path) or not $media.supported($path) or not starts_with($path,$root.."/") then return false end
+  try
+    $resolved=realpath($root)
+    $parent=realpath(dirname($path))
+    return ($parent==$resolved or starts_with($parent,$resolved.."/")) and stat($path,{follow_symlinks:false}).is_file
+  catch $message
+    return false
+  end
+end
+
+fn remove_item($root,$path)
+  if not removable($root,$path) then raise("WALLPAPER_FILE","Choose a file in Your wallpapers") end
+  $relative=substr($path,len($root)+1)
+  $canonical=realpath($root)
+  $lock=lock_folder($canonical)
+  try
+    clean_interrupted_removals($canonical,ls($canonical))
+    if not removable($canonical,path_join($canonical,$relative)) then raise("WALLPAPER_FILE","Choose a file in Your wallpapers") end
+    $dir=dir_open($canonical)
+    try
+      -- Retain dir_rename's containment checks when a parent is replaced.
+      $trash=".removed-wallpaper-"..uuid()
+      dir_rename($dir,$relative,$trash)
+      remove(path_join($canonical,$trash))
+    finally
+      dir_close($dir)
+    end
+  finally
+    funlock($lock)
+  end
+end
+
+fn image_key($key)
+  return $key=="wallpaper.image" or (starts_with($key,"wallpaper.outputs.") and ends_with($key,".image"))
+end
+
+fn wallpaper_keys($values)
+  return filter(keys($values),fn($key)=image_key($key))
+end
+
+fn bundle_photo($photo_dir,$path)
+  return type($path)=="string" and ($path==$photo_dir or starts_with($path,$photo_dir.."/"))
+end
+
+fn needs_adopt($system,$values)
+  if len($values["wallpaper.custom_images"] ?? [])>0 then return true end
+  $photo_dir=path_join($system,"photos")
+  for $key in concat(wallpaper_keys($values),["wallpaper.slideshow.folder","wallpaper.folders.current"])
+    if bundle_photo($photo_dir,$values[$key]) then return true end
+  end
+  $paths=concat($values["wallpaper.slideshow.images"] ?? [],$values["wallpaper.folders.recent"] ?? [])
+  return any($paths,fn($path)=bundle_photo($photo_dir,$path))
+end
+
+fn adopt($root,$system,$values)
+  $adopted={};$missing=[];$unadopted=[];$changes={};$reset=[]
+  $legacy=$values["wallpaper.custom_images"] ?? []
+  $photo_dir=path_join($system,"photos")
+  $old=$values["wallpaper.slideshow.images"] ?? []
+  $paths=filter(concat($legacy,concat(map(wallpaper_keys($values),fn($key)=$values[$key]),$old)),fn($path)=$path!=nil)
+  $present=[]
+  $wanted={}
+  -- Digests pinned by the shipped assets-wallpapers-2026-10-14 manifest.
+  $legacy_hashes={
+    "etang-de-thau.jpg":"c285675e7a2337a3ed7d27b426dbd5466458eba82e55cdfca1056c963915467a",
+    "ijen-banyuwangi.jpg":"43118bcf7f19584a2b396478c8a5e16878c00873861c7c51af99818b7f87c6c1",
+    "nepal-chola-lake.jpg":"c3ae66371ac48b9fe568187b2aa3623ca11b8e2b5523a20cd7d055f7c9d4e33a",
+    "nunivak-dunes.jpg":"3fed44639d705a9c1d6e4b2178854c4f984d0fd33105d8367dc70b47dded5716",
+    "yosemite-mirror-lake.jpg":"0032c4e7e907c0cb9d84c0462528b4686065db654d91cffc0cecd1760dfed036",
+    "zanskar-shila-tsarap.jpg":"041db9a9fb893a348a51942db9dfa8aa9097d47283da225e64e51d68b1a17e05"}
+  for $path in unique($paths)
+    $bundled=bundle_photo($photo_dir,$path)
+    if not $bundled and not contains($legacy,$path) then continue end
+    if is_file($path) then
+      push($present,$path)
+    elif $bundled then
+      $digest=$legacy_hashes[substr($path,len($photo_dir)+1)]
+      if $digest!=nil then $wanted[$path]=$digest end
+      push($unadopted,$path)
+    else
+      push($missing,$path)
+      $adopted[$path]=if $values["wallpaper.color"]==nil then $media.welcome($system) else nil end
+    end
+  end
+  $imported=import_items($root,$present,$wanted)
+  $adopted=merge($adopted,$imported.matches)
+  $unadopted=filter($unadopted,fn($path)=not has_key($adopted,$path))
+  for $i=0 to len($present)-1 $adopted[$present[$i]]=$imported.copies[$i] end
+  if len($legacy)>0 then push($reset,"wallpaper.custom_images") end
+
+  for $key in wallpaper_keys($values)
+    $path=$values[$key]
+    if $path==nil then continue end
+    $replacement=if has_key($adopted,$path) then $adopted[$path] else $path end
+    if $replacement==nil then push($reset,$key)
+    elif $replacement!=$path then $changes[$key]=$replacement end
+  end
+  $items=[]
+  for $path in $old
+    $replacement=if has_key($adopted,$path) then $adopted[$path] else $path end
+    if $replacement!=nil and not contains($items,$replacement) then push($items,$replacement) end
+  end
+  if not deep_eq($items,$old) then
+    $changes["wallpaper.slideshow.images"]=$items
+  end
+  $folder_removed=bundle_photo($photo_dir,$values["wallpaper.slideshow.folder"])
+  if $folder_removed then push($reset,"wallpaper.slideshow.folder") end
+  if bundle_photo($photo_dir,$values["wallpaper.folders.current"]) then push($reset,"wallpaper.folders.current") end
+  $recent=$values["wallpaper.folders.recent"] ?? []
+  $kept=filter($recent,fn($path)=not bundle_photo($photo_dir,$path))
+  if len($kept)!=len($recent) then $changes["wallpaper.folders.recent"]=$kept end
+  $empty=if $values["wallpaper.slideshow.source"]=="items" then len($items)==0 else $folder_removed end
+  if $values["wallpaper.slideshow.enabled"] and $empty then
+    $changes["wallpaper.slideshow.enabled"]=false
+    if $values["wallpaper.image"]==nil and $values["wallpaper.color"]==nil and $media.welcome($system)!=nil then $changes["wallpaper.image"]=$media.welcome($system) end
+  end
+  return {changes:$changes,reset:$reset,missing:$missing,unadopted:$unadopted}
+end
