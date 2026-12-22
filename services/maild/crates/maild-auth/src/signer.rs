@@ -339,7 +339,7 @@ fn sign_with_config(cfg: &DkimSignerConfig, message: &[u8]) -> Result<Vec<u8>> {
     };
 
     let mut buf = Vec::with_capacity(512);
-    signature.write(&mut buf, true);
+    signature.write_header(&mut buf);
     Ok(buf)
 }
 

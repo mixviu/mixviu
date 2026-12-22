@@ -213,7 +213,7 @@ pub(crate) mod tests {
         use crate::test_dns::OfflineDns;
         use mail_auth::{
             AuthenticatedMessage, DkimResult, MessageAuthenticator, Parameters, TxtRecord,
-            TxtRecordParser, dkim::DomainKey,
+            dkim::DomainKey, dns::TxtRecordParser,
         };
         let cache = OfflineDns {
             records: Default::default(),
