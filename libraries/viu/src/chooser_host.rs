@@ -659,7 +659,6 @@ impl Shell {
                                 return;
                             }
                         };
-                        window.closing |= command == "files.view.close";
                         window.request(request);
                         ctx.request_repaint_of(viewport(&id));
                     }
@@ -1201,22 +1200,23 @@ mod tests {
         args: Value,
     ) -> Option<(u8, Value)> {
         let (reply, mut result) = tokio::sync::oneshot::channel();
-        shell.request(
-            Request {
-                command: command.into(),
-                body: args.to_string(),
-                args,
-                from: "test".into(),
-                headers: Default::default(),
-                reply,
-                close_after_reply: Default::default(),
-                dispatch: Default::default(),
-                delivery: Default::default(),
-                deferred: Default::default(),
-            },
-            ctx,
-        );
+        shell.request(request(command, args, reply), ctx);
         result.try_recv().ok()
+    }
+
+    fn request(command: &str, args: Value, reply: Reply) -> Request {
+        Request {
+            command: command.into(),
+            body: args.to_string(),
+            args,
+            from: "test".into(),
+            headers: Default::default(),
+            reply,
+            close_after_reply: Default::default(),
+            dispatch: Default::default(),
+            delivery: Default::default(),
+            deferred: Default::default(),
+        }
     }
 
     #[test]
@@ -1241,7 +1241,9 @@ mod tests {
         assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-2");
 
         // A running app answers the close itself, some frames later.
-        shell.viewers["view-2"].lock().unwrap().closing = true;
+        let (reply, _answer) = tokio::sync::oneshot::channel();
+        let close = request("viewer.close", json!({}), reply);
+        shell.viewers["view-2"].lock().unwrap().request(close);
         ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
         assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-3");
         let (rc, body) = ask(

@@ -2863,7 +2863,7 @@ pub(crate) struct ProviderWindow {
     host: Host,
     requests: std::collections::VecDeque<Request>,
     pub closed: bool,
-    /// A close was passed on; the window goes once its app has answered.
+    /// A close was accepted; the window goes once its app has answered.
     pub closing: bool,
     fullscreen: Option<bool>,
     pending_session: Option<Value>,
@@ -2908,6 +2908,7 @@ impl ProviderWindow {
         if self.requests.len() >= 32 {
             let _ = request.reply.send((10, json!({"error_code":"BUSY"})));
         } else {
+            self.closing |= request.command == "viewer.close";
             self.requests.push_back(request);
         }
     }
