@@ -1724,10 +1724,7 @@ async fn production_probe_ring_and_printed_grant_command() {
         "socket": roots[1].join("run/bus.sock")});
     write(&catalogue, &redacted);
     let output = mix_cmd(&roots[0])
-        .env(
-            "PATH",
-            format!("{}:{engine_path}", fixture.root.display()),
-        )
+        .env("PATH", format!("{}:{engine_path}", fixture.root.display()))
         .args(["remote", "readiness"])
         .arg(&catalogue)
         .output()
