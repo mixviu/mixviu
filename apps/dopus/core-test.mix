@@ -83,6 +83,23 @@ $before=$p
 dptest_assert(dptest_refuses(fn()=$dp.dp_pick($p,"missing",false,false)),"missing row refuses")
 dptest_assert(deep_eq($p,$before),"refused selection leaves input state intact")
 push($checks,"tree-selection")
+$contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
+$paths=map($p.entries,fn($r)=$r.path)
+$keys=$started
+$keys.active=1
+$keys.panes[0]=$dp.dp_pick($p,$paths[1],false,false)
+for $case in [["extend-next",2,1,3],["extend-next",3,1,4],["extend-previous",2,1,3],["extend-first",0,0,2],["extend-last",len($paths)-1,1,len($paths)]]
+  $keys=$app.dp_action($keys,$contract,"selection."..$case[0],{pane:"left"})
+  $pane=$keys.panes[0]
+  dptest_assert($pane.selected==$paths[$case[1]] and $pane.anchor==$paths[1] and deep_eq($pane.selected_paths,slice($paths,$case[2],$case[3])),$case[0].." keeps the anchor and selects the visible range")
+end
+$all=$app.dp_action($keys,$contract,"selection.all",{pane:"left"})
+dptest_assert($all.active==1 and deep_eq($all.panes[0].selected_paths,$paths),"select all targets the requested pane and includes expanded rows")
+dptest_assert($all.panes[0].selected==$pane.selected and $all.panes[0].anchor==$pane.anchor,"select all keeps focus and anchor")
+for $id in ["all","extend-next","extend-previous","extend-first","extend-last"]
+  dptest_assert(deep_eq($app.dp_action($all,$contract,"selection."..$id,{}),$all),$id.." leaves the empty active pane alone")
+end
+push($checks,"keyboard-selection-actions")
 $first=$base.."/left/first.txt";$second=$base.."/left/second.txt";$inside=$base.."/left/Folder/inside.txt"
 $named=$dp.dp_select($p,["second.txt","first.txt",$first],nil,false).pane
 dptest_assert(deep_eq($named.selected_paths,[$first,$second]) and $named.selected==$second and $named.anchor==$second,"names replace in listing order with the last match focused and anchored")
