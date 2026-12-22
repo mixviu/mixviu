@@ -30,9 +30,18 @@ fn liberation_table_record<'a>(font: &'a mut [u8], tag: &[u8; 4]) -> &'a mut [u8
 }
 
 fn liberation_with_table(tag: &[u8; 4], table: Vec<u8>) -> Vec<u8> {
-    let mut font = LIBERATION.to_vec();
+    let replaced = if tag == b"GPOS" { b"GPOS" } else { b"GSUB" };
+    font_with_table(LIBERATION.to_vec(), replaced, tag, table)
+}
+
+fn font_with_table(
+    mut font: Vec<u8>,
+    replaced: &[u8; 4],
+    tag: &[u8; 4],
+    table: Vec<u8>,
+) -> Vec<u8> {
     let offset = u32::try_from(font.len()).unwrap();
-    let record = liberation_table_record(&mut font, b"GSUB");
+    let record = liberation_table_record(&mut font, replaced);
     record[..4].copy_from_slice(tag);
     record[8..12].copy_from_slice(&offset.to_be_bytes());
     record[12..16].copy_from_slice(&u32::try_from(table.len()).unwrap().to_be_bytes());
@@ -49,133 +58,131 @@ fn words(values: &[u16]) -> Vec<u8> {
     values.iter().copied().flat_map(u16::to_be_bytes).collect()
 }
 
-const MULTIPLE: &[u16] = &[1, 8, 1, 14, 1, 1, 36, 2, 36, 37]; // A → AB
-const SINGLE: &[u16] = &[1, 6, 1, 1, 1, 36]; // A → B
-const LIGATURE: &[u16] = &[1, 8, 1, 14, 1, 1, 36, 1, 4, 38, 2, 37]; // AB → C
-
-fn gsub_font(
-    script: &[u8; 4],
-    feature: Option<&[u8; 4]>,
-    required: bool,
-    kind: u16,
-    subtable: &[u16],
-    variations: &[u16],
-) -> Vec<u8> {
-    let mut scripts = words(&[1]);
-    scripts.extend(script);
-    scripts.extend(words(&[8, 4, 0, 0, if required { 0 } else { 0xffff }]));
-    scripts.extend(words(if feature.is_some() { &[1, 0] } else { &[0] }));
-    let mut features = words(&[u16::from(feature.is_some())]);
-    if let Some(tag) = feature {
-        features.extend(tag);
-        features.extend(words(&[8, 0, 1, 0]));
-    }
-    let mut lookups = words(&[1, 4, kind, 0, 1, 8]);
-    lookups.extend(words(subtable));
-
-    let version = u16::from(!variations.is_empty());
-    let script_offset = 10 + version * 4;
-    let feature_offset = script_offset + u16::try_from(scripts.len()).unwrap();
-    let lookup_offset = feature_offset + u16::try_from(features.len()).unwrap();
-    let mut gsub = words(&[1, version, script_offset, feature_offset, lookup_offset]);
-    if version == 1 {
-        let offset = u32::from(lookup_offset) + u32::try_from(lookups.len()).unwrap();
-        gsub.extend(offset.to_be_bytes());
-    }
-    gsub.extend(scripts);
-    gsub.extend(features);
-    gsub.extend(lookups);
-    gsub.extend(words(variations));
+fn gsub_font(subtable: &[u16], kind: u16, feature: &[u8; 4]) -> Vec<u8> {
+    let mut gsub = words(&[1, 0, 10, 30, 44]);
+    gsub.extend(words(&[1]));
+    gsub.extend(b"DFLT");
+    gsub.extend(words(&[8, 4, 0, 0, 0xffff, 1, 0]));
+    gsub.extend(words(&[1]));
+    gsub.extend(feature);
+    gsub.extend(words(&[8, 0, 1, 0]));
+    gsub.extend(words(&[1, 4, kind, 0, 1, 8]));
+    gsub.extend(words(subtable));
     liberation_with_table(b"GSUB", gsub)
 }
 
-fn refuse_font(svg: &str, font: &[u8], cause: &str) {
+fn refuse_font(font: &[u8], cause: &str) {
     let root = tempfile::tempdir().unwrap();
-    fs::write(root.path().join("in.svg"), svg).unwrap();
+    fs::write(root.path().join("in.svg"), TEXT_SVG).unwrap();
     fs::write(root.path().join("test.ttf"), font).unwrap();
     refused(
         &root,
         &["convert", "in.svg", "out.png", "--font", "test.ttf"],
-        &[cause],
+        &[&format!("SVG font test.ttf: {cause}")],
     );
     assert!(!root.path().join("out.png").exists());
 }
 
 #[test]
-fn svg_convert_refuses_unused_multiple_substitution() {
-    let font = gsub_font(b"DFLT", None, false, 2, MULTIPLE, &[]);
-    refuse_font(
-        TEXT_SVG,
-        &font,
-        "GSUB lookup 0 (MultipleSubst) can add glyphs",
-    );
-}
-
-#[test]
-fn svg_convert_refuses_extension_multiple_substitution() {
-    let mut subtable = vec![1, 2, 0, 8];
-    subtable.extend_from_slice(MULTIPLE);
-    let font = gsub_font(b"DFLT", None, false, 7, &subtable, &[]);
-    refuse_font(
-        TEXT_SVG,
-        &font,
-        "GSUB lookup 0 (MultipleSubst) can add glyphs",
-    );
-}
-
-#[test]
-fn svg_convert_refuses_both_required_feature_regressions() {
-    // Keep the LangSys and lookup wiring from the two reported shapes.
-    // Two output glyphs suffice to exercise font admission.
-    for tag in [b"ccmp", b"zzzz"] {
-        let font = gsub_font(b"latn", Some(tag), true, 2, MULTIPLE, &[]);
+fn svg_convert_refuses_excess_font_lookups() {
+    for tag in [b"GSUB", b"GPOS"] {
+        let mut layout = words(&[1, 0, 10, 12, 14, 0, 0, 4097]);
+        layout.extend(words(&[8196; 4097]));
+        layout.extend(words(&[1, 0, 0]));
         refuse_font(
-            &TEXT_SVG.replace("Hello", "A"),
-            &font,
-            "GSUB lookup 0 (MultipleSubst) can add glyphs",
+            &liberation_with_table(tag, layout),
+            &format!("{} lookup count 4097 exceeds limit 4096", std::str::from_utf8(tag).unwrap()),
         );
     }
 }
 
 #[test]
-fn svg_convert_refuses_syriac_stch_with_and_without_a_variation() {
-    // An unconditional variation substitutes a Feature table for FeatureList
-    // index 0. Both tables inherit the stch tag.
-    let substitutions = [1, 0, 0, 1, 0, 0, 0, 16, 1, 0, 1, 0, 0, 12, 0, 1, 0];
-    for variations in [&[][..], &substitutions] {
-        let font = gsub_font(b"syrc", Some(b"stch"), false, 1, SINGLE, variations);
+fn svg_convert_refuses_excess_font_subtables() {
+    // Three lookups share the same 10,923 subtable offsets. Every lookup
+    // counts towards the total, even when its offsets alias another lookup.
+    let mut gsub = words(&[1, 0, 10, 12, 14, 0, 0, 3, 8, 8, 8, 1, 0, 10923]);
+    gsub.extend(words(&[21852; 10923]));
+    gsub.extend(words(&[1, 6, 1, 1, 1, 36]));
+    // Replace GPOS with an empty table so the GSUB total is isolated.
+    let font = font_with_table(
+        liberation_with_table(b"GSUB", gsub),
+        b"GPOS",
+        b"GPOS",
+        words(&[1, 0, 10, 12, 14, 0, 0, 0]),
+    );
+    refuse_font(&font, "font layout subtable count 32769 exceeds limit 32768");
+}
+
+#[test]
+fn svg_convert_counts_morx_towards_the_subtable_limit() {
+    let mut morx = words(&[2, 0, 0, 1, 0, 0, 6, 16, 0, 0, 0, 32768]);
+    for _ in 0..32768 {
+        morx.extend(words(&[0, 12, 0, 4, 0, 0]));
+    }
+    let mut gpos = words(&[1, 0, 10, 12, 14, 0, 0, 1, 4, 1, 0, 1, 8]);
+    gpos.extend(words(&[1, 8, 0, 0, 1, 1, 36]));
+    let font = font_with_table(
+        liberation_with_table(b"morx", morx),
+        b"GPOS",
+        b"GPOS",
+        gpos,
+    );
+    refuse_font(&font, "font layout subtable count 32769 exceeds limit 32768");
+}
+
+#[test]
+fn svg_convert_refuses_excess_font_features() {
+    let mut gsub = words(&[1, 0, 10, 14, 12, 0, 0, 4097]);
+    for _ in 0..4097 {
+        gsub.extend(b"ccmp");
+        gsub.extend(words(&[24584]));
+    }
+    gsub.extend(words(&[0, 0]));
+    let font = font_with_table(
+        liberation_with_table(b"GSUB", gsub),
+        b"GPOS",
+        b"GPOS",
+        words(&[1, 0, 10, 12, 14, 0, 0, 0]),
+    );
+    refuse_font(&font, "font layout feature count 4097 exceeds limit 4096");
+}
+
+#[test]
+fn svg_convert_refuses_excess_font_feature_variations() {
+    for tag in [b"GSUB", b"GPOS"] {
+        let mut layout = words(&[1, 1, 14, 16, 18, 0, 20, 0, 0, 0, 1, 0, 0, 257]);
+        layout.extend(words(&[0; 4 * 257]));
         refuse_font(
-            &TEXT_SVG.replace("Hello", "\u{0702}"),
-            &font,
-            "GSUB feature stch can add glyphs",
+            &liberation_with_table(tag, layout),
+            "font layout FeatureVariations record count 257 exceeds limit 256",
         );
     }
 }
 
 #[test]
-fn svg_convert_refuses_morx_insertion() {
-    let table = words(&[
-        2, 0, 0, 1, // morx version and chain count
-        0, 1, 0, 76, 0, 0, 0, 1, // chain flags, length, features and subtables
-        0, 60, 0, 5, 0, 1, // Insertion subtable
-        0, 5, 0, 20, 0, 28, 0, 38, 0, 46, // state table and insertion offsets
-        8, 36, 1, 4, // lookup maps A to class 4
-        0, 0, 0, 0, 0, // state array maps all classes to entry 0
-        0, 0, 0xffff, 0xffff, // entry 0 has no action
-        37,     // insertion glyph
-    ]);
-    let font = liberation_with_table(b"morx", table);
-    refuse_font(
-        TEXT_SVG,
-        &font,
-        "morx chain 0 subtable 0 (Insertion) can add glyphs",
-    );
+fn svg_convert_bounds_ccmp_multiple_substitution() {
+    let root = tempfile::tempdir().unwrap();
+    let mut subtable = vec![1, 8, 1, 14, 1, 1, 36, 64];
+    subtable.extend([36; 64]);
+    let font = gsub_font(&subtable, 2, b"ccmp");
+    fs::write(root.path().join("test.ttf"), font).unwrap();
+    let args = ["convert", "in.svg", "out.png", "--font", "test.ttf"];
+
+    let start = std::time::Instant::now();
+    fs::write(root.path().join("in.svg"), TEXT_SVG.replace("Hello", &"A".repeat(64))).unwrap();
+    ok(&root, &args);
+    assert_lettering(&root, "out.png");
+
+    fs::write(root.path().join("in.svg"), TEXT_SVG.replace("Hello", &"A".repeat(65))).unwrap();
+    refused(&root, &args, &["SVG glyph limit exceeded (shaped text)"]);
+    assert!(start.elapsed() < std::time::Duration::from_secs(30));
 }
 
 #[test]
 fn svg_convert_admits_ligature_only_gsub() {
     let root = tempfile::tempdir().unwrap();
-    let font = gsub_font(b"DFLT", Some(b"liga"), false, 4, LIGATURE, &[]);
+    let ligature = [1, 8, 1, 14, 1, 1, 36, 1, 4, 38, 2, 37]; // AB → C
+    let font = gsub_font(&ligature, 4, b"liga");
     fs::write(root.path().join("in.svg"), TEXT_SVG.replace("Hello", "AB")).unwrap();
     fs::write(root.path().join("test.ttf"), font).unwrap();
     ok(
@@ -183,31 +190,6 @@ fn svg_convert_admits_ligature_only_gsub() {
         &["convert", "in.svg", "out.png", "--font", "test.ttf"],
     );
     assert_lettering(&root, "out.png");
-}
-
-#[test]
-fn svg_convert_refuses_malformed_gsub_variations() {
-    // One FeatureVariations record with an out-of-bounds substitution offset.
-    let variations = [1, 0, 0, 1, 0, 0, 0xffff, 0xffff];
-    let font = gsub_font(b"DFLT", Some(b"rvrn"), false, 1, SINGLE, &variations);
-    refuse_font(TEXT_SVG, &font, "malformed GSUB FeatureVariations");
-}
-
-#[test]
-fn svg_convert_explains_font_policy_refusal() {
-    let root = tempfile::tempdir().unwrap();
-    fs::write(root.path().join("in.svg"), TEXT_SVG).unwrap();
-    let font = gsub_font(b"DFLT", Some(b"ccmp"), false, 2, MULTIPLE, &[]);
-    fs::write(root.path().join("Inter-Foo.ttf"), font).unwrap();
-    refused(
-        &root,
-        &["convert", "in.svg", "out.png", "--font", "Inter-Foo.ttf"],
-        &[
-            "SVG font Inter-Foo.ttf: GSUB lookup 0 (MultipleSubst) can add glyphs",
-            "SVG text in av needs fonts that cannot add glyphs",
-            "Use a font without complex-script expansions, such as Inter, Noto Sans or Liberation Sans",
-        ],
-    );
 }
 
 #[test]
@@ -417,8 +399,8 @@ fn svg_text_refuses_font_and_text_limits() {
 
     let args = [&convert[..], &["--font", "liberation.ttf"]].concat();
     for (body, reason) in [
-        ("<tspan/>".repeat(256), "text node limit"),
-        ("a".repeat(4097), "glyph limit"),
+        ("<tspan/>".repeat(6), "SVG text node limit exceeded (maximum 7)"),
+        ("a".repeat(4097), "SVG glyph limit exceeded (text input)"),
         ("Hi</tspan></text><style>@font-face {font-family: Other;src: local(Other)}</style><text><tspan>".into(), "SVG @font-face is refused"),
         (r"Hi</tspan></text><style>@\66 ont-face {font-family: Other;src: local(Other)}</style><text><tspan>".into(), "SVG external/CSS references are refused"),
         ("<font-face-format/>".into(), "SVG embedded fonts are refused"),

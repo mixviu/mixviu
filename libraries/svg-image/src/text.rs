@@ -16,8 +16,25 @@ use std::{
 
 pub const MAX_FONT_FILES: usize = 8;
 const MAX_FONT_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_TEXT_NODES: usize = 256;
 const MAX_GLYPHS: usize = 4096;
+// Budget each node at the full input cap. Seven nodes × max(64 × 4,096,
+// 16,384) gives 1,835,008 glyph slots. At 20 bytes each for info and position,
+// that's 70 MiB of transient native buffer contents (10 MiB per full run),
+// before Vec spare capacity and usvg's separate layout allocations.
+//
+// rustybuzz 0.20.1 sets max_len in src/hb/buffer.rs:380–381,1297–1304.
+// ensure checks both vectors before resizing (1199–1211). It covers
+// replace_glyphs, output_glyph, output_info and copy_glyph via make_room_for
+// (706–820,1215–1229), plus input addition (539–553), shifting (1232–1249)
+// and move_to (1145–1191). Arabic stch checks before copying
+// (src/hb/ot_shaper_arabic.rs:449–470,585–595), and both morx insertion
+// branches use checked buffer methods (src/hb/aat_layout_morx_table.rs:659–735).
+// max_ops = max(1,024 × input, 16,384) limits nested lookups. The OpenType
+// top-level loop does not charge it (src/hb/ot_layout.rs:240–327).
+// The public GlyphBuffer API does not signal a length refusal. Partial output
+// is accepted within the final glyph budget. The optional wasm-shaper skips
+// max_len (src/hb/shape_wasm.rs:477–513) and is disabled by the foreign gate.
+const MAX_TEXT_NODES: usize = 7;
 const MAX_FONT_FACES: u32 = 256;
 #[derive(Clone)]
 pub struct Fonts {
@@ -103,11 +120,7 @@ impl Fonts {
                 }
                 db.with_face_data(face.id, shaping::check_face)
                     .ok_or_else(|| error("could not read font face"))?
-                    .map_err(|cause| {
-                        error(&format!(
-                            "{cause}. SVG text in av needs fonts that cannot add glyphs. Use a font without complex-script expansions, such as Inter, Noto Sans or Liberation Sans."
-                        ))
-                    })?;
+                    .map_err(|cause| error(&cause))?;
             }
             files.push(file);
         }
@@ -271,7 +284,7 @@ fn validate(doc: &roxmltree::Document<'_>) -> Result<(), String> {
             }
         }
         if nodes > MAX_TEXT_NODES {
-            return Err("SVG text node limit exceeded".into());
+            return Err(format!("SVG text node limit exceeded (maximum {MAX_TEXT_NODES})"));
         }
         // Bound input to the shaper before checking its actual glyph output.
         if chars > MAX_GLYPHS {
