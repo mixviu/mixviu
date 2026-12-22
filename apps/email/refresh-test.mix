@@ -7,7 +7,7 @@ source dirname(script_path()).."/push.mix"
 $entries=[{id:"local",label:"Local",url:"https://example.test",user:"person@example.test",enabled:true}]
 $active="local";$boxes=[{id:"in",name:"Inbox",role:"inbox"},{id:"work",name:"Work",role:nil}]
 $box="";$rows=[];$offset=0;$total=0;$revision=0;$connected=true;$fixture=false
-$mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_everything=false;$mailbox=""
+$mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_everything=false;$mailbox="";$status=""
 $wire_sessions={local:{account:"a",raw:{}}}
 -- Four busy workers keep every job queued, so the test decides when each ends.
 $wire_running={w1:true,w2:true,w3:true,w4:true}
@@ -124,6 +124,27 @@ push_catchup()
 equal([$push.phase,$push.remaining],["queued",1],"a list that is not needed counts as finished")
 end_all()
 equal($push.phase,"idle","so the mailboxes alone end the catch-up")
+-- A folder list that cannot be loaded is reported until one arrives.
+fn finish_boxes($rc,$body)
+  $id=filter(keys($wire_pending),fn($k)=$wire_pending[$k].command=="email.mailboxes")[0]
+  wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:$rc,body:$body}})
+end
+$session_kept=$wire_sessions
+$wire_sessions={};wire_refresh_boxes("other");wire_refresh_boxes("local")
+equal([starts_with($status,$BOXES_STALE),contains($status,"Not connected")],[true,true],"a refused request says why")
+$wire_sessions=$session_kept;wire_refresh_boxes("local")
+finish_boxes(0,{mailboxes:map($boxes,fn($b)=merge($b,{unreadEmails:0}))})
+equal($status,"","a new folder list clears the notice")
+mark_read()
+finish_boxes(10,{error_code:"SERVER",message:"no answer"})
+equal([starts_with($status,$BOXES_STALE),contains($status,"no answer")],[true,true],"after a change, a failed request says why")
+$status="Window settings not saved"
+wire_refresh_boxes("local");finish_boxes(0,{mailboxes:map($boxes,fn($b)=merge($b,{unreadEmails:0}))})
+equal($status,"Window settings not saved","another notice stays")
+$status="";push_catchup()
+finish_boxes(10,{error_code:"SERVER",message:"no answer"})
+equal($status,"","a failed catch-up is not reported")
+end_all()
 $wire_sessions={}
 push_catchup()
 equal([$push.phase,$wire_pending],["idle",{}],"a refused catch-up ends at once")

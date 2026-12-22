@@ -92,6 +92,18 @@ fn wire_refresh_list($id,$push_epoch=nil)
   if $push_epoch!=nil then $args._push_epoch=$push_epoch end
   return wire_start("email.list",$args,nil,$purpose)
 end
+-- Ask for the folder list, and say so if it can't be asked for or doesn't come:
+-- until it does, the list on screen can still name a deleted folder.
+$BOXES_STALE="The folder list may be out of date. Refresh to load it again"
+fn wire_refresh_boxes($id)
+  $out=wire_start("email.mailboxes",{account:$id},nil,"boxes")
+  if $out.rc!=0 then wire_boxes_failed($id,$out.body.message) end
+  return $out
+end
+fn wire_boxes_failed($id,$reason)
+  global $status
+  if $id==$active then $status=$BOXES_STALE.." ("..$reason..")" end
+end
 -- Drop an unfinished "select everything" (selection.mix).
 fn wire_stop_selecting($id)
   selection_cancel($id)
@@ -147,6 +159,7 @@ fn wire_pump()
     else
       $wire_pending=delete($wire_pending,$id)
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
+      if $job.purpose=="boxes" and $job.args._push_epoch==nil then wire_boxes_failed($job.account,"Mail worker unavailable") end
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"SERVER",message:"Mail worker unavailable"}}) end
     end
   end
@@ -249,11 +262,16 @@ fn wire_apply_completed($d)
     $raw=$answer.session.raw
     $wire_views[$job.account]={state:"ready",error:nil,has_password:true,session:{account_name:$raw.accounts[$answer.session.account].name ?? "",account_id:$answer.session.account,max_size_upload:($raw.capabilities["urn:ietf:params:jmap:core"] ?? {}).maxSizeUpload},unread:($wire_views[$job.account] ?? {}).unread ?? 0}
   end
+  -- A live-update catch-up asks again by itself, so only the others are reported.
+  if $answer.rc!=0 and $job.purpose=="boxes" and $job.args._push_epoch==nil then wire_boxes_failed($job.account,$answer.body.message ?? "No reason given") end
   if $answer.rc==0 and $job.purpose!="settings" then
     $wire_data[$job.account]=$wire_data[$job.account] ?? {}
     if $answer.body.mailboxes!=nil then
       $wire_data[$job.account].boxes=$answer.body.mailboxes
-      if $job.account==$active then $boxes=$answer.body.mailboxes end
+      if $job.account==$active then
+        $boxes=$answer.body.mailboxes
+        if starts_with($status,$BOXES_STALE) then $status="" end
+      end
       $view=$wire_views[$job.account] ?? {};$view.unread=0
       for $mailbox_count in $answer.body.mailboxes $view.unread=$view.unread+$mailbox_count.unreadEmails end
       $wire_views[$job.account]=$view
@@ -339,7 +357,7 @@ fn wire_apply_completed($d)
   if $job.command=="email.print" and $answer.rc==0 then $status=if $answer.body.opened then "The print page is open in the browser: "..$answer.body.path else "No browser to print with: open "..$answer.body.path.." yourself" end end
   if $job.token!=nil then viu_reply("finish",$job.token,{rc:$answer.rc,body:$answer.body}) end
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
-    wire_start("email.mailboxes",{account:$job.account},nil,"boxes")
+    wire_refresh_boxes($job.account)
     $left=false
     if $job.command=="email.mailbox.delete" then $left=wire_leave_mailbox($job.account,$job.args.id) end
     if $job.account==$active and not $left then wire_refresh_list($job.account) end
