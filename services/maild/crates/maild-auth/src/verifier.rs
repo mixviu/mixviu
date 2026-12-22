@@ -328,7 +328,9 @@ mod tests {
                 ("_dmarc.tenant-b.example.org.".into(), record),
             ]
             .into(),
-            fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(DnsError::InvalidRecordType))),
+            fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(
+                DnsError::InvalidRecordType,
+            ))),
         };
         let raw = b"From: author@tenant-a.example.org\r\n\r\nhello\r\n";
         let parsed = AuthenticatedMessage::parse(raw).unwrap();
@@ -342,7 +344,13 @@ mod tests {
         // The former two-label alignment compared example.org on both legs.
         assert_eq!(naive_org_domain(output.domain()), naive_org_domain(sender));
         let mapped = map_dmarc(&output, "192.0.2.1".parse().unwrap(), "example.org".into());
-        assert!(matches!(mapped.outcome, DmarcOutcome::Fail { policy: DmarcPolicy::Reject, .. }));
+        assert!(matches!(
+            mapped.outcome,
+            DmarcOutcome::Fail {
+                policy: DmarcPolicy::Reject,
+                ..
+            }
+        ));
         assert!(!mapped.report_record.spf_aligned);
     }
 

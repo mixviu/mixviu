@@ -481,6 +481,55 @@ gSEAWAnp/vbc7Fjw8uOw1n6YgKEZV+CDrOhYNcO2yPuva30=\n\
     }
 
     #[tokio::test]
+    async fn offline_dmarc_dkim_alignment_passes_with_spf_temperror() {
+        use crate::mapping::map_dmarc;
+        use crate::test_dns::OfflineDns;
+        use crate::types::DmarcOutcome;
+        use mail_auth::{
+            AuthenticatedMessage, MessageAuthenticator, Parameters, SpfOutput, SpfResult,
+            TxtRecord, dkim::DomainKey, dmarc::DmarcRecord, dmarc::verify::DmarcParameters,
+            dns::TxtRecordParser,
+        };
+        use std::sync::Arc;
+
+        let signature = sign_with_config(&rsa_cfg("example.org", "2026a", true), TEST_MESSAGE)
+            .unwrap();
+        let signed = [signature.as_slice(), TEST_MESSAGE].concat();
+        let parsed = AuthenticatedMessage::parse(&signed).unwrap();
+        let dns = OfflineDns {
+            records: [
+                (
+                    "2026a._domainkey.example.org.".into(),
+                    TxtRecord::DomainKey(Arc::new(
+                        DomainKey::parse(RING_RSA_TXT.trim_end().as_bytes()).unwrap(),
+                    )),
+                ),
+                (
+                    "_dmarc.example.org.".into(),
+                    TxtRecord::Dmarc(Arc::new(
+                        DmarcRecord::parse(b"v=DMARC1; p=reject; psd=n").unwrap(),
+                    )),
+                ),
+            ]
+            .into(),
+            fallback: None,
+        };
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let signatures = auth
+            .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
+            .await;
+        let spf = SpfOutput::new("example.org".to_string()).with_result(SpfResult::TempError);
+        let params = DmarcParameters::new(&parsed, &signatures, "example.org", &spf);
+        let dmarc = auth
+            .verify_dmarc(Parameters::new(params).with_cache(&dns))
+            .await;
+        let mapped = map_dmarc(&dmarc, "192.0.2.1".parse().unwrap(), "example.org".into());
+        assert!(matches!(mapped.outcome, DmarcOutcome::Pass));
+        assert!(mapped.report_record.dkim_aligned);
+        assert!(!mapped.report_record.spf_aligned);
+    }
+
+    #[tokio::test]
     async fn arc_chain_verifies_offline_and_rejects_a_changed_body() {
         use crate::mapping::map_arc;
         use crate::test_dns::OfflineDns;

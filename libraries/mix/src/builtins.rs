@@ -31483,7 +31483,10 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
     let mut map = indexmap::IndexMap::new();
     map.insert("algorithm".into(), Value::String(algorithm.into()));
     // The returned Mix map owns its string. Wipe the keygen buffers on drop.
-    map.insert("private_pem".into(), Value::String(private_pem.as_str().to_owned()));
+    map.insert(
+        "private_pem".into(),
+        Value::String(private_pem.as_str().to_owned()),
+    );
     map.insert("public_b64".into(), Value::String(public_b64));
     map.insert("dns_txt_record".into(), Value::String(dns_txt_record));
     Ok(Some(Value::map(map)))
@@ -34840,7 +34843,8 @@ mod dkim_tests {
 
     #[test]
     fn dkim_keygen_errors_do_not_echo_private_material() {
-        let private = "-----BEGIN PRIVATE KEY-----\nprivate-key-test-marker\n-----END PRIVATE KEY-----";
+        let private =
+            "-----BEGIN PRIVATE KEY-----\nprivate-key-test-marker\n-----END PRIVATE KEY-----";
         for args in [
             vec![Value::String(private.into())],
             vec![Value::String("rsa".into()), Value::String(private.into())],

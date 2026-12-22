@@ -5305,6 +5305,7 @@ dependencies = [
  "uuid",
  "webpki-roots 1.0.12",
  "yaml-rust2",
+ "zeroize",
 ]
 
 [[package]]
@@ -5945,6 +5946,7 @@ dependencies = [
  "tokio",
  "tracing",
  "x509-parser",
+ "zeroize",
 ]
 
 [[package]]

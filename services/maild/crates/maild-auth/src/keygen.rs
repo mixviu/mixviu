@@ -377,7 +377,9 @@ pub(crate) mod tests {
     fn private_key_errors_and_debug_omit_key_material() {
         let marker = "private-key-test-marker";
         let invalid_pem = pem_encode("RSA PRIVATE KEY", marker.as_bytes());
-        let err = public_record(invalid_pem.as_bytes()).unwrap_err().to_string();
+        let err = public_record(invalid_pem.as_bytes())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("invalid PKCS1 RSA private key"));
         assert!(!err.contains(marker));
         assert!(!err.contains(&base64_encode(marker.as_bytes())));
