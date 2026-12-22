@@ -1506,7 +1506,11 @@ byAbwh4+HiZ5JISoRZpiZqy67aJNVoXmdtb/E9mi7ozzytpxMNql\n\
 
         let dir = tempfile::tempdir().expect("tempdir");
         let key_path = dir.path().join("dkim.pem");
-        let cfg = legacy_only_cfg("mail.example.org", key_path.to_string_lossy().into_owned(), "k1");
+        let cfg = legacy_only_cfg(
+            "mail.example.org",
+            key_path.to_string_lossy().into_owned(),
+            "k1",
+        );
         let msg = sample_message("alice@example.org");
 
         let txt = include_str!("../../crates/maild-auth/tests/fixtures/ring-rsa-dkim.txt");
@@ -1521,7 +1525,8 @@ byAbwh4+HiZ5JISoRZpiZqy67aJNVoXmdtb/E9mi7ozzytpxMNql\n\
             fallback: None,
         };
         let auth = MessageAuthenticator::new_cloudflare().unwrap();
-        let pkcs8_pem = include_str!("../../crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8.pem.txt");
+        let pkcs8_pem =
+            include_str!("../../crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8.pem.txt");
         for pem in [RSA_TEST_PEM, pkcs8_pem] {
             std::fs::write(&key_path, pem).unwrap();
             let signed = dkim_sign(&cfg, &msg).await.expect("legacy signs");
