@@ -2640,11 +2640,15 @@ impl SceneView {
         } else if response.dragged()
             && let Some(pointer) = response.interact_pointer_pos()
         {
-            let offset = if horizontal {
-                pointer.x - area.left()
-            } else {
-                pointer.y - area.top()
-            };
+            let along = |pos: egui::Pos2| if horizontal { pos.x } else { pos.y };
+            // Keep the pressed point of the divider under the pointer.
+            if response.drag_started() {
+                let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+                let held = along(press) - along(grip.min);
+                ui.data_mut(|data| data.insert_temp(response.id, held));
+            }
+            let held = ui.data(|data| data.get_temp::<f32>(response.id));
+            let offset = along(pointer) - held.unwrap_or_default() - along(area.min);
             self.layout_change(
                 node,
                 key,
