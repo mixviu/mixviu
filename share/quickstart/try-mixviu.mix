@@ -892,6 +892,39 @@ fn guest_session_dirs($vt)
   ]
 end
 
+-- Hand a finished item over in one step: a run that stops part-way leaves only
+-- a temporary name, which the next run clears.
+fn place_owned($temp,$path,$uid,$gid,$make)
+  if exists($temp,{follow_symlinks:false}) then
+    if stat($temp,{follow_symlinks:false}).is_dir then remove_dir($temp) else remove($temp) end
+  end
+  $make($temp)
+  chown($temp,$uid,$gid)
+  rename($temp,$path)
+end
+
+-- A new home gets the usual folders once. English names: dopus Places and the
+-- file chooser look for these. A user-dirs.dirs or a linked .config means the
+-- home is arranged. The caller has already made the home and its .config.
+fn create_home_folders($root,$uid,$gid)
+  $home = guest_path($root,$GUEST_HOME)
+  $config = $home .. "/.config"
+  if stat($config,{follow_symlinks:false}).is_symlink or exists($config .. "/user-dirs.dirs",{follow_symlinks:false}) then return nil end
+  $text = "# Written once by the MixViu installer; edit freely.\n"
+  for $row in [["DOCUMENTS","Documents"],["DOWNLOAD","Downloads"],["MUSIC","Music"],["PICTURES","Pictures"],["VIDEOS","Videos"]]
+    $text = $text .. "XDG_" .. $row[0] .. "_DIR=\"$HOME/" .. $row[1] .. "\"\n"
+    $path = $home .. "/" .. $row[1]
+    if exists($path,{follow_symlinks:false}) then continue end
+    place_owned($home .. "/.mixviu-new",$path,$uid,$gid,fn($temp)=make_private_dir($temp))
+  end
+  place_owned($config .. "/.user-dirs.new",$config .. "/user-dirs.dirs",$uid,$gid,fn($temp)=write_atomic($temp,$text,{mode:0o600}))
+end
+fn make_private_dir($path)
+  mkdir($path,{parents:false})
+  chmod($path,0o700)
+  return nil
+end
+
 fn prepare_session_dirs($root,$vt,$uid,$gid)
   for $row in guest_session_dirs($vt)
     $path = guest_path($root,$row.path)
@@ -902,6 +935,8 @@ fn prepare_session_dirs($root,$vt,$uid,$gid)
   end
   $preferences = guest_path($root,$GUEST_HOME .. "/.config/mix/preferences.json",false)
   if not exists($preferences,{follow_symlinks:false}) then
+    -- No preferences yet means a new home; written last, so a retry finishes it.
+    create_home_folders($root,$uid,$gid)
     write_atomic($preferences,json_encode({scene_host:true,scene_service:"shell",workspaces_count:4,cursor_sensitivity:1}),{mode:0o600})
   end
   if stat($preferences,{follow_symlinks:false}).is_file then
@@ -1329,6 +1364,49 @@ fn test_guest_resume($base,$catalogue)
   if stat($p.root .. "/state").uid != $owner then raise("TEST","guest-absolute state link did not resolve inside the guest") end
   $prefs = $p.root .. $GUEST_HOME .. "/.config/mix/preferences.json"
   if stat($prefs).uid != $owner or not json_parse(read_file($prefs)).scene_host then raise("TEST","guest preferences did not enable the desk scene host") end
+  $home = $p.root .. $GUEST_HOME
+  $user_dirs = $home .. "/.config/user-dirs.dirs"
+  $folders = [["DOCUMENTS","Documents"],["DOWNLOAD","Downloads"],["MUSIC","Music"],["PICTURES","Pictures"],["VIDEOS","Videos"]]
+  for $row in $folders
+    $st = stat($home .. "/" .. $row[1])
+    if not $st.is_dir or $st.uid != $owner or $st.gid != $group or $st.perm != 0o700 then raise("TEST","incorrect home folder: " .. $row[1]) end
+    if not contains(lines(read_file($user_dirs)),"XDG_" .. $row[0] .. "_DIR=\"$HOME/" .. $row[1] .. "\"") then raise("TEST","user-dirs.dirs omits " .. $row[1]) end
+  end
+  $st = stat($user_dirs)
+  if $st.uid != $owner or $st.gid != $group or $st.perm != 0o600 then raise("TEST","incorrect user-dirs.dirs ownership or mode") end
+  -- A later run, such as an upgrade, leaves the home as its user arranged it.
+  remove_dir($home .. "/Music")
+  write_file($user_dirs,"mine\n")
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if exists($home .. "/Music") or read_file($user_dirs) != "mine\n" then raise("TEST","a later run changed the user's folders") end
+  -- Preferences without user-dirs.dirs is an existing home: nothing is added.
+  remove($user_dirs)
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if exists($home .. "/Music") or exists($user_dirs) then raise("TEST","folders were added to an existing home") end
+  -- A home already arranged through user-dirs.dirs is left alone too.
+  write_file($user_dirs,"mine\n")
+  remove($prefs)
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if exists($home .. "/Music") or read_file($user_dirs) != "mine\n" or not exists($prefs) then raise("TEST","an arranged home was changed") end
+  -- So is one whose .config is a link.
+  remove($user_dirs);remove($prefs)
+  rename($home .. "/.config",$home .. "/config-kept")
+  symlink("config-kept",$home .. "/.config")
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if exists($home .. "/Music") or exists($user_dirs) then raise("TEST","a home with a linked .config was changed") end
+  remove($home .. "/.config")
+  rename($home .. "/config-kept",$home .. "/.config")
+  -- Taken names are kept, no link is followed, and leftovers of a stopped run go.
+  remove($prefs);remove_dir($home .. "/Videos");remove_dir($home .. "/Pictures")
+  symlink("/state/absent",$home .. "/Videos")
+  write_file($home .. "/Pictures","mine\n")
+  mkdir($home .. "/.mixviu-new",{parents:false})
+  symlink("/state/absent",$home .. "/.config/.user-dirs.new")
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if read_link($home .. "/Videos") != "/state/absent" or read_file($home .. "/Pictures") != "mine\n" then raise("TEST","an existing name was replaced") end
+  if exists($p.root .. "/state/absent",{follow_symlinks:false}) then raise("TEST","a home link was followed") end
+  if stat($home .. "/Music").perm != 0o700 or not stat($user_dirs,{follow_symlinks:false}).is_file then raise("TEST","a stopped run was not finished") end
+  if exists($home .. "/.mixviu-new",{follow_symlinks:false}) or exists($home .. "/.config/.user-dirs.new",{follow_symlinks:false}) then raise("TEST","a temporary name was left behind") end
   print("Desktop session parity, state ownership and XWayland policy tests PASS")
 
   -- Give the host and guest distinct files at the same absolute target.
