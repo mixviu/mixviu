@@ -345,7 +345,11 @@ async fn verified_v2_delivery_is_metadata_and_local_forged_headers_are_stripped(
         }
 
         let headers = std::collections::BTreeMap::from([("name".into(), "probe.local".into())]);
-        let (rc, _, _) = service.client().call_with_headers_raw("noded", "topic.subscribe", &headers, "").await.unwrap();
+        let (rc, _, _) = service
+            .client()
+            .call_with_headers_raw("noded", "topic.subscribe", &headers, "")
+            .await
+            .unwrap();
         assert_eq!(rc, 0);
         for id in ["publish-first", "publish-second"] {
             let publish = request("noded", "topic.publish", id)
@@ -376,9 +380,12 @@ fn assert_local_routing_identity(delivery: &bus::native_client::VerifiedCommand)
     let command = delivery.command();
     assert_eq!(command.header("broker_origin"), Some("local"));
     for name in ["Broker_Origin", "broker_peer", "broker_service"] {
-        assert!(!command.headers.keys().any(|key| {
-            key != "broker_origin" && key.eq_ignore_ascii_case(name)
-        }));
+        assert!(
+            !command
+                .headers
+                .keys()
+                .any(|key| { key != "broker_origin" && key.eq_ignore_ascii_case(name) })
+        );
     }
 }
 
@@ -394,20 +401,28 @@ async fn pre_2c_origin_delivers_without_identity_to_enforcing_receiver() {
             assert_eq!(delivery.command().header("broker_peer"), Some("alpha"));
             assert_eq!(delivery.command().command, "echo.pre-2c");
             assert_eq!(delivery.caller(), Caller::Anonymous);
-            service.client().send_raw(
-                &BusMessage::new()
-                    .with_header("type", "response")
-                    .with_header("id", delivery.command().id.as_deref().unwrap())
-                    .with_header("rc", "0")
-                    .with_body(r#"{"legacy":true}"#),
-            ).await.unwrap();
+            service
+                .client()
+                .send_raw(
+                    &BusMessage::new()
+                        .with_header("type", "response")
+                        .with_header("id", delivery.command().id.as_deref().unwrap())
+                        .with_header("rc", "0")
+                        .with_body(r#"{"legacy":true}"#),
+                )
+                .await
+                .unwrap();
         };
         let (reply, ()) = tokio::join!(
-            origin.client().call("echo.beta.bus", "echo.pre-2c", json!({})),
+            origin
+                .client()
+                .call("echo.beta.bus", "echo.pre-2c", json!({})),
             receive,
         );
         assert_eq!(reply.unwrap(), json!({"legacy":true}));
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1235,8 +1250,13 @@ async fn production_mesh(
     identity: bool,
 ) {
     tokio::time::timeout(Duration::from_secs(30), async {
-        let (mut fixture, roots, urls) =
-            spawn_mesh(dialler_epoch, listener_epoch, frame_policy, [identity; 2], false);
+        let (mut fixture, roots, urls) = spawn_mesh(
+            dialler_epoch,
+            listener_epoch,
+            frame_policy,
+            [identity; 2],
+            false,
+        );
         let first = connect(&roots[0], "caller-one", &urls[0], &mut fixture.children[0]).await;
         let second = connect(&roots[0], "caller-two", &urls[0], &mut fixture.children[0]).await;
         let service = connect(&roots[1], "echo", &urls[1], &mut fixture.children[1]).await;

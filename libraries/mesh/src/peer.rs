@@ -654,7 +654,8 @@ impl MeshPeers {
 
     /// Enable verdict diagnostics at startup when remote identity is enabled.
     pub fn set_count_malformed_verdicts(&self, enabled: bool) {
-        self.count_malformed_verdicts.store(enabled, Ordering::Relaxed);
+        self.count_malformed_verdicts
+            .store(enabled, Ordering::Relaxed);
     }
 
     pub fn malformed_verdict_total(&self) -> u64 {
@@ -3153,38 +3154,66 @@ mod tests {
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-            socket.send(tungstenite::Message::Ping(Vec::new().into())).await.unwrap();
+            socket
+                .send(tungstenite::Message::Ping(Vec::new().into()))
+                .await
+                .unwrap();
             next_bus_frame(&mut socket).await;
             for kind in ["event", "response"] {
-                let message = forged(BusMessage::new()
-                    .with_header("type", kind)
-                    .with_header("id", "unsolicited")
-                    .with_header("command", "probe.changed"));
-                socket.send(tungstenite::Message::Text(message.to_wire().into())).await.unwrap();
+                let message = forged(
+                    BusMessage::new()
+                        .with_header("type", kind)
+                        .with_header("id", "unsolicited")
+                        .with_header("command", "probe.changed"),
+                );
+                socket
+                    .send(tungstenite::Message::Text(message.to_wire().into()))
+                    .await
+                    .unwrap();
             }
             for _ in 0..2 {
                 let request = next_bus_frame(&mut socket).await;
-                let reply = forged(BusMessage::new()
-                    .with_header("type", "response")
-                    .with_header("id", request.get("id").unwrap())
-                    .with_header("rc", "0"));
-                socket.send(tungstenite::Message::Text(reply.to_wire().into())).await.unwrap();
+                let reply = forged(
+                    BusMessage::new()
+                        .with_header("type", "response")
+                        .with_header("id", request.get("id").unwrap())
+                        .with_header("rc", "0"),
+                );
+                socket
+                    .send(tungstenite::Message::Text(reply.to_wire().into()))
+                    .await
+                    .unwrap();
             }
         });
         mesh.ensure_connected(&beta).await.unwrap();
         for kind in ["event", "response"] {
             let inbound = tokio::time::timeout(Duration::from_secs(2), incoming.recv())
-                .await.unwrap().unwrap();
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(inbound.message.message_type(), Some(kind));
             assert_eq!(inbound.message.get("id"), Some("unsolicited"));
-            for name in ["broker_principal", "broker_account", "broker_remote_verdict"] {
-                assert!(!inbound.message.headers.keys().any(|key| key.eq_ignore_ascii_case(name)));
+            for name in [
+                "broker_principal",
+                "broker_account",
+                "broker_remote_verdict",
+            ] {
+                assert!(
+                    !inbound
+                        .message
+                        .headers
+                        .keys()
+                        .any(|key| key.eq_ignore_ascii_case(name))
+                );
             }
         }
         let request = BusMessage::new().with_header("command", "probe.echo");
         for count in [false, true] {
             mesh.set_count_malformed_verdicts(count);
-            assert_eq!(mesh.call(beta.clone(), request.clone()).await.unwrap().rc(), Some(0));
+            assert_eq!(
+                mesh.call(beta.clone(), request.clone()).await.unwrap().rc(),
+                Some(0)
+            );
             assert_eq!(mesh.malformed_verdict_total(), u64::from(count));
         }
         server.await.unwrap();

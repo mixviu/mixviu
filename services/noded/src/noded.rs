@@ -7433,7 +7433,9 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn refusal_totals_are_live_in_info() {
         let state = mesh_delivery_test_state().await;
-        let before = super::refusal_totals(&state.mesh)["frame_refusals"].as_u64().unwrap();
+        let before = super::refusal_totals(&state.mesh)["frame_refusals"]
+            .as_u64()
+            .unwrap();
         super::frame_refused(
             "test-info",
             "info-peer",
