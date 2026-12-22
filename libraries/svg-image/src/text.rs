@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::shaping::{self, GrowthError};
 use resvg::usvg::{self, roxmltree};
 use std::{
     collections::{BTreeSet, HashSet},
@@ -108,13 +109,19 @@ impl Fonts {
                     return Err(error("font face has no family records"));
                 }
                 let face_growth = db
-                    .with_face_data(face.id, super::shaping::growth)
-                    .ok_or("could not read font face")
+                    .with_face_data(face.id, shaping::growth)
+                    .ok_or(GrowthError::Font("could not read font face"))
                     .and_then(|growth| growth)
                     .map_err(|cause| {
-                        error(&format!(
-                            "glyph expansion cannot be bounded: {cause}. Use a static instance of the same family, for example --font Inter-SemiBold.ttf for Inter."
-                        ))
+                        let detail = match cause {
+                            GrowthError::Font(cause) => {
+                                format!("glyph expansion cannot be bounded: {cause}")
+                            }
+                            GrowthError::Variation(cause) => format!(
+                                "glyph expansion cannot be bounded: {cause}. Use a static instance of the same family, for example --font Inter-SemiBold.ttf for Inter."
+                            ),
+                        };
+                        error(&detail)
                     })?;
                 growth = growth.max(face_growth);
             }

@@ -13,6 +13,7 @@ const TEXT_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='96' heigh
 </svg>";
 const LIBERATION: &[u8] = include_bytes!("../../../share/fonts/LiberationSans-Regular.ttf");
 const NOTO: &[u8] = include_bytes!("../../../share/fonts/NotoSans-Regular.ttf");
+const INTER: &[u8] = include_bytes!("../../../libraries/toolkit/assets/fonts/Inter-SemiBold.ttf");
 
 fn text_inputs(root: &tempfile::TempDir) {
     fs::write(root.path().join("in.svg"), TEXT_SVG).unwrap();
@@ -285,12 +286,14 @@ fn svg_convert_suggests_the_loaded_family_name() {
 }
 
 #[test]
-fn svg_convert_shapes_long_text_with_noto_and_liberation() {
+fn svg_convert_shapes_long_text_with_noto_liberation_and_inter() {
     let root = tempfile::tempdir().unwrap();
     text_inputs(&root);
+    fs::write(root.path().join("inter.ttf"), INTER).unwrap();
     for (font, family) in [
         ("noto.ttf", "Noto Sans"),
         ("liberation.ttf", "Liberation Sans"),
+        ("inter.ttf", "Inter"),
     ] {
         fs::write(
             root.path().join("in.svg"),
