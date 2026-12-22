@@ -615,11 +615,13 @@ pub fn refuse_bash_keywords_in(
         }
         let head = head_word(piece);
         if let Some((kw, equivalent)) = BASH_KEYWORDS.iter().find(|(k, _)| *k == head) {
-            // A failed Mix parse can reach shell dispatch when the source has a
-            // semicolon. A Mix-only statement head makes the parse error more
-            // useful than blaming a later keyword common to both languages.
+            // A Mix-only statement head favours the parse error. A bash block
+            // word anywhere in the list keeps the hint for rewriting the block.
             if let Some(source) = source
                 && items.iter().any(|(_, piece)| has_mix_statement_head(piece))
+                && !items.iter().any(|(_, piece)| {
+                    matches!(piece.split_whitespace().next(), Some("fi" | "done" | "esac" | "do"))
+                })
                 && let Err(error) = crate::shell::probe_parse_mix_result(source)
             {
                 return Err(error.to_string());
@@ -2445,10 +2447,20 @@ mod refusal_tests {
     }
 
     #[test]
-    fn a_mix_assignment_with_a_bash_if_reports_the_condition_error() {
+    fn a_mix_assignment_with_a_bash_if_keeps_the_bash_hint() {
         assert_eq!(
             command_refusal("$x = 1\nif [ -f x ]; then echo y; fi"),
-            "Parse error at line 2:9: expected RBracket, got String(\"x\")"
+            "line 2: `if` is bash, not Mix — write `if EXPR then … end`. \
+             The whole command list was refused; write the Mix form instead."
+        );
+    }
+
+    #[test]
+    fn a_mix_assignment_with_a_bash_for_keeps_the_bash_hint() {
+        assert_eq!(
+            command_refusal("$x = 1\nfor i in a b; do echo $i; done"),
+            "line 2: `for` is bash, not Mix — write `for $i = 1 to N … end`. \
+             The whole command list was refused; write the Mix form instead."
         );
     }
 }
