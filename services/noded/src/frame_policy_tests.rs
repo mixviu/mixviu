@@ -764,7 +764,7 @@ async fn dialled_request_goes_through_remote_policy_before_delivery() {
 }
 
 #[tokio::test]
-async fn dialled_mesh_replies_strip_forged_identity_count_bad_verdicts_and_check_source() {
+async fn unadvertised_mesh_replies_strip_identity_and_check_source() {
     for mode in [AdmissionMode::Observe, AdmissionMode::Enforce] {
         for from in ["noded", "hostd.gamma.bus", "hostd.beta.bus"] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -866,7 +866,7 @@ async fn dialled_mesh_replies_strip_forged_identity_count_bad_verdicts_and_check
                 assert_eq!(reply.get("request_id"), Some("correlation-probe"));
                 assert_identity_headers_absent(&reply);
             }
-            assert_eq!(mesh.malformed_verdict_total(), 1);
+            assert_eq!(mesh.malformed_verdict_total(), 0);
             let _ = stop.send(());
             server.await.unwrap();
             local.abort();

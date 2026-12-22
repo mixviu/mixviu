@@ -171,6 +171,7 @@ async fn tls_brokers_with_policy(
         ));
         state.mesh.set_tls(tls.clone()).await;
         state.mesh.set_frame_enforce(true).await;
+        state.mesh.set_advertise_delivery_identity(policy.is_some()).await;
         super::reconcile_transport_authority(&state.mesh, &authority).await;
         state.authority.store(Arc::new(authority));
         state.tls = Some(tls.clone());
