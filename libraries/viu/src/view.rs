@@ -2497,7 +2497,7 @@ impl SceneView {
             egui::CentralPanel::default()
                 .frame(frame(focus))
                 .show(ui, |ui| {
-                    self.node(
+                    self.pane(
                         ui,
                         children[if focus == "left" {
                             0
@@ -2508,7 +2508,7 @@ impl SceneView {
                         }],
                         nodes,
                         route,
-                        depth + 1,
+                        depth,
                         events,
                     );
                 });
@@ -2534,7 +2534,7 @@ impl SceneView {
             left_panel = left_panel.size_range(width * low..=width * high);
         }
         let left = left_panel.show(ui, |ui| {
-            self.node(ui, children[0], nodes, route, depth + 1, events)
+            self.pane(ui, children[0], nodes, route, depth, events)
         });
         let left_fraction = left.response.rect.width() / width.max(1.0);
         let mut right_fraction = num(node, "right_fraction").unwrap_or(0.42);
@@ -2559,14 +2559,14 @@ impl SceneView {
                 right_panel = right_panel.size_range(remaining * low..=remaining * high);
             }
             let right = right_panel.show(ui, |ui| {
-                self.node(ui, children[2], nodes, route, depth + 1, events)
+                self.pane(ui, children[2], nodes, route, depth, events)
             });
             right_fraction = right.response.rect.width() / remaining.max(1.0);
         }
         egui::CentralPanel::default()
             .frame(center_frame)
             .show(ui, |ui| {
-                self.node(ui, children[1], nodes, route, depth + 1, events)
+                self.pane(ui, children[1], nodes, route, depth, events)
             });
         if !narrow {
             let moved = (left_fraction - num(node, "left_fraction").unwrap_or(0.18)).abs() > 0.005
@@ -2584,6 +2584,25 @@ impl SceneView {
                 events,
             );
         }
+    }
+
+    /// One of `panes`. A panel adds a gap below itself; at the end of a pane it
+    /// would push the pane's outline past the bottom, so it is not counted.
+    fn pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        child: &str,
+        nodes: &BTreeMap<String, Node>,
+        route: Option<(&str, &Node, &Value)>,
+        depth: usize,
+        events: &mut Vec<Event>,
+    ) {
+        let area = ui.available_rect_before_wrap();
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        self.node(&mut inner, child, nodes, route, depth + 1, events);
+        let mut used = inner.min_rect();
+        used.max.y = used.max.y.min(area.max.y);
+        ui.advance_cursor_after_rect(used);
     }
 
     #[expect(
