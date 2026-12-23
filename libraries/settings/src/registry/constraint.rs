@@ -42,7 +42,7 @@ pub const CONSTRAINTS: &[Constraint] = &[
     },
     Constraint {
         id: "C3",
-        text: "wallpaper.slideshow.enabled requires wallpaper.slideshow.folder",
+        text: "wallpaper.slideshow.enabled requires the selected wallpaper.slideshow.source to be non-empty",
         check: Some(slideshow),
         write_only: false,
     },
@@ -143,11 +143,24 @@ fn slideshow(values: &Values) -> Vec<Diagnostic> {
     let folder = values
         .get("wallpaper.slideshow.folder")
         .is_some_and(|v| !v.is_null());
-    if flag(values, "wallpaper.slideshow.enabled") && !folder {
+    let images = values
+        .get("wallpaper.slideshow.images")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty());
+    let uses_items = values
+        .get("wallpaper.slideshow.source")
+        .and_then(Value::as_str)
+        == Some("items");
+    let ready = if uses_items { images } else { folder };
+    if flag(values, "wallpaper.slideshow.enabled") && !ready {
         vec![refuse(
             "C3",
             "wallpaper.slideshow.enabled",
-            "a slideshow needs wallpaper.slideshow.folder",
+            if uses_items {
+                "item slideshow needs a non-empty wallpaper.slideshow.images list"
+            } else {
+                "folder slideshow needs wallpaper.slideshow.folder"
+            },
         )]
     } else {
         Vec::new()

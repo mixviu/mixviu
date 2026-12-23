@@ -301,7 +301,7 @@ window contract.
 
 Gold app commands: `dopus.ping`, `dopus.describe`, `dopus.info`,
 `dopus.state`, `dopus.dialog`, `dopus.execute`, `dopus.actions`,
-`dopus.theme.set`, `dopus.open`, `dopus.show`, `dopus.quit`, plus `HELP`
+`dopus.theme.set`, `dopus.open`, `dopus.select`, `dopus.show`, `dopus.quit`, plus `HELP`
 and `app.describe`. Add the full toolkit drive/window/capture/menu surface,
 debug/debug.set/debug.recent, all twelve macro commands and the executed,
 titlebar and macro completion topics. The chooser service has its own
@@ -313,6 +313,13 @@ at most two paths without a target, and requires exactly one with a pane
 target. Describe/HELP/activation, complete action replies, topic delivery,
 launch and shutdown still need matched native acceptance. No catalogue-only
 claim counts as Bus parity.
+
+`dopus.select` works headlessly. Supply one of `names` or `glob` and
+optionally `pane` and `extend`. Names and globs match displayed names in
+the pane's folder. Absolute paths can also select visible rows inside
+expanded folders. Globs are case-sensitive, allow up to 256 characters,
+and treat only `*` and `?` as wildcards. A missing name or a glob with no
+matches returns `NOT_FOUND` with a hint and preserves the selection.
 
 ## Scan work budget
 

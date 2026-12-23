@@ -153,8 +153,26 @@ fn guard_injection(cmd: &IncomingCommand, apply: impl FnOnce() -> (u8, String)) 
     // in services/noded/src/noded.rs.
     match cmd.header("broker_origin") {
         Some("local") => apply(),
-        _ => error("input injection requires a local broker-stamped caller (broker_origin local)"),
+        _ => injection_refusal(&cmd.command),
     }
+}
+
+/// The refusal for a mesh or unstamped injection, with a `hint` (helpful
+/// refusals): `command` is the compositor's matching `comp.input.*` command,
+/// which drives that desk instead; `reason` also names the other route, the
+/// same command sent from a Bus client on the desk itself.
+fn injection_refusal(command: &str) -> (u8, String) {
+    (
+        10,
+        json!({
+            "error": "input injection requires a local broker-stamped caller (broker_origin local)",
+            "hint": {
+                "reason": format!("key and pointer injection is local-only: the broker stamps the origin from the connection, so a mesh or unstamped caller cannot inject through inputd. Send `comp.{command}` to that desk's compositor, or send `{command}` from a Bus client on the desk itself"),
+                "command": format!("comp.{command}"),
+            },
+        })
+        .to_string(),
+    )
 }
 
 fn devices(store: &Store) -> (u8, String) {
@@ -510,6 +528,13 @@ mod tests {
                 );
                 assert_eq!(rc, 10, "{name} {origin:?}: {reply}");
                 assert!(reply.contains("broker_origin local"));
+                let parsed: serde_json::Value = serde_json::from_str(&reply).unwrap();
+                let hint = &parsed["hint"]["command"];
+                assert!(
+                    hint.as_str() == Some(format!("comp.{name}").as_str()),
+                    "{name} {origin:?}: refusal hint names the command and comp.input.*: {reply}"
+                );
+                assert!(parsed["hint"]["reason"].is_string(), "{reply}");
                 assert_eq!(
                     reader.read(&mut [0; 24]).unwrap_err().kind(),
                     std::io::ErrorKind::WouldBlock

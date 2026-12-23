@@ -53,7 +53,7 @@ end
 fn edited($s,$op,$params)
   $history=if $op=="undo" or $op=="redo" then $s.document[$op] else 1 end
   $body=$params ?? {}
-  if $op=="annotate" then $body={shape:$params}
+  if $op=="annotate" then $params=$core.anchored($params,$s.document.original_width,$s.document.original_height);$body={shape:$params}
   elif $op=="move" then $state.check_fields($body,["id","dx","dy"])
   elif $op=="delete" then $state.check_fields($body,["id"])
   elif $op=="crop" then $state.check_fields($body,["crop"])

@@ -5,6 +5,7 @@
 $text_pane=require("../../libraries/viu/mix/text-pane.mix")
 $pane=$text_pane.profile()
 $mode=require("../../libraries/viu/mix/app-mode.mix")
+$session=require("session.mix")
 fn current($s)
   if len($s.tabs)==0 then raise("EMPTY","Open a document first") end
   return $s.tabs[$s.active]
@@ -39,6 +40,12 @@ fn select_tab($s,$index)
   end
   return $s
 end
+fn focus_document($s,$document)
+  for $i=0 to len($s.tabs)-1
+    if $s.tabs[$i].document==$document then $s.active=$i;break end
+  end
+  return $s
+end
 fn opened_tab($s,$t)
   if $t.path!=nil and $t.language=="markdown" then
     $s.previews[$t.document]="preview"
@@ -47,23 +54,75 @@ fn opened_tab($s,$t)
   $focus=$t.document
   $restore_in_background=$s.restore[$t.document]!=nil and ($s.launch_focus!=nil or $s.restore_selection!=nil)
   $launch_in_background=$s.restore_selection!=nil and $s.restore_selection[$t.document]
-  if ($restore_in_background or $launch_in_background) and $s.launch_focus!=$t.document and len($s.tabs)>0 then
+  if ($restore_in_background or $launch_in_background or $t.document==$s.placeholder) and $s.launch_focus!=$t.document and len($s.tabs)>0 then
     $focus=current($s).document
   end
   if $launch_in_background then $s.restore_selection=delete($s.restore_selection,$t.document) end
   $s.tabs=sort_by(concat($s.tabs,[$t]),fn($tab)=to_number($tab.document))
-  for $i=0 to len($s.tabs)-1
-    if $s.tabs[$i].document==$focus then $s.active=$i;break end
-  end
-  return $s
+  $s.startup_done=true
+  return focus_document($s,$focus)
 end
-fn closed_tab($s,$document)
+fn closed_tab($s,$document,$keep_focus=false)
+  $focus=if $keep_focus then current($s).document else nil end
   $s.tabs=filter($s.tabs,fn($t)=$t.document!=$document);$s.active=0
   $s.previews=delete($s.previews ?? {},$document)
   $s.tab_modes=delete($s.tab_modes ?? {},$document)
   $s.preview_requested=delete($s.preview_requested ?? {},$document)
   $s.restore=delete($s.restore,$document)
   if $s.launch_focus==$document then $s.launch_focus=nil end
+  if $s.placeholder==$document then $s.placeholder=nil end
+  return if $keep_focus then focus_document($s,$focus) else $s end
+end
+fn startup_drained($s)
+  return $s.session_loaded and len(keys($s.restore))==0 and not any(concat($s.queue,values($s.running)),fn($j)=contains(["session-load","open"],$j.kind))
+end
+fn startup_placeholder($s)
+  if $s.startup_done or $s.exit_after_save or not startup_drained($s) then return $s end
+  $s.startup_done=true
+  if len($s.tabs)>0 or len($s.launch.paths ?? [])>0 then return $s end
+  -- Tab 0 is reserved for the startup scratch, keeping normal IDs from 1.
+  $s.placeholder="0"
+  return queue_job($s,"open",{document:$s.placeholder,args:{text:"",language:"text"},placeholder:true})
+end
+fn close_placeholder($s)
+  if $s.placeholder==nil or not any($s.tabs,fn($t)=$t.document==$s.placeholder) then return $s end
+  $s.replace_placeholder=false
+  $t=viu_document("state",$s.placeholder,{})
+  if not $session.pristine($t) then $s.placeholder=nil;return $s end
+  if any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="close" and $j.payload.document==$s.placeholder) then return $s end
+  return queue_job($s,"close",{document:$t.document,buffer:$t.buffer,force:false,placeholder:true})
+end
+fn reopen_late_text($s,$document)
+  -- A key can land after the close job's last look at the placeholder. editd
+  -- has already dropped that buffer, so its text moves to a new untitled tab.
+  $t=viu_document("state",$document,{})
+  if $session.pristine($t) then return $s end
+  $text=viu_document("read",$document,{max_bytes:4194304}).text
+  if $text=="" then return $s end
+  $s.queue=filter($s.queue,fn($j)=not ($j.kind=="io" and $j.payload.document==$document))
+  $s.next_tab=$s.next_tab+1;$key=to_string($s.next_tab)
+  $s.locations[$key]={line:$t.selection.head.line,col:$t.selection.head.col}
+  return queue_job($s,"open",{document:$key,args:{text:$text,language:"text"},late_text:true})
+end
+fn quit_pending($s)
+  -- A late key makes the placeholder an ordinary tab, but its close still counts.
+  $wait=$s.placeholder_exit_wait==true
+  return any(concat($s.queue,values($s.running)),fn($j)=contains(["session-save","action-publish"],$j.kind) or $j.payload.late_text==true or ($wait and contains(["open","close"],$j.kind) and ($j.payload.placeholder==true or $j.payload.document==$s.placeholder)))
+end
+fn begin_exit($s)
+  $ced_session=require("session.mix")
+  $s=refresh_tabs($s)
+  $s.exit_after_save=true
+  $s=$ced_session.save_session($ced_session.session_changed($s))
+  -- After a late key the tab is an ordinary one while its close is still running.
+  $closing=any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="close" and $j.payload.placeholder==true)
+  if $s.exit_after_save and ($s.placeholder!=nil or $closing) and $s.placeholder_exit_wait==nil then
+    -- Give editd a brief chance to clean up, even if its open is in flight.
+    $s.placeholder_exit_wait=true
+    viu_timer("placeholder-exit",500,{kind:"placeholder-exit"})
+    $s.queue=filter($s.queue,fn($j)=not ($j.kind=="open" and $j.payload.document==$s.placeholder))
+    $s=close_placeholder($s)
+  end
   return $s
 end
 fn finish_restore($s)
@@ -108,6 +167,7 @@ end
 fn refresh_tabs($s)
   for $i=0 to len($s.tabs)-1
     $old=$s.tabs[$i];$s.tabs[$i]=viu_document("state",$old.document,{});$t=$s.tabs[$i]
+    if $t.document==$s.placeholder and not $session.pristine($t) then $s.placeholder=nil end
     if $t.phase=="live" and $s.locations[$t.document]!=nil then $s=locate_open($s,$t.document,$s.locations[$t.document]);$s.locations=delete($s.locations,$t.document);$s.tabs[$i]=viu_document("state",$t.document,{}) end
     $m=$s.mail[$t.document]
     if $m!=nil then
@@ -117,7 +177,7 @@ fn refresh_tabs($s)
         $s.mail[$t.document].hash_wanted=$t.view_gen
         $s=queue_job($s,"mail-hash",{document:$t.document})
       end
-    elif $t.phase=="live" and not $s.classified[$t.document] then
+    elif $t.phase=="live" and $t.document!=$s.placeholder and not $s.classified[$t.document] then
       $s.classified[$t.document]=true
       $s=queue_job($s,"classify",{document:$t.document})
     end
@@ -188,7 +248,9 @@ fn pump($s)
     if $rc!=0 then $s.queue=concat([$job],$s.queue);viu_timer("drain",25,{kind:"drain"});break end
     $s.running[$job.id]=$job
   end
-  return $ced_bus.check_calls($ced_session.session_changed(refresh_tabs($s)))
+  $s=$ced_bus.check_calls($ced_session.session_changed(refresh_tabs($s)))
+  if $s.exit_after_save and not $s.session_dirty and not quit_pending($s) then $s.window_close=true end
+  return $s
 end
 fn notify_ced($s,$tab,$text,$level)
   $text=basename($tab.path ?? "untitled-"..$tab.document)..": "..$text

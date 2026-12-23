@@ -53,7 +53,7 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 8;
+pub const REGISTRY_VERSION: u32 = 9;
 pub mod theming;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
@@ -225,7 +225,7 @@ pub enum Kind {
     ConnectorOr(&'static [&'static str]),
     /// A string of at most so many bytes, in the grammar.
     Str(Grammar, usize),
-    /// An absolute path; `images` limits it to PNG, JPEG or WebP.
+    /// An absolute path; `images` limits it to supported wallpaper media.
     Path {
         directory: bool,
         images: bool,

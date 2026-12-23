@@ -12,7 +12,7 @@ mod process;
 #[path = "support/seats.rs"]
 mod seats;
 
-use bus::{Bus, binary};
+use bus::{Bus, binary, test_binaries};
 use comp_model::catalogue::{FOCUS_TOPIC_SUFFIX, topic_name};
 use serde_json::{Value, json};
 use std::{

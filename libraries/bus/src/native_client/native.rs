@@ -1352,7 +1352,7 @@ impl NodedClient {
     pub(crate) async fn session_request(&self, command: &str, body: String) -> Result<BusMessage> {
         let id = self
             .next_id
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| anyhow::anyhow!("session request IDs exhausted; reconnect"))?
             .to_string();
         let msg = BusMessage::new()

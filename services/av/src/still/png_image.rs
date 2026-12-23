@@ -85,7 +85,6 @@ pub fn decode(bytes: &[u8]) -> Result<Picture> {
     image.cicp = info.coding_independent_code_points.map(|c| Cicp {
         primaries: c.color_primaries.into(),
         transfer: c.transfer_function.into(),
-        #[cfg(feature = "image-avif")]
         matrix: c.matrix_coefficients.into(),
         full_range: c.is_video_full_range_image,
     });

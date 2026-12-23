@@ -24,6 +24,10 @@ $direct_args={
   },
   "appearance.set":{}
 }
+$gallery_actions={"wallpaper.group":"category","wallpaper.add":"images","wallpaper.remove":"remove_image","wallpaper.select":"pick_image","wallpaper.slideshow.item":"slide","wallpaper.slideshow.folder":"folder_slides","wallpaper.adopt":"adopt"}
+$gallery_labels={"wallpaper.group":"Choose the MixViu, Yours or Colours gallery","wallpaper.add":"Copy wallpaper files to Yours","wallpaper.remove":"Open confirmation to remove a wallpaper from Yours","wallpaper.select":"Set the selected wallpaper","wallpaper.slideshow.item":"Tick or untick a slideshow item","wallpaper.slideshow.folder":"Use the current folder for the slideshow","wallpaper.adopt":"Adopt legacy wallpapers into Yours"}
+$wallpaper_path=$io.arg("string",true,"Absolute wallpaper file path.")
+$direct_args=merge($direct_args,{"wallpaper.group":{kind:$io.arg("string",true,"Use wallpapers for MixViu, personal for Yours or colours.")},"wallpaper.add":{paths:$io.arg("array",true,"1 to 64 absolute wallpaper file paths.")},"wallpaper.remove":{path:$wallpaper_path},"wallpaper.select":{path:$wallpaper_path},"wallpaper.slideshow.item":{path:$wallpaper_path,checked:$io.arg("boolean",true,"Include the item when true.")},"wallpaper.slideshow.folder":{},"wallpaper.adopt":{}})
 for $axis in keys($look.paths)
   $type=if contains(["density","text_scale"],$axis) then "number"
     elif $axis=="reduced_motion" then "boolean"
@@ -101,6 +105,9 @@ end
 fn enabled($s,$id)
   $free=$s.ui.dialog==nil and not $s.quitting
   $look=$s.look ?? {}
+  if has_key($gallery_actions,$id) then
+    return $free and $s.connected and $s.revision!=nil and $s.gallery.effect==nil
+  end
   if $id=="help.macros" then return $s.ui.macros_open or $free end
   if starts_with($id,"apps.") then
     $ready=$s.ui.section=="software" and $free and not $s.release_busy and $s.connected and $s.releases!="missing" and len($s.apps)>0 and ($s.release_uncertain ?? nil)==nil
@@ -174,6 +181,15 @@ fn bus_actions($s)
     $id=$rows[$i].id
     if has_key($direct_args,$id) then $rows[$i]=$io.row($rows[$i],$direct_args[$id],{command:"prefs."..$id}) end
   end
+  for $id in keys($gallery_actions)
+    $on=enabled($s,$id)
+    $row={id:$id,label:$gallery_labels[$id],enabled:$on,reason:if $on then nil else "disabled" end}
+    if contains(["wallpaper.add","wallpaper.adopt"],$id) then
+      $row.description="Returns an operation token. Match it to prefs.info gallery.last_operation for the result and rc."
+      if $id=="wallpaper.adopt" then $row.description=$row.description.." A null token means there was nothing to adopt." end
+    end
+    push($rows,$io.row($row,$direct_args[$id],{command:"prefs.execute"}))
+  end
   return {actions:$rows}
 end
 fn described_surface($s,$surface)
@@ -244,6 +260,8 @@ fn dialog_form($s)
   end
   $prefix="remove";$arg="{ $app }";$name=if type($d)=="map" then $d.remove else nil end
   if $d=="reset_email" then $prefix="email-reset";$name="";$arg=""
+  elif type($d)=="map" and $d.remove_wallpaper!=nil then
+    $prefix="wallpaper-remove";$name=basename($d.remove_wallpaper);$arg="{ $name }"
   elif type($d)=="map" and ($d.remove_account!=nil or $d.forget_password!=nil) then
     $prefix=if $d.remove_account!=nil then "email-remove" else "email-forget" end
     $arg="{ $account }";$id=$d.remove_account ?? $d.forget_password

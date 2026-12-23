@@ -68,10 +68,19 @@ fn install_host_text($text)
   -- in install_upgrade_session; they are never host paths. Whole lines are
   -- matched, so editing either line turns the gate red (fail closed):
   -- re-check it is still a guest-only read, then update the fragment here.
+  -- Each fragment must be exactly one whole source line, present exactly
+  -- once: a copy elsewhere (another function, a host path) is refused too.
   $guest_reads = [
     '  $env = "/etc/mix/session/" .. $vt .. ".env"',
     '  if $scale == nil or not contains(lines($text),"MIX_RUN=/run/mix/session/" .. $vt) then'
   ]
+  $source_lines = lines($text)
+  for $fragment in $guest_reads
+    $found = len(filter($source_lines, fn($l) = $l == $fragment))
+    if $found != 1 then
+      raise("HOST_ROOT", "install-mixviu.mix guest-read line must occur exactly once (found " .. to_string($found) .. "; edited or copied?): " .. trim($fragment))
+    end
+  end
   $text = "\n" .. $text .. "\n"
   for $fragment in $guest_reads
     $text = replace($text, "\n" .. $fragment .. "\n", "\n\n")

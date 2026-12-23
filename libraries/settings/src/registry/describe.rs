@@ -72,7 +72,10 @@ fn kind_fields(kind: &Kind, out: &mut Map<String, Value>) {
             put("kind", "path".into());
             put("directory", directory.into());
             if images {
-                put("images", json!(["png", "jpeg", "webp"]));
+                put(
+                    "images",
+                    json!(["avif", "png", "jpg", "jpeg", "webp", "webm"]),
+                );
             }
         }
         Kind::List(of, min, max) => {

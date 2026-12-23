@@ -139,7 +139,7 @@ impl<'de, const N: usize> Deserialize<'de> for HexBytes<N> {
             return Err(de::Error::custom("invalid lowercase hexadecimal encoding"));
         }
         let mut bytes = [0; N];
-        for (out, pair) in bytes.iter_mut().zip(s.as_bytes().chunks_exact(2)) {
+        for (out, pair) in bytes.iter_mut().zip(s.as_bytes().as_chunks::<2>().0) {
             let nibble = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
             *out = (nibble(pair[0]) << 4) | nibble(pair[1]);
         }

@@ -3,19 +3,21 @@
 -- Pure controller. Native pixels, storage, request receipts and clocks are inputs.
 $doc=require("document.mix");$schedule=require("schedule.mix")
 fn fresh()
-  return {requested:0,active:0,config:{schema:1},display:{schema:1},images:{},schedules:{},pending:nil,error:nil,previous:nil,fade:nil,view:"wallpaper"}
+  return {requested:0,active:0,config:{schema:1},display:{schema:1},images:{},schedules:{},fallbacks:{},recover:false,pending:nil,error:nil,previous:nil,fade:nil,view:"wallpaper"}
 end
 fn fills($document)
   $fills={"":$document.default}
   for $key in keys($document.outputs ?? {}) $fills[$key]=$document.outputs[$key] end
   return $fills
 end
-fn resolved($document,$schedules)
+fn resolved($document,$schedules,$fallbacks={})
   $out={schema:1};$fills=fills($document)
   for $key in keys($fills)
     $fill=$fills[$key]
     if $fill!=nil then
-      if $fill.slideshow!=nil then
+      if has_key($fallbacks,$key) then
+        $fill=delete($fill,"slideshow");$fill.image=$fallbacks[$key]
+      elif $fill.slideshow!=nil then
         $fill=delete($fill,"slideshow");$fill.image=$schedule.current($schedules[$key])
       end
       if $key=="" then $out.default=$fill
@@ -45,32 +47,54 @@ fn stage($state,$document,$owed)
     if $fills[$key]!=nil and $fills[$key].slideshow!=nil then push($jobs,{kind:"resolve",key:$key,fill:$fills[$key]}) end
   end
   $state.previous=nil;$state.fade=nil
-  $state.pending={revision:$state.requested,config:$document,images:{},schedules:{},advancing:[],jobs:$jobs,owed:$owed}
+  $state.pending={revision:$state.requested,config:$document,images:{},schedules:{},fallbacks:{},attempts:{},recover:contains(["settings","startup"],$owed.op),advancing:[],jobs:$jobs,owed:$owed}
   return $state
 end
 fn advance($state,$keys,$owed,$now)
   if $state.pending!=nil then raise("BUSY","a set or advance is pending") end
   if len(keys($state.schedules))==0 then raise("NON_SLIDESHOW","the applied backdrop has no slideshow") end
   $state.previous=nil;$state.fade=nil
-  $schedules=$state.schedules;$refresh=[]
+  $schedules=$state.schedules;$jobs=[]
   for $key in $keys
     $schedules[$key]=$schedule.advance($schedules[$key],$now)
-    $path=$schedule.current($schedules[$key]);if not contains($refresh,$path) then push($refresh,$path) end
-  end
-  $display=resolved($state.config,$schedules);$images={};$jobs=[]
-  for $path in paths($display)
-    if $state.images[$path]!=nil and not contains($refresh,$path) then $images[$path]=$state.images[$path]
-    else push($jobs,{kind:"load",path:$path}) end
+    push($jobs,{kind:"resolve",key:$key,path:$schedule.current($schedules[$key]),schedule:$schedules[$key]})
   end
   $state.requested=$state.requested+1
-  $state.pending={revision:$state.requested,config:$state.config,images:$images,schedules:$schedules,advancing:$keys,jobs:$jobs,owed:$owed}
+  -- Timer advances inherit recovery. On recovery, error stays nil and stderr carries the failure notice.
+  $state.pending={revision:$state.requested,config:$state.config,images:$state.images,schedules:$schedules,fallbacks:$state.fallbacks,attempts:{},recover:$state.recover,advancing:$keys,jobs:$jobs,owed:$owed}
   return $state
+end
+fn cached_answer($pending,$job)
+  if $job.path==nil then return nil end
+  $image=$pending.images[$job.path]
+  if $image==nil then return nil end
+  return {kind:$job.kind,path:$job.path,key:$job.key,schedule:$job.schedule,image:$image}
 end
 fn received($state,$revision,$answer)
   if $state.pending==nil or $state.pending.revision!=$revision then return $state end
-  $state.pending.images[$answer.path]=$answer.image
+  if $answer.image!=nil then $state.pending.images[$answer.path]=$answer.image end
   if $answer.kind=="resolve" then $state.pending.schedules[$answer.key]=$answer.schedule end
+  $state.pending.attempts=merge($state.pending.attempts,$answer.tried ?? {})
   return $state
+end
+fn recover_wallpaper($state,$job,$welcome)
+  $pending=$state.pending
+  $fills=fills($pending.config)
+  $failed=if $job.kind=="resolve" then [$job.key] else filter(keys($fills),fn($key)=($fills[$key] ?? {}).image==$job.path) end
+  for $key in $failed
+    $fill=$fills[$key]
+    $use=if $fill.fallback==nil and $job.path!=$welcome then $welcome else nil end
+    $pending.fallbacks[$key]=$use
+    $pending.schedules=delete($pending.schedules,$key)
+    if $use!=nil and $pending.images[$use]==nil and not any($pending.jobs,fn($queued)=$queued.path==$use) and not has_key($pending.attempts,$use) then
+      $pending.jobs=concat($pending.jobs,[{kind:"fallback",path:$use}])
+    end
+  end
+  $state.pending=$pending
+  return $state
+end
+fn broken_notice($path)
+  return "backdrop: cannot open wallpaper "..json_encode($path)..". Open Prefs → Wallpaper to adopt legacy wallpapers."
 end
 fn refuse($state,$message,$path,$now)
   $pending=$state.pending
@@ -91,11 +115,16 @@ fn apply($state,$now)
   for $key in keys($p.schedules)
     if len($p.advancing)==0 or contains($p.advancing,$key) then $p.schedules[$key]=$schedule.defer($p.schedules[$key],$now) end
   end
-  $display=resolved($p.config,$p.schedules)
+  $display=resolved($p.config,$p.schedules,$p.fallbacks)
+  $images={}
+  for $path in paths($display)
+    if $p.images[$path]!=nil then $images[$path]=$p.images[$path] end
+  end
   if len($p.advancing)>0 and not deep_eq($display,$state.display) then
     $state.previous={display:$state.display,images:$state.images};$state.fade=$now
   end
-  $state.config=$p.config;$state.display=$display;$state.schedules=$p.schedules;$state.images=$p.images
+  $state.config=$p.config;$state.display=$display;$state.schedules=$p.schedules;$state.images=$images
+  $state.fallbacks=$p.fallbacks;$state.recover=$p.recover
   $state.active=$p.revision;$state.error=nil;$state.pending=nil
   if contains(["set","settings"],$p.owed.op) then $state.view="wallpaper" end
   return $state

@@ -175,3 +175,52 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
         }
     }
 }
+
+/// The compositor cuts a surface that would pass the output's far edge, so a
+/// tip pushed against it lost the end of its text to its own shadow margin.
+#[test]
+fn a_tip_by_the_right_edge_keeps_its_whole_card() {
+    let present = |edge: &str, x: f32| {
+        let mut state = with_top_bar(PanelMode::Docked);
+        state.panel("o", "bottom").restore_thickness(52.0).unwrap();
+        state.tips.insert(
+            "o".into(),
+            (
+                edge.into(),
+                view::tip::TipAt {
+                    tip: view::tip::Tip {
+                        title: "Saturday 19 December 2026".into(),
+                        ..Default::default()
+                    },
+                    anchor: egui::Rect::from_min_size(egui::pos2(x, 6.0), egui::vec2(28.0, 28.0)),
+                },
+            ),
+        );
+        state.outputs = json!({"o": {
+            "name": "o", "width": 1536, "height": 864, "scale": 2.5
+        }});
+        let mut program = TooltipProgram {
+            state: Arc::new(Mutex::new(state)),
+            cards: BTreeMap::new(),
+        };
+        let shown = program.presentation(
+            &egui::Context::default(),
+            &SurfaceInfo {
+                output: Some("o".into()),
+                width: 320,
+                height: 100,
+                scale: 2.5,
+            },
+        );
+        let (top, _, _, left) = shown.margin.unwrap();
+        let (width, height) = shown.size.unwrap();
+        (left, top, width as i32, height as i32)
+    };
+    for edge in ["top", "bottom"] {
+        let (_, _, whole, tall) = present(edge, 100.0);
+        let (left, top, width, height) = present(edge, 1500.0);
+        assert_eq!((width, height), (whole, tall), "{edge}");
+        assert!(left + width <= 1536, "{edge}: {left} + {width}");
+        assert!(top + height <= 864, "{edge}: {top} + {height}");
+    }
+}

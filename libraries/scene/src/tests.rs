@@ -13,6 +13,19 @@ use super::*;
 use crate::fixtures::{CLIPPANEL as C, CONFORMANCE as F, STATIC as S};
 use crate::schema::schema;
 
+#[test]
+fn diagnostics_display_code_line_and_message() {
+    let first = Diagnostic::error("missing-widget", 7, "node title is missing widget");
+    let second = Diagnostic::warning("orphan-node", 9, "node footer is unreachable from root");
+    let first_text = "missing-widget (line 7): node title is missing widget";
+    assert_eq!(first.to_string(), first_text);
+    assert_eq!(format_diagnostics(std::slice::from_ref(&first)), first_text);
+    assert_eq!(
+        format_diagnostics(&[first, second]),
+        "missing-widget (line 7): node title is missing widget; orphan-node (line 9): node footer is unreachable from root"
+    );
+}
+
 fn doc(b: &str) -> SceneDocument {
     parse(&format!(
         "---\nscene: 1\nname: test\ncitizen: c\n---\n```mix\n{b}\n```\n"

@@ -251,7 +251,8 @@ fn signed_upgrade_fixture($base,$version,$root)
   run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$key])
   $pub = join(slice(split(trim(read_file($key .. ".pub"))," "),0,2)," ")
   write_file($trust,'release@mixviu namespaces="mixviu-release" ' .. $pub .. "\n")
-  write_file($dir .. "/revoked_signers","# no revocations\n")
+  write_file($dir .. "/revoked_signers","")
+  write_file($base .. "/revoked_signers","# no local revocations\n")
   write_file($dir .. "/MANIFEST.conf.mix",data_encode({version:$version},true))
   write_file($dir .. "/install.mix","-- signed fixture\n")
   write_file($dir .. "/mix-" .. $version .. "-x86_64-linux","fixture binary")
@@ -273,6 +274,49 @@ fn signed_upgrade_fixture($base,$version,$root)
   return ["--release-dir",$dir,"--trust-file",$trust]
 end
 
+fn test_install_revocations($base,$argv,$version,$root)
+  $pub = read_file($base .. "/fixture-key.pub")
+  $beside = $base .. "/revoked_signers"
+  $override = $base .. "/operator-revocations"
+  write_file($override,"# operator override")
+  for $action in ["create","upgrade"]
+    for $case in [
+      {name:"trust-side revocation with empty release list",local:true,published:false,blocked:true},
+      {name:"published-only revocation",local:false,published:true,blocked:true},
+      {name:"signer accepted by both lists",local:false,published:false,blocked:false},
+      {name:"--revoked-file overrides adjacent list",local:true,published:false,override:true,blocked:false},
+      {name:"missing trust-side list gives --revoked-file hint",missing:true}
+    ]
+      $local = if $case.local then $pub else "# no local revocations" end
+      $current = if $case.published then $pub else "# no published revocations\n" end
+      if $case.missing then remove($beside) else write_file($beside,$local) end
+      $opts = install_parse(concat($argv,["--id","246",$action],if $case.override then ["--revoked-file",$override] else [] end)).opts
+      $download = fn($url,$path)
+        expect($url == published_revocations_url(),"Unexpected download URL")
+        write_file($path,$current)
+        return true
+      end
+      $stage = trim(run_argv_must(["mktemp","-d",$base .. "/test-revocations.XXXXXX"]))
+      try
+        $call = fn()=install_stage_release({opts:$opts,version:$version},$stage,$root .. "/share/quickstart",$action,$download)
+        if $case.missing then
+          rejected($call,"TRUST","--revoked-file /path/to/revoked_signers --id 246 " .. $action)
+        elif $case.blocked then
+          rejected($call,"SIGNATURE","revoked_signers")
+        else
+          $call()
+          $selected = if $case.override then read_file($override) else $local end
+          expect(read_file($stage .. "/revoked_signers") == $selected .. "\n" .. $current,"Guest staging differs from the merged trust-side lists")
+        end
+        print("Install " .. $action .. " local release: " .. $case.name .. " PASS")
+      finally
+        remove_dir($stage)
+      end
+    end
+  end
+  write_file($beside,"# no local revocations")
+end
+
 $scratch = env("MIXIT_INSTALL_TEST_SCRATCH","/var/tmp")
 $base = trim(run_argv_must(["mktemp","-d",$scratch .. "/mixit-install-test.XXXXXX"]))
 try
@@ -282,11 +326,16 @@ try
   $fixture.steps = []
   $fixture.lines = []
   $upgrade_local = signed_upgrade_fixture($base,$fixture.release,$root)
+  test_install_revocations($base,$upgrade_local,$fixture.release,$root)
   $upgrade_args = concat(["--id","246","--yes"],concat($upgrade_local,["upgrade"]))
   $upgrade = install_parse($upgrade_args)
   $upgrade_io = $io
   $upgrade_io.state = $base
   $upgrade_io.scratch = $base
+  $upgrade_io.download_revocations = fn($url,$path)
+    write_file($path,"# no published revocations\n")
+    return true
+  end
   $upgrade_io.run = fn($argv,$timeout)=fake_upgrade_run($argv,$timeout)
   $upgrade_io.say = fn($line)=fake_upgrade_say($line)
   $fixture.description = "An unrelated CT\n"
