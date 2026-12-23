@@ -25,7 +25,7 @@ fn flip_report($status, $identity, $services, $accounts, $agent_nodes=[], $unrea
   if type($status.standing_allows) != "list" or type($status.runtime_allows) != "list" or type($services) != "list" then
     raise("STATUS", "Expected the broker allow and citizen lists")
   end
-  $caller_aware = ["hostd", "comp", "inputd", "editd", "settingsd", "settings", "agentd", "agent", "maild", "mail"]
+  $caller_aware = ["hostd", "comp", "settingsd", "settings", "agentd", "agent", "maild", "mail"]
   $citizens = []
   $blocked = []
   for $service in $services

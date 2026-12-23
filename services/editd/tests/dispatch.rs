@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use ::bus::native_client::IncomingCommand;
+use editd::caller::{Identity, Request};
 use editd::events::testing::RecordingSink;
 use editd::events::{EventSink, Publisher};
 use editd::{Config, Editd};
@@ -55,33 +56,28 @@ enum Who<'a> {
     Unstamped,
 }
 
-fn cmd(who: Who, command_name: &str, args: Value) -> IncomingCommand {
-    let mut headers = BTreeMap::new();
-    let from = match who {
-        Who::Local(from) => {
-            headers.insert("broker_origin".to_string(), "local".to_string());
-            from.to_string()
-        }
-        Who::Anon => {
-            headers.insert("broker_origin".to_string(), "local".to_string());
-            String::new()
-        }
-        Who::Mesh(service, peer) => {
-            headers.insert("broker_origin".to_string(), "mesh".to_string());
-            headers.insert("broker_service".to_string(), service.to_string());
-            headers.insert("broker_peer".to_string(), peer.to_string());
-            String::new()
-        }
-        Who::Unstamped => String::new(),
+fn cmd(who: Who, command_name: &str, args: Value) -> Request {
+    let identity = match who {
+        Who::Local(service) => Identity::Local { service: Some(service.into()) },
+        Who::Anon => Identity::Local { service: None },
+        Who::Mesh(service, node) => Identity::Remote {
+            service: Some(service.into()),
+            node: node.into(),
+            account: "operator".into(),
+        },
+        Who::Unstamped => Identity::Unverified,
     };
-    IncomingCommand {
-        generation: 0,
-        from,
-        command: command_name.into(),
-        id: Some("1".into()),
-        args,
-        body: String::new(),
-        headers,
+    Request {
+        identity,
+        command: IncomingCommand {
+            generation: 0,
+            from: String::new(),
+            command: command_name.into(),
+            id: Some("1".into()),
+            args,
+            body: String::new(),
+            headers: BTreeMap::new(),
+        },
     }
 }
 
@@ -622,12 +618,15 @@ async fn caller_rules() {
         "INVALID_ARGUMENT",
         Some("unstamped"),
     );
-    assert_eq!(
-        h.call_as(Who::Unstamped, "edit.get", json!({"buffer": b}))
-            .await
-            .0,
-        0
+    refused(
+        &h.call_as(Who::Unstamped, "edit.get", json!({"buffer": b})).await,
+        "INVALID_ARGUMENT",
+        Some("unstamped"),
     );
+    for name in ["edit.list", "edit.info", "edit.props.get", "edit.recovery.flush"] {
+        refused(&h.call_as(Who::Unstamped, name, json!({})).await, "INVALID_ARGUMENT", Some("unstamped"));
+    }
+    assert_eq!(h.call_as(Who::Unstamped, "edit.ping", json!({})).await.0, 0);
 
     let r = h
         .call_as(
@@ -719,6 +718,7 @@ async fn mesh_callers_can_open_and_mutate() {
         )
         .await;
     assert_eq!(rc, 0, "{inserted}");
+    assert_eq!(inserted["origin"], "agent:operator@beta/x");
     assert_eq!(h.call_as(mesh, "edit.get", json!({"buffer": b})).await.0, 0);
 }
 

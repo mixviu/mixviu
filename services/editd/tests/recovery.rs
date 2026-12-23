@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ::bus::native_client::IncomingCommand;
+use editd::caller::{Identity, Request};
 use edit::buffer::Eol;
 use edit::ot::Edit;
 use editd::events::EventSink;
@@ -67,17 +68,18 @@ async fn boot(recdir: &Path, epoch: &str) -> H {
     }
 }
 
-fn cmd(command_name: &str, args: Value) -> IncomingCommand {
-    let mut headers = BTreeMap::new();
-    headers.insert("broker_origin".to_string(), "local".to_string());
-    IncomingCommand {
-        generation: 0,
-        from: "tester".into(),
-        command: command_name.into(),
-        id: Some("1".into()),
-        args,
-        body: String::new(),
-        headers,
+fn cmd(command_name: &str, args: Value) -> Request {
+    Request {
+        identity: Identity::Local { service: Some("tester".into()) },
+        command: IncomingCommand {
+            generation: 0,
+            from: String::new(),
+            command: command_name.into(),
+            id: Some("1".into()),
+            args,
+            body: String::new(),
+            headers: BTreeMap::new(),
+        },
     }
 }
 

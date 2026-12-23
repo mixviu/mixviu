@@ -4,13 +4,14 @@
 //!
 //! This module needs no keyboard at all: an agent can query and rebind the
 //! keymap whether or not the evdev reader is running. Keymap commands and
-//! device discovery remain reachable by local and mesh callers. Key and pointer
-//! injection requires `broker_origin: local`, stamped by the broker from the source socket.
+//! device discovery require a verified local principal or a resolved remote
+//! account. Key and pointer injection requires a verified local principal.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use bus::native_client::IncomingCommand;
+use bus::native_session::{Caller, RemoteKind};
 use inputd_core::Resolver;
 use inputd_schema::{BindingRow, InputMode, KeyInjection, PhysicalStroke, commands};
 use serde_json::{Value, json};
@@ -76,6 +77,20 @@ pub fn command_manifest() -> Vec<bus::CommandDescriptor> {
     ]
 }
 
+pub fn remote_manifest() -> Vec<bus::CommandManifestEntry> {
+    command_manifest()
+        .into_iter()
+        .map(|command| bus::CommandManifestEntry::Kind {
+            kind: if command.name == "HELP" {
+                RemoteKind::Query
+            } else {
+                RemoteKind::Intent
+            },
+            name: command.name,
+        })
+        .collect()
+}
+
 /// The resolver shared between the Bus service and the (optional) evdev reader.
 pub type Shared = Arc<Mutex<Resolver>>;
 pub type SharedReport = Arc<Mutex<Option<Report>>>;
@@ -130,30 +145,36 @@ pub fn dispatch(
     store: &Store,
     injector: &mut Injector,
     cmd: &IncomingCommand,
+    caller: Caller<'_>,
 ) -> (u8, String) {
-    match cmd.command.as_str() {
+    let name = cmd.command.as_str();
+    let local = matches!(caller, Caller::Local(_));
+    if matches!(
+        name,
+        commands::KEY | commands::POINTER_MOVE | commands::POINTER_BUTTON | commands::POINTER_SCROLL
+    ) && !local
+    {
+        return injection_refusal(name);
+    }
+    match caller {
+        Caller::Local(_) => {}
+        Caller::Remote(remote) if remote.account.name_resolved => {
+            tracing::debug!(command = name, node = %remote.node, account = %remote.account.name, "remote input request");
+        }
+        _ => return error("input commands require a verified local caller or a resolved remote account"),
+    }
+    match name {
         commands::QUERY => query(resolver, store),
         commands::DEVICES => devices(store),
-        commands::BIND => guard_mutation(cmd, || bind(resolver, store, &cmd.body)),
-        commands::UNBIND => guard_mutation(cmd, || unbind(resolver, store, &cmd.body)),
-        commands::MODE => guard_mutation(cmd, || mode(resolver, &cmd.body)),
-        commands::RELOAD => guard_mutation(cmd, || reload(resolver, store)),
-        commands::KEY => guard_injection(cmd, || key(injector, &cmd.body)),
+        commands::BIND => bind(resolver, store, &cmd.body),
+        commands::UNBIND => unbind(resolver, store, &cmd.body),
+        commands::MODE => mode(resolver, &cmd.body),
+        commands::RELOAD => reload(resolver, store),
+        commands::KEY => key(injector, &cmd.body),
         commands::POINTER_MOVE | commands::POINTER_BUTTON | commands::POINTER_SCROLL => {
-            guard_injection(cmd, || pointer(injector, &cmd.command, &cmd.body))
+            pointer(injector, name, &cmd.body)
         }
         other => error(&format!("unknown input command: {other}")),
-    }
-}
-
-fn guard_injection(cmd: &IncomingCommand, apply: impl FnOnce() -> (u8, String)) -> (u8, String) {
-    // noded stamps broker_origin from the source connection. Its
-    // stamp_broker_origin (services/noded/src/subscription.rs) replaces any
-    // caller-supplied value. See broker_origin_stamp_overwrites_every_client_spelling
-    // in services/noded/src/noded.rs.
-    match cmd.header("broker_origin") {
-        Some("local") => apply(),
-        _ => injection_refusal(&cmd.command),
     }
 }
 
@@ -165,9 +186,9 @@ fn injection_refusal(command: &str) -> (u8, String) {
     (
         10,
         json!({
-            "error": "input injection requires a local broker-stamped caller (broker_origin local)",
+            "error": "input injection requires a verified local Bus caller",
             "hint": {
-                "reason": format!("key and pointer injection is local-only: the broker stamps the origin from the connection, so a mesh or unstamped caller cannot inject through inputd. Send `comp.{command}` to that desk's compositor, or send `{command}` from a Bus client on the desk itself"),
+                "reason": format!("Send `comp.{command}` to that desk's compositor, or send `{command}` through the local Unix Bus socket"),
                 "command": format!("comp.{command}"),
             },
         })
@@ -261,23 +282,6 @@ fn persist(resolver: &Shared, store: &Store, reply: &mut Value) {
         tracing::warn!("{reason}");
         reply["persisted"] = json!(false);
         reply["persist_error"] = json!(reason);
-    }
-}
-
-/// Admission for the keymap mutations. noded stamps `broker_origin` from the
-/// source socket (a client-supplied value is stripped, so it cannot be
-/// forged): `local` for a same-node caller, `mesh` for an admitted WG peer.
-/// Both local and mesh callers are admitted. A command with neither stamp
-/// did not come through the broker and is refused.
-fn guard_mutation(cmd: &IncomingCommand, apply: impl FnOnce() -> (u8, String)) -> (u8, String) {
-    let origin = cmd
-        .headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("broker_origin"))
-        .map(|(_, value)| value.as_str());
-    match origin {
-        Some("local" | "mesh") => apply(),
-        _ => error("input mutations require a broker-stamped caller (broker_origin local or mesh)"),
     }
 }
 
@@ -480,25 +484,75 @@ fn error(message: &str) -> (u8, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bus::native_session::{
+        AgentMarker, AssertedAccount, Assurance, BrokerPrincipal, DeliveryAssurance,
+        DeliveryIdentity, DeliveryLink, HexBytes, MeshTransport, PrincipalVersion,
+    };
     use std::fs::File;
     use std::io::Read;
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
-    fn command(command_name: &str, body: Value, origin: Option<&str>) -> IncomingCommand {
-        IncomingCommand {
+    struct TestCommand<'a> {
+        command: IncomingCommand,
+        origin: Option<&'a str>,
+    }
+
+    fn command<'a>(command_name: &str, body: Value, origin: Option<&'a str>) -> TestCommand<'a> {
+        let command = IncomingCommand {
             generation: 0,
             from: "agent@beta".into(),
             command: command_name.into(),
             id: Some("pointer-test".into()),
             args: json!({}),
             body: body.to_string(),
-            headers: origin
-                .map(|value| ("broker_origin".into(), value.into()))
-                .into_iter()
-                .collect(),
-        }
+            headers: [("broker_origin".into(), "local".into())].into(),
+        };
+        TestCommand { command, origin }
+    }
+
+    fn dispatch(
+        resolver: &Shared,
+        store: &Store,
+        injector: &mut Injector,
+        test: &TestCommand<'_>,
+    ) -> (u8, String) {
+        let local = BrokerPrincipal {
+            version: PrincipalVersion::V1,
+            assurance: Assurance::LocalUnix,
+            owner_node: "beta".into(),
+            unix_uid: 1000,
+            unix_gid: 1000,
+            peer_pid: 1,
+            broker_epoch: HexBytes([0; 16]),
+            connection_id: HexBytes([0; 16]),
+            session: None,
+        };
+        let remote = DeliveryIdentity {
+            version: 2,
+            assurance: DeliveryAssurance::PeerAdmitted,
+            node: "alpha".into(),
+            link: DeliveryLink { transport: MeshTransport::WsD2, epoch: 1, key_fp: HexBytes([0; 32]) },
+            account: AssertedAccount {
+                name: if test.origin == Some("mesh") { "operator" } else { "invalid-account" }.into(),
+                uid: 1000,
+                name_resolved: test.origin == Some("mesh"),
+            },
+            service: None,
+            session: None,
+            agent: AgentMarker::Agent,
+            kind: None,
+            allow: None,
+            connection_id: HexBytes([0; 16]),
+            broker_epoch: HexBytes([0; 16]),
+        };
+        let caller = match test.origin {
+            Some("local") => Caller::Local(&local),
+            Some("mesh" | "unresolved") => Caller::Remote(&remote),
+            _ => Caller::Anonymous,
+        };
+        super::dispatch(resolver, store, injector, &test.command, caller)
     }
 
     fn resolver() -> Shared {
@@ -527,7 +581,7 @@ mod tests {
                     &command(name, body.clone(), origin),
                 );
                 assert_eq!(rc, 10, "{name} {origin:?}: {reply}");
-                assert!(reply.contains("broker_origin local"));
+                assert!(reply.contains("verified local Bus caller"));
                 let parsed: serde_json::Value = serde_json::from_str(&reply).unwrap();
                 let hint = &parsed["hint"]["command"];
                 assert!(
@@ -562,10 +616,10 @@ mod tests {
         let mut injector = Injector::default();
         for name in [commands::KEY, commands::POINTER_MOVE] {
             let mut cmd = command(name, json!({}), Some("mesh"));
-            cmd.body = "{".into();
+            cmd.command.body = "{".into();
             let (rc, reply) = dispatch(&resolver, &store, &mut injector, &cmd);
             assert_eq!(rc, 10, "{name}: {reply}");
-            assert!(reply.contains("broker_origin local"), "{name}: {reply}");
+            assert!(reply.contains("verified local Bus caller"), "{name}: {reply}");
         }
     }
 
@@ -693,7 +747,7 @@ mod tests {
             assert!(reply.contains("invalid pointer request"), "{reply}");
         }
         let mut cmd = command(commands::POINTER_MOVE, json!({}), Some("local"));
-        cmd.body = "{".into();
+        cmd.command.body = "{".into();
         let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
         assert_eq!(rc, 10);
         assert!(reply.contains("invalid pointer request"));
@@ -739,7 +793,7 @@ mod tests {
             assert!(reply.contains("invalid key request"), "{reply}");
         }
         let mut cmd = command(commands::KEY, json!({}), Some("local"));
-        cmd.body = "{".into();
+        cmd.command.body = "{".into();
         let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
         assert_eq!(rc, 10);
         assert!(reply.contains("invalid key request"));
@@ -900,13 +954,15 @@ mod tests {
     fn an_unstamped_caller_is_refused() {
         let store = Store::default();
         let resolver = resolver();
-        for origin in [None, Some("peer"), Some("")] {
-            let (rc, reply) = run_as(&resolver, &store, origin, commands::BIND, bind_row());
-            assert_eq!(rc, 10, "{origin:?}: {reply}");
-            assert!(
-                reply["error"].as_str().unwrap().contains("broker-stamped"),
-                "{reply}"
-            );
+        for origin in [None, Some("unresolved")] {
+            for name in [commands::BIND, commands::QUERY, commands::DEVICES] {
+                let (rc, reply) = run_as(&resolver, &store, origin, name, bind_row());
+                assert_eq!(rc, 10, "{origin:?}: {reply}");
+                assert!(
+                    reply["error"].as_str().unwrap().contains("resolved remote account"),
+                    "{reply}"
+                );
+            }
         }
         assert_eq!(resolver.lock().unwrap().generation(), 0);
     }
@@ -936,7 +992,7 @@ mod tests {
             &resolver,
             &Store::default(),
             &mut injector,
-            &command(commands::QUERY, json!({}), None),
+            &command(commands::QUERY, json!({}), Some("local")),
         );
         assert_eq!(rc, 0);
         let reply: Value = serde_json::from_str(&reply).unwrap();
@@ -956,7 +1012,7 @@ mod tests {
             &resolver,
             &Store::default(),
             &mut injector,
-            &command(commands::QUERY, json!({}), None),
+            &command(commands::QUERY, json!({}), Some("local")),
         );
         let reply: Value = serde_json::from_str(&reply).unwrap();
         let next = reply["physical"]
@@ -1038,7 +1094,7 @@ mod tests {
         ] {
             let mut injector = Injector::default();
             let mut cmd = command(commands::MODE, json!({}), Some("local"));
-            cmd.body = body.map_or_else(String::new, |b| b.to_string());
+            cmd.command.body = body.map_or_else(String::new, |b| b.to_string());
             let (rc, reply) = dispatch(&resolver, &store, &mut injector, &cmd);
             assert_eq!(rc, 0, "{reply}");
             let reply: Value = serde_json::from_str(&reply).unwrap();
@@ -1068,7 +1124,7 @@ mod tests {
             r#"{"other":1}"#,
         ] {
             let mut cmd = command(commands::MODE, json!({}), Some("local"));
-            cmd.body = body.to_string();
+            cmd.command.body = body.to_string();
             let (rc, reply) = dispatch(&resolver, &store, &mut injector, &cmd);
             assert_eq!(rc, 10, "{body}: {reply}");
             let live = resolver.lock().unwrap();

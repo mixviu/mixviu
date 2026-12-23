@@ -234,15 +234,18 @@ async fn serve(
         build.build_time,
         buildinfo::now_rfc3339(),
     );
+    let (options, url) = bus::client_helpers::BrokerEnvironment::capture().resolve()?;
     let client = Arc::new(
-        SupervisedClient::connect_options(SERVICE, &bus::client_helpers::resolve_noded_url())
+        SupervisedClient::connect_options(SERVICE, &url)
+            .verified_unix(options)
             .fatal_on_registration_rejection(true)
             .with_commands(service::command_manifest())
             .with_provenance(provenance)
             .start(),
     );
+    client.set_command_manifest(service::remote_manifest()).await;
     let mut incoming = client
-        .incoming()
+        .deliveries()
         .ok_or_else(|| anyhow::anyhow!("incoming stream already taken"))?;
     let mut state = client.subscribe_state();
     // The injector outlives broker reconnects.
@@ -260,13 +263,14 @@ async fn serve(
                     _ => {}
                 }
             }
-            command = incoming.recv() => {
-                let Some(command) = command else { break };
+            delivery = incoming.recv() => {
+                let Some(delivery) = delivery else { break };
+                let command = delivery.command();
                 if command.is_topic_delivery() {
                     continue;
                 }
-                let (rc, body) = service::dispatch(&resolver, &store, &mut injector, &command);
-                if let Err(error) = client.respond(&command, rc, &body).await {
+                let (rc, body) = service::dispatch(&resolver, &store, &mut injector, command, delivery.caller());
+                if let Err(error) = client.respond(command, rc, &body).await {
                     tracing::warn!(%error, command_name = %command.command, "reply failed");
                 }
             }

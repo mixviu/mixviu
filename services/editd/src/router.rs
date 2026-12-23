@@ -1525,30 +1525,26 @@ impl Editd {
     }
 
     /// Route and await one command.
-    pub async fn handle(&self, cmd: &IncomingCommand) -> Reply {
+    pub async fn handle(&self, cmd: &caller::Request) -> Reply {
         self.submit(cmd).await
     }
 
     /// Checks 1-6 of the precedence, synchronously and in call order, then the
     /// hand-off; the returned future only awaits the owner's answer (and
     /// bounds it: see [`bounded`]).
-    pub fn submit(&self, cmd: &IncomingCommand) -> ReplyFuture {
-        let reply = self.route(cmd);
+    pub fn submit(&self, request: &caller::Request) -> ReplyFuture {
+        let reply = self.route(&request.command, &request.identity);
         Box::pin(async move { bounded(reply.await) })
     }
 
-    fn route(&self, cmd: &IncomingCommand) -> ReplyFuture {
+    fn route(&self, cmd: &IncomingCommand, identity: &caller::Identity) -> ReplyFuture {
         let command_name = cmd.command.as_str();
         let args = resolve_args(cmd).unwrap_or_else(|| json!({}));
         let named_buffer = args
             .get("buffer")
             .and_then(Value::as_str)
             .map(str::to_string);
-        let Some(read_only) = COMMANDS
-            .iter()
-            .find(|(v, _)| *v == command_name)
-            .map(|(_, ro)| *ro)
-        else {
+        if !COMMANDS.iter().any(|(name, _)| *name == command_name) {
             let mut r = refusal(
                 ErrorCode::UnknownCommand,
                 None,
@@ -1556,14 +1552,21 @@ impl Editd {
             );
             r.buffer = named_buffer;
             return refused(r);
-        };
-        let mutating = !read_only;
+        }
         let with_buffer = |mut r: Refusal| {
             if r.buffer.is_none() {
                 r.buffer = named_buffer.clone();
             }
             r
         };
+        if matches!(
+            command_name,
+            "edit.info" | "edit.list" | "edit.props.get" | "edit.props.list"
+                | "edit.props.describe" | "edit.props.watch" | "edit.recovery.flush"
+        ) && let Err(r) = identity.require_verified()
+        {
+            return refused(with_buffer(r));
+        }
         match command_name {
             "edit.ping" => ready((
                 0,
@@ -1608,7 +1611,7 @@ impl Editd {
                 if let Err(r) = check_language(req.language.as_deref()) {
                     return refused(r);
                 }
-                let caller = match caller::resolve(cmd, req.meta.origin.as_deref(), mutating) {
+                let caller = match caller::resolve(identity, req.meta.origin.as_deref()) {
                     Ok(c) => c,
                     Err(r) => return refused(r),
                 };
@@ -1622,7 +1625,7 @@ impl Editd {
                 if let Err(r) = check_op_id(req.meta.op_id.as_deref()) {
                     return refused(with_buffer(r));
                 }
-                let caller = match caller::resolve(cmd, req.meta.origin.as_deref(), mutating) {
+                let caller = match caller::resolve(identity, req.meta.origin.as_deref()) {
                     Ok(c) => c,
                     Err(r) => return refused(with_buffer(r)),
                 };
@@ -1637,7 +1640,7 @@ impl Editd {
                     Ok(p) => p,
                     Err(r) => return refused(with_buffer(r)),
                 };
-                let caller = match caller::resolve(cmd, claim.as_deref(), mutating) {
+                let caller = match caller::resolve(identity, claim.as_deref()) {
                     Ok(c) => c,
                     Err(r) => return refused(with_buffer(r)),
                 };
