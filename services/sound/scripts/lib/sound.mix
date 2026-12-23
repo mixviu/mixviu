@@ -100,7 +100,8 @@ fn preferred_presence($snapshot,$values,$previous)
   $want=$values["sound.preferred_output"]
   $found=if $snapshot.ok and $want!=nil then filter($snapshot.sinks ?? [],fn($d)=$d.name==$want) else [] end
   $present=len($found)>0
-  -- The serial tells a device that went and came back between two reads.
+  -- The serial tells a device that went and came back between two reads. It
+  -- is unique within one run of the PipeWire server.
   $next={name:$want,present:$present,serial:if $present then $found[0].serial else nil end}
   $was=$previous ?? {}
   $argv=if $present and ($was.name!=$want or not ($was.present ?? false) or $was.serial!=$next.serial) then preferred_command($snapshot,$values) else [] end
