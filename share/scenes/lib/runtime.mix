@@ -39,7 +39,7 @@ fn call($target, $command, $args)
 end
 
 -- The "24-hour time" setting. nil when settingsd did not answer: the caller
--- keeps what it shows. Read on CLOCK_TOPIC and when settingsd arrives.
+-- keeps what it shows. Read at start, on CLOCK_TOPIC and when arrived().
 $CLOCK_TOPIC = "settingsd.desktop.keys.default.time"
 fn clock_24h()
   $want = {binding: {instance: env("MIX_INSTANCE", "desktop"), profile: "default"}, view: "values", keys: ["time.format.24h"]}
@@ -57,6 +57,12 @@ fn clock_24h()
     eprint("clock setting: " .. to_string($message))
     return nil
   end
+end
+
+-- Whether a props.changed delivery says that $name has just registered.
+fn arrived($a, $name)
+  if $a.path != "services.registered" or type($a.new) != "list" then return false end
+  return contains($a.new, $name) and not contains(type($a.old) == "list" ? $a.old : [], $name)
 end
 
 fn respond($outcome)

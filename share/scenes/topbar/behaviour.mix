@@ -212,8 +212,11 @@ fn push_model()
   if not $out.ok then eprint("topbar model refused: " .. json_encode($out.value)) end
 end
 
+-- True when the format changed.
 fn read_clock_format()
+  $before = $state.clock_24h == true
   $state.clock_24h = $r.clock_24h() ?? $state.clock_24h
+  return ($state.clock_24h == true) != $before
 end
 
 fn launch($key)
@@ -332,10 +335,14 @@ on props.changed
   if $a.path == "bus.activity" and type($a.new) == "map" then
     $state.bus_activity = $a.new
     push_model()
-  elif $a.path == "services.registered" and (not $state.ready or $state.clock_24h == nil) then
-    if $state.clock_24h == nil then read_clock_format() end
-    if not $state.ready then sync_popup_inventory() end
-    push_model()
+  elif $a.path == "services.registered" then
+    $clock = $r.arrived($a, "settingsd") and read_clock_format()
+    if not $state.ready then
+      sync_popup_inventory()
+      push_model()
+    elif $clock then
+      push_model()
+    end
   end
 end
 

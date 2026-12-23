@@ -27,8 +27,11 @@ fn sync_marker($hint = nil)
   return true
 end
 
+-- True when the format changed.
 fn read_clock_format()
+  $before = $state.clock_24h == true
   $state.clock_24h = $r.clock_24h() ?? $state.clock_24h
+  return ($state.clock_24h == true) != $before
 end
 
 fn refresh()
@@ -125,10 +128,7 @@ on "settingsd.desktop.keys.default.time"
 end
 on props.changed
   $a = $r.event_args($event)
-  if $a.path == "services.registered" and $state.clock_24h == nil then
-    read_clock_format()
-    if $state.ready and $state.clock_24h == true then refresh() end
-  end
+  if $r.arrived($a, "settingsd") and read_clock_format() and $state.ready then refresh() end
   if not $state.ready and $a.path == "services.registered" then
     $ready = $r.ready($ctx)
     $state.ready = $ready.ok
