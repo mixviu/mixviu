@@ -658,12 +658,10 @@ impl Shell {
             return;
         }
         let command = request.command.clone();
-        if ["files.view.", "files.ui.", "files.window"]
-            .iter()
-            .any(|prefix| command.starts_with(prefix))
+        if let Some(example) = window_arguments(&command)
             && !object_or_none(&request)
         {
-            let _ = request.reply.send((10, json!({"error_code":"INVALID_ARGUMENT","message":format!("{command} takes a JSON object"),"hint":format!("{command} {{\"viewport\":\"ID\"}}, with the id its files.view or files.choose reply had")})));
+            let _ = request.reply.send((10, json!({"error_code":"INVALID_ARGUMENT","message":format!("{command} takes a JSON object"),"hint":format!("{command} {example}")})));
             return;
         }
         match command.as_str() {
@@ -830,6 +828,20 @@ impl Shell {
                 let _ = request.reply.send((10, json!({"error_code":"INVALID_VIEWPORT","message":message,"hint":"Pass the request id from the files.choose reply as the viewport; it may be omitted only while exactly one file requester is open"})));
             }
         }
+    }
+}
+/// Example arguments for a command that acts on an open window.
+fn window_arguments(command: &str) -> Option<&'static str> {
+    if command.starts_with("files.view.") {
+        Some("{\"viewport\":\"view-1\"}, giving the id the files.view reply had")
+    } else if command == "files.window" {
+        Some(
+            "{\"viewport\":\"ID\",\"size\":[960,640]}, giving the request id the files.choose reply had",
+        )
+    } else if command.starts_with("files.ui.") || command == "files.window.state" {
+        Some("{\"viewport\":\"ID\"}, giving the request id the files.choose reply had")
+    } else {
+        None
     }
 }
 /// Whether the arguments are an object, or none were sent. A body that is not
@@ -1437,6 +1449,8 @@ mod tests {
             "INVALID_ARGUMENT"
         );
         assert_eq!(shell.open_viewers().len(), 1);
+        let body = refused(&mut shell, &ctx, "files.window.close", json!(chooser));
+        assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
 
         for command in ["files.view.state", "files.ui.tree"] {
             for none in [json!({}), Value::Null] {
