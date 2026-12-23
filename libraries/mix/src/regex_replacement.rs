@@ -14,11 +14,13 @@
 
 use crate::error::{MixError, MixResult};
 
-/// A group reference: the text as written, and the group it names.
+/// A group reference: the text as written, the group it names, and everything
+/// from its dollar sign on.
 #[derive(Debug, PartialEq)]
 struct Reference<'a> {
     written: &'a str,
     group: &'a str,
+    rest: &'a str,
 }
 
 /// The references in `replacement`, as the regex crate reads them: `$$` is a
@@ -39,6 +41,7 @@ fn references(replacement: &str) -> Vec<Reference<'_>> {
                     found.push(Reference {
                         written: &rest[..end],
                         group: &braced[..close],
+                        rest,
                     });
                     end
                 }
@@ -53,6 +56,7 @@ fn references(replacement: &str) -> Vec<Reference<'_>> {
                 found.push(Reference {
                     written: &rest[..1 + len],
                     group: &after[..len],
+                    rest,
                 });
             }
             1 + len
@@ -67,6 +71,18 @@ fn has_group(re: &regex::Regex, group: &str) -> bool {
         Ok(number) => number < re.captures_len(),
         Err(_) => re.capture_names().flatten().any(|name| name == group),
     }
+}
+
+/// Without braces a name ends at the first character that is not an ASCII
+/// letter, digit or underscore, so `$café` and `$a.b` never reach groups of
+/// those names: the longest group name that is written in full after the `$`.
+fn whole_name<'r>(re: &'r regex::Regex, reference: &Reference<'_>) -> Option<&'r str> {
+    let text = reference.rest.strip_prefix('$')?;
+    re.capture_names()
+        .flatten()
+        .filter(|name| text.starts_with(*name))
+        .max_by_key(|name| name.len())
+        .filter(|name| name.len() > reference.group.len())
 }
 
 /// `$1x` was probably `${1}x`: the longest start of `group` that is a group.
@@ -103,9 +119,12 @@ pub(crate) fn check(name: &str, re: &regex::Regex, replacement: &str) -> MixResu
     } else {
         format!("it has {}", groups.join(", "))
     };
-    let braced = braced_fix(re, &unknown)
-        .map(|fix| format!("; for a group with text after it, write '{fix}'"))
-        .unwrap_or_default();
+    let braced = match whole_name(re, &unknown) {
+        Some(group) => format!("; for group '{group}', write '${{{group}}}'"),
+        None => braced_fix(re, &unknown)
+            .map(|fix| format!("; for a group with text after it, write '{fix}'"))
+            .unwrap_or_default(),
+    };
     Err(MixError::structured(
         "GROUP_UNKNOWN",
         format!(
@@ -166,7 +185,7 @@ mod tests {
     fn references_are_read_as_the_regex_crate_reads_them() {
         let re = regex::Regex::new("(a)(?<n>b)(z)?").unwrap();
         let caps = re.captures("ab").unwrap();
-        let letters = ['$', '{', '}', '1', 'n', '-'];
+        let letters = ['$', '{', '}', '1', 'n', '-', '_', 'é'];
         let mut texts = vec![String::new()];
         let mut from = 0;
         for _ in 0..6 {
@@ -178,7 +197,7 @@ mod tests {
             }
             from = until;
         }
-        assert_eq!(texts.len(), 55_987);
+        assert_eq!(texts.len(), 299_593);
         for text in &texts {
             let mut crate_reads = String::new();
             caps.expand(text, &mut crate_reads);
@@ -220,5 +239,10 @@ mod tests {
         assert!(message("(a)", "$tail").contains("(it has 1)"));
         assert!(message("(a)", "$2").contains("names group '2'"));
         assert!(message("(?<tail>a)", "$tail_x").contains("write '${tail}_x'"));
+        // A name that only braces can reach.
+        let accent = message("(?<café>a)", "$café");
+        assert!(accent.contains("for group 'café', write '${café}'"), "{accent}");
+        let dotted = message("(?<a.b>a)", "$a.b");
+        assert!(dotted.contains("for group 'a.b', write '${a.b}'"), "{dotted}");
     }
 }
