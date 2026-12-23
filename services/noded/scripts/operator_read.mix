@@ -50,7 +50,21 @@ fn bound_source($source, $bindings)
   return $source
 end
 
-fn run_operator($node, $source, $bindings={}, $timeout=10)
+fn run_operator($node, $source, $bindings={}, $timeout=10, $as_nobody=false)
+  if $as_nobody then
+    $child_setup = <<CHILD_ENV
+export MIX_NODED_URL = $1
+export MIX_BUS_SOCKET = $2
+export MIX_NODED_PIN_UNIX_URL = "1"
+CHILD_ENV
+    $child_stdin = bound_source($child_setup .. "\n" .. $source, $bindings)
+    $wrapper = <<SECOND_UID
+-- Pass the selected endpoint as argv because PAM can change the inherited environment.
+print_raw(run_argv_must(["runuser", "-u", "nobody", "--", "/opt/mix/bin/mix", "-",
+  env("MIX_NODED_URL"), env("MIX_BUS_SOCKET")], {stdin:$operator_stdin, timeout:$operator_timeout}))
+SECOND_UID
+    return run_operator($node, $wrapper, {operator_stdin:$child_stdin,operator_timeout:$timeout}, $timeout + 5)
+  end
   $guard = <<UNIX_ONLY
 $operator_url = trim(env("MIX_NODED_URL", ""))
 if $operator_url != "" and not starts_with($operator_url, "unix:///") then
@@ -77,11 +91,11 @@ SESSION_ONLY
     $guard = bound_source($guard, {operator_account:$node.broker_account})
     $source = $guard .. "\n" .. bound_source($source, $bindings)
     $wrapper = <<DESK_SESSION
-$result = run_argv(["systemd-run", "--user", "--wait", "--pipe", "--collect",
+$session_result = run_argv(["systemd-run", "--user", "--wait", "--pipe", "--collect",
   "--property=Environment=MIX_NODED_URL=",
   "--property=EnvironmentFile=" .. $session_env, "/opt/mix/bin/mix", "-"],
   {stdin:$session_source, timeout:$session_timeout})
-print(json_encode($result))
+print(json_encode($session_result))
 DESK_SESSION
     $session = {session_env:$node.session_env, session_source:$source, session_timeout:$timeout}
     if $node.host == nil then
