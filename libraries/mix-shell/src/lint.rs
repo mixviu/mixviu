@@ -699,7 +699,12 @@ fn strict_data_fallback(
 /// the source is not one. An envelope is a `---` front-matter header
 /// (YAML scene metadata, opaque to Mix) followed by a ````mix-fenced map;
 /// only the fenced map is Mix strict data, so lint validates that alone.
+/// Without the header it is a script that holds a fence in a string or a
+/// comment, and is linted as one.
 fn amp_strict_data(source: &str) -> Option<String> {
+    if source.trim_start().lines().next()?.trim_end() != "---" {
+        return None;
+    }
     let fence = "```mix";
     let fence_at = source.find(fence)?;
     // Fenced body: after the fence line's newline, up to the closing
