@@ -365,6 +365,9 @@ exits 0 when all listed nodes share a build in observe, both counters
 are zero and all directed links advertise. Check the reported build
 against the 2c gold and the inventory against the fleet before the first flip.
 Readiness and pre-flip fail if the link flags or either counter are missing.
+For an enforce node, readiness reports probe query failures in
+`probe_query_errors`. It checks `probe.whoami` and `probe.count` from an
+eligible peer and identifies handlers refused as intents.
 
 `mix tools/bus_ring.mix NODES.json RECEIPTS [OBSERVE_RECEIPTS]` runs each
 ordered cross-node pair. Each input record names a mesh node, the originating

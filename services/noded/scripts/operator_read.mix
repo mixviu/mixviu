@@ -39,6 +39,10 @@ fn node_inventory($nodes, $minimum)
   return $by_name
 end
 
+fn probe_queries_ready($nodes)
+  return all($nodes, fn($node) = len($node.probe_query_errors ?? []) == 0)
+end
+
 fn bound_source($source, $bindings)
   for $key in keys($bindings)
     $source = "$" .. $key .. "=" .. data_encode($bindings[$key]) .. "\n" .. $source

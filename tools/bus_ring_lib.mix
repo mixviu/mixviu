@@ -91,7 +91,7 @@ fn pair($call, $source, $target, $mode, $options={})
     push($sample, $result.elapsed_ms)
     if $mode == "enforce" then
       if refusal($result) and $result.body.kind == "intent" then
-        raise("RING", "T1: probe.whoami is an intent. Run the ring in observe until the post-gold PR restores the query kind.")
+        raise("RING", "T1: probe.whoami is an intent under enforce. Deploy bus_probe.mix with kind query.")
       end
       demand($result.rc == 0 and allowed_caller($result.body, $source, "query", nil, $options.epoch), "T1 query attribution")
     else
