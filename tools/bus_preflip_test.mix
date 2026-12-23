@@ -69,7 +69,7 @@ for $test in [{info:$non_operator,field:"delivery_identity_links"},
   end
   assert_equal(contains($message, $test.field .. " needs a local operator read"), true)
 end
-for $name in ["agent", "agentd", "workshop", "workshop-123"]
+for $name in ["agent", "agentd", "workshop", "workshop-123", "maild", "mail"]
   $result = $check.flip_report($status, $check.identity_status($info), concat($v2, [{name:$name}]), [])
   assert_equal($result.ready, false)
   assert_equal(map($result.blocking_citizens, fn($s) = $s.name), [$name])

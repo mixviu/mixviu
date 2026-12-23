@@ -165,6 +165,7 @@ async fn publish_event(client: &SharedBrokerHandle, event: &VerdictEvent) -> any
     // Hard requirement per spec — see module doc.
     headers.insert("retain".to_string(), "false".to_string());
     client
+        .client()
         .send_with_headers("noded", "topic.publish", &headers, &inner_wire)
         .await?;
     Ok(())

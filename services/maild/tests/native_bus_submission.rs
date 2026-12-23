@@ -5,6 +5,7 @@
 //! Run ignored with MIX_TEST_NATIVE_MAIL_NODED and MIX_TEST_NATIVE_MAIL_FIXTURE_DIR.
 
 use std::fs::File;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -39,6 +40,12 @@ fn native_bus_submission_replays_across_actors_without_duplicate_mail() -> Resul
     std::fs::create_dir_all(&artifact_dir)?;
     // Retain failures as well as successes; worker collection owns cleanup.
     let root = tempfile::tempdir_in(&artifact_dir)?.keep();
+    let socket_dir = tempfile::Builder::new().prefix("maild-bus-").tempdir_in("/tmp")?;
+    std::fs::set_permissions(socket_dir.path(), std::fs::Permissions::from_mode(0o755))?;
+    let socket = socket_dir.path().join("broker.sock");
+    let account = Command::new("id").arg("-un").output()?;
+    ensure!(account.status.success(), "could not resolve the fixture broker account");
+    let account = std::str::from_utf8(&account.stdout)?.trim();
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     drop(listener);
@@ -46,7 +53,7 @@ fn native_bus_submission_replays_across_actors_without_duplicate_mail() -> Resul
     std::fs::write(
         &node_config,
         json!({"node":"mail-fixture","wg_ip":"127.0.0.1",
-        "noded":{"port":port,"unix_socket":root.join("broker.sock")}})
+        "noded":{"port":port,"unix_socket":socket,"account":account}})
         .to_string(),
     )?;
     let broker_log = File::create(root.join("noded.log"))?;
@@ -66,6 +73,9 @@ fn native_bus_submission_replays_across_actors_without_duplicate_mail() -> Resul
             "--nocapture",
         ])
         .env("MIX_NODE_CONFIG", &node_config)
+        .env("MIX_BUS_SOCKET", &socket)
+        .env("MIX_BROKER_ACCOUNT", account)
+        .env_remove("MIX_SESSION_FD")
         .env("MIX_TEST_NATIVE_MAIL_CHILD", "1")
         .env("MIX_TEST_NATIVE_MAIL_ROOT", &root)
         .env(
@@ -111,11 +121,9 @@ async fn call(
 
 async fn cli(args: &[&str]) -> Result<String> {
     let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
-    let socket = Path::new(&std::env::var("MIX_TEST_NATIVE_MAIL_ROOT")?).join("broker.sock");
     tokio::task::spawn_blocking(move || {
         let output = Command::new(env!("CARGO_BIN_EXE_maild"))
             .args(args)
-            .env("MIX_BUS_SOCKET", socket)
             .env_remove("MIX_SESSION_FD")
             .output()?;
         ensure!(
@@ -167,7 +175,8 @@ async fn run_child() -> Result<()> {
             .map_err(|_| anyhow::anyhow!("database lock"))?;
         conn.execute("INSERT INTO accounts(email,password,name) VALUES('sender@example.test','test-hash','Sender'),('local@example.test','test-hash','Local')",[])?;
     }
-    let first_actor = connect("native-mail-first", &url).await?;
+    let local_url = format!("unix://{}", std::env::var("MIX_BUS_SOCKET")?);
+    let first_actor = connect("native-mail-first", &local_url).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let help = tokio::time::timeout(
@@ -192,6 +201,17 @@ async fn run_child() -> Result<()> {
         )
         .await?;
     }
+    let anonymous = NodedClient::connect_anonymous(&url).await?;
+    let (rc, refusal, _) = anonymous
+        .call_with_headers_raw(
+            "maild",
+            "maild.accounts.lock",
+            &Default::default(),
+            &json!({"email":"sender@example.test"}).to_string(),
+        )
+        .await?;
+    assert_eq!(rc, 10);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&refusal)?["error"], "caller identity required");
     let payload = json!({"operation_id":"native-once-1","account":"sender@example.test",
         "to":["local@example.test","remote@outside.test"],"subject":"Native fixture","text":"Actual ABP text ✓"});
     let first = call(&first_actor, "maild.submit", payload.clone()).await?;
@@ -203,7 +223,7 @@ async fn run_child() -> Result<()> {
         first["status"] == "accepted" && first["delivery_confirmed"] == false,
         "invalid acceptance receipt"
     );
-    let second_actor = connect("native-mail-reconnected", &url).await?;
+    let second_actor = connect("native-mail-reconnected", &local_url).await?;
     let replay = call(&second_actor, "maild.submit", payload.clone()).await?;
     std::fs::write(
         root.join("changed-actor-receipt.json"),
