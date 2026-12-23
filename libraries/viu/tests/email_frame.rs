@@ -453,7 +453,7 @@ end
         lines.iter().all(|(_, end)| *end <= status + 1.0),
         "the status line starts at {status}, lines end at {lines:?}"
     );
-    // The gap below the sidebar's panel is inside its pane.
+    // The gap below each pane's panel does not make the pane taller.
     let panes = view.geometry["workspace"].bottom();
     assert!(
         panes <= status + 1.0,
