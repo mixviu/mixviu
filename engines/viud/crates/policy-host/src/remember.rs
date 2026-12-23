@@ -84,11 +84,7 @@ pub fn capture_windows(
             .map(str::to_owned)
             .or_else(|| saved.as_ref().map(|g| g.output.clone()))
             .or_else(|| {
-                space
-                    .state
-                    .outputs_for_element(&window)
-                    .first()
-                    .map(|o| o.name())
+                world::comp::geometry::window_output(&space.state, &window).map(|o| o.name())
             });
         let geometry = saved.map_or_else(
             || json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}),
