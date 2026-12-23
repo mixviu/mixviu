@@ -76,13 +76,7 @@ fn themed(image: &image::RgbaImage) {
 #[test]
 #[ignore = "explicit CBC native acceptance: build mix, mixd, viu and viud backend-headless first"]
 fn dopus_provider_png_gif_and_thin_launcher() {
-    let bin = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_owned();
+    let bin = test_binaries::profile_dir(env!("CARGO_MANIFEST_DIR"));
     for name in ["mix", "mixd", "viu", "viud"] {
         assert!(bin.join(name).is_file(), "build {name} first");
     }
@@ -461,3 +455,6 @@ fn dopus_provider_png_gif_and_thin_launcher() {
         String::from_utf8_lossy(&output.stderr).contains("Dopus image provider is unavailable")
     );
 }
+#[path = "../../../tests/lib/binaries.rs"]
+#[allow(dead_code)] // This target uses the shared profile lookup.
+mod test_binaries;

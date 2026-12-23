@@ -155,7 +155,7 @@ fn mesh_pixel_bounds(mesh: &egui::Mesh, clip: egui::Rect, pixels_per_point: f32)
     let to_pixels = |point: egui::Pos2| egui::Pos2::ZERO + point.to_vec2() * pixels_per_point;
     let clip = egui::Rect::from_min_max(to_pixels(clip.min).round(), to_pixels(clip.max).round());
     let mut result = egui::Rect::NOTHING;
-    for triangle in mesh.indices.chunks_exact(3) {
+    for triangle in mesh.indices.as_chunks::<3>().0 {
         let vertex = |i: usize| to_pixels(mesh.vertices[triangle[i] as usize].pos);
         let [a, b, c] = [vertex(0), vertex(1), vertex(2)];
         let bounds = egui::Rect::from_points(&[a, b, c]).intersect(clip);

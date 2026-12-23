@@ -9,6 +9,7 @@
 
 use std::net::IpAddr;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 // ---- Domain newtype (placeholder until mail-types lands) ----
 
@@ -158,7 +159,20 @@ pub enum DmarcOutcome {
         policy: DmarcPolicy,
         alignment: Alignment,
     },
+    TempError,
+    PermError,
     None,
+}
+
+impl DmarcOutcome {
+    /// The three DMARC values exposed to filters, rules and the Bus.
+    pub fn verdict(&self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail { .. } => "fail",
+            Self::None | Self::TempError | Self::PermError => "none",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,7 +300,7 @@ pub struct DkimSignerConfig {
     pub domain: Domain,
     pub selector: String,
     pub algorithm: DkimAlgorithm,
-    pub private_key_pem: Vec<u8>,
+    pub private_key_pem: Zeroizing<Vec<u8>>,
     pub canonicalization: (Canon, Canon),
     pub headers_to_sign: Vec<HeaderSpec>,
     pub active_for_signing: bool,
@@ -305,10 +319,7 @@ impl std::fmt::Debug for DkimSignerConfig {
             .field("domain", &self.domain)
             .field("selector", &self.selector)
             .field("algorithm", &self.algorithm)
-            .field(
-                "private_key_pem",
-                &format_args!("<{} bytes redacted>", self.private_key_pem.len()),
-            )
+            .field("private_key_pem", &"<redacted>")
             .field("canonicalization", &self.canonicalization)
             .field("headers_to_sign", &self.headers_to_sign)
             .field("active_for_signing", &self.active_for_signing)

@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$validator=require("wallpaper_manifest.mix")
+$manifest=$validator.check_schema(load_data(path_join(dirname(script_path()),"../share/wallpapers/manifest.conf.mix")))
+if len($manifest.files)!=2 then raise("MANIFEST","Expected the two welcome assets") end
+for $schema in [nil,1,99]
+  $refused=false
+  try $validator.check_schema({schema:$schema})
+  catch $message $refused=contains($message,"Unsupported wallpaper manifest schema") and contains($message,"Expected 2") end
+  if not $refused then raise("MANIFEST","Expected a helpful refusal for schema "..json_encode($schema)) end
+end
+for $entry in $manifest.files
+  if not starts_with($entry.url ?? "","https://") or type($entry.bytes)!="number" or $entry.bytes<1 or not re_match($entry.sha256 ?? "","^[0-9a-f]{64}$") or $entry.licence!="CC0-1.0" then
+    raise("MANIFEST","Incomplete pin for "..$entry.path)
+  end
+  if contains(args(),"--download") then
+    $tmp=trim(run_argv_must(["mktemp"]))
+    try
+      run_argv_must(["curl","--fail","--silent","--show-error","--location","--output",$tmp,$entry.url])
+      if stat($tmp).size!=$entry.bytes or hash_file($tmp,"sha256")!=$entry.sha256 then raise("MANIFEST","Release bytes differ for "..$entry.path) end
+      print($entry.path.." "..to_string($entry.bytes).." "..$entry.sha256)
+    finally
+      remove($tmp)
+    end
+  end
+end
+print("wallpaper manifest pins pass")

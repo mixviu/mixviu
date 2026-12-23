@@ -5,9 +5,12 @@ $tmp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/fixture-reset-test-XXXXXX"]
 try
   $source = '$e = require(' .. json_encode($module) .. ")\n" .. '
 fn check($ok, $why) if not $ok then raise("TEST", $why) end end
-mkdir("target/debug/deps", {parents: true})
-mkdir("target/release/deps", {parents: true})
-for $p in ["target/debug/deps/keep", "target/release/deps/keep", "target/debug/unrelated"] write_file($p, "preserve") end
+$keep = ["target/debug/deps/keep", "target/release/deps/keep",
+  "target/debug/build/headless/hash/out/capture-hash", "target/debug/unrelated"]
+for $p in $keep
+  mkdir(dirname($p), {parents: true})
+  write_file($p, "preserve")
+end
 $path = "manifest.json"
 $pins = {recipe: [{name: "fmt/1", argv: ["cargo", "fmt"]}]}
 $names = ["fmt/1"]
@@ -26,7 +29,7 @@ $reset = $e.reset_targets()
 check(len($reset.removed) == 7, "resume reset did not remove all outputs")
 $last = $e.snapshot($path, "fmt/1", "resume", ["cargo", "fmt"])
 check(deep_eq($first.manifest.snapshots["fmt/1"].fixtures, $last.manifest.snapshots["fmt/1"].comparisons[0].fixtures), "first snapshots differ")
-for $p in ["target/debug/deps/keep", "target/release/deps/keep", "target/debug/unrelated"] check(read_file($p) == "preserve", "removed unrelated artifact: " .. $p) end
+for $p in $keep check(read_file($p) == "preserve", "removed unrelated artifact: " .. $p) end
 check(len($e.reset_targets().removed) == 0, "absent reset is not idempotent")
 print("warm fresh/resume fixture reset: PASS")
 '

@@ -64,8 +64,9 @@ No library API or dependency changes are needed: `prepare`, `submit` and
 `finish` already provide external frames in and packets out.
 
 `media-av1` pins rav1e **0.8.1**, default features disabled. Only threading and
-optional asm are enabled. `cargo test -p media-av1 --no-default-features` tests
-the pure-Rust default; --features asm opts into nasm-built x86 kernels.
+optional asm are enabled. `cargo test -p media-av1 --no-default-features --features encode`
+tests the pure-Rust encoder and decoder. `--features asm` opts into
+nasm-built x86 kernels.
 Shipping binaries must enable asm explicitly when approved. No C encoder,
 ffmpeg, container, transport or application policy is linked here.
 

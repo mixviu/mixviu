@@ -21,3 +21,6 @@ contract = "none"
 
 [dependencies]
 paths = { path = "../paths" }
+
+# Keep this crate's existing lint levels.
+[lints]

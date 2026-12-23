@@ -6,6 +6,7 @@
 use anyhow::Result;
 use serde::Deserialize;
 use std::path::PathBuf;
+use zeroize::Zeroizing;
 
 pub use ::config::node::{TlsConfig, TlsIdentityConfig};
 
@@ -761,13 +762,15 @@ impl Config {
                     .collect(),
             };
 
-            let pem = std::fs::read(&row.key_path).map_err(|e| {
-                anyhow::anyhow!(
-                    "[[dkim.domain]] row {i} (domain={:?}): failed to read key_path {}: {e}",
-                    domain.as_str(),
-                    row.key_path.display()
-                )
-            })?;
+            let pem = std::fs::read(&row.key_path)
+                .map(Zeroizing::new)
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "[[dkim.domain]] row {i} (domain={:?}): failed to read key_path {}: {e}",
+                        domain.as_str(),
+                        row.key_path.display()
+                    )
+                })?;
             MailAuthSigner::validate_pem(algorithm, &pem).map_err(|e| {
                 anyhow::anyhow!(
                     "[[dkim.domain]] row {i} (domain={:?}, selector={:?}): key validation failed: {e}",

@@ -37,6 +37,11 @@ check(not model().rows[1].open and not model().rows[1].remove,"icon installation
 check(deep_eq($calls.rows[0],{target:"fixture-releases",command:"releases.install",args:{app:"vectorcraft"}}),"install routed to releases.install")
 check(any($calls.models,fn($m)=any($m.rows,fn($row)=$row.cells[8]=="extracting…")),"release progress rendered during install")
 check(model().status=="Installed vectorcraft","completion survives refresh")
+$state.entries=collect().value.entries
+ui_row_action({args:{item:{id:"craft:photocraft"}}})
+ui_remove({args:{item:{id:"craft:photocraft"}}})
+check(any($calls.rows,fn($c)=$c.command=="releases.update") and any($calls.rows,fn($c)=$c.command=="releases.remove"),"the update and the removal ran")
+check(not any($calls.rows,fn($c)=$c.command=="scenes.close"),"installing, updating or removing without a launch leaves the panel open")
 $calls.release_rc=1
 ui_row_action({args:{item:{id:"craft:vectorcraft"}}})
 check(not $calls.last.ok and contains(model().status,"fixture failure"),"install failure remains visible")

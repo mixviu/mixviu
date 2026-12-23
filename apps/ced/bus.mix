@@ -109,7 +109,7 @@ fn check_calls($s)
     elif $w.kind=="close" and $i<0 then
       if $s.session_dirty then $s=finish_call($s,$token,10,{error_code:"UNAVAILABLE",message:$s.session_error ?? "Session has not been saved",reason:"session_save"})
       else $s=finish_call($s,$token,0,{id:$w.action,ok:true,result:nil}) end
-    elif $w.kind=="quit" and not any(concat($s.queue,values($s.running)),fn($j)=contains(["session-save","action-publish"],$j.kind)) then
+    elif $w.kind=="quit" and not $ced_core.quit_pending($s) then
       if $s.session_dirty then $s=finish_call($s,$token,10,{error_code:"UNAVAILABLE",message:$s.session_error ?? "Session has not been saved",reason:"session_save"})
       else $s=finish_call($s,$token,0,if $w.action!=nil then {id:$w.action,ok:true,result:nil} else {quitting:true} end,true) end
     end
@@ -152,7 +152,7 @@ fn bus_command($s,$e)
     reply(0,json_encode({contract:"ctk-app-control.v0",app:"ced",title:"MixViu Editor",view:if len($s.tabs)>0 then tab_row($ced_core.current($s)).name else "" end,version:$ctx.version ?? "0.1.2",description:"The MixViu Editor: a viu editor over the edit Bus service",controls:[],commands:$s.commands}));return $s
   elif $command=="app.quit" then
     if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then return refused($s,"CONFLICT","Save or discard mail document changes before quitting") end
-    $s=$ced_session.save_session($ced_session.session_changed($s));return $ced_core.pump(hold_call($s,$e,{kind:"quit",timeout_ms:30000}))
+    return $ced_core.pump(hold_call($ced_core.begin_exit($s),$e,{kind:"quit",timeout_ms:30000}))
   elif $command=="ced.show" then
     -- Four sequential sends have 15-second bounds; leave time for completion.
     $s=hold_call($s,$e,{kind:"job",timeout_ms:65000});return $ced_core.pump($ced_core.queue_job($s,"show",{call:$e.headers["viu-call"],app_id:$s.launch.app_id ?? "mix.ced",comp:$s.launch.comp}))
@@ -189,7 +189,7 @@ fn bus_command($s,$e)
     if $a.id=="file.exit" then
       if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then return refused($s,"CONFLICT","Save or discard mail document changes before quitting") end
       $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($a.id,"bus",$a.params,nil)})
-      $s=$ced_session.save_session($ced_session.session_changed($s));return $ced_core.pump(hold_call($s,$e,{kind:"quit",action:$a.id,timeout_ms:30000}))
+      return $ced_core.pump(hold_call($ced_core.begin_exit($s),$e,{kind:"quit",action:$a.id,timeout_ms:30000}))
     end
     try $out=$ced_actions.do_action($s,$a.id,$params.args ?? {},caller($e.headers),$index,$e.headers["viu-call"],"bus",$a.params)
     catch $message,$error return refused($s,if contains(["INVALID_ARGUMENT","NOT_FOUND","UNKNOWN_ACTION"],$error.code) then $error.code else "CONFLICT" end,$message) end

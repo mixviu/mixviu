@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$h = require("harnesses.mix")
+$mix = realpath(args()[0] ?? which("mix"))
+$root = trim(run_argv_must(["mktemp", "-d"]))
+
+fn assert($ok, $message)
+  if not $ok then raise("HARNESS_TEST", $message) end
+end
+
+fn fixture($path, $markers, $mtime)
+  mkdir(dirname($path), {parents: true})
+  write_file($path, "#!" .. $mix .. "\nif not deep_eq(args(), [\"--list\"]) then exit(2) end\nprint(" .. json_encode(join($markers, "\n")) .. ")\n")
+  chmod($path, 0o755)
+  run_argv_must(["touch", "-m", "-d", "@" .. $mtime, "--", $path])
+end
+
+fn locate($bin, $spec)
+  if $spec.package == "headless" then return $h.capture_harness($bin) end
+  return $h.prebuilt_harness($bin, $spec.named, $spec.package, $spec.prefix .. "-*", $spec.markers)
+end
+
+try
+  for $spec in [
+    {package: "lib-viu", prefix: "app_mix", named: "ci-app-mix-tests", markers: ["every_app_mix_test_runs_with_real_host_bindings: test"]},
+    {package: "paths", prefix: "paths", named: "ci-paths-tests", markers: ["env_tests::staged_install_resolves_installed_defaults: test"]},
+    {package: "headless", prefix: "capture", named: "deps/ci-capture-tests", markers: ["capture_admission_native_and_tcp: test", "panel_snapshot::fixture: test"]}
+  ]
+    for $layout in ["deps", "build", "both", "ambiguous"]
+      $bin = $root .. "/" .. $spec.package .. "/" .. $layout
+      $deps = $bin .. "/deps/" .. $spec.prefix .. "-aa"
+      $build = $bin .. "/build/" .. $spec.package .. "/bb/out/" .. $spec.prefix .. "-bb"
+      $other = $bin .. "/build/unrelated/cc/out/" .. $spec.prefix .. "-cc"
+      if $layout != "build" then fixture($deps, $spec.markers, "123.000000001") end
+      if $layout != "deps" then fixture($build, $spec.markers, "123.000000002") end
+      fixture($other, $spec.markers, "124")
+      if $layout == "ambiguous" then
+        $second = $bin .. "/build/" .. $spec.package .. "/dd/out/" .. $spec.prefix .. "-dd"
+        fixture($second, $spec.markers, "125")
+        $error = ""
+        try
+          locate($bin, $spec)
+        catch $message
+          $error = $message
+        end
+        for $candidate in [$deps, $build, $second]
+          $s = stat($candidate)
+          assert(contains($error, $candidate) and contains($error, json_encode({path: $candidate, mtime: $s.mtime, mtime_nsec: $s.mtime_nsec})), $error)
+        end
+        assert(not contains($error, $other), $error)
+        continue
+      end
+      $exe = locate($bin, $spec)
+      assert($exe == (if $layout == "deps" then $deps else $build end), $exe)
+      if $layout == "both" then
+        run_argv_must(["touch", "-m", "-d", "@126", "--", $deps])
+        assert(locate($bin, $spec) == $deps, "newer deps harness")
+      end
+      if $spec.package == "headless" then
+        $replay = $h.capture_replay_path($exe, $bin)
+        assert(dirname($replay) == $bin .. "/deps", $replay)
+        assert(contains(run_argv_must([$replay, "--list"]), $spec.markers[0]), $replay)
+        if $replay != $exe then run_argv_must(["rm", "-f", "--", $replay]) end
+      end
+    end
+  end
+finally
+  remove_dir($root)
+end
+print("prebuilt harness fixtures: PASS")

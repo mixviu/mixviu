@@ -46,6 +46,9 @@ fn os_release($text)
   end
   return $out
 end
+fn require_x86_64($arch,$command)
+  if $arch != "x86_64" then refuse("ARCH", "The trial needs an x86_64 host; this one is " .. $arch .. ". The static mixit still runs here as a Mix shell (./mixit --version); run " .. $command .. " on an x86_64 machine") end
+end
 fn packages($id)
   if contains(["arch", "endeavouros"], $id) then return "sudo pacman -S --needed systemd gnupg curl tar zstd openssh kbd psmisc" end
   if contains(["debian", "ubuntu"], $id) then return "sudo apt install systemd-container gnupg curl tar zstd openssh-client kbd psmisc" end
@@ -141,7 +144,7 @@ fn show_scale($scale,$version,$source,$headless,$restart,$entrypoint)
   print("  Output scale " .. to_string($scale.value) .. " (" .. $scale.note .. ")")
   if $scale.fallback ?? false then
     $command = "sudo ./mixit " .. $entrypoint .. " --version " .. shell_quote($version)
-    if $source != nil then $command = $command .. " --release-dir " .. shell_quote($source.dir) .. " --trust-file " .. shell_quote($source.trust) end
+    if $source != nil then $command = $command .. " --release-dir " .. shell_quote($source.dir) .. " --trust-file " .. shell_quote($source.trust) .. " --revoked-file " .. shell_quote($source.revoked) end
     if $headless then $command = $command .. " --headless-host" end
     print("  To set a scale, run " .. $command .. " --scale 2.5 start")
   end
@@ -342,17 +345,43 @@ fn session_skips()
     "inputd.service":"the guest has no /dev/uinput for host input injection; seatd and libinput handle the trial keyboard and pointer"
   }
 end
-fn release_source($opts)
+fn local_release_source($opts,$hint,$verify=true)
   $dir = $opts["release-dir"]
   $trust = $opts["trust-file"]
-  if ($dir == nil) != ($trust == nil) then
-    refuse("USAGE","Supply both: " .. $trial_command .. " --release-dir DIR --trust-file FILE --dry-run")
-  end
-  if $dir == nil then return nil end
   if not is_dir($dir) or not is_file($trust) then
     refuse("TRUST","Check both paths with ls -ld -- " .. shell_quote($dir) .. " " .. shell_quote($trust))
   end
-  return {dir:realpath($dir),trust:realpath($trust)}
+  if not $verify then return nil end
+  $dir = realpath($dir)
+  $revoked = $opts["revoked-file"] ?? path_join(dirname($trust),"revoked_signers")
+  if not is_file($revoked) then
+    refuse("TRUST","Missing trust-side revocation list " .. shell_quote($revoked) .. ". Run " .. $hint)
+  end
+  $revoked = realpath($revoked)
+  if $dir == "/" or starts_with($revoked,$dir .. "/") then
+    refuse("TRUST","Keep the revocation list outside the release directory. Run " .. $hint)
+  end
+  return {dir:$dir,trust:realpath($trust),revoked:$revoked}
+end
+fn release_source($opts,$argv,$verify)
+  $dir = $opts["release-dir"]
+  $trust = $opts["trust-file"]
+  if ($dir == nil) != ($trust == nil) or ($dir == nil and $opts["revoked-file"] != nil) then
+    refuse("USAGE","Supply both: " .. $trial_command .. " --release-dir DIR --trust-file FILE [--revoked-file FILE] --dry-run")
+  end
+  if $dir == nil then return nil end
+  if not $verify then return local_release_source($opts,"",false) end
+  $retry = []
+  $skip = false
+  for $arg in $argv
+    if $skip then $skip = false
+    elif $arg == "--revoked-file" then $skip = true
+    elif not starts_with($arg,"--revoked-file=") then push($retry,shell_quote($arg))
+    end
+  end
+  $command = if $bootstrap_exe != nil then $trial_command else "sudo mix " .. shell_quote(realpath(script_path())) end
+  $hint = $command .. " --revoked-file /path/to/revoked_signers " .. join($retry," ")
+  return local_release_source($opts,$hint)
 end
 fn release_files($version)
   return ["install.mix","mix-" .. $version .. "-x86_64-linux","MANIFEST.conf.mix",
@@ -418,7 +447,7 @@ fn offline_plan($base,$source,$version,$headless,$requested_scale,$entry)
   if $headless then print("Headless host: the desk uses the physical GPU and VT directly") end
   if $source != nil then
     check_signer($source.trust,false)
-    check_release($source.dir,$source.trust,$source.dir .. "/revoked_signers",$version)
+    verify_local_release($source,$version)
   end
   print("Dry run: no changes made")
 end
@@ -433,19 +462,63 @@ end
 fn release_url($version)
   return "https://github.com/mixviu/mixviu/releases/download/v" .. $version .. "/"
 end
-fn fetch_verification($url,$path,$protocol="https")
+fn fetch_verification($url,$path,$protocol="https",$allow_offline=false)
   $limit = 1048576
   $temp = trim(run_argv_must(["mktemp",$path .. ".XXXXXX"]))
   try
     chmod($temp,0o600)
-    $r = run_argv(["curl","-q","--proto","=" .. $protocol,"--proto-redir","=https","--tlsv1.2","-fsSL","--retry","3",
-      "--max-filesize",to_string($limit),"-o",$temp,$url],{timeout:60})
+    $timing = if $allow_offline then ["--connect-timeout","3","--max-time","5"] else ["--retry","3"] end
+    $argv = concat(["curl","-q","--proto","=" .. $protocol,"--proto-redir","=https","--tlsv1.2","-fsSL"],
+      $timing,["--max-filesize",to_string($limit),"-o",$temp,$url])
+    $r = run_argv($argv,{timeout:if $allow_offline then 10 else 60 end})
+    if $allow_offline and contains([5,6,7,28],$r.exit_code) then return false end
     if not $r.ok or stat($temp).size > $limit then
       refuse("RELEASE","Could not fetch verification metadata from " .. $url .. ". " .. trim($r.stderr ?? ""))
     end
     rename($temp,$path)
+    return true
   finally
     if is_file($temp) then remove($temp) end
+  end
+end
+fn published_revocations_url()
+  return "https://raw.githubusercontent.com/mixviu/mixviu/main/etc/release/revoked_signers"
+end
+fn fetch_local_revocations($url,$path)
+  return fetch_verification($url,$path,"https",true)
+end
+fn stage_local_revocations($source,$stage,$download=nil)
+  $revoked = $stage .. "/revoked_signers"
+  $published = $stage .. "/current_revocations"
+  $local = read_file_bytes($source.revoked)
+  $download = $download ?? fn($url,$path)=fetch_local_revocations($url,$path)
+  if not $download(published_revocations_url(),$published) then
+    print("Published revocations are unreachable. Using the trust-side list only.")
+    write_atomic($revoked,$local,{mode:0o600})
+    return $revoked
+  end
+  $current = read_file_bytes($published)
+  $krl = string_to_bytes("SSHKRL\n\u{0000}")
+  if bytes_starts_with($current,$krl) then
+    refuse("TRUST","Expected the published revocations as a list of public keys. Check " .. published_revocations_url())
+  end
+  if bytes_starts_with($local,$krl) then
+    write_atomic($revoked,$local,{mode:0o600})
+    $r = run_argv(["ssh-keygen","-k","-u","-f",$revoked,$published],{timeout:10})
+    if not $r.ok then refuse("TRUST","Could not add published revocations to " .. shell_quote($source.revoked) .. ". " .. trim($r.stderr)) end
+  else
+    write_atomic($revoked,bytes_concat($local,"\n",$current),{mode:0o600})
+  end
+  return $revoked
+end
+fn verify_local_release($source,$version,$download=nil)
+  $stage = trim(run_argv_must(["mktemp","-d"]))
+  try
+    $revoked = stage_local_revocations($source,$stage,$download)
+    check_release($source.dir,$source.trust,$revoked,$version)
+    return read_file_bytes($revoked)
+  finally
+    remove_dir($stage)
   end
 end
 fn verify_bootstrap_release($p,$version,$key,$download)
@@ -459,7 +532,7 @@ fn verify_bootstrap_release($p,$version,$key,$download)
     $download(release_url($version) .. $name,$path($name))
   end
   -- Old release assets do not gain entries when a key is revoked later.
-  $download("https://raw.githubusercontent.com/mixviu/mixviu/main/etc/release/revoked_signers",$current)
+  $download(published_revocations_url(),$current)
   $sig_path = $path("SHA256SUMS.sig")
   $signature = read_file_bytes($sig_path,1048576)
   -- OpenSSH's command-line verifier expects ASCII armour around raw SSHSIG.
@@ -819,6 +892,39 @@ fn guest_session_dirs($vt)
   ]
 end
 
+-- Hand a finished item over in one step: a run that stops part-way leaves only
+-- a temporary name, which the next run clears.
+fn place_owned($temp,$path,$uid,$gid,$make)
+  if exists($temp,{follow_symlinks:false}) then
+    if stat($temp,{follow_symlinks:false}).is_dir then remove_dir($temp) else remove($temp) end
+  end
+  $make($temp)
+  chown($temp,$uid,$gid)
+  rename($temp,$path)
+end
+
+-- A new home gets the usual folders once. English names: dopus Places and the
+-- file chooser look for these. A user-dirs.dirs or a linked .config means the
+-- home is arranged. The caller has already made the home and its .config.
+fn create_home_folders($root,$uid,$gid)
+  $home = guest_path($root,$GUEST_HOME)
+  $config = $home .. "/.config"
+  if stat($config,{follow_symlinks:false}).is_symlink or exists($config .. "/user-dirs.dirs",{follow_symlinks:false}) then return nil end
+  $text = "# Written once by the MixViu installer; edit freely.\n"
+  for $row in [["DOCUMENTS","Documents"],["DOWNLOAD","Downloads"],["MUSIC","Music"],["PICTURES","Pictures"],["VIDEOS","Videos"]]
+    $text = $text .. "XDG_" .. $row[0] .. "_DIR=\"$HOME/" .. $row[1] .. "\"\n"
+    $path = $home .. "/" .. $row[1]
+    if exists($path,{follow_symlinks:false}) then continue end
+    place_owned($home .. "/.mixviu-new",$path,$uid,$gid,fn($temp)=make_private_dir($temp))
+  end
+  place_owned($config .. "/.user-dirs.new",$config .. "/user-dirs.dirs",$uid,$gid,fn($temp)=write_atomic($temp,$text,{mode:0o600}))
+end
+fn make_private_dir($path)
+  mkdir($path,{parents:false})
+  chmod($path,0o700)
+  return nil
+end
+
 fn prepare_session_dirs($root,$vt,$uid,$gid)
   for $row in guest_session_dirs($vt)
     $path = guest_path($root,$row.path)
@@ -829,6 +935,8 @@ fn prepare_session_dirs($root,$vt,$uid,$gid)
   end
   $preferences = guest_path($root,$GUEST_HOME .. "/.config/mix/preferences.json",false)
   if not exists($preferences,{follow_symlinks:false}) then
+    -- No preferences yet means a new home; written last, so a retry finishes it.
+    create_home_folders($root,$uid,$gid)
     write_atomic($preferences,json_encode({scene_host:true,scene_service:"shell",workspaces_count:4,cursor_sensitivity:1}),{mode:0o600})
   end
   if stat($preferences,{follow_symlinks:false}).is_file then
@@ -1256,6 +1364,49 @@ fn test_guest_resume($base,$catalogue)
   if stat($p.root .. "/state").uid != $owner then raise("TEST","guest-absolute state link did not resolve inside the guest") end
   $prefs = $p.root .. $GUEST_HOME .. "/.config/mix/preferences.json"
   if stat($prefs).uid != $owner or not json_parse(read_file($prefs)).scene_host then raise("TEST","guest preferences did not enable the desk scene host") end
+  $home = $p.root .. $GUEST_HOME
+  $user_dirs = $home .. "/.config/user-dirs.dirs"
+  $folders = [["DOCUMENTS","Documents"],["DOWNLOAD","Downloads"],["MUSIC","Music"],["PICTURES","Pictures"],["VIDEOS","Videos"]]
+  for $row in $folders
+    $st = stat($home .. "/" .. $row[1])
+    if not $st.is_dir or $st.uid != $owner or $st.gid != $group or $st.perm != 0o700 then raise("TEST","incorrect home folder: " .. $row[1]) end
+    if not contains(lines(read_file($user_dirs)),"XDG_" .. $row[0] .. "_DIR=\"$HOME/" .. $row[1] .. "\"") then raise("TEST","user-dirs.dirs omits " .. $row[1]) end
+  end
+  $st = stat($user_dirs)
+  if $st.uid != $owner or $st.gid != $group or $st.perm != 0o600 then raise("TEST","incorrect user-dirs.dirs ownership or mode") end
+  -- A later run, such as an upgrade, leaves the home as its user arranged it.
+  remove_dir($home .. "/Music")
+  write_file($user_dirs,"mine\n")
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if exists($home .. "/Music") or read_file($user_dirs) != "mine\n" then raise("TEST","a later run changed the user's folders") end
+  -- Preferences without user-dirs.dirs is an existing home: nothing is added.
+  remove($user_dirs)
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if exists($home .. "/Music") or exists($user_dirs) then raise("TEST","folders were added to an existing home") end
+  -- A home already arranged through user-dirs.dirs is left alone too.
+  write_file($user_dirs,"mine\n")
+  remove($prefs)
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if exists($home .. "/Music") or read_file($user_dirs) != "mine\n" or not exists($prefs) then raise("TEST","an arranged home was changed") end
+  -- So is one whose .config is a link.
+  remove($user_dirs);remove($prefs)
+  rename($home .. "/.config",$home .. "/config-kept")
+  symlink("config-kept",$home .. "/.config")
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if exists($home .. "/Music") or exists($user_dirs) then raise("TEST","a home with a linked .config was changed") end
+  remove($home .. "/.config")
+  rename($home .. "/config-kept",$home .. "/.config")
+  -- Taken names are kept, no link is followed, and leftovers of a stopped run go.
+  remove($prefs);remove_dir($home .. "/Videos");remove_dir($home .. "/Pictures")
+  symlink("/state/absent",$home .. "/Videos")
+  write_file($home .. "/Pictures","mine\n")
+  mkdir($home .. "/.mixviu-new",{parents:false})
+  symlink("/state/absent",$home .. "/.config/.user-dirs.new")
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if read_link($home .. "/Videos") != "/state/absent" or read_file($home .. "/Pictures") != "mine\n" then raise("TEST","an existing name was replaced") end
+  if exists($p.root .. "/state/absent",{follow_symlinks:false}) then raise("TEST","a home link was followed") end
+  if stat($home .. "/Music").perm != 0o700 or not stat($user_dirs,{follow_symlinks:false}).is_file then raise("TEST","a stopped run was not finished") end
+  if exists($home .. "/.mixviu-new",{follow_symlinks:false}) or exists($home .. "/.config/.user-dirs.new",{follow_symlinks:false}) then raise("TEST","a temporary name was left behind") end
   print("Desktop session parity, state ownership and XWayland policy tests PASS")
 
   -- Give the host and guest distinct files at the same absolute target.
@@ -1339,7 +1490,7 @@ fn test_host_masks($base,$cli)
   print("Host VT mask precedence, rollback and startup refusal tests PASS")
 end
 
-fn test_bootstrap_revocation($base)
+fn test_bootstrap_revocation($base,$cli)
   mkdir($base)
   $key = $base .. "/fixture-key"
   $sums = $base .. "/SHA256SUMS"
@@ -1375,6 +1526,55 @@ fn test_bootstrap_revocation($base)
     if $blocked != $case.revoked then raise("TEST","bootstrap revocation result differs from current list") end
   end
   print("Bootstrap armoured and binary signature downloads and current revocation tests PASS")
+
+  $assets = $base .. "/assets"
+  $trust = $base .. "/allowed_signers"
+  $beside = $base .. "/revoked_signers"
+  $override = $base .. "/operator-revocations"
+  $opts = {"release-dir":$assets,"trust-file":$trust}
+  mkdir($assets)
+  write_file($trust,$allowed)
+  write_file($assets .. "/revoked_signers","")
+  write_file($override,"# no override revocations\n")
+  for $name in release_files($version) write_file($assets .. "/" .. $name,$name) end
+  $sums = $assets .. "/SHA256SUMS"
+  write_file($sums,join(map(release_files($version),fn($name)=hash_file($assets .. "/" .. $name,"sha256") .. "  " .. $name),"\n") .. "\n")
+  run_argv_must(["ssh-keygen","-Y","sign","-f",$key,"-n","mixviu-release",$sums])
+  $hint = $trial_command .. " --release-dir " .. shell_quote($assets) .. " --trust-file " .. shell_quote($trust) .. " --revoked-file /path/to/revoked_signers --dry-run"
+  for $case in [
+    {name:"trust-side revocation with empty release list",local:true,published:false,blocked:true},
+    {name:"published-only revocation",local:false,published:true,blocked:true},
+    {name:"signer accepted by both lists",local:false,published:false,blocked:false},
+    {name:"--revoked-file overrides adjacent list",local:true,published:false,override:true,blocked:false},
+    {name:"published revocation merged with an operator KRL",local:false,published:true,krl:true,blocked:true}
+  ]
+    write_file($beside,if $case.local then $pub else "# no local revocations" end)
+    write_file($base .. "/current_revocations",if $case.published then $pub .. "\n" else "# no published revocations\n" end)
+    $selected = $opts
+    if $case.override then $selected["revoked-file"] = $override end
+    if $case.krl then
+      $selected["revoked-file"] = $override .. ".krl"
+      run_argv_must(["ssh-keygen","-k","-f",$selected["revoked-file"],$override])
+    end
+    $blocked = false
+    try
+      verify_local_release(local_release_source($selected,$hint),$version,$download_fixture)
+    catch $message,$error
+      if $error.code != "QUICKSTART_REFUSAL" or not starts_with($message,"SIGNATURE:") then raise($error.code,$message) end
+      $blocked = true
+    end
+    if $blocked != $case.blocked then raise("TEST","Unexpected local revocation result for " .. $case.name) end
+    print("Try local release: " .. $case.name .. " PASS")
+  end
+  remove($beside)
+  $argv = ["--release-dir",$assets,"--trust-file",$trust,"--dry-run"]
+  $missing = run_argv(concat($cli,$argv),{timeout:5})
+  $prefix = "TRUST: Missing trust-side revocation list " .. shell_quote($beside) .. ". Run sudo "
+  $suffix = " --revoked-file /path/to/revoked_signers " .. join(map($argv,fn($arg)=shell_quote($arg))," ")
+  if $missing.exit_code != 1 or not starts_with($missing.stderr,$prefix) or not ends_with(trim($missing.stderr),$suffix) then
+    raise("TEST","Missing trust-side list did not give the retry command: " .. $missing.stderr)
+  end
+  print("Try local release: missing trust-side list gives --revoked-file hint PASS")
 end
 
 -- The public command prints expected refusals once on stderr. Unexpected
@@ -1410,6 +1610,10 @@ try
     test_guest_network($fake)
     if $o.ID != "debian" or $o.VERSION_ID != "13" or len(keys($o)) != 2 then raise("TEST", "os-release") end
     if not contains(split(packages("arch")," "),"kbd") or not contains(split(packages($o.ID)," "),"systemd-container") then raise("TEST","host prerequisites") end
+    require_x86_64("x86_64","sudo ./mixit try start")
+    $refused = ""
+    try require_x86_64("aarch64","sudo ./mixit try start") catch $message $refused = $message end
+    if not contains($refused,"ARCH: ") or not contains($refused,"this one is aarch64") or not contains($refused,"run sudo ./mixit try start on an x86_64 machine") then raise("TEST","ARCH refusal: " .. $refused) end
     if release_age({RELEASE_DATE:"2026-12-01"},date_parse("2026-12-13")) != 12 or release_age($o,time()) != nil then raise("TEST","release age") end
     if select_vt(2, [3,4,5]) != 6 or select_vt(1, []) != 2 then raise("TEST", "VT selection") end
     $refused = false
@@ -1432,7 +1636,7 @@ try
     remove($p.config)
     if not $rejected then raise("TEST","managed config accepted a symlink") end
     check_signer(args()[2],$bootstrap_key == nil,$bootstrap_key)
-    test_bootstrap_revocation($fake .. "/revocation")
+    test_bootstrap_revocation($fake .. "/revocation",$cli)
     $session = [{id:"1",seat:"seat0",active:true,kind:"wayland",vt:2}]
     if not seat_policy($session,"1",2,false) or seat_policy($session,"1",3,false) or seat_policy($session,"2",2,false) or seat_policy($session,"1",2,true) or not seat_policy([],"",1,true) then
       raise("TEST","active graphical seat or console-only policy")
@@ -1475,7 +1679,7 @@ try
     write_file($p.state .. "/progress.json","broken")
     if not deep_eq(progress($p,"remove"),{}) then raise("TEST","cleanup cannot recover from corrupt progress") end
     $bad = run_argv(concat($cli,["--dry-run","--release-dir",$fake]),{timeout:5})
-    if $bad.exit_code != 1 or $bad.stdout != "" or trim($bad.stderr) != "USAGE: Supply both: " .. $trial_command .. " --release-dir DIR --trust-file FILE --dry-run" then
+    if $bad.exit_code != 1 or $bad.stdout != "" or trim($bad.stderr) != "USAGE: Supply both: " .. $trial_command .. " --release-dir DIR --trust-file FILE [--revoked-file FILE] --dry-run" then
       raise("TEST","usage refusal was not one clean line: " .. $bad.stderr)
     end
     if uid() == 0 then
@@ -1493,15 +1697,16 @@ try
     exit(0)
   end
 
-  -- 3. Read options before doing anything. A dry run reads the host and prints
-  -- the plan; it makes no directories and downloads nothing.
+  -- 3. Read options before doing anything. A dry run leaves the host setup
+  -- untouched and checks current revocations for a local release.
   $g = getopt(args(), {help:{}, yes:{}, "dry-run":{}, version:{arg:true}, "test-root":{arg:true},
-    "release-dir":{arg:true}, "trust-file":{arg:true}, "headless-host":{}, scale:{arg:true}})
-  $usage = $trial_command .. " [--yes] [--dry-run] [--version V] [--headless-host] [--scale N] [--release-dir DIR --trust-file FILE] [start|stop|status|remove]"
+    "release-dir":{arg:true}, "trust-file":{arg:true}, "revoked-file":{arg:true}, "headless-host":{}, scale:{arg:true}})
+  $usage = $trial_command .. " [--yes] [--dry-run] [--version V] [--headless-host] [--scale N] [--release-dir DIR --trust-file FILE [--revoked-file FILE]] [start|stop|status|remove]"
   $action = $g.rest[0] ?? "start"
   if len($g.errors) != 0 or len($g.rest)>1 or not contains(["start","stop","status","remove"],$action) then refuse("USAGE",$usage) end
   if $g.opts.help then
     print($usage)
+    print("  --revoked-file FILE   Local revocations. Defaults to revoked_signers beside --trust-file. Also checks published revocations when reachable.")
     print("  --scale N   Output scale from 0.5 to 4 (decimals allowed). The first start otherwise estimates it from the display.")
     print("              The trial saves the scale. Changing it on start restarts the session using the existing install.")
     exit(0)
@@ -1515,10 +1720,10 @@ try
   end
   $command = $trial_command .. " " .. $action
   $headless = $g.opts["headless-host"] ?? false
-  $source = release_source($g.opts)
+  $source = release_source($g.opts,args(),$action == "start" or $g.opts["test-root"] != nil)
   $version = $g.opts.version ?? "1.0.0-preview.1"
   if not re_match($version, '^[0-9][A-Za-z0-9.+-]*$') then refuse("VERSION", "Use " .. $command .. " --version 1.0.0-preview.1") end
-  -- Offline fixture planning is read-only and cannot select a mutation path.
+  -- Fixture planning is read-only and cannot select a mutation path.
   if $g.opts["test-root"] != nil then
     if not ($g.opts["dry-run"] ?? false) then refuse("USAGE","Use ./mixit " .. $entry .. " --dry-run --test-root /tmp/FIXTURE") end
     offline_plan(fixture_root($g.opts["test-root"]),$source,$version,$headless,$requested_scale,$entry)
@@ -1531,10 +1736,9 @@ try
   -- Before the prerequisites, so nobody installs packages for a host that cannot run the trial.
   -- platform() is the arch mixit was built for, which a native binary shares with
   -- the host; no external program runs before the prerequisite check below.
-  $host_arch = platform().arch
-  if $action == "start" and $host_arch != "x86_64" then refuse("ARCH", "The trial needs an x86_64 host; this one is " .. $host_arch .. ". The static mixit still runs here as a Mix shell (./mixit --version); run " .. $command .. " on an x86_64 machine") end
+  if $action == "start" then require_x86_64(platform().arch,$command) end
   $os = os_release(read_file("/etc/os-release"))
-  $tools = if $action == "start" then ["systemd-nspawn","systemctl","systemd-run","machinectl","journalctl","loginctl","uname","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
+  $tools = if $action == "start" then ["systemd-nspawn","systemctl","systemd-run","machinectl","journalctl","loginctl","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
   if contains(["stop","remove"],$action) then $tools = concat($tools,["chvt","machinectl","rmdir"]) end
   for $tool in $tools
     if which($tool) == nil then refuse("PREREQUISITE", "Missing " .. $tool .. ". Run: " .. packages($os.ID ?? "")) end
@@ -1655,12 +1859,14 @@ try
   $embedded_key = if $source == nil then $bootstrap_key else nil end
   $trust = $p.state .. "/bootstrap-allowed_signers"
   $revoked = nil
-  if $embedded_key == nil then
-    $trust = if $source != nil then $source.trust else dirname(realpath(script_path())) .. "/allowed_signers" end
-    $revoked = (if $source != nil then $source.dir else dirname($trust) end) .. "/revoked_signers"
+  if $source != nil then
+    $trust = $source.trust
+  elif $embedded_key == nil then
+    $trust = dirname(realpath(script_path())) .. "/allowed_signers"
+    $revoked = dirname($trust) .. "/revoked_signers"
+    if not is_file($revoked) then refuse("TRUST","Find the matching revoked_signers file with ls -ld -- " .. shell_quote(dirname($revoked))) end
   end
   $fingerprint = check_signer($trust,$source == nil and $embedded_key == nil,$embedded_key)
-  if $embedded_key == nil and not is_file($revoked) then refuse("TRUST","Find the matching revoked_signers file with ls -ld -- " .. shell_quote(dirname($revoked))) end
   if $saved.release_version != nil and ($saved.release_version != $version or $saved.release_key != $fingerprint or $saved.local_release != ($source != nil)) then
     refuse("RELEASE","This trial uses different release options. Reuse the original start arguments or run " .. $trial_command .. " remove, then start this release")
   end
@@ -1727,7 +1933,7 @@ try
   print(if $return_vt == nil then "No return VT is recorded. Use the host console's function key" else "Return: Ctrl+Alt+F" .. to_string($return_vt) end)
   print("MixViu: Ctrl+Alt+F" .. to_string($vt))
   print("From the host: " .. $trial_command .. " stop; " .. $trial_command .. " remove")
-  if $source != nil and ($g.opts["dry-run"] ?? false) then check_release($source.dir,$trust,$revoked,$version) end
+  $local_revocations = if $source != nil then verify_local_release($source,$version) else nil end
   if $g.opts["dry-run"] ?? false then print("Dry run: no changes made"); exit(0) end
   $target = "session@" .. to_string($vt) .. ".target"
   $compositor = "viud@" .. to_string($vt) .. ".service"
@@ -1754,6 +1960,9 @@ try
     $trust = $verification.trust
     $revoked = $verification.revoked
     $metadata = $verification.metadata
+  elif $source != nil then
+    $revoked = $p.state .. "/local-revoked_signers"
+    write_atomic($revoked,$local_revocations,{mode:0o600})
   end
   for $parent in [dirname($p.root),dirname($p.config),dirname($p.drop)]
     if not is_dir($parent) then
