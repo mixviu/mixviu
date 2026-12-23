@@ -229,7 +229,6 @@ fn scalar_offset(text: &edit::text::Text, mut n: usize) -> usize {
 }
 impl Document {
     fn step(&mut self, step: Step) {
-        let head = self.model.sel.head;
         let own = step.deltas.iter().any(|delta| {
             delta.kind == editor_model::types::DeltaKind::Local
                 || delta
@@ -244,16 +243,18 @@ impl Document {
             self.diagnostics.apply_delta(&delta);
             self.matches.clear();
             self.model.apply_delta(&delta);
+            if let Some(followed) = &mut self.followed {
+                for edit in &delta.edits {
+                    followed.byte =
+                        edit::anchor::map_point(followed.byte, edit::anchor::Bias::Before, edit).0;
+                }
+            }
             self.highlight.apply_delta(self.mirror.text(), &delta);
         }
         self.model.clamp(self.mirror.text());
-        self.followed = self
-            .followed
-            .filter(|followed| !own && followed.byte == head)
-            .map(|followed| PreviewCaret {
-                byte: self.model.sel.head,
-                ..followed
-            });
+        if own {
+            self.followed = None;
+        }
         self.model.remote = self
             .mirror
             .remote_cursors()
@@ -275,15 +276,10 @@ impl Document {
         if last.is_some_and(|last| last.generation == generation && last.byte == byte) {
             return None;
         }
+        self.followed = Some(PreviewCaret { generation, byte });
         let block = preview.block_at(byte);
-        self.followed = Some(PreviewCaret {
-            generation,
-            byte,
-            block,
-        });
-        let seen = last.is_some_and(|last| {
-            last.byte == byte || (last.generation == generation && last.block == block)
-        });
+        // Both places are looked up in this parse: `last` moved with the text.
+        let seen = last.is_some_and(|last| preview.block_at(last.byte) == block);
         if seen { None } else { block }
     }
     fn state(&self, key: &str) -> Value {
@@ -900,7 +896,6 @@ impl Documents {
 struct PreviewCaret {
     generation: u64,
     byte: usize,
-    block: Option<BlockId>,
 }
 
 fn content_padding(widget: &crate::widgets::Widget, default: f64) -> egui::Margin {
