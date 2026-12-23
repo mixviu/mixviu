@@ -269,11 +269,7 @@ impl Document {
     }
     /// The block to scroll the preview to: only after the person's own edit, or
     /// when their own caret has moved to another block.
-    fn preview_target(
-        &mut self,
-        generation: u64,
-        preview: &PositionedDocument,
-    ) -> Option<BlockId> {
+    fn preview_target(&mut self, generation: u64, preview: &PositionedDocument) -> Option<BlockId> {
         let byte = self.model.sel.head;
         let last = self.followed;
         if last.is_some_and(|last| last.generation == generation && last.byte == byte) {

@@ -570,7 +570,11 @@ fn an_edit_by_someone_else_leaves_the_preview_where_the_reader_put_it() {
     assert!(shows(&h.draw(vec![]), "Item 78"));
     let manual = h.scroll_up();
     assert!(!shows(&manual, "Item 78"));
-    assert_eq!(h.other_inserts(source.len(), "\nEnd\n"), manual, "after the caret");
+    assert_eq!(
+        h.other_inserts(source.len(), "\nEnd\n"),
+        manual,
+        "after the caret"
+    );
     // Before the caret, so its byte and its block's number both change.
     let seen = h.other_inserts(0, "New\n\n");
     assert!(!shows(&seen, "Item 78"));
