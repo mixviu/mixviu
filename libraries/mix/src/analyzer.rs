@@ -7221,91 +7221,115 @@ fn check_null_barewords(stmts: &[Stmt], ctx: &FileContext, cfg: &AnalyzerConfig,
 
 // ── W2317 bareword condition ─────────────────────────────────────────
 
-/// Whether the word between `before` and `next` is a condition, or one
-/// operand of its `and`, `or` and `not`.
-fn is_condition_word(before: &[crate::token::SpannedToken], next: Option<&Token>) -> bool {
-    let prev = before.last().map(|tok| &tok.token);
-    if matches!(next, Some(Token::Question)) {
-        return matches!(
-            prev,
-            None | Some(
-                Token::Assign
-                    | Token::Return
-                    | Token::Comma
-                    | Token::Colon
-                    | Token::LParen
-                    | Token::LBracket
-                    | Token::Newline
-                    | Token::Semicolon
-                    | Token::If
-                    | Token::Elif
-                    | Token::While
-                    | Token::Then
-                    | Token::Else
-                    | Token::And
-                    | Token::Or
-                    | Token::Not
-                    | Token::Bang
-            )
-        );
-    }
-    let ends_an_operand = matches!(
-        next,
+/// Whether a condition, or an operand of its `and`, `or` and `not`, can begin
+/// after `tok`: the words that lead one, and whatever opens a value, since a
+/// value can start with the condition of a `? :`.
+fn opens_condition(tok: Option<&Token>) -> bool {
+    matches!(
+        tok,
+        None | Some(
+            Token::If
+                | Token::Elif
+                | Token::While
+                | Token::And
+                | Token::Or
+                | Token::Not
+                | Token::Bang
+                | Token::LParen
+                | Token::LBracket
+                | Token::Assign
+                | Token::Return
+                | Token::Comma
+                | Token::Colon
+                | Token::Question
+                | Token::Then
+                | Token::Else
+                | Token::Newline
+                | Token::Semicolon
+        )
+    )
+}
+
+/// Whether an operand of a condition can end before `tok`. A comparison, a
+/// join or an index there would make the operand part of a value.
+fn closes_condition(tok: Option<&Token>) -> bool {
+    matches!(
+        tok,
         None | Some(
             Token::Then
                 | Token::End
                 | Token::And
                 | Token::Or
+                | Token::Question
                 | Token::RParen
                 | Token::Newline
                 | Token::Semicolon
         )
-    );
-    // What may stand before an operand, or before a `(` that only groups.
-    let leads = |tok: Option<&Token>| {
-        matches!(
-            tok,
-            Some(
-                Token::If
-                    | Token::Elif
-                    | Token::While
-                    | Token::And
-                    | Token::Or
-                    | Token::Not
-                    | Token::Bang
-                    | Token::LParen
-            )
-        )
-    };
-    if !ends_an_operand || !leads(prev) {
+    )
+}
+
+/// Whether the word at `at` is a condition, or an operand of its `and`, `or`
+/// and `not`: of an `if`, `elif` or `while`, or of a `? :`. Every bracket
+/// around the word must only group, both where it opens and where it closes:
+/// in `if ($given or fallback) == $x then` the word is a value.
+fn is_condition_word(tokens: &[crate::token::SpannedToken], at: usize) -> bool {
+    let tok = |i: usize| tokens.get(i).map(|t| &t.token);
+    let before = |i: usize| i.checked_sub(1).and_then(tok);
+    if !opens_condition(before(at)) || !closes_condition(tok(at + 1)) {
         return false;
     }
-    // Back to the keyword that opens the condition. Anything that opens a
-    // value or ends a statement on the way means the word belongs to that:
-    // `$name = $given or fallback` takes the text on purpose.
-    let mut depth = 0usize;
-    for (i, tok) in before.iter().enumerate().rev() {
-        match tok.token {
-            Token::RParen | Token::RBrace | Token::RBracket => depth += 1,
-            Token::LParen | Token::LBrace | Token::LBracket if depth > 0 => depth -= 1,
+    // Forward to the end of the condition, counting the brackets around the
+    // word that close on the way.
+    let (mut depth, mut closed, mut ternary) = (0usize, 0usize, false);
+    for i in at + 1..tokens.len() {
+        match tokens[i].token {
+            Token::LParen | Token::LBrace | Token::LBracket => depth += 1,
+            Token::RParen | Token::RBrace | Token::RBracket if depth > 0 => depth -= 1,
             _ if depth > 0 => {}
-            Token::If | Token::Elif | Token::While => return true,
-            Token::LParen if leads(i.checked_sub(1).map(|j| &before[j].token)) => {}
-            Token::LParen
-            | Token::LBrace
-            | Token::LBracket
+            Token::RParen if closes_condition(tok(i + 1)) => closed += 1,
+            // A call's last argument, or a group that is a value.
+            Token::RParen => return false,
+            Token::Question => {
+                ternary = true;
+                break;
+            }
+            Token::Then
+            | Token::Else
+            | Token::End
+            | Token::RBrace
+            | Token::RBracket
             | Token::Comma
             | Token::Colon
-            | Token::Assign
-            | Token::Return
-            | Token::Then
-            | Token::Else
             | Token::Newline
-            | Token::Semicolon => return false,
+            | Token::Semicolon => break,
             _ => {}
         }
     }
-    false
+    // Back to what the condition belongs to.
+    let (mut depth, mut open) = (0usize, 0usize);
+    for i in (0..at).rev() {
+        match tokens[i].token {
+            Token::RParen | Token::RBrace | Token::RBracket => depth += 1,
+            Token::LParen | Token::LBrace | Token::LBracket if depth > 0 => depth -= 1,
+            _ if depth > 0 => {}
+            Token::If | Token::Elif | Token::While => return open >= closed,
+            Token::LParen if opens_condition(before(i)) => open += 1,
+            Token::LParen
+            | Token::LBrace
+            | Token::LBracket
+            | Token::Assign
+            | Token::Return
+            | Token::Comma
+            | Token::Colon
+            | Token::Question
+            | Token::Then
+            | Token::Else
+            | Token::Newline
+            | Token::Semicolon => return ternary && open >= closed,
+            _ => {}
+        }
+    }
+    ternary && open >= closed
 }
 
 /// MIX-W2317: a bareword as a condition. It is text, and text that is not
@@ -7374,7 +7398,7 @@ fn check_bareword_conditions(
         };
         if !words.contains(text)
             || chars.get(tok.offset) != text.chars().next().as_ref()
-            || !is_condition_word(&tokens[..i], tokens.get(i + 1).map(|t| &t.token))
+            || !is_condition_word(&tokens, i)
         {
             continue;
         }

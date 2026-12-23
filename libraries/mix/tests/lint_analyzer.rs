@@ -2216,7 +2216,14 @@ fn a_bareword_condition_warns_wherever_a_condition_can_stand() {
         "loop break if APPLY end\n",
         "for $i = 1 to 2\n  continue if APPLY\nend\n",
         "$x = if APPLY then 1 else 2 end\nprint($x)\n",
+        "if (true and\n  APPLY\n) then print(1) end\n",
+        "if APPLY and (len(\"a\") == 1 ? true : false) then print(1) end\n",
         "print(APPLY ? 1 : 2)\n",
+        "print((APPLY) ? 1 : 2)\n",
+        "$y = true\nprint(APPLY and $y ? 1 : 2)\n",
+        "$y = true\n$x = ($y or APPLY) ? 1 : 2\nprint($x)\n",
+        "$y = true\nprint([$y ? APPLY ? 1 : 2 : 3])\n",
+        "$x = nil\nprint($x ?? (not APPLY ? 1 : 2))\n",
         "$x = APPLY ? 1 : 2\nprint($x)\n",
         "fn f() = if APPLY then 1 else 2 end\nprint(f())\n",
         "$f = fn() = APPLY ? 1 : 2\nprint($f())\n",
@@ -2265,10 +2272,37 @@ fn text_that_is_not_a_condition_stays_silent() {
         "if true then print(APPLY) end\n",
         "$m = {APPLY: true}\nif $m.APPLY then print(1) end\n",
         "fn APPLY() = true\nif APPLY() then print(1) end\n",
-        // The same word is a condition on one line and a value on the next.
-        "$x = nil\n-- lint: ignore MIX-W2317\nif APPLY then print(1) end\n$y = $x or APPLY\nprint($y == APPLY ? 1 : 2)\n",
     ] {
         assert_eq!(bare_conditions(src), vec![], "{src}");
+    }
+}
+
+/// The first line makes `word` a condition for the tree; quoted, it is no
+/// finding. Each second line then uses the same word as a value.
+#[test]
+fn a_word_that_is_a_condition_elsewhere_is_still_a_value_here() {
+    for line in [
+        "$y = $x or word",
+        "$y = ($x or word)",
+        "$y = [$x or word]",
+        "$y = {a: $x or word}",
+        "$y = $x == word ? 1 : 2",
+        "$y = word == $x ? 1 : 2",
+        "$y = true ? word : 2",
+        "$y = f($x or word) ? 1 : 2",
+        "$y = ($x or word) == \"word\" ? 1 : 2",
+        "$y = ($x or word) .. \"s\"",
+        "if ($x or word) == \"word\" then print(1) end",
+        "if true and ($x or word) == \"word\" then print(1) end",
+        "if f($x or word) then print(1) end",
+        "if f(word) and true then print(1) end",
+        "if contains([$x or word], $x) then print(1) end",
+        "if ((word) == $x) then print(1) end",
+        "if true then print($x or word) end",
+        "print($x and word)",
+    ] {
+        let src = format!("$x = nil\nfn f($a) = $a\nif \"word\" then print(1) end\n{line}\n");
+        assert_eq!(bare_conditions(&src), vec![], "{line}");
     }
 }
 
