@@ -39,6 +39,7 @@ use crate::ast::{
     BinOp, ChainOp, Expr, FunctionBody, Param, ParsePart, PathSeg, Stmt, StmtKind, UnaryOp,
 };
 use crate::builtin_info::{FieldInfo, TypeShape};
+use crate::builtin_info::TypeShape;
 use crate::builtins::{self, CapabilityClass};
 use crate::evaluator::{INLINE_SPECIAL_FORMS, split_interp_coalesce};
 use crate::scope::param_arity;
@@ -664,6 +665,7 @@ fn analyze_at(
     check_extension_collisions(stmts, &ctx, cfg, &mut a);
     check_null_barewords(stmts, &ctx, cfg, &mut a);
     check_bareword_conditions(stmts, &ctx, cfg, &mut a);
+    check_value_chains(stmts, &ctx, &mut a);
     check_scope(
         stmts,
         &ctx,
@@ -5511,6 +5513,17 @@ fn check_truthiness_traps(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis) {
                     }),
                 ));
             }
+            // The bash test: `if [ $x == 1 ] then` asks whether a list of one
+            // is empty.
+            Expr::ListLiteral(items) if !items.is_empty() => a.diagnostics.push(diag(
+                ctx,
+                "MIX-W2317",
+                Severity::Warning,
+                line,
+                "a list in a condition is always true: `[ ]` makes a list, it is not a test"
+                    .to_string(),
+                Some("write the condition without the brackets".to_string()),
+            )),
             _ => {}
         });
     }
@@ -7422,6 +7435,87 @@ fn check_bareword_conditions(
         d.column = Some(tok.column);
         a.diagnostics.push(d);
     }
+}
+
+// ── W2318 value before `&&` or `||` ──────────────────────────────────
+
+/// Whether `expr`, written before `&&` or `||`, is there for its value: a
+/// comparison, a truth value, a variable, a list, or a call of a builtin that
+/// answers yes or no. A call of anything else may be there for its effect.
+/// `true` and `$rc == 0` do what they say, so they are left alone.
+fn is_tested_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::BinaryOp {
+            left,
+            op: BinOp::Eq,
+            right,
+        } if matches!(&**left, Expr::Variable(name) if name == "rc")
+            && matches!(**right, Expr::NumberLiteral(n) if n == 0.0) =>
+        {
+            false
+        }
+        Expr::BinaryOp { op, .. } => matches!(
+            op,
+            BinOp::Eq
+                | BinOp::NotEq
+                | BinOp::Gt
+                | BinOp::Lt
+                | BinOp::GtEq
+                | BinOp::LtEq
+                | BinOp::StrEq
+                | BinOp::StrNe
+                | BinOp::And
+                | BinOp::Or
+        ),
+        Expr::UnaryOp {
+            op: UnaryOp::Not, ..
+        }
+        | Expr::BoolLiteral(false)
+        | Expr::NilLiteral
+        | Expr::ListLiteral(_)
+        | Expr::Variable(_)
+        | Expr::Index { .. }
+        | Expr::FieldAccess { .. } => true,
+        Expr::FunctionCall { name, .. } => builtins::builtin_info_of(name)
+            .is_some_and(|info| info.contract.returns == TypeShape::Bool),
+        _ => false,
+    }
+}
+
+/// MIX-W2318: `$x == 1 && print("one")`. The operators join statements and
+/// look only at `$rc`, which a value does not set, so the right side runs
+/// after `&&` and never after `||`, whatever the value is.
+fn check_value_chains(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis) {
+    walk_every_stmt(stmts, &mut |stmt| {
+        let StmtKind::Chain { left, op, .. } = &stmt.kind else {
+            return;
+        };
+        // In `a && b || c`, `b` is what stands before `||`.
+        let mut before = left;
+        while let StmtKind::Chain { right, .. } = &before.kind {
+            before = right;
+        }
+        let StmtKind::Expression(expr) = &before.kind else {
+            return;
+        };
+        if !is_tested_value(expr) {
+            return;
+        }
+        let (sym, word, form) = match op {
+            ChainOp::And => ("&&", "and", "if … then … end"),
+            ChainOp::Or => ("||", "or", "if not (…) then … end"),
+        };
+        a.diagnostics.push(diag(
+            ctx,
+            "MIX-W2318",
+            Severity::Warning,
+            before.line,
+            format!("`{sym}` tests `$rc`, the last exit code, not the value on its left"),
+            Some(format!(
+                "write `{form}`; to join two values, write `{word}`"
+            )),
+        ));
+    });
 }
 
 // ── `-- lint:` pragmas ───────────────────────────────────────────────
