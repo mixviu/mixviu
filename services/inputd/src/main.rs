@@ -243,6 +243,7 @@ async fn serve(
             .with_provenance(provenance)
             .start(),
     );
+    // The Bus publisher logs manifest refusals and retains the declaration for reconnects.
     client
         .set_command_manifest(service::remote_manifest())
         .await;

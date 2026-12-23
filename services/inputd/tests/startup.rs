@@ -16,7 +16,7 @@ impl Drop for Process {
 }
 
 #[tokio::test]
-#[ignore = "requires exact-revision noded (MIX_TEST_NODED_EXE)"]
+#[ignore = "tools/ci.mix test runs this with exact-revision noded (MIX_TEST_NODED_EXE)"]
 async fn registers_principal_v2_and_preserves_local_unix_queries() {
     use std::os::unix::fs::PermissionsExt;
 

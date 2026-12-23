@@ -4,6 +4,10 @@
 //! (plan §4.8, D10).
 //!
 //! # Contract: refusal precedence (frozen; plan §4.1)
+//! After command lookup, private global reads and recovery flush verify the
+//! caller before command-specific validation. Unverified callers cannot reach
+//! the property dispatcher. Buffer commands keep argument validation first.
+//!
 //! The first failing check wins:
 //! 1. unknown command → UNKNOWN_COMMAND;
 //! 2. argument shape (serde into the `wire` request type; both `expect_rev`

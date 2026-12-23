@@ -149,6 +149,7 @@ pub async fn connect() -> Result<Arc<SupervisedClient>, String> {
         .connect()
         .await
         .map_err(|error| format!("connecting supervised Bus client: {error}"))?;
+    // The Bus publisher logs manifest refusals and retains the declaration for reconnects.
     client
         .set_command_manifest(
             command_manifest()

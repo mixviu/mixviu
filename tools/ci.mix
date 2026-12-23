@@ -219,6 +219,10 @@ fn stage_test($mix)
   -- runs alone afterwards.
   run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"]), $test_env)
   run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"]), $test_env)
+  -- The workspace pool builds noded for its process tests. Use that exact
+  -- binary to check inputd registration on a private broker.
+  run_step(["cargo", "test", "--locked", "-p", "inputd", "--test", "startup", "--", "--ignored", "--exact", "registers_principal_v2_and_preserves_local_unix_queries"],
+    {MIX_TEST_NODED_EXE: recipe_path("target/debug/noded")})
   if $stage == "all" then
     internal_step("test-noded-root", $test_env)
   elif env("GITHUB_ACTIONS") == "true" then

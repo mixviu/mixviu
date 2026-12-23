@@ -630,6 +630,7 @@ async fn caller_rules() {
         "edit.list",
         "edit.info",
         "edit.props.get",
+        "edit.props.describe",
         "edit.recovery.flush",
     ] {
         refused(
@@ -638,6 +639,10 @@ async fn caller_rules() {
             Some("unstamped"),
         );
     }
+    // An empty describe request reaches path validation only for a verified caller.
+    let (rc, reply) = h.call("edit.props.describe", json!({})).await;
+    assert_eq!(rc, 10);
+    assert_eq!(reply["error"], "describe requires args.path");
     assert_eq!(h.call_as(Who::Unstamped, "edit.ping", json!({})).await.0, 0);
 
     let r = h
