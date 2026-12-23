@@ -106,18 +106,34 @@ fn report_citizen_blockers($report)
   return $blocked
 end
 
+fn valid_git_sha($sha)
+  return type($sha) == "string" and re_match($sha, "^([0-9a-f]{12}|[0-9a-f]{40})$")
+end
+
+fn has_duplicate_rows($rows)
+  $seen = []
+  for $row in $rows
+    if any($seen, fn($prior) = deep_eq($prior, $row)) then return true end
+    push($seen, $row)
+  end
+  return false
+end
+
 fn exception_verdict($report, $options, $frame_problem)
   $reasons = []
   if contains(keys($report), "error") then push($reasons, "report has an error") end
   if $report.admission != "enforce" then push($reasons, "admission must be enforce") end
   $sha = $report.git_sha
   $expected = $options.expect_sha
-  if (type($sha) != "string" or trim($sha) == "" or
-      not ($sha == $expected or (len($sha) == 12 and starts_with($expected, $sha)) or
-        (len($expected) == 12 and starts_with($sha, $expected)))) then
+  if not valid_git_sha($sha) then
+    push($reasons, "git_sha must be 12 or 40 lowercase hex characters")
+  elif not valid_git_sha($expected) then
+    push($reasons, "--expect-sha must be 12 or 40 lowercase hex characters")
+  elif not ($sha == $expected or (len($sha) == 12 and len($expected) == 40 and starts_with($expected, $sha)) or
+      (len($expected) == 12 and len($sha) == 40 and starts_with($sha, $expected))) then
     push($reasons, "git_sha does not match --expect-sha")
   end
-  for $name in ["blocking_allows", "invalid_accounts", "unreachable_origins", "identity_errors", "standing_allows", "runtime_allows"]
+  for $name in ["blocking_allows", "invalid_accounts", "unreachable_origins", "identity_errors", "standing_allows", "runtime_allows", "agent-reachable"]
     if not deep_eq($report[$name], []) then push($reasons, $name .. " must be an empty list") end
   end
   for $name in ["unadvertised_origin_assertion_total", "invalid_origin_assertion_total"]
@@ -134,6 +150,7 @@ fn exception_verdict($report, $options, $frame_problem)
   if type($report.blocking_citizens) != "list" then
     push($reasons, "blocking_citizens must be a list")
   else
+    if has_duplicate_rows($report.blocking_citizens) then push($reasons, "blocking_citizens contains duplicate rows") end
     $eligible = []
     if type($report.citizens) == "list" then $eligible = citizen_blockers($report.citizens, []) end
     for $row in $report.blocking_citizens
@@ -149,6 +166,7 @@ fn exception_verdict($report, $options, $frame_problem)
   if type($report.blocking_links) != "list" then
     push($reasons, "blocking_links must be a list")
   elif type($report.links) == "list" and type($report.delivery_identity_links) == "list" then
+    if has_duplicate_rows($report.blocking_links) then push($reasons, "blocking_links contains duplicate rows") end
     $expected_links = link_blockers($report.links, $report.delivery_identity_links)
     if (len($report.blocking_links) != len($expected_links) or
         not all($expected_links, fn($row) = any($report.blocking_links, fn($actual) = deep_eq($actual, $row)))) then

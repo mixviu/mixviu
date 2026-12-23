@@ -136,6 +136,11 @@ try
     "--accept-peer", $offline_peer.node, "--expect-sha", $sha, "--ruling", $ruling]
   $legacy = replay($file, $ready)
   assert_equal($legacy, {rc:0,receipt:merge($ready, {from_json:$file})})
+  $acceptance_fields = {verdict:"ready_with_exceptions", accepted_citizens:["inputd"],
+    accepted_peers:[$offline_peer.node], accepted_extra:true, matched_exceptions:{},
+    requested_exceptions:{}, residual_blockers:["fixture"], ruling:$ruling,
+    ruling_sha256:"fixture", ruling_extra:true, report_sha256:"fixture"}
+  assert_equal(replay($file, merge($ready, $acceptance_fields)), $legacy)
   $strict = replay($file, $report)
   assert_equal($strict, {rc:1,receipt:merge($report, {from_json:$file})})
   $pass = replay($file, $report, $accept)
@@ -158,6 +163,15 @@ try
   $full_sha = $sha .. "0123456789012345678901234567"
   $prefix = replay($file, merge($report, {git_sha:$full_sha}), $accept)
   assert_equal($prefix.rc, 0)
+  $full_pin = map($accept, fn($arg) = $arg == $sha ? $full_sha : $arg)
+  assert_equal(replay($file, $report, $full_pin).rc, 0)
+  assert_equal(replay($file, merge($report, {git_sha:$full_sha}), $full_pin).rc, 0)
+  for $bad_sha in [$sha .. "Z", $sha .. "0", "123456789abC", $sha .. "\n"]
+    $invalid_pin = map($accept, fn($arg) = $arg == $sha ? $bad_sha : $arg)
+    $result = replay($file, $report, $invalid_pin)
+    assert_equal($result.rc, 2)
+    assert_equal($result.receipt.error, "--expect-sha must be 12 or 40 lowercase hex characters")
+  end
 
   $old = delete($report, "frame_refusals")
   $old.citizens = concat($old.citizens, [{name:"edit",principal_version:1}])
@@ -171,20 +185,28 @@ try
 
   $extra_citizen = concat($report.blocking_citizens, [{name:"hostd",caller_aware:true,standing_allow:false}])
   $extra_link = concat($report.blocking_links, [merge($missing_inbound,{peer:"other.example"})])
+  $duplicate_citizens = concat($report.blocking_citizens, [$report.blocking_citizens[0]])
+  $duplicate_links = concat($report.blocking_links, [$report.blocking_links[0]])
   $live_link = [{peer:$offline_peer.node,direction:"inbound",advertised:false}]
   $grant = {service:"inputd",node:$offline_peer.node}
   for $test in [
     {change:{blocking_citizens:$extra_citizen}, reason:"blocking citizen hostd"},
     {change:{blocking_links:$extra_link}, reason:"blocking link other.example inbound"},
+    {change:{blocking_citizens:$duplicate_citizens}, reason:"blocking_citizens contains duplicate rows"},
+    {change:{blocking_links:$duplicate_links}, reason:"blocking_links contains duplicate rows"},
     {change:{blocking_links:concat($live_link,$report.blocking_links),
       delivery_identity_links:concat($live_link,$report.delivery_identity_links)}, reason:"blocking link offline.example inbound"},
     {change:{standing_allows:[$grant]}, reason:"standing_allows must be an empty list"},
     {change:{runtime_allows:[$grant]}, reason:"runtime_allows must be an empty list"},
+    {change:{"agent-reachable":[$grant]}, reason:"agent-reachable must be an empty list"},
     {change:{invalid_accounts:["invalid.user"]}, reason:"invalid_accounts must be an empty list"},
     {change:{blocking_allows:[$grant]}, reason:"blocking_allows must be an empty list"},
     {change:{unreachable_origins:[{node:"other.example"}]}, reason:"unreachable_origins must be an empty list"},
     {change:{identity_errors:["fixture failure"]}, reason:"identity_errors must be an empty list"},
     {change:{git_sha:"abcdef123456"}, reason:"git_sha does not match --expect-sha"},
+    {change:{git_sha:$sha .. "Z"}, reason:"git_sha must be 12 or 40 lowercase hex characters"},
+    {change:{git_sha:$sha .. "0"}, reason:"git_sha must be 12 or 40 lowercase hex characters"},
+    {change:{git_sha:"123456789abC"}, reason:"git_sha must be 12 or 40 lowercase hex characters"},
     {change:{admission:"observe"}, reason:"admission must be enforce"},
     {change:{identity_counters:{invalid_origin_assertion_total:1}}, reason:"invalid_origin_assertion_total must be zero"},
     {change:{links:[]}, reason:"links must be a non-empty list"},
@@ -207,6 +229,11 @@ try
   $unbound = replay($file, $report, ["--accept-peer", $offline_peer.node])
   assert_equal($unbound.rc, 2)
   assert_equal(contains($unbound.receipt.error, "Exceptions require --expect-sha SHA and --ruling PATH"), true)
+  for $flags in [["--expect-sha", $sha], ["--ruling", $ruling]]
+    $result = replay($file, $ready, $flags)
+    assert_equal($result.rc, 2)
+    assert_equal($result.receipt.error, "--expect-sha and --ruling require an --accept-* option")
+  end
   $refused = replay($file, merge($ready, {frame_refusals:1}))
   assert_equal($refused.rc, 1)
   assert_equal($refused.receipt.ready, false)

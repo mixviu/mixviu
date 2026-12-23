@@ -63,6 +63,12 @@ fn parse_options($argv)
   if $result.accepting and ($result.expect_sha == nil or $result.ruling == nil) then
     raise("USAGE", "Exceptions require --expect-sha SHA and --ruling PATH")
   end
+  if not $result.accepting and ($result.expect_sha != nil or $result.ruling != nil) then
+    raise("USAGE", "--expect-sha and --ruling require an --accept-* option")
+  end
+  if $result.accepting and not $check.valid_git_sha($result.expect_sha) then
+    raise("USAGE", "--expect-sha must be 12 or 40 lowercase hex characters")
+  end
   if (len($result.positional) > 2 or ($result.from_json != nil and len($result.positional) != 0)) then
     raise("USAGE", "mix tools/bus_preflip.mix [NODES.json TARGET | origin-hosts.json | --from-json FILE] [--accept-citizen NAME] [--accept-peer NODE] [--expect-sha SHA --ruling PATH]")
   end
@@ -150,6 +156,14 @@ try
   if not $failed then $frame_problem = $check.frame_blocker($report, $saved) end
   if $saved then
     $receipt.from_json = $options.from_json
+    if not $options.accepting then
+      for $key in keys($report)
+        if (contains(["verdict", "matched_exceptions", "requested_exceptions", "residual_blockers", "report_sha256"], $key) or
+            starts_with($key, "accepted_") or starts_with($key, "ruling")) then
+          $report = delete($report, $key)
+        end
+      end
+    end
     if not contains(keys($report), "frame_refusals") then
       $receipt.frame_refusals = nil
       $receipt.frame_refusals_status = "not read"
