@@ -23,11 +23,21 @@ const MAX_SECONDS: u64 = 30 * 24 * 60 * 60;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum AgentScope {
+pub(super) enum AgentScope {
     #[default]
     Deny,
     Allow,
     Require,
+}
+
+impl AgentScope {
+    pub fn markers(self) -> &'static [bool] {
+        match self {
+            Self::Deny => &[false],
+            Self::Allow => &[false, true],
+            Self::Require => &[true],
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -150,18 +160,13 @@ impl Index {
         self.by_scope.clear();
         for entry in self.entries.values() {
             let grant = &entry.grant;
-            let agents: &[bool] = match grant.agent {
-                AgentScope::Deny => &[false],
-                AgentScope::Allow => &[false, true],
-                AgentScope::Require => &[true],
-            };
             for command in &grant.commands {
                 let selectors = match &grant.ids {
                     Some(ids) => ids.iter().map(|id| Some(id.to_owned())).collect(),
                     None => vec![None],
                 };
                 for selector in selectors {
-                    for &agent in agents {
+                    for &agent in grant.agent.markers() {
                         let scope = Scope {
                             node: grant.node.clone(),
                             account: grant.account.clone(),

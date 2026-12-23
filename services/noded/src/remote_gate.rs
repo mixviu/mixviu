@@ -5,13 +5,14 @@
 use super::{allows, commands, history_projection::HistoryRegistry};
 use bus::BusMessage;
 use bus::native_session::{
-    AgentMarker, INVALID_ACCOUNT, MeshTransport, OriginAssertion, PeerContext, RemoteDecision,
-    RemoteKind, RemoteVerdict, TransportIdentity,
+    AgentMarker, DELIVERY_IDENTITY_VERSION, INVALID_ACCOUNT, MeshTransport, OriginAssertion,
+    PeerContext, RemoteDecision, RemoteKind, RemoteVerdict, TransportIdentity, valid_account_name,
 };
 use config::node::AdmissionMode;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub(super) const ALLOW_CHANGED: &str = "noded.allow.changed";
@@ -123,17 +124,37 @@ enum PeerAccess {
     None,
 }
 
+const MAX_TRUSTED: usize = 32;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TrustedEntry {
+    node: String,
+    account: String,
+    #[serde(default)]
+    agent: allows::AgentScope,
+    #[serde(default)]
+    sensitive: bool,
+    transport: Option<MeshTransport>,
+    #[serde(default)]
+    note: String,
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Options {
     pub allow: Vec<allows::Grant>,
+    trusted: Vec<TrustedEntry>,
     never_free: HashSet<String>,
     peers: HashMap<String, PeerAccess>,
 }
 
 impl Options {
-    pub fn load(config: &config::node::NodedConfig) -> anyhow::Result<Self> {
-        let options: Self = config
+    pub fn load(
+        config: &config::node::NodedConfig,
+        default_transport: impl Fn(&str) -> Option<MeshTransport>,
+    ) -> anyhow::Result<Self> {
+        let mut options: Self = config
             .extra
             .get("remote")
             .map(|value| serde_json::from_value(value.clone()))
@@ -152,6 +173,29 @@ impl Options {
                     .all(|name| bus::wire::is_valid_label(name)),
             "invalid noded.remote policy options"
         );
+        anyhow::ensure!(
+            options.trusted.len() <= MAX_TRUSTED,
+            "too many noded.remote.trusted entries"
+        );
+        let mut names = HashSet::new();
+        for entry in &mut options.trusted {
+            anyhow::ensure!(
+                bus::wire::is_valid_label(&entry.node)
+                    && entry.account != INVALID_ACCOUNT
+                    && valid_account_name(&entry.account)
+                    && entry.note.len() <= 512,
+                "invalid noded.remote.trusted entry"
+            );
+            anyhow::ensure!(
+                names.insert((&entry.node, &entry.account)),
+                "duplicate noded.remote.trusted entry"
+            );
+            entry.transport = entry.transport.or_else(|| default_transport(&entry.node));
+            anyhow::ensure!(
+                entry.transport.is_some(),
+                "trusted entry needs a link transport"
+            );
+        }
         Ok(options)
     }
 }
@@ -160,6 +204,39 @@ pub(super) struct Gate {
     pub store: allows::Store,
     options: Options,
     budgets: Mutex<Budgets>,
+    totals: DecisionTotals,
+}
+
+#[derive(Default)]
+struct DecisionTotals {
+    free: AtomicU64,
+    allowed: AtomicU64,
+    trusted: AtomicU64,
+    refused: AtomicU64,
+    would_refuse: AtomicU64,
+}
+
+impl DecisionTotals {
+    fn increment(&self, decision: RemoteDecision) {
+        match decision {
+            RemoteDecision::Free => &self.free,
+            RemoteDecision::Allowed => &self.allowed,
+            RemoteDecision::Trusted => &self.trusted,
+            RemoteDecision::Refused => &self.refused,
+            RemoteDecision::WouldRefuse => &self.would_refuse,
+        }
+        .fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> Value {
+        json!({
+            "free": self.free.load(Ordering::Relaxed),
+            "allowed": self.allowed.load(Ordering::Relaxed),
+            "trusted": self.trusted.load(Ordering::Relaxed),
+            "refused": self.refused.load(Ordering::Relaxed),
+            "would-refuse": self.would_refuse.load(Ordering::Relaxed),
+        })
+    }
 }
 
 const MAX_PEERS: usize = 1024;
@@ -271,7 +348,16 @@ impl Gate {
             store,
             options,
             budgets: Mutex::default(),
+            totals: DecisionTotals::default(),
         }
+    }
+
+    pub fn trusted_entries(&self) -> &[TrustedEntry] {
+        &self.options.trusted
+    }
+
+    pub fn decision_totals(&self) -> Value {
+        self.totals.snapshot()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -282,12 +368,14 @@ impl Gate {
         transport: MeshTransport,
         assertion: Option<&OriginAssertion>,
         service: &str,
+        principal_version: Option<u8>,
         permission: Option<commands::Permission>,
         message: &BusMessage,
     ) -> Decision {
         let command = message.command_name().unwrap_or_default();
+        let is_sensitive = sensitive(command);
         let kind = if message.message_type() == Some("event")
-            || (sensitive(command) && permission.is_some_and(|p| p.kind == RemoteKind::Query))
+            || (is_sensitive && permission.is_some_and(|p| p.kind == RemoteKind::Query))
         {
             RemoteKind::Intent
         } else {
@@ -314,11 +402,11 @@ impl Gate {
             .and_then(|value| value.get("id"))
             .and_then(Value::as_str)
             .filter(|id| (1..=allows::MAX_ID_BYTES).contains(&id.len()));
-        let allow = if !disabled
+        let can_grant = !disabled
             && allowed_work
             && kind != RemoteKind::Query
-            && (!selector || selected.is_some())
-        {
+            && (!selector || selected.is_some());
+        let allow = if can_grant {
             assertion.and_then(|assertion| {
                 self.store
                     .matching(assertion, service, command, selected, transport)
@@ -326,10 +414,31 @@ impl Gate {
         } else {
             None
         };
+        let trusted = can_grant
+            && allow.is_none()
+            && !self.options.trusted.is_empty()
+            && principal_version.is_some()
+            && !never_grant(command)
+            && bus::validate_manifest_name(command, 0).is_ok()
+            && assertion.zip(account).is_some_and(|(assertion, account)| {
+                assertion.origin_node == node
+                    && self.options.trusted.iter().any(|entry| {
+                        entry.node == node
+                            && entry.account == account
+                            && entry.transport == Some(transport)
+                            && entry
+                                .agent
+                                .markers()
+                                .contains(&(assertion.agent == AgentMarker::Agent))
+                            && (!is_sensitive || entry.sensitive)
+                    })
+            });
         let decision = if kind == RemoteKind::Query && allowed_work && !disabled {
             RemoteDecision::Free
         } else if allow.is_some() {
             RemoteDecision::Allowed
+        } else if trusted && principal_version == Some(DELIVERY_IDENTITY_VERSION) {
+            RemoteDecision::Trusted
         } else if mode == AdmissionMode::Observe {
             RemoteDecision::WouldRefuse
         } else {
@@ -343,6 +452,12 @@ impl Gate {
                 return json!({"error": "remote_work_limit", "kind": kind});
             }
             let mut refusal = json!({"error": "remote_not_allowed", "kind": kind});
+            if trusted && principal_version == Some(1) {
+                refusal["hint"] = json!({
+                    "reason": "Migrate the recipient from Bus principal v1 to v2 by advertising principal_versions with version 2",
+                });
+                return refusal;
+            }
             if message.message_type() != Some("event")
                 && let Some(account) = account
                 && !never_grant(command)
@@ -379,6 +494,7 @@ impl Gate {
         } else {
             true
         };
+        self.totals.increment(decision);
         Decision {
             kind,
             decision,
@@ -421,6 +537,172 @@ pub(super) fn caller(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bus::native_session::{AssertedAccount, HexBytes};
+
+    fn options(remote: Value) -> anyhow::Result<Options> {
+        let mut config = config::node::NodedConfig::default();
+        config.extra.insert("remote".into(), remote);
+        Options::load(&config, |_| None)
+    }
+
+    fn trusted_entry() -> Value {
+        json!({"node":"alpha", "account":"operator", "agent":"require", "transport":"ws-d2"})
+    }
+
+    fn gate(remote: Value) -> Gate {
+        let directory = std::env::temp_dir()
+            .join(format!("noded-trusted-{:032x}", rand::random::<u128>()));
+        let options = options(remote).unwrap();
+        let store = allows::Store::open(&directory, &options.allow, |_| None).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+        Gate::new(store, options)
+    }
+
+    fn assertion() -> OriginAssertion {
+        OriginAssertion {
+            origin_node: "alpha".into(),
+            broker_epoch: HexBytes([0; 16]),
+            account: AssertedAccount {
+                name: "operator".into(),
+                uid: 1000,
+                name_resolved: true,
+            },
+            session: None,
+            agent: AgentMarker::Agent,
+        }
+    }
+
+    fn evaluate(gate: &Gate, assertion: &OriginAssertion, command: &str) -> Decision {
+        gate.evaluate(
+            AdmissionMode::Enforce,
+            &assertion.origin_node,
+            MeshTransport::WsD2,
+            Some(assertion),
+            "probe",
+            Some(2),
+            None,
+            &BusMessage::new().with_header("command", command),
+        )
+    }
+
+    #[test]
+    fn trusted_admits_intents_and_events_in_enforce_and_observe() {
+        let gate = gate(json!({"trusted":[trusted_entry()]}));
+        let assertion = assertion();
+        for mode in [AdmissionMode::Enforce, AdmissionMode::Observe] {
+            for message_type in ["request", "event"] {
+                let decision = gate.evaluate(
+                    mode,
+                    "alpha",
+                    MeshTransport::WsD2,
+                    Some(&assertion),
+                    "probe",
+                    Some(2),
+                    None,
+                    &BusMessage::new()
+                        .with_header("command", "probe.poke")
+                        .with_header("type", message_type),
+                );
+                assert_eq!(decision.kind, RemoteKind::Intent);
+                assert_eq!(decision.decision, RemoteDecision::Trusted);
+                assert!(decision.refusal.is_none() && decision.allow.is_none() && decision.record);
+            }
+        }
+        assert_eq!(gate.decision_totals()["trusted"], 4);
+        assert_eq!(gate.decision_totals()["allowed"], 0);
+        assert_eq!(gate.decision_totals()["would-refuse"], 0);
+    }
+
+    #[test]
+    fn trusted_requires_exact_resolved_caller_and_transport() {
+        let gate = gate(json!({"trusted":[trusted_entry()]}));
+        for mismatch in ["node", "account", "unresolved", "agent", "transport"] {
+            let mut assertion = assertion();
+            let mut transport = MeshTransport::WsD2;
+            match mismatch {
+                "node" => assertion.origin_node = "beta".into(),
+                "account" => assertion.account.name = "beta".into(),
+                "unresolved" => assertion.account.name_resolved = false,
+                "agent" => assertion.agent = AgentMarker::Unclassified,
+                "transport" => transport = MeshTransport::Tls,
+                _ => unreachable!(),
+            }
+            let decision = gate.evaluate(
+                AdmissionMode::Enforce,
+                &assertion.origin_node,
+                transport,
+                Some(&assertion),
+                "probe",
+                Some(2),
+                None,
+                &BusMessage::new().with_header("command", "probe.poke"),
+            );
+            assert_eq!(decision.decision, RemoteDecision::Refused, "{mismatch}");
+        }
+    }
+
+    #[test]
+    fn trusted_preserves_peer_and_command_limits() {
+        let assertion = assertion();
+        let disabled = gate(json!({"trusted":[trusted_entry()], "peers":{"alpha":"none"}}));
+        assert_eq!(
+            evaluate(&disabled, &assertion, "probe.poke").decision,
+            RemoteDecision::Refused
+        );
+        for sensitive in [false, true] {
+            let mut entry = trusted_entry();
+            if sensitive {
+                entry["sensitive"] = json!(true);
+            }
+            let gate = gate(json!({"trusted":[entry]}));
+            assert_eq!(
+                evaluate(&gate, &assertion, "noded.allow.grant").decision,
+                RemoteDecision::Refused
+            );
+            assert_eq!(
+                evaluate(&gate, &assertion, "probe.capture").decision,
+                if sensitive { RemoteDecision::Trusted } else { RemoteDecision::Refused }
+            );
+        }
+    }
+
+    #[test]
+    fn trusted_preserves_work_budget() {
+        let gate = gate(json!({"trusted":[trusted_entry()]}));
+        gate.budgets.lock().unwrap().peer.entry("alpha".into()).or_default()
+            .callers.entry("operator".into()).or_default().work = CALLER_WORK;
+        let decision = evaluate(&gate, &assertion(), "probe.poke");
+        assert_eq!(decision.decision, RemoteDecision::Refused);
+        assert_eq!(decision.refusal.unwrap()["error"], "remote_work_limit");
+    }
+
+    #[test]
+    fn trusted_entries_are_validated_at_load() {
+        let mut entries = vec![trusted_entry(); MAX_TRUSTED + 1];
+        for (i, entry) in entries.iter_mut().enumerate() {
+            entry["account"] = json!(format!("operator-{i}"));
+        }
+        assert!(options(json!({"trusted":&entries[..MAX_TRUSTED]})).is_ok());
+        assert!(options(json!({"trusted":entries})).err().unwrap().to_string().contains("too many"));
+        let mut duplicate = trusted_entry();
+        duplicate["transport"] = json!("tls");
+        assert!(options(json!({"trusted":[trusted_entry(), duplicate]}))
+            .err().unwrap().to_string().contains("duplicate"));
+
+        for (field, value) in [
+            ("node", json!("*")),
+            ("account", json!("*")),
+            ("account", json!(INVALID_ACCOUNT)),
+            ("agent", json!("other")),
+            ("transport", json!("other")),
+            ("note", json!("é".repeat(257))),
+            ("unknown", json!(true)),
+        ] {
+            let mut entry = trusted_entry();
+            entry[field] = value;
+            assert!(options(json!({"trusted":[entry]})).is_err(), "{field}");
+        }
+    }
 
     #[test]
     fn work_and_refusal_limits_cover_caller_and_peer() {
