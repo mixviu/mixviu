@@ -3712,7 +3712,10 @@ mod choice_control_tests {
             let test = geometry["browser.row.sound.test.choice.0"];
             let stop = geometry["browser.row.sound.test.choice.1"];
             assert!(test.right() < stop.left(), "{page}: {test} {stop}");
-            assert!(stop.right() <= page - look.row_pad() + 1.0, "{page}: {stop}");
+            assert!(
+                stop.right() <= page - look.row_pad() + 1.0,
+                "{page}: {stop}"
+            );
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].action, "edit");
             assert_eq!(events[0].value, json!({"row":"sound.test","value":"test"}));
