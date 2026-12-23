@@ -550,8 +550,8 @@ mod tests {
     }
 
     fn gate(remote: Value) -> Gate {
-        let directory = std::env::temp_dir()
-            .join(format!("noded-trusted-{:032x}", rand::random::<u128>()));
+        let directory =
+            std::env::temp_dir().join(format!("noded-trusted-{:032x}", rand::random::<u128>()));
         let options = options(remote).unwrap();
         let store = allows::Store::open(&directory, &options.allow, |_| None).unwrap();
         std::fs::remove_dir(directory).unwrap();
@@ -661,7 +661,11 @@ mod tests {
             );
             assert_eq!(
                 evaluate(&gate, &assertion, "probe.capture").decision,
-                if sensitive { RemoteDecision::Trusted } else { RemoteDecision::Refused }
+                if sensitive {
+                    RemoteDecision::Trusted
+                } else {
+                    RemoteDecision::Refused
+                }
             );
         }
     }
@@ -669,8 +673,16 @@ mod tests {
     #[test]
     fn trusted_preserves_work_budget() {
         let gate = gate(json!({"trusted":[trusted_entry()]}));
-        gate.budgets.lock().unwrap().peer.entry("alpha".into()).or_default()
-            .callers.entry("operator".into()).or_default().work = CALLER_WORK;
+        gate.budgets
+            .lock()
+            .unwrap()
+            .peer
+            .entry("alpha".into())
+            .or_default()
+            .callers
+            .entry("operator".into())
+            .or_default()
+            .work = CALLER_WORK;
         let decision = evaluate(&gate, &assertion(), "probe.poke");
         assert_eq!(decision.decision, RemoteDecision::Refused);
         assert_eq!(decision.refusal.unwrap()["error"], "remote_work_limit");
@@ -683,11 +695,22 @@ mod tests {
             entry["account"] = json!(format!("operator-{i}"));
         }
         assert!(options(json!({"trusted":&entries[..MAX_TRUSTED]})).is_ok());
-        assert!(options(json!({"trusted":entries})).err().unwrap().to_string().contains("too many"));
+        assert!(
+            options(json!({"trusted":entries}))
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("too many")
+        );
         let mut duplicate = trusted_entry();
         duplicate["transport"] = json!("tls");
-        assert!(options(json!({"trusted":[trusted_entry(), duplicate]}))
-            .err().unwrap().to_string().contains("duplicate"));
+        assert!(
+            options(json!({"trusted":[trusted_entry(), duplicate]}))
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("duplicate")
+        );
 
         for (field, value) in [
             ("node", json!("*")),
