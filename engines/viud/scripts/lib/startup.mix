@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- One snapshot, ordered launches, no watches or retry loop.
+-- $begin runs after the last read that can fail and before the first launch.
 $app_ids = require("apps.mix")
-fn launch_entries($values, $rpc)
+fn launch_entries($values, $rpc, $begin = nil)
   $snapshot = $rpc("comp", "comp.windows.list", {})
   if $snapshot.rc != 0 then raise("STARTUP", "Cannot read windows") end
   $seen = map($snapshot.body.windows, fn($w) = $app_ids.canonical_app_id($w.app_id ?? ""))
@@ -21,6 +22,7 @@ fn launch_entries($values, $rpc)
       end
     end
   end
+  if $begin != nil then $begin() end
   $results = []
   for $id in $values["apps_startup.entries"] ?? []
     $entry = $rpc("apps", "apps.get", {id: $id})

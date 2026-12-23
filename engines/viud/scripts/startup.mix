@@ -28,8 +28,9 @@ on noded
   if $read.rc != 0 then eprint("apps-startup: settings unavailable");exit(1) end
   -- viud clears its desktop runtime directory on each new session. Keep the
   -- marker on apps service restarts and scene reloads; never replay a batch.
-  write_file($marker, "started\n")
-  print(json_encode($startup.launch_entries($read.body.values, fn($t,$c,$b)=rpc($t,$c,$b))))
+  -- It is written just before the first launch, so a run that could not read
+  -- the windows leaves the batch for the next start of the apps service.
+  print(json_encode($startup.launch_entries($read.body.values, fn($t,$c,$b)=rpc($t,$c,$b), fn()=write_file($marker, "started\n"))))
   exit(0)
   catch $why
     eprint("apps-startup: " .. $why)
