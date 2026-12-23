@@ -76,10 +76,12 @@ fn watch()
     return $unavailable
   end
 end
--- One retry at a time, after a failure only, doubling to five minutes.
-fn retry()
+-- One retry at a time, after a failure only, doubling to five minutes. $fresh:
+-- this worked until now, so start again from the shortest delay.
+fn retry($fresh=false)
   global $waiting, $delay
   if $waiting then return end
+  if $fresh then $delay=5 end
   $waiting=true
   task_start("sound.retry",json_encode({delay:$delay}))
   $delay=min($delay*2,300)
@@ -89,14 +91,14 @@ fn start()
   if not watch() or not $read then retry() end
 end
 on bus.connected
-  $connected=true
+  $connected=true;$delay=5
   start()
 end
 on bus.disconnected
   $connected=false;$seen=nil;$preferred=nil
 end
 on settingsd.desktop.keys.default.sound
-  if $s.accept($event.headers ?? {},$event.args,$binding,$seen) and not reconcile() then retry() end
+  if $s.accept($event.headers ?? {},$event.args,$binding,$seen) and not reconcile() then retry(true) end
 end
 on audio.changed
   if len(keys($event.headers ?? {}))!=0 or $event.args.watch!=$watch then return end
@@ -105,13 +107,11 @@ on audio.changed
       audio_unwatch($watch)
     catch $m
     end
-    if monotonic()-$watch_from>=$delay then $delay=5 end
     $watch=nil
-    retry()
+    retry(monotonic()-$watch_from>=$delay)
     return
   end
-  $delay=5
-  if $connected and not follow() then retry() end
+  if $connected and not follow() then retry(true) end
 end
 on sound.retry async
   if len(keys($event.headers ?? {}))!=0 then return end

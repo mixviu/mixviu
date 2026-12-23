@@ -128,7 +128,10 @@ try
     $session = $repo .. "/share/session/units"
     $target = split(read_file($session .. "/session@.target"), "\n")
     for $field in ["Wants=", "Upholds="]
-      $members = split(replace(filter($target, fn($l) = starts_with($l, $field))[0], $field, ""), " ")
+      $members = []
+      for $line in $target
+        if starts_with($line, $field) then $members = concat($members, split(replace($line, $field, ""), " ")) end
+      end
       if not contains($members, "sound@%i.service") then raise("BUNDLE", $field .. " lacks sound@%i.service") end
       for $member in $members
         $file = "/" .. replace($member, "@%i.", "@.")
