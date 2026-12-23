@@ -821,21 +821,24 @@ fn vol_stream($streams, $selected)
   return length($streams) > 0 ? $streams[0] : nil
 end
 
--- The volume popup's one write guard: true only when pactl's raw read (see
--- audio.from_pactl) has the default sink and, when it lists any source,
--- the default source. Anything else fails closed: no snapshot, a failed or
--- unparseable read, a field missing or of the wrong type. Every write
--- handler in volume/behaviour.mix checks it before building a pactl argv,
--- and the model shows no control card while it is false.
-fn vol_writes_allowed($snap)
+-- The volume popup's write guard, one answer per kind of write, so a missing
+-- default input never locks the output and the lists can always repair it:
+--   out, in   level and mute: only the default device that the raw read (see
+--             audio.from_devices) names and lists;
+--   stream    a listed stream; pick: a listed device row.
+-- No snapshot, a failed read, an unparseable list or a missing field gives
+-- false. Every write handler in volume/behaviour.mix asks for its own kind
+-- before building a PipeWire argv; a card is shown only while it may be used.
+fn vol_writes_allowed($snap, $kind)
   if type($snap) != "map" or $snap.ok != true then return false end
-  if $snap.default_sink_found != true or type($snap.raw_sources) != "number" then return false end
-  return $snap.raw_sources == 0 or $snap.default_source_found == true
+  if $kind == "out" then return $snap.default_sink_found == true end
+  if $kind == "in" then return $snap.default_source_found == true end
+  return contains(["stream", "pick"], $kind)
 end
 
 -- The stream the controls act on: nil while writes are not allowed.
 fn vol_stream_target($snap, $selected)
-  if not vol_writes_allowed($snap) then return nil end
+  if not vol_writes_allowed($snap, "stream") then return nil end
   return vol_stream($snap.streams ?? [], $selected)
 end
 
@@ -845,10 +848,9 @@ fn volume($snap, $ui = nil)
   $sinks = $ok ? $snap.sinks ?? [] : []
   $sources = $ok ? $snap.sources ?? [] : []
   $streams = $ok ? $snap.streams ?? [] : []
-  -- No control card while the write guard is false: nothing to click.
-  $allowed = vol_writes_allowed($snap)
-  $sink = $allowed ? vol_default($sinks) : nil
-  $source = $allowed ? vol_default($sources) : nil
+  -- No control card while its write guard is false: nothing to click.
+  $sink = vol_writes_allowed($snap, "out") ? vol_default($sinks) : nil
+  $source = vol_writes_allowed($snap, "in") ? vol_default($sources) : nil
   $stream = vol_stream_target($snap, $ui.selected)
   $status = ""
   if $snap != nil and not $ok then
@@ -868,14 +870,18 @@ fn volume($snap, $ui = nil)
       background: ($stream != nil and $s.index == $stream.index) ? $C.accent_bg : $C.card})
   end
   $note = to_string($ui.note ?? "")
+  -- One device needs no list, unless no default is set and the list is how to
+  -- set it.
+  $pick_out = length($sinks) > 1 or (length($sinks) == 1 and $snap.default_sink_found != true)
+  $pick_in = length($sources) > 1 or (length($sources) == 1 and $snap.default_source_found != true)
   return {title: text("volume_title"), status: $status, note: $note, has_note: $note != "",
     down_label: text("vol_down"), up_label: text("vol_up"),
     out_label: text("vol_output"), has_out: $sink != nil,
     out: vol_control($sink, $sink != nil ? $sink.description : ""),
-    outputs: vol_rows($sinks, "sink_"), has_outputs: length($sinks) > 1,
+    outputs: vol_rows($sinks, "sink_"), has_outputs: $pick_out,
     in_label: text("vol_input"), has_in: $source != nil,
     inp: vol_control($source, $source != nil ? $source.description : ""),
-    inputs: vol_rows($sources, "source_"), has_inputs: length($sources) > 1,
+    inputs: vol_rows($sources, "source_"), has_inputs: $pick_in,
     apps_label: text("vol_apps"), has_streams: length($rows) > 0, streams: $rows,
     stream: vol_control($stream, $stream != nil ? $stream.name : "")}
 end
