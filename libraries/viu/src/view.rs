@@ -2640,17 +2640,25 @@ impl SceneView {
         } else if response.dragged()
             && let Some(pointer) = response.interact_pointer_pos()
         {
-            let offset = if horizontal {
-                pointer.x - area.left()
-            } else {
-                pointer.y - area.top()
-            };
-            self.layout_change(
-                node,
-                key,
-                json!((offset / (length - divider).max(1.0)).clamp(min, max)),
-                events,
-            );
+            let along = |pos: egui::Pos2| if horizontal { pos.x } else { pos.y };
+            // Keep the point of the divider that was under the pointer when
+            // the drag began there: (that point, the ratio last sent).
+            let drag_id = response.id.with("drag");
+            let (held, sent) = ui
+                .data(|data| data.get_temp::<(f32, Option<f32>)>(drag_id))
+                .filter(|_| !response.drag_started())
+                .unwrap_or_else(|| {
+                    let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+                    (along(press) - along(grip.min), None)
+                });
+            let offset = along(pointer) - held - along(area.min);
+            let ratio = (offset / (length - divider).max(1.0)).clamp(min, max);
+            // The app redraws the scene for each ratio, which brings us back
+            // here. Sending the same one again would never let that settle.
+            if sent != Some(ratio) {
+                ui.data_mut(|data| data.insert_temp(drag_id, (held, Some(ratio))));
+                self.layout_change(node, key, json!(ratio), events);
+            }
         }
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         if horizontal {

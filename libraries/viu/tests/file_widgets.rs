@@ -558,6 +558,66 @@ fn dock_and_split_validate_bounds_and_expose_live_divider_geometry() {
 }
 
 #[test]
+fn a_split_divider_keeps_the_pressed_point_under_the_pointer() {
+    for (axis, across) in [("horizontal", 800.0), ("vertical", 400.0)] {
+        let source = scene(
+            json!({"root":{"widget":"split","axis":axis,"children":["a","b"],"ratio":0.5,"on_change":"layout.change"},"a":{"widget":"text","text":"First"},"b":{"widget":"text","text":"Second"}}),
+        );
+        let mut view = SceneView::new(&source).unwrap();
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut observed = Vec::new();
+            let mut out = ctx.run_ui(input, |ui| observed = view.show(ui));
+            out.textures_delta.clear();
+            (observed, view.geometry["root.divider"])
+        };
+        let (_, grip) = frame(Vec::new());
+        let start = grip.center();
+        let to = |by: f32| {
+            egui::Event::PointerMoved(if axis == "horizontal" {
+                start + egui::vec2(by, 0.0)
+            } else {
+                start + egui::vec2(0.0, by)
+            })
+        };
+        frame(vec![
+            to(0.0),
+            egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        // The scene keeps its old ratio, as when an app is slow to answer.
+        for by in [40.0_f32, 60.0] {
+            let (observed, _) = frame(vec![to(by)]);
+            assert_eq!(observed.len(), 1, "{axis}");
+            let ratio = observed[0].body["value"].as_f64().unwrap();
+            let room = across - 6.0;
+            let moved = ratio * room - (room * 0.5_f64).round();
+            let wanted = f64::from(by);
+            assert!(
+                (moved - wanted).abs() < 0.01,
+                "{axis} moved {moved} points, not {wanted}"
+            );
+            // An app answers each ratio with a new frame. Held still, the
+            // divider must not turn that frame into another event.
+            let (observed, _) = frame(Vec::new());
+            assert!(observed.is_empty(), "{axis} sent {observed:?} again");
+        }
+    }
+}
+
+#[test]
 fn dock_resize_native_events_and_admission_share_the_declared_fraction_bounds() {
     let source = scene(
         json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.2,"resizable":true,"min_fraction":0.1,"max_fraction":0.3},"body":{"edge":"fill"}}},"side":{"widget":"text","text":"Sidebar"},"body":{"widget":"text","text":"Body"}}),
