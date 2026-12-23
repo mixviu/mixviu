@@ -122,7 +122,10 @@ fn a_trailing_help_flag_warns_only_where_the_script_has_no_help() {
     for flag in ["--help", "-h"] {
         assert_eq!(stderr(own, flag), "");
         let none = stderr("print(1)", flag);
-        assert!(none.contains(&format!("'{flag}' goes to the script")), "{none}");
+        assert!(
+            none.contains(&format!("'{flag}' goes to the script")),
+            "{none}"
+        );
     }
 }
 
