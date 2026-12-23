@@ -1235,6 +1235,8 @@ $vm_empty = $models.volume($vs_empty)
 check($vm_empty.status == "Screen" and $vm_empty.has_out and not $vm_empty.has_in and $vm_empty.has_inputs, "an empty microphone socket is not reported, and stays listed: " .. $vm_empty.status)
 check(deep_eq(map(concat($vm_empty.inputs, $vm_empty.outputs), function ($r) = [$r.name, $r.mark, $r.sub, $r.color]),
   [["Front mic", "○", "Not plugged in", "panel.muted"], ["Screen", "●", "Default", "panel.foreground"], ["Headphones", "○", "Not plugged in", "panel.muted"]]), "an empty socket is dimmed and says so: " .. json_encode([$vm_empty.inputs, $vm_empty.outputs]))
+$vm_silent = $models.volume(vol_sockets(["phones"], {"default.audio.sink": "Headphones"}))
+check($vm_silent.status == "No output plugged in" and $vm_silent.has_out, "an empty output that is still the default: " .. $vm_silent.status)
 -- A monitor in the raw list is not a microphone.
 $vs_beside = $audio.from_devices({default_sink_name: $pj.info.default_sink_name}, $pj.sinks, [$pj.sources[0], merge($pj.sources[1], {plugged: false})], [])
 check(not $vs_beside.sources_plugged and $models.volume($vs_beside).status == "Example Interface Pro", "an empty microphone socket beside a monitor is not reported: " .. $models.volume($vs_beside).status)
