@@ -229,7 +229,10 @@ mod tests {
         let kinds = |m: &mut Monitor, objects: Value| -> Vec<Value> {
             let (changes, overflow) = m.push(objects.to_string().as_bytes(), &f);
             assert!(!overflow);
-            changes.into_iter().map(|(_, v)| v["kind"].clone()).collect()
+            changes
+                .into_iter()
+                .map(|(_, v)| v["kind"].clone())
+                .collect()
         };
         let gone = json!({"id":5,"info":null});
         assert_eq!(kinds(&mut m, json!([node(0.4), node(0.5)])), ["new"]);
