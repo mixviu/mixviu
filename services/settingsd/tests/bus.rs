@@ -879,7 +879,10 @@ fn v2_attach_accepts_large_replies_but_live_legacy_pushes_are_refused() {
             None
         })
         .await;
-        assert!(event.is_err(), "expected no legacy push or gap at the mirror");
+        assert!(
+            event.is_err(),
+            "expected no legacy push or gap at the mirror"
+        );
     });
 }
 
