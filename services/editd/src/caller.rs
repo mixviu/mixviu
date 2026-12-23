@@ -23,7 +23,11 @@ impl std::fmt::Display for CallerKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CallerKey::Local(from) => write!(f, "local:{from}"),
-            CallerKey::Mesh { service, peer, account } => {
+            CallerKey::Mesh {
+                service,
+                peer,
+                account,
+            } => {
                 write!(f, "mesh:{account}@{peer}")?;
                 if let Some(service) = service {
                     write!(f, "/{service}")?;
@@ -36,8 +40,14 @@ impl std::fmt::Display for CallerKey {
 }
 
 pub enum Identity {
-    Local { service: Option<String> },
-    Remote { node: String, account: String, service: Option<String> },
+    Local {
+        service: Option<String>,
+    },
+    Remote {
+        node: String,
+        account: String,
+        service: Option<String>,
+    },
     Unverified,
 }
 
@@ -78,7 +88,10 @@ pub struct Request {
 impl From<SupervisedDelivery> for Request {
     fn from(delivery: SupervisedDelivery) -> Self {
         let identity = Identity::from_bus(delivery.caller(), &delivery.command().from);
-        Self { command: delivery.into_command(), identity }
+        Self {
+            command: delivery.into_command(),
+            identity,
+        }
     }
 }
 
@@ -111,7 +124,11 @@ pub fn resolve(identity: &Identity, claim: Option<&str>) -> Result<Caller, Refus
                 broker_service: None,
             },
         ),
-        Identity::Remote { node, account, service } => (
+        Identity::Remote {
+            node,
+            account,
+            service,
+        } => (
             CallerKey::Mesh {
                 service: service.clone(),
                 peer: node.clone(),
@@ -215,8 +232,16 @@ mod tests {
             version: 2,
             assurance: DeliveryAssurance::PeerAdmitted,
             node: "alpha".into(),
-            link: DeliveryLink { transport: MeshTransport::WsD2, epoch: 1, key_fp: HexBytes([0; 32]) },
-            account: AssertedAccount { name: "operator".into(), uid: 1000, name_resolved: true },
+            link: DeliveryLink {
+                transport: MeshTransport::WsD2,
+                epoch: 1,
+                key_fp: HexBytes([0; 32]),
+            },
+            account: AssertedAccount {
+                name: "operator".into(),
+                uid: 1000,
+                name_resolved: true,
+            },
             service: Some("ced".into()),
             session: None,
             agent: AgentMarker::Agent,
@@ -235,7 +260,10 @@ mod tests {
         assert_ne!(holder_key(&caller.key), holder_key(&other.key));
         remote.account.name_resolved = false;
         let unknown = Identity::from_bus(BusCaller::Remote(&remote), "ignored");
-        assert_eq!(resolve(&unknown, None).unwrap_err().reason.as_deref(), Some("unstamped"));
+        assert_eq!(
+            resolve(&unknown, None).unwrap_err().reason.as_deref(),
+            Some("unstamped")
+        );
     }
 
     #[test]

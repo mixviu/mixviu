@@ -43,7 +43,13 @@ async fn registers_principal_v2_and_preserves_local_unix_queries() {
             .env("HOME", config.path())
             .env("MIX_VAR", config.path())
             .env("MIX_NODE_CONFIG", &node_config)
-            .args(["serve", "--no-monitor", "--no-log", "--listen", "127.0.0.1:0"])
+            .args([
+                "serve",
+                "--no-monitor",
+                "--no-log",
+                "--listen",
+                "127.0.0.1:0",
+            ])
             .spawn()
             .unwrap(),
     );
@@ -70,15 +76,22 @@ async fn registers_principal_v2_and_preserves_local_unix_queries() {
         };
         loop {
             let services = local.call("noded", "noded.list", json!({})).await.unwrap();
-            if let Some(inputd) = services.as_array().unwrap().iter().find(|s| s["name"] == "inputd") {
+            if let Some(inputd) = services
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["name"] == "inputd")
+            {
                 assert_eq!(inputd["meta"]["noded.principal_version"], 2);
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let query = local.call("inputd", "input.query", json!({})).await.unwrap();
+        let query = local
+            .call("inputd", "input.query", json!({}))
+            .await
+            .unwrap();
         assert!(query["physical"].is_array(), "{query}");
-
     })
     .await
     .unwrap();

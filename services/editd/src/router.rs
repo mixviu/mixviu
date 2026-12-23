@@ -8,7 +8,7 @@
 //! 1. unknown command → UNKNOWN_COMMAND;
 //! 2. argument shape (serde into the `wire` request type; both `expect_rev`
 //!    and `base_rev` → `both_cas`) → INVALID_ARGUMENT;
-//! 3. mutating command without a `broker_origin` stamp → INVALID_ARGUMENT `unstamped`;
+//! 3. protected command without a verified caller → INVALID_ARGUMENT `unstamped`;
 //! 5. buffer lookup: wrong epoch → NOT_FOUND `epoch_mismatch`; unknown → `unknown_buffer`;
 //! 6. inbox full → RESOURCE_LIMIT `busy`;
 //! 7. (in the actor) op_id duplicate → the cached original reply, `duplicate: true`;
@@ -1561,8 +1561,13 @@ impl Editd {
         };
         if matches!(
             command_name,
-            "edit.info" | "edit.list" | "edit.props.get" | "edit.props.list"
-                | "edit.props.describe" | "edit.props.watch" | "edit.recovery.flush"
+            "edit.info"
+                | "edit.list"
+                | "edit.props.get"
+                | "edit.props.list"
+                | "edit.props.describe"
+                | "edit.props.watch"
+                | "edit.recovery.flush"
         ) && let Err(r) = identity.require_verified()
         {
             return refused(with_buffer(r));

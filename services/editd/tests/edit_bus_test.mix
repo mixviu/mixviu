@@ -4,7 +4,7 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 -- map/list literals (the kv → JSON body shape the edit.v1 DTOs expect), and
 -- a subscriber citizen recording the `edit.changed` feed (plan §6.3).
 -- Nothing here can reach the host Bus: private TCP port, private unix
--- socket, admission off, HOME and runtime dirs inside the temp dir.
+-- socket, remote policy in observe, HOME and runtime dirs inside the temp dir.
 -- Recovery files (editd 0.2.0, on by default) go to MIX_EDITD_RECOVERY_DIR
 -- inside the temp dir too: SIGTERM keeps a dirty buffer, SIGKILL after
 -- `edit.recovery.flush` loses nothing, a restart restores both, a durable

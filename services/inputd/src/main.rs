@@ -243,7 +243,9 @@ async fn serve(
             .with_provenance(provenance)
             .start(),
     );
-    client.set_command_manifest(service::remote_manifest()).await;
+    client
+        .set_command_manifest(service::remote_manifest())
+        .await;
     let mut incoming = client
         .deliveries()
         .ok_or_else(|| anyhow::anyhow!("incoming stream already taken"))?;

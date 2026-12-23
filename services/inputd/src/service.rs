@@ -151,7 +151,10 @@ pub fn dispatch(
     let local = matches!(caller, Caller::Local(_));
     if matches!(
         name,
-        commands::KEY | commands::POINTER_MOVE | commands::POINTER_BUTTON | commands::POINTER_SCROLL
+        commands::KEY
+            | commands::POINTER_MOVE
+            | commands::POINTER_BUTTON
+            | commands::POINTER_SCROLL
     ) && !local
     {
         return injection_refusal(name);
@@ -161,7 +164,11 @@ pub fn dispatch(
         Caller::Remote(remote) if remote.account.name_resolved => {
             tracing::debug!(command = name, node = %remote.node, account = %remote.account.name, "remote input request");
         }
-        _ => return error("input commands require a verified local caller or a resolved remote account"),
+        _ => {
+            return error(
+                "input commands require a verified local caller or a resolved remote account",
+            );
+        }
     }
     match name {
         commands::QUERY => query(resolver, store),
@@ -533,9 +540,18 @@ mod tests {
             version: 2,
             assurance: DeliveryAssurance::PeerAdmitted,
             node: "alpha".into(),
-            link: DeliveryLink { transport: MeshTransport::WsD2, epoch: 1, key_fp: HexBytes([0; 32]) },
+            link: DeliveryLink {
+                transport: MeshTransport::WsD2,
+                epoch: 1,
+                key_fp: HexBytes([0; 32]),
+            },
             account: AssertedAccount {
-                name: if test.origin == Some("mesh") { "operator" } else { "invalid-account" }.into(),
+                name: if test.origin == Some("mesh") {
+                    "operator"
+                } else {
+                    "invalid-account"
+                }
+                .into(),
                 uid: 1000,
                 name_resolved: test.origin == Some("mesh"),
             },
@@ -619,7 +635,10 @@ mod tests {
             cmd.command.body = "{".into();
             let (rc, reply) = dispatch(&resolver, &store, &mut injector, &cmd);
             assert_eq!(rc, 10, "{name}: {reply}");
-            assert!(reply.contains("verified local Bus caller"), "{name}: {reply}");
+            assert!(
+                reply.contains("verified local Bus caller"),
+                "{name}: {reply}"
+            );
         }
     }
 
@@ -959,7 +978,10 @@ mod tests {
                 let (rc, reply) = run_as(&resolver, &store, origin, name, bind_row());
                 assert_eq!(rc, 10, "{origin:?}: {reply}");
                 assert!(
-                    reply["error"].as_str().unwrap().contains("resolved remote account"),
+                    reply["error"]
+                        .as_str()
+                        .unwrap()
+                        .contains("resolved remote account"),
                     "{reply}"
                 );
             }

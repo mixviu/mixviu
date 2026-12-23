@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! In-process dispatch tests (ced E0 plan §6.2): no broker; synthesized
-//! `IncomingCommand`s with broker headers against a live `Editd` (router,
+//! Requests with resolved caller identity against a live `Editd` (router,
 //! actors, publisher, watcher), files in temp directories. Waits are
 //! deadline-bounded waits on the recording sink — never sleep loops.
 
@@ -58,7 +58,9 @@ enum Who<'a> {
 
 fn cmd(who: Who, command_name: &str, args: Value) -> Request {
     let identity = match who {
-        Who::Local(service) => Identity::Local { service: Some(service.into()) },
+        Who::Local(service) => Identity::Local {
+            service: Some(service.into()),
+        },
         Who::Anon => Identity::Local { service: None },
         Who::Mesh(service, node) => Identity::Remote {
             service: Some(service.into()),
@@ -619,12 +621,22 @@ async fn caller_rules() {
         Some("unstamped"),
     );
     refused(
-        &h.call_as(Who::Unstamped, "edit.get", json!({"buffer": b})).await,
+        &h.call_as(Who::Unstamped, "edit.get", json!({"buffer": b}))
+            .await,
         "INVALID_ARGUMENT",
         Some("unstamped"),
     );
-    for name in ["edit.list", "edit.info", "edit.props.get", "edit.recovery.flush"] {
-        refused(&h.call_as(Who::Unstamped, name, json!({})).await, "INVALID_ARGUMENT", Some("unstamped"));
+    for name in [
+        "edit.list",
+        "edit.info",
+        "edit.props.get",
+        "edit.recovery.flush",
+    ] {
+        refused(
+            &h.call_as(Who::Unstamped, name, json!({})).await,
+            "INVALID_ARGUMENT",
+            Some("unstamped"),
+        );
     }
     assert_eq!(h.call_as(Who::Unstamped, "edit.ping", json!({})).await.0, 0);
 
