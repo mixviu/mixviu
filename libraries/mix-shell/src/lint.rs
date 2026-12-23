@@ -711,8 +711,8 @@ fn amp_strict_data(source: &str) -> Option<String> {
     }
     let mut headers = 0;
     loop {
-        let line = lines.next()?.trim_end();
-        if line == "---" {
+        let line = lines.next()?;
+        if line.trim_end() == "---" {
             break;
         }
         if line.is_empty() {
@@ -728,11 +728,11 @@ fn amp_strict_data(source: &str) -> Option<String> {
     if headers == 0 {
         return None;
     }
-    lines.find(|line| line.starts_with("```mix"))?;
+    lines.find(|line| line.trim() == "```mix")?;
     let mut body = String::new();
     loop {
         let line = lines.next()?;
-        if line.starts_with("```") {
+        if line.trim() == "```" {
             break;
         }
         body.push_str(line);
