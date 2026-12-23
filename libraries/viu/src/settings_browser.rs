@@ -2106,7 +2106,7 @@ fn draw_control(
                     text(row, "title"),
                 )
             });
-            toolkit::menu::button_popup(ui, &r).show(|ui| {
+            let menu = toolkit::menu::button_popup(ui, &r).show(|ui| {
                 ui.set_min_width(width);
                 for choice in array(&row["choices"]) {
                     let selected = choice["value"] == row["value"];
@@ -2118,9 +2118,8 @@ fn draw_control(
                 }
             });
             record(geometry, id, &format!("row.{key}.control"), &r);
-            // The open menu lists every name in full, where the tooltip goes.
-            let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
-            if elided && !open {
+            // The menu lists every name in full, where the tooltip goes.
+            if elided && menu.is_none() {
                 r.with_tooltip(current);
             }
         }
@@ -3745,14 +3744,14 @@ mod choice_control_tests {
 
     #[test]
     fn a_card_row_of_buttons_wraps_when_narrow_and_tabs_in_reading_order() {
-        let ctx = egui::Context::default();
         let theme = toolkit::Theme::embedded();
-        crate::appearance::install_theme(&ctx, &theme).unwrap();
         let look = Look::of(&theme, &Value::Null);
         let row = json!({"id":"list","title":"List","kind":"buttons","blocked":null,"choices":[
             {"value":"a","label":"Previous pictures"},{"value":"b","label":"Next pictures"},
             {"value":"c","label":"Add a folder"}]});
         for (page, lines) in [(900.0, 1), (240.0, 3)] {
+            let ctx = egui::Context::default();
+            crate::appearance::install_theme(&ctx, &theme).unwrap();
             let mut geometry = BTreeMap::new();
             let mut events = Vec::new();
             let mut focused = Vec::new();
@@ -3875,6 +3874,7 @@ mod choice_control_tests {
             }
             frame(1.0, Vec::new());
             let count = frame(2.0, Vec::new()).1;
+            assert_eq!(egui::Popup::is_any_open(&ctx), open);
             // The menu, when open, and an unshortened control each show it once.
             let others = usize::from(open || name != long);
             assert_eq!(
