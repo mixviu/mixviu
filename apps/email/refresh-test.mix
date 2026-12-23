@@ -11,6 +11,8 @@ $mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_everything=false;$mailb
 $wire_sessions={local:{account:"a",raw:{}}}
 -- Four busy workers keep every job queued, so the test decides when each ends.
 $wire_running={w1:true,w2:true,w3:true,w4:true}
+fn selection_cancel($account,$notice=false)
+end
 fn gold_rows($emails)
   return map($emails,fn($m)={key:$m.id})
 end
@@ -23,6 +25,12 @@ end
 fn finish($id,$emails=[])
   $offset_asked=$wire_pending[$id].args.offset ?? 0
   wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:0,body:{emails:$emails,total:len($emails),offset:$offset_asked}}})
+end
+-- Delete a mailbox and end that request; the lists it starts stay pending.
+fn delete_box($id)
+  wire_start("email.mailbox.delete",{account:"local",id:$id},nil,"mutation")
+  $job=filter(keys($wire_pending),fn($k)=$wire_pending[$k].command=="email.mailbox.delete")[0]
+  wire_completed({tag:{owner:{id:$job}},rc:0,body:{rc:0,body:{id:$id}}})
 end
 fn mark_read()
   wire_start("email.mark",{account:"local",ids:["m"],read:true},nil,"mutation")
@@ -65,6 +73,37 @@ wire_start("email.list",{mailbox:"gone"},nil,"list")
 wire_completed({tag:{owner:{id:$wire_list_targets.local}},rc:0,body:{rc:10,body:{error_code:"SERVER",message:"no"}}})
 wire_refresh_list("local")
 equal([wanted().args.mailbox,wanted().args.query],["work","invoice"],"a failed list is not asked for again")
+
+-- The mailbox on screen is deleted, with a message from it open.
+$message={id:"m"};$mail_selection=["m"]
+delete_box("work")
+equal([$box,$rows,$message,$mail_selection],["",[],nil,[]],"nothing of the deleted mailbox stays")
+equal([wanted().purpose,wanted().args.mailbox,wanted().args.query],["list","in",nil],"the inbox opens")
+finish($wire_list_targets.local,[{id:"n"}])
+equal([$box,len($rows)],["in",1],"with its mail")
+-- Another mailbox is deleted: the one on screen stays.
+$message={id:"n"}
+delete_box("other")
+equal([$box,$message.id,wanted().purpose,wanted().args.mailbox],["in","n","refresh-list","in"],"the mailbox on screen is only refreshed")
+finish($wire_list_targets.local,[{id:"n"}])
+-- The deleted mailbox was still opening: its list is dropped.
+$box="work";$rows=[];wire_start("email.list",{mailbox:"work"},nil,"list");$late=$wire_list_targets.local
+delete_box("work")
+finish($late,[{id:"x"}])
+equal([$box,$rows,wanted().args.mailbox],["",[],"in"],"a late list does not bring it back")
+finish($wire_list_targets.local,[{id:"n"}])
+-- Another account shows the deleted mailbox: its kept view is cleared.
+$wire_data.other={box:"gone",message:{id:"x"},emails:[{id:"x"}],total:1,offset:0,list_args:{mailbox:"gone"}}
+equal(wire_leave_mailbox("other","gone"),false,"no list is asked for")
+equal($wire_data.other,{box:"",message:nil,emails:[],total:0,offset:0,list_args:{}},"nothing of it is kept")
+equal([$box,len($rows)],["in",1],"the account on screen is left alone")
+-- The only inbox is deleted. The folder list still names it, but it is not
+-- asked for again.
+delete_box("in")
+equal([$box,wanted()],["",nil],"no list is asked for")
+wire_start("email.list",{mailbox:"work"},nil,"list");finish($wire_list_targets.local)
+$message=nil
+
 -- A live-update catch-up ends whichever of its two requests is left out.
 fn end_all()
   for $id in keys($wire_pending)
@@ -88,4 +127,4 @@ equal($push.phase,"idle","so the mailboxes alone end the catch-up")
 $wire_sessions={}
 push_catchup()
 equal([$push.phase,$wire_pending],["idle",{}],"a refused catch-up ends at once")
-print("email refresh: start-up, mailbox change, search, sort, page, failure and catch-up pass")
+print("email refresh: start-up, mailbox change, search, sort, page, failure, deleted folder and catch-up pass")
