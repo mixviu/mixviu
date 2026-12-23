@@ -692,6 +692,28 @@ fn remote_actor(peer: &::bus::native_session::DeliveryIdentity) -> String {
     format!("{}@{}", peer.account.name, peer.node)
 }
 
+fn submission_actor(cmd: &IncomingCommand, caller: Caller<'_>) -> Option<String> {
+    match caller {
+        Caller::Remote(peer) => Some(remote_actor(peer)),
+        Caller::Local(_) if !cmd.from.is_empty() => Some(cmd.from.clone()),
+        Caller::Local(_) => Some(
+            cmd.header("broker_connection")
+                .filter(|connection| !connection.is_empty())
+                .map(|connection| format!("connection:{connection}"))
+                .unwrap_or_else(|| "bus".into()),
+        ),
+        // Submit is an intent. Keep audit attribution fail-closed if admission changes.
+        Caller::Anonymous => None,
+    }
+}
+
+fn caller_required() -> (u8, String) {
+    (
+        10,
+        serde_json::json!({"error": "caller identity required"}).to_string(),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_loop(
     connection: Arc<VerifiedConnection>,
@@ -731,8 +753,8 @@ async fn dispatch_loop(
         }
         let caller = delivery.caller();
         if !admits(cmd, caller) {
-            let body = serde_json::json!({"error": "caller identity required"}).to_string();
-            crate::blob_lane::bounded_response(client.respond(cmd, 10, &body)).await;
+            let (rc, body) = caller_required();
+            crate::blob_lane::bounded_response(client.respond(cmd, rc, &body)).await;
             continue;
         }
         if cmd.command == "maild.blob.migrate" {
@@ -820,25 +842,19 @@ async fn dispatch_loop(
         let (rc, body) = if cmd.command.starts_with("maild.sieve.") {
             sieve::dispatch(cmd, &db).await
         } else if cmd.command == "maild.submit" {
-            let actor = match caller {
-                Caller::Remote(peer) => remote_actor(peer),
-                Caller::Local(_) if !cmd.from.is_empty() => cmd.from.clone(),
-                Caller::Local(_) => cmd
-                    .header("broker_connection")
-                    .filter(|connection| !connection.is_empty())
-                    .map(|connection| format!("connection:{connection}"))
-                    .unwrap_or_else(|| "bus".into()),
-                Caller::Anonymous => "bus".into(),
-            };
-            submission::dispatch(
-                cmd,
-                &actor,
-                &db,
-                &mailstore,
-                &aliases_runtime,
-                max_message_size,
-            )
-            .await
+            if let Some(actor) = submission_actor(cmd, caller) {
+                submission::dispatch(
+                    cmd,
+                    &actor,
+                    &db,
+                    &mailstore,
+                    &aliases_runtime,
+                    max_message_size,
+                )
+                .await
+            } else {
+                caller_required()
+            }
         } else if cmd.command == "maild.submission.status" {
             submission::status(cmd, &db).await
         } else if let Some(action) = cmd.command.strip_prefix("maild.rules.") {
@@ -875,12 +891,14 @@ async fn dispatch_loop(
         } else if let Some(action) = cmd.command.strip_prefix("maild.vtoken.") {
             vtoken::dispatch(action, cmd, &vtoken_state).await
         } else if let Some(action) = cmd.command.strip_prefix("maild.dkim.") {
-            let actor = match caller {
-                Caller::Remote(peer) => remote_actor(peer),
-                Caller::Local(_) => cmd.from.clone(),
-                Caller::Anonymous => String::new(),
-            };
-            dkim::dispatch(action, cmd, &actor, &dkim_state).await
+            match caller {
+                Caller::Remote(peer) => {
+                    dkim::dispatch(action, cmd, &remote_actor(peer), &dkim_state).await
+                }
+                Caller::Local(_) => dkim::dispatch(action, cmd, &cmd.from, &dkim_state).await,
+                // Keep DKIM commands private if admission changes.
+                Caller::Anonymous => caller_required(),
+            }
         } else if let Some(action) = cmd.command.strip_prefix("maild.tls.") {
             tls::dispatch(action, cmd, &tls_state).await
         } else if let Some(suffix) = cmd.command.strip_prefix("maild.props.") {
@@ -958,7 +976,8 @@ async fn dispatch_props(
             signed_ident: Some(remote_actor(peer)),
             ..Default::default()
         },
-        Caller::Anonymous => PeerIdentity::default(),
+        // Property commands require a caller even if admission changes.
+        Caller::Anonymous => return caller_required(),
     };
     let resp = router.dispatch(suffix, &msg, &peer).await;
     // PropsResponse.rc is the §9 numeric rc (0 / 10 / 20). NodedClient
@@ -984,6 +1003,7 @@ mod tests {
         use axum::extract::ws::{Message, WebSocketUpgrade};
         use serde_json::json;
 
+        const CONNECTION_ID: &str = "01010101010101010101010101010101-2";
         let dir = tempfile::Builder::new()
             .prefix("maild-bus-")
             .tempdir_in("/tmp")
@@ -1051,7 +1071,11 @@ mod tests {
                         json!({"name":INVALID_ACCOUNT,"uid":1000,"name_resolved":false});
                     let unresolved =
                         mesh.with_header("broker_principal", &remote_identity.to_string());
-                    for frame in [local, request, resolved, unresolved] {
+                    let query = request.clone().with_header("command", "maild.rules.stats");
+                    let mut unregistered =
+                        local.clone().with_header("broker_connection", CONNECTION_ID);
+                    unregistered.headers.remove("from");
+                    for frame in [local, request, resolved, unresolved, query, unregistered] {
                         socket
                             .send(Message::Text(frame.to_wire().into()))
                             .await
@@ -1085,11 +1109,35 @@ mod tests {
                     assert_eq!(remote_actor(peer), "operator@alpha");
                 }
             }
+
+            let query = connection.recv_shared().await.unwrap();
+            assert_eq!(query.command().command, "maild.rules.stats");
+            assert_eq!(query.caller(), Caller::Anonymous);
+            assert!(admits(query.command(), query.caller()));
+
+            let submit = connection.recv_shared().await.unwrap();
+            assert_eq!(submit.command().command, "maild.submit");
+            assert!(submit.command().from.is_empty());
+            assert!(matches!(submit.caller(), Caller::Local(_)));
+            assert!(admits(submit.command(), submit.caller()));
+            assert_eq!(
+                submission_actor(submit.command(), submit.caller()),
+                Some(format!("connection:{CONNECTION_ID}"))
+            );
+
             connection.client().close().await;
         })
         .await
         .unwrap();
         broker.abort();
+    }
+
+    #[test]
+    fn help_is_declared_as_a_query() {
+        assert!(command_permissions().iter().any(|entry| matches!(
+            entry,
+            ::bus::CommandManifestEntry::Kind { name, kind: RemoteKind::Query } if name == "HELP"
+        )));
     }
 
     #[test]
