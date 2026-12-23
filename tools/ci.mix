@@ -207,9 +207,10 @@ fn has_render_node()
 end
 
 fn stage_test_headless_input($mix)
-  -- Only a hosted runner may lack a render node; elsewhere its absence is red.
-  if env("GITHUB_ACTIONS") == "true" and not has_render_node() then
-    print("::notice::Skipping test-headless-input on this GitHub runner: no DRM render node under /dev/dri")
+  -- Only GitHub's own runners may lack a render node. On any other worker,
+  -- a self-hosted runner included, its absence is red.
+  if env("RUNNER_ENVIRONMENT") == "github-hosted" and not has_render_node() then
+    print("::notice::Skipping test-headless-input on this GitHub-hosted runner: no DRM render node under /dev/dri")
     return
   end
   $started = monotonic()
@@ -220,7 +221,7 @@ fn stage_test_headless_input($mix)
   ensure_mix($mix)
   run_step(["cargo", "build", "--locked", "-p", "viud", "-p", "viu", "-p", "testkit", "--bins", "--features", "viud/test-support"])
   $test_env = mix_test_env(recipe_path($mix))
-  $cargo = concat(["cargo", "test", "--locked", "--color", "never", "-p", "headless", "--test", "input", "--"], $input.selection())
+  $cargo = concat(["cargo", "test", "--locked", "--color", "never", "-p", "headless", "--test", "input", "--"], $input.selection($input.today()))
   $list = concat($cargo, ["--list"])
   print(join($list, " "))
   $r = run_argv($list, {env: $test_env, stderr: "inherit", timeout: 3600, max_output: 16000000})
@@ -231,7 +232,7 @@ fn stage_test_headless_input($mix)
   $built = monotonic()
   $argv = concat($cargo, ["--test-threads=1"])
   print(join($argv, " "))
-  $r = run_argv($argv, {env: $test_env, stderr: "stdout", timeout: 600, max_output: 16000000})
+  $r = run_argv($argv, {env: $test_env, stderr: "inherit", timeout: 600, max_output: 16000000})
   print($r.stdout)
   if not $input.proven($r, $count) then
     raise("HEADLESS_INPUT_TEST", "expected " .. to_string($count) .. " passing tests from headless/input (exit " .. to_string($r.exit_code) .. "); see the output above")
@@ -263,6 +264,9 @@ fn stage_test($mix)
   -- --no-fail-fast); a short serial list (tools/ci/serial-tests.conf.mix)
   -- runs alone afterwards.
   run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"]), $test_env)
+  -- Before the workspace tests: this builds viud with its test hooks into
+  -- target/debug, and later stages must find the workspace build there.
+  internal_step("test-headless-input", $test_env)
   run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"]), $test_env)
   if $stage == "all" then
     internal_step("test-noded-root", $test_env)
@@ -276,7 +280,6 @@ fn stage_test($mix)
     print("::notice::Skipping test-noded-root in the standalone test stage; the full gate runs it")
   end
   stage_capture($mix, $test_env)
-  internal_step("test-headless-input", $test_env)
   run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"]), $test_env)
   stage_mix_services($mix)
   stage_mix_scripts($mix, $test_env, recipe_path("target/debug"))
@@ -466,6 +469,11 @@ fn stage_delta($mix)
   -- portald stays in: the test stage runs its default features in the
   -- workspace pool and --no-default-features below, so delta does both.
   $rest = filter($pkgs, fn($p) = $p != "mix")
+  -- The capture lane does not include the input tests, so they run here even
+  -- with --no-capture; before the pool, as in the test stage.
+  if contains($pkgs, "viud") or contains($pkgs, "headless") then
+    internal_step("test-headless-input", $test_env)
+  end
   if len($rest) > 0 then
     $argv = concat([$mix, "tools/ci/test_pool.mix"], concat($pool_options, ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked"]))
     for $p in $rest
@@ -475,9 +483,7 @@ fn stage_delta($mix)
   end
   -- --no-capture: the caller runs the capture fixtures as their own lane
   -- (`ci.mix capture`, sharded across workers) in parallel with this stage.
-  -- The input tests are not in that lane, so they always run here.
   if contains($pkgs, "viud") or contains($pkgs, "headless") then
-    internal_step("test-headless-input", $test_env)
     if $o.opts["no-capture"] then
       print("DELTA_CAPTURE_LANE needed")
     else

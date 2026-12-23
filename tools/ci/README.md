@@ -61,8 +61,8 @@ before that test landed fails here with "is absent". Merge `main` to fix it.
 
 `test-headless-input` runs the ignored tests in `headless/input`, which need a
 render node. It is red unless every test in the listing passed: one entry there
-can end the harness early with exit 0. To sit a test out, add it to `$skip` in
-`headless_input.mix` with a reason and a return date.
+can end the harness early with exit 0. To sit a test out, add its full name to
+`$skip` in `headless_input.mix` with a reason and `until`, the day it runs again.
 
 The CI Mix lint stage runs the harness locator fixtures for both Cargo
 layouts, a tree containing both, and ambiguous matches.

@@ -3,13 +3,21 @@
 -- entry, ends the whole harness with 0, so a run can stop half-way and look
 -- green. The run must pass as many tests as the listing names.
 
--- A test that must sit out goes here too, with its reason and a return date.
-$skip = ["owner_process"]
+-- Full test names. A real test that must sit out goes here too, with `until`,
+-- a date like "2027-01-31": from that day on it runs again.
+$skip = [
+  {name: "bus::owned_bus::owner_process", reason: "not a test: other tests start it as a child"}
+]
 
-fn selection()
-  $argv = ["--ignored"]
-  for $name in $skip
-    $argv = concat($argv, ["--skip", $name])
+fn today()
+  return date_format(time(), "%Y-%m-%d", {utc: true})
+end
+
+fn selection($today, $entries = $skip)
+  -- --exact makes --skip match the whole name, so no other test sits out.
+  $argv = ["--ignored", "--exact"]
+  for $e in $entries
+    if $e.until == nil or $today < $e.until then $argv = concat($argv, ["--skip", $e.name]) end
   end
   return $argv
 end
@@ -31,4 +39,4 @@ fn proven($r, $count)
   return len($results) == 1 and starts_with($results[0], "test result: ok. " .. to_string($count) .. " passed; 0 failed; 0 ignored;")
 end
 
-{selection: selection, listed: listed, proven: proven}
+{today: today, selection: selection, listed: listed, proven: proven}

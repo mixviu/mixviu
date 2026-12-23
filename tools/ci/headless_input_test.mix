@@ -14,10 +14,14 @@ end
 $pass = "test one ... ok\ntest support::two ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 1.00s\n"
 expect($input.proven({ok: true, stdout: $pass}, 2), "every listed test passing proves the run")
 expect(not $input.proven({ok: true, stdout: $pass}, 3), "a test that never ran is red")
-expect(not $input.proven({ok: true, stdout: $pass}, 0), "an empty listing proves nothing")
+expect(not $input.proven({ok: true, stdout: replace($pass, "2 passed", "0 passed")}, 0), "an empty listing proves nothing")
+expect(not $input.proven({ok: true, stdout: $pass .. $pass}, 2), "two summaries are not one run")
 expect(not $input.proven({ok: false, stdout: $pass}, 2), "a failing exit is red")
 expect(not $input.proven({ok: true, timed_out: true, stdout: $pass}, 2), "a timeout is red")
 -- What a harness ended by owner_process prints: exit 0 and no summary.
 expect(not $input.proven({ok: true, stdout: "running 3 tests\ntest one ... ok\ntest owner_process ... "}, 2), "a harness that stops early is red")
-expect(contains($input.selection(), "owner_process"), "owner_process never runs in this lane")
+expect(deep_eq($input.selection("2026-12-24"), ["--ignored", "--exact", "--skip", "bus::owned_bus::owner_process"]), "only owner_process sits out")
+$late = [{name: "a::b", reason: "flaky", until: "2027-01-10"}]
+expect(contains($input.selection("2027-01-09", $late), "a::b"), "a dated skip holds until its date")
+expect(not contains($input.selection("2027-01-10", $late), "a::b"), "a dated skip ends on its date")
 print("headless input classifier passed")
