@@ -113,6 +113,36 @@ fn preferred_presence($snapshot,$values,$previous)
   $argv=if $present and ($was.name!=$want or not ($was.present ?? false) or $was.serial!=$next.serial) then preferred_command($snapshot,$values) else [] end
   return {next:$next,argv:$argv}
 end
+-- What a notice from the PipeWire stream asks for. "closed" also gives the
+-- handle to keep, which is none: a stale one would stop the next stream from
+-- being opened. It is a fresh failure if the stream outlived the next delay, or
+-- ten seconds: the delay can still be a minute from an outage that is over.
+fn notice($args,$watch,$lived,$delay)
+  if $watch==nil or $args.watch!=$watch then return {act:"ignore",watch:$watch} end
+  if $args.closed!=nil then return {act:"closed",watch:nil,fresh:$lived>=min($delay,10)} end
+  -- A volume drag sends a "change" for every step; only a device that comes or
+  -- goes can matter here.
+  if not ($args.overflow ?? false) and not any($args.changes ?? [],fn($c)=$c.kind!="change") then return {act:"ignore",watch:$watch} end
+  return {act:"read",watch:$watch}
+end
+-- One retry counts at a time: {delay: the next delay, due, id}. Delays double
+-- to a minute. A fresh failure starts again from five seconds, and replaces a
+-- retry that would come later than that; the replaced one is ignored by its id.
+fn retry_none() = {delay:5,due:nil,id:0}
+-- Start afresh, for instance on a new connection: a sleeping retry is ignored.
+fn retry_reset($retry) = merge($retry,{delay:5,due:nil})
+fn retry_after($retry,$fresh,$now)
+  $delay=if $fresh then 5 else $retry.delay end
+  if $retry.due!=nil and (not $fresh or $retry.due<=$now+$delay) then
+    return {retry:if $fresh then merge($retry,{delay:10}) else $retry end,start:nil}
+  end
+  $id=$retry.id+1
+  return {retry:{delay:min($delay*2,60),due:$now+$delay,id:$id},start:{delay:$delay,id:$id}}
+end
+fn retry_due($retry,$id)
+  if $retry.due==nil or $retry.id!=$id then return nil end
+  return merge($retry,{due:nil})
+end
 fn accept($headers,$record,$binding,$seen)
   if ($headers.broker_service ?? "")!="settingsd" or ($headers.broker_origin ?? "")!="local" then return false end
   if type($record)!="map" or not deep_eq($record.binding,$binding) or type($record.values)!="map" then return false end

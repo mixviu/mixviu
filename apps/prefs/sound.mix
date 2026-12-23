@@ -3,6 +3,7 @@
 $catalog=require("catalog.mix")
 $v=require("../../share/scenes/lib/volume-view.mix")
 $m=require("../../share/scenes/lib/models.mix")
+$audio=require("../../share/scenes/lib/audio.mix")
 $view_source=$v.scene_source()
 fn volume_model($s)
   $view=$v.model($s.sound,{selected:$s.sound_selected ?? nil,note:$s.sound_message ?? ""})
@@ -81,6 +82,11 @@ fn completed($s,$d)
   end
   $s.sound_read_at=monotonic()
   $s.sound=$d.body.state ?? {ok:false,reason:$d.body.message ?? "Sound unavailable"}
-  $s.sound_message=$d.body.message ?? ""
+  $message=$d.body.message ?? ""
+  -- A state read has nothing to say, so the line about an empty socket stays
+  -- for as long as it is true. A failed read cannot tell, so any line stays.
+  $line=$s.sound_message ?? ""
+  $keep=if $s.sound.ok==true then $message=="" and $audio.still_empty($s.sound,$line) else $line!="" end
+  if $d.tag.id!="prefs-sound-read" or not $keep then $s.sound_message=$message end
   return $s
 end

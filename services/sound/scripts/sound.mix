@@ -7,7 +7,7 @@ $runtime=env("PIPEWIRE_RUNTIME_DIR",env("XDG_RUNTIME_DIR",""))
 $node=load_data(mix_path("etc").."/node.conf.mix")
 $binding={instance:$node.node,profile:"default"}
 $values={};$seen=nil;$connected=false
-$watch=nil;$watch_from=0;$unavailable=false;$waiting=false;$delay=5
+$watch=nil;$watch_from=0;$unavailable=false;$retry=$s.retry_none()
 $preferred=nil
 fn execute($id,$p)
   $s.check_action($id,$p)
@@ -47,10 +47,12 @@ end
 -- publication, or a notice from the one PipeWire stream. Notices are hints; the
 -- graph is read again each time, and only while a preferred output is set.
 fn follow()
-  global $preferred
+  global $preferred, $unavailable
   if $values["sound.preferred_output"]==nil then $preferred=nil;return true end
   $snapshot=$audio.snapshot($runtime,false)
   if not $snapshot.ok then return false end
+  -- A read needs pw-dump too, so it is there now and watching is worth a try.
+  $unavailable=false
   $follow=$s.preferred_presence($snapshot,$values,$preferred)
   if len($follow.argv)==0 or $s.run_edge($follow.argv,$runtime,fn($a,$o)=run_argv($a,$o)).ok then $preferred=$follow.next;return true end
   return false
@@ -67,7 +69,8 @@ fn reconcile()
     return false
   end
 end
--- Only an I/O failure is worth another try; without pw-dump there never is one.
+-- Only an I/O failure is worth another try; without pw-dump there is none until a
+-- read works or the Bus connects again.
 fn watch()
   global $watch, $watch_from, $unavailable
   if $watch!=nil or $unavailable then return true end
@@ -80,44 +83,41 @@ fn watch()
     return $unavailable
   end
 end
--- One retry at a time, after a failure only, doubling to a minute. $fresh:
--- this worked until now, so start again from the shortest delay.
+-- After a failure only. $fresh: this worked until now.
 fn retry($fresh=false)
-  global $waiting, $delay
-  if $waiting then return end
-  if $fresh then $delay=5 end
-  $waiting=true
-  task_start("sound.retry",json_encode({delay:$delay}))
-  $delay=min($delay*2,60)
+  global $retry
+  $plan=$s.retry_after($retry,$fresh,monotonic())
+  $retry=$plan.retry
+  if $plan.start!=nil then task_start("sound.retry",json_encode($plan.start)) end
 end
-fn start()
+fn start($fresh=false)
   $read=reconcile()
-  if not watch() or not $read then retry() end
+  if not watch() or not $read then retry($fresh) end
 end
 on bus.connected
-  $connected=true;$delay=5
+  -- pw-dump may have been installed since, so look for it again.
+  $connected=true;$retry=$s.retry_reset($retry);$unavailable=false
   start()
 end
 on bus.disconnected
   $connected=false;$seen=nil;$preferred=nil
 end
 on settingsd.desktop.keys.default.sound
-  if $s.accept($event.headers ?? {},$event.args,$binding,$seen) and not reconcile() then retry(true) end
+  if $s.accept($event.headers ?? {},$event.args,$binding,$seen) then start(true) end
 end
 on audio.changed
-  if len(keys($event.headers ?? {}))!=0 or $event.args.watch!=$watch then return end
-  if $event.args.closed!=nil then
+  if len(keys($event.headers ?? {}))!=0 then return end
+  $n=$s.notice($event.args,$watch,monotonic()-$watch_from,$retry.delay)
+  if $n.act=="ignore" then return end
+  if $n.act=="closed" then
     try
       audio_unwatch($watch)
     catch $m
     end
-    $watch=nil
-    retry(monotonic()-$watch_from>=$delay)
+    $watch=$n.watch
+    retry($n.fresh)
     return
   end
-  -- A volume drag sends a "change" for every step; only a device that comes or
-  -- goes can matter here.
-  if not $event.args.overflow and not any($event.args.changes,fn($c)=$c.kind!="change") then return end
   if $seen!=nil and not follow() then retry(true) end
 end
 on sound.retry async
@@ -126,7 +126,9 @@ on sound.retry async
 end
 on sound.retry
   if len(keys($event.headers ?? {}))!=0 then return end
-  $waiting=false
+  $due=$s.retry_due($retry,$event.args.id)
+  if $due==nil then return end
+  $retry=$due
   if $connected then start() end
 end
 subscribe("settingsd.desktop.keys.default.sound")
