@@ -1487,7 +1487,10 @@ fn draw_row(
                 labels.paint(ui, look, pos2(rect.left(), rect.center().y - height / 2.0));
                 // Tab follows drawing order, so buttons are drawn left to right.
                 let (left, layout) = if kind == "buttons" {
-                    (rect.right() - control_width, Layout::left_to_right(Align::Center))
+                    (
+                        rect.right() - control_width,
+                        Layout::left_to_right(Align::Center),
+                    )
                 } else {
                     (
                         rect.right() - control_width - look.xs,
@@ -1495,14 +1498,11 @@ fn draw_row(
                     )
                 };
                 let slot = Rect::from_min_max(pos2(left, rect.top()), rect.max);
-                ui.scope_builder(
-                    egui::UiBuilder::new().max_rect(slot).layout(layout),
-                    |ui| {
-                        ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
-                            edited = draw_control(ui, id, row, look, geometry, events);
-                        });
-                    },
-                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(slot).layout(layout), |ui| {
+                    ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
+                        edited = draw_control(ui, id, row, look, geometry, events);
+                    });
+                });
             } else {
                 if kind != "previews" || !row.get("reason").unwrap_or(&row["blocked"]).is_null() {
                     let labels = Labels::new(ui, row, look, width);
@@ -3756,7 +3756,12 @@ mod choice_control_tests {
             let mut geometry = BTreeMap::new();
             let mut events = Vec::new();
             let mut focused = Vec::new();
-            for key in [None, Some(egui::Key::Tab), Some(egui::Key::Tab), Some(egui::Key::Tab)] {
+            for key in [
+                None,
+                Some(egui::Key::Tab),
+                Some(egui::Key::Tab),
+                Some(egui::Key::Tab),
+            ] {
                 let mut input = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(page, 400.0))),
                     ..Default::default()
@@ -3789,7 +3794,10 @@ mod choice_control_tests {
             let whole = geometry["browser.row.list"];
             for button in buttons {
                 assert!(whole.contains_rect(button), "{page}: {button} in {whole}");
-                assert!(button.right() <= page - look.row_pad() + 1.0, "{page}: {button}");
+                assert!(
+                    button.right() <= page - look.row_pad() + 1.0,
+                    "{page}: {button}"
+                );
             }
             let mut tops = buttons.map(|b| b.top() as i32).to_vec();
             tops.dedup();
@@ -3844,7 +3852,10 @@ mod choice_control_tests {
                     matches!(&clipped.shape, egui::Shape::Text(text)
                         if text.galley.text() == name && !text.galley.elided)
                 });
-                (geometry["browser.row.output.control"].center(), tips.count())
+                (
+                    geometry["browser.row.output.control"].center(),
+                    tips.count(),
+                )
             };
             let at = frame(0.0, Vec::new()).0;
             let button = |pressed| egui::Event::PointerButton {
@@ -3866,7 +3877,11 @@ mod choice_control_tests {
             let count = frame(2.0, Vec::new()).1;
             // The menu, when open, and an unshortened control each show it once.
             let others = usize::from(open || name != long);
-            assert_eq!(count, others + usize::from(shown), "{name} {hovering} {open}");
+            assert_eq!(
+                count,
+                others + usize::from(shown),
+                "{name} {hovering} {open}"
+            );
         }
     }
 
