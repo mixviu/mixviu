@@ -188,6 +188,9 @@ fn browser_row($s,$p,$r)
     $v.kind="toggle"
     if $kind=="flag" then $v.value=deep_eq($v.value,$c.on)
     elif $kind=="auto_mode" then $v.value=$v.value=="auto"
+    elif $r.key=="shell.panels.bottom.gap" and $v.value==nil then
+      -- nil is Auto, which a switch would draw as off.
+      $v.value=$look.panel_gap_on($n.pending_values($s))
     end
   elif $kind=="mode" then
     $v.kind="previews";$v.choices=mode_choices($s,$r.key)
