@@ -748,7 +748,7 @@ pub(super) mod tests {
     }
 
     /// Hold the right panel open on the Volume page, `at` after now.
-    fn open_volume(state: &mut State, at: Duration) {
+    pub(in crate::runtime) fn open_volume(state: &mut State, at: Duration) {
         let volume = include_str!("../../../../share/scenes/volume/scene.mix");
         load(state, volume);
         state.holds.insert(
@@ -764,7 +764,7 @@ pub(super) mod tests {
     }
 
     /// Move the clock on, so that later inputs come after this tick.
-    fn advance(state: &mut State, by: Duration) {
+    pub(in crate::runtime) fn advance(state: &mut State, by: Duration) {
         let at = state.started.elapsed() + by;
         state.started = Instant::now() - at;
         state.panel("test", "right").tick(at).unwrap();
