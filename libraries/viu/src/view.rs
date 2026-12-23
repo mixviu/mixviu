@@ -1364,7 +1364,7 @@ impl SceneView {
                         let frame = if node.ports.get("native_frame")==Some(&Value::Bool(true)) {
                             toolkit::bars::dock_frame(ui.ctx())
                         } else {
-                            let background = color(text(node,"background")).or_else(||text(node,"background").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(Color32::TRANSPARENT);
+                            let background = scene_paint(ui.ctx(),text(node,"background")).unwrap_or(Color32::TRANSPARENT);
                             egui::Frame::new().fill(background).corner_radius(num(node,"radius").unwrap_or(0.0))
                         };
                         let rect=if node.ports.get("native_frame")==Some(&Value::Bool(true)) { frame.show(ui,|ui|draw_scroll(ui)).inner } else { padded_frame(frame,ui,node,|ui|draw_scroll(ui)).inner };
@@ -1616,7 +1616,7 @@ impl SceneView {
                             if text(node,"bar")=="options" {toolkit::bars::options(ui,&mut draw);}else{toolkit::bars::tools(ui,&mut draw);}
                             return;
                         }
-                        let background = color(text(node,"background")).or_else(||text(node,"background").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(Color32::TRANSPARENT);
+                        let background = scene_paint(ui.ctx(),text(node,"background")).unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
                         let frame_width = num(node,"width").or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
                         let bound_width=num(node,"width").or_else(||(node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width().max(num(node,"min_width").unwrap_or(0.)))).map(|width|constrained_width(node,width));
@@ -1966,7 +1966,7 @@ impl SceneView {
                                 toolkit::chrome::control_focus_ring(ui, response.rect, radius, &chrome);
                             }
                             if hit.hovered() && !ui.input(|i| i.pointer.any_down())
-                                && let Some(hover) = color(text(node,"hover")).or_else(||text(node,"hover").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))) {
+                                && let Some(hover) = scene_paint(ui.ctx(),text(node,"hover")) {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
                             }
                             let on_press = node.ports.get("activate_on_press") == Some(&Value::Bool(true));
@@ -2297,11 +2297,7 @@ impl SceneView {
         self.regions
             .insert(id.into(), rect.intersect(ui.clip_rect()));
         if let Some(node) = nodes.get(id)
-            && let Some(background) = color(text(node, "background")).or_else(|| {
-                text(node, "background")
-                    .strip_prefix("design.")
-                    .and_then(|role| crate::appearance::colour(ui.ctx(), role))
-            })
+            && let Some(background) = scene_paint(ui.ctx(), text(node, "background"))
         {
             ui.painter().rect_filled(
                 rect.intersect(ui.clip_rect()),
@@ -2902,11 +2898,7 @@ impl SceneView {
             // forms and search rows correct when live typography changes.
             if edge == "top" && placement["size"] == "content" {
                 if let Some(background) = nodes.get(child).and_then(|node| {
-                    color(text(node, "background")).or_else(|| {
-                        text(node, "background")
-                            .strip_prefix("design.")
-                            .and_then(|role| crate::appearance::colour(ui.ctx(), role))
-                    })
+                    scene_paint(ui.ctx(), text(node, "background"))
                 }) {
                     ui.painter().rect_filled(remaining, 0.0, background);
                 }
@@ -3492,6 +3484,7 @@ fn scene_button(node: &Node, key: &str) -> Widget {
         "button_size": text(node, "button_size"),
         "tone": text(node, "tone"),
         "icon_size": num(node, "icon_size"),
+        "width": num(node, "width"),
         "motion": node.ports.get("motion") != Some(&Value::Bool(false)),
         "enabled": node.ports.get("enabled") != Some(&Value::Bool(false)),
     }))
@@ -4516,6 +4509,16 @@ fn padded_frame<R>(
         );
         ui.allocate_rect(used, egui::Sense::hover());
         result.inner
+    })
+}
+
+/// A background or hover: `#rrggbb`, a `design.` role or a `panel.` role.
+fn scene_paint(ctx: &egui::Context, value: &str) -> Option<Color32> {
+    color(value).or_else(|| {
+        let role = value
+            .strip_prefix("design.")
+            .or_else(|| value.starts_with("panel.").then_some(value))?;
+        crate::appearance::colour(ctx, role)
     })
 }
 

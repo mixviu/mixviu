@@ -647,6 +647,40 @@ fn layout_in_both_renderers(source: &str, width: u32) -> Vec<BTreeMap<String, eg
 }
 
 #[test]
+fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
+    // The popup draws this scene with the engine, Prefs with the library.
+    let source = include_str!("../../../../share/scenes/volume/scene.mix");
+    let model = include_str!("../../../../services/sound/tests/volume-model.json").trim();
+    let old = source.lines().find(|l| l.starts_with("model: ")).unwrap();
+    let source = source.replacen(old, &format!("model: {model}"), 1);
+    let rects = layout_in_both_renderers(&source, 400);
+    let (popup, prefs) = (&rects[0], &rects[1]);
+    let doc = scene::parse(&source).unwrap();
+    let mut wrong = Vec::new();
+    for (id, a) in popup.iter().filter(|(id, _)| *id != "root") {
+        let b = prefs[id];
+        // The renderers measure text differently, so it only has to fit. The
+        // popup keeps 6 px at the right for its scroll bar.
+        if b.right() > 385.
+            || doc.nodes[id].widget != "text"
+                && ((a.left() - b.left()).abs() > 8.
+                    || (a.right() - b.right()).abs() > 8.
+                    || (a.height() - b.height()).abs() > 2.)
+        {
+            wrong.push(format!("{id}: popup {a:?}, prefs {b:?}"));
+        }
+    }
+    // Every list row keeps to its card and its authored height.
+    for (id, b) in prefs.iter().filter(|(id, _)| id.ends_with("_row")) {
+        let height = if id.ends_with("vs_row") { 44. } else { 36. };
+        if (b.height() - height).abs() > 2. || b.left() != 16. || (b.right() - 384.).abs() > 1. {
+            wrong.push(format!("{id}: prefs {b:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn auto_grid_fills_each_row_and_narrowing_adds_rows() {
     let source = responsive_grid_source(json!("auto"), 7);
     for (width, columns) in [
