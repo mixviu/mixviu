@@ -169,4 +169,14 @@ fn a_script_that_holds_a_mix_fence_is_linted_as_a_script() {
         assert_eq!(out.status.code(), Some(1), "{name}:\n{stdout}");
         assert!(stdout.contains("MIX-E1201"), "{name}:\n{stdout}");
     }
+    // A whole scene in a string, under a dashed comment line, has the full
+    // envelope shape. It still lexes as a script, so it is one.
+    let path = dir.write(
+        "writer.mix",
+        "---\n-- writes the panel scene\n$page = \"\n---\nname: panel\n---\n```mix\nroot: {}\n```\"\nprint(len())\n",
+    );
+    let out = lint(&path);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "stdout:\n{stdout}");
+    assert!(stdout.contains("MIX-E1201"), "stdout:\n{stdout}");
 }

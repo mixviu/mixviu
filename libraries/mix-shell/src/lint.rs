@@ -585,14 +585,18 @@ fn lint_one(
     // (YAML scene metadata, opaque to Mix) followed by a ```mix-fenced
     // map. The script lexer has no backtick token, so it E1003s on the
     // fence; the fenced map is Mix strict data, so lint validates it as
-    // data instead of failing every scene file.
-    if let Some(body) = amp_strict_data(source) {
+    // data instead of failing every scene file. Source that does lex is a
+    // script, whatever its strings hold.
+    let lexed = mix::lexer::Lexer::new(source).tokenize();
+    if lexed.is_err()
+        && let Some(body) = amp_strict_data(source)
+    {
         return match mix::parse_data(&body) {
             Ok(_) => Ok(LintOutcome::StrictData),
             Err(e) => Err(Box::new(strict_data_diagnostic(e, file))),
         };
     }
-    let tokens = match mix::lexer::Lexer::new(source).tokenize() {
+    let tokens = match lexed {
         Ok(t) => t,
         Err(MixError::LexerError { msg, span }) => {
             let diag = to_diag(
