@@ -241,8 +241,14 @@ mod tests {
         assert!(message("(?<tail>a)", "$tail_x").contains("write '${tail}_x'"));
         // A name that only braces can reach.
         let accent = message("(?<café>a)", "$café");
-        assert!(accent.contains("for group 'café', write '${café}'"), "{accent}");
+        assert!(
+            accent.contains("for group 'café', write '${café}'"),
+            "{accent}"
+        );
         let dotted = message("(?<a.b>a)", "$a.b");
-        assert!(dotted.contains("for group 'a.b', write '${a.b}'"), "{dotted}");
+        assert!(
+            dotted.contains("for group 'a.b', write '${a.b}'"),
+            "{dotted}"
+        );
     }
 }
