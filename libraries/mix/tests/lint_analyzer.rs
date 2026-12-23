@@ -2405,6 +2405,69 @@ fn a_value_before_a_statement_chain_warns() {
     }
 }
 
+/// The hint names a form that works: a map or a list is true whatever it
+/// holds, so `if run_argv(…) then` would be wrong again.
+#[test]
+fn the_hint_for_a_value_chain_names_the_right_test() {
+    for (left, op, start) in [
+        ("$x == 2", "&&", "write `if … then … end`; "),
+        ("$x == 2", "||", "write `if not (…) then … end`; "),
+        (
+            "is_file(\"/nope\")",
+            "&&",
+            "write `if … then … end`; ",
+        ),
+        (
+            "[ $x == 2 ]",
+            "&&",
+            "write `if … then … end` without the brackets; ",
+        ),
+        (
+            "run_argv([\"false\"])",
+            "&&",
+            "write `if run_argv(…).ok then … end`; ",
+        ),
+        (
+            "run_argv([\"false\"])",
+            "||",
+            "write `if not (run_argv(…).ok) then … end`; ",
+        ),
+        (
+            "run_pipeline([[\"false\"]])",
+            "&&",
+            "write `if run_pipeline(…).ok then … end`; ",
+        ),
+        (
+            "ssh_run(\"h\", \"false\")",
+            "&&",
+            "write `if ssh_run(…).ok then … end`; ",
+        ),
+        (
+            "run_rc(\"false\")",
+            "&&",
+            "write `if run_rc(…).rc == 0 then … end`; ",
+        ),
+        (
+            "run_rc(\"false\")",
+            "||",
+            "write `if not (run_rc(…).rc == 0) then … end`; ",
+        ),
+    ] {
+        let src = format!("$x = 1\n{left} {op} print(1)\n");
+        let hint = source_diags(&src)
+            .into_iter()
+            .find(|d| d.code == "MIX-W2318")
+            .and_then(|d| d.hint)
+            .unwrap_or_default();
+        let word = if op == "&&" { "and" } else { "or" };
+        assert_eq!(
+            hint,
+            format!("{start}to join two tests, write `{word}`"),
+            "{src}"
+        );
+    }
+}
+
 #[test]
 fn a_command_before_a_statement_chain_stays_silent() {
     for src in [

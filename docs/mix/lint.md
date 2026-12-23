@@ -258,8 +258,9 @@ move, since a code's letter fixes its severity permanently. It is now
   `run_pipeline`, `ssh_exec`, `ssh_mix` and their like). The operators look
   only at `$rc`, the last exit code, which none of these sets. With no failed
   command before it, the right side always runs after `&&` and never after
-  `||`. Write `if … then … end`, as in `if run_argv([…]).ok then`, or
-  `and`/`or` to join two values. `sh "…" && …`, a call of your own function,
+  `||`. Write `if … then … end`, or `and`/`or` to join two tests. For the
+  outcome of a command, test its field, because the map itself is always
+  true: `if run_argv([…]).ok then`, `if run_rc("…").rc == 0 then`. `sh "…" && …`, a call of your own function,
   `true && …` and `$rc == 0 && …` stay silent.
 - **MIX-W2401**: one `source`/`include` anywhere disables the undefined-name checks for the whole file (the loaded file can define anything) — reported once so you know analysis is degraded. Prefer `require()`: it is isolated, statically resolvable, and E1401/E1402 verify literal-path modules parse.
 - **MIX-W2402** warns when a heredoc literal contains bare `$NAME` and `NAME` is bound somewhere in the same visible universe. Heredocs interpolate `${NAME}`, not `$NAME`, so the bare form often means a generated config was silently corrupted. It does not fire for `${NAME}`, `$(` command substitution, explicitly escaped `\$NAME`, all-digit names such as `$1`, unknown names, or ordinary double-quoted strings. The warning is lint-only: bare `$NAME` still evaluates to literal `$NAME`, and intentional literal output requires no change. In a heredoc that ships as an `ssh_mix` body it stays silent for the names the **remote** program owns: the call's `bindings`/`env` keys and whatever the body binds itself. There, bare is exactly right, and `${NAME}` would splice the local value into the remote source. Any other bound name still warns.
