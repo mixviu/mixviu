@@ -397,6 +397,7 @@ end
     runtime.event("test.ready".into(), json!({})).unwrap();
     let model = complete(&runtime, &rx).model.unwrap();
     assert_eq!(model["native_table"]["initial"]["rows"][0]["strong"], true);
+    let compact_model = model.clone();
     let mut view = viu::gold_frame::mount(&bundle.scene, model).unwrap();
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
@@ -458,6 +459,34 @@ end
     assert!(
         panes <= status + 1.0,
         "the panes end at {panes}, the status line starts at {status}"
+    );
+    // Nor in the compact layout, which shows one pane at a time.
+    let mut compact = viu::gold_frame::mount(&bundle.scene, compact_model).unwrap();
+    for _ in 0..3 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 680.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                compact.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    assert!(
+        !compact.geometry.contains_key("places-pane"),
+        "not compact: {:?}",
+        compact.geometry
+    );
+    let panes = compact.geometry["workspace"].bottom();
+    let status = compact.geometry["gold-status-text"].top();
+    assert!(
+        panes <= status + 1.0,
+        "the compact pane ends at {panes}, the status line starts at {status}"
     );
     assert!(view.geometry["places-pane"].width() > 150.0);
     assert!(view.geometry["message-list"].width() > 400.0);

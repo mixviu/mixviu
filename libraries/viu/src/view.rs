@@ -2464,7 +2464,7 @@ impl SceneView {
             egui::CentralPanel::default()
                 .frame(frame(focus))
                 .show(ui, |ui| {
-                    self.node(
+                    self.pane(
                         ui,
                         children[if focus == "left" {
                             0
@@ -2475,7 +2475,7 @@ impl SceneView {
                         }],
                         nodes,
                         route,
-                        depth + 1,
+                        depth,
                         events,
                     );
                 });
@@ -2564,7 +2564,7 @@ impl SceneView {
         self.node(&mut inner, child, nodes, route, depth + 1, events);
         let mut used = inner.min_rect();
         used.max.y = used.max.y.min(area.max.y);
-        ui.allocate_rect(used, Sense::hover());
+        ui.advance_cursor_after_rect(used);
     }
 
     #[expect(
