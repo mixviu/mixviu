@@ -73,6 +73,7 @@ fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
         .find(|row| row["app_id"] == "headless-agent-confinement")
         .unwrap()
         .clone();
+    assert_eq!(confined_row["output"], "headless-0", "{confined_row}");
     bus.call(
         SERVICE,
         "comp.input.pointer.move",
