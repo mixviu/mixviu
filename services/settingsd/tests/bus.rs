@@ -5,7 +5,9 @@
 //! private broker pair. Gated like the other broker tests: run with
 //! `MIX_TEST_NODED_EXE` naming an exact-revision noded and `--ignored`.
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use bus::native_client::{IncomingCommand, NodedClient};
+use bus::native_client::{
+    BrokerAccount, IncomingCommand, NodedClient, SupervisedClient, UnixConnectOptions,
+};
 use ed25519_dalek::{Signer as _, SigningKey};
 use mesh_trust::inventory::{
     ALG_ED25519, CANONICAL_ENCODING_V1, InvSignature, InventoryPayload, KeyStatus, SignedInventory,
@@ -15,7 +17,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Duration,
@@ -145,6 +147,10 @@ impl Drop for Fixture {
 }
 impl Fixture {
     fn new(names: &[&str]) -> Self {
+        Self::with_remote_policy(names, "off")
+    }
+
+    fn with_remote_policy(names: &[&str], remote_policy: &str) -> Self {
         let root = tempfile::Builder::new()
             .prefix("settingsd-bus-")
             .tempdir()
@@ -224,7 +230,7 @@ impl Fixture {
                 broker_root.join("etc/node.conf.mix"),
                 serde_json::to_vec_pretty(&json!({
                     "node": name, "wg_ip": ips[i],
-                    "noded": {"port": ports[i], "admission": "enforce",
+                    "noded": {"port": ports[i], "admission": "enforce", "remote_policy": remote_policy,
                         "unix_socket": broker_root.join("run/bus.sock")}
                 }))
                 .unwrap(),
@@ -751,6 +757,129 @@ fn a_batch_publishes_exactly_its_prefixes_and_a_reconnect_republishes_every_topi
             "light"
         );
         fresh.client.close().await;
+    });
+}
+
+#[test]
+#[ignore = "requires exact-revision noded (MIX_TEST_NODED_EXE)"]
+fn v2_attach_accepts_large_replies_but_live_legacy_pushes_are_refused() {
+    use settingsd::service::{MIRROR_ATTACH, MIRROR_REVISION};
+
+    runtime().block_on(async {
+        let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "observe");
+        let profile = fixture.profile("alpha");
+        let authority_log = fixture.root.path().join("authority.log");
+        let alpha = &fixture.brokers[0];
+        let beta = &fixture.brokers[1];
+        let _authority = alpha.settingsd(
+            &[
+                "serve",
+                "--instance",
+                "alpha",
+                "--root",
+                profile.to_str().unwrap(),
+            ],
+            &authority_log,
+        );
+        let operator = connect(&alpha.url(), "operator").await;
+        let status = ready(
+            &operator,
+            "settingsd",
+            "settings.status",
+            json!({"binding": binding("alpha")}),
+        )
+        .await;
+        let beta_url = beta.url();
+        let beta_probe = connect(&beta_url, "observer").await;
+        let endpoint = beta.root.join("run/bus.sock");
+        let metadata = fs::metadata(&endpoint).unwrap();
+        let mut options = UnixConnectOptions::new(BrokerAccount {
+            uid: metadata.uid(),
+            gid: metadata.gid(),
+        });
+        options.endpoint = Some(endpoint);
+        options.require_native_session = true;
+        let mirror = SupervisedClient::connect_options("settingsd", &beta_url)
+            .verified_unix(options)
+            .bounded_incoming_rpc(64)
+            .connect()
+            .await
+            .unwrap();
+        let mut deliveries = mirror.deliveries_bounded().unwrap();
+        let services = beta_probe
+            .call("noded", "noded.list", json!({}))
+            .await
+            .unwrap();
+        let registered = services
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|service| service["name"] == "settingsd")
+            .unwrap();
+        assert_eq!(registered["meta"]["noded.principal_version"], 2);
+
+        let request = json!({
+            "binding": binding("alpha"),
+            "node": "beta",
+            "revision": status["revision"],
+        });
+        let (rc, body, error) = mirror
+            .call_with_headers_raw_within(
+                "settingsd.alpha.bus",
+                MIRROR_ATTACH,
+                &BTreeMap::new(),
+                &request.to_string(),
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rc, 0, "{error:?} {body}");
+        assert!(body.len() > 65536, "attach reply: {} bytes", body.len());
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answer["push"]["cache"]["revision"], status["revision"]);
+        eprintln!("v2 attach reply: {} bytes", body.len());
+
+        let change = apply(
+            "alpha",
+            &status,
+            "legacy-push",
+            json!({"time.applet.show_seconds": true}),
+        );
+        let changed = operator
+            .call("settingsd", "settings.apply", change)
+            .await
+            .unwrap();
+        assert_eq!(changed["status"], "changed");
+
+        // The old authority sent a live push and got BUSY before the application
+        // could see it. The bounded consumer also gets no resync event for it.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let log = fs::read_to_string(&authority_log).unwrap();
+                if log
+                    .lines()
+                    .any(|line| line.contains("mirror push failed") && line.contains("BUSY"))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("legacy authority did not log a BUSY refusal");
+        let event = tokio::time::timeout(Duration::from_millis(250), async {
+            while let Some(event) = deliveries.recv().await {
+                if matches!(&event, bus::BoundedDeliveryEvent::Command(delivery)
+                    if delivery.command().command != MIRROR_REVISION)
+                {
+                    continue;
+                }
+                return Some(event);
+            }
+            None
+        })
+        .await;
+        assert!(event.is_err(), "expected no legacy push or gap at the mirror");
     });
 }
 
