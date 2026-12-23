@@ -133,7 +133,7 @@ $answer_boxes={mailboxes:map($boxes,fn($b)=merge($b,{unreadEmails:0}))}
 $session_kept=$wire_sessions
 $wire_sessions={};wire_refresh_boxes("local")
 equal($wire_data.local.boxes_error,"Not connected","a refused request says why")
-equal(wire_boxes_notice("local")," — The folder list may be out of date until the account connects","and does not offer a Refresh that would be refused")
+equal(wire_boxes_notice("local")," — The folder list may be out of date until the account connects","and that connecting brings one")
 equal(wire_boxes_notice("other"),"","another account's status line stays clean")
 equal(($wire_data.other ?? {}).boxes_error,nil,"for its own account only")
 $wire_sessions=$session_kept;wire_refresh_boxes("local");finish_boxes(0,$answer_boxes)
@@ -143,6 +143,30 @@ equal($wire_data.local.boxes_error,"no answer","after a change, a failed request
 -- Its list arrives while another account is on screen.
 wire_refresh_boxes("local");$active="other";finish_boxes(0,$answer_boxes);$active="local"
 equal($wire_data.local.boxes_error,nil,"and is cleared from another account too")
+-- Another program deleted the folder on screen: the new folder list lacks it.
+$shown_kept=$wire_data.local;$box_kept=$box;$rows_kept=$rows;$message_kept=$message;$status=""
+fn without_work()
+  return {mailboxes:filter($answer_boxes.mailboxes,fn($b)=$b.id!="work")}
+end
+fn show_work()
+  $wire_pending={};$wire_waiting=[];$wire_list_targets={};$boxes=$answer_boxes.mailboxes
+  $wire_data.local=merge($shown_kept,{boxes:$boxes,box:"work",message:{id:"m"},list_args:{mailbox:"work"}})
+end
+show_work();$box="work";$rows=[{key:"m"}];$message={id:"m"}
+wire_refresh_boxes("local");wire_refresh_list("local");$late=$wire_list_targets.local;finish_boxes(0,without_work())
+equal([$box,$rows,$message,wanted().args.mailbox],["",[],nil,"in"],"a folder deleted elsewhere leaves the screen and the inbox opens")
+equal($status,"The folder Work is no longer on the server","and the status line says why")
+finish($late,[{id:"old"}])
+equal([$box,$rows],["",[]],"a late list does not bring it back")
+finish($wire_list_targets.local,[{id:"n"}])
+equal([$box,len($rows)],["in",1],"with its mail")
+$status="";wire_refresh_boxes("local");finish_boxes(0,without_work())
+equal([$box,len($rows),wanted(),$status],["in",1,nil,""],"a folder still in the list stays, and nothing is asked for")
+-- The same for an account that is not on screen: its kept view goes, nothing is asked for.
+show_work();$active="other";$box="far"
+wire_refresh_boxes("local");finish_boxes(0,without_work())
+equal([$wire_data.local.box,$wire_data.local.message,$box,wanted(),$status],["",nil,"far",nil,""],"another account forgets it quietly")
+$active="local";$box=$box_kept;$rows=$rows_kept;$message=$message_kept;$wire_data.local=$shown_kept;$boxes=$answer_boxes.mailboxes;$wire_pending={};$wire_waiting=[];$wire_list_targets={}
 -- Answers can come in any order: what counts is when each was asked for.
 fn ask_boxes()
   wire_refresh_boxes("local")
@@ -196,7 +220,7 @@ fn reconnect($asked,$rc)
 end
 $older=ask_boxes();reconnect($older,10)
 equal($wire_data.local.boxes_error,"The account reconnected","a list dropped by a reconnect that fails is reported")
-equal(wire_boxes_notice("local")," — The folder list may be out of date until the account connects","in the status line too")
+equal(wire_boxes_notice("local")," — The folder list may be out of date. Refresh to connect again","in the status line too, with the way to connect")
 reconnect(nil,0)
 equal($wire_data.local.boxes_error,nil,"and the next connect clears it")
 $older=ask_boxes();reconnect(nil,0);answer_boxes($older,0)
@@ -263,8 +287,10 @@ end
 refresh_from(100,"work")
 equal([$box,lists()],["work",[["work","invoice",100]]],"a reconnect keeps the folder, search and page")
 $wire_pending={};$wire_waiting=[]
+$wire_data.local=merge($wire_data.local,{box:"gone",message:{id:"m"},boxes:push($answer_boxes.mailboxes,{id:"gone",name:"Old"})});$message={id:"m"};$status=""
 refresh_from(0,"gone")
-equal(lists(),[["in",nil,nil]],"a folder that has gone gives way to the inbox")
+equal(lists(),[["in",nil,nil]],"a folder that has gone gives way to the inbox, asked for once")
+equal([$status,$message,$wire_data.local.box,$wire_data.local.message],["The folder Old is no longer on the server",nil,"",nil],"the status line says why, and nothing of it is kept")
 $wire_pending={};$wire_waiting=[];$wire_sessions={};$active="other"
 -- Any other connect can be to a changed account, so it opens the inbox.
 $box="work";$wire_generations.local=$wire_generations.local+1
