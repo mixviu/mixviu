@@ -585,18 +585,14 @@ fn lint_one(
     // (YAML scene metadata, opaque to Mix) followed by a ```mix-fenced
     // map. The script lexer has no backtick token, so it E1003s on the
     // fence; the fenced map is Mix strict data, so lint validates it as
-    // data instead of failing every scene file. Source that does lex is a
-    // script, whatever its strings hold.
-    let lexed = mix::lexer::Lexer::new(source).tokenize();
-    if lexed.is_err()
-        && let Some(body) = amp_strict_data(source)
-    {
+    // data instead of failing every scene file.
+    if let Some(body) = amp_strict_data(source) {
         return match mix::parse_data(&body) {
             Ok(_) => Ok(LintOutcome::StrictData),
             Err(e) => Err(Box::new(strict_data_diagnostic(e, file))),
         };
     }
-    let tokens = match lexed {
+    let tokens = match mix::lexer::Lexer::new(source).tokenize() {
         Ok(t) => t,
         Err(MixError::LexerError { msg, span }) => {
             let diag = to_diag(
@@ -701,16 +697,37 @@ fn strict_data_fallback(
 
 /// Extract the strict-data body of an AMP scene envelope, or `None` when
 /// the source is not one. An envelope is front matter between two `---`
-/// lines (YAML scene metadata, opaque to Mix), then a map in a fenced `mix`
-/// block; only the map is Mix strict data, so lint validates that alone.
-/// Anything else, such as a script that holds a fence in a string, is linted
-/// as a script.
+/// lines, then a map in a fenced `mix` block, with prose allowed before the
+/// fence; only the map is Mix strict data, so lint validates that alone.
+///
+/// The front matter is what tells a scene from a script that holds one in a
+/// string. Each line is a `key: value` header, as `libraries/scene` requires,
+/// and no Mix statement or `--` comment has that form. So a script is linted
+/// as a script even when it does not lex.
 fn amp_strict_data(source: &str) -> Option<String> {
     let mut lines = source.trim_start().lines();
     if lines.next()?.trim_end() != "---" {
         return None;
     }
-    lines.find(|line| line.trim_end() == "---")?;
+    let mut headers = 0;
+    loop {
+        let line = lines.next()?.trim_end();
+        if line == "---" {
+            break;
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let (key, _) = line.split_once(": ")?;
+        if !key.starts_with(|c: char| c.is_ascii_alphabetic()) || key.contains(char::is_whitespace)
+        {
+            return None;
+        }
+        headers += 1;
+    }
+    if headers == 0 {
+        return None;
+    }
     lines.find(|line| line.starts_with("```mix"))?;
     let mut body = String::new();
     loop {
