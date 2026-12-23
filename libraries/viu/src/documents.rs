@@ -91,7 +91,9 @@ impl Focus {
             ctx.data(|d| d.get_temp::<egui::Id>(marker))
         });
         // Finds a control drawn in this frame or the one before, so also one
-        // that is drawn after this.
+        // that is drawn after this. Such a late control is judged by the frame
+        // before: enabled again only in this frame, it still counts as gone.
+        // Every control of a scene is drawn by now.
         let usable = |id| ctx.read_response(id).is_some_and(|r| r.enabled());
         if owner.is_none() && opener.is_some_and(usable) {
             return opener;

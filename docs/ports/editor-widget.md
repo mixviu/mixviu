@@ -19,8 +19,8 @@ A document pane takes keyboard focus once when it appears or changes handles,
 provided no other control or menu owns the keyboard. A pane can receive focus
 while loading so typing works when editing becomes available. Closing a dialog
 restores its opener. The visible pane takes the keyboard when the dialog opened
-without a focused control, or when that control has been disabled or has left
-the screen while the dialog was open. Markdown previews skip automatic focus.
+without a focused control, or when that control is disabled or already off the
+screen as the dialog closes. Markdown previews skip automatic focus.
 
 The retained editor supplies virtualised lines, cursor and selection,
 Unicode/grapheme motion, mouse selection, IME preedit/commit, clipboard events,
