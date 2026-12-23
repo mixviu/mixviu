@@ -7327,8 +7327,10 @@ fn check_bareword_conditions(
     let mut words: HashSet<String> = HashSet::new();
     let mut collect = |condition: &Expr| {
         condition_operands(condition, &mut |operand| {
+            // `null` and its like are MIX-W2312, which has the better fix.
             if let Expr::StringLiteral(text) = operand
                 && text.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                && !NULL_SPELLINGS.contains(&text.as_str())
             {
                 words.insert(text.clone());
             }

@@ -2253,6 +2253,8 @@ fn the_bareword_condition_hint_names_the_fix() {
 fn text_that_is_not_a_condition_stays_silent() {
     for src in [
         "if \"APPLY\" then print(1) end\n",
+        // MIX-W2312 reports this one.
+        "if null then print(1) end\n",
         "$x = \"a\"\nif $x == APPLY then print(1) end\n",
         "$x = \"a\"\nif APPLY == $x and $x != other then print(1) end\n",
         "if contains([APPLY], APPLY) then print(1) end\n",
