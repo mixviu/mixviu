@@ -2664,8 +2664,7 @@ fn draw_inline_row(
                     ui.horizontal_wrapped(|ui| {
                         for (index, item) in array(&row["choices"]).enumerate() {
                             let mut button = |ui: &mut Ui| {
-                                let r =
-                                    ui.add_enabled(item["enabled"] != false, row_button(item));
+                                let r = ui.add_enabled(item["enabled"] != false, row_button(item));
                                 record(geometry, id, &format!("row.{key}.choice.{index}"), &r);
                                 if r.clicked() {
                                     edit = Some(item["value"].clone());
