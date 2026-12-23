@@ -147,7 +147,11 @@ fn a_bash_assignment_before_a_command_suggests_the_sigil() {
             .and_then(|s| s.split('`').next());
         let program = format!("{}\nprint($zqx)", form.expect(&err));
         let (code, out, err) = run(&["-c", &program]);
-        assert_eq!((code, out), (0, format!("{expected}\n")), "{program}: {err}");
+        assert_eq!(
+            (code, out),
+            (0, format!("{expected}\n")),
+            "{program}: {err}"
+        );
     }
     // An environment prefix with a program stays a command.
     let (code, out, err) = run(&["-c", "ZQX=5 printenv ZQX; echo done"]);

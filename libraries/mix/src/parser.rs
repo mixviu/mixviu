@@ -2756,15 +2756,7 @@ impl Parser {
                 code.split_whitespace().any(|word| {
                     matches!(
                         word,
-                        "=" | "-eq"
-                            | "-ne"
-                            | "-lt"
-                            | "-le"
-                            | "-gt"
-                            | "-ge"
-                            | "-nt"
-                            | "-ot"
-                            | "-ef"
+                        "=" | "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" | "-nt" | "-ot" | "-ef"
                     )
                 })
             })
