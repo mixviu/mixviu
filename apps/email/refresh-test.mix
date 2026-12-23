@@ -228,4 +228,100 @@ end_all()
 $wire_sessions={}
 push_catchup()
 equal([$push.phase,$wire_pending],["idle",{}],"a refused catch-up ends at once")
-print("email refresh: start-up, mailbox change, search, sort, page, failure, deleted folder and catch-up pass")
+-- Refresh connects a disconnected account again, once.
+fn asked()
+  return map(keys($wire_pending),fn($k)=$wire_pending[$k].command)
+end
+$active="other"
+equal(wire_refresh("local"),{rc:0,body:{}},"a refresh while disconnected is accepted")
+equal([asked(),$wire_views.local.state],[["email.account.connect"],"connecting"],"and connects the account")
+$connect="email-wire-"..to_string($wire_sequence)
+equal([wire_refresh("local").rc,asked()],[0,["email.account.connect"]],"a second one waits for that connect")
+wire_completed({tag:{owner:{id:$connect}},rc:0,body:{rc:10,body:{error_code:"SERVER",message:"no answer"}}})
+equal($wire_views.local.state,"failed","the connect failed")
+wire_refresh("local")
+equal(asked(),["email.account.connect"],"so the next refresh tries again")
+wire_completed({tag:{owner:{id:"email-wire-"..to_string($wire_sequence)}},rc:0,body:{rc:0,body:$answer_boxes,session:{account:"a",raw:{accounts:{a:{name:"Local"}},capabilities:{}}}}})
+equal(sort(asked()),["email.books","email.calendars"],"connecting asks for the rest")
+$wire_pending={};$wire_waiting=[]
+wire_refresh("local")
+equal(sort(asked()),["email.books","email.calendars","email.mailboxes"],"a connected account is asked for its lists")
+$wire_pending={};$wire_waiting=[];$active="local"
+-- On screen, a search in a folder is asked for again, not the inbox.
+fn connected($id)
+  wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:0,body:$answer_boxes,session:{account:"a",raw:{accounts:{a:{name:"Local"}},capabilities:{}}}}})
+end
+fn lists()
+  return map(filter(values($wire_pending),fn($j)=$j.command=="email.list"),fn($j)=[$j.args.mailbox,$j.args.query,$j.args.offset])
+end
+fn refresh_from($at,$folder)
+  global $box,$offset,$wire_sessions,$active
+  $box=$folder;$offset=$at;$wire_data.local.list_args={mailbox:$folder,query:"invoice"}
+  $wire_sessions={};$active="other";wire_refresh("local");$active="local"
+  connected("email-wire-"..to_string($wire_sequence))
+end
+refresh_from(100,"work")
+equal([$box,lists()],["work",[["work","invoice",100]]],"a reconnect keeps the folder, search and page")
+$wire_pending={};$wire_waiting=[]
+refresh_from(0,"gone")
+equal(lists(),[["in",nil,nil]],"a folder that has gone gives way to the inbox")
+$wire_pending={};$wire_waiting=[];$wire_sessions={};$active="other"
+-- Any other connect can be to a changed account, so it opens the inbox.
+$box="work";$wire_generations.local=$wire_generations.local+1
+wire_start("email.account.connect",{id:"local"},nil,"connect")
+$active="local";$mailbox="Work";$mail_selection=["m"];$mail_focus=0;$mail_everything=true;$message={id:"m"}
+connected("email-wire-"..to_string($wire_sequence));$active="other"
+equal(lists(),[["in",nil,nil]],"a connect that is not a refresh opens the inbox")
+equal([$mailbox,$mail_selection,$mail_focus,$mail_everything],["",[],nil,false],"with nothing of the old folder selected")
+equal($message,{id:"m"},"and the open message still open")
+$message=nil
+$wire_pending={};$wire_waiting=[];$wire_sessions={}
+-- A connect that will be discarded is not waited for.
+wire_refresh("local");$wire_generations.local=$wire_generations.local+1
+wire_refresh("local")
+equal(len(asked()),2,"a new connect is started")
+$wire_pending={};$wire_waiting=[];$busy_kept=$wire_running;$wire_running={}
+$out=wire_refresh("local");$wire_running=$busy_kept
+equal([$out.rc,$out.body.message,$wire_views.local.state,asked()],[10,"Mail worker unavailable","failed",[]],"a connect that never started is reported")
+$wire_sessions=$session_kept;$active="local"
+$wire_running={};$out=wire_refresh("local");$wire_running=$busy_kept
+equal([$out.rc,$out.body.message,asked()],[10,"Mail worker unavailable",[]],"nor is a refresh of a connected account that never started")
+$entries[0].enabled=false
+$out=wire_refresh("local")
+equal([$out.rc,$out.body.error_code,$out.body.hint,asked()],[10,"NOT_CONNECTED","Turn it on: email.account.set {\"enabled\":true,\"id\":\"local\"}",[]],"one that is turned off is refused, with the way to turn it on")
+$wire_sessions={};$out=wire_refresh("local")
+equal([$out.body.error_code,$out.body.hint!=nil,asked()],["NOT_CONNECTED",true,[]],"also when it is not connected")
+$entries[0].enabled=true
+-- Settings point the account at another server: what came from the old one goes, so
+-- a refresh after a failed connect can't show a folder that only shares its id.
+fn config_migrate_start()
+end
+fn composer_reconcile()
+end
+$account_policy={entry:fn($e)=$e}
+fn settings($entry)
+  wire_session({state:{revision:1,values:{"email.accounts":[$entry]}}})
+end
+$mail_settings.source="settings";$box="work";$rows=[{key:"m"}];$wire_data.local=merge($data_kept,{box:"work",list_args:{mailbox:"work",query:"invoice"}})
+settings(merge($entries[0],{label:"Renamed"}))
+equal([$box,$wire_data.local.box,asked()],["work","work",[]],"a new name changes nothing on screen")
+$mailbox="Work";$selected="m";$mail_everything=true
+settings(merge($entries[0],{url:"https://other.test"}))
+equal([$box,$rows,$wire_data.local],["",[],nil],"another server starts afresh")
+equal([$mailbox,$selected,$mail_everything],["",nil,false],"with no folder named and nothing selected")
+$active="other";wire_refresh("local");$active="local";connected("email-wire-"..to_string($wire_sequence))
+equal(lists(),[["in",nil,nil]],"and its inbox opens")
+-- Moved and turned off at once: a list the old server still sends is not shown.
+$wire_pending={};$wire_waiting=[]
+wire_start("email.list",{mailbox:"in"},nil,"list");$late=$wire_list_targets.local;$wire_data.local.boxes_error="no answer"
+equal(wire_boxes_notice("local")!="",true,"an old folder list is mentioned")
+settings(merge($entries[0],{url:"https://third.test",enabled:false}))
+finish($late,[{id:"old"}])
+equal([$box,$rows,$wire_data.local],["",[],nil],"a late list from the old server is dropped")
+$wire_data.local={boxes_error:"no answer"}
+equal(wire_boxes_notice("local"),"","an account that is turned off is not going to connect")
+$wire_data=delete($wire_data,"local")
+$entries[0].enabled=true
+equal(wire_refresh("gone").body.message,"No account gone","an unknown account is named")
+equal(wire_refresh("").body.message,"No account is selected","and so is having none")
+print("email refresh: start-up, mailbox change, search, sort, page, failure, deleted folder, catch-up and reconnect pass")
