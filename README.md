@@ -121,6 +121,7 @@ To try it on the Linux box you have, see [Try MixViu](docs/try.md): a
 commented Mix script installs Arch and the desktop in a systemd-nspawn machine
 on a spare VT. The static host bootstrap needs no Arch runtime. This path is
 awaiting physical display tests and publication of the signed static asset.
+If you use Windows or a Mac, start with [Which computer?](docs/try.md#which-computer).
 
 MixViu's recommended foundation is [Proxmox VE](https://www.proxmox.com/), a
 Debian-based virtualisation platform, with
