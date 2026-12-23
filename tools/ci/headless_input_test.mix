@@ -16,6 +16,7 @@ expect($input.proven({ok: true, stdout: $pass}, 2), "every listed test passing p
 expect(not $input.proven({ok: true, stdout: $pass}, 3), "a test that never ran is red")
 expect(not $input.proven({ok: true, stdout: replace($pass, "2 passed", "0 passed")}, 0), "an empty listing proves nothing")
 expect(not $input.proven({ok: true, stdout: $pass .. $pass}, 2), "two summaries are not one run")
+expect(not $input.proven({ok: true, stdout: replace($pass, "0 failed", "1 failed")}, 2), "a failed test is red whatever the exit code")
 expect(not $input.proven({ok: false, stdout: $pass}, 2), "a failing exit is red")
 expect(not $input.proven({ok: true, timed_out: true, stdout: $pass}, 2), "a timeout is red")
 -- What a harness ended by owner_process prints: exit 0 and no summary.

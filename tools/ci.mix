@@ -219,7 +219,7 @@ fn stage_test_headless_input($mix)
   -- the service engine, as everywhere else in this recipe.
   run_step(["cargo", "build", "--locked", "-p", "mixd"])
   ensure_mix($mix)
-  run_step(["cargo", "build", "--locked", "-p", "viud", "-p", "viu", "-p", "testkit", "--bins", "--features", "viud/test-support"])
+  run_step(["cargo", "build", "--locked", "-p", "viud", "-p", "testkit", "--bins", "--features", "viud/test-support"])
   $test_env = mix_test_env(recipe_path($mix))
   $cargo = concat(["cargo", "test", "--locked", "--color", "never", "-p", "headless", "--test", "input", "--"], $input.selection($input.today()))
   $list = concat($cargo, ["--list"])
