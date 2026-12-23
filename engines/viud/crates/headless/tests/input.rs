@@ -29,15 +29,15 @@ const SERVICE: &str = "comp-headless";
 #[test]
 #[ignore = "needs a GPU render node and built viud and mixd"]
 fn floating_window_output_follows_position() {
+    use std::os::unix::net::UnixStream;
+
     let label = "window-output-position";
     let bus = Bus::start(label);
     let process = process::spawn_preferences(label, &bus.url, json!({"_test_two_outputs":true}));
-    let stream =
-        std::os::unix::net::UnixStream::connect(process.root.join("wayland-headless-test"))
-            .unwrap();
+    bus.ready(SERVICE);
+    let stream = UnixStream::connect(process.root.join("wayland-headless-test")).unwrap();
     let mut client = pattern::Pattern::sized(stream, label, (180, 140), false);
     client.wait_callback(0);
-    bus.ready(SERVICE);
     let row = window(&bus, SERVICE, label);
     let place = |output: Option<&str>, x| {
         let mut args = target(&row);
