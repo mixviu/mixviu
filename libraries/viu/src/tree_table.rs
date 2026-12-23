@@ -1250,6 +1250,23 @@ fn context(
     }
 }
 
+/// Identify list focus from the previous pass before drawing widgets that
+/// turn Enter into a click. Headers and disclosure buttons stay out.
+pub(crate) fn begin_shortcut_frame(ctx: &egui::Context) -> bool {
+    let key = shortcut_focus_id(ctx);
+    let focused = ctx.memory(|m| m.focused());
+    ctx.data_mut(|d| {
+        let ids = d.get_temp_mut_or_default::<Vec<Id>>(key);
+        let list_focused = focused.is_some_and(|id| ids.contains(&id));
+        ids.clear();
+        list_focused
+    })
+}
+
+fn shortcut_focus_id(ctx: &egui::Context) -> Id {
+    Id::unique(("viu-tree-table-focus", ctx.viewport_id()))
+}
+
 pub(crate) fn draw(
     ui: &mut Ui,
     widget: &Widget,
@@ -1342,6 +1359,8 @@ pub(crate) fn draw(
         "row_height",
         collection::height(ui, metrics),
     );
+    let focus_key = shortcut_focus_id(ui.ctx());
+    let mut focus_ids = ui.ctx().data_mut(|d| d.remove_temp::<Vec<Id>>(focus_key));
     let result=ui.allocate_ui(vec2(available,height),|ui| {
         ui.set_min_size(vec2(available,height));
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -1363,6 +1382,7 @@ pub(crate) fn draw(
         let list_h=(height-header_h).max(row_h);
         let body=Rect::from_min_size(ui.cursor().min,vec2(available,list_h));
         let background=ui.interact(body,Id::unique((ui.ctx().viewport_id(),id,"background")),Sense::click());
+        if let Some(ids) = &mut focus_ids { ids.push(background.id); }
         geometry.insert(format!("{id}.background"),body);
         if background.clicked(){background.request_focus();emit(events,id,"activate-pane",Value::Null);}
         context(ui,&background,&value["background_context"],&Value::Null,id,geometry,events);
@@ -1380,6 +1400,7 @@ pub(crate) fn draw(
                 let row=&rows[index];
                 let key=text(row,"key");
                 let (rect,response)=ui.allocate_exact_size(vec2(ui.available_width().min(content),row_h),Sense::click_and_drag());
+                if let Some(ids) = &mut focus_ids { ids.push(response.id); }
                 geometry.insert(format!("{id}.row.{index}"),rect);
                 geometry.insert(format!("{id}.key.{key}"),rect);
                 response.widget_info(||egui::WidgetInfo::selected(egui::Role::Button,true,selected(value,row),row["cells"][0].as_str().unwrap_or("")));
@@ -1443,6 +1464,9 @@ pub(crate) fn draw(
         }
         drop_target(ui,&background,text(value,"key"),id,events);
     });
+    if let Some(ids) = focus_ids {
+        ui.ctx().data_mut(|d| d.insert_temp(focus_key, ids));
+    }
     if let Some(payload) = egui::DragAndDrop::payload::<DragRows>(ui.ctx())
         && let Some(pos) = ui.ctx().pointer_hover_pos()
     {

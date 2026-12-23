@@ -262,6 +262,7 @@ on scenes.upgrade.retry
     $state = schedule_upgrade($state)
   end
   $state = panel_progress($state)
+  if $state.editor_first_run_pending then $state = schedule_editor_activation($state) end
 end
 
 fn schedule_library_retry($s)
@@ -531,6 +532,7 @@ on scenes.upgrade desc "Refresh shipped templates {name?}; a named upgrade reloa
   $state = schedule_upgrade($state)
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
+  if $state.editor_first_run_pending then $state = schedule_editor_activation($state) end
 end
 
 on scenes.open desc "Request mutually exclusive popup {name}; completion via scenes.changed"

@@ -9,6 +9,7 @@ use editor_model::{
     types::{Intent, OpIdGen, Outgoing},
 };
 use serde_json::{Value, json};
+use toolkit::markdown::{BlockId, PositionedDocument};
 mod tools;
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -17,7 +18,9 @@ use std::{
 };
 
 struct Document {
-    preview: Option<(u64, Arc<toolkit::markdown::Document>)>,
+    preview: Option<(u64, Arc<PositionedDocument>)>,
+    /// The caret the preview last followed. Other people's edits carry it along.
+    followed: Option<PreviewCaret>,
     diagnostics: editor_model::diag::Diagnostics,
     matches: Vec<std::ops::Range<usize>>,
     resyncs: u64,
@@ -226,6 +229,13 @@ fn scalar_offset(text: &edit::text::Text, mut n: usize) -> usize {
 }
 impl Document {
     fn step(&mut self, step: Step) {
+        let own = step.deltas.iter().any(|delta| {
+            delta.kind == editor_model::types::DeltaKind::Local
+                || delta
+                    .origin
+                    .as_ref()
+                    .is_some_and(|o| o.to_string() == editor_model::types::UI_ORIGIN)
+        });
         for delta in step.deltas {
             if delta.kind == editor_model::types::DeltaKind::Resync {
                 self.resyncs += 1;
@@ -233,9 +243,18 @@ impl Document {
             self.diagnostics.apply_delta(&delta);
             self.matches.clear();
             self.model.apply_delta(&delta);
+            if let Some(followed) = &mut self.followed {
+                for edit in &delta.edits {
+                    followed.byte =
+                        edit::anchor::map_point(followed.byte, edit::anchor::Bias::Before, edit).0;
+                }
+            }
             self.highlight.apply_delta(self.mirror.text(), &delta);
         }
         self.model.clamp(self.mirror.text());
+        if own {
+            self.followed = None;
+        }
         self.model.remote = self
             .mirror
             .remote_cursors()
@@ -248,6 +267,20 @@ impl Document {
         if self.notices.len() > 64 {
             self.notices.drain(..self.notices.len() - 64);
         }
+    }
+    /// The block to scroll the preview to: only after the person's own edit, or
+    /// when their own caret has moved to another block.
+    fn preview_target(&mut self, generation: u64, preview: &PositionedDocument) -> Option<BlockId> {
+        let byte = self.model.sel.head;
+        let last = self.followed;
+        if last.is_some_and(|last| last.generation == generation && last.byte == byte) {
+            return None;
+        }
+        self.followed = Some(PreviewCaret { generation, byte });
+        let block = preview.block_at(byte);
+        // Both places are looked up in this parse: `last` moved with the text.
+        let seen = last.is_some_and(|last| preview.block_at(last.byte) == block);
+        if seen { None } else { block }
     }
     fn state(&self, key: &str) -> Value {
         let m = &self.mirror;
@@ -340,22 +373,22 @@ impl Documents {
             return Ok(Value::Null);
         }
         if op == "preview" {
-            let (text, generation) = {
+            let (text, generation, identity) = {
                 let state = self.0.lock().map_err(|_| "document owner poisoned")?;
                 let doc = state.documents.get(key).ok_or("unknown document")?;
                 let mut text = String::new();
                 doc.mirror
                     .text()
                     .read(0..doc.mirror.text().len(), &mut text);
-                (text, doc.mirror.view_gen())
+                (text, doc.mirror.view_gen(), doc.identity)
             };
-            let preview = Arc::new(toolkit::markdown::Document::parse(&text));
+            let preview = Arc::new(PositionedDocument::parse(&text));
             let mut state = self.0.lock().map_err(|_| "document owner poisoned")?;
             let doc = state
                 .documents
                 .get_mut(key)
                 .ok_or("document closed while parsing")?;
-            if doc.mirror.view_gen() != generation {
+            if doc.identity != identity || doc.mirror.view_gen() != generation {
                 return Err("document changed while parsing".into());
             }
             doc.preview = Some((generation, preview));
@@ -382,6 +415,7 @@ impl Documents {
             state.next += 1;
             let mut doc = Document {
                 preview: None,
+                followed: None,
                 diagnostics: Default::default(),
                 matches: Vec::new(),
                 resyncs: 0,
@@ -776,15 +810,25 @@ impl Documents {
         value: &Value,
     ) -> egui::Response {
         let key = value["document"].as_str();
+        let mode = widget.properties["preview_mode"].as_str();
         let preview = {
-            let state = self.0.lock().unwrap();
-            key.and_then(|key| state.documents.get(key)).and_then(|d| {
-                d.preview
-                    .as_ref()
-                    .filter(|(generation, _)| *generation == d.mirror.view_gen())
-                    .map(|(_, preview)| preview.clone())
-            })
+            let mut state = self.0.lock().unwrap();
+            key.and_then(|key| state.documents.get_mut(key))
+                .and_then(|d| {
+                    let (generation, preview) = d.preview.clone()?;
+                    let current = generation == d.mirror.view_gen();
+                    // Keep Ced's scroll extent while a replacement parse is in flight.
+                    if !current && !matches!(mode, Some("split" | "preview")) {
+                        return None;
+                    }
+                    let follow = current && mode == Some("split") && !ui.is_sizing_pass();
+                    let target = follow
+                        .then(|| d.preview_target(generation, &preview))
+                        .flatten();
+                    Some((preview, target))
+                })
         };
+        let target = preview.as_ref().and_then(|(_, target)| *target);
         let palette = crate::editor::native_palette(ui, widget);
         let view = crate::editor::native_view(ui, widget);
         let theme = crate::editor::content_theme(ui.ctx(), widget);
@@ -812,17 +856,36 @@ impl Documents {
                 egui::ScrollArea::both()
                     .id_salt((&widget.id, key, "markdown"))
                     .auto_shrink([false, false])
+                    .animated(target.is_none())
                     .show(ui, |ui| {
                         ui.spacing_mut().scroll = nested_scroll;
-                        egui::Frame::new()
+                        let bounds = egui::Frame::new()
                             .inner_margin(content_padding(widget, 8.0))
                             .show(ui, |ui| {
-                                if let Some(document) = preview {
-                                    toolkit::markdown::show(ui, &document);
+                                if let Some((document, _)) = preview {
+                                    document.show(ui, target)
                                 } else {
                                     ui.weak("Preparing preview…");
+                                    None
                                 }
-                            });
+                            })
+                            .inner;
+                        if let Some(bounds) = bounds {
+                            let clip = ui.clip_rect();
+                            // Room for the strip that fades out at each edge.
+                            let margin = (1.5 * ui.text_style_height(&egui::TextStyle::Body))
+                                .min(clip.height() / 4.0);
+                            let top = clip.top() + margin - bounds.min;
+                            let bottom = clip.bottom() - margin - bounds.max;
+                            // Fit the block, or as much of it as the viewport can show.
+                            let delta = 0.0_f32.clamp(top.min(bottom), top.max(bottom));
+                            if delta != 0.0 {
+                                ui.scroll_with_delta_animation(
+                                    egui::vec2(0.0, delta),
+                                    egui::style::ScrollAnimation::none(),
+                                );
+                            }
+                        }
                     });
                 if let Some(chrome) = previous_chrome {
                     toolkit::chrome::install(ui.ctx(), &chrome);
@@ -830,6 +893,12 @@ impl Documents {
             })
             .response
     }
+}
+
+#[derive(Clone, Copy)]
+struct PreviewCaret {
+    generation: u64,
+    byte: usize,
 }
 
 fn content_padding(widget: &crate::widgets::Widget, default: f64) -> egui::Margin {

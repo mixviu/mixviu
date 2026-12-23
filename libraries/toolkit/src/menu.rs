@@ -1434,6 +1434,23 @@ pub fn context(
     context_over(ui, response.id, opening, entries)
 }
 
+/// The same menu, with a tooltip on the rows named by command id. Use it to
+/// say why a row is disabled.
+pub fn context_with_tooltips(
+    ui: &mut Ui,
+    response: &egui::Response,
+    entries: &[Entry],
+    tooltips: &[(&'static str, String)],
+) -> Option<Cow<'static, str>> {
+    let ctx = ui.ctx().clone();
+    // The rows read the same place as an anchored menu's.
+    let key = crate::window_id(ctx.viewport_id(), "toolkit.anchored-tooltips");
+    ctx.data_mut(|d| d.insert_temp(key, tooltips.to_vec()));
+    let picked = context(ui, response, entries);
+    ctx.data_mut(|d| d.remove::<Vec<(&'static str, String)>>(key));
+    picked
+}
+
 /// Draw a context menu for a named surface or region. Pass the local pointer
 /// position on the opening frame and call again while the owner is present.
 pub fn context_over(
