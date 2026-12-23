@@ -164,7 +164,7 @@ try
   for $i = 1 to 9
     if $asked.rc == 0 then $asked = call("notify.send", {summary: "Question", actions: [{id: "ok", label: "OK"}]}) end
   end
-  check("too many questions: refused with a hint", $asked.rc == 16 and code($asked.v) == "TOO_MANY_OPEN" and contains($asked.v.hint, "without actions"))
+  check("too many questions: refused with a hint", $asked.rc == 16 and code($asked.v) == "TOO_MANY_OPEN" and contains($asked.v.hint, "without actions") and contains($asked.v.hint, "notify.close {id}"))
   check("the hinted urgent note is accepted", call("notify.send", {summary: "Urgent", urgency: "critical"}).rc == 0)
   $closed = call("notify.close", {id: $open_q.v.id})
   $ninth = call("notify.send", {summary: "Question", actions: [{id: "ok", label: "OK"}]})
