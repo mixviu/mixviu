@@ -503,7 +503,7 @@ fn a_dialog_opened_by_a_row_leaves_the_keyboard_to_return() {
                     state.dialog |= fired.is_some();
                     egui::CentralPanel::default().show(ui, |ui| {
                         ui.add_space(250.0);
-                        ui.add(egui::TextEdit::singleline(&mut state.text));
+                        ui.add(egui::TextEdit::singleline(&mut state.text).hint_text("field"));
                     });
                     if state.dialog {
                         egui::Modal::new(egui::Id::unique("dialog")).show(ui.ctx(), |ui| {
