@@ -273,10 +273,7 @@ fn beside_page(state: &State, output: &str, width: u32, resting: i32) -> Option<
         return None;
     }
     let right = resting as f32 + open * (beside - resting as f32);
-    Some((
-        width.min(room(right).floor() as u32),
-        right.round() as i32,
-    ))
+    Some((width.min(room(right).floor() as u32), right.round() as i32))
 }
 
 fn content(state: &State, output: &str) -> Option<Card> {
@@ -763,7 +760,13 @@ pub(super) mod tests {
             },
         );
         state.input("test", "right", PanelInput::Hold(true));
-        let at = state.started.elapsed() + at;
+        advance(state, at);
+    }
+
+    /// Move the clock on, so that later inputs come after this tick.
+    fn advance(state: &mut State, by: Duration) {
+        let at = state.started.elapsed() + by;
+        state.started = Instant::now() - at;
         state.panel("test", "right").tick(at).unwrap();
     }
 
@@ -789,10 +792,8 @@ pub(super) mod tests {
             let mut state = program.state.lock().unwrap();
             state.holds.clear();
             state.input("test", "right", PanelInput::Hold(false));
-            let at = state.started.elapsed() + Duration::from_secs(2);
-            state.panel("test", "right").tick(at).unwrap();
-            let at = at + Duration::from_secs(2);
-            state.panel("test", "right").tick(at).unwrap();
+            advance(&mut state, Duration::from_secs(2));
+            advance(&mut state, Duration::from_secs(2));
             assert!(!state.panel("test", "right").snapshot().mapped);
         }
         let back = program.presentation(&ctx, &info);
@@ -823,15 +824,14 @@ pub(super) mod tests {
 
     #[test]
     fn toast_beside_a_page_narrows_then_gives_up() {
-        for (screen, fits) in [(700, true), (560, false)] {
+        for (room, fits) in [(MIN_BESIDE as i32, true), (MIN_BESIDE as i32 - 1, false)] {
             let (mut program, ctx, info) = handover_fixture();
-            program.state.lock().unwrap().outputs =
-                json!({"o_test":{"name":"test", "width":screen, "height":864}});
             let resting = program.presentation(&ctx, &info);
             open_volume(&mut program.state.lock().unwrap(), NOTES_FADE);
             let left = panel_left(&mut program.state.lock().unwrap());
-            let room = screen - left - 2 * MARGIN;
-            assert_eq!(room as f32 >= MIN_BESIDE, fits, "the case: {room} px");
+            let screen = room + left + 2 * MARGIN;
+            program.state.lock().unwrap().outputs =
+                json!({"o_test":{"name":"test", "width":screen, "height":864}});
             let toast = program.presentation(&ctx, &info);
             if fits {
                 assert_eq!(toast.margin.unwrap().1, left + MARGIN);
