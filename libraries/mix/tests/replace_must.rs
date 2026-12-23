@@ -159,10 +159,14 @@ async fn both_regex_replaces_refuse_an_unknown_group() {
         for (pattern, replacement, want) in [
             ("([0-9]+)", "'${1}x'", "10x"),
             ("([0-9]+)", "'$$1x'", "$1x"),
+            ("([0-9]+)", "'$${$$x}'", "${$x}"),
             ("([0-9]+)", "replace('a$b', '$', '$$')", "a$b"),
             ("([0-9]+)|(z)", "'<$2>'", "<>"),
         ] {
-            let out = run(&format!("print({name}(\"10\", \"{pattern}\", {replacement}))\n")).await;
+            let out = run(&format!(
+                "print({name}(\"10\", \"{pattern}\", {replacement}))\n"
+            ))
+            .await;
             assert_eq!(out.unwrap().trim(), want, "{name} {pattern} {replacement}");
         }
     }

@@ -110,11 +110,11 @@ pub(crate) fn check(name: &str, re: &regex::Regex, replacement: &str) -> MixResu
         "GROUP_UNKNOWN",
         format!(
             "{name}(): '{}' in the replacement names group '{}', which the pattern does not have \
-             ({groups}){braced}; for a plain dollar sign, write '$${}'; for text that may hold \
+             ({groups}){braced}; for a plain dollar sign, write '{}'; for text that may hold \
              any dollar sign, pass replace($text, '$', '$$') (see: mix man regex)",
             unknown.written,
             unknown.group,
-            &unknown.written[1..],
+            unknown.written.replace('$', "$$"),
         ),
     ))
 }
@@ -164,8 +164,8 @@ mod tests {
 
     #[test]
     fn references_are_read_as_the_regex_crate_reads_them() {
-        let re = regex::Regex::new("(?<n>a)(b)?").unwrap();
-        let caps = re.captures("a").unwrap();
+        let re = regex::Regex::new("(a)(?<n>b)(z)?").unwrap();
+        let caps = re.captures("ab").unwrap();
         let letters = ['$', '{', '}', '1', 'n', '-'];
         let mut texts = vec![String::new()];
         let mut from = 0;
@@ -214,6 +214,9 @@ mod tests {
         // Braces already say where the name ends.
         let braced = message("(a)", "${1x}");
         assert!(!braced.contains("text after it"), "{braced}");
+        // Every dollar sign in the reference is doubled.
+        let nested = message("a", "${$x}");
+        assert!(nested.contains("write '$${$$x}'"), "{nested}");
         assert!(message("(a)", "$tail").contains("(it has 1)"));
         assert!(message("(a)", "$2").contains("names group '2'"));
         assert!(message("(?<tail>a)", "$tail_x").contains("write '${tail}_x'"));
