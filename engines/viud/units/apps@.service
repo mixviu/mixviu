@@ -25,6 +25,9 @@ ExecStart=@{prefix}/bin/mix --serve @{share}/viud/scripts/apps.mix --name apps
 ExecStartPost=-/usr/bin/env XDG_RUNTIME_DIR=@{run}/session/%i/desktop @{prefix}/bin/mix --serve @{share}/viud/scripts/startup.mix --name apps-startup
 TimeoutStartSec=60
 Delegate=yes
+# The apps live in this unit and stop before the compositor does. Save where
+# their windows are while they are still open.
+ExecStop=-@{prefix}/bin/mix -c "send comp comp.windows.snapshot timeout=3"
 KillMode=control-group
 TimeoutStopSec=10
 Restart=on-failure

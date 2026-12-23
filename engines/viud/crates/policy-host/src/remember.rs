@@ -9,6 +9,21 @@ pub fn snapshot(lp: &Loop) -> Result<(), String> {
     store(capture(lp))
 }
 
+/// At shutdown. The apps stop before viud, so the unit that holds them asks for a
+/// snapshot as it stops. A second one now would find their windows gone and
+/// replace their places with nothing.
+pub fn at_shutdown(lp: &Loop) -> Result<(), String> {
+    if just_saved(lp.inner.comp.places_saved.map(|at| at.elapsed())) {
+        return Ok(());
+    }
+    snapshot(lp)
+}
+
+/// Longer than the apps and then viud may take to stop (10 s each).
+fn just_saved(age: Option<std::time::Duration>) -> bool {
+    age.is_some_and(|age| age < std::time::Duration::from_secs(30))
+}
+
 pub fn capture(lp: &Loop) -> Value {
     capture_windows(
         &lp.inner.comp,
@@ -113,4 +128,17 @@ pub fn store(value: Value) -> Result<(), String> {
         "remembered_windows".into(),
         value,
     )]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::just_saved;
+    use std::time::Duration;
+
+    #[test]
+    fn only_a_fresh_snapshot_replaces_the_one_at_shutdown() {
+        assert!(just_saved(Some(Duration::from_secs(20))));
+        assert!(!just_saved(Some(Duration::from_secs(30))));
+        assert!(!just_saved(None));
+    }
 }

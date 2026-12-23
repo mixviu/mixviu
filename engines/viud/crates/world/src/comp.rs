@@ -251,6 +251,8 @@ pub struct OutputGeneration {
 #[derive(Default)]
 pub struct CompState {
     pub expected: expected::Pending,
+    /// When `comp.windows.snapshot` last saved the window places.
+    pub places_saved: Option<std::time::Instant>,
     expected_workspaces: HashMap<SurfaceId, u32>,
     /// Scene or committed client input shape changed. Retained through grabs,
     /// output loss and parked frames; drained by the owning seat path.
