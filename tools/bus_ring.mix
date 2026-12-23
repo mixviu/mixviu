@@ -190,17 +190,17 @@ for $source in $nodes
 end
 
 for $node in $nodes
-  -- T14: a lost registration fails the run. On a desk session a person is
-  -- working, so scenes and per-window clients come and go with use; those names
-  -- are reported but do not fail it.
+  -- T14: a lost registration fails the run (Fable, 2c rollout section 3). New
+  -- registrations are reported, not failed: the ring cannot create a citizen.
+  -- Scenes and per-window clients on a desk session, and agent jobs on any node,
+  -- come and go with use; they are reported but never fail it.
   $now = citizens($node)
   $gone = filter($before[$node.name], fn($c) = not contains($now, $c))
   $new = filter($now, fn($c) = not contains($before[$node.name], $c))
-  $transient = fn($c) = $node.kind == "desk-session" and re_match($c, "^(scene-|cru-|tru-|csd-)")
+  $transient = fn($c) = re_match($c, "^agent-job-") or ($node.kind == "desk-session" and re_match($c, "^(scene-|cru-|tru-|csd-)"))
   $t14_gone = filter($gone, fn($c) = not $transient($c))
-  $t14_new = filter($new, fn($c) = not $transient($c))
   if len($gone) + len($new) > 0 then push($t14_notes, {node:$node.name, gone:$gone, new:$new}) end
-  if len($t14_gone) + len($t14_new) > 0 then push($errors, "T14 citizens changed on " .. $node.name .. ": gone " .. json_encode($t14_gone) .. " new " .. json_encode($t14_new)) end
+  if len($t14_gone) > 0 then push($errors, "T14 citizens lost on " .. $node.name .. ": " .. json_encode($t14_gone)) end
   $after = $ring.operator(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o),$node,"allow.list",{})
   if not deep_eq($allowsets[$node.name], $after) then push($errors, "allow inventory changed on " .. $node.name) end
 end
