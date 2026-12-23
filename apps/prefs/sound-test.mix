@@ -81,5 +81,10 @@ $s=read_back($s,[merge($empty,{plugged:true})])
 check($sound.volume_model($s).note=="","plugged in: the line goes")
 $s.sound_message="Audio target unavailable"
 check($sound.volume_model(read_back($s,[$empty])).note=="","any other line goes with the next read")
+-- With no line showing, a failed read says why, until a read works.
+$s.sound_message="";$s.sound_read_task=8;$s.sound_serial=8
+$failed=$sound.completed($s,{tag:{id:"prefs-sound-read",owner:8},body:{message:"pw-dump failed",state:{ok:false,reason:"timeout"}}})
+check($failed.sound_message=="pw-dump failed","a failed read says why: "..$failed.sound_message)
+check(read_back($failed,[$empty]).sound_message=="","a read that works clears it")
 $s.sound_read_task=4;$s.sound_serial=5;$s.sound_task=5
 check($sound.completed($s,{tag:{id:"prefs-sound-read",owner:4},body:{state:{ok:false}}}).sound.ok,"read cannot overwrite newer write")

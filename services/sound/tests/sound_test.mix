@@ -67,7 +67,8 @@ check("a volume drag is not",$s.notice({watch:7,overflow:false,changes:[{kind:"c
 check("another stream is not",$s.notice($add,8,100,5).act=="ignore" and $s.notice($add,nil,100,5).act=="ignore" and $s.notice({watch:6,closed:{message:"gone"}},7,100,5).act=="ignore")
 $closed=$s.notice({watch:7,closed:{message:"gone"}},7,100,60)
 check("a closed stream is dropped",$closed.act=="closed" and $closed.watch==nil and $closed.fresh)
-check("one that dies young is not fresh",not $s.notice({watch:7,closed:{message:"gone"}},7,3,10).fresh)
+check("one that dies young is not fresh",not $s.notice({watch:7,closed:{message:"gone"}},7,3,10).fresh and not $s.notice({watch:7,closed:{message:"gone"}},7,9,60).fresh)
+check("one that worked after a long outage is fresh",$s.notice({watch:7,closed:{message:"gone"}},7,15,60).fresh)
 
 -- Retries: 5, 10, 20, 40, 60, 60 seconds, one at a time.
 $r=$s.retry_none();$now=1000;$delays=[]

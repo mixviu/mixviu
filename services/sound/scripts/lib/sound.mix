@@ -115,10 +115,11 @@ fn preferred_presence($snapshot,$values,$previous)
 end
 -- What a notice from the PipeWire stream asks for. "closed" also gives the
 -- handle to keep, which is none: a stale one would stop the next stream from
--- being opened. It is a fresh failure if the stream outlived the next delay.
+-- being opened. It is a fresh failure if the stream outlived the next delay, or
+-- ten seconds: the delay can still be a minute from an outage that is over.
 fn notice($args,$watch,$lived,$delay)
   if $watch==nil or $args.watch!=$watch then return {act:"ignore",watch:$watch} end
-  if $args.closed!=nil then return {act:"closed",watch:nil,fresh:$lived>=$delay} end
+  if $args.closed!=nil then return {act:"closed",watch:nil,fresh:$lived>=min($delay,10)} end
   -- A volume drag sends a "change" for every step; only a device that comes or
   -- goes can matter here.
   if not ($args.overflow ?? false) and not any($args.changes ?? [],fn($c)=$c.kind!="change") then return {act:"ignore",watch:$watch} end
