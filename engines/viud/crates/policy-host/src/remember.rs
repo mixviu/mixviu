@@ -6,7 +6,11 @@ use world::state::Loop;
 use world::window::interface::record::window::LoopWindow;
 
 pub fn snapshot(lp: &Loop) -> Result<(), String> {
-    store(capture(lp))
+    let now = capture(lp);
+    if wipes(&now, &read()) {
+        return Ok(());
+    }
+    store(now)
 }
 
 /// At shutdown. The apps stop before viud, so the unit that holds them asks for a
@@ -16,15 +20,11 @@ pub fn at_shutdown(lp: &Loop) -> Result<(), String> {
     if just_saved(lp.inner.comp.places_saved.map(|at| at.elapsed())) {
         return Ok(());
     }
-    let now = capture(lp);
-    if wipes(&now, &read()) {
-        return Ok(());
-    }
-    store(now)
+    snapshot(lp)
 }
 
-/// No window left at shutdown means the apps went first, not that the person has no
-/// use for the places saved before.
+/// With no window open there is nothing new to save, and the places from before are
+/// still wanted: the apps may have gone first. `comp.windows.forget` clears them.
 fn wipes(now: &Value, saved: &Value) -> bool {
     let empty = |places: &Value| places.as_object().is_none_or(|apps| apps.is_empty());
     empty(now) && !empty(saved)
