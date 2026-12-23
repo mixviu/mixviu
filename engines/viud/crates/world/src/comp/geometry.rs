@@ -4,7 +4,7 @@
 //! protocol fixtures. Callers resolve windows across their owning worlds before
 //! borrowing the placement Space, and own redraw and pointer invalidation.
 
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 use crate::camera::transform::translate::slot;
 use crate::comp::{CompState, FloatGeometry, Interactive, Placement, usable::Reserved};
@@ -287,6 +287,36 @@ pub fn usable_area(
     reserved.shrink(layered)
 }
 
+/// Pick the output for a window's position in its Space. Windows enter all
+/// mapped outputs for rendering, so placement compares the window's box
+/// with the output layout before any viewport pan or zoom.
+pub fn window_output(space: &Space<Window>, window: &Window) -> Option<Output> {
+    stable_output(space, space.element_bbox(window)?)
+}
+
+fn stable_output(space: &Space<Window>, bbox: Rectangle<i32, Logical>) -> Option<Output> {
+    // Use the gap between the two rectangles on each axis to measure distance.
+    let gap = |start: i32, size: i32, other_start: i32, other_size: i32| {
+        let start = i128::from(start);
+        let other_start = i128::from(other_start);
+        (other_start - start - i128::from(size))
+            .max(start - other_start - i128::from(other_size))
+            .max(0)
+    };
+    space
+        .outputs()
+        .filter_map(|output| Some((output, space.output_geometry(output)?)))
+        .min_by_key(|(output, geometry)| {
+            let area = bbox
+                .intersection(*geometry)
+                .map_or(0, |r| i64::from(r.size.w) * i64::from(r.size.h));
+            let dx = gap(bbox.loc.x, bbox.size.w, geometry.loc.x, geometry.size.w);
+            let dy = gap(bbox.loc.y, bbox.size.h, geometry.loc.y, geometry.size.h);
+            (Reverse(area), dx * dx + dy * dy, output.name())
+        })
+        .map(|(output, _)| output.clone())
+}
+
 fn target(
     comp: &CompState,
     space: &Space<Window>,
@@ -324,14 +354,8 @@ fn target_on(
                     .cloned()
             })
         })
-        // Overlap membership can still contain a just-unmapped output until
-        // Space refreshes. It must not prevent an available-output fallback.
-        .or_else(|| {
-            space
-                .outputs_for_element(window)
-                .into_iter()
-                .find(|output| space.output_geometry(output).is_some())
-        })
+        .or_else(|| window_output(space, window))
+        // Before an initial map there is no window position to measure.
         .or_else(|| {
             space
                 .outputs()
@@ -995,4 +1019,60 @@ fn apply(
     shell::send(window);
     slot::set_expected_size(window, area.size);
     space.map_element(window.clone(), area.loc, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::output::{Mode, PhysicalProperties, Subpixel};
+
+    fn two_outputs() -> Space<Window> {
+        let mut space = Space::default();
+        for index in [1, 0] {
+            let output = Output::new(
+                format!("headless-{index}"),
+                PhysicalProperties {
+                    size: (0, 0).into(),
+                    subpixel: Subpixel::Unknown,
+                    make: "Example".into(),
+                    model: "Virtual".into(),
+                    serial_number: index.to_string(),
+                },
+            );
+            output.change_current_state(
+                Some(Mode {
+                    size: (100, 100).into(),
+                    refresh: 60_000,
+                }),
+                None,
+                None,
+                None,
+            );
+            space.map_output(&output, (index * 100, 0));
+        }
+        space
+    }
+
+    #[test]
+    fn output_uses_largest_overlap_then_name() {
+        let space = two_outputs();
+        for (x, expected) in [
+            (10, "headless-0"),
+            (110, "headless-1"),
+            (90, "headless-1"),
+            (80, "headless-0"),
+        ] {
+            let bbox = Rectangle::new((x, 10).into(), (40, 40).into());
+            assert_eq!(stable_output(&space, bbox).unwrap().name(), expected);
+        }
+    }
+
+    #[test]
+    fn output_uses_nearest_rectangle_when_there_is_no_overlap() {
+        let space = two_outputs();
+        for (x, expected) in [(10, "headless-0"), (130, "headless-1"), (80, "headless-0")] {
+            let bbox = Rectangle::new((x, 125).into(), (40, 40).into());
+            assert_eq!(stable_output(&space, bbox).unwrap().name(), expected);
+        }
+    }
 }

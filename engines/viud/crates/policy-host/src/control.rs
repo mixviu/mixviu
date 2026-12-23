@@ -978,10 +978,7 @@ fn place(lp: &mut Loop, spec: &comp_model::request::PlaceSpec) -> ControlReply {
         let space =
             &world::comp::live_window_space(&lp.inner.comp, lp.inner.all_world_spaces(), window)?
                 .state;
-        space
-            .outputs_for_element(window)
-            .first()
-            .map(|output| output_key(&output.name()))
+        world::comp::geometry::window_output(space, window).map(|output| output_key(&output.name()))
     });
     let default_key = lp
         .inner

@@ -27,6 +27,43 @@ use world::comp::injection::BackendInput;
 const SERVICE: &str = "comp-headless";
 
 #[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn floating_window_output_follows_position() {
+    use std::os::unix::net::UnixStream;
+
+    let label = "window-output-position";
+    let bus = Bus::start(label);
+    let process = process::spawn_preferences(label, &bus.url, json!({"_test_two_outputs":true}));
+    bus.ready(SERVICE);
+    let stream = UnixStream::connect(process.root.join("wayland-headless-test")).unwrap();
+    let mut client = pattern::Pattern::sized(stream, label, (180, 140), false);
+    client.wait_callback(0);
+    let row = window(&bus, SERVICE, label);
+    let place = |output: Option<&str>, x| {
+        let mut args = target(&row);
+        args["x"] = json!(x);
+        args["y"] = json!(100);
+        if let Some(output) = output {
+            args["output"] = json!(output);
+        }
+        bus.call(SERVICE, "comp.window.place", args);
+        window(&bus, SERVICE, label)
+    };
+
+    for (output, key, origin) in [
+        ("headless-0", "o_headless_0", 0.0),
+        ("headless-1", "o_headless_1", 1280.0),
+    ] {
+        let row = place(Some(output), 100);
+        assert_eq!(row["x"].as_f64(), Some(origin + 100.0), "{row}");
+        assert_eq!(row["output"], key, "{row}");
+    }
+    let row = place(None, 200);
+    assert_eq!(row["x"].as_f64(), Some(1480.0), "{row}");
+    assert_eq!(row["output"], "o_headless_1", "{row}");
+}
+
+#[test]
 #[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
 fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
     let bus = Bus::start("agent-extents");

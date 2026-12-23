@@ -517,11 +517,8 @@ impl Placements {
                 let Some(location) = space.state.element_location(window) else {
                     continue;
                 };
-                let output = space
-                    .state
-                    .outputs_for_element(window)
-                    .first()
-                    .and_then(key_of);
+                let output = world::comp::geometry::window_output(&space.state, window)
+                    .and_then(|output| key_of(&output));
                 placements.place_window(lp, handle, window, location, output);
             }
         }
