@@ -131,7 +131,9 @@ fn a_bash_assignment_before_a_command_suggests_the_sigil() {
         ("$(echo a b)", "a b"),
         ("", ""),
     ] {
-        let (_, _, err) = run(&["-c", &format!("zqx={value}; echo hi")]);
+        // A command first: a line that opens with a quoted assignment is
+        // read as Mix, and the parser gives its own hint.
+        let (_, _, err) = run(&["-c", &format!("echo first; zqx={value}")]);
         let form = err
             .split("write `")
             .nth(1)
