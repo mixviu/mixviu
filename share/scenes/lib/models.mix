@@ -830,8 +830,8 @@ end
 --   out, in   level and mute: only the default device that the raw read (see
 --             audio.from_devices) names and lists;
 --   stream, pick   the read worked; the caller matches the row in the lists.
--- No snapshot, a failed read, an unparseable list or a missing field gives
--- false. Every write handler in volume/behaviour.mix asks for its own kind
+-- No snapshot or a failed read gives false, and so does a default that an
+-- unparseable list or a missing field hides. Every write handler in volume/behaviour.mix asks for its own kind
 -- before building a PipeWire argv; a card is shown only while it may be used.
 fn vol_writes_allowed($snap, $kind)
   if type($snap) != "map" or $snap.ok != true then return false end
