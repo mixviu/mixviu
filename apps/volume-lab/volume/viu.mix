@@ -17,7 +17,7 @@ $ctx = $r.scene_context("volume")
 -- PipeWire lives in the login session's runtime dir, not the desktop's.
 $PW_RUNTIME = env("PIPEWIRE_RUNTIME_DIR", "/run/user/" .. to_string(uid()))
 $state = {ready: false, queued: false, sequence: 0, model: $m.volume(nil), snap: nil,
-  selected: nil, note: "", open: false, unavailable: false}
+  selected: nil, note: "", socket_note: "", open: false, unavailable: false}
 
 fn republish()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
@@ -48,6 +48,8 @@ fn refresh()
   $snap = $state.unavailable ? {ok: false, reason: "audio service unavailable"} : $a.snapshot($PW_RUNTIME)
   if not $state.ready or $sequence != $state.sequence then return $r.failure("superseded", "A newer audio event replaced this snapshot") end
   $state.snap = $snap
+  -- The line about an empty socket goes once something is plugged in.
+  if $state.note != "" and $state.note == $state.socket_note and not $a.still_empty($snap, $state.note) then $state.note = "" end
   return republish()
 end
 
@@ -101,6 +103,7 @@ end
 fn apply($kind, $argv, $done = "")
   if not writable($kind) then return republish() end
   $w = $a.write($PW_RUNTIME, $argv)
+  $state.socket_note = $w.ok ? $done : ""
   $state.note = $w.ok ? $done : $m.text("vol_failed", {why: $w.message})
   $state.sequence = $state.sequence + 1
   $state.snap = $a.snapshot($PW_RUNTIME)
