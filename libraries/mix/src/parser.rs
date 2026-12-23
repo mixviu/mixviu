@@ -2732,7 +2732,8 @@ impl Parser {
     fn looks_like_bash_test(&self, open: usize) -> bool {
         let at = |i: usize| self.source.get(i).copied().unwrap_or(' ');
         let double = || {
-            let close = self.source[open..].iter().position(|c| *c == ']');
+            let rest = self.source.get(open..).unwrap_or_default();
+            let close = rest.iter().position(|c| *c == ']');
             open > 0 && at(open - 1) == '[' && close.is_some_and(|n| at(open + n + 1) == ']')
         };
         let option = || at(open + 2) == '-' && at(open + 3).is_alphabetic() && at(open + 4) == ' ';
@@ -2755,7 +2756,7 @@ impl Parser {
                 items.push(self.parse_expression()?);
             }
         }
-        let hint = if self.looks_like_bash_test(open) {
+        let hint = if !self.check(&Token::RBracket) && self.looks_like_bash_test(open) {
             BASH_TEST_HINT
         } else {
             ""
