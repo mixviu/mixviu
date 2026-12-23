@@ -5,7 +5,7 @@ $m = require($LIB .. "/models.mix")
 $p = require($LIB .. "/data.mix")
 $ctx = $r.scene_context("calendar")
 $APPS = env("APPS_SERVICE", "apps")
-$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, model: $m.calendar(time(), 0)}
+$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, clock_24h: nil, model: $m.calendar(time(), 0)}
 
 fn marker_size($width)
   -- Leave room around the circle and cap it at the fixed week-row height.
@@ -27,10 +27,14 @@ fn sync_marker($hint = nil)
   return true
 end
 
+fn read_clock_format()
+  $state.clock_24h = $r.clock_24h() ?? $state.clock_24h
+end
+
 fn refresh()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
-  $state.model = $m.calendar(time(), $state.offset)
+  $state.model = $m.calendar(time(), $state.offset, $state.clock_24h == true)
   $state.model.marker_size = $state.marker_size
   return $r.publish_model($ctx, $state.model)
 end
@@ -106,6 +110,7 @@ end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   start_clock()
+  read_clock_format()
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
@@ -114,8 +119,16 @@ on bus.connected
     refresh()
   end
 end
+on "settingsd.desktop.keys.default.time"
+  read_clock_format()
+  refresh()
+end
 on props.changed
   $a = $r.event_args($event)
+  if $a.path == "services.registered" and $state.clock_24h == nil then
+    read_clock_format()
+    if $state.ready and $state.clock_24h == true then refresh() end
+  end
   if not $state.ready and $a.path == "services.registered" then
     $ready = $r.ready($ctx)
     $state.ready = $ready.ok
@@ -127,6 +140,8 @@ on props.changed
 end
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 subscribe($ctx.host .. ".panel.changed")
+subscribe($r.CLOCK_TOPIC)
+read_clock_format()
 $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok

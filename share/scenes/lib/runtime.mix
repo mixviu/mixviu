@@ -38,6 +38,27 @@ fn call($target, $command, $args)
   return {ok: true, rc: 0, value: $body}
 end
 
+-- The "24-hour time" setting. nil when settingsd did not answer: the caller
+-- keeps what it shows. Read on CLOCK_TOPIC and when settingsd arrives.
+$CLOCK_TOPIC = "settingsd.desktop.keys.default.time"
+fn clock_24h()
+  $want = {binding: {instance: env("MIX_INSTANCE", "desktop"), profile: "default"}, view: "values", keys: ["time.format.24h"]}
+  try
+    $out = call("settingsd", "settings.get", $want)
+    $context = type($out.value) == "map" ? ($out.value.context ?? {}) : {}
+    $answer = $context.reply
+    if not $out.ok and type($answer) == "map" and $answer.status == "wrong_target" and $answer.binding.profile == "default" then
+      $want.binding = $answer.binding
+      $out = call("settingsd", "settings.get", $want)
+    end
+    if not $out.ok or type($out.value) != "map" then return nil end
+    return ($out.value.values ?? {})["time.format.24h"] == true
+  catch $message
+    eprint("clock setting: " .. to_string($message))
+    return nil
+  end
+end
+
 fn respond($outcome)
   reply($outcome.rc, json_encode($outcome.value))
 end

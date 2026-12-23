@@ -94,6 +94,50 @@ print("PASS topbar missing activity property and malformed activity event")
 finally
   run_argv_must(["rm", "--", $probe])
 end
+-- The 24-hour setting: the shipped reader with settingsd's answers recorded.
+$tmp_clock = trim(run_argv_must(["mktemp", "-d", "/tmp/clock-setting.XXXXXXXX"]))
+try
+  $source = read_file($root .. "/share/scenes/lib/runtime.mix")
+  $reader = "fn clock_24h()" .. before(after($source, "fn clock_24h()"), "fn respond(")
+  write_file($tmp_clock .. "/probe.mix", '
+$calls={rows:[],answers:[]}
+fn call($target,$command,$args)
+  $calls.rows=concat($calls.rows,[{target:$target,command:$command,args:$args}])
+  $answer=$calls.answers[length($calls.rows)-1]
+  if $answer=="raise" then raise("BUS","disconnected") end
+  return $answer
+end
+fn ask($answers)
+  $calls.rows=[]
+  $calls.answers=$answers
+  return clock_24h()
+end
+fn stored($value) = {ok:true,rc:0,value:{values:{"time.format.24h":$value}}}
+fn check($ok,$what)
+  if not $ok then raise("CLOCK_TEST",$what .. " " .. json_encode($calls.rows)) end
+end
+' .. $reader .. '
+check(ask([stored(true)])==true,"on")
+check($calls.rows[0].target=="settingsd" and $calls.rows[0].command=="settings.get" and deep_eq($calls.rows[0].args.keys,["time.format.24h"]),"one targeted read")
+check(ask([stored(false)])==false,"off")
+check(ask([stored(nil)])==false,"never chosen is a 12-hour clock")
+$moved={instance:"other",profile:"default"}
+$wrong={ok:false,rc:21,value:{error_code:"upstream_refused",context:{reply:{status:"wrong_target",binding:$moved}}}}
+check(ask([$wrong,stored(true)])==true and deep_eq($calls.rows[1].args.binding,$moved),"the binding settingsd names is used")
+check(ask([{ok:false,rc:21,value:{error_code:"upstream_refused",context:{reply:"Service not found"}}}])==nil,"no settingsd is no answer")
+check(ask(["raise"])==nil,"a lost Bus is no answer")
+print("PASS 24-hour clock setting reader")
+')
+  $out = run_argv([$test_bins.binary("mix"), $tmp_clock .. "/probe.mix"], {timeout:4})
+  print($out.stdout .. $out.stderr)
+  check($out.ok, "24-hour clock setting reader")
+finally
+  run_argv_must(["rm", "-r", "--", $tmp_clock])
+end
+$nine_pm = date_parse("2024-02-29T21:05:07Z")
+$h24_panel = $models.panel({clock_24h: true}, {}, $nine_pm).clock.time
+check($h24_panel == date_format($nine_pm, "%H:%M") and $models.panel({}, {}, $nine_pm).clock.time == date_format($nine_pm, "%-I:%M %P"), "the panel clock follows the 24-hour setting")
+check(ends_with($models.calendar($nine_pm, 0, true).full, "  ·  " .. $h24_panel) and $models.calendar($nine_pm, 0).full != $models.calendar($nine_pm, 0, true).full, "the calendar follows the 24-hour setting")
 -- Real identity reader and power handler, with the hostd boundary recorded.
 $tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
 try

@@ -86,7 +86,7 @@ $CONFIRM_S = 5
 $NOTICE_S = 30
 
 $state = {ready: false, clock_armed: false, ticking: false, themed: {}, hosts: {}, armed: nil, armed_at: 0,
-  notice: {}, bus_activity: {}}
+  notice: {}, bus_activity: {}, clock_24h: nil}
 
 -- Topbar lifetime: application policy, not a settingsd top-record revival.
 -- Restore once per output/host incarnation, only after our page is seated.
@@ -189,7 +189,7 @@ end
 fn build_model()
   $now = time()
   $m = {}
-  $m.clock = {time: $p.clock_text($now),
+  $m.clock = {time: $p.clock_text($now, $state.clock_24h == true),
     tip: {title: date_format($now, "%A %-d %B %Y")}}
   $m.apps = $models.topbar_apps(launcher_themed())
   $m.bus_activity = $models.topbar_bus_activity($state.bus_activity)
@@ -210,6 +210,10 @@ fn push_model()
   if not $state.ready then return end
   $out = $r.publish_model($ctx, build_model())
   if not $out.ok then eprint("topbar model refused: " .. json_encode($out.value)) end
+end
+
+fn read_clock_format()
+  $state.clock_24h = $r.clock_24h() ?? $state.clock_24h
 end
 
 fn launch($key)
@@ -328,8 +332,9 @@ on props.changed
   if $a.path == "bus.activity" and type($a.new) == "map" then
     $state.bus_activity = $a.new
     push_model()
-  elif $a.path == "services.registered" and not $state.ready then
-    sync_popup_inventory()
+  elif $a.path == "services.registered" and (not $state.ready or $state.clock_24h == nil) then
+    if $state.clock_24h == nil then read_clock_format() end
+    if not $state.ready then sync_popup_inventory() end
     push_model()
   end
 end
@@ -338,12 +343,18 @@ on bus.connected
   if len(keys($event.headers)) != 0 then return end
   forget_icons()
   read_bus_activity()
+  read_clock_format()
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
   sync_popup_inventory()
   push_model()
   restore_initial()
+end
+
+on "settingsd.desktop.keys.default.time"
+  read_clock_format()
+  push_model()
 end
 
 on restart async
@@ -398,7 +409,9 @@ subscribe($APPS .. ".changed")
 subscribe($r.scenes_topic($ctx))
 subscribe($NODED .. ".props.changed")
 subscribe($ctx.host .. ".panel.changed")
+subscribe($r.CLOCK_TOPIC)
 read_bus_activity()
+read_clock_format()
 $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok
