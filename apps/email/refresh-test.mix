@@ -269,8 +269,12 @@ $wire_pending={};$wire_waiting=[];$wire_sessions={};$active="other"
 -- Any other connect can be to a changed account, so it opens the inbox.
 $box="work";$wire_generations.local=$wire_generations.local+1
 wire_start("email.account.connect",{id:"local"},nil,"connect")
-$active="local";connected("email-wire-"..to_string($wire_sequence));$active="other"
+$active="local";$mailbox="Work";$mail_selection=["m"];$mail_focus=0;$mail_everything=true;$message={id:"m"}
+connected("email-wire-"..to_string($wire_sequence));$active="other"
 equal(lists(),[["in",nil,nil]],"a connect that is not a refresh opens the inbox")
+equal([$mailbox,$mail_selection,$mail_focus,$mail_everything],["",[],nil,false],"with nothing of the old folder selected")
+equal($message,{id:"m"},"and the open message still open")
+$message=nil
 $wire_pending={};$wire_waiting=[];$wire_sessions={}
 -- A connect that will be discarded is not waited for.
 wire_refresh("local");$wire_generations.local=$wire_generations.local+1
@@ -311,11 +315,12 @@ equal(lists(),[["in",nil,nil]],"and its inbox opens")
 $wire_pending={};$wire_waiting=[]
 wire_start("email.list",{mailbox:"in"},nil,"list");$late=$wire_list_targets.local;$wire_data.local.boxes_error="no answer"
 equal(wire_boxes_notice("local")!="",true,"an old folder list is mentioned")
-settings(merge($entries[0],{enabled:false}))
-equal(wire_boxes_notice("local"),"","but not once the account is turned off")
-settings(merge($entries[0],{url:"https://third.test"}))
+settings(merge($entries[0],{url:"https://third.test",enabled:false}))
 finish($late,[{id:"old"}])
 equal([$box,$rows,$wire_data.local],["",[],nil],"a late list from the old server is dropped")
+$wire_data.local={boxes_error:"no answer"}
+equal(wire_boxes_notice("local"),"","an account that is turned off is not going to connect")
+$wire_data=delete($wire_data,"local")
 $entries[0].enabled=true
 equal(wire_refresh("gone").body.message,"No account gone","an unknown account is named")
 equal(wire_refresh("").body.message,"No account is selected","and so is having none")
