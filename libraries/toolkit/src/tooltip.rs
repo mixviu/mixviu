@@ -55,6 +55,7 @@ pub struct Dwell {
     shown: bool,
     closed: Option<f64>,
     dismissed: bool,
+    /// Where the pointer last counted as moved, and when.
     pointer: Option<Pos2>,
     moved: f64,
 }
@@ -62,6 +63,10 @@ pub struct Dwell {
 /// A pointer that has not moved for this long is at rest. It allows for a
 /// hover that is noticed a few frames after the move that caused it.
 const REST: f64 = 0.1;
+
+/// A hand on the wheel shakes the pointer. Within this many points of where
+/// it last counted as moved, it has not moved.
+const DRIFT: f32 = 4.0;
 
 #[derive(Debug, PartialEq)]
 pub enum Visibility {
@@ -82,7 +87,11 @@ impl Dwell {
         pressed: bool,
         pointer: Option<Pos2>,
     ) -> Visibility {
-        if self.pointer != pointer {
+        let moved = match (self.pointer, pointer) {
+            (Some(from), Some(to)) => from.distance(to) > DRIFT,
+            (from, to) => from != to,
+        };
+        if moved {
             self.pointer = pointer;
             self.moved = now;
         }
@@ -488,12 +497,12 @@ mod tests {
             Visibility::Waiting(_)
         ));
         assert_eq!(dwell.pass(0.600, a, false, at(0.0)), Visibility::Visible);
-        assert_eq!(dwell.pass(0.700, None, false, at(1.0)), Visibility::Hidden);
-        assert_eq!(dwell.pass(0.999, b, false, at(2.0)), Visibility::Visible);
-        assert_eq!(dwell.pass(1.000, b, true, at(2.0)), Visibility::Hidden);
-        assert_eq!(dwell.pass(1.300, b, false, at(2.0)), Visibility::Hidden);
+        assert_eq!(dwell.pass(0.700, None, false, at(10.0)), Visibility::Hidden);
+        assert_eq!(dwell.pass(0.999, b, false, at(20.0)), Visibility::Visible);
+        assert_eq!(dwell.pass(1.000, b, true, at(20.0)), Visibility::Hidden);
+        assert_eq!(dwell.pass(1.300, b, false, at(20.0)), Visibility::Hidden);
         assert!(matches!(
-            dwell.pass(1.301, a, false, at(3.0)),
+            dwell.pass(1.301, a, false, at(30.0)),
             Visibility::Waiting(_)
         ));
     }
@@ -520,6 +529,13 @@ mod tests {
         let mut dwell = shown(a, at);
         assert_eq!(dwell.pass(1.0, None, false, at), Visibility::Hidden);
         assert_eq!(dwell.pass(1.05, b, false, at), whole);
+        // The hand on the wheel shakes the pointer in every frame.
+        let mut dwell = shown(a, at);
+        for (frame, subject) in [a, a, b, b, c, c].into_iter().enumerate() {
+            let shake = Some(pos2(5.0 + (frame % 3) as f32, 5.0));
+            let seen = dwell.pass(1.0 + frame as f64 * 0.016, subject, false, shake);
+            assert_eq!(seen == Visibility::Visible, subject == a, "frame {frame}");
+        }
     }
 
     #[test]
@@ -534,6 +550,10 @@ mod tests {
         let mut dwell = shown(a, at(0.0));
         assert_eq!(dwell.pass(1.0, a, false, at(9.0)), Visibility::Visible);
         assert_eq!(dwell.pass(1.02, b, false, at(9.0)), Visibility::Visible);
+        // The pointer leaves the window and comes back to the same place.
+        let mut dwell = shown(a, at(0.0));
+        assert_eq!(dwell.pass(1.0, None, false, None), Visibility::Hidden);
+        assert_eq!(dwell.pass(1.2, a, false, at(0.0)), Visibility::Visible);
         // Keyboard focus moves with no pointer in the window.
         let mut dwell = shown(a, None);
         assert_eq!(dwell.pass(1.0, b, false, None), Visibility::Visible);
