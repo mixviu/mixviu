@@ -480,6 +480,85 @@ fn closed_menus_give_the_keyboard_back() {
     }
 }
 
+#[test]
+fn a_dialog_opened_by_a_row_leaves_the_keyboard_to_return() {
+    #[derive(Default)]
+    struct Window {
+        text: String,
+        dialog: bool,
+        opened: bool,
+    }
+    for by_key in [false, true] {
+        let mut h = test_harness::configure(Harness::builder())
+            .with_size(egui::vec2(800.0, 600.0))
+            .build_ui_state(
+                |ui, state: &mut Window| {
+                    let menus = [Menu {
+                        title: "Help".into(),
+                        entries: vec![Entry::Row(Row::command("about", "About", None, true))],
+                    }];
+                    let fired = ui
+                        .horizontal(|ui| menu::bar_with(ui, &menus, Some(&menu::Search::new(1))))
+                        .inner;
+                    state.dialog |= fired.is_some();
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.add_space(250.0);
+                        ui.add(egui::TextEdit::singleline(&mut state.text));
+                    });
+                    if state.dialog {
+                        egui::Modal::new(egui::Id::unique("dialog")).show(ui.ctx(), |ui| {
+                            let close = ui.button("Close");
+                            if !state.opened {
+                                state.opened = true;
+                                close.request_focus();
+                            }
+                        });
+                    }
+                },
+                Window::default(),
+            );
+        toolkit::install(&h.ctx, &toolkit::Theme::embedded());
+        h.run_steps(5);
+        let click = |h: &mut Harness<'_, Window>, pos: Pos2| {
+            for pressed in [true, false] {
+                h.event(Event::PointerMoved(pos));
+                h.event(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+                h.run_steps(2);
+            }
+            h.run_steps(3);
+        };
+        let field = h.get_by_role(Role::TextInput).rect().center();
+        click(&mut h, field);
+        let title = h.get_by_label("Help").rect().center();
+        click(&mut h, title);
+        if by_key {
+            for key in [Key::ArrowDown, Key::Enter] {
+                h.key_press(key);
+                h.run_steps(2);
+            }
+        } else {
+            let row = h.get_by_label("About").rect().center();
+            click(&mut h, row);
+        }
+        h.run_steps(3);
+        assert!(h.state().dialog, "by key {by_key}");
+        assert!(
+            h.get_by_label("Close").is_focused(),
+            "by key {by_key}: the dialog has the keyboard"
+        );
+        h.state_mut().dialog = false;
+        h.run_steps(5);
+        h.event(Event::Text("a".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().text, "a", "by key {by_key}");
+    }
+}
+
 /// `keys` pressed within one frame.
 fn burst(h: &mut Harness<'_, Fixture>, keys: &[Key]) {
     for &key in keys {

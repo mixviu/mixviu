@@ -2457,9 +2457,9 @@ fn render_picked(
 }
 
 /// Hand the keyboard back once the menus have closed. The search field takes it
-/// while its menu is open, and egui drops it on Escape. As in opening, this
-/// waits for the pointer to settle: a field gives up the keyboard on a click
-/// elsewhere, and the control clicked may want it.
+/// while its menu is open, and egui drops it on Escape. This waits for a click
+/// to finish: a field gives up the keyboard on a click elsewhere, and the
+/// control clicked may want it.
 fn return_keyboard(ctx: &Context, st: &mut State, search: Id) {
     if st.opener.is_none() {
         return;
@@ -2468,6 +2468,7 @@ fn return_keyboard(ctx: &Context, st: &mut State, search: Id) {
     if ctx.input(|i| i.pointer.any_down()) {
         return;
     }
+    // A press and its release can both fall between two frames.
     if ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
         ctx.request_repaint();
         return;
