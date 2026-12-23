@@ -1012,19 +1012,26 @@ mod tests {
                             .with_header("id", request.get("id").unwrap())
                             .with_header("rc", "0")
                             .with_body(&body.to_string());
-                        socket.send(Message::Text(response.to_wire().into())).await.unwrap();
+                        socket
+                            .send(Message::Text(response.to_wire().into()))
+                            .await
+                            .unwrap();
                     }
                     let request = BusMessage::new()
                         .with_header("type", "request")
                         .with_header("command", "maild.submit")
                         .with_header("from", "example-service")
                         .with_header("to", BUS_SERVICE);
-                    let local = request.clone().with_header("broker_principal", &json!({
-                        "version":1, "assurance":"local-unix", "owner_node":"beta",
-                        "unix_uid":1000, "unix_gid":1000, "peer_pid":123,
-                        "broker_epoch":"01".repeat(16), "connection_id":"02".repeat(16),
-                        "session":null,
-                    }).to_string());
+                    let local = request.clone().with_header(
+                        "broker_principal",
+                        &json!({
+                            "version":1, "assurance":"local-unix", "owner_node":"beta",
+                            "unix_uid":1000, "unix_gid":1000, "peer_pid":123,
+                            "broker_epoch":"01".repeat(16), "connection_id":"02".repeat(16),
+                            "session":null,
+                        })
+                        .to_string(),
+                    );
                     let mut remote_identity = json!({
                         "version":2, "assurance":"peer-admitted", "node":"alpha",
                         "link":{"transport":"ws-d2","epoch":1,"key_fp":"ab".repeat(32)},
@@ -1033,16 +1040,22 @@ mod tests {
                         "kind":"intent", "allow":"example-allow",
                         "connection_id":"03".repeat(16), "broker_epoch":"01".repeat(16),
                     });
-                    let mesh = request.clone()
-                        .with_header("broker_origin", "mesh").with_header("broker_peer", "alpha");
-                    let resolved = mesh.clone()
+                    let mesh = request
+                        .clone()
+                        .with_header("broker_origin", "mesh")
+                        .with_header("broker_peer", "alpha");
+                    let resolved = mesh
+                        .clone()
                         .with_header("broker_principal", &remote_identity.to_string());
                     remote_identity["account"] =
                         json!({"name":INVALID_ACCOUNT,"uid":1000,"name_resolved":false});
-                    let unresolved = mesh
-                        .with_header("broker_principal", &remote_identity.to_string());
+                    let unresolved =
+                        mesh.with_header("broker_principal", &remote_identity.to_string());
                     for frame in [local, request, resolved, unresolved] {
-                        socket.send(Message::Text(frame.to_wire().into())).await.unwrap();
+                        socket
+                            .send(Message::Text(frame.to_wire().into()))
+                            .await
+                            .unwrap();
                     }
                 })
             }),
