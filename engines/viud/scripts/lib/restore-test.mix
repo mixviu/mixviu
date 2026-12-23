@@ -16,7 +16,9 @@ fn rpc($target,$command,$body)
   if $command=="comp.workspaces.list" then return {rc:$topology_rc,body:{count:$count}} end
   if $command=="comp.props.get" then return {rc:$topology_rc,body:{o_dp_1:{name:"DP-1"}}} end
   if $command=="comp.window.expect" then return {rc:$expect_rc,body:{}} end
-  if $command=="apps.get" and contains($unreadable,$body.id) then return {rc:10,body:{}} end
+  if $command=="apps.get" and contains($unreadable,$body.id) then return {rc:20,body:{}} end
+  if $command=="apps.get" and $body.id=="gone.desktop" then return {rc:14,body:{error:"not_found"}} end
+  if $command=="apps.get" and $body.id=="mix.ced.desktop" then return {rc:0,body:{startup_wm_class:"mix.ced"}} end
   if $command=="apps.get" then return {rc:0,body:{startup_wm_class:"mix.term"}} end
   return {rc:0,body:{}}
 end
@@ -65,9 +67,10 @@ fn marked($entries)
   $runner.launch_entries({"apps_startup.restore":false,"apps_startup.entries":$entries},fn($t,$c,$b)=rpc($t,$c,$b),fn()=rpc("","begin",{}))
   return map(filter($calls,fn($c)=$c.command=="begin" or $c.command=="apps.launch"),fn($c)=$c.command)
 end
-$unreadable=["gone.desktop"]
-if not deep_eq(marked(["gone.desktop"]),[]) then raise("RESTORE","an unreadable entry leaves the batch unused") end
-if not deep_eq(marked(["gone.desktop","mix.term.desktop"]),["begin","apps.launch"]) then raise("RESTORE","marked once, before the first launch") end
+$unreadable=["slow.desktop"]
+if not deep_eq(marked(["slow.desktop"]),[]) then raise("RESTORE","an unreadable entry leaves the batch unused") end
+if not deep_eq(marked(["gone.desktop"]),["begin"]) then raise("RESTORE","an unknown entry is settled, so the batch is used up") end
+if not deep_eq(marked(["slow.desktop","mix.term.desktop","mix.ced.desktop"]),["begin","apps.launch","apps.launch"]) then raise("RESTORE","marked once, before the first launch") end
 if not deep_eq(marked([]),["begin"]) then raise("RESTORE","an empty batch is used up") end
 $open=[{app_id:"mix.term"}]
 if not deep_eq(marked(["mix.term.desktop"]),["begin"]) then raise("RESTORE","a batch that is already open is used up") end

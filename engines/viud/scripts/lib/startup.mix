@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- One snapshot, ordered launches, no watches or retry loop.
 -- $begin runs once: just before the first launch, or at the end when there was
--- nothing to launch. It does not run if an entry could not be read and nothing
--- was launched, so the caller may try the batch again.
+-- nothing to launch. It does not run if reading an entry failed and nothing was
+-- launched, so the caller may try the batch again. An unknown id is not a failure.
 $app_ids = require("apps.mix")
 fn launch_entries($values, $rpc, $begin = nil)
   $snapshot = $rpc("comp", "comp.windows.list", {})
@@ -28,7 +28,7 @@ fn launch_entries($values, $rpc, $begin = nil)
   $results = []
   for $id in $values["apps_startup.entries"] ?? []
     $entry = $rpc("apps", "apps.get", {id: $id})
-    if $entry.rc != 0 then push($results, {id: $id, status: "not_found"});continue end
+    if $entry.rc != 0 then push($results, {id: $id, status: $entry.rc == 14 ? "not_found" : "unreadable"});continue end
     $app_id = $entry.body.startup_wm_class ?? ""
     if $app_id == "" then $app_id = re_replace($id, "\\.desktop$", "") end
     $key = $app_ids.canonical_app_id($app_id)
@@ -52,7 +52,7 @@ fn launch_entries($values, $rpc, $begin = nil)
     push($results, {id: $id, status: $launch.rc == 0 ? "launched" : "failed", rc: $launch.rc})
     if $launch.rc == 0 then push($seen, $key) end
   end
-  if not $begun and not any($results, fn($r) = $r.status == "not_found") then $begin() end
+  if not $begun and not any($results, fn($r) = $r.status == "unreadable") then $begin() end
   return $results
 end
 
