@@ -29,6 +29,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
+mod ports;
+
 struct Fixture {
     root: PathBuf,
     children: Vec<Child>,
@@ -1107,7 +1109,7 @@ fn spawn_mesh_with_policies(
     let ips = ["127.0.0.2", "127.0.0.3"];
     let reservations: Vec<_> = ips
         .iter()
-        .map(|ip| TcpListener::bind((*ip, 0)).unwrap())
+        .map(|ip| ports::reserve(ip))
         .collect();
     let ports: Vec<_> = reservations
         .iter()

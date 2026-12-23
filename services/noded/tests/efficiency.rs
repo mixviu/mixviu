@@ -38,13 +38,14 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+mod ports;
 
 /// Wake-ups a second allowed to an idle broker with live mesh links. The
 /// broker's own timers are a 1 s publish flush and a 10 s janitor, and it
@@ -164,7 +165,7 @@ impl Mesh {
         let ips: Vec<String> = (0..count).map(|i| format!("127.0.0.{}", i + 2)).collect();
         let reservations: Vec<_> = ips
             .iter()
-            .map(|ip| TcpListener::bind((ip.as_str(), 0)).unwrap())
+            .map(|ip| ports::reserve(ip))
             .collect();
         let ports: Vec<u16> = reservations
             .iter()
