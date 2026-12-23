@@ -103,6 +103,7 @@ for $case in [
   "engines/viud/tests/scenes_ready_restart_test.mix",
   "engines/viud/tests/scenes_ready_late_test.mix",
   "engines/viud/tests/scenes_boot_upgrade_test.mix",
+  "engines/viud/tests/scenes_retired_test.mix",
   "engines/viud/tests/scenes_upgrade_retry_test.mix"
 ]
   $r = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit",
