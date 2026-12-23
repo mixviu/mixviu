@@ -67,9 +67,24 @@ end
 fn http($e,$url,$method,$body,$token=nil)
   return viu_http(request($e,$url,$method,$body,$token))
 end
+-- The host warns that a delivery may have gone through, as it can't tell what a
+-- request does. Connecting and reading deliver nothing: name the server instead.
+-- Only the scheme, host and port: the rest of an address may be private.
+fn read_failure($e,$message)
+  if not contains($message,"delivery outcome may be unknown") then return $message end
+  $u=url_parse($e.url);$server=$u.scheme.."://"..$u.host..(if $u.port!=nil then ":"..to_string($u.port) else "" end)
+  return if starts_with($message,"HTTP deadline") then "No answer in time from "..$server else "No answer from "..$server end
+end
+fn http_read($e,$url,$method,$body,$token=nil)
+  try
+    return http($e,$url,$method,$body,$token)
+  catch $message,$error
+    raise($error.code ?? "SERVER",read_failure($e,$message))
+  end
+end
 fn exchange($e)
   $base=rtrim($e.url,"/")
-  $issued=http($e,$base.."/auth/tokens/issue","POST",json_encode({label:"mix-email"}))
+  $issued=http_read($e,$base.."/auth/tokens/issue","POST",json_encode({label:"mix-email"}))
   $token=nil
   if $issued.status==200 or $issued.status==201 then
     $t=json_parse($issued.body)
@@ -80,7 +95,7 @@ fn exchange($e)
 end
 fn connect($e)
   $base=rtrim($e.url,"/");$token=exchange($e)
-  $r=http($e,$base.."/.well-known/jmap","GET","",$token)
+  $r=http_read($e,$base.."/.well-known/jmap","GET","",$token)
   if $r.status!=200 then raise("SERVER","Session HTTP "..to_string($r.status)) end
   $s=json_parse($r.body)
   for $key in ["apiUrl","uploadUrl","downloadUrl"]
@@ -92,16 +107,16 @@ fn connect($e)
   if type($account)!="string" then raise("SERVER","Session has no mail primaryAccount") end
   return {account:$account,token:$token,api:$s.apiUrl,using:keys($s.capabilities),raw:$s}
 end
-fn post($e,$s,$body)
+fn post($e,$s,$body,$read=false)
   global $email_protocol_transport
   $email_protocol_transport=$email_protocol_transport ?? {tokens:{},ambiguous:true}
   $email_protocol_transport.ambiguous=true;$s=session($s)
-  $r=http($e,$s.api,"POST",$body,$s.token)
+  $r=if $read then http_read($e,$s.api,"POST",$body,$s.token) else http($e,$s.api,"POST",$body,$s.token) end
   if $r.status==401 and $s.token!=nil then
     try $token=exchange($e)
     catch $message $email_protocol_transport.ambiguous=false;raise("SERVER","unauthorized: token expired and the re-exchange was refused") end
     $email_protocol_transport.tokens[$s.api]=$token
-    $r=http($e,$s.api,"POST",$body,$token)
+    $r=if $read then http_read($e,$s.api,"POST",$body,$token) else http($e,$s.api,"POST",$body,$token) end
   end
   if $r.status>=400 and $r.status<500 and $r.status!=408 then $email_protocol_transport.ambiguous=false end
   return $r
@@ -109,7 +124,7 @@ end
 fn call($e,$s,$method,$args)
   global $email_protocol_transport
   $args.accountId=$s.account
-  $r=post($e,$s,json_encode({using:$s.using,methodCalls:[[$method,$args,"c0"]]}))
+  $r=post($e,$s,json_encode({using:$s.using,methodCalls:[[$method,$args,"c0"]]}),re_match($method,"/(get|query)$"))
   if $r.status!=200 then raise("SERVER","JMAP HTTP "..to_string($r.status)) end
   $reply=json_parse($r.body)
   if type($reply.methodResponses)!="list" or len($reply.methodResponses)!=1 then raise("SERVER","Invalid JMAP response count") end
@@ -123,7 +138,7 @@ fn chained($e,$s,$kind,$query)
   $query.accountId=$s.account
   $get={accountId:$s.account};$get["#ids"]={resultOf:"q0",name:$kind.."/query",path:"/ids"}
   $calls=[[$kind.."/query",$query,"q0"],[$kind.."/get",$get,"g0"]]
-  $r=post($e,$s,json_encode({using:$s.using,methodCalls:$calls}))
+  $r=post($e,$s,json_encode({using:$s.using,methodCalls:$calls}),true)
   if $r.status!=200 then raise("SERVER","JMAP HTTP "..to_string($r.status)) end
   $response=json_parse($r.body).methodResponses
   if type($response)!="list" or len($response)!=2 then raise("SERVER","Invalid JMAP response count") end

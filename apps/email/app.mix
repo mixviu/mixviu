@@ -41,7 +41,7 @@ fn publish_email()
   $look=merge(action_context(),{fixture:$fixture,accounts:len($entries),connected:$connected,status:$status})
   if not $fixture then
     $current=wire_entry($active);$state=$wire_views[$active] ?? {}
-    $look.status=if $current==nil then "" else $current.name.." — "..(if $state.state=="ready" then "Connected" elif $state.state=="connecting" then "Connecting…" else "Not connected" end) end
+    $look.status=if $current==nil then "" else $current.name.." — "..(if $current.enabled==false then "Turned off" elif $state.state=="ready" then "Connected" elif $state.state=="connecting" then "Connecting…" else "Not connected" end) end
     if $status!="" then $look.status=$look.status.." — "..$status end
     if $push.state=="refused" then $look.status=$look.status.." — Live updates off: sign-in refused" end
     if $mail_settings.source=="missing" then $look.status=$look.status.." — Settings service not running: showing the saved accounts, read-only" end
