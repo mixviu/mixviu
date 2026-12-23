@@ -38,13 +38,15 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+mod ports;
+use ports::Start as _;
 
 /// Wake-ups a second allowed to an idle broker with live mesh links. The
 /// broker's own timers are a 1 s publish flush and a 10 s janitor, and it
@@ -92,7 +94,7 @@ impl Node {
             .env("RUST_LOG", "info")
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(Stdio::from(log))
-            .spawn()
+            .start()
             .unwrap();
         self.pid = if strace {
             child_of(child.id())
@@ -162,10 +164,7 @@ impl Mesh {
         // Native ingress refuses non-traversable ancestors.
         fs::set_permissions(&root, fs::Permissions::from_mode(0o711)).unwrap();
         let ips: Vec<String> = (0..count).map(|i| format!("127.0.0.{}", i + 2)).collect();
-        let reservations: Vec<_> = ips
-            .iter()
-            .map(|ip| TcpListener::bind((ip.as_str(), 0)).unwrap())
-            .collect();
+        let reservations: Vec<_> = ips.iter().map(|ip| ports::reserve(ip)).collect();
         let ports: Vec<u16> = reservations
             .iter()
             .map(|listener| listener.local_addr().unwrap().port())
@@ -205,12 +204,11 @@ impl Mesh {
             }],
             payload,
         };
-        drop(reservations);
         let mut mesh = Self {
             root,
             nodes: Vec::new(),
         };
-        for i in 0..count {
+        for (i, reservation) in reservations.into_iter().enumerate() {
             let root = mesh.root.join(NAMES[i]);
             for dir in ["etc/noded", "var/noded", "run", "home"] {
                 fs::create_dir_all(root.join(dir)).unwrap();
@@ -235,6 +233,7 @@ impl Mesh {
                 child: None,
                 pid: 0,
             };
+            ports::release(reservation);
             node.start(strace_first && i == 0);
             mesh.nodes.push(node);
         }
