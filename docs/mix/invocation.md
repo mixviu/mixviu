@@ -234,11 +234,12 @@ The contract:
   opted-out script: it only reads the file, whether or not the script is a
   citizen, and never starts it.
 - **`--help` and `-h` after the script go to the script**, wherever they stand;
-  `mix --help` is Mix's own. `mix script.mix --help` warns when the script
-  seems to have no help of its own, because it then runs as normal. Help of its
-  own means the string `"--help"` in the code, or a `help` option given to
-  `getopt` (for `-h`: the string `"-h"`, or an option with `short: "h"`). Help
-  in a file the script loads is not seen, so the warning can be wrong there.
+  `mix --help` is Mix's own. `mix script.mix --help` warns when the script does
+  not seem to handle the flag, because it then runs as normal. Mix takes the
+  string `"--help"` in the code, or a call of `getopt` and a map key `help`, as
+  a sign that it does (for `-h`: the string `"-h"`, or a pair `short: "h"`). It
+  reads only the script itself, so for help in a file the script loads the
+  warning can be wrong.
 - **`mix --serve script.mix --version`** answers the same way and exits before
   any broker connect. **`mix - --version`** reads the script from stdin and
   names it `-`, with no `modified` field:

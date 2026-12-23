@@ -107,20 +107,23 @@ fn trailing_mix_flag_is_warned_not_silently_ignored() {
 fn a_trailing_help_flag_warns_only_where_the_script_has_no_help() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tool.mix");
-    let stderr = |code: &str| {
+    let stderr = |code: &str, flag: &str| {
         std::fs::write(&path, code).unwrap();
-        let file = mix_bin().arg(&path).arg("--help").output().unwrap();
-        let inline = mix_bin().args(["-c", code, "--help"]).output().unwrap();
+        let file = mix_bin().arg(&path).arg(flag).output().unwrap();
+        let inline = mix_bin().args(["-c", code, flag]).output().unwrap();
         for out in [&file, &inline] {
             assert!(out.status.success(), "the script still runs: {out:?}");
         }
         assert_eq!(file.stderr, inline.stderr);
         String::from_utf8(file.stderr).unwrap()
     };
-    let own = stderr("$g = getopt(args(), {help: {}})\nif $g.opts.help then print(\"usage\") end");
-    assert_eq!(own, "");
-    let none = stderr("print(1)");
-    assert!(none.contains("no help of its own"), "{none}");
+    let own =
+        "$g = getopt(args(), {help: {short: \"h\"}})\nif $g.opts.help then print(\"usage\") end";
+    for flag in ["--help", "-h"] {
+        assert_eq!(stderr(own, flag), "");
+        let none = stderr("print(1)", flag);
+        assert!(none.contains(&format!("'{flag}' goes to the script")), "{none}");
+    }
 }
 
 #[test]

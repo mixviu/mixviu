@@ -241,7 +241,7 @@ fn trailing_flag_args(
 }
 
 /// The warning for each mix flag in `script_args`. `--help` and `-h` draw none
-/// when the script has help of its own, and say so when it seems to have none.
+/// when the script handles them, and another text when it seems not to.
 fn trailing_flag_warnings(script_args: &[String], source: &str) -> Vec<String> {
     let opted_out = mix::parse_script_header(source).version_flag_script;
     trailing_flag_args(script_args, opted_out)
@@ -254,7 +254,7 @@ fn trailing_flag_warnings(script_args: &[String], source: &str) -> Vec<String> {
             }
             (!mix::script_answers_help(source, a)).then(|| {
                 format!(
-                    "'{a}' goes to the script, which seems to have no help of its own \
+                    "'{a}' goes to the script, which does not seem to handle it \
                      and runs as normal; for mix's help, run `mix --help`"
                 )
             })
@@ -3074,10 +3074,17 @@ mod trailing_flag_tests {
         assert_eq!(strict.len(), 1, "{strict:?}");
         assert!(strict[0].starts_with("'--strict-arity' after the source is a script argument"));
         // The flag in a usage text only.
-        let none = warnings(r#"print("usage: tool [--help]")"#, &["--help"]);
-        assert_eq!(none.len(), 1, "{none:?}");
-        assert!(none[0].contains("no help of its own"), "{none:?}");
-        assert!(none[0].contains("`mix --help`"), "{none:?}");
+        for flag in ["--help", "-h"] {
+            let none = warnings(r#"print("usage: tool [--help | -h]")"#, &[flag]);
+            assert_eq!(none.len(), 1, "{none:?}");
+            assert!(none[0].starts_with(&format!("'{flag}' goes to the script")));
+            assert!(none[0].contains("does not seem to handle it"), "{none:?}");
+            assert!(none[0].contains("`mix --help`"), "{none:?}");
+        }
+        // Each flag by itself: this script knows no `-h`.
+        let long = "$g = getopt(args(), {help: {}})";
+        assert!(warnings(long, &["--help"]).is_empty());
+        assert_eq!(warnings(long, &["-h"]).len(), 1);
     }
 
     #[test]
