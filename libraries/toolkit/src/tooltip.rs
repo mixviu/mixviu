@@ -43,8 +43,8 @@ use std::{sync::Arc, time::Duration};
 
 use design::tooltip as tokens;
 use egui::{
-    Color32, Context, FontFamily, FontId, Galley, Id, LayerId, Order, Painter, Pos2, Rect,
-    Response, Stroke, StrokeKind, TextFormat, Vec2, pos2, text::LayoutJob, vec2,
+    Color32, Context, FontFamily, FontId, Galley, Id, LayerId, Order, Painter, Rect, Response,
+    Stroke, StrokeKind, TextFormat, Vec2, pos2, text::LayoutJob, vec2,
 };
 
 /// A tooltip's dwell state. One instance serves neighbouring controls.
@@ -55,18 +55,7 @@ pub struct Dwell {
     shown: bool,
     closed: Option<f64>,
     dismissed: bool,
-    /// Where the pointer last counted as moved, and when.
-    pointer: Option<Pos2>,
-    moved: f64,
 }
-
-/// A pointer that has not moved for this long is at rest. It allows for a
-/// hover that is noticed a few frames after the move that caused it.
-const REST: f64 = 0.1;
-
-/// A hand on the wheel shakes the pointer. Within this many points of where
-/// it last counted as moved, it has not moved.
-const DRIFT: f32 = 4.0;
 
 #[derive(Debug, PartialEq)]
 pub enum Visibility {
@@ -78,32 +67,23 @@ pub enum Visibility {
 // Adapted from craft-libs crates/ui-contract/src/contract/tooltip.rs @60f7753d93f0093503759d4dd3900073106fa601
 // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
 impl Dwell {
-    /// `pointer` is where the pointer is, or `None` when there is none or the
-    /// caller does not know.
+    /// `scrolled` as from [`scrolled`]: whether the wheel has just turned.
     pub fn pass(
         &mut self,
         now: f64,
         subject: Option<Id>,
         pressed: bool,
-        pointer: Option<Pos2>,
+        scrolled: bool,
     ) -> Visibility {
-        let moved = match (self.pointer, pointer) {
-            (Some(from), Some(to)) => from.distance(to) > DRIFT,
-            (from, to) => from != to,
-        };
-        if moved {
-            self.pointer = pointer;
-            self.moved = now;
-        }
         if self.subject != subject {
             self.subject = subject;
             self.since = now;
             self.dismissed = false;
             self.close(now);
-            // The subject went from under a pointer at rest: the content
-            // scrolled. What comes next waits the whole delay, or every row
-            // that passes would show its tip over the list being read.
-            if pointer.is_some() && now - self.moved > REST {
+            // The content moved, not the pointer. What comes next waits the
+            // whole delay, or every row that passes would show its tip over
+            // the list being read.
+            if scrolled {
                 self.closed = None;
             }
         }
@@ -129,6 +109,12 @@ impl Dwell {
             self.shown = false;
         }
     }
+}
+
+/// Whether the wheel turned within the time in which one tip hands over to
+/// the next.
+pub fn scrolled(input: &egui::InputState) -> bool {
+    f64::from(input.time_since_last_scroll()) < tokens::GRACE
 }
 
 /// Text in the interface face, with optional emphasis for a rich card title.
@@ -310,12 +296,13 @@ pub fn attach_lines(
     menu: Option<Rect>,
 ) {
     let ctx = &response.ctx;
-    let (now, pressed, down, pointer) = ctx.input(|input| {
+    let (now, pressed, down, pointer, scrolled) = ctx.input(|input| {
         (
             input.time,
             input.pointer.any_pressed(),
             input.pointer.any_down(),
             input.pointer.hover_pos(),
+            scrolled(input),
         )
     });
     let id = crate::window_id(ctx.viewport_id(), "toolkit.tooltip");
@@ -339,7 +326,7 @@ pub fn attach_lines(
             state.frame = Some(frame);
             let visibility = state
                 .dwell
-                .pass(now, Some(response.id), pressed || down, pointer);
+                .pass(now, Some(response.id), pressed || down, scrolled);
             let anchor = if at_pointer && visibility == Visibility::Visible {
                 *state.pointer_anchor.get_or_insert_with(|| {
                     pointer.map_or(response.rect, |pos| {
@@ -353,7 +340,7 @@ pub fn attach_lines(
             Some((visibility, anchor))
         } else {
             if state.dwell.subject == Some(response.id) {
-                state.dwell.pass(now, None, false, pointer);
+                state.dwell.pass(now, None, false, scrolled);
                 // The subject left cleanly. Keep its timed grace through blank
                 // frames; the frame fence is only for a subject that disappeared.
                 state.frame = None;
@@ -487,76 +474,78 @@ mod tests {
         let mut dwell = Dwell::default();
         let a = Some(Id::unique("a"));
         let b = Some(Id::unique("b"));
-        let at = |x: f32| Some(pos2(x, 0.0));
         assert_eq!(
-            dwell.pass(0.0, a, false, at(0.0)),
+            dwell.pass(0.0, a, false, false),
             Visibility::Waiting(Duration::from_millis(600))
         );
         assert!(matches!(
-            dwell.pass(0.599, a, false, at(0.0)),
+            dwell.pass(0.599, a, false, false),
             Visibility::Waiting(_)
         ));
-        assert_eq!(dwell.pass(0.600, a, false, at(0.0)), Visibility::Visible);
-        assert_eq!(dwell.pass(0.700, None, false, at(10.0)), Visibility::Hidden);
-        assert_eq!(dwell.pass(0.999, b, false, at(20.0)), Visibility::Visible);
-        assert_eq!(dwell.pass(1.000, b, true, at(20.0)), Visibility::Hidden);
-        assert_eq!(dwell.pass(1.300, b, false, at(20.0)), Visibility::Hidden);
+        assert_eq!(dwell.pass(0.600, a, false, false), Visibility::Visible);
+        assert_eq!(dwell.pass(0.700, None, false, false), Visibility::Hidden);
+        assert_eq!(dwell.pass(0.999, b, false, false), Visibility::Visible);
+        assert_eq!(dwell.pass(1.000, b, true, false), Visibility::Hidden);
+        assert_eq!(dwell.pass(1.300, b, false, false), Visibility::Hidden);
         assert!(matches!(
-            dwell.pass(1.301, a, false, at(30.0)),
+            dwell.pass(1.301, a, false, false),
             Visibility::Waiting(_)
         ));
     }
 
-    /// A dwell whose tip for `a` has shown under a pointer at `at`.
-    fn shown(a: Option<Id>, at: Option<Pos2>) -> Dwell {
-        let mut dwell = Dwell::default();
-        dwell.pass(0.0, a, false, at);
-        assert_eq!(dwell.pass(0.6, a, false, at), Visibility::Visible);
-        dwell
-    }
-
     #[test]
-    fn a_row_that_scrolls_under_a_resting_pointer_waits_the_whole_delay() {
+    fn a_row_that_the_wheel_brings_waits_the_whole_delay() {
         let [a, b, c] = ["a", "b", "c"].map(|id| Some(Id::unique(id)));
-        let at = Some(pos2(5.0, 5.0));
         let whole = Visibility::Waiting(Duration::from_millis(600));
-        // The next row directly, then another; the last one to stay shows.
-        let mut dwell = shown(a, at);
-        assert_eq!(dwell.pass(1.0, b, false, at), whole);
-        assert_eq!(dwell.pass(1.1, c, false, at), whole);
-        assert_eq!(dwell.pass(1.75, c, false, at), Visibility::Visible);
+        let shown = || {
+            let mut dwell = Dwell::default();
+            dwell.pass(0.0, a, false, false);
+            assert_eq!(dwell.pass(0.6, a, false, false), Visibility::Visible);
+            dwell
+        };
+        // The wheel alone does not take down the tip of a row that stays.
+        let mut dwell = shown();
+        assert_eq!(dwell.pass(0.9, a, false, true), Visibility::Visible);
+        // One row, then another; the one that stays shows its tip.
+        assert_eq!(dwell.pass(1.0, b, false, true), whole);
+        assert_eq!(dwell.pass(1.1, c, false, true), whole);
+        assert_eq!(dwell.pass(1.75, c, false, false), Visibility::Visible);
         // The gap between two rows comes first.
-        let mut dwell = shown(a, at);
-        assert_eq!(dwell.pass(1.0, None, false, at), Visibility::Hidden);
-        assert_eq!(dwell.pass(1.05, b, false, at), whole);
-        // The hand on the wheel shakes the pointer in every frame.
-        let mut dwell = shown(a, at);
-        for (frame, subject) in [a, a, b, b, c, c].into_iter().enumerate() {
-            let shake = Some(pos2(5.0 + (frame % 3) as f32, 5.0));
-            let seen = dwell.pass(1.0 + frame as f64 * 0.016, subject, false, shake);
-            assert_eq!(seen == Visibility::Visible, subject == a, "frame {frame}");
-        }
+        let mut dwell = shown();
+        assert_eq!(dwell.pass(1.0, None, false, true), Visibility::Hidden);
+        assert_eq!(dwell.pass(1.05, b, false, true), whole);
+        // Without the wheel the same steps hand over at once.
+        let mut dwell = shown();
+        assert_eq!(dwell.pass(1.0, None, false, false), Visibility::Hidden);
+        assert_eq!(dwell.pass(1.05, b, false, false), Visibility::Visible);
     }
 
     #[test]
-    fn a_pointer_that_moves_between_neighbours_still_hands_over_at_once() {
-        let [a, b] = ["a", "b"].map(|id| Some(Id::unique(id)));
-        let at = |x: f32| Some(pos2(x, 0.0));
-        // The old control leaves and the new one arrives in one frame.
-        let mut dwell = shown(a, at(0.0));
-        assert_eq!(dwell.pass(1.0, None, false, at(9.0)), Visibility::Hidden);
-        assert_eq!(dwell.pass(1.0, b, false, at(9.0)), Visibility::Visible);
-        // The hover is noticed a frame after the move.
-        let mut dwell = shown(a, at(0.0));
-        assert_eq!(dwell.pass(1.0, a, false, at(9.0)), Visibility::Visible);
-        assert_eq!(dwell.pass(1.02, b, false, at(9.0)), Visibility::Visible);
-        // The pointer leaves the window and comes back to the same place.
-        let mut dwell = shown(a, at(0.0));
-        assert_eq!(dwell.pass(1.0, None, false, None), Visibility::Hidden);
-        assert_eq!(dwell.pass(1.2, a, false, at(0.0)), Visibility::Visible);
-        // Keyboard focus moves with no pointer in the window.
-        let mut dwell = shown(a, None);
-        assert_eq!(dwell.pass(1.0, b, false, None), Visibility::Visible);
+    fn a_turn_of_the_wheel_counts_for_the_time_of_a_hand_over() {
+        let ctx = Context::default();
+        let frame = |time: f64, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |_| {},
+            )
+            .drop_without_applying_deltas();
+            ctx.input(scrolled)
+        };
+        assert!(!frame(1.0, Vec::new()));
+        let turn = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -20.0),
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(frame(2.0, vec![turn]));
+        assert!(frame(2.2, Vec::new()));
+        assert!(!frame(2.4, Vec::new()));
     }
 
     #[test]

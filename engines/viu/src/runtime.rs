@@ -1463,8 +1463,8 @@ impl LayerProgram for TooltipProgram {
             shared.started.elapsed().as_secs_f64(),
             candidate,
             active && hover["pressed"] == true,
-            // The compositor says what is hovered, not where the pointer is.
-            None,
+            // Title bars do not scroll.
+            false,
         ) {
             Outcome::Show(at) => card.shown = Some(at),
             Outcome::Hide => card.shown = None,

@@ -195,18 +195,18 @@ pub enum Outcome {
 }
 
 impl Hover {
-    /// `pointer` as for [`Dwell::pass`].
+    /// `scrolled` as for [`Dwell::pass`].
     pub fn pass(
         &mut self,
         now: f64,
         candidate: Option<Candidate>,
         pressed: bool,
-        pointer: Option<egui::Pos2>,
+        scrolled: bool,
     ) -> Outcome {
         let subject = candidate
             .as_ref()
             .map(|candidate| Id::unique(&candidate.key));
-        match (self.dwell.pass(now, subject, pressed, pointer), candidate) {
+        match (self.dwell.pass(now, subject, pressed, scrolled), candidate) {
             (Visibility::Visible, Some(candidate)) => {
                 let at = TipAt {
                     tip: candidate.tip,
@@ -245,23 +245,22 @@ mod tests {
                 },
             })
         };
-        let at = Some(egui::pos2(5.0, 5.0));
         let wait = |after, hide| Outcome::Wait {
             after: Duration::from_millis(after),
             hide,
         };
         let mut hover = Hover::default();
-        assert_eq!(hover.pass(0.0, row("a"), false, at), wait(600, false));
+        assert_eq!(hover.pass(0.0, row("a"), false, false), wait(600, false));
         assert!(matches!(
-            hover.pass(0.6, row("a"), false, at),
+            hover.pass(0.6, row("a"), false, false),
             Outcome::Show(_)
         ));
-        assert_eq!(hover.pass(1.0, row("b"), false, at), wait(600, true));
+        assert_eq!(hover.pass(1.0, row("b"), false, true), wait(600, true));
         assert!(matches!(
-            hover.pass(1.1, row("b"), false, at),
+            hover.pass(1.1, row("b"), false, true),
             Outcome::Wait { hide: false, .. }
         ));
-        let Outcome::Show(shown) = hover.pass(1.7, row("b"), false, at) else {
+        let Outcome::Show(shown) = hover.pass(1.7, row("b"), false, false) else {
             panic!("the row that stays shows its tip");
         };
         assert_eq!(shown.tip.title, "b");

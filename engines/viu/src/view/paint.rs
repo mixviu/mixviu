@@ -1036,14 +1036,14 @@ fn tip_pass(
     emit: &mut Vec<SceneMessage>,
 ) {
     let ctx = ui.ctx().clone();
-    let (now, pressed, pointer) = ctx.input(|input| {
+    let (now, pressed, scrolled) = ctx.input(|input| {
         (
             input.time,
             input.pointer.any_down() || input.pointer.any_pressed(),
-            input.pointer.hover_pos(),
+            toolkit::tooltip::scrolled(input),
         )
     });
-    match scene.hover.pass(now, candidate, pressed, pointer) {
+    match scene.hover.pass(now, candidate, pressed, scrolled) {
         super::tip::Outcome::Same => {}
         super::tip::Outcome::Show(at) => emit.push(SceneMessage::Tooltip(Some(at))),
         super::tip::Outcome::Hide => emit.push(SceneMessage::Tooltip(None)),
