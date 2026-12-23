@@ -7438,10 +7438,20 @@ fn check_bareword_conditions(
 
 // ── W2318 value before `&&` or `||` ──────────────────────────────────
 
+/// The builtins that run a command and give a failure back as data. They do not
+/// raise and do not set `$rc`, so `run_argv([…]) && next()` never stops.
+const OUTCOME_SHAPES: &[&str] = &[
+    "process_result",
+    "pipeline_result",
+    "run_rc_result",
+    "ssh_result",
+];
+
 /// Whether `expr`, written before `&&` or `||`, is there for its value: a
 /// comparison, a truth value, a variable, a list, or a call of a builtin that
-/// answers yes or no. A call of anything else may be there for its effect.
-/// `true` and `$rc == 0` do what they say, so they are left alone.
+/// answers yes or no or returns the outcome of a command. A call of anything
+/// else may be there for its effect. `true` and `$rc == 0` are left alone:
+/// after a command that worked they do what they say.
 fn is_tested_value(expr: &Expr) -> bool {
     match expr {
         Expr::BinaryOp {
@@ -7476,7 +7486,13 @@ fn is_tested_value(expr: &Expr) -> bool {
         | Expr::Index { .. }
         | Expr::FieldAccess { .. } => true,
         Expr::FunctionCall { name, .. } => builtins::builtin_info_of(name)
-            .is_some_and(|info| info.contract.returns == TypeShape::Bool),
+            .is_some_and(|info| match info.contract.returns {
+                TypeShape::Bool => true,
+                TypeShape::Map { shape, .. } => {
+                    shape.is_some_and(|shape| OUTCOME_SHAPES.contains(&shape))
+                }
+                _ => false,
+            }),
         _ => false,
     }
 }

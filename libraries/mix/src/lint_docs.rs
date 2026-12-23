@@ -333,7 +333,7 @@ pub const LINT_DOCS: &[LintDoc] = &[
     LintDoc {
         code: "MIX-W2318",
         summary: "`&&`/`||` after a value tests $rc, not the value",
-        detail: "A comparison, a variable, a field, a list or a yes-or-no builtin before a statement `&&` or `||`, as in `$x == 1 && print(\"one\")` or `is_file($p) || die \"missing\"`. The two operators join statements and look only at `$rc`, the exit code of the last command. A value does not set `$rc`, so with no failed command before it the right side always runs after `&&` and never after `||`. Write `if $x == 1 then … end`, or `and`/`or` to join two values. A call that runs a command (`run_rc(…) && …`), `true` and `$rc == 0` stay silent.",
+        detail: "A comparison, a variable, a field, a list, a yes-or-no builtin or a builtin that returns the outcome of a command (`run_argv`, `run_rc`, `run_pipeline`, `ssh_exec`, `ssh_mix` and their like) before a statement `&&` or `||`, as in `$x == 1 && print(\"one\")`, `is_file($p) || die \"missing\"` or `run_argv([\"make\"]) && deploy()`. The two operators join statements and look only at `$rc`, the exit code of the last command. A value does not set `$rc`, so with no failed command before it the right side always runs after `&&` and never after `||`. Write `if $x == 1 then … end` or `if run_argv([\"make\"]).ok then … end`, or `and`/`or` to join two values. `sh \"…\" && …` does set `$rc`; that, a call of your own function, `true` and `$rc == 0` stay silent.",
     },
     LintDoc {
         code: "MIX-W2401",

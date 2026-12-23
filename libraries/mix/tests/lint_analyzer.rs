@@ -2377,6 +2377,11 @@ fn a_value_before_a_statement_chain_warns() {
         "is_file(\"/nope\")",
         "starts_with(\"ab\", \"b\")",
         "$rc != 0",
+        "run_argv([\"false\"])",
+        "run_rc(\"false\")",
+        "run_pipeline([[\"false\"]])",
+        "ssh_exec(\"h\", [\"false\"])",
+        "ssh_mix(\"h\", \"exit(1)\")",
         "print(1) && $x == 2",
     ] {
         for op in ["&&", "||"] {
@@ -2404,7 +2409,8 @@ fn a_value_before_a_statement_chain_warns() {
 fn a_command_before_a_statement_chain_stays_silent() {
     for src in [
         "print(1) && print(2)\n",
-        "run_rc(\"true\") && print(2)\n",
+        "run_argv_must([\"true\"]) && print(2)\n",
+        "mkdir(\"/tmp/x\") && print(2)\n",
         "sh \"true\" && print(2)\n",
         "fn f() = 1\nf() && print(2)\n",
         "true && print(1)\n",
