@@ -125,6 +125,7 @@ end
 refuses("ninth open question is refused", "TOO_MANY_OPEN", fn() = $n.add($full, {summary: "q9", actions: $yes_no}, 1, $T))
 try
   $n.add($full, {summary: "q9", actions: $yes_no}, 1, $T)
+  check("the ninth open question is refused again", false)
 catch $m, $err
   check("the refusal says how to send it instead", contains($err.details.hint, "without actions"))
 end
