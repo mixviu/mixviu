@@ -1070,8 +1070,9 @@ fn session_unit_templates($source,$graphics_groups,$audio_groups,$container)
   $upholds = filter(session_unit_members($target,"Upholds"),fn($unit)=contains($units,$unit))
   $target = re_replace($target,'(?m)^Upholds=.*$',"Upholds=" .. join($upholds," "))
   -- The shipped viud@ unit requires, orders after and binds to seatd@%i.service.
-  -- A trial needs its app registry, settings and shell to start successfully.
-  $target = replace($target,"[Unit]\n","[Unit]\nRequires=noded@%i.service viud@%i.service settingsd@%i.service apps@%i.service viu-host@%i.service\n")
+  -- Keep the shipped target free of Requires=. systemd stops a target when a
+  -- unit it requires restarts, and PartOf= then stops the whole session: a
+  -- shell crash closed every app. desktop_probe checks that the desk started.
   if $container.node != nil and not contains($target,"[Install]") then $target = $target .. "\n[Install]\nWantedBy=multi-user.target\n" end
   $files["session@.target"] = $target
   return $files
@@ -1365,6 +1366,9 @@ fn test_guest_resume($base,$catalogue)
   end
   for $unit in $exceptions
     if is_file($p.root .. "/usr/lib/session-units/" .. $unit) then raise("TEST","rendered a skipped unit: " .. $unit) end
+  end
+  if re_match($rendered_target,'(?m)^(Requires|Requisite|BindsTo)=') then
+    raise("TEST","trial target would stop the whole session when one service restarts")
   end
   $env = read_file($p.root .. "/etc/mix/session/3.env")
   if not contains(lines($env),"MIX_VIUD_XWAYLAND=0") or not contains(lines($env),"XDG_DATA_DIRS=/opt/mix/share:/usr/share") then
