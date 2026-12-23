@@ -100,7 +100,7 @@ end
 fn dp_request($request)
   if $request.command!="dopus.select" and starts_with(($request.args ?? {}).id ?? "","theme.mode-") and $request.args.id!="theme.mode-toggle" then $request.args.id="view.mode."..slice($request.args.id,len("theme.mode-")) end
   global $state, $row_cache, $contract
-  if $state==nil then reply(10,json_encode({error_code:"NOT_READY"}))
+  if $state==nil then reply(10,json_encode({error_code:"NOT_READY",message:"Still starting",hint:"Send the same command again in a moment"}))
   else
     try
       $profile_start=if $dopus_profile then monotonic() else 0 end

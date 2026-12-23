@@ -4016,10 +4016,10 @@ fn contexts_wake(
 }
 
 /// The refusal before the first model. Once the behaviour has failed, say why:
-/// the caller cannot see the window or the journal.
-fn not_ready(error: &str) -> Value {
+/// the caller cannot see the window or the journal. Until then, say to wait.
+pub(crate) fn not_ready(error: &str) -> Value {
     if error.is_empty() {
-        json!({"error_code":"NOT_READY"})
+        json!({"error_code":"NOT_READY","message":"Still starting","hint":"Send the same command again in a moment"})
     } else {
         json!({"error_code":"NOT_READY","message":crate::runtime::brief(error)})
     }
@@ -4029,10 +4029,10 @@ fn not_ready(error: &str) -> Value {
 mod tests {
     #[test]
     fn not_ready_names_the_failure_once_there_is_one() {
-        assert_eq!(
-            super::not_ready(""),
-            serde_json::json!({"error_code":"NOT_READY"})
-        );
+        let starting = super::not_ready("");
+        assert_eq!(starting["error_code"], "NOT_READY");
+        assert_eq!(starting["message"], "Still starting");
+        assert!(starting["hint"].as_str().unwrap().contains("again"));
         assert_eq!(
             super::not_ready("core.mix:13: cannot access field language on nil"),
             serde_json::json!({"error_code":"NOT_READY","message":"core.mix:13: cannot access field language on nil"})
