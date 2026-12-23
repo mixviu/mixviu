@@ -40446,8 +40446,7 @@ mod getopt_tests {
         let mut sp = IndexMap::new();
         sp.insert("region".into(), Value::map(region));
         sp.insert("output".into(), valopt("o"));
-        let mut res =
-            call_builtin("getopt", vec![list(argv), Value::map(sp)]).expect("getopt ok");
+        let mut res = call_builtin("getopt", vec![list(argv), Value::map(sp)]).expect("getopt ok");
         match res.as_mut() {
             Some(Value::Map(m)) => std::rc::Rc::unwrap_or_clone(std::mem::take(m)),
             other => panic!("getopt returned {other:?}, expected a map"),
@@ -40463,7 +40462,18 @@ mod getopt_tests {
     #[test]
     fn multi_keeps_every_value_in_order() {
         let m = parse_multi(&[
-            "--region", "a", "-o", "one", "--region=b=c", "pos", "-r", "--x", "-o", "two", "--", "-r",
+            "--region",
+            "a",
+            "-o",
+            "one",
+            "--region=b=c",
+            "pos",
+            "-r",
+            "--x",
+            "-o",
+            "two",
+            "--",
+            "-r",
             "d",
         ]);
         assert_eq!(regions(&m), ["a", "b=c", "--x"]);
