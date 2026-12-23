@@ -71,6 +71,9 @@ for $case in [
   for $run in [fn()=connect($e),fn()=call($e,$s,"Mailbox/get",{}),fn()=call($e,$s,"Email/query",{}),fn()=chained($e,$s,"Email",{})]
     equal(failure($run),["HOST",$case[1]])
   end
+  -- The sign-in token was refused, then the session request got no answer.
+  $answers=[{status:404}];equal(failure(fn()=connect($e)),["HOST",$case[1]])
+  $email_protocol_transport.ambiguous=false
   for $method in ["Email/set","EmailSubmission/set"] equal(failure(fn()=call($e,$s,$method,{})),["HOST",$case[0]]) end
 end
 equal($email_protocol_transport.ambiguous,true)
