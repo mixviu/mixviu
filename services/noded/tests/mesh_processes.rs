@@ -1575,7 +1575,10 @@ async fn production_probe_ring_and_printed_grant_command() {
     let poke = request("probe.beta.bus", "probe.poke", "hint-poke");
     let refused = remote_refused(&mut origin, &poke).await;
     let hint = refused["hint"]["command"].as_str().unwrap();
-    let result = mix_cmd(&roots[1]).args(["-c", hint]).start_for_output().unwrap();
+    let result = mix_cmd(&roots[1])
+        .args(["-c", hint])
+        .start_for_output()
+        .unwrap();
     assert!(
         result.status.success(),
         "{}",
