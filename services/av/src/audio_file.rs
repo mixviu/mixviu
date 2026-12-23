@@ -752,8 +752,8 @@ mod tests {
         }
     }
 
-    /// Mono and stereo, a header with appended bytes, and the output gain on
-    /// every channel.
+    /// Mono and stereo, a header with appended bytes, the output gain on every
+    /// channel, and a stream cut from a longer one.
     #[test]
     fn ogg_opus_header_fields_reach_the_samples() {
         use media_opus::{Encoder as _, OpusEncoder};
@@ -775,7 +775,7 @@ mod tests {
                 })
                 .collect();
             let end = (packets.len() * FRAME_SAMPLES) as i64;
-            let decode = |gain: i16, extra: &[u8]| {
+            let decode = |gain: i16, extra: &[u8], cut_at: i64| {
                 let mut header = head.bytes().to_vec();
                 header[16..18].copy_from_slice(&gain.to_le_bytes());
                 header.extend_from_slice(extra);
@@ -783,12 +783,13 @@ mod tests {
                 let mut bytes = writer.header(&header);
                 bytes.extend(writer.header(&ogg::opus_tags("test", &[])));
                 for (i, packet) in packets.iter().enumerate() {
-                    let granule = ((i + 1) * FRAME_SAMPLES) as i64;
+                    let granule = cut_at + ((i + 1) * FRAME_SAMPLES) as i64;
                     bytes.extend(writer.packet(&packet.data, granule));
                 }
-                bytes.extend(writer.finish(Some(end)));
+                bytes.extend(writer.finish(Some(cut_at + end)));
                 let source = Source::open(&bytes).unwrap().unwrap();
                 assert_eq!(usize::from(source.info.channels), n);
+                assert_eq!(source.frames(), Some((end - i64::from(head.pre_skip)) as u64));
                 let mut planes = vec![Vec::new(); n];
                 source
                     .decode(|block| {
@@ -803,7 +804,11 @@ mod tests {
                     .unwrap();
                 planes
             };
-            let plain = decode(0, &[]);
+            let plain = decode(0, &[], 0);
+            // The first granule says where the cut was, not that sound is missing.
+            for cut_at in [100, 48_000] {
+                assert!(plain == decode(0, &[], cut_at), "cut at {cut_at}");
+            }
             let peak = |plane: &[f32]| plane.iter().fold(0f32, |m, v| m.max(v.abs()));
             for (c, plane) in plain.iter().enumerate() {
                 assert_eq!(plane.len() as i64, end - i64::from(head.pre_skip));
@@ -811,7 +816,7 @@ mod tests {
                 assert!((peak(plane) - want).abs() < 0.05, "{c}: {}", peak(plane));
             }
             // 6 dB in the header (Q7.8) and two bytes a reader must ignore.
-            let loud = decode(6 * 256, &[0, 0]);
+            let loud = decode(6 * 256, &[0, 0], 0);
             let factor = 10f32.powf(6.0 / 20.0);
             for (plain, loud) in plain.iter().zip(&loud) {
                 assert_eq!(plain.len(), loud.len());
