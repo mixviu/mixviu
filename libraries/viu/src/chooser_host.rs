@@ -1432,7 +1432,10 @@ mod tests {
             request.body = "view-9".into();
             shell.request(request, ctx)
         });
-        assert_eq!(answer.try_recv().unwrap().1["error_code"], "INVALID_ARGUMENT");
+        assert_eq!(
+            answer.try_recv().unwrap().1["error_code"],
+            "INVALID_ARGUMENT"
+        );
         assert_eq!(shell.open_viewers().len(), 1);
 
         for command in ["files.view.state", "files.ui.tree"] {
