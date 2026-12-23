@@ -195,10 +195,7 @@ mod tests {
 
     /// Lines the splitter accepts, with their words.
     const ACCEPTED: &[(&str, &[&str])] = &[
-        (
-            r#"cargo test -p "a b""#,
-            &["cargo", "test", "-p", "a b"],
-        ),
+        (r#"cargo test -p "a b""#, &["cargo", "test", "-p", "a b"]),
         ("  a \t b  ", &["a", "b"]),
         ("''", &[""]),
         (r#"a "" b"#, &["a", "", "b"]),
@@ -207,12 +204,18 @@ mod tests {
         (r"'a\b'", &[r"a\b"]),
         (r#""\$ \` \" \\ \n""#, &[r#"$ ` " \ \n"#]),
         (r"\$HOME \* \~ \# \&", &["$HOME", "*", "~", "#", "&"]),
-        ("'$x `id` | & ; < > ( ) * ? [ ~ #'", &["$x `id` | & ; < > ( ) * ? [ ~ #"]),
+        (
+            "'$x `id` | & ; < > ( ) * ? [ ~ #'",
+            &["$x `id` | & ; < > ( ) * ? [ ~ #"],
+        ),
         ("a#b a~b ''#c ''~d", &["a#b", "a~b", "#c", "~d"]),
         ("a\\\nb \"c\\\nd\"", &["ab", "cd"]),
         ("a \\\n b", &["a", "b"]),
         ("'a\nb'", &["a\nb"]),
-        ("HEAD@{0} {} a=b ! % ^ ] }", &["HEAD@{0}", "{}", "a=b", "!", "%", "^", "]", "}"]),
+        (
+            "HEAD@{0} {} a=b ! % ^ ] }",
+            &["HEAD@{0}", "{}", "a=b", "!", "%", "^", "]", "}"],
+        ),
         ("日本 'é 🚀' a\u{a0}b", &["日本", "é 🚀", "a\u{a0}b"]),
     ];
 
@@ -226,7 +229,9 @@ mod tests {
         }
         assert_eq!(words("\n a b \n\n"), ["a", "b"]);
         // Only a bare name before the `=` of the first word sets a variable.
-        for line in ["'A'=b", "A\\B=c", "A''=b", "--a=b", "1a=b", "=b", "a.b=c", "x A=b"] {
+        for line in [
+            "'A'=b", "A\\B=c", "A''=b", "--a=b", "1a=b", "=b", "a.b=c", "x A=b",
+        ] {
             assert!(split(line).is_ok(), "{line:?}");
         }
     }
@@ -295,12 +300,42 @@ mod tests {
             assert_eq!(refusal.hint, EXPANSION_HINT);
         }
         for (line, offset, problem, hint) in [
-            ("ls ~/x", 3, "an unquoted ~ at the start of a word", "env(\"HOME\")"),
-            ("ls # x", 3, "an unquoted # at the start of a word", "comment"),
-            ("a\nb", 1, "a line break between words", "one line at a time"),
-            ("a\n\n b", 1, "a line break between words", "one line at a time"),
-            (" FOO=1 make", 4, "a variable set before the command", "env option"),
-            ("_a1=~/x ls", 3, "a variable set before the command", "env option"),
+            (
+                "ls ~/x",
+                3,
+                "an unquoted ~ at the start of a word",
+                "env(\"HOME\")",
+            ),
+            (
+                "ls # x",
+                3,
+                "an unquoted # at the start of a word",
+                "comment",
+            ),
+            (
+                "a\nb",
+                1,
+                "a line break between words",
+                "one line at a time",
+            ),
+            (
+                "a\n\n b",
+                1,
+                "a line break between words",
+                "one line at a time",
+            ),
+            (
+                " FOO=1 make",
+                4,
+                "a variable set before the command",
+                "env option",
+            ),
+            (
+                "_a1=~/x ls",
+                3,
+                "a variable set before the command",
+                "env option",
+            ),
             ("a \\", 2, "a backslash with nothing after it", "write \\\\"),
             ("a 'b c", 2, "a ' that is never closed", "write \\'"),
             ("a \"b c", 2, "a \" that is never closed", "write \\\""),
@@ -308,7 +343,10 @@ mod tests {
             ("a\0b", 1, "a NUL character", "remove it"),
         ] {
             let refusal = split(line).expect_err(line);
-            assert_eq!((refusal.offset, refusal.problem.as_str()), (offset, problem));
+            assert_eq!(
+                (refusal.offset, refusal.problem.as_str()),
+                (offset, problem)
+            );
             assert!(refusal.hint.contains(hint), "{line:?}: {}", refusal.hint);
         }
     }
