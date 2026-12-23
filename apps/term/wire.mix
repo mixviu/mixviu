@@ -60,6 +60,10 @@ fn materialise($a,$numbers)
   end
   return $a
 end
+-- error_code stays first: bus.mix recognises an argument refusal by its prefix.
+fn target_refusal($message)
+  return json_encode({error_code:"INVALID_ARGUMENT",message:$message,hint:{command:"term.tabs",reason:"It lists tab ids and this process's instance. Call term.panes with one of those tabs for its pane ids; pane is the safer target."}})
+end
 fn field_arguments($command,$a,$numbers)
   if type($a)!="map" then return "body must be a JSON object" end
   $allowed={"term.tabs":[],"term.panes":["tab"],"term.tab.new":["cwd","title"],"term.tab.select":["id"],"term.tab.close":["id"],"term.tab.title":["id","title"],"term.tab.move":["id","index"],"term.pane.split":["dir"],"term.pane.close":[],"term.pane.select":["id"],"term.snapshot":["pane","tab","contents","scrollback_lines"],"term.type":["pane","tab","instance","text"],"term.scroll":["pane","lines","page","to"],"term.props.watch":[],"term.session":[],"term.info":[]}
@@ -68,7 +72,7 @@ fn field_arguments($command,$a,$numbers)
     if $key!="request_id" and not contains($allowed[$command],$key) then return "unexpected argument for "..$command end
   end
   if contains(keys($a),"request_id") and type($a.request_id)!="string" then return "request_id must be a string" end
-  if $command=="term.type" and not contains(keys($a),"pane") and not contains(keys($a),"tab") then return json_encode({error_code:"INVALID_ARGUMENT",message:"term.type requires pane or tab"}) end
+  if $command=="term.type" and not contains(keys($a),"pane") and not contains(keys($a),"tab") then return target_refusal("term.type requires pane or tab") end
   if contains(keys($a),"instance") and not unsigned_field($a,"instance",$numbers) then return json_encode({error_code:"INVALID_ARGUMENT",message:"instance must be a non-negative integer (u64)"}) end
   if $command=="term.scroll" then
     if len(filter(["lines","page","to"],fn($key)=contains(keys($a),$key)))!=1 then return "invalid-argument: exactly one of lines, page or to is required" end
@@ -111,6 +115,9 @@ fn type_args($a)
   if contains(keys($a),"request_id") and type($a.request_id)!="string" then return "request_id must be text" end
   if byte_length(json_encode($a))>8192 then return "request body exceeds 8192 bytes" end
   return nil
+end
+fn pending_refusal($pane)
+  return json_encode({error_code:"PENDING",message:"pane "..to_string($pane).." has no shell yet; it starts one when a person types or clicks in it",hint:{command:"term.tab.new",reason:"A tab opened over the Bus gets its shell at once: type into the pane id it returns. Or send this again once term.panes shows a child_pid."}})
 end
 fn request_digest($command,$a)
   return request_digest_fields($command,$a,{})

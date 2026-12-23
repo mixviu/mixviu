@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
 $ced_mail=require("mail.mix")
+$ced_session=require("session.mix")
 $show=require("../../libraries/viu/mix/window-show.mix")
 fn compositor($service,$command,$body)
   send $service $command body=$body timeout=15
@@ -142,10 +143,16 @@ on job.run
   elif $job.kind=="open" or $job.kind=="reattach" then
     $open=open_recovery($a.args)
     $state=viu_document(if $job.kind=="open" then "open" else "reattach" end,$a.document,$open)
-    send "edit" "edit.list" body={} timeout=5
-    if $rc==0 then $state=viu_document("saved",$a.document,$reply) end
+    if not $a.placeholder then
+      send "edit" "edit.list" body={} timeout=5
+      if $rc==0 then $state=viu_document("saved",$a.document,$reply) end
+    end
     reply(0,json_encode({mail_missing:$open.mail_missing ?? false}));return
   elif $job.kind=="close" then
+    if $a.placeholder then
+      $t=viu_document("state",$a.document,{})
+      if $t.buffer!=$a.buffer or not $ced_session.pristine($t) then reply(10,"{}");return end
+    end
     send "edit" "edit.close" body={buffer:$a.buffer,force:$a.force} timeout=5
     reply($rc,json_encode($reply ?? $result));return
   elif $job.kind=="io" then

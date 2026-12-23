@@ -11,3 +11,6 @@ smithay.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 ledger.workspace = true
+
+# Keep this crate's existing lint levels.
+[lints]

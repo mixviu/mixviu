@@ -15,3 +15,7 @@ action.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints.cargo]
+# Keep the locked dependency graph for the toolchain bump.
+unused_dependencies = "allow"

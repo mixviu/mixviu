@@ -48,7 +48,9 @@ fn upload(image: &crate::raster_decode::Decoded, fallback: Color32) -> ColorImag
     let pixels = image
         .rgba
         .as_raw()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| match p[3] {
             255 => Color32::from_rgb(p[0], p[1], p[2]),
             0 => fallback,

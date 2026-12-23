@@ -68,7 +68,7 @@ impl SupervisorPermit {
     fn reserve_in(count: &'static std::sync::atomic::AtomicUsize) -> Result<Self, SpawnFailed> {
         use std::sync::atomic::Ordering;
         count
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
                 (active < TASKS).then_some(active + 1)
             })
             .map(|_| Self(count))

@@ -23,7 +23,7 @@ native GPU readback. The viewport may be omitted when exactly one is open.
 Fit is the default; double-click toggles 1:1, Ctrl+wheel or +/- zooms, and
 dragging pans. Left/Right and Home/End navigate; Enter or the toolbar button
 toggles fullscreen and Escape leaves it. No function key is bound.
-PNG, JPEG, WebP, GIF and SVG use the existing decoders. GIF playback follows file
+The viewer opens PNG, JPEG, WebP, GIF, SVG and AVIF. GIF playback follows file
 delays (zero delay uses 100 ms), pauses when unfocused or minimised, and
 refuses more than 256 frames or 64 MiB of decoded pixels.
 SVG uses the existing resvg raster-images build, without text/fonts. Its
@@ -38,7 +38,7 @@ The same bounded renderer supplies Dopus previews.
 
 Opening a supported image from a lister or its preview button calls this
 provider. `mix apps/viewer/viewer.mix [--fullscreen] FILE|FOLDER` is a thin
-Bus client; `mix.viewer.desktop` keeps the PNG/JPEG/WebP/GIF/SVG open-with
+Bus client; `mix.viewer.desktop` keeps the PNG/JPEG/WebP/GIF/SVG/AVIF open-with
 registration. If the provider is absent, the launcher reports an error.
 It does not start another image implementation.
 
@@ -53,6 +53,21 @@ subsequent selection and file actions use that pane. `nav.switch-pane` still
 toggles. `dopus.open` with a pane target changes its location and preserves
 the active pane.
 Pane actions set the active pane but do not move keyboard focus out of a focused widget.
+
+To copy `harbour.jpg` from the left pane into the right pane, send these
+Bus requests to Dopus:
+
+```text
+dopus.select {"pane":"left","names":["harbour.jpg"]}
+dopus.execute {"id":"file.copy-other-pane","params":{"pane":"left"}}
+```
+
+The selection reply is `{"pane":0,"count":1,"selected":["/home/user/Pictures/harbour.jpg"]}`
+if the left pane lists `/home/user/Pictures`. The reply uses the same
+zero-based pane index as `dopus.state`. With no `pane`, selection targets
+the active pane. Set `extend:true` to add to the existing selection.
+You can use `glob:"*.jpg"` in place of `names` to select matching names
+in the pane's folder. A `NOT_FOUND` reply leaves the selection intact.
 
 The selection line uses listing metadata; directories and symlinks contribute
 no known bytes to multi-select totals. Completed notices clear on selection,

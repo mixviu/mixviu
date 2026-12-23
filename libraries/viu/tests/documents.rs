@@ -5,6 +5,226 @@ mod fixture {
 use fixture::{seed, settle};
 use serde_json::json;
 use viu::documents::Documents;
+use viu::widgets::{Intent, Widget, Widgets};
+
+#[derive(Default)]
+struct Keyboard {
+    ctx: egui::Context,
+    widgets: Widgets,
+    docs: Documents,
+}
+
+impl Keyboard {
+    fn frame(&mut self, controls: &[Widget], text: &str) -> Vec<Intent> {
+        self.widgets.set_documents(self.docs.clone());
+        let mut intents = Vec::new();
+        self.ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 720.0),
+                    )),
+                    events: if text.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![egui::Event::Text(text.into())]
+                    },
+                    ..Default::default()
+                },
+                |ui| {
+                    self.widgets.begin_frame();
+                    for widget in controls {
+                        intents.extend(self.widgets.widget(ui, widget, &json!({})));
+                    }
+                    self.widgets.finish_frame().unwrap();
+                },
+            )
+            .drop_without_applying_deltas();
+        intents
+    }
+
+    fn text(&self, key: &str) -> serde_json::Value {
+        self.docs.call("read", key, json!({})).unwrap()["text"].clone()
+    }
+}
+
+fn document(key: &str) -> Widget {
+    Widget::new("editor", "editor", "", json!({"document":key}))
+        .with_properties(json!({"native_document":true}))
+}
+
+fn find() -> Widget {
+    Widget::new(
+        "find",
+        "search-bar",
+        "Find",
+        json!({"pattern":"","replacement":"","case":true,"regex":false,"replace":false}),
+    )
+}
+
+#[test]
+fn document_focus_takes_text_on_open_without_a_click() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    let controls = [document("one")];
+    h.frame(&controls, "");
+    h.frame(&controls, "first");
+    assert_eq!(h.text("one"), "first");
+}
+
+#[test]
+fn document_focus_is_ready_when_a_loading_document_becomes_editable() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    let mut loading = document("one");
+    loading.properties["read_only"] = json!(true);
+    h.frame(&[loading], "");
+    h.frame(&[document("one")], "ready");
+    assert_eq!(h.text("one"), "ready");
+}
+
+#[test]
+fn document_focus_follows_the_selected_tab() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    seed(&h.docs, "two", "/tmp/two.txt", "");
+    h.frame(&[document("one")], "");
+    h.frame(&[document("two")], "");
+    h.frame(&[document("two")], "second");
+    assert_eq!(h.text("two"), "second");
+    assert_eq!(h.text("one"), "");
+}
+
+#[test]
+fn document_focus_leaves_find_in_charge_and_does_not_retry_after_find_hides() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    h.frame(&[find()], "");
+    let controls = [find(), document("one")];
+    h.frame(&controls, "");
+    let events = h.frame(&controls, "needle");
+    assert!(
+        events
+            .iter()
+            .any(|e| e.id == "find" && e.value["pattern"] == "needle")
+    );
+    assert_eq!(h.text("one"), "");
+
+    let controls = [document("one")];
+    h.frame(&controls, "");
+    h.frame(&controls, "");
+    h.frame(&controls, "ignored");
+    assert_eq!(h.text("one"), "");
+}
+
+#[test]
+fn document_focus_leaves_later_frames_to_the_field() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    h.frame(&[document("one")], "");
+    let controls = [find(), document("one")];
+    h.frame(&controls, "");
+    h.frame(&controls, "");
+    let events = h.frame(&controls, "new focus");
+    assert!(
+        events
+            .iter()
+            .any(|e| e.id == "find" && e.value["pattern"] == "new focus")
+    );
+    assert_eq!(h.text("one"), "");
+}
+
+fn dialog(id: &str) -> Widget {
+    Widget::new(
+        id,
+        "dialog-form",
+        "",
+        json!({"open":true,"title":"Name","body":"","instance":1,"field":"","field_fill":true,
+               "choices":[{"id":"ok","label":"OK","default":true,"enabled":true}]}),
+    )
+    .with_properties(json!({"style":"gold"}))
+}
+
+#[test]
+fn document_focus_returns_after_one_dialog_replaces_another() {
+    for replacement_drawn_first in [false, true] {
+        let mut h = Keyboard::default();
+        seed(&h.docs, "one", "/tmp/one.txt", "");
+        h.frame(&[document("one")], "");
+        for _ in 0..3 {
+            h.frame(&[document("one"), dialog("first")], "");
+        }
+        let mut closed = dialog("first");
+        closed.initial["open"] = json!(false);
+        let second = dialog("second");
+        let controls = if replacement_drawn_first {
+            [document("one"), second, closed]
+        } else {
+            [document("one"), closed, second]
+        };
+        for text in ["", "", "name"] {
+            h.frame(&controls, text);
+        }
+        assert_eq!(h.text("one"), "");
+        h.frame(&[document("one")], "");
+        h.frame(&[document("one")], "back");
+        assert_eq!(h.text("one"), "back");
+    }
+}
+
+#[test]
+fn document_focus_reaches_the_tab_shown_when_a_dialog_closes() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    seed(&h.docs, "two", "/tmp/two.txt", "");
+    h.frame(&[document("one")], "");
+    h.frame(&[document("one")], "first");
+    assert_eq!(h.text("one"), "first");
+    let dialog = dialog("ask");
+    for _ in 0..3 {
+        h.frame(&[document("one"), dialog.clone()], "");
+    }
+    // The tab changes behind the open dialog, which keeps the keys.
+    for text in ["", "", "name"] {
+        h.frame(&[document("two"), dialog.clone()], text);
+    }
+    assert_eq!(h.text("two"), "");
+    h.frame(&[document("two")], "");
+    h.frame(&[document("two")], "second");
+    assert_eq!(h.text("two"), "second");
+    assert_eq!(h.text("one"), "first");
+}
+
+#[test]
+fn document_focus_keeps_mail_header_requests_and_read_only_views_respect_them() {
+    for read_only in [false, true] {
+        let mut h = Keyboard::default();
+        seed(&h.docs, "one", "/tmp/one.txt", "");
+        let header = Widget::new(
+            "headers",
+            "header-form",
+            "Mail headers",
+            json!({
+                "enabled":true,"focus_instance":1,
+                "fields":[{"id":"subject","label":"Subject","value":"","visible":true,"actions":[],"focus":true}],
+                "attachments":[],"attachment_label":"Attachments","attach_label":"Attach…","remove_label":"Remove",
+                "chooser":{"open":false,"title":"Attach…","directory":"/"}
+            }),
+        );
+        let mut editor = document("one");
+        editor.properties["read_only"] = json!(read_only);
+        let controls = [header, editor];
+        h.frame(&controls, "");
+        let events = h.frame(&controls, "subject");
+        assert!(
+            events
+                .iter()
+                .any(|e| e.id == "headers" && e.value["subject"] == "subject")
+        );
+        assert_eq!(h.text("one"), "");
+    }
+}
 
 #[test]
 fn large_mirror_stays_out_of_scene_models_and_edits_are_in_process_until_mix_drains() {

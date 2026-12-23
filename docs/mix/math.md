@@ -171,6 +171,26 @@ cos(0)            -> 1
 atan2(1, 1)       -> 0.7853981633974483   (pi/4)
 ```
 
+## Hyperbolic
+
+```
+sinh(x)  cosh(x)  tanh(x)
+asinh(x)                       inverse of sinh
+acosh(x)                       domain is x >= 1, else NaN
+atanh(x)                       domain is [-1, 1]; atanh(1) -> inf, outside -> NaN
+```
+
+```
+sinh(0)           -> 0
+cosh(0)           -> 1
+tanh(1000)        -> 1
+```
+
+`tanh` never leaves [-1, 1], which makes it a soft limiter for audio samples.
+Prefer it to writing `(exp($x) - exp(-$x)) / (exp($x) + exp(-$x))`, which gives
+`NaN` once `exp($x)` overflows.
+`sinh` and `cosh` themselves overflow to infinity beyond about ±710.
+
 ## Constants
 
 ```

@@ -255,7 +255,7 @@ pub struct QueueBudget {
 impl QueueBudget {
     pub fn try_reserve(&self, n: u64) -> bool {
         self.used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |u| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |u| {
                 u.checked_add(n).filter(|&t| t <= MAX_RECOVERY_QUEUE_BYTES)
             })
             .is_ok()
@@ -264,7 +264,7 @@ impl QueueBudget {
     pub fn release(&self, n: u64) {
         let _ = self
             .used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |u| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |u| {
                 Some(u.saturating_sub(n))
             });
     }
@@ -697,7 +697,7 @@ impl ActorRec {
             if on {
                 n.fetch_add(1, Ordering::AcqRel);
             } else {
-                let _ = n.fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+                let _ = n.try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
                     Some(v.saturating_sub(1))
                 });
             }
@@ -1046,7 +1046,7 @@ impl Writer {
                 self.shared
                     .stats
                     .unsynced
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
                         Some(v.saturating_sub(old.unsynced))
                     });
         }
@@ -1177,7 +1177,7 @@ impl Writer {
                 self.shared
                     .stats
                     .unsynced
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
                         Some(v.saturating_sub(f.unsynced))
                     });
         }
@@ -1208,7 +1208,7 @@ impl Writer {
             match f.log.as_ref().map(File::sync_data) {
                 Some(Ok(())) | None => {
                     let n = std::mem::take(&mut f.unsynced);
-                    let _ = self.shared.stats.unsynced.fetch_update(
+                    let _ = self.shared.stats.unsynced.try_update(
                         Ordering::AcqRel,
                         Ordering::Acquire,
                         |v| Some(v.saturating_sub(n)),

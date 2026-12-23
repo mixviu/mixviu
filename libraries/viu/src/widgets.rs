@@ -224,19 +224,23 @@ impl Widget {
         self.properties = properties;
         self
     }
-    fn slider_range(&self) -> Result<std::ops::RangeInclusive<f64>, String> {
+    /// The `min`..=`max` of a slider or number control, 0..=100 by default.
+    fn number_range(&self) -> Result<std::ops::RangeInclusive<f64>, String> {
         let number = |key: &str, fallback| {
             self.properties.get(key).map_or(Ok(fallback), |v| {
-                v.as_f64()
-                    .filter(|n| n.is_finite())
-                    .ok_or_else(|| format!("slider {key} must be finite"))
+                v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                    format!("{} {}: {key} must be a finite number", self.kind, self.id)
+                })
             })
         };
         let min = number("min", 0.0)?;
         let max = number("max", 100.0)?;
         let step = number("step", 0.0)?;
         if min >= max || step < 0.0 || step > max - min {
-            return Err("invalid slider range or step".into());
+            return Err(format!(
+                "{} {}: min must be below max, and step from 0 to max - min",
+                self.kind, self.id
+            ));
         }
         Ok(min..=max)
     }
@@ -678,10 +682,11 @@ impl Widget {
                     .is_some_and(|items| items.iter().any(|i| i["id"] == v && i["enabled"] == true))
             }),
             "checkbox" | "toggle" | "collapse" | "dialog" => value.is_boolean(),
-            "slider" => value.as_f64().is_some_and(|v| {
-                v.is_finite() && self.slider_range().is_ok_and(|range| range.contains(&v))
-            }),
-            "number" | "progress" | "split" => value
+            "slider" | "number" => {
+                let range = self.number_range()?;
+                value.as_f64().is_some_and(|v| range.contains(&v))
+            }
+            "progress" | "split" => value
                 .as_f64()
                 .is_some_and(|v| v.is_finite() && (0.0..=100.0).contains(&v)),
             "radio" | "combo" | "tabs" | "menu" => {
@@ -1163,6 +1168,7 @@ pub struct Widgets {
     media: Option<crate::image_view::Images>,
     editors: crate::editor::Editors,
     documents: crate::documents::Documents,
+    document_focus: crate::documents::Focus,
     canvases: Option<crate::image_view::Images>,
     rasters: Option<crate::raster::Rasters>,
     compositions: BTreeMap<String, crate::composition::Composition>,
@@ -1284,7 +1290,8 @@ impl Widgets {
     /// Call once after drawing an application frame (including individual
     /// `widget` calls). A disappeared target must not latch future replies.
     pub fn finish_frame(&mut self) -> Result<(), String> {
-        self.dialogs.finish_frame();
+        let dialog_open = self.dialogs.finish_frame(&self.document_focus);
+        self.text_input_active |= self.document_focus.finish_frame(dialog_open);
         self.compositions
             .retain(|id, _| self.visible_compositions.contains(id));
         self.terminal_views.finish_frame();
@@ -1345,7 +1352,6 @@ impl Widgets {
     ) {
         let id = &widget.id;
         if widget.kind == "dialog-form" && value["open"] != true {
-            self.dialogs.hide(ui.ctx(), id);
             return;
         }
         if widget.kind == "dialog-form" && widget.properties["style"] != "command-search" {
@@ -1827,13 +1833,20 @@ impl Widgets {
                 } else {
                     None
                 };
-                let response = if value.is_object() {
-                    self.documents.draw(ui, widget, value, selection, events)
+                if value.is_object() {
+                    self.documents.draw(
+                        ui,
+                        widget,
+                        value,
+                        selection,
+                        events,
+                        &mut self.document_focus,
+                    )
                 } else {
-                    self.editors.draw(ui, widget, value, selection, events)
-                };
-                self.text_input_active |= response.has_focus();
-                response
+                    let response = self.editors.draw(ui, widget, value, selection, events);
+                    self.text_input_active |= response.has_focus();
+                    response
+                }
             }
             "editor" if widget.properties["read_only"] == true => {
                 // An immutable native text buffer permits selection/copy but
@@ -2104,7 +2117,9 @@ impl Widgets {
             "slider" | "number" | "split" => {
                 let mut number = value.as_f64().unwrap_or(50.0);
                 let r = if widget.kind == "number" {
-                    ui.add(toolkit::field::ValueField::new(&mut number, 0.0..=100.0))
+                    let range = widget.number_range().expect("validated number bounds");
+                    let step = widget.properties["step"].as_f64().unwrap_or(0.0);
+                    ui.add(toolkit::field::ValueField::new(&mut number, range).step(step))
                         .accessible_name(&widget.label)
                 } else if widget.kind == "split" {
                     let (rect, r) = ui
@@ -2127,7 +2142,7 @@ impl Widgets {
                         .vline(x, rect.y_range(), (3.0, Color32::LIGHT_BLUE));
                     r
                 } else {
-                    let range = widget.slider_range().expect("validated slider bounds");
+                    let range = widget.number_range().expect("validated slider bounds");
                     let percentage = range == (0.0..=100.0);
                     ui.horizontal(|ui| {
                         let mut slider = toolkit::slider::Slider::new(&mut number, range.clone())
@@ -2813,7 +2828,7 @@ mod unit_slider_tests {
     fn unit_slider_admission_matches_its_native_range() {
         let definition = json!({"id":"tint","kind":"slider","label":"Tint","initial":0,"properties":{"min":0,"max":1,"step":0.01}});
         let widget = Widget::decode(&definition).unwrap();
-        assert_eq!(widget.slider_range().unwrap(), 0.0..=1.0);
+        assert_eq!(widget.number_range().unwrap(), 0.0..=1.0);
         for value in [0.0, 0.55, 1.0] {
             assert!(widget.admit(&json!({}), "set", &json!(value)).is_ok());
         }
@@ -2828,6 +2843,33 @@ mod unit_slider_tests {
             let mut bad = definition.clone();
             bad["properties"] = properties;
             assert!(Widget::decode(&bad).is_err());
+        }
+    }
+    #[test]
+    fn number_admission_follows_its_own_bounds() {
+        let definition = |properties| json!({"id":"port","kind":"number","label":"Port","initial":50,"properties":properties});
+        let plain = Widget::decode(&definition(json!({}))).unwrap();
+        assert!(plain.admit(&json!({}), "set", &json!(100)).is_ok());
+        assert!(plain.admit(&json!({}), "set", &json!(101)).is_err());
+        let port = Widget::decode(&definition(json!({"min":1,"max":65535,"step":1}))).unwrap();
+        for value in [1, 8080, 65535] {
+            assert!(port.admit(&json!({}), "set", &json!(value)).is_ok());
+        }
+        for value in [0, 65536] {
+            assert!(port.admit(&json!({}), "set", &json!(value)).is_err());
+        }
+        for (properties, reason) in [
+            (
+                json!({"max":"9"}),
+                "number port: max must be a finite number",
+            ),
+            (
+                json!({"min":60,"max":50}),
+                "number port: min must be below max",
+            ),
+        ] {
+            let error = Widget::decode(&definition(properties)).unwrap_err();
+            assert!(error.contains(reason), "{error}");
         }
     }
 }
