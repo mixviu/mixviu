@@ -123,6 +123,18 @@ try
     if len($chooser) != 1 or not contains($chooser[0].text, "ExecStart=" .. $installer.roots.prefix .. "/bin/dopus --choose-service --service files\n") then
       raise("BUNDLE", "files chooser missing from installed layout")
     end
+    -- A unit that ships but that the session never starts looks like a broken
+    -- app: prefs said "Audio service unavailable" until the target wanted sound@.
+    $session = $repo .. "/share/session/units"
+    $target = split(read_file($session .. "/session@.target"), "\n")
+    for $field in ["Wants=", "Upholds="]
+      $members = split(replace(filter($target, fn($l) = starts_with($l, $field))[0], $field, ""), " ")
+      if not contains($members, "sound@%i.service") then raise("BUNDLE", $field .. " lacks sound@%i.service") end
+      for $member in $members
+        $file = "/" .. replace($member, "@%i.", "@.")
+        if not is_file($session .. $file) and not any($rendered, fn($u) = ends_with($u.path, $file)) then raise("BUNDLE", "session target wants a unit that does not ship: " .. $member) end
+      end
+    end
     for $unit in $rendered
       if contains($unit.text, "@{") then raise("BUNDLE", "unresolved " .. $installer.name .. ": " .. $unit.path) end
       if ends_with($unit.path, "/host.tmpfiles.conf") then

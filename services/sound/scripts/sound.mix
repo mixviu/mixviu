@@ -6,7 +6,8 @@ $audio=require(mix_path("share").."/scenes/lib/audio.mix")
 $runtime=env("PIPEWIRE_RUNTIME_DIR",env("XDG_RUNTIME_DIR",""))
 $node=load_data(mix_path("etc").."/node.conf.mix")
 $binding={instance:$node.node,profile:"default"}
-$values={};$seen=nil;$connected=false;$timer=false
+$values={};$seen=nil;$connected=false
+$watch=nil;$watch_from=0;$unavailable=false;$waiting=false;$delay=5
 $preferred=nil
 fn execute($id,$p)
   $s.check_action($id,$p)
@@ -39,39 +40,86 @@ on sound.execute async
     reply(10,json_encode({ok:false,message:to_string($m)}))
   end
 end
--- Serialized follower owns its records. Timer is a bounded hotplug/reconnect
--- retry, not a second settings writer; every pass reads the current owner.
+-- Serialized follower owns its records. It works on change only: a settings
+-- publication, or a notice from the one PipeWire stream. Notices are hints; the
+-- graph is read again each time, and only while a preferred output is set.
+fn follow()
+  global $preferred
+  if $values["sound.preferred_output"]==nil then $preferred=nil;return true end
+  $snapshot=$audio.snapshot($runtime,false)
+  $follow=$s.preferred_presence($snapshot,$values,$preferred)
+  if len($follow.argv)==0 or $s.run_edge($follow.argv,$runtime,fn($a,$o)=run_argv($a,$o)).ok then $preferred=$follow.next;return true end
+  return false
+end
 fn reconcile()
-  global $values, $seen, $preferred
+  global $values, $seen
   try
     send "settingsd" "settings.get" body={binding:$binding,prefix:"sound"} timeout=3
-    if $rc!=0 or type($reply.values)!="map" then return end
+    if $rc!=0 or type($reply.values)!="map" then return false end
     $values=$reply.values;$seen=$reply
-    $snapshot=$audio.snapshot($runtime,false)
-    $follow=$s.preferred_presence($snapshot,$values,$preferred)
-    if len($follow.argv)==0 or $s.run_edge($follow.argv,$runtime,fn($a,$o)=run_argv($a,$o)).ok then $preferred=$follow.next end
+    return follow()
   catch $m
     eprint("sound: "..to_string($m))
+    return false
   end
+end
+-- Only an I/O failure is worth another try; without pw-dump there never is one.
+fn watch()
+  global $watch, $watch_from, $unavailable
+  if $watch!=nil or $unavailable then return true end
+  try
+    $watch=audio_watch({runtime_dir:$runtime});$watch_from=monotonic()
+    return true
+  catch $m,$error
+    eprint("sound: audio_watch failed: "..to_string($m))
+    $unavailable=$error.code!="AUDIO_WATCH_IO"
+    return $unavailable
+  end
+end
+-- One retry at a time, after a failure only, doubling to five minutes.
+fn retry()
+  global $waiting, $delay
+  if $waiting then return end
+  $waiting=true
+  task_start("sound.retry",json_encode({delay:$delay}))
+  $delay=min($delay*2,300)
+end
+fn start()
+  $read=reconcile()
+  if not watch() or not $read then retry() end
 end
 on bus.connected
   $connected=true
-  reconcile()
-  if not $timer then $timer=true;task_start("sound.retry","{}") end
+  start()
 end
 on bus.disconnected
   $connected=false;$seen=nil;$preferred=nil
 end
 on settingsd.desktop.keys.default.sound
-  if $s.accept($event.headers ?? {},$event.args,$binding,$seen) then reconcile() end
+  if $s.accept($event.headers ?? {},$event.args,$binding,$seen) and not reconcile() then retry() end
+end
+on audio.changed
+  if len(keys($event.headers ?? {}))!=0 or $event.args.watch!=$watch then return end
+  if $event.args.closed!=nil then
+    try
+      audio_unwatch($watch)
+    catch $m
+    end
+    if monotonic()-$watch_from>=$delay then $delay=5 end
+    $watch=nil
+    retry()
+    return
+  end
+  $delay=5
+  if $connected and not follow() then retry() end
 end
 on sound.retry async
   if len(keys($event.headers ?? {}))!=0 then return end
-  sleep(5)
+  sleep($event.args.delay)
 end
 on sound.retry
   if len(keys($event.headers ?? {}))!=0 then return end
-  if $connected then reconcile() end
-  task_start("sound.retry","{}")
+  $waiting=false
+  if $connected then start() end
 end
 subscribe("settingsd.desktop.keys.default.sound")
