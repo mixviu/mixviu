@@ -129,6 +129,7 @@ fn a_bash_assignment_before_a_command_suggests_the_sigil() {
         ("'a b'", "a b"),
         ("\"a b\"", "a b"),
         ("$(echo a b)", "a b"),
+        ("$(echo hi | tr i o)", "ho"),
         ("", ""),
     ] {
         // A command first: a line that opens with a quoted assignment is
@@ -162,6 +163,7 @@ fn bash_case_and_tests_name_the_mix_form_in_a_file_too() {
         ),
         ("[[ -z \"a\" ]] && print(1)", "a bash test?"),
         ("if [ -n \"a\" ] then print(1) end", "a bash test?"),
+        ("if [  -n \"a\" ] then print(1) end", "a bash test?"),
     ] {
         std::fs::write(&path, source).unwrap();
         for args in [vec!["-c", source], vec![path.to_str().unwrap()]] {

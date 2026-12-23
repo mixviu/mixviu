@@ -2736,7 +2736,14 @@ impl Parser {
             let close = rest.iter().position(|c| *c == ']');
             open > 0 && at(open - 1) == '[' && close.is_some_and(|n| at(open + n + 1) == ']')
         };
-        let option = || at(open + 2) == '-' && at(open + 3).is_alphabetic() && at(open + 4) == ' ';
+        let option = || {
+            let rest = self.source.get(open + 1..).unwrap_or_default();
+            let word = rest
+                .iter()
+                .position(|c| !c.is_whitespace())
+                .unwrap_or(rest.len());
+            matches!(&rest[word..], ['-', op, ' ', ..] if op.is_alphabetic())
+        };
         at(open + 1) == ' ' && (option() || double())
     }
 

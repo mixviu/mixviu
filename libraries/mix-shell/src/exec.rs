@@ -748,6 +748,9 @@ fn bare_assignment(piece: &str) -> Option<String> {
             && !value[1..value.len() - 1].contains([q, '$', '`', '\\'])
     };
     let plain = |c: char| c.is_alphanumeric() || "_-./:,+@%~".contains(c);
+    // Mix expands `~` and `~/…` as bash does, but not `~user` or `a:~/b`.
+    let other_home = value.contains(":~")
+        || value.starts_with('~') && value != "~" && !value.starts_with("~/");
     let value = if quoted('"')
         || quoted('\'')
         || digits && (value.len() == 1 || !value.starts_with('0'))
@@ -758,7 +761,7 @@ fn bare_assignment(piece: &str) -> Option<String> {
         value.to_string()
     } else if value == "$?" {
         "$rc".to_string()
-    } else if value.chars().all(plain) {
+    } else if value.chars().all(plain) && !other_home {
         format!("\"{value}\"")
     } else {
         "…".to_string()
@@ -2527,6 +2530,9 @@ mod refusal_tests {
             ("x=", "$x = \"\""),
             // Mix would read these another way, or not at all.
             ("m=0755", "$m = \"0755\""),
+            ("d=~", "$d = \"~\""),
+            ("d=~sam/src", "$d = …"),
+            ("p=/bin:~/bin", "$p = …"),
             ("s=\"hi $x\"", "$s = …"),
             ("n=$((1 + 2))", "$n = …"),
             ("v=${1:-x}", "$v = …"),
