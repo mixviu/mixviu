@@ -174,7 +174,7 @@ for $source in $nodes
           if to_string($pair_error) == "T11 p99 exceeded twice the observe baseline" and $attempt < 3 then
             $attempt = $attempt + 1
           else
-            raise("RING", to_string($pair_error) .. (if $attempt > 1 then " (after " .. to_string($attempt) .. " attempts: " .. json_encode($t11_errors) .. ")" else "" end))
+            raise("RING", if $attempt > 1 then "after " .. to_string($attempt) .. " attempts: " .. json_encode($t11_errors) else to_string($pair_error) end)
           end
         end
       end
@@ -197,8 +197,11 @@ for $node in $nodes
   -- registrations are reported, not failed: the ring cannot create a citizen.
   -- Agent jobs on any node and, on a desk session, mounted scenes and
   -- per-window clients come and go with use; they are reported but never fail
-  -- it. Only generated instance names count as transient: agentd's
-  -- agent-job-<uuid prefix> and the 20+ character random client ids. A name
+  -- it. Transient means agentd's agent-job-<uuid prefix> on any node and, on
+  -- desk-session nodes only, the 20+ character random client ids and scene-*
+  -- names. Scene names are semantic, not generated: they count because viu
+  -- registers a scene only while it is mounted, and the ring has no path that
+  -- unmounts one, so a lost scene is desk use, not the ring's doing. A name
   -- registered more times after the run than before fails it (a second process
   -- claiming one identity); a node's standing multi-instance names do not.
   $now = citizens($node)
