@@ -36,10 +36,11 @@ end
 --   test-headless-input (in all, test and delta): the ignored input tests of
 --     viud's headless backend, which hold the rules for agents on a desktop
 --     (human input wins, Stop, the lock screen, unapproved apps).
---     Measured cost: 1.2 minutes on cbc3 with warm builds, 2.9 when it had to build. Owner: the primary session; a red here is fixed
---     or skipped with a date the same day. Expires 21 January 2027, or when the
---     fast gate moves to GitHub if sooner: unless renewed on evidence it then
---     leaves delta and stays in all.
+--     Measured cost: 1.2 minutes on cbc3 with warm builds, 2.9 when it had
+--     to build. Owner: the primary session; a red here is fixed, or skipped
+--     with a date, the same day. Expires 21 January 2027, or when the fast gate
+--     moves to GitHub if sooner: unless renewed on evidence it then leaves
+--     delta and stays in all.
 --   release-mix (not in all): release build of mix, refused if it links the test hooks.
 --   stage-install [--dir DIR] (not in all): copy the built debug engine and
 --   service binaries, by name, into DIR/bin (default target/stage-install,
