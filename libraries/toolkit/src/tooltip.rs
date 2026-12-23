@@ -43,8 +43,8 @@ use std::{sync::Arc, time::Duration};
 
 use design::tooltip as tokens;
 use egui::{
-    Color32, Context, FontFamily, FontId, Galley, Id, LayerId, Order, Painter, Rect, Response,
-    Stroke, StrokeKind, TextFormat, Vec2, pos2, text::LayoutJob, vec2,
+    Color32, Context, FontFamily, FontId, Galley, Id, LayerId, Order, Painter, Pos2, Rect,
+    Response, Stroke, StrokeKind, TextFormat, Vec2, pos2, text::LayoutJob, vec2,
 };
 
 /// A tooltip's dwell state. One instance serves neighbouring controls.
@@ -55,7 +55,13 @@ pub struct Dwell {
     shown: bool,
     closed: Option<f64>,
     dismissed: bool,
+    pointer: Option<Pos2>,
+    moved: f64,
 }
+
+/// A pointer that has not moved for this long is at rest. It allows for a
+/// hover that is noticed a few frames after the move that caused it.
+const REST: f64 = 0.1;
 
 #[derive(Debug, PartialEq)]
 pub enum Visibility {
@@ -67,12 +73,30 @@ pub enum Visibility {
 // Adapted from craft-libs crates/ui-contract/src/contract/tooltip.rs @60f7753d93f0093503759d4dd3900073106fa601
 // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
 impl Dwell {
-    pub fn pass(&mut self, now: f64, subject: Option<Id>, pressed: bool) -> Visibility {
+    /// `pointer` is where the pointer is, or `None` when there is none or the
+    /// caller does not know.
+    pub fn pass(
+        &mut self,
+        now: f64,
+        subject: Option<Id>,
+        pressed: bool,
+        pointer: Option<Pos2>,
+    ) -> Visibility {
+        if self.pointer != pointer {
+            self.pointer = pointer;
+            self.moved = now;
+        }
         if self.subject != subject {
             self.subject = subject;
             self.since = now;
             self.dismissed = false;
             self.close(now);
+            // The subject went from under a pointer at rest: the content
+            // scrolled. What comes next waits the whole delay, or every row
+            // that passes would show its tip over the list being read.
+            if pointer.is_some() && now - self.moved > REST {
+                self.closed = None;
+            }
         }
         self.dismissed |= subject.is_some() && pressed;
         if subject.is_none() || self.dismissed {
@@ -304,7 +328,9 @@ pub fn attach_lines(
                 state.pointer_anchor = None;
             }
             state.frame = Some(frame);
-            let visibility = state.dwell.pass(now, Some(response.id), pressed || down);
+            let visibility = state
+                .dwell
+                .pass(now, Some(response.id), pressed || down, pointer);
             let anchor = if at_pointer && visibility == Visibility::Visible {
                 *state.pointer_anchor.get_or_insert_with(|| {
                     pointer.map_or(response.rect, |pos| {
@@ -318,7 +344,7 @@ pub fn attach_lines(
             Some((visibility, anchor))
         } else {
             if state.dwell.subject == Some(response.id) {
-                state.dwell.pass(now, None, false);
+                state.dwell.pass(now, None, false, pointer);
                 // The subject left cleanly. Keep its timed grace through blank
                 // frames; the frame fence is only for a subject that disappeared.
                 state.frame = None;
@@ -452,23 +478,65 @@ mod tests {
         let mut dwell = Dwell::default();
         let a = Some(Id::unique("a"));
         let b = Some(Id::unique("b"));
+        let at = |x: f32| Some(pos2(x, 0.0));
         assert_eq!(
-            dwell.pass(0.0, a, false),
+            dwell.pass(0.0, a, false, at(0.0)),
             Visibility::Waiting(Duration::from_millis(600))
         );
         assert!(matches!(
-            dwell.pass(0.599, a, false),
+            dwell.pass(0.599, a, false, at(0.0)),
             Visibility::Waiting(_)
         ));
-        assert_eq!(dwell.pass(0.600, a, false), Visibility::Visible);
-        assert_eq!(dwell.pass(0.700, None, false), Visibility::Hidden);
-        assert_eq!(dwell.pass(0.999, b, false), Visibility::Visible);
-        assert_eq!(dwell.pass(1.000, b, true), Visibility::Hidden);
-        assert_eq!(dwell.pass(1.300, b, false), Visibility::Hidden);
+        assert_eq!(dwell.pass(0.600, a, false, at(0.0)), Visibility::Visible);
+        assert_eq!(dwell.pass(0.700, None, false, at(1.0)), Visibility::Hidden);
+        assert_eq!(dwell.pass(0.999, b, false, at(2.0)), Visibility::Visible);
+        assert_eq!(dwell.pass(1.000, b, true, at(2.0)), Visibility::Hidden);
+        assert_eq!(dwell.pass(1.300, b, false, at(2.0)), Visibility::Hidden);
         assert!(matches!(
-            dwell.pass(1.301, a, false),
+            dwell.pass(1.301, a, false, at(3.0)),
             Visibility::Waiting(_)
         ));
+    }
+
+    /// A dwell whose tip for `a` has shown under a pointer at `at`.
+    fn shown(a: Option<Id>, at: Option<Pos2>) -> Dwell {
+        let mut dwell = Dwell::default();
+        dwell.pass(0.0, a, false, at);
+        assert_eq!(dwell.pass(0.6, a, false, at), Visibility::Visible);
+        dwell
+    }
+
+    #[test]
+    fn a_row_that_scrolls_under_a_resting_pointer_waits_the_whole_delay() {
+        let [a, b, c] = ["a", "b", "c"].map(|id| Some(Id::unique(id)));
+        let at = Some(pos2(5.0, 5.0));
+        let whole = Visibility::Waiting(Duration::from_millis(600));
+        // The next row directly, then another; the last one to stay shows.
+        let mut dwell = shown(a, at);
+        assert_eq!(dwell.pass(1.0, b, false, at), whole);
+        assert_eq!(dwell.pass(1.1, c, false, at), whole);
+        assert_eq!(dwell.pass(1.75, c, false, at), Visibility::Visible);
+        // The gap between two rows comes first.
+        let mut dwell = shown(a, at);
+        assert_eq!(dwell.pass(1.0, None, false, at), Visibility::Hidden);
+        assert_eq!(dwell.pass(1.05, b, false, at), whole);
+    }
+
+    #[test]
+    fn a_pointer_that_moves_between_neighbours_still_hands_over_at_once() {
+        let [a, b] = ["a", "b"].map(|id| Some(Id::unique(id)));
+        let at = |x: f32| Some(pos2(x, 0.0));
+        // The old control leaves and the new one arrives in one frame.
+        let mut dwell = shown(a, at(0.0));
+        assert_eq!(dwell.pass(1.0, None, false, at(9.0)), Visibility::Hidden);
+        assert_eq!(dwell.pass(1.0, b, false, at(9.0)), Visibility::Visible);
+        // The hover is noticed a frame after the move.
+        let mut dwell = shown(a, at(0.0));
+        assert_eq!(dwell.pass(1.0, a, false, at(9.0)), Visibility::Visible);
+        assert_eq!(dwell.pass(1.02, b, false, at(9.0)), Visibility::Visible);
+        // Keyboard focus moves with no pointer in the window.
+        let mut dwell = shown(a, None);
+        assert_eq!(dwell.pass(1.0, b, false, None), Visibility::Visible);
     }
 
     #[test]

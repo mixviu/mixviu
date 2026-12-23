@@ -194,11 +194,18 @@ pub enum Outcome {
 }
 
 impl Hover {
-    pub fn pass(&mut self, now: f64, candidate: Option<Candidate>, pressed: bool) -> Outcome {
+    /// `pointer` as for [`Dwell::pass`].
+    pub fn pass(
+        &mut self,
+        now: f64,
+        candidate: Option<Candidate>,
+        pressed: bool,
+        pointer: Option<egui::Pos2>,
+    ) -> Outcome {
         let subject = candidate
             .as_ref()
             .map(|candidate| Id::unique(&candidate.key));
-        match (self.dwell.pass(now, subject, pressed), candidate) {
+        match (self.dwell.pass(now, subject, pressed, pointer), candidate) {
             (Visibility::Visible, Some(candidate)) => {
                 let at = TipAt {
                     tip: candidate.tip,
