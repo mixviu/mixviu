@@ -29,9 +29,10 @@ fn refuse<T>(offset: usize, problem: impl Into<String>, hint: &'static str) -> R
 fn syntax_hint(c: char) -> Option<&'static str> {
     Some(match c {
         '|' => "quote it to pass it as text; to connect commands, use run_pipeline()",
-        '&' | ';' => {
-            "quote it to pass it as text; to run several commands, call run_argv() for each"
+        '&' => {
+            "quote it to pass it as text; to run several commands, call run_argv() for each; to run one in the background, use spawn()"
         }
+        ';' => "quote it to pass it as text; to run several commands, call run_argv() for each",
         '<' | '>' => {
             "quote it to pass it as text; to redirect, use the stdin and stdout options of run_argv()"
         }
@@ -219,6 +220,19 @@ mod tests {
         ("日本 'é 🚀' a\u{a0}b", &["日本", "é 🚀", "a\u{a0}b"]),
     ];
 
+    /// First words with an `=` that set no variable. `sh` runs them.
+    const NOT_ASSIGNMENTS: &[(&str, &[&str])] = &[
+        ("'A'=b", &["A=b"]),
+        ("A\\B=c", &["AB=c"]),
+        ("A''=b", &["A=b"]),
+        ("''A=b", &["A=b"]),
+        ("--a=b", &["--a=b"]),
+        ("1a=b", &["1a=b"]),
+        ("=b", &["=b"]),
+        ("a.b=c", &["a.b=c"]),
+        ("'FOO=1' make", &["FOO=1", "make"]),
+    ];
+
     #[test]
     fn accepted_lines_give_their_words() {
         for (line, expected) in ACCEPTED {
@@ -228,12 +242,30 @@ mod tests {
             assert_eq!(words(blank), Vec::<String>::new(), "{blank:?}");
         }
         assert_eq!(words("\n a b \n\n"), ["a", "b"]);
-        // Only a bare name before the `=` of the first word sets a variable.
-        for line in [
-            "'A'=b", "A\\B=c", "A''=b", "--a=b", "1a=b", "=b", "a.b=c", "x A=b",
-        ] {
-            assert!(split(line).is_ok(), "{line:?}");
+        assert_eq!(words("x A=b"), ["x", "A=b"]);
+        for (line, expected) in NOT_ASSIGNMENTS {
+            assert_eq!(words(line), *expected, "{line:?}");
         }
+    }
+
+    /// As a command, `sh` looks for a program of that name and finds none
+    /// (127). Had it set a variable, it would succeed.
+    #[test]
+    fn sh_agrees_which_first_words_set_a_variable() {
+        let status = |line: &str| {
+            std::process::Command::new("sh")
+                // The space keeps sh from reading `--a=b` as an option.
+                .args(["-c", &format!(" {line}")])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("spawn sh")
+                .code()
+        };
+        for (line, _) in NOT_ASSIGNMENTS {
+            assert_eq!(status(line), Some(127), "{line:?}");
+        }
+        assert_eq!(status("A=b"), Some(0));
+        assert!(split("A=b").is_err());
     }
 
     /// The same lines through a real shell, as arguments.
@@ -275,7 +307,7 @@ mod tests {
         let line = hostile.map(shell_quote).join(" ");
         assert_eq!(words(&line), hostile);
         // Every pair of characters from the set that matters to the splitter.
-        let set = "a '\"\\$`|&;<>()*?[~#\n\té";
+        let set = "a='\"\\$`|&;<>()*?[~# \n\té";
         for a in set.chars() {
             for b in set.chars() {
                 let word = format!("{a}{b}");

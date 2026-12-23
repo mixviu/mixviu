@@ -1667,7 +1667,7 @@ end
 ```
 ```text
 5
-quote it to pass it as text; to run several commands, call run_argv() for each
+quote it to pass it as text; to run several commands, call run_argv() for each; to run one in the background, use spawn()
 ```
 
 Braces and `!` are plain text, as they are in the arguments of a POSIX `sh`
