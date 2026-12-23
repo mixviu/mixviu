@@ -158,8 +158,8 @@ fn wire_boxes_notice($id)
   $reason=($wire_data[$id] ?? {}).boxes_error
   -- One that is turned off is not going to connect.
   if $reason==nil or (wire_entry($id) ?? {}).enabled==false then return "" end
-  -- Connecting brings the list.
-  if $wire_sessions[$id]==nil then return " — The folder list may be out of date until the account connects" end
+  -- Connecting brings the list. After one that failed, only Refresh tries again.
+  if $wire_sessions[$id]==nil then return if ($wire_views[$id] ?? {}).state=="failed" then " — The folder list may be out of date. Refresh to connect again" else " — The folder list may be out of date until the account connects" end end
   return " — The folder list may be out of date. Refresh to load it again ("..$reason..")"
 end
 -- Drop an unfinished "select everything" (selection.mix).
@@ -184,6 +184,15 @@ fn wire_leave_mailbox($id,$gone)
   $inbox=filter($boxes,fn($b)=$b.role=="inbox" and $b.id!=$gone)[0]
   if $inbox!=nil then wire_start("email.list",{account:$id,mailbox:$inbox.id},nil,"list") end
   return true
+end
+-- Another program can delete a folder too: the new folder list then lacks the one on
+-- screen, or the one kept for an account that is not. `$before` is the old list.
+fn wire_leave_missing($id,$before)
+  global $status
+  $shown=if $id==$active then $box else $wire_data[$id].box ?? "" end
+  if $shown=="" or any($wire_data[$id].boxes,fn($b)=$b.id==$shown) then return end
+  $was=filter($before,fn($b)=$b.id==$shown)[0]
+  if wire_leave_mailbox($id,$shown) then $status=(if $was!=nil then "The folder "..$was.name else "That folder" end).." is no longer on the server" end
 end
 -- A live-update catch-up waits for two requests. One that is refused, or not
 -- needed, counts as finished at once.
@@ -337,11 +346,13 @@ fn wire_apply_completed($d)
   if $answer.rc==0 and $job.purpose!="settings" then
     $wire_data[$job.account]=$wire_data[$job.account] ?? {}
     if $answer.body.mailboxes!=nil and wire_boxes_arrived($job) then
-      $wire_data[$job.account].boxes=$answer.body.mailboxes
+      $before=$wire_data[$job.account].boxes ?? [];$wire_data[$job.account].boxes=$answer.body.mailboxes
       if $job.account==$active then $boxes=$answer.body.mailboxes end
       $view=$wire_views[$job.account] ?? {};$view.unread=0
       for $mailbox_count in $answer.body.mailboxes $view.unread=$view.unread+$mailbox_count.unreadEmails end
       $wire_views[$job.account]=$view
+      -- Connecting the account on screen chooses what to open further down.
+      if $job.command!="email.account.connect" or $job.account!=$active then wire_leave_missing($job.account,$before) end
     end
     for $kind in ["calendars","books"]
       if $answer.body[$kind]!=nil then
