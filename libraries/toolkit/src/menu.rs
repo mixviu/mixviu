@@ -2460,9 +2460,11 @@ fn return_keyboard(ctx: &Context, st: &mut State, search: Id) {
     if st.opener.is_none() {
         return;
     }
-    if ctx.input(|i| {
-        i.pointer.any_pressed() || i.pointer.any_released() || i.pointer.any_down()
-    }) {
+    // A held button wakes egui itself when it is released.
+    if ctx.input(|i| i.pointer.any_down()) {
+        return;
+    }
+    if ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
         ctx.request_repaint();
         return;
     }

@@ -433,7 +433,11 @@ fn closed_menus_give_the_keyboard_back() {
             click(&mut h, first);
             h.event(Event::Text("a".into()));
             h.run_steps(2);
-            assert_eq!(h.state()[0], "a", "{title} {way}: the field has the keyboard");
+            assert_eq!(
+                h.state()[0],
+                "a",
+                "{title} {way}: the field has the keyboard"
+            );
             let at = h.get_by_label(title).rect().center();
             click(&mut h, at);
             assert!(menu::is_open(&h.ctx), "{title} {way}");
