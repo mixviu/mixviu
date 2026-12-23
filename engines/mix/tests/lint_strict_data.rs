@@ -197,6 +197,11 @@ fn a_broken_script_that_holds_a_scene_is_not_passed_as_one() {
             "comment.mix",
             format!("---\n--note: writes a scene\n---\n$page = \"\n{scene}print(len())\n"),
         ),
+        // Nor is one in the text a statement prints.
+        (
+            "statement.mix",
+            format!("---\nprint(\"note: writing\")\n---\n$page = \"\n{scene}print(len())\n"),
+        ),
         // Two dashed lines with nothing between them are not front matter.
         (
             "bare.mix",

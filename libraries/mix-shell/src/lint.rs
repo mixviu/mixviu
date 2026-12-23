@@ -703,10 +703,10 @@ fn strict_data_fallback(
 /// The front matter is what tells a scene from a script that holds one in a
 /// string. This repeats the line rules of `libraries/scene/src/envelope.rs`,
 /// which this crate does not link: each line is empty or a `key: value`
-/// header, with no space before or inside the key. No Mix statement has that
-/// form, so a script is linted as a script even when it does not lex. The one
-/// thing that can is a comment such as `--note: x`, so a key does not start
-/// with `--` here, though the scene parser would take it.
+/// header, with no space before or inside the key. It is stricter about the
+/// key, so that a script is linted as a script even when it does not lex: only
+/// letters, digits, `_`, `-` and `.`, which `print("note: x")` does not have,
+/// and no `--` at the start, which is a comment.
 fn amp_strict_data(source: &str) -> Option<String> {
     let mut lines = source.strip_prefix("---\n")?.lines();
     let mut headers = 0;
@@ -720,7 +720,8 @@ fn amp_strict_data(source: &str) -> Option<String> {
         }
         let (key, _) = line.split_once(": ")?;
         let key = key.trim_end();
-        if key.is_empty() || key.contains(char::is_whitespace) || key.starts_with("--") {
+        let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+        if key.is_empty() || key.starts_with("--") || !key.chars().all(plain) {
             return None;
         }
         headers += 1;
