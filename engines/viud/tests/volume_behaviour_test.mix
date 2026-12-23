@@ -454,6 +454,13 @@ try
   external("sinks", "output_1", {mute: true})
   $m = wait_model("another change, the socket still empty", "out.level_text", "Muted")
   check($m.has_note and $m.inputs[0].sub == "Not plugged in · chosen", "the note stays while the socket is empty")
+  write_file($tmp .. "/pipewire/down", "")
+  append_file($tmp .. "/pipewire/events", "Event 'change' on server\n")
+  wait_model("audio gone for a moment", "status", "Audio service unavailable")
+  remove($tmp .. "/pipewire/down")
+  append_file($tmp .. "/pipewire/events", "Event 'change' on server\n")
+  $m = wait_model("audio back", "status", "Output 1")
+  check($m.has_note and $m.inputs[0].sub == "Not plugged in · chosen", "a failed read leaves the note alone")
   external("sources", "input_1", {plugged: true})
   wait_model("the note gone with the microphone in", "note", "")
 
