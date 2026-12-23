@@ -212,14 +212,15 @@ fn a_broken_script_that_holds_a_scene_is_not_passed_as_one() {
     }
 }
 
-/// Header values and the prose before the fence are not Mix, so an odd quote,
-/// an empty value or another fence there does not stop a scene being read.
+/// Guards against reading too few files as scenes. Any key the scene parser
+/// takes will do, and header values and the prose before the fence are not
+/// Mix, so an odd quote, an empty value or another fence there is fine.
 #[test]
 fn a_scene_may_hold_quotes_and_backticks_outside_its_fence() {
     let dir = TempDir::new();
     let path = dir.write(
         "notes.scene.mix",
-        "---\nscene: 1\n\nname: today's\ntitle: say \"hi\nnote: \n---\nPorts (`on_click`) name the handlers.\n\n```mixed\nnot the scene\n```\n\n```mix\nroot: {}\n```\n\"\n",
+        "---\nscene: 1\n\nname: today's\ntitle: say \"hi\nnote: \n_id: 7\n404: x\nspaced : x\n---\nPorts (`on_click`) name the handlers.\n\n```mixed\nnot the scene\n```\n\n```mix\nroot: {}\n```\n\"\n",
     );
     let out = lint(&path);
     let stdout = String::from_utf8_lossy(&out.stdout);

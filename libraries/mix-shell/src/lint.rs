@@ -701,26 +701,26 @@ fn strict_data_fallback(
 /// fence; only the map is Mix strict data, so lint validates that alone.
 ///
 /// The front matter is what tells a scene from a script that holds one in a
-/// string. Each line is a `key: value` header, as `libraries/scene` requires,
-/// and no Mix statement or `--` comment has that form. So a script is linted
-/// as a script even when it does not lex.
+/// string. This repeats the line rules of `libraries/scene/src/envelope.rs`,
+/// which this crate does not link: each line is empty or a `key: value`
+/// header, with no space before or inside the key. No Mix statement has that
+/// form, so a script is linted as a script even when it does not lex. The one
+/// thing that can is a comment such as `--note: x`, so a key does not start
+/// with `--` here, though the scene parser would take it.
 fn amp_strict_data(source: &str) -> Option<String> {
-    let mut lines = source.trim_start().lines();
-    if lines.next()?.trim_end() != "---" {
-        return None;
-    }
+    let mut lines = source.strip_prefix("---\n")?.lines();
     let mut headers = 0;
     loop {
         let line = lines.next()?;
-        if line.trim_end() == "---" {
+        if line == "---" {
             break;
         }
         if line.is_empty() {
             continue;
         }
         let (key, _) = line.split_once(": ")?;
-        if !key.starts_with(|c: char| c.is_ascii_alphabetic()) || key.contains(char::is_whitespace)
-        {
+        let key = key.trim_end();
+        if key.is_empty() || key.contains(char::is_whitespace) || key.starts_with("--") {
             return None;
         }
         headers += 1;
