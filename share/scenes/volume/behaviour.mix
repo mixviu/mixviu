@@ -253,8 +253,9 @@ on vol_stream_mute async
 end
 
 -- A device row: make it the default. Rows are matched against the last
--- snapshot by index, so only a listed device can be chosen. This is also how
--- a missing default is repaired, so it needs no default to be set.
+-- snapshot by index, so only a listed device can be chosen. No default needs
+-- to be set: this is how one is chosen. The session manager keeps the choice of
+-- a device with nothing plugged in, and uses it once there is.
 fn pick_default($event, $prefix, $list_key, $command)
   if not writable("pick") then $r.respond(republish()); return end
   $id = $r.item_id($event)

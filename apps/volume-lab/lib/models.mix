@@ -760,7 +760,7 @@ fn vol_stream($streams, $selected)
 end
 
 -- The volume popup's write guard, one answer per kind of write, so a missing
--- default input never locks the output and the lists can always repair it:
+-- default input never locks the output, and a default can still be chosen:
 --   out, in   level and mute: only the default device that the raw read (see
 --             audio.from_devices) names and lists;
 --   stream    a listed stream; pick: a listed device row.

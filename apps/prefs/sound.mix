@@ -51,7 +51,8 @@ fn fragment_request($s,$command,$body)
   $parts=split($command,"_");$kind=$parts[1];$op=$parts[2]
   if not $m.vol_writes_allowed($snap,$kind) then
     $name=if $kind=="in" then "input" else "output" end
-    raise("UNAVAILABLE","No default "..$name..": pick one in the "..$name.." list")
+    $listed=len((if $kind=="in" then $snap.sources else $snap.sinks end) ?? [])>0
+    raise("UNAVAILABLE","No default "..$name..(if $listed then ": pick one in the "..$name.." list" else ": connect an "..$name.." device" end))
   end
   $d=if $kind=="out" then $m.vol_default($snap.sinks) elif $kind=="in" then $m.vol_default($snap.sources) else $m.vol_stream_target($snap,$s.sound_selected ?? nil) end
   if $d==nil then raise("UNAVAILABLE","Audio target disappeared") end

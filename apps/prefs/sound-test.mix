@@ -33,6 +33,9 @@ check($sound.fragment_request($lone,"vol_input_pick",{item:{id:"source_3"}}).par
 $why=""
 try $sound.fragment_request($lone,"vol_in_mute",{}) catch $m $why=$m end
 check(contains($why,"No default input: pick one in the input list"),"no default input: the refusal says what to do: "..$why)
+$lone.sound.sources=[];$why=""
+try $sound.fragment_request($lone,"vol_in_mute",{}) catch $m $why=$m end
+check(contains($why,"No default input: connect an input device"),"nothing listed: the refusal does not point at an empty list: "..$why)
 $s.sound_selected=$sound.fragment_request($s,"vol_stream_pick",{item:{id:"si_13"}}).selected
 check($sound.volume_model($s).stream.name=="Player","selected stream model")
 check($sound.fragment_request($s,"vol_stream_set",{item:{pct:30}}).params.stream==13,"bar targets selected stream")
