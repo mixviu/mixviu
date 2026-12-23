@@ -48,7 +48,6 @@ fn capture_is_bounded_filtered_and_survives_a_host_restart() {
     assert_eq!(value.as_object().unwrap().len(), 64);
     assert_eq!(value["multi"].as_array().unwrap().len(), 8);
     assert!(value.get("app10").is_none());
-    assert_eq!(value["app11"][0]["title"], "window11");
     assert_eq!(value["app11"][0]["workspace"], 1);
     assert_eq!(value["app11"][0]["float_geometry"]["w"], 80);
     assert_eq!(value["app11"][0]["float_geometry"]["h"], 60);
@@ -88,7 +87,7 @@ fn capture_is_bounded_filtered_and_survives_a_host_restart() {
         vec![&h.wire.inner.space, &h.wire.inner.other_space],
         &[],
     );
-    assert_eq!(final_state["multi"][0]["title"], "final title");
+    assert!(!final_state.to_string().contains("title"));
     assert_eq!(final_state["multi"][0]["workspace"], 3);
     assert_eq!(final_state["multi"][0]["keep_above"], true);
     assert_eq!(final_state["multi"][0]["all_workspaces"], true);

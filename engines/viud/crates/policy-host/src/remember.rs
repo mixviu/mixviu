@@ -23,6 +23,7 @@ pub fn capture(lp: &Loop) -> Value {
 
 /// Every ordinary window with an application name, whoever may drive it. The agent
 /// seat is offered per application, so it says nothing about who opened a window.
+/// Titles are left out: nothing reads them back, and one can hold a path or a command.
 pub fn capture_windows(
     comp: &world::comp::CompState,
     spaces: Vec<&protocols::space::state::SpaceState>,
@@ -96,7 +97,7 @@ pub fn capture_windows(
                 world::comp::Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
             }
         };
-        rows.push(json!({"keep_above":record.keep_above(),"all_workspaces":record.all_workspaces(),"app_id":app_id,"title":record.title(),"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
+        rows.push(json!({"keep_above":record.keep_above(),"all_workspaces":record.all_workspaces(),"app_id":app_id,"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
     }
     Value::Object(apps)
 }
