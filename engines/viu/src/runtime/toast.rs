@@ -241,16 +241,25 @@ fn notes_geometry(
     Some((width, margin))
 }
 
-/// The panel on the right edge, while it shows a page other than Notes. A popup placed
-/// at a point of its own is not on the edge.
-fn other_page(state: &State, output: &str) -> Option<edges::PanelSnapshot> {
+/// The panel on the right edge. A popup placed at a point of its own is not on
+/// the edge.
+fn right_panel(state: &State, output: &str) -> Option<edges::PanelSnapshot> {
     let snap = state
         .panels
         .get(&(output.into(), "right".into()))?
         .snapshot();
-    if !snap.mapped || state.panel_anchor(output, "right").is_some() {
-        return None;
-    }
+    (snap.mapped && state.panel_anchor(output, "right").is_none()).then_some(snap)
+}
+
+/// Whether that panel is part way, on any page: a card keeps up with it, and
+/// must not stop where a change of page finds it.
+fn right_moving(state: &State, output: &str) -> bool {
+    right_panel(state, output).is_some_and(|snap| snap.visible_fraction != snap.target_fraction)
+}
+
+/// That panel, while it shows a page other than Notes.
+fn other_page(state: &State, output: &str) -> Option<edges::PanelSnapshot> {
+    let snap = right_panel(state, output)?;
     let (_, content) = state.content(output, "right")?;
     (mount::page_id(&content.tree) != "scene-notes").then_some(snap)
 }
@@ -267,13 +276,13 @@ fn beside_page(state: &State, output: &str, width: u32, resting: i32) -> Option<
     snap.visible_fraction = 1.0;
     let panel = state.panel_layout(output, edges::Edge::Right, &snap, true);
     let beside = panel.margin.1 as f32 + snap.thickness_px + MARGIN as f32;
-    let screen = state.output_geometry(output)?.width();
-    let room = |right: f32| screen - right - MARGIN as f32;
-    if room(beside) < MIN_BESIDE {
+    // One width for the whole ride, so that the text wraps once.
+    let room = state.output_geometry(output)?.width() - beside - MARGIN as f32;
+    if room < MIN_BESIDE {
         return None;
     }
     let right = resting as f32 + open * (beside - resting as f32);
-    Some((width.min(room(right).floor() as u32), right.round() as i32))
+    Some((width.min(room.floor() as u32), right.round() as i32))
 }
 
 fn content(state: &State, output: &str) -> Option<Card> {
@@ -460,9 +469,7 @@ impl LayerProgram for ToastProgram {
                 handover.returning = None;
             }
         }
-        let riding = handover.card.is_some()
-            && other_page(&state, output)
-                .is_some_and(|snap| snap.visible_fraction != snap.target_fraction);
+        let riding = handover.card.is_some() && right_moving(&state, output);
         if handover.returning.is_some()
             || riding
             || notes.is_some_and(|snap| fraction != snap.target_fraction)
@@ -820,6 +827,20 @@ pub(super) mod tests {
             (moving as f32 - expected).abs() <= 1.0,
             "{moving} at {part}, expected {expected}"
         );
+    }
+
+    #[test]
+    fn toast_keeps_up_when_notes_opens_on_a_moving_panel() {
+        let (program, _, _) = handover_fixture();
+        let mut state = program.state.lock().unwrap();
+        assert!(!right_moving(&state, "test"), "closed");
+        open_volume(&mut state, Duration::from_millis(60));
+        assert!(right_moving(&state, "test"), "Volume part open");
+        open_notes(&mut state);
+        assert!(other_page(&state, "test").is_none(), "Notes has the edge");
+        assert!(right_moving(&state, "test"), "still part open");
+        advance(&mut state, NOTES_FADE * 2);
+        assert!(!right_moving(&state, "test"), "at rest");
     }
 
     #[test]
