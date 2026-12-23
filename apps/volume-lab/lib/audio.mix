@@ -76,9 +76,10 @@ fn raw_has($raw, $default)
   return false
 end
 
--- False when the raw list has devices and every one is an empty socket.
+-- False when the raw list has devices and every one is an empty socket. A
+-- monitor is not a socket, so one beside an empty microphone changes nothing.
 fn any_plugged($raw)
-  $list = type($raw) == "list" ? filter($raw, function ($d) = type($d) == "map") : []
+  $list = type($raw) == "list" ? filter($raw, function ($d) = type($d) == "map" and not is_monitor($d)) : []
   return length($list) == 0 or any($list, function ($d) = $d.plugged != false)
 end
 
