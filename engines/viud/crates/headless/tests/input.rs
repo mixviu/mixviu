@@ -114,7 +114,10 @@ fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
         let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
         let pointer = &seats["agent"]["pointer"];
         assert_eq!(pointer["output"], to, "crossing {index}: {moved} {seats}");
-        assert_eq!(pointer["x"], expected_x, "crossing {index}: {moved} {seats}");
+        assert_eq!(
+            pointer["x"], expected_x,
+            "crossing {index}: {moved} {seats}"
+        );
         assert_eq!(seats["human"], human);
         if index == 1 {
             // A client confines a move while this seat occupies output0's
