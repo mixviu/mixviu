@@ -97,6 +97,11 @@ $wire_data.other={box:"gone",message:{id:"x"},emails:[{id:"x"}],total:1,offset:0
 equal(wire_leave_mailbox("other","gone"),false,"no list is asked for")
 equal($wire_data.other,{box:"",message:nil,emails:[],total:0,offset:0,list_args:{}},"nothing of it is kept")
 equal([$box,len($rows)],["in",1],"the account on screen is left alone")
+$wire_data.other={box:"gone",table:{selection:["x"],focus:0,everything:true,sort:{column:"from",order:"ascending"},hidden:["date"]}}
+wire_leave_mailbox("other","else")
+equal($wire_data.other.table.selection,["x"],"mail selected in a folder that is still there stays selected")
+wire_leave_mailbox("other","gone")
+equal($wire_data.other.table,{selection:[],focus:nil,everything:false,sort:{column:"from",order:"ascending"},hidden:["date"]},"in the deleted one it does not, and the sort and columns stay")
 -- The only inbox is deleted. The folder list still names it, but it is not
 -- asked for again.
 delete_box("in")
@@ -221,6 +226,8 @@ end
 $older=ask_boxes();reconnect($older,10)
 equal($wire_data.local.boxes_error,"The account reconnected","a list dropped by a reconnect that fails is reported")
 equal(wire_boxes_notice("local")," — The folder list may be out of date. Refresh to connect again","in the status line too, with the way to connect")
+$wire_views.local.state="no_password"
+equal(wire_boxes_notice("local")," — The folder list may be out of date. Set a password in Email Settings to connect","with no password saved, it asks for one")
 reconnect(nil,0)
 equal($wire_data.local.boxes_error,nil,"and the next connect clears it")
 $older=ask_boxes();reconnect(nil,0);answer_boxes($older,0)
@@ -292,13 +299,22 @@ refresh_from(0,"gone")
 equal(lists(),[["in",nil,nil]],"a folder that has gone gives way to the inbox, asked for once")
 equal([$status,$message,$wire_data.local.box,$wire_data.local.message],["The folder Old is no longer on the server",nil,"",nil],"the status line says why, and nothing of it is kept")
 $wire_pending={};$wire_waiting=[];$wire_sessions={};$active="other"
--- Any other connect can be to a changed account, so it opens the inbox.
-$box="work";$wire_generations.local=$wire_generations.local+1
-wire_start("email.account.connect",{id:"local"},nil,"connect")
-$active="local";$mailbox="Work";$mail_selection=["m"];$mail_focus=0;$mail_everything=true;$message={id:"m"}
-connected("email-wire-"..to_string($wire_sequence));$active="other"
-equal(lists(),[["in",nil,nil]],"a connect that is not a refresh opens the inbox")
-equal([$mailbox,$mail_selection,$mail_focus,$mail_everything],["",[],nil,false],"with nothing of the old folder selected")
+-- So does the connect after a new password. $box is empty only before the first list.
+fn connect_from($folder)
+  global $box,$mailbox,$mail_selection,$mail_focus,$mail_everything,$message,$active,$offset,$wire_generations
+  $box=$folder;$offset=0;$wire_generations.local=$wire_generations.local+1
+  $wire_data.local.list_args={mailbox:$folder,query:"invoice"}
+  wire_start("email.account.connect",{id:"local"},nil,"connect")
+  $active="local";$mailbox="Work";$mail_selection=["m"];$mail_focus=0;$mail_everything=true;$message={id:"m"}
+  connected("email-wire-"..to_string($wire_sequence));$active="other"
+end
+connect_from("work")
+equal([$box,$mailbox,lists()],["work","Work",[["work","invoice",0]]],"a new password keeps the folder and the search")
+equal([$mail_selection,$message],[["m"],{id:"m"}],"with the selection and the open message")
+$wire_pending={};$wire_waiting=[];$wire_sessions={}
+connect_from("")
+equal(lists(),[["in",nil,nil]],"with no folder open, the inbox opens")
+equal([$mailbox,$mail_selection,$mail_focus,$mail_everything],["",[],nil,false],"with nothing selected")
 equal($message,{id:"m"},"and the open message still open")
 $message=nil
 $wire_pending={};$wire_waiting=[];$wire_sessions={}
