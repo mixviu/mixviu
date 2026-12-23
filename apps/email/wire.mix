@@ -95,7 +95,7 @@ fn wire_refresh_list($id,$push_epoch=nil)
 end
 -- File > Refresh and email.refresh. A disconnected account has nothing to ask, so
 -- connect it again: that brings its folders, calendars and address books, and the
--- list on screen (purpose "reconnect"), or the inbox if there is none.
+-- list on screen, or the inbox if there is none.
 fn wire_refresh($id)
   $entry=wire_entry($id)
   if $entry==nil then return wire_refuse("UNKNOWN_ACCOUNT",if ($id ?? "")=="" then "No account is selected" else "No account "..to_string($id) end) end
@@ -106,7 +106,7 @@ fn wire_refresh($id)
   end
   if $wire_sessions[$id]==nil then
     if any(keys($wire_pending),fn($k)=$wire_pending[$k].command=="email.account.connect" and $wire_pending[$k].account==$id and wire_current($wire_pending[$k])) then return {rc:0,body:{}} end
-    $out=wire_start("email.account.connect",{id:$id},nil,"reconnect")
+    $out=wire_start("email.account.connect",{id:$id},nil,"connect")
     if $out.rc==0 and $wire_views[$id].state=="failed" then return wire_refuse("SERVER",$wire_views[$id].error) end
     return $out
   end
@@ -158,8 +158,14 @@ fn wire_boxes_notice($id)
   $reason=($wire_data[$id] ?? {}).boxes_error
   -- One that is turned off is not going to connect.
   if $reason==nil or (wire_entry($id) ?? {}).enabled==false then return "" end
-  -- Connecting brings the list. After one that failed, only Refresh tries again.
-  if $wire_sessions[$id]==nil then return if ($wire_views[$id] ?? {}).state=="failed" then " — The folder list may be out of date. Refresh to connect again" else " — The folder list may be out of date until the account connects" end end
+  -- Connecting brings the list. After one that failed, only Refresh tries again,
+  -- and with no password saved that fails too.
+  if $wire_sessions[$id]==nil then
+    $state=($wire_views[$id] ?? {}).state
+    if $state=="failed" then return " — The folder list may be out of date. Refresh to connect again" end
+    if $state=="no_password" then return " — The folder list may be out of date. Set a password in Email Settings to connect" end
+    return " — The folder list may be out of date until the account connects"
+  end
   return " — The folder list may be out of date. Refresh to load it again ("..$reason..")"
 end
 -- Drop an unfinished "select everything" (selection.mix).
@@ -178,7 +184,12 @@ fn wire_leave_mailbox($id,$gone)
   global $wire_list_targets,$wire_data
   $job=$wire_pending[$wire_list_targets[$id] ?? ""]
   if $job!=nil and $job.args.mailbox==$gone then $wire_list_targets=delete($wire_list_targets,$id) end
-  if ($wire_data[$id] ?? {}).box==$gone then $wire_data[$id]=merge($wire_data[$id],{box:"",message:nil,emails:[],total:0,offset:0,list_args:{}}) end
+  if ($wire_data[$id] ?? {}).box==$gone then
+    $kept=merge($wire_data[$id],{box:"",message:nil,emails:[],total:0,offset:0,list_args:{}})
+    -- What was selected in it goes too. The sort and the columns stay.
+    if $kept.table!=nil then $kept.table=merge($kept.table,{selection:[],focus:nil,everything:false}) end
+    $wire_data[$id]=$kept
+  end
   if $id!=$active or $box!=$gone then return false end
   wire_stop_selecting($id);wire_clear_mailbox()
   $inbox=filter($boxes,fn($b)=$b.role=="inbox" and $b.id!=$gone)[0]
@@ -394,7 +405,8 @@ fn wire_apply_completed($d)
       $session={account:$answer.session.account,accounts:map(keys($answer.session.raw.accounts),fn($k)=merge({id:$k},$answer.session.raw.accounts[$k]))}
       $boxes=$answer.body.mailboxes
       $connected=true;$account=$entry.label.." · "..$entry.user;$status=if $left_missing then $status else "" end
-      $keep=$job.purpose=="reconnect" and any($boxes,fn($b)=$b.id==$box)
+      -- For another server or user, wire_session has already emptied `$box`.
+      $keep=any($boxes,fn($b)=$b.id==$box)
       if not $keep and not $left_missing then
         -- The open message stays; the inbox takes the folder's place.
         $open=$message;wire_stop_selecting($job.account);wire_clear_mailbox();$message=$open
