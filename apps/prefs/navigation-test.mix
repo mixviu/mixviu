@@ -24,4 +24,23 @@ for $a in [{name:"themes"},{name:"apps_term",group:"creative"},{name:"software",
   try $n.set_section($s,$a) catch $message $refused=true end
   if not $refused then raise("SECTION","Invalid section/group accepted") end
 end
-print("prefs navigation: read-only page-row search, software selection/groups and section refusals pass")
+-- Both contracts list exactly the names prefs.section accepts, and each works.
+$dir=dirname(script_path())
+$names=sort(concat(map($n.sections,fn($x)=$x.id),["accessibility"]))
+for $contract in [json_parse(read_file(path_join($dir,"bus.json"))),json_parse(read_file(path_join($dir,"contract.json"))).host]
+  $listed=filter($contract.command_metadata ?? $contract.commands,fn($c)=$c.name=="prefs.section")[0].args.name
+  if not deep_eq(sort($listed),$names) then raise("SECTION","The contract must list every section name: "..json_encode($listed)) end
+  for $name in $listed $n.set_section($s,{name:$name}) end
+end
+fn check_separators($rows)
+  $previous=true
+  for $row in $rows
+    $separator=$row.separator ?? false
+    if $separator and $previous then raise("MENU","A separator must follow a row") end
+    if $row.submenu!=nil then check_separators($row.submenu) end
+    $previous=$separator
+  end
+  if $previous then raise("MENU","A menu must not end with a separator") end
+end
+for $menu in json_parse(read_file(path_join($dir,"menus.json"))).menus check_separators($menu.rows) end
+print("prefs navigation: read-only page-row search, software selection/groups, section names and refusals, and menu separators pass")
