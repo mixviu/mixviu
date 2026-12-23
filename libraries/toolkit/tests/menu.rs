@@ -376,6 +376,92 @@ fn an_outside_press_closes_the_bar_and_reaches_the_underlying_control() {
     assert_eq!(*h.state(), 1);
 }
 
+/// A window with File, Help (which has the search field) and two text fields.
+fn fields() -> Harness<'static, [String; 2]> {
+    let h = test_harness::configure(Harness::builder())
+        .with_size(egui::vec2(800.0, 600.0))
+        .build_ui_state(
+            |ui, text: &mut [String; 2]| {
+                let row = |id| vec![Entry::Row(Row::command(id, "Test", None, true))];
+                let menus = ["File", "Help"].map(|title| Menu {
+                    title: title.into(),
+                    entries: row(title),
+                });
+                ui.horizontal(|ui| {
+                    let _ = menu::bar_with(ui, &menus, Some(&menu::Search::new(1)));
+                });
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.add_space(250.0);
+                    for (text, name) in text.iter_mut().zip(["first", "second"]) {
+                        ui.add(egui::TextEdit::singleline(text).hint_text(name));
+                    }
+                });
+            },
+            Default::default(),
+        );
+    toolkit::install(&h.ctx, &toolkit::Theme::embedded());
+    h
+}
+
+#[test]
+fn closed_menus_give_the_keyboard_back() {
+    let click = |h: &mut Harness<'_, [String; 2]>, pos: Pos2| {
+        for pressed in [true, false] {
+            h.event(Event::PointerMoved(pos));
+            h.event(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.run_steps(2);
+        }
+        h.run_steps(3);
+    };
+    for title in ["File", "Help"] {
+        for way in ["escape", "title", "outside", "row", "drive", "second field"] {
+            let mut h = fields();
+            h.run_steps(5);
+            let field = |h: &Harness<'_, [String; 2]>, index: usize| {
+                h.get_all_by_role(Role::TextInput)
+                    .nth(index)
+                    .unwrap()
+                    .rect()
+                    .center()
+            };
+            let (first, second) = (field(&h, 0), field(&h, 1));
+            click(&mut h, first);
+            h.event(Event::Text("a".into()));
+            h.run_steps(2);
+            assert_eq!(h.state()[0], "a", "{title} {way}: the field has the keyboard");
+            let at = h.get_by_label(title).rect().center();
+            click(&mut h, at);
+            assert!(menu::is_open(&h.ctx), "{title} {way}");
+            match way {
+                "escape" => h.key_press(Key::Escape),
+                "title" => click(&mut h, at),
+                "outside" => click(&mut h, egui::pos2(700.0, 550.0)),
+                "row" => {
+                    let row = h.get_by_label("Test").rect().center();
+                    click(&mut h, row);
+                }
+                "drive" => assert!(menu::close(&h.ctx)),
+                _ => click(&mut h, second),
+            }
+            h.run_steps(5);
+            assert!(!menu::is_open(&h.ctx), "{title} {way}");
+            h.event(Event::Text("b".into()));
+            h.run_steps(2);
+            let want = if way == "second field" {
+                ["a", "b"]
+            } else {
+                ["ab", ""]
+            };
+            assert_eq!(*h.state(), want, "{title} {way}");
+        }
+    }
+}
+
 /// `keys` pressed within one frame.
 fn burst(h: &mut Harness<'_, Fixture>, keys: &[Key]) {
     for &key in keys {
