@@ -80,6 +80,72 @@ save:{widget:"control",definition:{id:"save",kind:"command-bar",label:"",initial
 }
 
 #[test]
+fn section_actions_drop_their_labels_before_they_reach_the_panel_menu() {
+    let source = r#"---
+scene: 1
+name: section-actions
+citizen: section-actions
+---
+```mix
+{root:{widget:"section",frame:"plain",titles:["Reader"],actions:[{id:"reply",label:"Reply",icon:"reply"},{id:"forward",label:"Forward",icon:"forward"},{separator:true},{id:"delete",label:"Delete",icon:"trash"}],on_action:"probe.action",children:["body"]},
+body:{widget:"text",text:"Body"}}
+```
+"#;
+    let mut view = viu::view::SceneView::new(source).unwrap();
+    let ctx = egui::Context::default();
+    viu::appearance::install(&ctx);
+    ctx.enable_accesskit();
+    for (width, labelled) in [(600.0, true), (180.0, false), (600.0, true)] {
+        let mut last = None;
+        for _ in 0..3 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 80.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            );
+            let texts: Vec<String> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            let nodes = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("accessibility tree")
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| Some((node.label()?.to_owned(), node.bounds()?)))
+                .collect::<Vec<_>>();
+            output.drop_without_applying_deltas();
+            last = Some((texts, nodes));
+        }
+        let (texts, nodes) = last.unwrap();
+        assert_eq!(texts.iter().any(|t| t == "Delete"), labelled, "{width}");
+        let bounds = |name: &str| {
+            nodes
+                .iter()
+                .find(|(label, _)| label == name)
+                .unwrap_or_else(|| panic!("{name} at {width}: {nodes:?}"))
+                .1
+        };
+        let menu = toolkit::strings::own("panel-menu");
+        assert!(bounds("Reply").x1 <= bounds("Forward").x0, "{width}");
+        assert!(bounds("Delete").x1 <= bounds(&menu).x0, "{width}");
+    }
+}
+
+#[test]
 fn gold_bars_preserve_authored_item_order() {
     for (layout, properties) in [
         ("plain", serde_json::json!({"style":"gold"})),

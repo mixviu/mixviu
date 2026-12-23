@@ -1295,6 +1295,7 @@ impl SceneView {
                             let mut actions=Vec::new();
                             let shown=if let Some(items)=node.ports.get("actions").and_then(Value::as_array) {
                                 toolkit::panel::group_with_actions(ui,&key,|ui|{
+                                    let labels=section_labels_fit(ui,items);
                                     ui.horizontal(|ui|for item in items {
                                         if item["separator"]==true {toolkit::bars::divider(ui,16.0);continue;}
                                         if let Some(icon)=item["icon"].as_str().and_then(crate::icons::Icon::from_name) {
@@ -1305,7 +1306,9 @@ impl SceneView {
                                                 });
                                                 continue;
                                             }
-                                            let r=ui.add_enabled(item["enabled"]!=false,toolkit::button::Link::new(icon,item["label"].as_str().unwrap_or("")));
+                                            let (enabled,label)=(item["enabled"]!=false,item["label"].as_str().unwrap_or(""));
+                                            let r=if labels {ui.add_enabled(enabled,toolkit::button::Link::new(icon,label))}
+                                            else{ui.add_enabled(enabled,toolkit::button::IconButton::new(icon).size(ui.spacing().interact_size.y*0.8).tooltip(label))};
                                             if r.clicked(){actions.push(item["id"].clone());}
                                         }
                                     });
@@ -3651,6 +3654,22 @@ fn route_event(
         });
     }
 }
+/// Whether a section header has room for its actions with their labels. If not,
+/// they are drawn as icons with the label as the tooltip, clear of the panel menu.
+fn section_labels_fit(ui: &egui::Ui, items: &[Value]) -> bool {
+    let widths = items.iter().map(|item| {
+        if item["separator"] == true {
+            toolkit::bars::divider_slot_of(ui.ctx())
+        } else if item["children"].is_array() {
+            ui.spacing().interact_size.y * 0.8
+        } else {
+            toolkit::button::Link::width(ui, item["label"].as_str().unwrap_or(""))
+        }
+    });
+    let gaps = items.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.x;
+    widths.sum::<f32>() + gaps <= ui.available_width()
+}
+
 fn num(node: &Node, port: &str) -> Option<f32> {
     node.ports.get(port)?.as_f64().map(|n| {
         let v = n as f32;
