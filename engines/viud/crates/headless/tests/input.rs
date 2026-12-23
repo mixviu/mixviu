@@ -321,13 +321,22 @@ fn agent_drag_transfers_between_clients_and_stop_cancels_without_touching_human(
             assert!(seats["human"]["last_input_us"].is_number());
             assert_ne!(seats["human"]["last_input_us"], human["last_input_us"]);
             human["last_input_us"] = seats["human"]["last_input_us"].clone();
-            let yielded = bus.request(
+            // The agent waits only for the window that human input reached: here
+            // the source, which has the human keyboard focus. The target is free.
+            let held = bus.request(
+                SERVICE,
+                "comp.input.pointer.move",
+                json!({"seat":"agent","window":target(&a),"x":60,"y":60}),
+            );
+            assert_ne!(held["rc"], 0);
+            assert!(held.to_string().contains("human_input"), "{held}");
+            bus.call(
                 SERVICE,
                 "comp.input.pointer.move",
                 json!({"seat":"agent","window":target(&b),"x":60,"y":60}),
             );
-            assert_ne!(yielded["rc"], 0);
-            assert!(yielded.to_string().contains("human_input"), "{yielded}");
+            let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+            assert_eq!(seats["human"], human);
             thread::sleep(Duration::from_millis(510));
         }
         assert_eq!(seats["human"], human);
@@ -861,12 +870,7 @@ fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
         let refused = bus.request(SERVICE, command, args);
         assert_ne!(refused["rc"], 0, "{refused}");
         assert_eq!(refused["body"]["error"], "no_pointer_target");
-        assert!(
-            refused["body"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("move")
-        );
+        assert!(refused["body"]["hint"].as_str().unwrap().contains("move"));
     }
     thread::sleep(Duration::from_millis(100));
     assert_eq!(probe.text(), before, "off input must deliver nothing");
