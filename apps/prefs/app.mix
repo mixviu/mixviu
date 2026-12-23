@@ -338,8 +338,10 @@ fn confirm_dialog($s,$answer)
 end
 fn set_prefs($s,$key,$value,$page=nil,$require_control=false)
   $wallpaper_files.check_setting($key,$value)
-  -- The Sound page builds its own rows, so control_for does not know them.
-  if $require_control and not contains($sound.setting_keys(),$key) then $page=$pages.control_for($s,$key).page.id end
+  if $require_control then
+    -- The Sound page builds its own rows, so control_for does not know them.
+    if contains($sound.setting_keys(),$key) then $sound.check_set($s,$key,$value) else $page=$pages.control_for($s,$key).page.id end
+  end
   $admission=$s
   -- Stored writes queue while busy; synchronous scene commands cannot queue.
   if not $panel.supports($key) then $admission.busy=false end
