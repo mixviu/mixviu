@@ -9,7 +9,9 @@
 -- ~/.config/mix/peers.conf.mix, may name a hub node, {hub: "NODE"}:
 -- every node but the hub then reaches the hub's peersd as peers.NODE.bus,
 -- so one registry serves a group of nodes. With no conf (or on the hub
--- itself) the target is this node's own peers service.
+-- itself) the target is this node's own peers service. To stay local when
+-- ~/.config names a hub, put a conf without one ({}) in $XDG_CONFIG_HOME, or
+-- set PEERS_TARGET=peers.
 
 -- The XDG conf, else the home one: a desk session runs with XDG_CONFIG_HOME
 -- set to the desk's own config, and a hub named in ~/.config must still be
