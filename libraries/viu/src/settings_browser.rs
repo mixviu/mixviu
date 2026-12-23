@@ -2025,15 +2025,12 @@ fn draw_control(
             }
         }
         "choice" => {
-            let current = array(&row["choices"])
-                .find(|c| c["value"] == row["value"])
-                .map(|c| text(c, "label"))
-                .unwrap_or(text(row, "value"));
+            let current = chosen_label(row);
             let chrome = toolkit::chrome::Chrome::of(ui.ctx());
             let pad = chrome.style.field_padding_x as f32;
             let icon = chrome.style.icon_width as f32;
             let trailing = pad + icon + pad;
-            let width = dropdown_width(ui, row).min(ui.available_width());
+            let width = dropdown_width(ui, row).min(ui.available_width() - look.xs);
             let (rect, r) = ui.allocate_exact_size(
                 vec2(
                     width,
@@ -3343,12 +3340,19 @@ fn text_width(ui: &Ui, text: &str, base_size: f32) -> f32 {
         .x
 }
 
+/// The chosen label, or the value itself when no choice has it.
+fn chosen_label(row: &Value) -> &str {
+    array(&row["choices"])
+        .find(|c| c["value"] == row["value"])
+        .map_or(text(row, "value"), |c| text(c, "label"))
+}
+
 /// A dropdown wide enough for any of its choices.
 fn dropdown_width(ui: &Ui, row: &Value) -> f32 {
     let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
     array(&row["choices"])
         .map(|c| text(c, "label"))
-        .chain([text(row, "value")])
+        .chain([chosen_label(row)])
         .map(|label| text_width(ui, label, 14.0))
         .fold(0.0_f32, f32::max)
         + 3.0 * style.field_padding_x as f32
@@ -3658,11 +3662,17 @@ mod choice_control_tests {
         crate::appearance::install_theme(&ctx, &theme).unwrap();
         let look = Look::of(&theme, &Value::Null);
         let long = "Built-in Audio Digital Stereo (HDMI) [LG ULTRAFINE] on the desk";
-        for (page, choice) in [(560.0, long), (360.0, long), (560.0, "Speakers")] {
-            for value in ["", "hdmi"] {
+        let id = "alsa_output.pci-0000_00_1f.3.hdmi-stereo-extra1.and-much-longer-still";
+        for (page, choice) in [
+            (560.0, long),
+            (420.0, long),
+            (360.0, long),
+            (560.0, "Speakers"),
+        ] {
+            for value in ["", id] {
                 let row = json!({"id":"output","title":"Preferred output","kind":"choice",
                     "presentation":"dropdown","value":value,"blocked":null,"choices":[
-                    {"value":"","label":"No preferred output"},{"value":"hdmi","label":choice}]});
+                    {"value":"","label":"No preferred output"},{"value":id,"label":choice}]});
                 let mut geometry = BTreeMap::new();
                 ctx.run_ui(
                     egui::RawInput {
@@ -3675,10 +3685,17 @@ mod choice_control_tests {
                 let whole = geometry["browser.row.output"];
                 let control = geometry["browser.row.output.control"];
                 let right = whole.right() - look.row_pad();
-                assert!((control.right() - right).abs() < 1.0, "{control} in {whole}");
-                assert!(control.left() - whole.left() >= 120.0, "{control} in {whole}");
-                assert!(control.width() >= 100.0, "{control} in {whole}");
-                assert!(whole.height() < 48.0, "one line: {whole}");
+                let seen = format!("{page} {choice}: {control} in {whole}");
+                assert!(control.right() <= right + 1.0, "{seen}");
+                assert!(control.width() >= 100.0, "{seen}");
+                // The narrow page has no room beside the label.
+                if page > 400.0 {
+                    assert!((control.right() - right).abs() < 1.0, "{seen}");
+                    assert!(control.left() - whole.left() >= 200.0, "{seen}");
+                    assert!(whole.height() < 48.0, "{seen}");
+                }
+                // A short name is not stretched by its device id.
+                assert!(choice == long || control.width() < 220.0, "{seen}");
             }
         }
     }
