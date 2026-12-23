@@ -885,8 +885,11 @@ impl Documents {
                             .inner;
                         if let Some(bounds) = bounds {
                             let clip = ui.clip_rect();
-                            let top = clip.top() - bounds.min;
-                            let bottom = clip.bottom() - bounds.max;
+                            // Room for the strip that fades out at each edge.
+                            let margin = (1.5 * ui.text_style_height(&egui::TextStyle::Body))
+                                .min(clip.height() / 4.0);
+                            let top = clip.top() + margin - bounds.min;
+                            let bottom = clip.bottom() - margin - bounds.max;
                             // Fit the block, or as much of it as the viewport can show.
                             let delta = 0.0_f32.clamp(top.min(bottom), top.max(bottom));
                             if delta != 0.0 {
