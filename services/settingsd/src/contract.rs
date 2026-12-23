@@ -293,13 +293,20 @@ mod tests {
             .iter()
             .map(|key| authority.topic(key).unwrap())
             .collect();
-        assert_eq!(bodies.len(), 26);
-        // The exact topic names and JSON strings of registry 9. Against registry 8
-        // the snapshot gains only wallpaper.slideshow.source and .images.
+        // One line per topic, "TOPIC<TAB>JSON", so a wire change shows in the diff.
+        let golden: BTreeMap<_, _> = include_str!("../tests/wire_bodies.golden")
+            .lines()
+            .map(|line| line.split_once('\t').expect("golden: TOPIC<TAB>JSON"))
+            .collect();
+        let hint = "if intended, update services/settingsd/tests/wire_bodies.golden";
         assert_eq!(
-            settings::digest(&bodies).unwrap(),
-            "e2e7647938a1dc2c69953b5ad54a76f05dea04474729d21aec234bdf20755ab0"
+            bodies.keys().map(String::as_str).collect::<Vec<_>>(),
+            golden.keys().copied().collect::<Vec<_>>(),
+            "topics changed; {hint}"
         );
+        for (topic, body) in &bodies {
+            assert_eq!(body, golden[topic.as_str()], "{topic} changed; {hint}");
+        }
     }
 
     #[test]
