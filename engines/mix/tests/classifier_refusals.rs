@@ -132,7 +132,10 @@ fn a_bash_assignment_before_a_command_suggests_the_sigil() {
         ("", ""),
     ] {
         let (_, _, err) = run(&["-c", &format!("zqx={value}; echo hi")]);
-        let form = err.split("write `").nth(1).and_then(|s| s.split('`').next());
+        let form = err
+            .split("write `")
+            .nth(1)
+            .and_then(|s| s.split('`').next());
         let program = format!("{}\nprint($zqx)", form.expect(&err));
         let (code, out, err) = run(&["-c", &program]);
         assert_eq!((code, out.trim_end()), (0, expected), "{program}: {err}");
