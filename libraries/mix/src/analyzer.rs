@@ -39,7 +39,6 @@ use crate::ast::{
     BinOp, ChainOp, Expr, FunctionBody, Param, ParsePart, PathSeg, Stmt, StmtKind, UnaryOp,
 };
 use crate::builtin_info::{FieldInfo, TypeShape};
-use crate::builtin_info::TypeShape;
 use crate::builtins::{self, CapabilityClass};
 use crate::evaluator::{INLINE_SPECIAL_FORMS, split_interp_coalesce};
 use crate::scope::param_arity;
