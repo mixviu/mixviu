@@ -49,31 +49,26 @@ source dirname(script_path()).."/protocol.mix"
 $email_protocol_transport={tokens:{},ambiguous:true}
 $e={id:"local",url:"https://example.test",user:"person"}
 $s={account:"a",token:"t",using:[],api:"https://example.test/api"}
-$legacy_accounts=$accounts;$accounts={password:fn($id)="p"}
-fn viu_http($request)
+fn http($e,$url,$method,$body,$token=nil)
   raise("HOST",$host_error)
 end
 fn failure($run)
   try $run()
-  catch $message return $message end
+  catch $message,$error return [$error.code,$message] end
   return nil
 end
-$transport="HTTP transport failed; delivery outcome may be unknown"
 for $case in [
-  [$transport,"Could not connect to https://example.test"],
+  ["HTTP transport failed; delivery outcome may be unknown","Could not connect to https://example.test"],
   ["HTTP deadline; delivery outcome may be unknown","No answer in time from https://example.test"],
   ["HTTP response exceeds its byte limit","HTTP response exceeds its byte limit"]
 ]
   $host_error=$case[0]
-  equal(failure(fn()=connect($e)),$case[1])
-  equal(failure(fn()=call($e,$s,"Mailbox/get",{})),$case[1])
-  equal(failure(fn()=call($e,$s,"Email/query",{})),$case[1])
-  equal(failure(fn()=chained($e,$s,"Email",{})),$case[1])
-  equal(failure(fn()=call($e,$s,"Email/set",{})),$case[0])
-  equal(failure(fn()=call($e,$s,"EmailSubmission/set",{})),$case[0])
+  for $run in [fn()=connect($e),fn()=call($e,$s,"Mailbox/get",{}),fn()=call($e,$s,"Email/query",{}),fn()=chained($e,$s,"Email",{})]
+    equal(failure($run),["HOST",$case[1]])
+  end
+  for $method in ["Email/set","EmailSubmission/set"] equal(failure(fn()=call($e,$s,$method,{})),["HOST",$case[0]]) end
 end
 equal($email_protocol_transport.ambiguous,true)
-$accounts=$legacy_accounts
 print("email protocol: unanswered requests pass")
 $calls=[];$mode="confirm";$email_protocol_transport={tokens:{},ambiguous:true}
 fn call($e,$s,$method,$args)

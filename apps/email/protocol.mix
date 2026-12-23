@@ -69,13 +69,15 @@ fn http($e,$url,$method,$body,$token=nil)
 end
 -- The host warns that a delivery may have gone through, as it can't tell what a
 -- request does. Connecting and reading deliver nothing: name the server instead.
+fn read_failure($e,$message)
+  if not contains($message,"delivery outcome may be unknown") then return $message end
+  return if starts_with($message,"HTTP deadline") then "No answer in time from "..$e.url else "Could not connect to "..$e.url end
+end
 fn http_read($e,$url,$method,$body,$token=nil)
-  $request=request($e,$url,$method,$body,$token)
   try
-    return viu_http($request)
+    return http($e,$url,$method,$body,$token)
   catch $message,$error
-    if not contains($message,"delivery outcome may be unknown") then raise($error.code ?? "SERVER",$message) end
-    raise("SERVER",if starts_with($message,"HTTP deadline") then "No answer in time from "..$e.url else "Could not connect to "..$e.url end)
+    raise($error.code ?? "SERVER",read_failure($e,$message))
   end
 end
 fn exchange($e)
