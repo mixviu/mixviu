@@ -26,6 +26,8 @@ for $node in $nodes
   $ring.demand(type($node.account) == "string" and re_match($node.account, "^[A-Za-z0-9_-]{1,64}$"),
     "Inventory node " .. $node.name .. " needs a valid account")
   $ring.demand($node.role == nil or $node.role == "none", "Invalid role for " .. $node.name)
+  -- kind widens T14's transient set on desk sessions, so it must be explicit.
+  $ring.demand($node.kind == "desk-session" or $node.kind == "system", "Inventory node " .. $node.name .. " needs kind desk-session or system")
   $ring.demand($operator.absolute_path($node.history), "Inventory node " .. $node.name .. " needs an absolute history path")
   $second_accounts[$node.name] = $ring.second_account($node, fn($n) = login_uid($n))
 end
@@ -149,17 +151,18 @@ for $source in $nodes
       if len($third) > 0 then $opts.third = $third[0] end
       if $modes[$target.name] == "enforce" and $source.role != "none" and not $second_checked[$source.name] then
         $opts.second_account = $second_accounts[$source.name]
-        $second_checked[$source.name] = true
       end
       if $baseline != nil then
         $optfile = $baseline .. "/" .. $stem .. ".json"
         if is_file($optfile) then $opts.baseline_p99 = json_parse(read_file($optfile)).p99_ms end
       end
       $opts.check_expiry = $target.host != nil and $source.role != "none" and $expiry[$target.name] == nil
-      -- T11 is the last check of a pair, so a T11-only failure means every other
-      -- check passed and the pair cleaned up. One slow sample on an off-site path
-      -- can exceed twice its baseline p99; re-measure up to twice, without the
-      -- one-off second-UID and expiry checks, before failing the pair.
+      -- One slow sample on an off-site path can push p99 past twice its observe
+      -- baseline. T11 is measured after the T1 query checks and before any allow
+      -- is granted (bus_ring_lib.mix pair), so its failure leaves no state behind
+      -- and every later check, the one-off T7 and T8 included, has not run yet.
+      -- Re-measure the whole pair with the same options, up to twice. Only the
+      -- exact T11 message retries (demand raises one message and stops).
       $attempt = 1
       $t11_errors = []
       $row = nil
@@ -167,18 +170,18 @@ for $source in $nodes
         try
           $row = $ring.pair(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o),$source,$target,$modes[$target.name],$opts)
         catch $pair_error
-          if contains(to_string($pair_error), "T11 p99 exceeded") and $attempt < 3 then
-            push($t11_errors, to_string($pair_error))
+          push($t11_errors, to_string($pair_error))
+          if to_string($pair_error) == "T11 p99 exceeded twice the observe baseline" and $attempt < 3 then
             $attempt = $attempt + 1
-            $opts.second_account = nil
-            $opts.check_expiry = false
           else
-            raise("RING", to_string($pair_error))
+            raise("RING", to_string($pair_error) .. (if $attempt > 1 then " (after " .. to_string($attempt) .. " attempts: " .. json_encode($t11_errors) .. ")" else "" end))
           end
         end
       end
       if $attempt > 1 then $row = merge($row, {attempts:$attempt, t11_retries:$t11_errors}) end
       if contains($row.checks, "T7") then $expiry[$target.name] = true end
+      -- Latch T8 only once a pair has actually run it.
+      if contains($row.checks, "T8") then $second_checked[$source.name] = true end
     catch $error
       $row = {outcome:"failed",error:to_string($error)}
       push($errors, $stem)
@@ -192,12 +195,19 @@ end
 for $node in $nodes
   -- T14: a lost registration fails the run (Fable, 2c rollout section 3). New
   -- registrations are reported, not failed: the ring cannot create a citizen.
-  -- Scenes and per-window clients on a desk session, and agent jobs on any node,
-  -- come and go with use; they are reported but never fail it.
+  -- Agent jobs on any node and, on a desk session, mounted scenes and
+  -- per-window clients come and go with use; they are reported but never fail
+  -- it. Only generated instance names count as transient: agentd's
+  -- agent-job-<uuid prefix> and the 20+ character random client ids. A name
+  -- registered more times after the run than before fails it (a second process
+  -- claiming one identity); a node's standing multi-instance names do not.
   $now = citizens($node)
+  $was = $before[$node.name]
+  $doubled = filter(unique($now), fn($c) = len(filter($now, fn($d) = $d == $c)) > max(1, len(filter($was, fn($d) = $d == $c))))
+  if len($doubled) > 0 then push($errors, "T14 duplicate registration on " .. $node.name .. ": " .. json_encode($doubled)) end
   $gone = filter($before[$node.name], fn($c) = not contains($now, $c))
   $new = filter($now, fn($c) = not contains($before[$node.name], $c))
-  $transient = fn($c) = re_match($c, "^agent-job-") or ($node.kind == "desk-session" and re_match($c, "^(scene-|cru-|tru-|csd-)"))
+  $transient = fn($c) = re_match($c, "^agent-job-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}") or ($node.kind == "desk-session" and re_match($c, "^(scene-[a-z0-9-]+|(cru|tru|csd)-[a-z0-9]{20,})$"))
   $t14_gone = filter($gone, fn($c) = not $transient($c))
   if len($gone) + len($new) > 0 then push($t14_notes, {node:$node.name, gone:$gone, new:$new}) end
   if len($t14_gone) > 0 then push($errors, "T14 citizens lost on " .. $node.name .. ": " .. json_encode($t14_gone)) end
