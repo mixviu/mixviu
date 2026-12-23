@@ -1203,7 +1203,11 @@ impl LayerProgram for Program {
             (info, || origin),
         );
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
-            && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
+            && crate::dev_loop::error_strip(
+                ui,
+                &format!("{error} — open Scene Editor"),
+                egui::Align::Max,
+            )
         {
             let _ = self.send.send(Outgoing::Fire(
                 crate::dev_loop::scenes_service(),

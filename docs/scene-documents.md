@@ -528,7 +528,8 @@ the inventory. A render revision alone does not change the inventory.
 `scenes.list {names?, fields?}` returns a scoped snapshot for initialisation
 and recovery. The furniture host consumes the diagnostic changes and draws a marked error strip
 over last-good content. Clicking opens `scenes.editor.open {scene}`. Successful
-reload clears it. The strip does not change the accepted scene layout.
+reload clears it. The strip does not change the accepted scene layout. It sits at the
+foot of a page, and at the top of a toast.
 (`engines/viud/scripts/lib/scenes_io.mix:81`,
 `engines/viud/scripts/lib/scenes.mix:2053`,
 `engines/viud/scripts/lib/scenes.mix:991`.)
