@@ -6,14 +6,17 @@ $saved={"dev.mix.term":[{keep_above:true,all_workspaces:true,workspace:3,placeme
 $count=4
 $topology_rc=0
 $expect_rc=0
+$open=[]
+$unreadable=[]
 fn rpc($target,$command,$body)
-  global $calls,$saved,$count,$topology_rc,$expect_rc
+  global $calls,$saved,$count,$topology_rc,$expect_rc,$open,$unreadable
   push($calls,{command:$command,body:$body})
-  if $command=="comp.windows.list" then return {rc:0,body:{windows:[]}} end
+  if $command=="comp.windows.list" then return {rc:0,body:{windows:$open}} end
   if $command=="comp.windows.remembered" then return {rc:0,body:{apps:$saved}} end
   if $command=="comp.workspaces.list" then return {rc:$topology_rc,body:{count:$count}} end
   if $command=="comp.props.get" then return {rc:$topology_rc,body:{o_dp_1:{name:"DP-1"}}} end
   if $command=="comp.window.expect" then return {rc:$expect_rc,body:{}} end
+  if $command=="apps.get" and contains($unreadable,$body.id) then return {rc:10,body:{}} end
   if $command=="apps.get" then return {rc:0,body:{startup_wm_class:"mix.term"}} end
   return {rc:0,body:{}}
 end
@@ -54,4 +57,18 @@ if not deep_eq(launch_place(),$hint) then raise("RESTORE","no state uses configu
 $calls=[];$values["apps_startup.restore"]=false
 $runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
 if any($calls,fn($c)=$c.command=="comp.windows.remembered") or not deep_eq(launch_place(),$hint) then raise("RESTORE","disabled restore uses configured placement") end
-print("PASS restore precedence, stale topology, refusal, disabled restore and ordinal 2")
+-- The batch is marked as used once, just before the first launch. It stays
+-- unused while an entry cannot be read and nothing was launched.
+fn marked($entries)
+  global $calls
+  $calls=[]
+  $runner.launch_entries({"apps_startup.restore":false,"apps_startup.entries":$entries},fn($t,$c,$b)=rpc($t,$c,$b),fn()=rpc("","begin",{}))
+  return map(filter($calls,fn($c)=$c.command=="begin" or $c.command=="apps.launch"),fn($c)=$c.command)
+end
+$unreadable=["gone.desktop"]
+if not deep_eq(marked(["gone.desktop"]),[]) then raise("RESTORE","an unreadable entry leaves the batch unused") end
+if not deep_eq(marked(["gone.desktop","mix.term.desktop"]),["begin","apps.launch"]) then raise("RESTORE","marked once, before the first launch") end
+if not deep_eq(marked([]),["begin"]) then raise("RESTORE","an empty batch is used up") end
+$open=[{app_id:"mix.term"}]
+if not deep_eq(marked(["mix.term.desktop"]),["begin"]) then raise("RESTORE","a batch that is already open is used up") end
+print("PASS batch marker, restore precedence, stale topology, refusal, disabled restore and ordinal 2")

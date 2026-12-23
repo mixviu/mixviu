@@ -20,9 +20,9 @@ try
   $argv=[$mix,"--serve",$root.."/engines/viud/scripts/startup.mix","--name","apps-startup"]
   -- A run that cannot read the windows must not use up the one batch.
   write_file($tmp.."/calls.refuse","")
-  $r=run_argv($argv,{env:$client,timeout:4})
+  $r=run_argv($argv,{env:$client,timeout:2})
   if $r.ok or not contains($r.stderr,"Cannot read windows") or is_file($tmp.."/calls") or is_file($tmp.."/apps-startup.done") then raise("STARTUP_TEST","a failed window read must launch nothing and leave no marker: "..json_encode($r)) end
-  $r=run_argv($argv,{env:$client,timeout:4})
+  $r=run_argv($argv,{env:$client,timeout:2})
   if not $r.ok then raise("STARTUP_TEST",json_encode($r)) end
   if read_file($mime) != "[Default Applications]\ninode/directory=mix.dopus.desktop;\n" then raise("STARTUP_TEST","MIME associations were not migrated") end
   $calls=map(filter(split(read_file($tmp.."/calls"),"\n"),fn($s)=$s!=""),fn($s)=json_parse($s))
