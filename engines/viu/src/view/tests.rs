@@ -690,6 +690,12 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
             wrong.push(format!("{id}: prefs {b:?}, name {name:?}"));
         }
     }
+    for id in ["vo_mute", "vi_mute"] {
+        let (pill, label) = (prefs[id], prefs[&format!("{id}_t")]);
+        if (label.center() - pill.center()).length() > 2. {
+            wrong.push(format!("{id}: prefs {pill:?}, label {label:?}"));
+        }
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
