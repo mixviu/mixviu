@@ -4,7 +4,8 @@ One `mix --serve` citizen, named `sound`, on the session's existing PipeWire
 server. `sound.actions` describes typed actions; `sound.execute` accepts
 `{id, params}`. Read actions return the shared audio snapshot (outputs in
 `sinks`, inputs in `sources`, per-app playback in `streams`). Writes return
-`{ok, message}`. `test` waits for the player to exit and reports failure.
+`{ok, message}`; choosing a device whose socket is empty succeeds, and the
+message says so. `test` waits for the player to exit and reports failure.
 
 Input volume/mute/default and per-stream volume/mute are also writable.
 `step_volume {target: out|in|stream, delta: -5|5, stream?}` reads the live

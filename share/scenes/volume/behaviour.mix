@@ -21,7 +21,7 @@ $PW_RUNTIME = env("PIPEWIRE_RUNTIME_DIR", "/run/user/" .. to_string(uid()))
 -- watched as well as devices.
 $FACILITIES = ["sink", "source", "sink-input", "server", "card"]
 $state = {ready: false, queued: false, sequence: 0, model: $view.model(nil), snap: nil,
-  selected: nil, note: "", open: false,
+  selected: nil, note: "", socket_note: "", open: false,
   watch: nil, started: 0, retry: 5, retrying: false, unavailable: false}
 
 fn republish()
@@ -52,6 +52,9 @@ fn refresh()
   $snap = $state.unavailable ? {ok: false, reason: "audio service unavailable"} : $a.snapshot($PW_RUNTIME)
   if not $state.ready or $sequence != $state.sequence then return $r.failure("superseded", "A newer audio event replaced this snapshot") end
   $state.snap = $snap
+  -- The line about an empty socket goes once something is plugged in.
+  -- A failed read says nothing about the socket, so it leaves the line alone.
+  if $snap.ok and $state.note != "" and $state.note == $state.socket_note and not $a.still_empty($snap, $state.note) then $state.note = "" end
   return republish()
 end
 
@@ -167,11 +170,13 @@ fn key_of($t, $kind)
 end
 
 -- Run one write, then read everything back and publish: the model shows
--- PipeWire's value whether the write took or not.
-fn apply($kind, $argv)
+-- PipeWire's value whether the write took or not. $done is the note for a
+-- write that took.
+fn apply($kind, $argv, $done = "")
   if not writable($kind) then return republish() end
   $w = $a.write($PW_RUNTIME, $argv)
-  $state.note = $w.ok ? "" : $m.text("vol_failed", {why: $w.message})
+  $state.socket_note = $w.ok ? $done : ""
+  $state.note = $w.ok ? $done : $m.text("vol_failed", {why: $w.message})
   $state.sequence = $state.sequence + 1
   $state.snap = $a.snapshot($PW_RUNTIME)
   return republish()
@@ -265,7 +270,7 @@ fn pick_default($event, $prefix, $list_key, $command)
   for each $d in $snap[$list_key] ?? []
     if $d.index == $index then
       if $d.default then $r.respond(republish()); return end
-      $r.respond(apply("pick", [$command, $d.name])); return
+      $r.respond(apply("pick", [$command, $d.name], $a.pick_note($d))); return
     end
   end
   $r.respond(republish())
