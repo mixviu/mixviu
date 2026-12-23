@@ -205,7 +205,8 @@ for $node in $nodes
   $was = $before[$node.name]
   $doubled = filter(unique($now), fn($c) = len(filter($now, fn($d) = $d == $c)) > max(1, len(filter($was, fn($d) = $d == $c))))
   if len($doubled) > 0 then push($errors, "T14 duplicate registration on " .. $node.name .. ": " .. json_encode($doubled)) end
-  $gone = filter($before[$node.name], fn($c) = not contains($now, $c))
+  -- Lost counts registrations, not names: two before and one after is a loss.
+  $gone = filter(unique($was), fn($c) = len(filter($now, fn($d) = $d == $c)) < len(filter($was, fn($d) = $d == $c)))
   $new = filter($now, fn($c) = not contains($before[$node.name], $c))
   $transient = fn($c) = re_match($c, "^agent-job-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}") or ($node.kind == "desk-session" and re_match($c, "^(scene-[a-z0-9-]+|(cru|tru|csd)-[a-z0-9]{20,})$"))
   $t14_gone = filter($gone, fn($c) = not $transient($c))
