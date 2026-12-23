@@ -2350,7 +2350,11 @@ impl SceneView {
         if node.ports.get("clip") == Some(&Value::Bool(false)) {
             // Frames may show past the sides; below the panes is the status line.
             let mut clip = ui.ctx().content_rect();
-            clip.max.y = clip.max.y.min(ui.max_rect().bottom());
+            clip.max.y = clip
+                .max
+                .y
+                .min(ui.clip_rect().bottom())
+                .min(ui.available_rect_before_wrap().bottom());
             ui.set_clip_rect(clip);
         }
         let children = children(node).collect::<Vec<_>>();

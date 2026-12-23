@@ -445,7 +445,10 @@ end
         })
         .collect::<Vec<_>>();
     output.drop_without_applying_deltas();
-    assert!(lines.len() >= 2, "{lines:?}");
+    assert!(
+        lines.len() >= 2 && lines.iter().any(|(x, _)| *x < 300.0),
+        "the line beside the sidebar is missing: {lines:?}"
+    );
     assert!(
         lines.iter().all(|(_, end)| *end <= status + 1.0),
         "the status line starts at {status}, lines end at {lines:?}"
