@@ -287,8 +287,10 @@ end
 refresh_from(100,"work")
 equal([$box,lists()],["work",[["work","invoice",100]]],"a reconnect keeps the folder, search and page")
 $wire_pending={};$wire_waiting=[]
+$wire_data.local=merge($wire_data.local,{box:"gone",message:{id:"m"},boxes:push($answer_boxes.mailboxes,{id:"gone",name:"Old"})});$message={id:"m"};$status=""
 refresh_from(0,"gone")
-equal(lists(),[["in",nil,nil]],"a folder that has gone gives way to the inbox")
+equal(lists(),[["in",nil,nil]],"a folder that has gone gives way to the inbox, asked for once")
+equal([$status,$message,$wire_data.local.box,$wire_data.local.message],["The folder Old is no longer on the server",nil,"",nil],"the status line says why, and nothing of it is kept")
 $wire_pending={};$wire_waiting=[];$wire_sessions={};$active="other"
 -- Any other connect can be to a changed account, so it opens the inbox.
 $box="work";$wire_generations.local=$wire_generations.local+1

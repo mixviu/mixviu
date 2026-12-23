@@ -187,12 +187,15 @@ fn wire_leave_mailbox($id,$gone)
 end
 -- Another program can delete a folder too: the new folder list then lacks the one on
 -- screen, or the one kept for an account that is not. `$before` is the old list.
+-- Returns true when the folder on screen went, as the inbox is then on its way.
 fn wire_leave_missing($id,$before)
   global $status
   $shown=if $id==$active then $box else $wire_data[$id].box ?? "" end
-  if $shown=="" or any($wire_data[$id].boxes,fn($b)=$b.id==$shown) then return end
+  if $shown=="" or any($wire_data[$id].boxes,fn($b)=$b.id==$shown) then return false end
   $was=filter($before,fn($b)=$b.id==$shown)[0]
-  if wire_leave_mailbox($id,$shown) then $status=(if $was!=nil then "The folder "..$was.name else "That folder" end).." is no longer on the server" end
+  if not wire_leave_mailbox($id,$shown) then return false end
+  $status=(if $was!=nil then "The folder "..$was.name else "That folder" end).." is no longer on the server"
+  return true
 end
 -- A live-update catch-up waits for two requests. One that is refused, or not
 -- needed, counts as finished at once.
@@ -343,6 +346,7 @@ fn wire_apply_completed($d)
     $wire_views[$job.account]={state:"ready",error:nil,has_password:true,session:{account_name:$raw.accounts[$answer.session.account].name ?? "",account_id:$answer.session.account,max_size_upload:($raw.capabilities["urn:ietf:params:jmap:core"] ?? {}).maxSizeUpload},unread:($wire_views[$job.account] ?? {}).unread ?? 0}
   end
   if $answer.rc!=0 then wire_boxes_lost($job,$answer.body.message ?? "No reason given") end
+  $left_missing=false
   if $answer.rc==0 and $job.purpose!="settings" then
     $wire_data[$job.account]=$wire_data[$job.account] ?? {}
     if $answer.body.mailboxes!=nil and wire_boxes_arrived($job) then
@@ -351,8 +355,7 @@ fn wire_apply_completed($d)
       $view=$wire_views[$job.account] ?? {};$view.unread=0
       for $mailbox_count in $answer.body.mailboxes $view.unread=$view.unread+$mailbox_count.unreadEmails end
       $wire_views[$job.account]=$view
-      -- Connecting the account on screen chooses what to open further down.
-      if $job.command!="email.account.connect" or $job.account!=$active then wire_leave_missing($job.account,$before) end
+      $left_missing=wire_leave_missing($job.account,$before)
     end
     for $kind in ["calendars","books"]
       if $answer.body[$kind]!=nil then
@@ -390,15 +393,15 @@ fn wire_apply_completed($d)
     if $answer.rc==0 and $job.account==$active then
       $session={account:$answer.session.account,accounts:map(keys($answer.session.raw.accounts),fn($k)=merge({id:$k},$answer.session.raw.accounts[$k]))}
       $boxes=$answer.body.mailboxes
-      $connected=true;$account=$entry.label.." · "..$entry.user;$status=""
+      $connected=true;$account=$entry.label.." · "..$entry.user;$status=if $left_missing then $status else "" end
       $keep=$job.purpose=="reconnect" and any($boxes,fn($b)=$b.id==$box)
-      if not $keep then
+      if not $keep and not $left_missing then
         -- The open message stays; the inbox takes the folder's place.
         $open=$message;wire_stop_selecting($job.account);wire_clear_mailbox();$message=$open
       end
       $inbox=filter($boxes,fn($b)=$b.role=="inbox")
       if $keep then wire_refresh_list($job.account)
-      elif len($inbox)>0 then wire_start("email.list",{mailbox:$inbox[0].id,limit:$mail_settings.page_size},nil,"list") end
+      elif len($inbox)>0 and not $left_missing then wire_start("email.list",{mailbox:$inbox[0].id,limit:$mail_settings.page_size},nil,"list") end
     end
     if $answer.rc==0 then
       wire_start("email.calendars",{account:$job.account},nil,"parents")
