@@ -72,27 +72,16 @@ pub(crate) fn menu(
         );
     }
     use toolkit::menu::{self, Entry, Row};
-    let open = p["enabled"] == true && p["save_only"] != true;
+    // A row is grey exactly when there is a reason, and the reason is its tip.
+    let save = (p["enabled"] != true).then_some("undecodable");
+    let open = save.or((p["save_only"] == true).then_some("save_only"));
     let entries = [
-        Entry::Row(Row::command("open", text(v, "open"), None, open)),
-        Entry::Row(Row::command(
-            "save",
-            text(v, "save"),
-            None,
-            p["enabled"] == true,
-        )),
+        Entry::Row(Row::command("open", text(v, "open"), None, open.is_none())),
+        Entry::Row(Row::command("save", text(v, "save"), None, save.is_none())),
     ];
-    // Say why a row is grey.
-    let reasons: &[(&'static str, &str)] = if p["enabled"] != true {
-        &[("open", "undecodable"), ("save", "undecodable")]
-    } else if !open {
-        &[("open", "save_only")]
-    } else {
-        &[]
-    };
-    let reasons: Vec<_> = reasons
-        .iter()
-        .map(|(row, reason)| (*row, text(v, reason).to_owned()))
+    let reasons: Vec<_> = [("open", open), ("save", save)]
+        .into_iter()
+        .filter_map(|(row, reason)| Some((row, text(v, reason?).to_owned())))
         .collect();
     if let Some(action) = menu::context_with_tooltips(ui, response, &entries, &reasons) {
         emit(events, id, &action, p["key"].clone());
