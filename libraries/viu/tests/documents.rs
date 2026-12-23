@@ -523,6 +523,17 @@ fn split_markdown_preview_follows_only_a_new_local_block_or_parse() {
     let selected = h.draw(vec![]);
     assert!(selected.iter().any(|(text, _)| text == "Item 78"));
     assert!(!selected.iter().any(|(text, _)| text == "Item 1"));
+    let y = |seen: &[(String, f32)], item: &str| {
+        seen.iter().find(|(text, _)| text == item).unwrap().1
+    };
+    // The window is 190 high: a line and its room below, then the same above.
+    assert!(y(&selected, "Item 78") < 158.0, "clear of the bottom edge");
+    h.select(40, 6);
+    h.draw(vec![]);
+    assert!(y(&h.draw(vec![]), "Item 38") > 16.0, "clear of the top edge");
+    h.select(80, 6);
+    h.draw(vec![]);
+    assert_eq!(h.draw(vec![]), selected);
     h.select(80, 8);
     assert_eq!(
         h.draw(vec![]),
