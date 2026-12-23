@@ -21,6 +21,32 @@ support claim. The commands below are the release procedure users will follow.
   the printed return key for your own desktop.
 - **Remove it:** `sudo ./mixit try remove`.
 
+## Which computer?
+
+MixViu runs on Linux with an x86-64 (Intel or AMD) processor. It does not run
+directly on Windows or macOS, and there is no ARM build of the desktop yet.
+
+| You have | Best option |
+|---|---|
+| An x86-64 Linux computer | Follow this page. |
+| A Windows PC or a Mac | Add a small separate computer, such as an Intel NUC or a similar x86-64 mini PC, and put Linux on it. |
+| A Windows PC or Intel Mac, and no room for a second computer | Run Linux in a virtual machine with 3D graphics turned on (untested). |
+| An Apple silicon Mac, and no room for a second computer | Nothing yet. The desktop needs an ARM build first. |
+| A Raspberry Pi or another ARM computer | Nothing yet, for the same reason. |
+
+**Why a separate mini PC?** MixViu gets its own graphics, screen and keyboard,
+and your main computer stays as it is. You can set it up in two ways:
+
+- **Proxmox VE** with MixViu in a container. MixViu's own desktops run this way
+  on mini PCs with AMD and Intel graphics. See
+  [Where it runs](../README.md#where-it-runs).
+- **An ordinary Linux desktop**, then the trial on this page.
+
+**What is untested:** virtual machines, and this trial on physical hardware.
+A virtual machine must give Linux a DRM card and a render node, or the trial
+will refuse to start. If you try either one, please
+[tell us how it went](https://github.com/mixviu/mixviu/issues).
+
 ## What you need
 
 Use a recent x86_64 Linux desktop booted with systemd, a Wayland login, GPU
