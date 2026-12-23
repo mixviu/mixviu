@@ -94,12 +94,6 @@ end
 fn push_session()
   return if $push_window_open and not $chrome.window_close and not $compose_owner_closing then $wire_sessions[$push.account] else nil end
 end
-fn push_start_catchup($epoch)
-  for $task in [["email.mailboxes","boxes",{}],["email.list","refresh-list",{mailbox:$box,offset:$offset}]]
-    $out=wire_start($task[0],merge($task[2],{account:$push.account,_push_epoch:$epoch}),nil,$task[1])
-    if $out.rc!=0 then push_finished($epoch) end
-  end
-end
 include "surface.mix"
 include "navigation.mix"
 include "selection.mix"
@@ -243,7 +237,7 @@ fn apply_email($id,$origin)
     if not $fixture then push_rearm(time()) end
     if not $fixture then
       wire_start("email.mailboxes",{},nil,"boxes")
-      if $box!="" then wire_start("email.list",{mailbox:$box,offset:$offset},nil,"refresh-list") end
+      wire_refresh_list($active)
       wire_start("email.calendars",{},nil,"parents");wire_start("email.books",{},nil,"parents")
     elif len($entries)>0 then begin_mail("connect",{});$serial=$serial+1;$busy=true;$pending={op:"connect"};$status="Connecting" end
   elif contains(["view.mail","view.calendar","view.contacts"],$id) then surface_mode(split($id,".")[1])
@@ -478,7 +472,7 @@ on email.refresh
   if wire_entry($id)==nil then reply(10,json_encode({error_code:"UNKNOWN_ACCOUNT",message:"No account "..to_string($id)}));return end
   if $id==$active then push_rearm(time()) end
   wire_start("email.mailboxes",{account:$id},nil,"boxes")
-  if $id==$active and $box!="" then wire_start("email.list",{account:$id,mailbox:$box,offset:$offset},nil,"refresh-list") end
+  if $id==$active then wire_refresh_list($id) end
   wire_start("email.calendars",{account:$id},nil,"parents");wire_start("email.books",{account:$id},nil,"parents")
   publish_email();reply(0,json_encode({account:$id}))
 end
