@@ -30,6 +30,30 @@ use tokio::net::UnixStream;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 mod ports;
+use ports::Start as _;
+
+/// Other tests start children all the time, and each holds copies of this
+/// process's sockets for a moment.
+#[test]
+fn a_released_port_is_free_at_once() {
+    let first = ports::reserve("127.0.0.4");
+    let address = first.local_addr().unwrap();
+    ports::release(first);
+    std::thread::scope(|scope| {
+        let starters: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    for _ in 0..100 {
+                        Command::new("true").start().unwrap().wait().unwrap();
+                    }
+                })
+            })
+            .collect();
+        while !starters.iter().all(|starter| starter.is_finished()) {
+            ports::release(ports::hold(address).unwrap());
+        }
+    });
+}
 
 struct Fixture {
     root: PathBuf,
@@ -146,7 +170,7 @@ fn startup_refusal_for_settings(mut noded: Value) -> String {
         .env("MIX_VAR", fixture.root.join("var"))
         .env("MIX_RUN", fixture.root.join("run"))
         .env("MIX_NODE_CONFIG", config)
-        .output()
+        .start_for_output()
         .unwrap();
     assert!(!result.status.success());
     String::from_utf8_lossy(&result.stderr).into_owned()
@@ -1195,7 +1219,7 @@ fn spawn_mesh_with_policies(
             &root.join("etc/mesh.conf.mix"),
             &json!({"node_name":names[i],"peers":[]}),
         );
-        drop(reservations[i].take());
+        ports::release(reservations[i].take().unwrap());
         fixture.children.push(spawn_broker(root, history));
     }
     (fixture, roots, urls, fixture_listener)
@@ -1229,7 +1253,7 @@ fn spawn_broker(root: &Path, history: bool) -> Child {
     broker_command(root, history)
         .stdout(Stdio::from(log.try_clone().unwrap()))
         .stderr(Stdio::from(log))
-        .spawn()
+        .start()
         .unwrap()
 }
 
@@ -1463,7 +1487,7 @@ async fn production_probe_ring_and_printed_grant_command() {
         return;
     }
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let account = Command::new("id").arg("-un").output().unwrap();
+    let account = Command::new("id").arg("-un").start_for_output().unwrap();
     assert!(account.status.success());
     let account = String::from_utf8(account.stdout).unwrap();
     let account = account.trim();
@@ -1502,7 +1526,7 @@ async fn production_probe_ring_and_printed_grant_command() {
     let lint = mix_cmd(&roots[0])
         .arg("lint")
         .arg(&probe_script)
-        .output()
+        .start_for_output()
         .unwrap();
     assert!(
         lint.status.success(),
@@ -1516,7 +1540,7 @@ async fn production_probe_ring_and_printed_grant_command() {
             .arg(&probe_script)
             .args(["--name", "probe", "--no-prelude"])
             .stderr(fs::File::create(root.join("probe.err")).unwrap());
-        probe.spawn().unwrap()
+        probe.start().unwrap()
     };
     let mut ready = Vec::new();
     for (i, root) in roots.iter().enumerate() {
@@ -1551,7 +1575,7 @@ async fn production_probe_ring_and_printed_grant_command() {
     let poke = request("probe.beta.bus", "probe.poke", "hint-poke");
     let refused = remote_refused(&mut origin, &poke).await;
     let hint = refused["hint"]["command"].as_str().unwrap();
-    let result = mix_cmd(&roots[1]).args(["-c", hint]).output().unwrap();
+    let result = mix_cmd(&roots[1]).args(["-c", hint]).start_for_output().unwrap();
     assert!(
         result.status.success(),
         "{}",
@@ -1572,7 +1596,7 @@ async fn production_probe_ring_and_printed_grant_command() {
     let allowed_seq = allowed["seq"].as_u64().unwrap();
     let result = mix_cmd(&roots[1])
         .args(["remote", "revoke", entry["id"].as_str().unwrap()])
-        .output()
+        .start_for_output()
         .unwrap();
     assert!(
         result.status.success(),
@@ -1617,7 +1641,7 @@ async fn production_probe_ring_and_printed_grant_command() {
     let output = mix_cmd(&roots[0])
         .args(["remote", "readiness"])
         .arg(&catalogue)
-        .output()
+        .start_for_output()
         .unwrap();
     assert_eq!(
         output.status.code(),
@@ -1649,7 +1673,7 @@ async fn production_probe_ring_and_printed_grant_command() {
         .arg(repo.join("tools/bus_preflip.mix"))
         .arg(&catalogue)
         .arg("beta")
-        .output()
+        .start_for_output()
         .unwrap();
     assert!(
         output.status.success(),
@@ -1684,7 +1708,7 @@ async fn production_probe_ring_and_printed_grant_command() {
         .arg(repo.join("tools/bus_ring.mix"))
         .arg(&catalogue)
         .arg(&receipts)
-        .output()
+        .start_for_output()
         .unwrap();
     assert!(
         output.status.success(),
@@ -1726,7 +1750,7 @@ async fn production_probe_ring_and_printed_grant_command() {
         .env("PATH", format!("{}:{engine_path}", fixture.root.display()))
         .args(["remote", "readiness"])
         .arg(&catalogue)
-        .output()
+        .start_for_output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let readiness: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -1770,7 +1794,7 @@ fn second_kernel_account(root: &Path, child_test: &str) -> bool {
         .env("NODED_TEST_FIXTURE_UID", uid.to_string())
         .uid(uid)
         .gid(gid)
-        .output()
+        .start_for_output()
         .unwrap();
     assert!(
         output.status.success(),
@@ -2306,7 +2330,7 @@ async fn remote_gate_observe_enforce_rollback_persists_revokes_and_expires() {
         set_remote_mode(&roots[1], "observe");
         let history = roots[1].join("log/beta/bus.jsonl");
         fs::set_permissions(&history, fs::Permissions::from_mode(0o644)).unwrap();
-        let result = broker_command(&roots[1], true).output().unwrap();
+        let result = broker_command(&roots[1], true).start_for_output().unwrap();
         assert!(!result.status.success());
         assert!(String::from_utf8_lossy(&result.stderr).contains("history file mode is loose"));
         fs::set_permissions(&history, fs::Permissions::from_mode(0o600)).unwrap();

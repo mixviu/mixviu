@@ -46,6 +46,7 @@ use std::{
 };
 
 mod ports;
+use ports::Start as _;
 
 /// Wake-ups a second allowed to an idle broker with live mesh links. The
 /// broker's own timers are a 1 s publish flush and a 10 s janitor, and it
@@ -93,7 +94,7 @@ impl Node {
             .env("RUST_LOG", "info")
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(Stdio::from(log))
-            .spawn()
+            .start()
             .unwrap();
         self.pid = if strace {
             child_of(child.id())
@@ -232,7 +233,7 @@ impl Mesh {
                 child: None,
                 pid: 0,
             };
-            drop(reservation);
+            ports::release(reservation);
             node.start(strace_first && i == 0);
             mesh.nodes.push(node);
         }
