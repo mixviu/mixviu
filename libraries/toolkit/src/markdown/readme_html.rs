@@ -600,7 +600,7 @@ fn block_events(mut raw: &str) -> Option<Vec<(Event<'static>, usize)>> {
         let Token::Element(tag) = token else { continue };
         let kind = tag.kind;
         transparent_only &= kind.is_transparent();
-        if !tag.closing && !out.paragraph && !out.heading {
+        if !tag.closing && kind != Kind::Source && !out.paragraph && !out.heading {
             lead.get_or_insert(at);
         }
         if kind == Kind::Unknown || (tag.closing && kind.is_void()) {
@@ -608,7 +608,13 @@ fn block_events(mut raw: &str) -> Option<Vec<(Event<'static>, usize)>> {
         }
         if tag.closing {
             match open.pop() {
-                Some((name, _)) if name == tag.name => {}
+                // Nothing came of this element, so it does not lead into
+                // the next block. A wrapper still open around it does.
+                Some((name, _, start)) if name == tag.name => {
+                    if open.is_empty() || lead.is_some_and(|lead| lead >= start) {
+                        lead = None;
+                    }
+                }
                 None if kind.is_transparent() => unmatched_close = true,
                 _ => return None,
             }
@@ -620,7 +626,7 @@ fn block_events(mut raw: &str) -> Option<Vec<(Event<'static>, usize)>> {
         } else if matches!(kind, Kind::Rule | Kind::Heading(_)) {
             if open
                 .iter()
-                .any(|(_, kind): &(_, Kind)| !kind.is_transparent())
+                .any(|(_, kind, _): &(_, Kind, usize)| !kind.is_transparent())
             {
                 return None;
             }
@@ -631,7 +637,7 @@ fn block_events(mut raw: &str) -> Option<Vec<(Event<'static>, usize)>> {
                     return None;
                 }
                 out.heading = true;
-                open.push((tag.name, kind));
+                open.push((tag.name, kind, at));
             }
         } else if kind == Kind::Code {
             if tag.self_closing || open.len() >= MAX_DEPTH {
@@ -657,7 +663,7 @@ fn block_events(mut raw: &str) -> Option<Vec<(Event<'static>, usize)>> {
                 if tag.self_closing || open.len() >= MAX_DEPTH {
                     return None;
                 }
-                open.push((tag.name, kind));
+                open.push((tag.name, kind, at));
             }
         }
         out.locate(&mut starts, &mut lead, at);
@@ -769,6 +775,15 @@ mod tests {
             (
                 "# Top\n\n> <h2>Á</h2>\n> <p>b</p>\n> <hr>\n\nEnd\n",
                 &[0, 0, 1, 2, 3, 3, 4][..],
+            ),
+            // An empty wrapper belongs to the block before it, a wrapper with
+            // something in it to its own first block.
+            (
+                concat!(
+                    "Top\n\n  <div></div>\n<h1>A</h1>\n<div><span></span></div>\n<h2>B</h2>\n",
+                    "<div>\n<span></span>\n<h3>C</h3>\n<span></span>\n<h4>D</h4>\n</div>\n",
+                ),
+                &[0, 0, 0, 1, 1, 2, 3, 3, 3, 3, 4, 4][..],
             ),
         ] {
             let doc = PositionedDocument::parse(source, options);
