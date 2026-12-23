@@ -15,6 +15,8 @@ const END: u16 = 32_000;
 static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
 
 /// Hold a free port on `ip`. No two calls in one process share a number.
+/// Another test process may take it once the listener is dropped, so drop it
+/// right before the broker starts.
 pub fn reserve(ip: &str) -> TcpListener {
     for _ in 0..200 {
         let port = FIRST + rand::random::<u16>() % (END - FIRST);

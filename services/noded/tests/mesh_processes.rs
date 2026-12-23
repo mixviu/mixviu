@@ -1156,10 +1156,6 @@ fn spawn_mesh_with_policies(
     for (i, reservation) in reservations.into_iter().enumerate() {
         if fixture_index == Some(i) {
             fixture_listener = Some(reservation);
-        }
-    }
-    for i in 0..2 {
-        if fixture_index == Some(i) {
             continue;
         }
         signed.payload.epoch = epochs[i];
@@ -1196,6 +1192,7 @@ fn spawn_mesh_with_policies(
             &root.join("etc/mesh.conf.mix"),
             &json!({"node_name":names[i],"peers":[]}),
         );
+        drop(reservation);
         fixture.children.push(spawn_broker(root, history));
     }
     (fixture, roots, urls, fixture_listener)

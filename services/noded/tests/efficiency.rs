@@ -203,12 +203,11 @@ impl Mesh {
             }],
             payload,
         };
-        drop(reservations);
         let mut mesh = Self {
             root,
             nodes: Vec::new(),
         };
-        for i in 0..count {
+        for (i, reservation) in reservations.into_iter().enumerate() {
             let root = mesh.root.join(NAMES[i]);
             for dir in ["etc/noded", "var/noded", "run", "home"] {
                 fs::create_dir_all(root.join(dir)).unwrap();
@@ -233,6 +232,7 @@ impl Mesh {
                 child: None,
                 pid: 0,
             };
+            drop(reservation);
             node.start(strace_first && i == 0);
             mesh.nodes.push(node);
         }
