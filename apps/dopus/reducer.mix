@@ -295,8 +295,18 @@ fn dp_action($s,$contract,$id,$params,$selection=nil)
     $key=slice($id,len("view.sort-"));$p.ascending=if $p.sort==$key then not $p.ascending else true end;$p.sort=$key;$s.panes[$i]=$dp.dp_refresh($p)
   elif starts_with($id,"selection.") then
     if $selection!=nil then return dp_select($s,$i,$selection) end
-    $keys={next:"ArrowDown",previous:"ArrowUp",first:"Home",last:"End"}
-    $s.panes[$i]=$dp.dp_select_key($p,$keys[slice($id,10)],$params.ctrl ?? false,$params.shift ?? false)
+    if $id=="selection.all" then
+      if len($p.entries)==0 then return $s end
+      $p.selected_paths=map($p.entries,fn($r)=$r.path)
+      if not contains($p.selected_paths,$p.selected) then $p.selected=$p.selected_paths[0] end
+      if not contains($p.selected_paths,$p.anchor) then $p.anchor=$p.selected_paths[0] end
+      $s.panes[$i]=$p
+    else
+      $extend=starts_with($id,"selection.extend-")
+      $prefix=if $extend then "selection.extend-" else "selection." end
+      $keys={next:"ArrowDown",previous:"ArrowUp",first:"Home",last:"End"}
+      $s.panes[$i]=$dp.dp_select_key($p,$keys[slice($id,len($prefix))],$params.ctrl ?? false,$extend or ($params.shift ?? false))
+    end
   elif $id=="file.new-folder" then
     if $named then return dp_run_named_operation($s,{kind:"mkdir",destination:$p.path,name:$params.name}) end
     return dp_form($s,"mkdir","New Folder","", "New Folder",{kind:"mkdir",destination:$p.path})
