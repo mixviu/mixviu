@@ -220,7 +220,7 @@ print(date_format($ts, "%Y-%m-%d %H:%M:%S %z"))
 2023-11-15 18:13:20 +1000
 ```
 
-Parsed at `08:13:20` UTC, re-rendered at `18:13:20 +1000`. This is correct behaviour (same instant, two zones), but it surprises people. With `%z` in the pattern the text parses back to the same timestamp. To round-trip text-identically, either include an explicit offset in the input that matches your locale, or format with the offset printed (`%z`/`%Z`) so the shift is visible.
+Parsed at `08:13:20` UTC, re-rendered at `18:13:20 +1000`. This is correct behaviour (same instant, two zones), but it surprises people. This text, a full date and time ending in `%z`, parses back to the same timestamp. To round-trip text-identically, either include an explicit offset in the input that matches your locale, or format with the offset printed (`%z`/`%Z`) so the shift is visible.
 
 ## duration_format — human-readable spans
 
