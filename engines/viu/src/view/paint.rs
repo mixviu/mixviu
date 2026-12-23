@@ -1047,7 +1047,12 @@ fn tip_pass(
         super::tip::Outcome::Same => {}
         super::tip::Outcome::Show(at) => emit.push(SceneMessage::Tooltip(Some(at))),
         super::tip::Outcome::Hide => emit.push(SceneMessage::Tooltip(None)),
-        super::tip::Outcome::Wait(after) => ctx.request_repaint_after(after),
+        super::tip::Outcome::Wait { after, hide } => {
+            if hide {
+                emit.push(SceneMessage::Tooltip(None));
+            }
+            ctx.request_repaint_after(after);
+        }
     }
 }
 
