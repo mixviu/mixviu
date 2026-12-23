@@ -3659,15 +3659,23 @@ fn route_event(
 fn section_labels_fit(ui: &egui::Ui, items: &[Value]) -> bool {
     let widths = items.iter().map(|item| {
         if item["separator"] == true {
-            toolkit::bars::divider_slot_of(ui.ctx())
+            return toolkit::bars::divider_slot_of(ui.ctx());
+        }
+        // Without a known icon an action is not drawn.
+        let known = item["icon"]
+            .as_str()
+            .is_some_and(|name| crate::icons::Icon::from_name(name).is_some());
+        if !known {
+            0.0
         } else if item["children"].is_array() {
             ui.spacing().interact_size.y * 0.8
         } else {
             toolkit::button::Link::width(ui, item["label"].as_str().unwrap_or(""))
         }
     });
-    let gaps = items.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.x;
-    widths.sum::<f32>() + gaps <= ui.available_width()
+    let widths: Vec<f32> = widths.filter(|width| *width > 0.0).collect();
+    let gaps = widths.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.x;
+    widths.iter().sum::<f32>() + gaps <= ui.available_width()
 }
 
 fn num(node: &Node, port: &str) -> Option<f32> {

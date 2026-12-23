@@ -87,7 +87,7 @@ name: section-actions
 citizen: section-actions
 ---
 ```mix
-{root:{widget:"section",frame:"plain",titles:["Reader"],actions:[{id:"reply",label:"Reply",icon:"reply"},{id:"forward",label:"Forward",icon:"forward"},{separator:true},{id:"delete",label:"Delete",icon:"trash"}],on_action:"probe.action",children:["body"]},
+{root:{widget:"section",frame:"plain",titles:["Reader"],actions:[{id:"reply",label:"Reply",icon:"reply"},{id:"forward",label:"Forward",icon:"forward"},{separator:true},{id:"delete",label:"Delete",icon:"trash"},{id:"unseen",label:"An action without a known icon is not drawn",icon:"no-such-icon"}],on_action:"probe.action",children:["body"]},
 body:{widget:"text",text:"Body"}}
 ```
 "#;
@@ -95,7 +95,10 @@ body:{widget:"text",text:"Body"}}
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
     ctx.enable_accesskit();
-    for (width, labelled) in [(600.0, true), (180.0, false), (600.0, true)] {
+    // Down through the width where the labels stop fitting, then wide again.
+    let sweep = (18..=60).rev().chain([60]).map(|step| step as f32 * 10.0);
+    let mut forms = Vec::new();
+    for width in sweep {
         let mut last = None;
         for _ in 0..3 {
             let output = ctx.run_ui(
@@ -131,7 +134,11 @@ body:{widget:"text",text:"Body"}}
             last = Some((texts, nodes));
         }
         let (texts, nodes) = last.unwrap();
-        assert_eq!(texts.iter().any(|t| t == "Delete"), labelled, "{width}");
+        let labelled = texts.iter().any(|t| t == "Delete");
+        assert_eq!(texts.iter().any(|t| t == "Reply"), labelled, "{width}");
+        if forms.last() != Some(&labelled) {
+            forms.push(labelled);
+        }
         let bounds = |name: &str| {
             nodes
                 .iter()
@@ -143,6 +150,7 @@ body:{widget:"text",text:"Body"}}
         assert!(bounds("Reply").x1 <= bounds("Forward").x0, "{width}");
         assert!(bounds("Delete").x1 <= bounds(&menu).x0, "{width}");
     }
+    assert_eq!(forms, [true, false, true]);
 }
 
 #[test]
