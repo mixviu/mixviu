@@ -355,7 +355,7 @@ impl Window {
                     let _ = reply.send((0, json!({"accepted":true})));
                     continue;
                 }
-                let _ = reply.send((10, json!({"error_code":"INVALID_ARGUMENT"})));
+                let _ = reply.send((10, json!({"error_code":"INVALID_ARGUMENT","message":"files.window needs a size of 320 to 8000 by 240 to 8000","hint":"files.window {\"size\":[960,640]}"})));
                 continue;
             }
             match self.input.queue(suffix, &args, self.view.as_mut().unwrap()) {
@@ -485,6 +485,15 @@ impl Drop for Window {
         }
     }
 }
+/// Viewer windows open at once.
+const MAX_VIEWERS: usize = 8;
+/// Bus commands one chooser window holds until its next frame.
+const MAX_REQUESTS: usize = 32;
+
+fn unknown_command(command: &str) -> Value {
+    json!({"error_code":"UNKNOWN_COMMAND","message":format!("The file requester has no command {command}"),"hint":"HELP lists the commands"})
+}
+
 enum Pending {
     External {
         reply: Reply,
@@ -651,10 +660,12 @@ impl Shell {
         let command = request.command.clone();
         match command.as_str() {
             "files.view" => {
-                if self.viewers.len() >= 8 || !request.args.is_object() {
-                    let _ = request
-                        .reply
-                        .send((10, json!({"error_code":"BUSY_OR_INVALID_ARGUMENT"})));
+                if !request.args.is_object() {
+                    let _ = request.reply.send((10, json!({"error_code":"INVALID_ARGUMENT","message":"files.view takes a JSON object","hint":"files.view {\"path\":\"/home/user/picture.png\"}"})));
+                    return;
+                }
+                if self.viewers.len() >= MAX_VIEWERS {
+                    let _ = request.reply.send((10, json!({"error_code":"BUSY","message":format!("{MAX_VIEWERS} viewers are open, the most there can be"),"hint":"Close one with files.view.close {\"viewport\":\"view-1\"}, giving the id its files.view reply had"})));
                     return;
                 }
                 self.next_viewer += 1;
@@ -707,9 +718,7 @@ impl Shell {
                             "capture" => "viu.capture".into(),
                             suffix if suffix.starts_with("ui.") => format!("viu.{suffix}"),
                             _ => {
-                                let _ = request
-                                    .reply
-                                    .send((10, json!({"error_code":"UNKNOWN_COMMAND"})));
+                                let _ = request.reply.send((10, unknown_command(command)));
                                 return;
                             }
                         };
@@ -742,7 +751,7 @@ impl Shell {
                 }
                 self.viewers.clear();
                 if self.quitting.is_some() {
-                    let _ = request.reply.send((10, json!({"error_code":"CLOSING"})));
+                    let _ = request.reply.send((10, json!({"error_code":"CLOSING","message":"The file requester is already closing"})));
                     return;
                 }
                 let ids: Vec<_> = self.service.prepared().keys().cloned().collect();
@@ -772,30 +781,45 @@ impl Shell {
                 if let Err(Pending::External { reply, .. }) =
                     self.engine_call(suffix, request.args, caller, pending)
                 {
-                    let _ = reply.send((10, json!({"error_code":"BUSY"})));
+                    let _ = reply.send((10, json!({"error_code":"BUSY","message":"The file requester cannot take another call now","hint":"Send the same command again in a moment"})));
                 }
             }
+            command
+                if !command.starts_with("files.ui.")
+                    && !matches!(command, "files.window" | "files.window.state") =>
+            {
+                let _ = request.reply.send((10, unknown_command(command)));
+            }
             _ => {
-                let mut windows = self.windows.lock().unwrap();
-                let id = request.args["viewport"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        (windows.len() == 1).then(|| windows.keys().next().unwrap().clone())
-                    });
-                if let Some(window) = id.and_then(|id| windows.get_mut(&id)) {
+                let windows = self.windows.lock().unwrap();
+                let id = match &request.args["viewport"] {
+                    Value::String(id) => Some(id.clone()),
+                    Value::Null if windows.len() == 1 => windows.keys().next().cloned(),
+                    _ => None,
+                };
+                if let Some(window) = id.and_then(|id| windows.get(&id)) {
                     let mut window = window.lock().unwrap();
                     if command == "files.ui.tree" {
                         let _ = request.reply.send((0, window.state()));
                         return;
                     }
-                    if window.requests.len() < 32 {
+                    if window.requests.len() < MAX_REQUESTS {
                         window.requests.push_back(request);
                         ctx.request_repaint_of(viewport(&window.id));
                         return;
                     }
+                    let _ = request.reply.send((10, json!({"error_code":"BUSY","message":format!("{MAX_REQUESTS} commands are already waiting for this file requester"),"hint":"Wait for their replies, then send the command again"})));
+                    return;
                 }
-                let _=request.reply.send((10,json!({"error_code":"INVALID_VIEWPORT_OR_BUSY","message":"Specify an open viewport unless exactly one chooser exists"})));
+                let message = match (&request.args["viewport"], windows.len()) {
+                    (Value::String(_), _) => "No open file requester has that viewport".to_owned(),
+                    (Value::Null, 0) => "No file requester is open".to_owned(),
+                    (Value::Null, open) => {
+                        format!("{open} file requesters are open, so the viewport is needed")
+                    }
+                    _ => "The viewport must be text".to_owned(),
+                };
+                let _ = request.reply.send((10, json!({"error_code":"INVALID_VIEWPORT","message":message,"hint":"Pass the request id from the files.choose reply as the viewport; it may be omitted only while exactly one file requester is open"})));
             }
         }
     }
@@ -1328,6 +1352,75 @@ mod tests {
             (rc, &body["message"]),
             (10, &json!("2 viewers are open, so the viewport is needed"))
         );
+    }
+
+    fn refused(shell: &mut Shell, ctx: &egui::Context, command: &str, args: Value) -> Value {
+        let (rc, body) = ask(shell, ctx, command, args).unwrap();
+        assert_eq!(rc, 10, "{command}: {body}");
+        assert!(body["message"].is_string(), "{command}: {body}");
+        assert!(body["hint"].is_string(), "{command}: {body}");
+        body
+    }
+
+    #[test]
+    fn a_refused_requester_command_says_which_mistake_it_was() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let tree = "files.ui.tree";
+        let body = refused(&mut shell, &ctx, tree, json!({}));
+        assert_eq!(body["error_code"], "INVALID_VIEWPORT");
+        assert_eq!(body["message"], "No file requester is open");
+
+        let first = open_chooser(&mut shell, &ctx);
+        assert_eq!(ask(&mut shell, &ctx, tree, json!({})).unwrap().0, 0);
+        // A viewport that is not text is a mistake, not a missing one.
+        for wrong in [json!(1), json!([first]), json!({"id":first})] {
+            let body = refused(&mut shell, &ctx, tree, json!({"viewport":wrong}));
+            assert_eq!(body["message"], "The viewport must be text");
+        }
+        let body = refused(&mut shell, &ctx, tree, json!({"viewport":"gone"}));
+        assert_eq!(body["message"], "No open file requester has that viewport");
+
+        // Its queue is emptied by a frame, and none is drawn here.
+        let click = json!({"viewport":first,"key":"cancel"});
+        let mut waiting = Vec::new();
+        for _ in 0..MAX_REQUESTS {
+            waiting.push(queue(&mut shell, &ctx, "files.ui.click", click.clone()));
+        }
+        let body = refused(&mut shell, &ctx, "files.ui.click", click);
+        assert_eq!(body["error_code"], "BUSY");
+
+        let second = open_chooser(&mut shell, &ctx);
+        let body = refused(&mut shell, &ctx, tree, json!({}));
+        assert_eq!(
+            body["message"],
+            "2 file requesters are open, so the viewport is needed"
+        );
+        let named = ask(&mut shell, &ctx, tree, json!({"viewport":second})).unwrap();
+        assert_eq!((named.0, &named.1["request"]), (0, &json!(second)));
+    }
+
+    #[test]
+    fn unknown_commands_and_a_full_set_of_viewers_are_named() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let body = refused(&mut shell, &ctx, "files.nonsense", json!({}));
+        assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
+        assert!(body["message"].as_str().unwrap().contains("files.nonsense"));
+        let body = refused(&mut shell, &ctx, "files.view", json!([]));
+        assert_eq!(body["error_code"], "INVALID_ARGUMENT");
+        for _ in 0..MAX_VIEWERS {
+            assert_eq!(ask(&mut shell, &ctx, "files.view", json!({})).unwrap().0, 0);
+        }
+        let body = refused(&mut shell, &ctx, "files.view", json!({}));
+        assert_eq!(body["error_code"], "BUSY");
+        let body = refused(
+            &mut shell,
+            &ctx,
+            "files.view.nonsense",
+            json!({"viewport":"view-1"}),
+        );
+        assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
     }
 
     #[test]
