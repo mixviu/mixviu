@@ -764,7 +764,8 @@ impl Parser {
                     | Token::Comma
             )
         {
-            let hint = if matches!(&self.tokens[start].token, Token::String(head) if head == "case") {
+            let hint = if matches!(&self.tokens[start].token, Token::String(head) if head == "case")
+            {
                 "bash `case`? Write `select $x when \"a\" then print(\"one\") \
                  otherwise print(\"other\") end`"
             } else {
@@ -2734,8 +2735,7 @@ impl Parser {
             let close = self.source[open..].iter().position(|c| *c == ']');
             open > 0 && at(open - 1) == '[' && close.is_some_and(|n| at(open + n + 1) == ']')
         };
-        let option =
-            || at(open + 2) == '-' && at(open + 3).is_alphabetic() && at(open + 4) == ' ';
+        let option = || at(open + 2) == '-' && at(open + 3).is_alphabetic() && at(open + 4) == ' ';
         at(open + 1) == ' ' && (option() || double())
     }
 

@@ -115,7 +115,10 @@ fn a_bash_assignment_before_a_command_suggests_the_sigil() {
     let (code, out, err) = run(&["-c", "echo first; zqx=5; echo $zqx"]);
     assert_eq!(code, 2, "stderr={err}");
     assert!(out.is_empty(), "nothing may run: {out}");
-    assert!(err.contains("`zqx=5` is bash, not Mix — write `$zqx = 5`"), "{err}");
+    assert!(
+        err.contains("`zqx=5` is bash, not Mix — write `$zqx = 5`"),
+        "{err}"
+    );
     let (code, _, err) = run(&["-c", "echo first\nzqx=world\necho $zqx"]);
     assert_eq!(code, 2, "stderr={err}");
     assert!(err.contains("line 2: `zqx=world`"), "{err}");
@@ -129,8 +132,14 @@ fn bash_case_and_tests_name_the_mix_form_in_a_file_too() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("probe.mix");
     for (source, hint) in [
-        ("case $x in\n a) echo one ;;\nesac", "bash `case`? Write `select $x when"),
-        ("case foo in a) echo a;; esac", "bash `case`? Write `select $x when"),
+        (
+            "case $x in\n a) echo one ;;\nesac",
+            "bash `case`? Write `select $x when",
+        ),
+        (
+            "case foo in a) echo a;; esac",
+            "bash `case`? Write `select $x when",
+        ),
         ("[[ -z \"a\" ]] && print(1)", "a bash test?"),
         ("if [ -n \"a\" ] then print(1) end", "a bash test?"),
     ] {
