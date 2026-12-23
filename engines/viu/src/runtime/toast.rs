@@ -6,6 +6,8 @@ use super::*;
 mod paired_layout;
 
 const MARGIN: i32 = 16;
+/// Narrower than this beside a panel, the card keeps its resting place.
+const MIN_BESIDE: f32 = 240.0;
 const NOTES_FADE: Duration = Duration::from_millis(200);
 
 fn note_id(value: &Value) -> Option<u64> {
@@ -104,6 +106,8 @@ struct Card {
     content: Arc<Content>,
     size: (u32, u32),
     margin: (i32, i32, i32, i32),
+    /// Moved clear of a right-edge page, so away from its card in Notes.
+    beside: bool,
     fit: Option<Fit>,
     natural_height: u32,
 }
@@ -237,6 +241,44 @@ fn notes_geometry(
     Some((width, margin))
 }
 
+/// The panel on the right edge, while it shows a page other than Notes. A popup placed
+/// at a point of its own is not on the edge.
+fn other_page(state: &State, output: &str) -> Option<edges::PanelSnapshot> {
+    let snap = state
+        .panels
+        .get(&(output.into(), "right".into()))?
+        .snapshot();
+    if !snap.mapped || state.panel_anchor(output, "right").is_some() {
+        return None;
+    }
+    let (_, content) = state.content(output, "right")?;
+    (mount::page_id(&content.tree) != "scene-notes").then_some(snap)
+}
+
+/// Width and right margin clear of that page, so that a toast never covers
+/// its controls. They follow how far the panel is open, which makes the card
+/// ride the motion of the panel; `resting` is the place in line with Notes.
+fn beside_page(state: &State, output: &str, width: u32, resting: i32) -> Option<(u32, i32)> {
+    let mut snap = other_page(state, output)?;
+    let open = snap.visible_fraction;
+    if open <= 0.0 {
+        return None;
+    }
+    snap.visible_fraction = 1.0;
+    let panel = state.panel_layout(output, edges::Edge::Right, &snap, true);
+    let beside = panel.margin.1 as f32 + snap.thickness_px + MARGIN as f32;
+    let screen = state.output_geometry(output)?.width();
+    let room = |right: f32| screen - right - MARGIN as f32;
+    if room(beside) < MIN_BESIDE {
+        return None;
+    }
+    let right = resting as f32 + open * (beside - resting as f32);
+    Some((
+        width.min(room(right).floor() as u32),
+        right.round() as i32,
+    ))
+}
+
 fn content(state: &State, output: &str) -> Option<Card> {
     let seat = state.store.toast_seat()?;
     if seat.output != output && seat.output != comp_model::snapshot::output_key(output) {
@@ -249,12 +291,17 @@ fn content(state: &State, output: &str) -> Option<Card> {
         .map(|look| viu::lengths::Lengths::new(&look.length_style));
     let lengths = lengths.as_ref().unwrap_or_else(|| viu::lengths::defaults());
     let (w, max_h, _, _) = mount::toast_geometry_with_lengths(entry.tree(), lengths);
-    let (w, margin) = if seat.scene == "toast" {
+    let (mut w, mut margin) = if seat.scene == "toast" {
         notes_geometry(state, output, lengths)
     } else {
         None
     }
     .unwrap_or((w as u32, (MARGIN, MARGIN, MARGIN, MARGIN)));
+    let beside = beside_page(state, output, w, margin.1);
+    if let Some((width, right)) = beside {
+        w = width;
+        margin.1 = right;
+    }
     let height = seat.h.min(max_h);
     let height = state.output_geometry(output).map_or(height, |size| {
         height.min((size.height() - margin.0 as f32 - margin.2 as f32).max(1.0))
@@ -270,6 +317,7 @@ fn content(state: &State, output: &str) -> Option<Card> {
         }),
         size: (w, height.floor() as u32),
         margin,
+        beside: beside.is_some(),
         fit: None,
         natural_height: 0,
     })
@@ -348,6 +396,9 @@ impl LayerProgram for ToastProgram {
                 card.fit_height(ctx, info, &state, handover.card.as_ref());
                 handover.card = Some(card);
             }
+            // Beside another page it is not over its card in Notes: fade it
+            // where it is, from the start.
+            plain_fade |= handover.card.as_ref().is_some_and(|card| card.beside);
             handover.absorbed_id = handover
                 .card
                 .as_ref()
@@ -412,7 +463,11 @@ impl LayerProgram for ToastProgram {
                 handover.returning = None;
             }
         }
+        let riding = handover.card.is_some()
+            && other_page(&state, output)
+                .is_some_and(|snap| snap.visible_fraction != snap.target_fraction);
         if handover.returning.is_some()
+            || riding
             || notes.is_some_and(|snap| fraction != snap.target_fraction)
         {
             ctx.request_repaint_after(Duration::from_millis(16));
@@ -693,6 +748,128 @@ pub(super) mod tests {
         state.closing_notes.insert("test".into());
         state.holds.clear();
         state.input("test", "right", PanelInput::Hold(false));
+    }
+
+    /// Hold the right panel open on the Volume page, `at` after now.
+    fn open_volume(state: &mut State, at: Duration) {
+        let volume = include_str!("../../../../share/scenes/volume/scene.mix");
+        load(state, volume);
+        state.holds.insert(
+            ("test".into(), "right".into()),
+            PanelHold {
+                owner: "loader".into(),
+                page: Some("scene-volume".into()),
+                anchor: None,
+            },
+        );
+        state.input("test", "right", PanelInput::Hold(true));
+        let at = state.started.elapsed() + at;
+        state.panel("test", "right").tick(at).unwrap();
+    }
+
+    fn panel_left(state: &mut State) -> i32 {
+        let snap = state.panel("test", "right").snapshot();
+        let layout = state.panel_layout("test", edges::Edge::Right, &snap, true);
+        snap.thickness_px as i32 + layout.margin.1
+    }
+
+    #[test]
+    fn toast_stands_clear_of_an_open_page_and_returns() {
+        let (mut program, ctx, info) = handover_fixture();
+        let resting = program.presentation(&ctx, &info);
+        open_volume(&mut program.state.lock().unwrap(), NOTES_FADE);
+        let beside = program.presentation(&ctx, &info);
+        let (top, right, _, _) = beside.margin.unwrap();
+        let left = panel_left(&mut program.state.lock().unwrap());
+        assert_eq!(right, left + MARGIN, "16 px left of the open page");
+        assert_eq!(top, resting.margin.unwrap().0);
+        assert_eq!(beside.size, resting.size);
+        assert!(beside.visible && !beside.input_passthrough);
+        {
+            let mut state = program.state.lock().unwrap();
+            state.holds.clear();
+            state.input("test", "right", PanelInput::Hold(false));
+            let at = state.started.elapsed() + Duration::from_secs(2);
+            state.panel("test", "right").tick(at).unwrap();
+            let at = at + Duration::from_secs(2);
+            state.panel("test", "right").tick(at).unwrap();
+            assert!(!state.panel("test", "right").snapshot().mapped);
+        }
+        let back = program.presentation(&ctx, &info);
+        assert_eq!((back.margin, back.size), (resting.margin, resting.size));
+    }
+
+    #[test]
+    fn toast_rides_the_panel_as_it_opens() {
+        let (mut program, ctx, info) = handover_fixture();
+        let resting = program.presentation(&ctx, &info).margin.unwrap().1;
+        open_volume(
+            &mut program.state.lock().unwrap(),
+            Duration::from_millis(60),
+        );
+        let part = program.state.lock().unwrap().panels[&("test".into(), "right".into())]
+            .snapshot()
+            .visible_fraction;
+        assert!(part > 0.0 && part < 1.0, "part open: {part}");
+        let moving = program.presentation(&ctx, &info).margin.unwrap().1;
+        open_volume(&mut program.state.lock().unwrap(), NOTES_FADE * 2);
+        let beside = program.presentation(&ctx, &info).margin.unwrap().1;
+        let expected = resting as f32 + part * (beside - resting) as f32;
+        assert!(
+            (moving as f32 - expected).abs() <= 1.0,
+            "{moving} at {part}, expected {expected}"
+        );
+    }
+
+    #[test]
+    fn toast_beside_a_page_narrows_then_gives_up() {
+        for (screen, fits) in [(700, true), (560, false)] {
+            let (mut program, ctx, info) = handover_fixture();
+            program.state.lock().unwrap().outputs =
+                json!({"o_test":{"name":"test", "width":screen, "height":864}});
+            let resting = program.presentation(&ctx, &info);
+            open_volume(&mut program.state.lock().unwrap(), NOTES_FADE);
+            let left = panel_left(&mut program.state.lock().unwrap());
+            let room = screen - left - 2 * MARGIN;
+            assert_eq!(room as f32 >= MIN_BESIDE, fits, "the case: {room} px");
+            let toast = program.presentation(&ctx, &info);
+            if fits {
+                assert_eq!(toast.margin.unwrap().1, left + MARGIN);
+                assert_eq!(toast.size.unwrap().0, room as u32);
+                assert!(toast.size.unwrap().0 < resting.size.unwrap().0);
+            } else {
+                assert_eq!((toast.margin, toast.size), (resting.margin, resting.size));
+            }
+        }
+    }
+
+    #[test]
+    fn toast_beside_a_closing_page_fades_plainly_into_notes() {
+        let (mut program, ctx, info) = handover_fixture();
+        open_volume(&mut program.state.lock().unwrap(), NOTES_FADE);
+        let beside = program.presentation(&ctx, &info);
+        {
+            let mut state = program.state.lock().unwrap();
+            state.holds.clear();
+            state.input("test", "right", PanelInput::Hold(false));
+            open_notes(&mut state);
+            state.notes_reveals.insert(
+                "test".into(),
+                NotesReveal {
+                    note_id: 7,
+                    requested: Instant::now(),
+                    ready: Some(Instant::now() - NOTES_FADE / 10),
+                    plain_fade: false,
+                },
+            );
+        }
+        let fading = program.presentation(&ctx, &info);
+        assert_eq!(fading.margin, beside.margin, "it does not slide back");
+        let opacity = program.handovers["test"].opacity;
+        assert!(
+            opacity > 0.0 && opacity < 1.0,
+            "a plain fade starts at once: {opacity}"
+        );
     }
 
     #[test]
