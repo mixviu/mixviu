@@ -440,8 +440,8 @@ impl Preview {
         self.draw(vec![])
     }
 
-    /// Someone else inserts `text`, and the new parse arrives.
-    fn other_inserts(&mut self, at: usize, text: &str) -> Vec<(String, f32)> {
+    /// Someone else inserts `text`; the new parse is still on its way.
+    fn other_inserts_unparsed(&mut self, at: usize, text: &str) {
         let state = self.docs.call("state", "md", json!({})).unwrap();
         let reply = self.server.handle(
             "local:agent",
@@ -454,6 +454,15 @@ impl Preview {
                 .call("event", "md", serde_json::to_value(event).unwrap())
                 .unwrap();
         }
+    }
+
+    /// Someone else inserts `text`, and the new parse arrives.
+    fn other_inserts(&mut self, at: usize, text: &str) -> Vec<(String, f32)> {
+        self.other_inserts_unparsed(at, text);
+        self.parsed()
+    }
+
+    fn parsed(&mut self) -> Vec<(String, f32)> {
         self.docs.call("preview", "md", json!({})).unwrap();
         self.draw(vec![]);
         self.draw(vec![])
@@ -608,6 +617,31 @@ fn an_edit_by_someone_else_leaves_the_preview_where_the_reader_put_it() {
         .unwrap();
     let seen = h.other_inserts(0, "Newer\n\n");
     assert!(seen.iter().any(|(text, _)| text.contains("79")), "{seen:?}");
+}
+
+#[test]
+fn a_caret_move_inside_its_block_before_the_parse_leaves_the_preview() {
+    let shows = |seen: &[(String, f32)], item: &str| seen.iter().any(|(text, _)| text == item);
+    let mut h = Preview::new(&preview_source(), "split");
+    h.select(80, 6);
+    h.draw(vec![]);
+    assert!(shows(&h.draw(vec![]), "Item 78"));
+    assert!(!shows(&h.scroll_up(), "Item 78"));
+    // Someone else's edit, then the reader's own small move, then the parse.
+    h.other_inserts_unparsed(0, "New\n\n");
+    h.draw(vec![]);
+    h.select(82, 8);
+    h.draw(vec![]);
+    assert!(!shows(&h.parsed(), "Item 78"), "the edit came first");
+    // The other way round, with nothing drawn in between.
+    h.select(82, 6);
+    h.other_inserts_unparsed(0, "Newer\n\n");
+    assert!(!shows(&h.parsed(), "Item 78"), "the move came first");
+    // A move to another block in that gap still counts.
+    h.other_inserts_unparsed(0, "Newest\n\n");
+    h.select(87, 6);
+    h.draw(vec![]);
+    assert!(shows(&h.parsed(), "Item 79"), "another block");
 }
 
 #[test]
