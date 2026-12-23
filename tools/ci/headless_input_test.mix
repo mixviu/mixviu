@@ -1,0 +1,23 @@
+$input = require("headless_input.mix")
+
+fn expect($ok, $message)
+  if not $ok then raise("HEADLESS_INPUT_CLASSIFIER", $message) end
+end
+
+$listing = "one: test\nsupport::two: test\n\n2 tests, 0 benchmarks\n"
+expect($input.listed({ok: true, stdout: $listing}) == 2, "a listing counts its tests")
+expect($input.listed({ok: true, stdout: "\n0 tests, 0 benchmarks\n"}) == 0, "an empty listing counts none")
+for $cut in [{ok: false}, {ok: false, timed_out: true}, {ok: true, stdout_truncated: true}]
+  expect($input.listed(merge({stdout: $listing}, $cut)) == 0, json_encode($cut) .. ": a listing cut short is not trusted")
+end
+
+$pass = "test one ... ok\ntest support::two ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 1.00s\n"
+expect($input.proven({ok: true, stdout: $pass}, 2), "every listed test passing proves the run")
+expect(not $input.proven({ok: true, stdout: $pass}, 3), "a test that never ran is red")
+expect(not $input.proven({ok: true, stdout: $pass}, 0), "an empty listing proves nothing")
+expect(not $input.proven({ok: false, stdout: $pass}, 2), "a failing exit is red")
+expect(not $input.proven({ok: true, timed_out: true, stdout: $pass}, 2), "a timeout is red")
+-- What a harness ended by owner_process prints: exit 0 and no summary.
+expect(not $input.proven({ok: true, stdout: "running 3 tests\ntest one ... ok\ntest owner_process ... "}, 2), "a harness that stops early is red")
+expect(contains($input.selection(), "owner_process"), "owner_process never runs in this lane")
+print("headless input classifier passed")

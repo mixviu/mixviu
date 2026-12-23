@@ -1,0 +1,34 @@
+-- The headless input tests: which must run, and whether a run proves them.
+-- An exit code of 0 proves nothing here. `owner_process`, a private re-exec
+-- entry, ends the whole harness with 0, so a run can stop half-way and look
+-- green. The run must pass as many tests as the listing names.
+
+-- A test that must sit out goes here too, with its reason and a return date.
+$skip = ["owner_process"]
+
+fn selection()
+  $argv = ["--ignored"]
+  for $name in $skip
+    $argv = concat($argv, ["--skip", $name])
+  end
+  return $argv
+end
+
+fn complete($r)
+  return $r.ok and not ($r.timed_out ?? false) and not ($r.stdout_truncated ?? false)
+end
+
+-- How many tests the listing names; 0 when it cannot be trusted.
+fn listed($r)
+  if not complete($r) then return 0 end
+  return len(filter(lines($r.stdout), fn($l) = ends_with($l, ": test")))
+end
+
+-- True when exactly $count tests passed and none failed.
+fn proven($r, $count)
+  if $count == 0 or not complete($r) then return false end
+  $results = filter(lines($r.stdout), fn($l) = starts_with($l, "test result: "))
+  return len($results) == 1 and starts_with($results[0], "test result: ok. " .. to_string($count) .. " passed; 0 failed; 0 ignored;")
+end
+
+{selection: selection, listed: listed, proven: proven}
