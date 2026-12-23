@@ -829,7 +829,7 @@ end
 -- default input never locks the output, and a default can still be chosen:
 --   out, in   level and mute: only the default device that the raw read (see
 --             audio.from_devices) names and lists;
---   stream    a listed stream; pick: a listed device row.
+--   stream, pick   the read worked; the caller matches the row in the lists.
 -- No snapshot, a failed read, an unparseable list or a missing field gives
 -- false. Every write handler in volume/behaviour.mix asks for its own kind
 -- before building a PipeWire argv; a card is shown only while it may be used.

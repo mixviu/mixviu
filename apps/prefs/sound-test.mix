@@ -36,6 +36,13 @@ check(contains($why,"No default input: pick one in the input list"),"no default 
 $lone.sound.sources=[];$why=""
 try $sound.fragment_request($lone,"vol_in_mute",{}) catch $m $why=$m end
 check(contains($why,"No default input: connect an input device"),"nothing listed: the refusal does not point at an empty list: "..$why)
+$lone.sound.default_sink_found=false;$why=""
+try $sound.fragment_request($lone,"vol_out_up",{}) catch $m $why=$m end
+check(contains($why,"No default output: pick one in the output list"),"no default output: the refusal says what to do: "..$why)
+$lone.sound.sinks=[];$why=""
+try $sound.fragment_request($lone,"vol_out_up",{}) catch $m $why=$m end
+check(contains($why,"No default output: connect an output device"),"no output listed: the refusal does not point at an empty list: "..$why)
+$lone.sound.sinks=$snap.sinks;$lone.sound.default_sink_found=true
 -- An empty socket: the same words as the panel, and it can still be chosen.
 $lone.sound.sources=[merge($snap.sources[0],{default:false,plugged:false,chosen:false})];$lone.sound.sources_plugged=false
 $model=$sound.volume_model($lone)

@@ -60,6 +60,32 @@ check("numeric device name is not an id",len($s.command("set_default_output",{ou
 check("picked input",$s.picked("set_default_input",{input:"usb_mic"},$snap).index==4 and $s.picked("set_default_output",{output:"headphones"},$snap).index==2)
 check("nothing picked",$s.picked("set_mute",{mute:true,output:"speakers"},$snap)==nil and $s.picked("set_default_input",{input:"gone"},$snap)==nil)
 
+-- Notices from the PipeWire stream.
+$add={watch:7,changes:[{kind:"change"},{kind:"new"}]}
+check("a new device is read",$s.notice($add,7,100,5).act=="read" and $s.notice({watch:7,overflow:true,changes:[]},7,100,5).act=="read")
+check("a volume drag is not",$s.notice({watch:7,overflow:false,changes:[{kind:"change"}]},7,100,5).act=="ignore")
+check("another stream is not",$s.notice($add,8,100,5).act=="ignore" and $s.notice($add,nil,100,5).act=="ignore" and $s.notice({watch:6,closed:{message:"gone"}},7,100,5).act=="ignore")
+$closed=$s.notice({watch:7,closed:{message:"gone"}},7,100,60)
+check("a closed stream is dropped",$closed.act=="closed" and $closed.watch==nil and $closed.fresh)
+check("one that dies young is not fresh",not $s.notice({watch:7,closed:{message:"gone"}},7,3,10).fresh)
+
+-- Retries: 5, 10, 20, 40, 60, 60 seconds, one at a time.
+$r=$s.retry_none();$now=1000;$delays=[]
+for $i=1 to 6
+  $plan=$s.retry_after($r,false,$now)
+  push($delays,$plan.start.delay)
+  check("no second timer "..to_string($i),$s.retry_after($plan.retry,false,$now+1).start==nil)
+  $now=$now+$plan.start.delay
+  $r=$s.retry_due($plan.retry,$plan.start.id)
+end
+check("delays double to a minute",deep_eq($delays,[5,10,20,40,60,60]))
+$slow=$s.retry_after($r,false,$now)
+$fast=$s.retry_after($slow.retry,true,$now+10)
+check("a fresh failure does not wait for a sleeping retry",$slow.start.delay==60 and $fast.start.delay==5)
+check("the replaced retry is ignored",$s.retry_due($fast.retry,$slow.start.id)==nil and $s.retry_due($fast.retry,$fast.start.id)!=nil)
+check("a retry that comes sooner is kept",$s.retry_after($fast.retry,true,$now+11).start==nil and $s.retry_after($slow.retry,true,$now+56).start==nil)
+check("a retry runs once",$s.retry_due($s.retry_due($fast.retry,$fast.start.id),$fast.start.id)==nil)
+
 -- Display caps must not remove valid targets from the service's write API.
 $many_devices=[]; $many_streams=[]
 for $i=1 to 40
