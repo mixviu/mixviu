@@ -13,7 +13,8 @@ use super::{MAX_BYTES, MAX_DEPTH, MAX_NODES, parse::is_inline};
 pub(super) struct Events<'a> {
     source: &'a str,
     markdown: Peekable<OffsetIter<'a>>,
-    ready: VecDeque<Event<'a>>,
+    /// Translated events, each with the source range it came from.
+    ready: VecDeque<(Event<'a>, Range<usize>)>,
     skip_inline: bool,
 }
 
@@ -27,23 +28,36 @@ impl<'a> Events<'a> {
         }
     }
 
-    fn html_block(&mut self) {
+    fn html_block(&mut self, block: Range<usize>) {
         let mut raw = String::new();
-        for (event, _) in self.markdown.by_ref() {
+        // Where each piece of `raw` starts in it, and its source range. Quote
+        // markers and list indentation lie between the pieces.
+        let mut pieces = Vec::new();
+        for (event, range) in self.markdown.by_ref() {
             match event {
-                Event::Html(text) => raw.push_str(&text),
+                Event::Html(text) => {
+                    pieces.push((raw.len(), range));
+                    raw.push_str(&text);
+                }
                 Event::End(TagEnd::HtmlBlock) => break,
                 _ => {}
             }
         }
         if let Some(translated) = block_events(&raw) {
-            self.ready.extend(translated);
+            let source = self.source;
+            self.ready.extend(translated.into_iter().map(|(event, at)| {
+                let start = source_byte(source, &pieces, at).unwrap_or(block.start);
+                (event, start..block.end)
+            }));
         } else {
-            self.ready.extend([
-                Event::Start(Tag::HtmlBlock),
-                Event::Html(raw.into()),
-                Event::End(TagEnd::HtmlBlock),
-            ]);
+            self.ready.extend(
+                [
+                    Event::Start(Tag::HtmlBlock),
+                    Event::Html(raw.into()),
+                    Event::End(TagEnd::HtmlBlock),
+                ]
+                .map(|event| (event, block.clone())),
+            );
         }
     }
 
@@ -63,16 +77,32 @@ impl<'a> Events<'a> {
         if !self.skip_inline
             && let Some(translated) = inline_events(self.source, &original)
         {
-            self.ready.extend(translated);
-        } else {
+            // The whole run is one block's text: its start is enough.
             self.ready
-                .extend(original.into_iter().map(|(event, _)| event));
+                .extend(translated.into_iter().map(|event| (event, start..start)));
+        } else {
+            self.ready.extend(original);
         }
     }
 }
 
+/// The source byte of byte `at` in the joined `pieces` of an HTML block.
+fn source_byte(source: &str, pieces: &[(usize, Range<usize>)], at: usize) -> Option<usize> {
+    let index = pieces
+        .partition_point(|(start, _)| *start <= at)
+        .checked_sub(1)?;
+    let (start, range) = &pieces[index];
+    let byte = (range.start + at - start).min(range.end);
+    // The parser may have changed a piece, for example a split tab.
+    Some(if source.is_char_boundary(byte) {
+        byte
+    } else {
+        range.start
+    })
+}
+
 impl<'a> Iterator for Events<'a> {
-    type Item = Event<'a>;
+    type Item = (Event<'a>, Range<usize>);
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -84,11 +114,11 @@ impl<'a> Iterator for Events<'a> {
                 self.skip_inline = false;
             }
             match event {
-                Event::Start(Tag::HtmlBlock) => self.html_block(),
+                Event::Start(Tag::HtmlBlock) => self.html_block(range),
                 Event::InlineHtml(_) if !self.skip_inline => self.inline_run((event, range)),
                 _ => {
                     self.skip_inline |= literal_opener(self.source, &event, &range);
-                    return Some(event);
+                    return Some((event, range));
                 }
             }
         }
@@ -507,6 +537,18 @@ impl BlockEvents<'_> {
         }
     }
 
+    /// Give the events added since the last call their start: `at`, or for one
+    /// that opens a block, the tag that led into it.
+    fn locate(&self, starts: &mut Vec<usize>, lead: &mut Option<usize>, at: usize) {
+        for event in &self.events[starts.len()..] {
+            let opens = matches!(
+                event,
+                Event::Start(Tag::Paragraph | Tag::Heading { .. }) | Event::Rule
+            );
+            starts.push(if opens { lead.take().unwrap_or(at) } else { at });
+        }
+    }
+
     fn end_paragraph(&mut self) {
         if self.paragraph {
             self.events.push(Event::End(TagEnd::Paragraph));
@@ -517,11 +559,17 @@ impl BlockEvents<'_> {
     }
 }
 
-fn block_events(mut raw: &str) -> Option<Vec<Event<'static>>> {
+/// The events of one raw HTML block, each with the byte of `raw` it came from.
+/// A heading, rule or paragraph starts at the first tag that leads into it.
+fn block_events(mut raw: &str) -> Option<Vec<(Event<'static>, usize)>> {
     if raw.len() > MAX_BYTES {
         return None;
     }
+    let len = raw.len();
     let mut out = BlockEvents::default();
+    let mut starts = Vec::new();
+    // The first block starts with the HTML block itself.
+    let mut lead = Some(0);
     let mut open = Vec::new();
     let mut transparent_only = true;
     let mut unmatched_close = false;
@@ -533,13 +581,17 @@ fn block_events(mut raw: &str) -> Option<Vec<Event<'static>>> {
         let (text, rest) = raw.split_at(text_len);
         transparent_only &= text.trim().is_empty();
         out.text(text);
+        let blank = text.len() - text.trim_start_matches(whitespace).len();
+        out.locate(&mut starts, &mut lead, len - raw.len() + blank);
         if rest.is_empty() {
             break;
         }
+        let at = len - rest.len();
         if !rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c)) {
             // No tag starts here, as in `a < b`.
             transparent_only = false;
             out.text("<");
+            out.locate(&mut starts, &mut lead, at);
             raw = &rest[1..];
             continue;
         }
@@ -548,6 +600,9 @@ fn block_events(mut raw: &str) -> Option<Vec<Event<'static>>> {
         let Token::Element(tag) = token else { continue };
         let kind = tag.kind;
         transparent_only &= kind.is_transparent();
+        if !tag.closing && !out.paragraph && !out.heading {
+            lead.get_or_insert(at);
+        }
         if kind == Kind::Unknown || (tag.closing && kind.is_void()) {
             return None;
         }
@@ -605,6 +660,7 @@ fn block_events(mut raw: &str) -> Option<Vec<Event<'static>>> {
                 open.push((tag.name, kind));
             }
         }
+        out.locate(&mut starts, &mut lead, at);
     }
     if transparent_only {
         return Some(Vec::new());
@@ -613,7 +669,8 @@ fn block_events(mut raw: &str) -> Option<Vec<Event<'static>>> {
         return None;
     }
     out.end_paragraph();
-    Some(out.events)
+    out.locate(&mut starts, &mut lead, len);
+    Some(out.events.into_iter().zip(starts).collect())
 }
 
 #[cfg(test)]
@@ -621,7 +678,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::markdown::{Block, Document, ParseOptions, openable};
+    use crate::markdown::{Block, BlockId, Document, ParseOptions, PositionedDocument, openable};
 
     fn readme(source: &str) -> Document {
         Document::parse_with_options(source, ParseOptions { readme_html: true })
@@ -692,6 +749,43 @@ mod tests {
             let html = format!("<h{level} align='center'>Title</h{level}>");
             let markdown = format!("{} Title", "#".repeat(level));
             assert_eq!(readme(&html), Document::parse(&markdown), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_caret_in_readme_html_finds_the_block_it_is_in() {
+        let options = ParseOptions { readme_html: true };
+        // One HTML block, then Markdown; the second is quoted, so its `> `
+        // markers are not in the HTML the translator reads.
+        for (source, lines) in [
+            (
+                concat!(
+                    "<p align='center'>\n  <img src='l.svg' alt='Logó'>\n</p>\n",
+                    "<h1>Títle</h1>\n<p>\n  Text <b>böld</b>\n</p>\n<hr>\nTail\n\n",
+                    "Para <b>x</b>\n\n- <i>One</i>\n- Two\n",
+                ),
+                &[0, 0, 0, 1, 2, 2, 2, 3, 4, 4, 5, 5, 6, 7][..],
+            ),
+            (
+                "# Top\n\n> <h2>Á</h2>\n> <p>b</p>\n> <hr>\n\nEnd\n",
+                &[0, 0, 1, 2, 3, 3, 4][..],
+            ),
+        ] {
+            let doc = PositionedDocument::parse(source, options);
+            assert_eq!(doc.document, Document::parse_with_options(source, options));
+            assert!(
+                doc.positions
+                    .is_sorted_by(|one, next| one.byte < next.byte),
+                "{source}"
+            );
+            assert_eq!(source.lines().count(), lines.len());
+            let mut start = 0;
+            for (line, block) in source.split_inclusive('\n').zip(lines) {
+                for byte in [start, start + line.len() - 1] {
+                    assert_eq!(doc.block_at(byte), Some(BlockId(*block)), "{byte} {line}");
+                }
+                start += line.len();
+            }
         }
     }
 

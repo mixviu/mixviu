@@ -384,6 +384,186 @@ fn reopening_retains_saved_revision_and_recovered_metadata() {
     );
 }
 
+struct Preview {
+    ctx: egui::Context,
+    widgets: Widgets,
+    docs: Documents,
+    widget: Widget,
+    time: f64,
+    width: f32,
+}
+
+impl Preview {
+    fn new(text: &str, mode: &str) -> Self {
+        let ctx = egui::Context::default();
+        viu::appearance::install(&ctx);
+        let docs = Documents::default();
+        seed(&docs, "md", "/tmp/preview.md", text);
+        docs.call("preview", "md", json!({})).unwrap();
+        let mut widgets = Widgets::default();
+        widgets.set_documents(docs.clone());
+        Self {
+            ctx,
+            widgets,
+            docs,
+            widget: Widget::new("preview", "markdown", "", json!({"document":"md"}))
+                .with_properties(json!({"native_document":true,"preview_mode":mode})),
+            time: 0.0,
+            width: 440.0,
+        }
+    }
+
+    fn select(&self, line: usize, col: usize) {
+        let point = json!({"line":line,"col":col});
+        self.docs
+            .call("select", "md", json!({"anchor":point,"head":point}))
+            .unwrap();
+    }
+
+    fn draw(&mut self, events: Vec<egui::Event>) -> Vec<(String, f32)> {
+        self.time += 1.0 / 60.0;
+        let output = self.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(self.width, 190.0),
+                )),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                assert!(self.widgets.widget(ui, &self.widget, &json!({})).is_empty());
+            },
+        );
+        let visible = output
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                let egui::Shape::Text(text) = &shape.shape else {
+                    return None;
+                };
+                let centre = text.galley.rect.translate(text.pos.to_vec2()).center();
+                shape
+                    .clip_rect
+                    .contains(centre)
+                    .then(|| (text.galley.text().to_owned(), text.pos.y))
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        visible
+    }
+}
+
+fn preview_source() -> String {
+    let items: String = (1..=100).map(|n| format!("> - Item {n}\n")).collect();
+    format!("# Start\n\n{items}")
+}
+
+#[test]
+fn split_markdown_preview_follows_only_a_new_local_block_or_parse() {
+    let source = preview_source();
+    let mut h = Preview::new(&source, "split");
+    h.draw(vec![]);
+    let top = h.draw(vec![]);
+    assert!(top.iter().any(|(text, _)| text == "Start"));
+    h.select(4, 6);
+    assert_eq!(h.draw(vec![]), top, "a different visible block");
+
+    h.select(80, 6);
+    h.draw(vec![]);
+    let selected = h.draw(vec![]);
+    assert!(selected.iter().any(|(text, _)| text == "Item 78"));
+    assert!(!selected.iter().any(|(text, _)| text == "Item 1"));
+    h.select(80, 8);
+    assert_eq!(
+        h.draw(vec![]),
+        selected,
+        "movement within the visible block"
+    );
+
+    h.draw(vec![
+        egui::Event::PointerMoved(egui::pos2(100.0, 100.0)),
+        egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 600.0),
+            modifiers: Default::default(),
+        },
+    ]);
+    for _ in 0..60 {
+        h.draw(vec![]);
+    }
+    let manual = h.draw(vec![]);
+    assert_ne!(manual, selected);
+    assert!(!manual.iter().any(|(text, _)| text == "Item 78"));
+    h.select(80, 9);
+    assert_eq!(h.draw(vec![]), manual, "same block after hand scrolling");
+    h.width += 100.0;
+    h.widget.properties["content_mode"] = json!("light");
+    assert_eq!(h.draw(vec![]), manual, "resize and theme change");
+
+    let state = h.docs.call("state", "md", json!({})).unwrap();
+    let remote = source.find("Item 99").unwrap();
+    h.docs
+        .call(
+            "event",
+            "md",
+            json!({"event":"cursor","buffer":state["buffer"],"epoch":state["epoch"],
+                "rev":state["rev"],"event_seq":1,"origin":"human:other",
+                "selections":[{"anchor":remote,"head":remote}]}),
+        )
+        .unwrap();
+    assert_eq!(h.draw(vec![]), manual, "remote caret");
+
+    h.docs
+        .call(
+            "command",
+            "md",
+            json!({"name":"insert","text":"\n>\n> Updated paragraph"}),
+        )
+        .unwrap();
+    assert_eq!(h.draw(vec![]), manual, "the current parse is still pending");
+    h.docs.call("preview", "md", json!({})).unwrap();
+    h.draw(vec![]);
+    assert!(
+        h.draw(vec![])
+            .iter()
+            .any(|(text, _)| text.starts_with("Updated paragraph"))
+    );
+}
+
+#[test]
+fn readme_html_preview_follows_the_caret() {
+    let items: String = (1..=100).map(|n| format!("<p>Item {n}</p>\n\n")).collect();
+    let mut h = Preview::new(&format!("<h1>Start</h1>\n\n{items}"), "split");
+    h.widget.properties["readme_html"] = json!(true);
+    h.docs
+        .call("preview", "md", json!({"readme_html":true}))
+        .unwrap();
+    h.draw(vec![]);
+    assert!(h.draw(vec![]).iter().any(|(text, _)| text == "Start"));
+    h.select(157, 5);
+    h.draw(vec![]);
+    let selected = h.draw(vec![]);
+    assert!(selected.iter().any(|(text, _)| text == "Item 78"));
+    assert!(!selected.iter().any(|(text, _)| text == "Start"));
+}
+
+#[test]
+fn markdown_without_a_source_pane_keeps_its_initial_offset() {
+    for mode in ["preview", ""] {
+        let mut h = Preview::new(&preview_source(), mode);
+        h.draw(vec![]);
+        let top = h.draw(vec![]);
+        assert!(top.iter().any(|(text, _)| text == "Start"));
+        h.select(80, 6);
+        h.draw(vec![]);
+        assert_eq!(h.draw(vec![]), top);
+    }
+}
+
 #[test]
 fn regex_replacement_is_one_server_transaction_and_diagnostics_invalidate_covered_lines() {
     let docs = Documents::default();

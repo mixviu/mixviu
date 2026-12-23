@@ -9,6 +9,7 @@ use editor_model::{
     types::{Intent, OpIdGen, Outgoing},
 };
 use serde_json::{Value, json};
+use toolkit::markdown::{BlockId, PositionedDocument};
 mod tools;
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -32,7 +33,7 @@ struct Document {
 
 struct CachedPreview {
     generation: u64,
-    document: Arc<toolkit::markdown::Document>,
+    document: Arc<PositionedDocument>,
 }
 struct State {
     counters: BTreeMap<&'static str, u64>,
@@ -346,25 +347,23 @@ impl Documents {
         }
         if op == "preview" {
             let readme_html = a["readme_html"] == true;
-            let (text, generation) = {
+            let (text, generation, identity) = {
                 let state = self.0.lock().map_err(|_| "document owner poisoned")?;
                 let doc = state.documents.get(key).ok_or("unknown document")?;
                 let mut text = String::new();
                 doc.mirror
                     .text()
                     .read(0..doc.mirror.text().len(), &mut text);
-                (text, doc.mirror.view_gen())
+                (text, doc.mirror.view_gen(), doc.identity)
             };
             let options = toolkit::markdown::ParseOptions { readme_html };
-            let preview = Arc::new(toolkit::markdown::Document::parse_with_options(
-                &text, options,
-            ));
+            let preview = Arc::new(PositionedDocument::parse(&text, options));
             let mut state = self.0.lock().map_err(|_| "document owner poisoned")?;
             let doc = state
                 .documents
                 .get_mut(key)
                 .ok_or("document closed while parsing")?;
-            if doc.mirror.view_gen() != generation {
+            if doc.identity != identity || doc.mirror.view_gen() != generation {
                 return Err("document changed while parsing".into());
             }
             doc.previews[usize::from(readme_html)] = Some(CachedPreview {
@@ -789,15 +788,30 @@ impl Documents {
     ) -> egui::Response {
         let key = value["document"].as_str();
         let readme_html = widget.properties["readme_html"] == true;
+        let mode = widget.properties["preview_mode"].as_str();
         let preview = {
             let state = self.0.lock().unwrap();
             key.and_then(|key| state.documents.get(key)).and_then(|d| {
-                d.previews[usize::from(readme_html)]
-                    .as_ref()
-                    .filter(|preview| preview.generation == d.mirror.view_gen())
-                    .map(|preview| preview.document.clone())
+                let cached = d.previews[usize::from(readme_html)].as_ref()?;
+                let current = cached.generation == d.mirror.view_gen();
+                // Keep Ced's scroll extent while a replacement parse is in flight.
+                if !current && !matches!(mode, Some("split" | "preview")) {
+                    return None;
+                }
+                let caret = (current && mode == Some("split")).then_some(d.model.sel.head);
+                Some((
+                    Arc::clone(&cached.document),
+                    (d.identity, cached.generation),
+                    caret,
+                ))
             })
         };
+        let follow_id = ui.make_persistent_id((&widget.id, key, "markdown-follow"));
+        let target = preview.as_ref().and_then(|(document, revision, caret)| {
+            caret
+                .filter(|_| !ui.is_sizing_pass())
+                .and_then(|caret| preview_target(ui.ctx(), follow_id, document, *revision, caret))
+        });
         let palette = crate::editor::native_palette(ui, widget);
         let view = crate::editor::native_view(ui, widget);
         let theme = crate::editor::content_theme(ui.ctx(), widget);
@@ -825,17 +839,33 @@ impl Documents {
                 egui::ScrollArea::both()
                     .id_salt((&widget.id, key, "markdown"))
                     .auto_shrink([false, false])
+                    .animated(target.is_none())
                     .show(ui, |ui| {
                         ui.spacing_mut().scroll = nested_scroll;
-                        egui::Frame::new()
+                        let bounds = egui::Frame::new()
                             .inner_margin(content_padding(widget, 8.0))
                             .show(ui, |ui| {
-                                if let Some(document) = preview {
-                                    toolkit::markdown::show(ui, &document);
+                                if let Some((document, _, _)) = preview {
+                                    document.show(ui, target)
                                 } else {
                                     ui.weak("Preparing preview…");
+                                    None
                                 }
-                            });
+                            })
+                            .inner;
+                        if let Some(bounds) = bounds {
+                            let clip = ui.clip_rect();
+                            let top = clip.top() - bounds.min;
+                            let bottom = clip.bottom() - bounds.max;
+                            // Fit the block, or as much of it as the viewport can show.
+                            let delta = 0.0_f32.clamp(top.min(bottom), top.max(bottom));
+                            if delta != 0.0 {
+                                ui.scroll_with_delta_animation(
+                                    egui::vec2(0.0, delta),
+                                    egui::style::ScrollAnimation::none(),
+                                );
+                            }
+                        }
                     });
                 if let Some(chrome) = previous_chrome {
                     toolkit::chrome::install(ui.ctx(), &chrome);
@@ -843,6 +873,41 @@ impl Documents {
             })
             .response
     }
+}
+
+#[derive(Clone, Copy)]
+struct PreviewCaret {
+    revision: (u64, u64),
+    byte: usize,
+    block: Option<BlockId>,
+}
+
+fn preview_target(
+    ctx: &egui::Context,
+    id: egui::Id,
+    document: &PositionedDocument,
+    revision: (u64, u64),
+    byte: usize,
+) -> Option<BlockId> {
+    let previous = ctx.data(|data| data.get_temp::<PreviewCaret>(id));
+    if previous.is_some_and(|p| p.revision == revision && p.byte == byte) {
+        return None;
+    }
+    let block = document.block_at(byte);
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            id,
+            PreviewCaret {
+                revision,
+                byte,
+                block,
+            },
+        )
+    });
+    if previous.is_some_and(|p| p.revision == revision && p.block == block) {
+        return None;
+    }
+    block
 }
 
 fn content_padding(widget: &crate::widgets::Widget, default: f64) -> egui::Margin {

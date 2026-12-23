@@ -16,31 +16,48 @@
 //! `Arc<str>` for all its spans.
 
 use std::iter::Peekable;
+use std::ops::Range;
 use std::sync::Arc;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use super::{
-    Align, Block, Document, Inline, Item, Link, MAX_BYTES, MAX_DEPTH, MAX_NODES, Marks,
-    ParseOptions,
+    Align, Block, BlockStart, Document, Inline, Item, Link, MAX_BYTES, MAX_DEPTH, MAX_NODES, Marks,
+    ParseOptions, PositionedDocument,
 };
 
 pub fn parse(source: &str) -> Document {
     parse_with_options(source, ParseOptions::default())
 }
 
-pub fn parse_with_options(source: &str, parse_options: ParseOptions) -> Document {
+pub fn parse_with_options(source: &str, options: ParseOptions) -> Document {
+    parse_events(source, options, false).document
+}
+
+pub fn parse_positioned(source: &str, options: ParseOptions) -> PositionedDocument {
+    parse_events(source, options, true)
+}
+
+fn parse_events(source: &str, parse_options: ParseOptions, positioned: bool) -> PositionedDocument {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let parser = Parser::new_ext(source, options);
     if parse_options.readme_html {
-        read(super::readme_html::Events::new(source, parser))
+        read(
+            source,
+            positioned,
+            super::readme_html::Events::new(source, parser),
+        )
     } else {
-        read(parser)
+        read(source, positioned, parser.into_offset_iter())
     }
 }
 
-fn read<'a>(events: impl Iterator<Item = Event<'a>>) -> Document {
+fn read<'a>(
+    source: &'a str,
+    positioned: bool,
+    events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
+) -> PositionedDocument {
     let mut reader = Reader {
         events: events.peekable(),
         tasks: Vec::new(),
@@ -48,14 +65,22 @@ fn read<'a>(events: impl Iterator<Item = Event<'a>>) -> Document {
         nodes: 0,
         bytes: 0,
         rest: None,
+        rest_start: 0,
+        positions: positioned.then(Vec::new),
+        path: Vec::new(),
+        source,
     };
-    let mut blocks = reader.blocks();
+    let mut blocks = reader.blocks(0);
     if let Some(rest) = reader.rest.take()
         && !rest.trim().is_empty()
     {
+        reader.record(reader.rest_start, blocks.len());
         blocks.push(Block::Paragraph(plain(rest.trim())));
     }
-    Document { blocks }
+    PositionedDocument {
+        document: Document { blocks },
+        positions: reader.positions.unwrap_or_default(),
+    }
 }
 
 /// `text` as one unmarked span.
@@ -72,7 +97,17 @@ fn newline(text: &mut String) {
     }
 }
 
-struct Reader<I: Iterator> {
+/// Include indentation and quote markers before the parser's start offset.
+fn block_line_start(source: &str, byte: usize) -> usize {
+    let prefix = source[..byte].trim_end_matches([' ', '\t', '>']);
+    if prefix.is_empty() || prefix.ends_with('\n') {
+        prefix.len()
+    } else {
+        byte
+    }
+}
+
+struct Reader<'a, I: Iterator> {
     events: Peekable<I>,
     /// The task box of each list item being read, innermost last: a task
     /// marker belongs to the innermost item.
@@ -86,6 +121,11 @@ struct Reader<I: Iterator> {
     /// Once a budget is spent: the rest of the source, as plain text. Every
     /// event has been read by then, so every loop ends.
     rest: Option<String>,
+    rest_start: usize,
+    positions: Option<Vec<BlockStart>>,
+    /// Ancestor indices through the displayed blocks and list items.
+    path: Vec<usize>,
+    source: &'a str,
 }
 
 /// An inline element still open.
@@ -137,7 +177,7 @@ pub(super) fn is_inline(event: &Event<'_>, open: bool) -> bool {
     }
 }
 
-impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
+impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
     /// Take `nodes` blocks or spans and `bytes` bytes from the budgets;
     /// false (and nothing taken) once either would be spent.
     fn admit(&mut self, nodes: usize, bytes: usize) -> bool {
@@ -154,12 +194,15 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
 
     /// A budget is spent: `first` and every event left become the plain
     /// text shown after the document's last block.
-    fn overflow(&mut self, first: &str) {
+    fn overflow(&mut self, first: &str, start: usize) {
         let mut text = first.to_owned();
         self.flatten(&mut text, false);
         match self.rest.as_mut() {
             Some(rest) => rest.push_str(&text),
-            None => self.rest = Some(text),
+            None => {
+                self.rest = Some(text);
+                self.rest_start = start;
+            }
         }
     }
 
@@ -169,7 +212,7 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
     /// input nests.
     fn flatten(&mut self, text: &mut String, container: bool) {
         let mut open = 1usize;
-        for event in self.events.by_ref() {
+        for (event, _) in self.events.by_ref() {
             match event {
                 Event::Start(tag) => {
                     if !inline_start(&tag) {
@@ -205,7 +248,7 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
 
     /// The container just opened, past [`MAX_DEPTH`]: its text as one
     /// plain paragraph.
-    fn too_deep(&mut self) -> Option<Block> {
+    fn too_deep(&mut self, start: usize) -> Option<Block> {
         let mut text = String::new();
         self.flatten(&mut text, true);
         let text = text.trim();
@@ -213,33 +256,40 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
             return None;
         }
         if !self.admit(1, text.len()) {
-            self.overflow(text);
+            self.overflow(text, start);
             return None;
         }
         Some(Block::Paragraph(plain(text)))
     }
 
     /// Blocks up to the end of the container being read (or the input's).
-    fn blocks(&mut self) -> Vec<Block> {
+    fn blocks(&mut self, base: usize) -> Vec<Block> {
         let mut out = Vec::new();
-        while let Some(event) = self.events.peek() {
+        while let Some((event, range)) = self.events.peek() {
+            let start = self
+                .positions
+                .as_ref()
+                .map_or(range.start, |_| block_line_start(self.source, range.start));
+            let index = base + out.len();
             if is_inline(event, false) {
                 let text = self.inline(Until::Block);
                 if !text.is_empty() {
+                    self.record(start, index);
                     out.push(Block::Paragraph(text));
                 }
                 continue;
             }
-            let Some(event) = self.events.next() else {
+            let Some((event, _)) = self.events.next() else {
                 break;
             };
+            let count = self.position_count();
             if matches!(
                 event,
                 Event::Start(_) | Event::Rule | Event::Html(_) | Event::DisplayMath(_)
             ) && !self.admit(1, 0)
             {
                 // The block that would have been made is in the plain text.
-                self.overflow("");
+                self.overflow("", start);
                 break;
             }
             match event {
@@ -250,11 +300,15 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
                         level: level as u8,
                         text: self.inline(Until::End),
                     }),
-                    Tag::BlockQuote(_) if self.depth >= MAX_DEPTH => out.extend(self.too_deep()),
+                    Tag::BlockQuote(_) if self.depth >= MAX_DEPTH => {
+                        out.extend(self.too_deep(start))
+                    }
                     Tag::BlockQuote(_) => {
+                        self.path.push(index);
                         self.depth += 1;
-                        let quote = self.blocks();
+                        let quote = self.blocks(0);
                         self.depth -= 1;
+                        self.path.pop();
                         out.push(Block::Quote(quote));
                     }
                     Tag::CodeBlock(kind) => {
@@ -267,7 +321,7 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
                             text.pop();
                         }
                         if !self.admit(0, text.len()) {
-                            self.overflow(&text);
+                            self.overflow(&text, start);
                             break;
                         }
                         out.push(Block::Code { info, text });
@@ -278,23 +332,28 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
                             text.pop();
                         }
                         if !self.admit(0, text.len()) {
-                            self.overflow(&text);
+                            self.overflow(&text, start);
                             break;
                         }
                         out.push(Block::Html(text));
                     }
-                    Tag::List(_) if self.depth >= MAX_DEPTH => out.extend(self.too_deep()),
-                    Tag::List(start) => out.push(Block::List {
-                        start,
-                        items: self.items(),
-                    }),
+                    Tag::List(_) if self.depth >= MAX_DEPTH => out.extend(self.too_deep(start)),
+                    Tag::List(number) => {
+                        self.path.push(index);
+                        let items = self.items();
+                        self.path.pop();
+                        out.push(Block::List {
+                            start: number,
+                            items,
+                        });
+                    }
                     Tag::Table(align) => out.push(self.table(&align)),
                     // Footnotes, definition lists and metadata are not
                     // enabled; anything else keeps its children.
-                    _ if self.depth >= MAX_DEPTH => out.extend(self.too_deep()),
+                    _ if self.depth >= MAX_DEPTH => out.extend(self.too_deep(start)),
                     _ => {
                         self.depth += 1;
-                        let inner = self.blocks();
+                        let inner = self.blocks(index);
                         self.depth -= 1;
                         out.extend(inner);
                     }
@@ -303,21 +362,50 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
                 Event::Html(text) | Event::DisplayMath(text) => {
                     let text = text.trim_end();
                     if !self.admit(0, text.len()) {
-                        self.overflow(text);
+                        self.overflow(text, start);
                         break;
                     }
                     out.push(Block::Html(text.to_owned()));
                 }
                 _ => {}
             }
+            if base + out.len() > index {
+                self.record_container(start, index, count);
+            }
         }
         out
+    }
+
+    fn position_count(&self) -> usize {
+        self.positions.as_ref().map_or(0, Vec::len)
+    }
+
+    /// A container's prefix goes to its first visible child. Subsequent
+    /// children start new entries, so following a list never targets its
+    /// full height unless it has no children.
+    fn record_container(&mut self, start: usize, index: usize, count: usize) {
+        if let Some(first) = self.positions.as_mut().and_then(|p| p.get_mut(count)) {
+            first.byte = first.byte.min(start);
+        } else {
+            self.record(start, index);
+        }
+    }
+
+    fn record(&mut self, start: usize, index: usize) {
+        if let Some(positions) = &mut self.positions {
+            self.path.push(index);
+            positions.push(BlockStart {
+                byte: start,
+                path: self.path.as_slice().into(),
+            });
+            self.path.pop();
+        }
     }
 
     /// The text up to the current block's end, verbatim.
     fn literal(&mut self) -> String {
         let mut text = String::new();
-        for event in self.events.by_ref() {
+        for (event, _) in self.events.by_ref() {
             match event {
                 Event::End(_) => break,
                 Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) | Event::Code(t) => {
@@ -339,11 +427,11 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
         let mut on = Marks::default();
         let (mut strong, mut emphasis, mut strike) = (0usize, 0usize, 0usize);
         let mut link: Option<Link> = None;
-        while let Some(event) = self.events.peek() {
+        while let Some((event, _)) = self.events.peek() {
             if until == Until::Block && !is_inline(event, !open.is_empty()) {
                 break;
             }
-            let Some(event) = self.events.next() else {
+            let Some((event, range)) = self.events.next() else {
                 break;
             };
             let (text, code, linked): (&str, bool, bool) = match &event {
@@ -358,7 +446,7 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
             if !text.is_empty() {
                 let marks = Marks { code, ..on };
                 let link = if linked { link.as_ref() } else { None };
-                if !self.add(&mut out, text, marks, link) {
+                if !self.add(&mut out, text, marks, link, range.start) {
                     break;
                 }
                 continue;
@@ -366,7 +454,7 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
             match event {
                 Event::FootnoteReference(name) => {
                     let text = format!("[^{name}]");
-                    if !self.add(&mut out, &text, on, None) {
+                    if !self.add(&mut out, &text, on, None, range.start) {
                         break;
                     }
                 }
@@ -390,7 +478,7 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
                 Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. })
                     if !self.admit(0, dest_url.len()) =>
                 {
-                    self.overflow("");
+                    self.overflow("", range.start);
                     break;
                 }
                 Event::Start(Tag::Link { dest_url, .. }) => {
@@ -437,13 +525,20 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
 
     /// Append `text` to `out` within the budgets; false once they are
     /// spent (`text` and the rest of the source are then the plain text).
-    fn add(&mut self, out: &mut Inline, text: &str, marks: Marks, link: Option<&Link>) -> bool {
+    fn add(
+        &mut self,
+        out: &mut Inline,
+        text: &str,
+        marks: Marks,
+        link: Option<&Link>,
+        start: usize,
+    ) -> bool {
         let joins = out
             .spans
             .last()
             .is_some_and(|last| last.marks == marks && last.link.as_ref() == link);
         if !self.admit(usize::from(!joins), text.len()) {
-            self.overflow(text);
+            self.overflow(text, start);
             return false;
         }
         out.push(text, marks, link);
@@ -454,17 +549,26 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
     /// [`MAX_DEPTH`].
     fn items(&mut self) -> Vec<Item> {
         let mut items = Vec::new();
-        while let Some(event) = self.events.next() {
+        while let Some((event, range)) = self.events.next() {
             match event {
                 Event::Start(Tag::Item) => {
                     if !self.admit(1, 0) {
-                        self.overflow("");
+                        self.overflow("", range.start);
                         break;
                     }
                     self.tasks.push(None);
+                    let index = items.len();
+                    let count = self.position_count();
+                    self.path.push(index);
                     self.depth += 1;
-                    let blocks = self.blocks();
+                    let blocks = self.blocks(0);
                     self.depth -= 1;
+                    self.path.pop();
+                    let start = self
+                        .positions
+                        .as_ref()
+                        .map_or(range.start, |_| block_line_start(self.source, range.start));
+                    self.record_container(start, index, count);
                     let task = self.tasks.pop().flatten();
                     items.push(Item { task, blocks });
                 }
@@ -487,7 +591,7 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
             .collect();
         let mut head = Vec::new();
         let mut rows = Vec::new();
-        while let Some(event) = self.events.next() {
+        while let Some((event, _)) = self.events.next() {
             match event {
                 Event::Start(Tag::TableHead) => head = self.cells(),
                 Event::Start(Tag::TableRow) => rows.push(self.cells()),
@@ -501,10 +605,10 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<I> {
     /// One row's cells, up to the row's end.
     fn cells(&mut self) -> Vec<Inline> {
         let mut cells = Vec::new();
-        while let Some(event) = self.events.next() {
+        while let Some((event, range)) = self.events.next() {
             match event {
                 Event::Start(Tag::TableCell) if !self.admit(1, 0) => {
-                    self.overflow("");
+                    self.overflow("", range.start);
                     break;
                 }
                 Event::Start(Tag::TableCell) => cells.push(self.inline(Until::End)),
@@ -529,6 +633,51 @@ mod tests {
                 link: None,
             }],
         }
+    }
+
+    #[test]
+    fn source_bytes_find_each_rendered_block_and_preceding_block_in_gaps() {
+        let source = concat!(
+            "\n# Héading\n\n",
+            "Páragraph\n\n",
+            "> Quote\n>\n> Second quoted paragraph\n\n",
+            "- Outer\n  1. Nested λ\n  2. Nested second\n- Sibling\n\n",
+            "| H |\n| - |\n| Cell |\n\n",
+            "```mix\nprint(42)\n```\n\n",
+            "---\n\n",
+            "<div>HTML</div>\n",
+        );
+        let doc = PositionedDocument::parse(source, ParseOptions::default());
+        assert_eq!(doc.document, parse(source));
+        assert_eq!(doc.block_at(0), None);
+        let blocks: &[(&str, &[usize])] = &[
+            ("# Héading", &[0]),
+            ("Páragraph", &[1]),
+            ("> Quote", &[2, 0]),
+            ("> Second quoted paragraph", &[2, 1]),
+            ("- Outer", &[3, 0, 0]),
+            ("  1. Nested λ", &[3, 0, 1, 0, 0]),
+            ("  2. Nested second", &[3, 0, 1, 1, 0]),
+            ("- Sibling", &[3, 1, 0]),
+            ("| H |\n| - |\n| Cell |", &[4]),
+            ("```mix\nprint(42)\n```", &[5]),
+            ("---", &[6]),
+            ("<div>HTML</div>", &[7]),
+        ];
+        for (index, (text, path)) in blocks.iter().enumerate() {
+            let start = source.find(text).unwrap();
+            for byte in [start, start + text.len() - 1] {
+                assert_eq!(
+                    doc.block_at(byte),
+                    Some(super::super::BlockId(index)),
+                    "{text}"
+                );
+                assert_eq!(doc.positions[index].path.as_ref(), *path, "{text}");
+            }
+        }
+        let blank = source.find("\n\nPáragraph").unwrap() + 1;
+        assert_eq!(doc.block_at(blank), doc.block_at(blank - 1));
+        assert_eq!(doc.block_at(source.len()), doc.block_at(source.len() - 1));
     }
 
     #[test]
