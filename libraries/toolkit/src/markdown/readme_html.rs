@@ -774,8 +774,7 @@ mod tests {
             let doc = PositionedDocument::parse(source, options);
             assert_eq!(doc.document, Document::parse_with_options(source, options));
             assert!(
-                doc.positions
-                    .is_sorted_by(|one, next| one.byte < next.byte),
+                doc.positions.is_sorted_by(|one, next| one.byte < next.byte),
                 "{source}"
             );
             assert_eq!(source.lines().count(), lines.len());
