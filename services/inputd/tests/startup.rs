@@ -41,6 +41,7 @@ async fn registers_principal_v2_and_preserves_local_unix_queries() {
         Command::new(noded)
             .env_clear()
             .env("HOME", config.path())
+            .env("MIX_RUN", config.path())
             .env("MIX_VAR", config.path())
             .env("MIX_NODE_CONFIG", &node_config)
             .args([
@@ -58,6 +59,7 @@ async fn registers_principal_v2_and_preserves_local_unix_queries() {
         Command::new(env!("CARGO_BIN_EXE_inputd"))
             .env_clear()
             .env("HOME", config.path())
+            .env("MIX_RUN", config.path())
             .env("MIX_BUS_SOCKET", &endpoint)
             .env("MIX_BROKER_ACCOUNT", account)
             .arg("--keymap")

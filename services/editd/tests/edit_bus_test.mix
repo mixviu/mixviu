@@ -31,7 +31,7 @@ $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-edit-bus-test.XXXXXXXX"]))
 run_argv_must(["chmod", "0711", $tmp])
 $tag = uuid()
 $node = $tmp .. "/node.conf.mix"
-$env = {MIX_NODE_CONFIG: $node, MIX_STATS: "off", PATH: "/usr/bin:/bin",
+$env = {MIX_NODE_CONFIG: $node, MIX_RUN: $tmp, MIX_STATS: "off", PATH: "/usr/bin:/bin",
   HOME: $tmp, XDG_STATE_HOME: $tmp, XDG_RUNTIME_DIR: $tmp, RUST_LOG: "editd=debug",
   MIX_BUS_SOCKET: $tmp .. "/bus.sock", MIX_BROKER_ACCOUNT: trim(run_argv_must(["id", "-un"])),
   MIX_EDITD_RECOVERY_DIR: $tmp .. "/recovery"}
