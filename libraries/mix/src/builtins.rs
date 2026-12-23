@@ -164,7 +164,7 @@ builtin_table! {
     // pattern-first regex_*/grep names were DELETED in release B (0.73.0).
     ("re_match", CapabilityClass::Pure,        "string",  "Subject-first regex test: re_match(s, pattern) -> bool, true if pattern matches anywhere in s", contract!((s: string, pattern: string) -> bool; failure[raises])),
     ("re_find", CapabilityClass::Pure,         "string",  "All matches as {match, start, end[, groups]} maps with CODEPOINT offsets (compose with substr/slice/index_of; the deleted legacy regex_find answered in UTF-8 BYTE offsets). [] when none", contract!((s: string, pattern: string) -> list(map); failure[raises])),
-    ("re_replace", CapabilityClass::Pure,      "string",  "Replace ALL matches: re_replace(s, pattern, replacement) — subject FIRST; $1/${name} backrefs in replacement", contract!((s: string, pattern: string, replacement: string) -> string; failure[raises])),
+    ("re_replace", CapabilityClass::Pure,      "string",  "Replace ALL matches: re_replace(s, pattern, replacement) — subject FIRST; $1/${name} backrefs in replacement ($$ is a plain $); raises GROUP_UNKNOWN for a group the pattern does not have", contract!((s: string, pattern: string, replacement: string) -> string; failure[raises])),
     ("re_replace_must", CapabilityClass::Pure, "string",  "re_replace() that REFUSES a no-op: raises NEEDLE_ABSENT when the pattern does not match, and NEEDLE_COUNT when {count: n} is given and the match count differs. Optional {path} names the file in the message (0.90.0)", contract!((s: string, pattern: string, replacement: string, opts?: any_of(map, nil)) -> string; failure[raises])),
     ("re_split", CapabilityClass::Pure,        "string",  "Split s on each match of pattern (subject first)", contract!((s: string, pattern: string) -> list(string); failure[raises])),
     ("grep_lines", CapabilityClass::Pure,      "string",  "Lines of text matching pattern (subject first; regex when enabled, else substring) — the line filter (its pattern-first predecessor grep() was deleted in release B)", contract!((text: string, pattern: string) -> list(string); failure[raises])),
@@ -1964,6 +1964,7 @@ fn builtin_re_replace_must(args: Vec<Value>) -> MixResult<Option<Value>> {
     let pattern = args[1].to_mix_string();
     let re = compile_regex(&pattern)?;
     let replacement = args[2].to_mix_string();
+    crate::regex_replacement::check("re_replace_must", &re, &replacement)?;
     let (want, path) = must_replace_opts("re_replace_must", args.get(3))?;
     let found = re.find_iter(&text).count();
     must_replace_check("re_replace_must", "pattern", &pattern, found, want, &path)?;
@@ -17262,6 +17263,7 @@ fn builtin_re_replace(args: Vec<Value>) -> MixResult<Option<Value>> {
     let text = args[0].to_mix_string();
     let re = compile_regex(&args[1].to_mix_string())?;
     let replacement = args[2].to_mix_string();
+    crate::regex_replacement::check("re_replace", &re, &replacement)?;
     Ok(Some(Value::String(
         re.replace_all(&text, replacement.as_str()).into_owned(),
     )))

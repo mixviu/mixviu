@@ -140,3 +140,30 @@ async fn an_absurd_count_is_refused_rather_than_saturated() {
         .unwrap();
     assert_eq!(out, "bb\n");
 }
+
+/// A replacement that names a group the pattern does not have is refused
+/// before any matching, so a call that matches nothing is refused too.
+#[tokio::test]
+async fn both_regex_replaces_refuse_an_unknown_group() {
+    for name in ["re_replace", "re_replace_must"] {
+        for subject in ["10", "none"] {
+            let err = run(&format!(
+                "print({name}(\"{subject}\", \"([0-9]+)\", '$1x'))\n"
+            ))
+            .await
+            .unwrap_err();
+            assert!(err.contains(&format!("{name}(): '$1x'")), "{err}");
+            assert!(err.contains("write '${1}x'"), "{err}");
+        }
+        // The two fixes the message gives, and a group that took no part.
+        for (pattern, replacement, want) in [
+            ("([0-9]+)", "'${1}x'", "10x"),
+            ("([0-9]+)", "'$$1x'", "$1x"),
+            ("([0-9]+)", "replace('a$b', '$', '$$')", "a$b"),
+            ("([0-9]+)|(z)", "'<$2>'", "<>"),
+        ] {
+            let out = run(&format!("print({name}(\"10\", \"{pattern}\", {replacement}))\n")).await;
+            assert_eq!(out.unwrap().trim(), want, "{name} {pattern} {replacement}");
+        }
+    }
+}
