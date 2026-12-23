@@ -1072,8 +1072,9 @@ mod tests {
                     let unresolved =
                         mesh.with_header("broker_principal", &remote_identity.to_string());
                     let query = request.clone().with_header("command", "maild.rules.stats");
-                    let mut unregistered =
-                        local.clone().with_header("broker_connection", CONNECTION_ID);
+                    let mut unregistered = local
+                        .clone()
+                        .with_header("broker_connection", CONNECTION_ID);
                     unregistered.headers.remove("from");
                     for frame in [local, request, resolved, unresolved, query, unregistered] {
                         socket
