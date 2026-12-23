@@ -12,8 +12,6 @@ struct Keyboard {
     ctx: egui::Context,
     widgets: Widgets,
     docs: Documents,
-    /// A field outside the scene, drawn last: its text, and if it is enabled.
-    late: Option<(String, bool)>,
 }
 
 impl Keyboard {
@@ -40,10 +38,6 @@ impl Keyboard {
                         intents.extend(self.widgets.widget(ui, widget, &json!({})));
                     }
                     self.widgets.finish_frame().unwrap();
-                    if let Some((text, enabled)) = &mut self.late {
-                        let field = egui::TextEdit::singleline(text).id(egui::Id::new("late"));
-                        ui.add_enabled(*enabled, field);
-                    }
                 },
             )
             .drop_without_applying_deltas();
@@ -202,11 +196,15 @@ fn document_focus_reaches_the_tab_shown_when_a_dialog_closes() {
     assert_eq!(h.text("one"), "first");
 }
 
-/// The field that had the keys when the dialog opened may be gone when it
-/// closes. The keys then go to the document, not to nothing.
+/// The field that had the keys when the dialog opened may be gone or disabled
+/// when it closes. The keys then go to the document, not to nothing.
 #[test]
 fn document_focus_returns_when_the_dialog_opener_has_gone() {
-    for find_stays in [true, false] {
+    let disabled = find().with_properties(json!({"enabled":false}));
+    for opener in [Some(find()), None, Some(disabled)] {
+        let find_stays = opener
+            .as_ref()
+            .is_some_and(|w| w.properties["enabled"] != false);
         let mut h = Keyboard::default();
         seed(&h.docs, "one", "/tmp/one.txt", "");
         h.frame(&[find()], "");
@@ -217,8 +215,8 @@ fn document_focus_returns_when_the_dialog_opener_has_gone() {
             h.frame(&[find(), document("one"), dialog("ask")], "");
         }
         let mut controls = vec![document("one")];
-        if find_stays {
-            controls.insert(0, find());
+        if let Some(opener) = opener {
+            controls.insert(0, opener);
         }
         let mut asking = controls.clone();
         asking.push(dialog("ask"));
@@ -230,38 +228,6 @@ fn document_focus_returns_when_the_dialog_opener_has_gone() {
         let events = h.frame(&controls, "back");
         assert_eq!(events.iter().any(|e| e.id == "find"), find_stays);
         assert_eq!(h.text("one"), if find_stays { "" } else { "back" });
-    }
-}
-
-/// An opener that is drawn after the scene still gets the keys back, unless it
-/// was disabled while the dialog was open.
-#[test]
-fn document_focus_returns_when_the_dialog_opener_is_disabled() {
-    for enabled in [true, false] {
-        let mut h = Keyboard {
-            late: Some((String::new(), true)),
-            ..Default::default()
-        };
-        seed(&h.docs, "one", "/tmp/one.txt", "");
-        h.frame(&[document("one")], "");
-        h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("late")));
-        h.frame(&[document("one")], "");
-        h.frame(&[document("one")], "field");
-        assert_eq!(h.late.as_ref().unwrap().0, "field");
-        for _ in 0..3 {
-            h.frame(&[document("one"), dialog("ask")], "");
-        }
-        h.late.as_mut().unwrap().1 = enabled;
-        h.frame(&[document("one"), dialog("ask")], "");
-        h.frame(&[document("one")], "");
-        h.frame(&[document("one")], " back");
-        let (field, text) = if enabled {
-            ("field back", "")
-        } else {
-            ("field", " back")
-        };
-        assert_eq!(h.late.as_ref().unwrap().0, field);
-        assert_eq!(h.text("one"), text);
     }
 }
 
