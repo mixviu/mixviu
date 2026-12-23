@@ -213,9 +213,11 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
         d.get_temp::<std::sync::Arc<std::collections::BTreeMap<String, Color32>>>(egui::Id::unique(
             "viu-design-colours",
         ))
-    })?;
-    colours.get(name).copied().or_else(|| {
-        // The other panel roles, as the scene engine resolves them.
+    });
+    let installed = colours.and_then(|colours| colours.get(name).copied());
+    installed.or_else(|| {
+        // The other panel roles, as the scene engine resolves them,
+        // with or without an installed look.
         let [r, g, b, a] = roles(ctx).panel(name.strip_prefix("panel.")?)?.to_srgba8();
         Some(Color32::from_rgba_unmultiplied(r, g, b, a))
     })
