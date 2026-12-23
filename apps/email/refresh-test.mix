@@ -185,6 +185,34 @@ wire_refresh_boxes("local")
 equal($wire_data.local.boxes_error,"Not connected","a Refresh while connecting is refused")
 wire_completed({tag:{owner:{id:$older}},rc:0,body:{rc:0,body:$answer_boxes,session:{account:"a",raw:{accounts:{a:{name:"Local"}},capabilities:{}}}}})
 equal($wire_data.local.boxes_error,nil,"and the list the connect brings clears it")
+end_all();$wire_sessions=$session_kept
+-- A reconnect drops the folder list asked for before it. If it then fails, the
+-- list on screen is still the old one.
+fn reconnect($asked,$rc)
+  wire_start("email.account.connect",{id:"local"});$connect="email-wire-"..to_string($wire_sequence)
+  if $asked!=nil then answer_boxes($asked,0) end
+  $body=if $rc==0 then $answer_boxes else {error_code:"SERVER",message:"no answer"} end
+  wire_completed({tag:{owner:{id:$connect}},rc:0,body:{rc:$rc,body:$body,session:if $rc==0 then {account:"a",raw:{accounts:{a:{name:"Local"}},capabilities:{}}} else nil end}})
+end
+$older=ask_boxes();reconnect($older,10)
+equal($wire_data.local.boxes_error,"The account reconnected","a list dropped by a reconnect that fails is reported")
+equal(wire_boxes_notice("local")," — The folder list may be out of date until the account connects","in the status line too")
+reconnect(nil,0)
+equal($wire_data.local.boxes_error,nil,"and the next connect clears it")
+$older=ask_boxes();reconnect(nil,0);answer_boxes($older,0)
+equal($wire_data.local.boxes_error,nil,"a dropped list says nothing once a reconnect has brought one")
+-- The same for a request still waiting for a worker.
+end_all();$busy_kept=$wire_running
+$older=ask_boxes();$wire_generations.local=$wire_generations.local+1
+$wire_waiting=[$older];$wire_running={};wire_pump();$wire_running=$busy_kept
+equal([$wire_data.local.boxes_error,$wire_pending[$older]],["The account reconnected",nil],"one dropped before it started is reported")
+$wire_sessions=$session_kept;answer_boxes(ask_boxes(),0)
+-- An account that has been removed keeps nothing.
+$older=ask_boxes();$entries_kept=$entries;$data_kept=$wire_data.local
+$entries=filter($entries,fn($e)=$e.id!="local");$wire_data=delete($wire_data,"local")
+answer_boxes($older,0)
+equal($wire_data.local,nil,"a late answer does not bring a removed account back")
+$entries=$entries_kept;$wire_data.local=$data_kept
 end_all();$wire_sessions=$session_kept;$active="local"
 -- With a worker free, this test has no viu host to start the job.
 $busy_kept=$wire_running;$wire_waiting=[];$wire_running={}

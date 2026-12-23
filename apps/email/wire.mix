@@ -114,8 +114,9 @@ fn wire_boxes_failed($id,$reason)
 end
 -- A request ended without a folder list. It counts if it is the newest and no later
 -- list has come. A live-update catch-up never counts: it asks again by itself.
+-- Nor does one for an account that has been removed.
 fn wire_boxes_lost($job,$reason)
-  if $job.purpose=="boxes" and $wire_box_asked[$job.account]==$job.sequence and $job.sequence>($wire_box_listed[$job.account] ?? 0) then wire_boxes_failed($job.account,$reason) end
+  if $job.purpose=="boxes" and wire_entry($job.account)!=nil and $wire_box_asked[$job.account]==$job.sequence and $job.sequence>($wire_box_listed[$job.account] ?? 0) then wire_boxes_failed($job.account,$reason) end
 end
 -- A folder list arrived. Returns false when a newer one is on screen already. One
 -- asked for before the newest request does not clear its error, but connecting
@@ -170,6 +171,7 @@ fn wire_pump()
     if not wire_current($job) then
       $wire_waiting=slice($wire_waiting,1);$wire_pending=delete($wire_pending,$id)
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
+      wire_boxes_lost($job,"The account reconnected")
       if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
       if $job.purpose=="preview" then preview_completed($job,{rc:10,body:{message:"The account changed"}}) end
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"}}) end
@@ -269,6 +271,7 @@ fn wire_apply_completed($d)
   $answer=if $d.rc==0 then $d.body else {rc:10,body:{error_code:"SERVER",message:"Mail worker failed"}} end
   if $job.purpose=="preview" then preview_completed($job,$answer);return end
   if not wire_current($job) then
+    wire_boxes_lost($job,"The account reconnected")
     if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
     if $job.purpose=="form" and $mail_form!=nil then $mail_form.busy=false;$mail_form.error="This account changed while the form was open. Close it and open it again." end
     if $job.purpose=="compose-send" then composer_sent($job.args.window,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"},attempt:$answer.attempt}) end
