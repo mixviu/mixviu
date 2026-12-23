@@ -887,10 +887,25 @@ mod tests {
         let resolver = resolver();
         let store = Store::default();
         *store.devices.lock().unwrap() = Some(Report::default());
-        for name in [commands::QUERY, commands::DEVICES] {
-            let (rc, reply) = run_as(&resolver, &store, Some("mesh"), name, json!({}));
-            assert_eq!(rc, 0, "{name}: {reply}");
-        }
+        let (writer, mut reader) = UnixStream::pair().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.try_clone().unwrap())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            for name in [commands::QUERY, commands::DEVICES] {
+                let (rc, reply) = run_as(&resolver, &store, Some("mesh"), name, json!({}));
+                assert_eq!(rc, 0, "{name}: {reply}");
+            }
+        });
+        let mut log = String::new();
+        reader.read_to_string(&mut log).unwrap();
+        assert_eq!(
+            log.matches("node=alpha account=operator").count(),
+            2,
+            "{log}"
+        );
     }
 
     #[test]
