@@ -2727,8 +2727,9 @@ impl Parser {
     }
 
     /// Whether the `[` at character `open` was written like a bash test: the
-    /// inner bracket of `[[ … ]]`, or a `[ -f ` with a one-letter operator. A
-    /// list of lists has a `,` or a second list between its closing brackets.
+    /// inner bracket of `[[ … ]]`, a `[ -f ` with a one-letter operator, or a
+    /// `=` or `-eq` between two values. A list of lists has a `,` or a second
+    /// list between its closing brackets.
     fn looks_like_bash_test(&self, open: usize) -> bool {
         let at = |i: usize| self.source.get(i).copied().unwrap_or(' ');
         let double = || {
@@ -2744,7 +2745,18 @@ impl Parser {
                 .unwrap_or(rest.len());
             matches!(&rest[word..], ['-', op, ' ', ..] if op.is_alphabetic())
         };
-        at(open + 1) == ' ' && (option() || double())
+        let compared = || {
+            let rest = self.source.get(open + 1..).unwrap_or_default();
+            let inside: String = rest
+                .iter()
+                .take_while(|c| !matches!(c, ']' | '\n'))
+                .collect();
+            inside
+                .split_whitespace()
+                .skip(1)
+                .any(|word| matches!(word, "=" | "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge"))
+        };
+        at(open + 1) == ' ' && (option() || double() || compared())
     }
 
     fn parse_list_literal(&mut self) -> MixResult<Expr> {
@@ -2755,7 +2767,22 @@ impl Parser {
         self.advance(); // skip [
         let mut items = Vec::new();
         if !self.check(&Token::RBracket) {
-            items.push(self.parse_expression()?);
+            // `$x -eq 1` fails inside the expression: `eq` is an operator.
+            let first = self.parse_expression().map_err(|e| match e {
+                MixError::ParseError { msg, span }
+                    if matches!(
+                        msg.as_str(),
+                        "unexpected token StrEq" | "unexpected token StrNe"
+                    ) && self.looks_like_bash_test(open) =>
+                {
+                    MixError::ParseError {
+                        msg: msg + BASH_TEST_HINT,
+                        span,
+                    }
+                }
+                e => e,
+            })?;
+            items.push(first);
             while self.match_token(&Token::Comma) {
                 if self.check(&Token::RBracket) {
                     break; // trailing comma

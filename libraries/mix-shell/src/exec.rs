@@ -751,10 +751,18 @@ fn bare_assignment(piece: &str) -> Option<String> {
     // Mix expands `~` and `~/…` as bash does, but not `~user` or `a:~/b`.
     let other_home =
         value.contains(":~") || value.starts_with('~') && value != "~" && !value.starts_with("~/");
-    let value = if quoted('"')
+    // Mix expands `~` inside double quotes too, where bash keeps it.
+    let quoted_home = value == "\"~\"" || value.starts_with("\"~/");
+    let value = if quoted('"') && quoted_home {
+        match &value[1..value.len() - 1] {
+            inner if inner.contains('\'') => "…".to_string(),
+            inner => format!("'{inner}'"),
+        }
+    } else if quoted('"')
         || quoted('\'')
         || digits && (value.len() == 1 || !value.starts_with('0'))
-        || value.strip_prefix('$').is_some_and(ident)
+        // Bash fills `$_` itself.
+        || value != "$_" && value.strip_prefix('$').is_some_and(ident)
         // The command inside does not see Mix variables.
         || value.starts_with("$(") && value.ends_with(')') && !value[2..].contains(['$', '('])
     {
@@ -2541,6 +2549,11 @@ mod refusal_tests {
             ("d=$(a)$(b)", "$d = …"),
             ("d=$(a (b) c)", "$d = …"),
             ("r=$?", "$r = $rc"),
+            ("d=\"~/src\"", "$d = '~/src'"),
+            ("d=\"~\"", "$d = '~'"),
+            ("d='~/src'", "$d = '~/src'"),
+            ("d=\"~/it's\"", "$d = …"),
+            ("y=$_", "$y = …"),
         ] {
             assert_eq!(bare_assignment(piece).as_deref(), Some(form), "{piece}");
         }
