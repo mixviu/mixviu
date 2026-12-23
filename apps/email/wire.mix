@@ -272,7 +272,7 @@ fn wire_session($update)
   end
   if not any($entries,fn($e)=$e.id==$active) then
     $active=if len($entries)>0 then $entries[0].id else "" end
-    $connected=false;$box="";$boxes=[];$rows=[];$mail_emails=[];$mail_selection=[];$mail_focus=nil;$total=0;$offset=0;$message=nil
+    $connected=false;$boxes=[];wire_clear_mailbox()
     if $active!="" then surface_account($active) end
   end
   for $e in $entries
@@ -381,7 +381,10 @@ fn wire_apply_completed($d)
       $boxes=$answer.body.mailboxes
       $connected=true;$account=$entry.label.." · "..$entry.user;$status=""
       $keep=$job.purpose=="reconnect" and any($boxes,fn($b)=$b.id==$box)
-      if not $keep then $box="";$rows=[] end
+      if not $keep then
+        -- The open message stays; the inbox takes the folder's place.
+        $open=$message;wire_stop_selecting($job.account);wire_clear_mailbox();$message=$open
+      end
       $inbox=filter($boxes,fn($b)=$b.role=="inbox")
       if $keep then wire_refresh_list($job.account)
       elif len($inbox)>0 then wire_start("email.list",{mailbox:$inbox[0].id,limit:$mail_settings.page_size},nil,"list") end
