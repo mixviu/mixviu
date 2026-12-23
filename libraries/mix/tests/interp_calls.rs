@@ -58,6 +58,8 @@ async fn an_unset_number_in_interpolation_names_the_regex_group_fix() {
         "print(re_replace(\"ab\", \"(a)\", \"${1}x\"))\n",
         "$to = \"${1}x\"\nprint($to)\n",
         "fn f() = \"${1}\"\nprint(f())\n",
+        // A call in the string takes the asynchronous path.
+        "fn g() = \"a\"\nprint(\"${g()}${1}\")\n",
     ] {
         let err = run(src).await.expect_err("unset");
         assert!(err.contains("undefined variable '$1'"), "{src}: {err}");
