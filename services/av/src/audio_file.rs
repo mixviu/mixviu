@@ -789,7 +789,10 @@ mod tests {
                 bytes.extend(writer.finish(Some(cut_at + end)));
                 let source = Source::open(&bytes).unwrap().unwrap();
                 assert_eq!(usize::from(source.info.channels), n);
-                assert_eq!(source.frames(), Some((end - i64::from(head.pre_skip)) as u64));
+                assert_eq!(
+                    source.frames(),
+                    Some((end - i64::from(head.pre_skip)) as u64)
+                );
                 let mut planes = vec![Vec::new(); n];
                 source
                     .decode(|block| {
