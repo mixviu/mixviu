@@ -278,6 +278,75 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
 }
 
 #[test]
+fn plain_sections_draw_buttons_and_notes_as_themselves() {
+    let ctx = egui::Context::default();
+    viu::appearance::install(&ctx);
+    let widget = Widget::new(
+        "browser",
+        "settings-browser",
+        "",
+        json!({
+            "title":"Wallpaper","pages":[],"sections":[{"native_plain":true,"rows":[
+                {"id":"slides","title":"Slideshow","kind":"buttons","choices":[
+                    {"value":"items","label":"Choose items","enabled":true},
+                    {"value":"folder","label":"Play folder","enabled":false}
+                ]},
+                {"id":"missing","title":"","kind":"info","value":"Two files are missing."}
+            ]}]
+        }),
+    );
+    let mut widgets = Widgets::default();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 400.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            widgets.begin_frame();
+            widgets.widget(ui, &widget, &json!({}));
+            widgets.finish_frame().unwrap();
+        },
+    );
+    output.textures_delta.clear();
+    for label in [
+        "Slideshow",
+        "Choose items",
+        "Play folder",
+        "Two files are missing.",
+    ] {
+        assert!(
+            output.shapes.iter().any(|shape| matches!(
+                &shape.shape,
+                egui::Shape::Text(text) if text.galley.job.text == label
+            )),
+            "{label} is not on screen"
+        );
+    }
+    let mut click = |index: usize| {
+        let pos = widgets.geometry[&format!("browser.row.slides.choice.{index}")].center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut intents = Vec::new();
+        for event in [egui::Event::PointerMoved(pos), button(true), button(false)] {
+            intents.extend(frame(&ctx, &mut widgets, &widget, vec![event]));
+        }
+        intents.retain(|intent| intent.action == "edit");
+        intents
+    };
+    let chosen = click(0);
+    assert_eq!(chosen.len(), 1, "{chosen:?}");
+    assert_eq!(chosen[0].value, json!({"row":"slides","value":"items"}));
+    assert!(click(1).is_empty(), "a disabled button answered a click");
+}
+
+#[test]
 fn passive_numeric_redraws_never_publish_rounded_or_clamped_settings() {
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);

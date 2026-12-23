@@ -1017,9 +1017,18 @@ fn cards(
                 }
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
-                    ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
-                        crate::media_gallery::draw(ui, id, row, look, geometry, events);
-                    });
+                    if crate::media_gallery::draws(text(row, "kind")) {
+                        ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
+                            crate::media_gallery::draw(ui, id, row, look, geometry, events);
+                        });
+                        return;
+                    }
+                    // The shared button row has no place for a title of its own.
+                    if text(row, "kind") == "buttons" && !text(row, "title").is_empty() {
+                        toolkit::panel::section_label(ui, text(row, "title"));
+                        ui.add_space(look.xs);
+                    }
+                    draw_inline_row(ui, id, row, look, geometry, events);
                 });
             }
             continue;
