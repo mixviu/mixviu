@@ -823,11 +823,12 @@ async fn dispatch_loop(
             let actor = match caller {
                 Caller::Remote(peer) => remote_actor(peer),
                 Caller::Local(_) if !cmd.from.is_empty() => cmd.from.clone(),
-                Caller::Local(_) | Caller::Anonymous => cmd
+                Caller::Local(_) => cmd
                     .header("broker_connection")
                     .filter(|connection| !connection.is_empty())
                     .map(|connection| format!("connection:{connection}"))
                     .unwrap_or_else(|| "bus".into()),
+                Caller::Anonymous => "bus".into(),
             };
             submission::dispatch(
                 cmd,
@@ -978,6 +979,7 @@ mod tests {
     #[tokio::test]
     async fn verified_registration_and_caller_admission() {
         use ::bus::native_client::BrokerAccount;
+        use ::bus::native_session::INVALID_ACCOUNT;
         use ::bus::wire::BusMessage;
         use axum::extract::ws::{Message, WebSocketUpgrade};
         use serde_json::json;
@@ -1036,7 +1038,7 @@ mod tests {
                     let resolved = mesh.clone()
                         .with_header("broker_principal", &remote_identity.to_string());
                     remote_identity["account"] =
-                        json!({"name":::bus::native_session::INVALID_ACCOUNT,"uid":1000,"name_resolved":false});
+                        json!({"name":INVALID_ACCOUNT,"uid":1000,"name_resolved":false});
                     let unresolved = mesh
                         .with_header("broker_principal", &remote_identity.to_string());
                     for frame in [local, request, resolved, unresolved] {
@@ -1057,13 +1059,14 @@ mod tests {
             let connection = connect("ws://127.0.0.1:1/ws", &options, None)
                 .await
                 .unwrap();
-            for expected in [true, false, true, false] {
+            for (index, expected) in [true, false, true, false].into_iter().enumerate() {
                 let delivery = connection.recv_shared().await.unwrap();
                 let caller = delivery.caller();
                 assert_eq!(admits(delivery.command(), caller), expected);
-                if let Caller::Remote(peer) = caller
-                    && expected
-                {
+                if index == 2 {
+                    let Caller::Remote(peer) = caller else {
+                        panic!("expected a remote caller");
+                    };
                     assert_eq!(peer.node, "alpha");
                     assert_eq!(peer.account.name, "operator");
                     assert_eq!(remote_actor(peer), "operator@alpha");
