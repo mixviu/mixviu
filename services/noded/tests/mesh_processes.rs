@@ -1107,10 +1107,10 @@ fn spawn_mesh_with_policies(
     };
     let names = ["alpha", "beta"];
     let ips = ["127.0.0.2", "127.0.0.3"];
-    let reservations: Vec<_> = ips.iter().map(|ip| ports::reserve(ip)).collect();
+    let mut reservations: Vec<_> = ips.iter().map(|ip| Some(ports::reserve(ip))).collect();
     let ports: Vec<_> = reservations
         .iter()
-        .map(|listener| listener.local_addr().unwrap().port())
+        .map(|held| held.as_ref().unwrap().local_addr().unwrap().port())
         .collect();
     let signing_key = SigningKey::from_bytes(&rand::random::<[u8; 32]>());
     let pubkey = B64.encode(signing_key.verifying_key().to_bytes());
@@ -1152,10 +1152,13 @@ fn spawn_mesh_with_policies(
         .zip(&ports)
         .map(|(ip, port)| format!("ws://{ip}:{port}/ws"))
         .collect();
-    let mut fixture_listener = None;
-    for (i, reservation) in reservations.into_iter().enumerate() {
+    // The fixture answers from the start, before the other broker dials it.
+    let fixture_listener = fixture_index.map(|i| {
+        drop(reservations[i].take());
+        TcpListener::bind((ips[i], ports[i])).unwrap()
+    });
+    for i in 0..2 {
         if fixture_index == Some(i) {
-            fixture_listener = Some(reservation);
             continue;
         }
         signed.payload.epoch = epochs[i];
@@ -1192,7 +1195,7 @@ fn spawn_mesh_with_policies(
             &root.join("etc/mesh.conf.mix"),
             &json!({"node_name":names[i],"peers":[]}),
         );
-        drop(reservation);
+        drop(reservations[i].take());
         fixture.children.push(spawn_broker(root, history));
     }
     (fixture, roots, urls, fixture_listener)
