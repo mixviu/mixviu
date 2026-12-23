@@ -544,14 +544,17 @@ fn opus_interoperates_with_ffmpeg() {
     );
     let (ours, theirs) = (read("ours.wav"), read("theirs.wav"));
     assert_eq!(ours.len(), SAMPLES as usize * 2);
-    assert_eq!(ours.len(), theirs.len());
-    let worst = ours
-        .iter()
-        .zip(&theirs)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f32::max);
-    println!("largest sample difference from ffmpeg: {worst}");
-    assert!(worst < 0.01, "{worst}");
+    let same = |ours: &[f32], theirs: &[f32]| {
+        assert_eq!(ours.len(), theirs.len());
+        let worst = ours
+            .iter()
+            .zip(theirs)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        println!("largest sample difference from ffmpeg: {worst}");
+        assert!(worst < 0.01, "{worst}");
+    };
+    same(&ours, &theirs);
 
     ffmpeg(
         root,
@@ -569,12 +572,15 @@ fn opus_interoperates_with_ffmpeg() {
     );
     let probe = receipt(run(root, &["probe", "foreign.opus"]));
     assert_eq!(probe["tracks"][0]["channels"], 1);
-    receipt(run(root, &["decode", "foreign.opus", "--wav", "foreign.wav"]));
+    receipt(run(
+        root,
+        &["decode", "foreign.opus", "--wav", "foreign.wav"],
+    ));
     ffmpeg(
         root,
         &["-i", "foreign.opus", "-c:a", "pcm_f32le", "foreign-ff.wav"],
     );
-    assert_eq!(read("foreign.wav").len(), read("foreign-ff.wav").len());
+    same(&read("foreign.wav"), &read("foreign-ff.wav"));
 }
 
 /// av used to write WebM under the `.opus` name. Those files still open.

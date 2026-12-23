@@ -20,7 +20,11 @@ pub(super) struct OggOpus(&'static str);
 
 impl std::fmt::Display for OggOpus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Ogg Opus {} is unsupported. Convert it with ffmpeg.", self.0)
+        write!(
+            f,
+            "Ogg Opus {} is unsupported. Convert it with ffmpeg.",
+            self.0
+        )
     }
 }
 
@@ -37,7 +41,8 @@ pub(super) struct OpusInfo {
 
 impl OpusInfo {
     pub(super) fn parse(h: &[u8]) -> Result<Self> {
-        if h.len() != 19 || &h[..8] != b"OpusHead" || h[8] > 15 || h[18] != 0 {
+        // A later minor version may append fields.
+        if h.len() < 19 || &h[..8] != b"OpusHead" || h[8] > 15 || h[18] != 0 {
             return Err("unsupported OpusHead".into());
         }
         let channels = match h[9] {
@@ -743,6 +748,76 @@ mod tests {
                 assert!(encoded.packet_count > 0);
                 let source = Source::open(&encoded.data).unwrap().unwrap();
                 assert_eq!(source.frames(), Some(frames as u64), "{ext}");
+            }
+        }
+    }
+
+    /// Mono and stereo, a header with appended bytes, and the output gain on
+    /// every channel.
+    #[test]
+    fn ogg_opus_header_fields_reach_the_samples() {
+        use media_opus::{Encoder as _, OpusEncoder};
+
+        for channels in [Channels::Mono, Channels::Stereo] {
+            let n = channels.count();
+            let mut encoder = OpusEncoder::new(channels, 128_000).unwrap();
+            let head = encoder.head().clone();
+            let packets: Vec<_> = (0..10)
+                .map(|block| {
+                    let mut pcm = Vec::with_capacity(FRAME_SAMPLES * n);
+                    for i in 0..FRAME_SAMPLES {
+                        let t = (block * FRAME_SAMPLES + i) as f32 / 48_000.0;
+                        let v = (t * 440.0 * std::f32::consts::TAU).sin() * 0.25;
+                        // The right channel is quieter, so a swap shows.
+                        pcm.extend((0..n).map(|c| v / (c + 1) as f32));
+                    }
+                    encoder.encode(&pcm).unwrap()
+                })
+                .collect();
+            let end = (packets.len() * FRAME_SAMPLES) as i64;
+            let decode = |gain: i16, extra: &[u8]| {
+                let mut header = head.bytes().to_vec();
+                header[16..18].copy_from_slice(&gain.to_le_bytes());
+                header.extend_from_slice(extra);
+                let mut writer = ogg::PageWriter::new(1);
+                let mut bytes = writer.header(&header);
+                bytes.extend(writer.header(&ogg::opus_tags("test", &[])));
+                for (i, packet) in packets.iter().enumerate() {
+                    let granule = ((i + 1) * FRAME_SAMPLES) as i64;
+                    bytes.extend(writer.packet(&packet.data, granule));
+                }
+                bytes.extend(writer.finish(Some(end)));
+                let source = Source::open(&bytes).unwrap().unwrap();
+                assert_eq!(usize::from(source.info.channels), n);
+                let mut planes = vec![Vec::new(); n];
+                source
+                    .decode(|block| {
+                        let Samples::Float(block) = block else {
+                            panic!("Opus decodes to float")
+                        };
+                        for (plane, new) in planes.iter_mut().zip(block) {
+                            plane.extend_from_slice(new);
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                planes
+            };
+            let plain = decode(0, &[]);
+            let peak = |plane: &[f32]| plane.iter().fold(0f32, |m, v| m.max(v.abs()));
+            for (c, plane) in plain.iter().enumerate() {
+                assert_eq!(plane.len() as i64, end - i64::from(head.pre_skip));
+                let want = 0.25 / (c + 1) as f32;
+                assert!((peak(plane) - want).abs() < 0.05, "{c}: {}", peak(plane));
+            }
+            // 6 dB in the header (Q7.8) and two bytes a reader must ignore.
+            let loud = decode(6 * 256, &[0, 0]);
+            let factor = 10f32.powf(6.0 / 20.0);
+            for (plain, loud) in plain.iter().zip(&loud) {
+                assert_eq!(plain.len(), loud.len());
+                for (a, b) in plain.iter().zip(loud) {
+                    assert!((a * factor - b).abs() < 1e-5, "{a} {b}");
+                }
             }
         }
     }
