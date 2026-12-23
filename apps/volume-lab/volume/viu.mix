@@ -49,7 +49,8 @@ fn refresh()
   if not $state.ready or $sequence != $state.sequence then return $r.failure("superseded", "A newer audio event replaced this snapshot") end
   $state.snap = $snap
   -- The line about an empty socket goes once something is plugged in.
-  if $state.note != "" and $state.note == $state.socket_note and not $a.still_empty($snap, $state.note) then $state.note = "" end
+  -- A failed read says nothing about the socket, so it leaves the line alone.
+  if $snap.ok and $state.note != "" and $state.note == $state.socket_note and not $a.still_empty($snap, $state.note) then $state.note = "" end
   return republish()
 end
 
