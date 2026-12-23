@@ -65,15 +65,26 @@ fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
             .clone(),
     );
     bus.call(SERVICE, "comp.window.place", place);
-    let windows = bus.call(SERVICE, "comp.windows.list", json!({}));
-    confined_row = windows["windows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["app_id"] == "headless-agent-confinement")
-        .unwrap()
-        .clone();
-    assert_eq!(confined_row["output"], "headless-0", "{confined_row}");
+    // The row names the new output once viud has next refreshed its space.
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let windows = bus.call(SERVICE, "comp.windows.list", json!({}));
+        confined_row = windows["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["app_id"] == "headless-agent-confinement")
+            .unwrap()
+            .clone();
+        if confined_row["output"] == "o_headless_0" {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the window did not move to headless-0: {confined_row}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     bus.call(
         SERVICE,
         "comp.input.pointer.move",
