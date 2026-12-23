@@ -1045,9 +1045,11 @@ async fn pax_size_override_keeps_extension_checks_aligned() {
     assert_no_staging(&d);
 }
 
+/// Some readers apply the local extension to the global header, others to the
+/// member after it, so the same archive could unpack to two different trees.
 #[tokio::test]
-async fn global_pax_ends_the_local_size_override_chain() {
-    let d = tmpdir("pax-global-size");
+async fn global_pax_between_an_extension_and_its_member_is_refused() {
+    let d = tmpdir("pax-global-between");
     let arc = d.join("global.tar");
     let mut builder = Builder::new(Vec::new());
     builder
@@ -1063,18 +1065,25 @@ async fn global_pax_ends_the_local_size_override_chain() {
         header.set_cksum();
         bytes.extend_from_slice(header.as_bytes());
     }
-    let mut header = Header::new_gnu();
-    header.set_entry_type(tar::EntryType::XHeader);
-    header.set_size(65_537);
-    header.set_cksum();
-    bytes.extend_from_slice(header.as_bytes());
+    bytes.extend_from_slice(&[0; 1024]);
     fs::write(&arc, bytes).unwrap();
-    let err = run_err(&format!(
-        "tar_list(\"{}\", {{codec:\"none\"}})",
-        arc.display()
-    ))
-    .await;
-    assert!(err.contains("metadata payload exceeds limit"), "{err}");
+    let dest = d.join("dest");
+    for call in [
+        format!("tar_list(\"{}\", {{codec:\"none\"}})", arc.display()),
+        format!(
+            "tar_unpack(\"{}\", \"{}\", {{codec:\"none\"}})",
+            arc.display(),
+            dest.display()
+        ),
+    ] {
+        let err = run_err(&call).await;
+        assert!(
+            err.contains("between an extension entry and the member it describes"),
+            "{err}"
+        );
+    }
+    assert!(!dest.exists());
+    assert_no_staging(&d);
 }
 
 #[tokio::test]
