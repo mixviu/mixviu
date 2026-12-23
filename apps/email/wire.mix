@@ -113,6 +113,7 @@ fn wire_refresh($id)
   $out=wire_refresh_boxes($id)
   -- rc 0 only means queued: without a worker the request has gone already.
   if $out.rc==0 and not any(values($wire_pending),fn($j)=$j.account==$id and $j.purpose=="boxes" and $j.sequence==$wire_box_asked[$id]) then $out=wire_refuse("SERVER",$wire_data[$id].boxes_error) end
+  if $out.rc!=0 then return $out end
   if $id==$active then wire_refresh_list($id) end
   wire_start("email.calendars",{account:$id},nil,"parents");wire_start("email.books",{account:$id},nil,"parents")
   return $out
@@ -273,6 +274,11 @@ fn wire_session($update)
     $previous=filter($old,fn($a)=$a.id==$e.id)
     if len($previous)==0 or $previous[0].url!=$e.url or $previous[0].user!=$e.user or $previous[0].ca_file!=$e.ca_file or $previous[0].enabled!=$e.enabled then
       $wire_sessions=delete($wire_sessions,$e.id)
+      -- At another server or for another user, a folder id means something else.
+      if len($previous)>0 and ($previous[0].url!=$e.url or $previous[0].user!=$e.user) then
+        $wire_data=delete($wire_data,$e.id)
+        if $e.id==$active then $connected=false;$box="";$boxes=[];$rows=[];$mail_emails=[];$mail_selection=[];$mail_focus=nil;$total=0;$offset=0;$message=nil end
+      end
       if $e.enabled!=false then wire_start("email.account.connect",{id:$e.id},nil,"connect") else $wire_views[$e.id]={state:"disabled",error:nil,has_password:false} end
     end
   end

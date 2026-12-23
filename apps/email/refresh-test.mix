@@ -285,7 +285,26 @@ equal([$out.rc,$out.body.message,asked()],[10,"Mail worker unavailable",[]],"nor
 $entries[0].enabled=false
 $out=wire_refresh("local")
 equal([$out.rc,$out.body.error_code,$out.body.hint,asked()],[10,"NOT_CONNECTED","Turn it on: email.account.set {\"enabled\":true,\"id\":\"local\"}",[]],"one that is turned off is refused, with the way to turn it on")
+$wire_sessions={};$out=wire_refresh("local")
+equal([$out.body.error_code,$out.body.hint!=nil,asked()],["NOT_CONNECTED",true,[]],"also when it is not connected")
 $entries[0].enabled=true
+-- Settings point the account at another server: what came from the old one goes, so
+-- a refresh after a failed connect can't show a folder that only shares its id.
+fn config_migrate_start()
+end
+fn composer_reconcile()
+end
+$account_policy={entry:fn($e)=$e}
+fn settings($entry)
+  wire_session({state:{revision:1,values:{"email.accounts":[$entry]}}})
+end
+$mail_settings.source="settings";$box="work";$rows=[{key:"m"}];$wire_data.local=merge($data_kept,{box:"work",list_args:{mailbox:"work",query:"invoice"}})
+settings(merge($entries[0],{label:"Renamed"}))
+equal([$box,$wire_data.local.box,asked()],["work","work",[]],"a new name changes nothing on screen")
+settings(merge($entries[0],{url:"https://other.test"}))
+equal([$box,$rows,$wire_data.local],["",[],nil],"another server starts afresh")
+$active="other";wire_refresh("local");$active="local";connected("email-wire-"..to_string($wire_sequence))
+equal(lists(),[["in",nil,nil]],"and its inbox opens")
 equal(wire_refresh("gone").body.message,"No account gone","an unknown account is named")
 equal(wire_refresh("").body.message,"No account is selected","and so is having none")
 print("email refresh: start-up, mailbox change, search, sort, page, failure, deleted folder, catch-up and reconnect pass")
