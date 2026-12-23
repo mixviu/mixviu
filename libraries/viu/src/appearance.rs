@@ -216,9 +216,7 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
     })?;
     colours.get(name).copied().or_else(|| {
         // The other panel roles, as the scene engine resolves them.
-        let [r, g, b, a] = roles(ctx)
-            .panel(name.strip_prefix("panel.")?)?
-            .to_srgba8();
+        let [r, g, b, a] = roles(ctx).panel(name.strip_prefix("panel.")?)?.to_srgba8();
         Some(Color32::from_rgba_unmultiplied(r, g, b, a))
     })
 }

@@ -671,7 +671,9 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
         }
     }
     // Every list row keeps to its card and its authored height.
-    for (id, b) in prefs.iter().filter(|(id, _)| id.ends_with("_row")) {
+    let rows = || prefs.iter().filter(|(id, _)| id.ends_with("_row"));
+    assert_eq!(rows().count(), 6);
+    for (id, b) in rows() {
         let height = if id.ends_with("vs_row") { 44. } else { 36. };
         if (b.height() - height).abs() > 2. || b.left() != 16. || (b.right() - 384.).abs() > 1. {
             wrong.push(format!("{id}: prefs {b:?}"));

@@ -4513,7 +4513,7 @@ fn padded_frame<R>(
     })
 }
 
-/// A background or hover: `#rrggbb`, a `design.` role or a `panel.` role.
+/// A background, hover or outline: `#rrggbb`, a `design.` role or a `panel.` role.
 fn scene_paint(ctx: &egui::Context, value: &str) -> Option<Color32> {
     color(value).or_else(|| {
         let role = value
@@ -4524,11 +4524,7 @@ fn scene_paint(ctx: &egui::Context, value: &str) -> Option<Color32> {
 }
 
 fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
-    if let Some(outline) = color(text(node, "outline")).or_else(|| {
-        text(node, "outline")
-            .strip_prefix("design.")
-            .and_then(|name| crate::appearance::colour(ui.ctx(), name))
-    }) {
+    if let Some(outline) = scene_paint(ui.ctx(), text(node, "outline")) {
         ui.painter().rect_stroke(
             rect.shrink(0.5),
             num(node, "radius").unwrap_or(2.0),
