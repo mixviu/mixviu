@@ -419,7 +419,15 @@ fn closed_menus_give_the_keyboard_back() {
         h.run_steps(3);
     };
     for title in ["File", "Help"] {
-        for way in ["escape", "title", "outside", "row", "drive", "second field"] {
+        for way in [
+            "escape",
+            "title",
+            "outside",
+            "row",
+            "row by key",
+            "drive",
+            "second field",
+        ] {
             let mut h = fields();
             h.run_steps(5);
             let field = |h: &Harness<'_, [String; 2]>, index: usize| {
@@ -448,6 +456,12 @@ fn closed_menus_give_the_keyboard_back() {
                 "row" => {
                     let row = h.get_by_label("Test").rect().center();
                     click(&mut h, row);
+                }
+                "row by key" => {
+                    for key in [Key::ArrowDown, Key::Enter] {
+                        h.key_press(key);
+                        h.run_steps(2);
+                    }
                 }
                 "drive" => assert!(menu::close(&h.ctx)),
                 _ => click(&mut h, second),

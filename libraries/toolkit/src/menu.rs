@@ -2443,7 +2443,11 @@ fn render_picked(
         st.query.clear();
         st.popup_anchor = None;
         st.opened = false;
-        return_keyboard(&ctx, &mut st, search_id);
+        // The caller acts on a fired row first: it may open a dialog or take
+        // the opener away.
+        if fired.is_none() {
+            return_keyboard(&ctx, &mut st, search_id);
+        }
     }
     if st.nav != before || st.focus_search {
         ctx.request_repaint();
