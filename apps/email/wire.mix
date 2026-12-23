@@ -93,6 +93,25 @@ fn wire_refresh_list($id,$push_epoch=nil)
   if $push_epoch!=nil then $args._push_epoch=$push_epoch end
   return wire_start("email.list",$args,nil,$purpose)
 end
+-- File > Refresh and email.refresh. A disconnected account has nothing to ask, so
+-- connect it again: that brings its folders, inbox, calendars and address books.
+fn wire_refresh($id)
+  $entry=wire_entry($id)
+  if $entry==nil then return wire_refuse("UNKNOWN_ACCOUNT",if ($id ?? "")=="" then "No account is selected" else "No account "..to_string($id) end) end
+  if $entry.enabled==false then
+    $out=wire_refuse("NOT_CONNECTED","This account is turned off")
+    $out.body.hint="Turn it on: email.account.set "..json_encode({id:$id,enabled:true})
+    return $out
+  end
+  if $wire_sessions[$id]==nil then
+    if any(keys($wire_pending),fn($k)=$wire_pending[$k].command=="email.account.connect" and $wire_pending[$k].account==$id) then return {rc:0,body:{}} end
+    return wire_start("email.account.connect",{id:$id},nil,"connect")
+  end
+  $out=wire_refresh_boxes($id)
+  if $id==$active then wire_refresh_list($id) end
+  wire_start("email.calendars",{account:$id},nil,"parents");wire_start("email.books",{account:$id},nil,"parents")
+  return $out
+end
 -- Ask for the folder list. If it can't be asked for or doesn't come, the account
 -- keeps the reason and the status line shows it until a list arrives: until then
 -- the list on screen can still name a deleted folder.
@@ -132,7 +151,7 @@ end
 fn wire_boxes_notice($id)
   $reason=($wire_data[$id] ?? {}).boxes_error
   if $reason==nil then return "" end
-  -- Connecting brings the list, and Refresh is refused until then.
+  -- Connecting brings the list.
   if $wire_sessions[$id]==nil then return " — The folder list may be out of date until the account connects" end
   return " — The folder list may be out of date. Refresh to load it again ("..$reason..")"
 end
