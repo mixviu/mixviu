@@ -31,21 +31,27 @@ fn capture_is_bounded_filtered_and_survives_a_host_restart() {
         .registry
         .set_band(excluded, surfaces::StackBand::Overlay)
         .unwrap();
-    let agent = h.handle_of(&surfaces[11].0);
-    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+    // An agent may drive this client, as it may every native app. That must not
+    // keep its windows out of the snapshot.
+    {
+        let offered = h.wire.state.seat.agent_clients.lock().unwrap();
+        assert!(!offered.is_empty() && offered.values().all(|offered| *offered));
+    }
     let capture = || {
         policy_host::remember::capture_windows(
             &h.wire.inner.comp,
             vec![&h.wire.inner.space, &h.wire.inner.other_space],
             &[],
-            |w| SurfaceHandle::of_window(w).as_ref() == Some(&agent),
         )
     };
     let value = capture();
     assert_eq!(value.as_object().unwrap().len(), 64);
     assert_eq!(value["multi"].as_array().unwrap().len(), 8);
     assert!(value.get("app10").is_none());
-    assert!(value.get("app11").is_none());
+    assert_eq!(value["app11"][0]["title"], "window11");
+    assert_eq!(value["app11"][0]["workspace"], 1);
+    assert_eq!(value["app11"][0]["float_geometry"]["w"], 80);
+    assert_eq!(value["app11"][0]["float_geometry"]["h"], 60);
     assert!(value.get("").is_none());
     let path = std::env::temp_dir().join(format!("viud-remember-test-{}.json", std::process::id()));
     let fields = serde_json::Map::from_iter([("remembered_windows".into(), value.clone())]);
@@ -81,7 +87,6 @@ fn capture_is_bounded_filtered_and_survives_a_host_restart() {
         &h.wire.inner.comp,
         vec![&h.wire.inner.space, &h.wire.inner.other_space],
         &[],
-        |_| false,
     );
     assert_eq!(final_state["multi"][0]["title"], "final title");
     assert_eq!(final_state["multi"][0]["workspace"], 3);

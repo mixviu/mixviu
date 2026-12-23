@@ -2,7 +2,6 @@
 //! Existing session memory; also saved when user placement flags change.
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::{Value, json};
-use smithay::wayland::seat::WaylandFocus;
 use world::state::Loop;
 use world::window::interface::record::window::LoopWindow;
 
@@ -19,18 +18,15 @@ pub fn capture(lp: &Loop) -> Value {
             .into_iter()
             .filter_map(|u| lp.inner.comp.registry.id_for_uuid(u))
             .collect::<Vec<_>>(),
-        |w| {
-            w.wl_surface()
-                .is_some_and(|s| crate::input::agent_seat_offered(lp, &s))
-        },
     )
 }
 
+/// Every ordinary window with an application name, whoever may drive it. The agent
+/// seat is offered per application, so it says nothing about who opened a window.
 pub fn capture_windows(
     comp: &world::comp::CompState,
     spaces: Vec<&protocols::space::state::SpaceState>,
     order: &[surfaces::SurfaceId],
-    is_agent: impl Fn(&smithay::desktop::Window) -> bool,
 ) -> Value {
     let registry = &comp.registry;
     let mut records: Vec<_> = registry.windows().collect();
@@ -53,9 +49,6 @@ pub fn capture_windows(
         else {
             continue;
         };
-        if is_agent(&window) {
-            continue;
-        }
         let app_id = config::app_id::canonical(app_id);
         if !apps.contains_key(&app_id) && apps.len() >= 64 {
             continue;

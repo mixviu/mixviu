@@ -514,6 +514,14 @@ fn agent_chord_tiles_its_window_without_human_input_or_focus_changes() {
     let after = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
     assert_eq!(after["human"], before["human"]);
     assert_eq!(after["agent"]["keyboard_focus"]["id"], row["id"]);
+    // An agent may drive this window and has just done so. Its place is still
+    // remembered, so the app comes back to it after a restart.
+    bus.call(SERVICE, "comp.windows.snapshot", json!({}));
+    let saved = bus.call(SERVICE, "comp.windows.remembered", json!({}));
+    let place = &saved["apps"]["headless-agent-chord"][0];
+    assert_eq!(place["placement"], "tiled", "{saved}");
+    assert_eq!(place["slot"], "left", "{saved}");
+    assert_eq!(place["workspace"], row["workspace"], "{saved}");
     probe.no_human_input();
     bus.call(
         SERVICE,
