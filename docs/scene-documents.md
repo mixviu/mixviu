@@ -842,7 +842,7 @@ visit updates across RPCs; guarded hover-open cannot close a pressed popup.
 The furniture host stamps each panel, popup and toast event with the surface's
 stable output key. Furniture commands accept an optional `output`; unavailable
 outputs are refused with `OUTPUT_NOT_READY` and a `hint` that names the outputs
-there are, or says to try again before any is known. Content remains on the
+there are, or says to try again before any is ready. Content remains on the
 default output: second-output panels and popups arrive with theatre-owned stages
 (P3), as decided on 2026-11-09. This context plumbing does not change scene
 mounting, the compositor's workspace policy or popup recovery keys.

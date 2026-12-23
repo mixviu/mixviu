@@ -2026,13 +2026,16 @@ mod baseline_tests {
             };
             dispatch_inner(state, "shell", &command, &args)
         };
-        // Before the compositor has said anything, waiting is the answer.
-        for args in [json!({}), json!({"output":"HDMI-A-1"})] {
-            let (rc, reply) = call(&mut state, args);
-            assert_eq!(rc, 10);
-            assert_eq!(reply["error_code"], "OUTPUT_NOT_READY");
-            assert_eq!(reply["message"], "No output is known yet");
-            assert_eq!(reply["hint"], "Send the same command again in a moment");
+        // Before the compositor has named an output, waiting is the answer.
+        for outputs in [Value::Null, json!({"o_a":{"default":true}})] {
+            state.outputs = outputs;
+            for args in [json!({}), json!({"output":"o_a"})] {
+                let (rc, reply) = call(&mut state, args);
+                assert_eq!(rc, 10);
+                assert_eq!(reply["error_code"], "OUTPUT_NOT_READY");
+                assert_eq!(reply["message"], "No output is ready yet");
+                assert_eq!(reply["hint"], "Send the same command again in a moment");
+            }
         }
         state.outputs = json!({"o_a":{"name":"DP-1","default":true},"o_b":{"name":"DP-2"}});
         let (rc, reply) = call(&mut state, json!({"output":"HDMI-A-1"}));

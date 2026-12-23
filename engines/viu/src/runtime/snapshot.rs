@@ -83,7 +83,7 @@ impl State {
         if names.is_empty() {
             return json!({
                 "error_code":"OUTPUT_NOT_READY",
-                "message":"No output is known yet",
+                "message":"No output is ready yet",
                 "hint":"Send the same command again in a moment",
             });
         }
