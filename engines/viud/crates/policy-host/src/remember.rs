@@ -16,7 +16,18 @@ pub fn at_shutdown(lp: &Loop) -> Result<(), String> {
     if just_saved(lp.inner.comp.places_saved.map(|at| at.elapsed())) {
         return Ok(());
     }
-    snapshot(lp)
+    let now = capture(lp);
+    if wipes(&now, &read()) {
+        return Ok(());
+    }
+    store(now)
+}
+
+/// No window left at shutdown means the apps went first, not that the person has no
+/// use for the places saved before.
+fn wipes(now: &Value, saved: &Value) -> bool {
+    let empty = |places: &Value| places.as_object().is_none_or(|apps| apps.is_empty());
+    empty(now) && !empty(saved)
 }
 
 /// Longer than the apps and then viud may take to stop (10 s each).
@@ -132,7 +143,8 @@ pub fn store(value: Value) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::just_saved;
+    use super::{just_saved, wipes};
+    use serde_json::json;
     use std::time::Duration;
 
     #[test]
@@ -140,5 +152,13 @@ mod tests {
         assert!(just_saved(Some(Duration::from_secs(20))));
         assert!(!just_saved(Some(Duration::from_secs(30))));
         assert!(!just_saved(None));
+    }
+
+    #[test]
+    fn an_empty_desktop_does_not_wipe_saved_places() {
+        let saved = json!({"mix.term": [{"workspace": 2}]});
+        assert!(wipes(&json!({}), &saved));
+        assert!(!wipes(&saved, &saved));
+        assert!(!wipes(&json!({}), &json!({})));
     }
 }
