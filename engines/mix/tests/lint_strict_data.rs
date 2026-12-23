@@ -157,17 +157,16 @@ fn amp_scene_envelope_lints_as_strict_data() {
 #[test]
 fn a_script_that_holds_a_mix_fence_is_linted_as_a_script() {
     let dir = TempDir::new();
-    for (name, text) in [
-        ("string.mix", "$page = \"```mix\nroot: {}\n```\n\"\nprint(len())\n"),
-        (
-            "comment.mix",
-            "--- heading\n-- ```mix\n-- root: {}\n```\nprint(len())\n",
-        ),
+    let script = "$page = \"```mix\nroot: {}\n```\n\"\nprint(len())\n";
+    for (name, header) in [
+        ("plain.mix", ""),
+        // A comment line of dashes is not front matter.
+        ("divider.mix", "---\n-- about this script\n"),
     ] {
-        let path = dir.write(name, text);
+        let path = dir.write(name, &format!("{header}{script}"));
         let out = lint(&path);
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(!stdout.contains("strict data"), "{name}:\n{stdout}");
-        assert_ne!(out.status.code(), Some(0), "{name}:\n{stdout}");
+        assert_eq!(out.status.code(), Some(1), "{name}:\n{stdout}");
+        assert!(stdout.contains("MIX-E1201"), "{name}:\n{stdout}");
     }
 }

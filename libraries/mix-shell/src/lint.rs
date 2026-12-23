@@ -696,27 +696,29 @@ fn strict_data_fallback(
 }
 
 /// Extract the strict-data body of an AMP scene envelope, or `None` when
-/// the source is not one. An envelope is a `---` front-matter header
-/// (YAML scene metadata, opaque to Mix) followed by a ````mix-fenced map;
-/// only the fenced map is Mix strict data, so lint validates that alone.
-/// Without the header it is a script that holds a fence in a string or a
-/// comment, and is linted as one.
+/// the source is not one. An envelope is front matter between two `---`
+/// lines (YAML scene metadata, opaque to Mix), then a map in a fenced `mix`
+/// block; only the map is Mix strict data, so lint validates that alone.
+/// Anything else, such as a script that holds a fence in a string, is linted
+/// as a script.
 fn amp_strict_data(source: &str) -> Option<String> {
-    if source.trim_start().lines().next()?.trim_end() != "---" {
+    let mut lines = source.trim_start().lines();
+    if lines.next()?.trim_end() != "---" {
         return None;
     }
-    let fence = "```mix";
-    let fence_at = source.find(fence)?;
-    // Fenced body: after the fence line's newline, up to the closing
-    // ``` line.
-    let rest = &source[fence_at + fence.len()..];
-    let body_start = rest.find('\n').map(|i| i + 1).unwrap_or(0);
-    let close_at = rest[body_start..].find("\n```")?;
-    let body = rest[body_start..body_start + close_at].trim();
-    if body.is_empty() {
-        return None;
+    lines.find(|line| line.trim_end() == "---")?;
+    lines.find(|line| line.starts_with("```mix"))?;
+    let mut body = String::new();
+    loop {
+        let line = lines.next()?;
+        if line.starts_with("```") {
+            break;
+        }
+        body.push_str(line);
+        body.push('\n');
     }
-    Some(body.to_string())
+    let body = body.trim();
+    (!body.is_empty()).then(|| body.to_string())
 }
 
 /// A successful strict-data parse is decisive. When both grammars fail,
