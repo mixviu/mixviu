@@ -1458,6 +1458,10 @@ fn draw_row(
                 "choice" if !stacked => {
                     dropdown_width(ui, row).min((width - look.xs - 200.0).max(120.0))
                 }
+                "buttons" => {
+                    let widths = array(&row["choices"]).map(|item| row_button(item).width(ui));
+                    widths.map(|width| width + look.xs).sum::<f32>()
+                }
                 "pick" => text_width(ui, text(row, "display_value"), 14.0) + 28.0,
                 "info" => text_width(ui, text(row, "value"), 14.0),
                 _ => 180.0,
@@ -2094,6 +2098,20 @@ fn draw_control(
             });
             record(geometry, id, &format!("row.{key}.control"), &r);
         }
+        "buttons" => {
+            ui.spacing_mut().item_spacing.x = look.xs;
+            let mut items = array(&row["choices"]).enumerate().collect::<Vec<_>>();
+            if ui.layout().prefer_right_to_left() {
+                items.reverse();
+            }
+            for (index, item) in items {
+                let r = ui.add_enabled(item["enabled"] != false, row_button(item));
+                record(geometry, id, &format!("row.{key}.choice.{index}"), &r);
+                if r.clicked() {
+                    edit = Some(item["value"].clone());
+                }
+            }
+        }
         "pick" => {
             ui.add(crate::icons::image_of(
                 ui.ctx(),
@@ -2646,14 +2664,8 @@ fn draw_inline_row(
                     ui.horizontal_wrapped(|ui| {
                         for (index, item) in array(&row["choices"]).enumerate() {
                             let mut button = |ui: &mut Ui| {
-                                let r = ui.add_enabled(
-                                    item["enabled"] != false,
-                                    if item["primary"] == true {
-                                        toolkit::button::PushButton::primary(text(item, "label"))
-                                    } else {
-                                        toolkit::button::PushButton::secondary(text(item, "label"))
-                                    },
-                                );
+                                let r =
+                                    ui.add_enabled(item["enabled"] != false, row_button(item));
                                 record(geometry, id, &format!("row.{key}.choice.{index}"), &r);
                                 if r.clicked() {
                                     edit = Some(item["value"].clone());
@@ -3340,6 +3352,14 @@ fn text_width(ui: &Ui, text: &str, base_size: f32) -> f32 {
         .x
 }
 
+fn row_button(item: &Value) -> toolkit::button::PushButton {
+    if item["primary"] == true {
+        toolkit::button::PushButton::primary(text(item, "label"))
+    } else {
+        toolkit::button::PushButton::secondary(text(item, "label"))
+    }
+}
+
 /// The chosen label, or the value itself when no choice has it.
 fn chosen_label(row: &Value) -> &str {
     array(&row["choices"])
@@ -3652,6 +3672,50 @@ mod choice_control_tests {
                 )));
                 output.drop_without_applying_deltas();
             }
+        }
+    }
+
+    #[test]
+    fn a_card_row_of_buttons_draws_them_in_order_and_reports_the_click() {
+        let ctx = egui::Context::default();
+        let theme = toolkit::Theme::embedded();
+        crate::appearance::install_theme(&ctx, &theme).unwrap();
+        let look = Look::of(&theme, &Value::Null);
+        for page in [560.0, 240.0] {
+            let row = json!({"id":"sound.test","title":"Test sound","kind":"buttons","blocked":null,
+                "choices":[{"value":"test","label":"Test"},{"value":"stop","label":"Stop","enabled":false}]});
+            let mut geometry = BTreeMap::new();
+            let mut events = Vec::new();
+            let mut at = egui::Pos2::ZERO;
+            for pressed in [None, Some(true), Some(false)] {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(page, 200.0))),
+                    ..Default::default()
+                };
+                if let Some(pressed) = pressed {
+                    input.events = vec![
+                        egui::Event::PointerMoved(at),
+                        egui::Event::PointerButton {
+                            pos: at,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ];
+                }
+                ctx.run_ui(input, |ui| {
+                    draw_row(ui, "browser", &row, &look, &mut geometry, &mut events)
+                })
+                .drop_without_applying_deltas();
+                at = geometry["browser.row.sound.test.choice.0"].center();
+            }
+            let test = geometry["browser.row.sound.test.choice.0"];
+            let stop = geometry["browser.row.sound.test.choice.1"];
+            assert!(test.right() < stop.left(), "{page}: {test} {stop}");
+            assert!(stop.right() <= page - look.row_pad() + 1.0, "{page}: {stop}");
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].action, "edit");
+            assert_eq!(events[0].value, json!({"row":"sound.test","value":"test"}));
         }
     }
 
