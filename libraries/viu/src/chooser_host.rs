@@ -157,11 +157,7 @@ impl Window {
         }
     }
     fn not_ready(&self) -> Value {
-        let mut body = json!({"error_code":"NOT_READY"});
-        if let Some(error) = &self.fatal {
-            body["message"] = json!(crate::runtime::brief(error));
-        }
-        body
+        crate::app_host::not_ready(self.fatal.as_deref().unwrap_or_default())
     }
     fn poll(&mut self, ctx: &egui::Context) -> Result<(), String> {
         if let Some(error) = &self.fatal {
@@ -1449,6 +1445,8 @@ mod tests {
             "INVALID_ARGUMENT"
         );
         assert_eq!(shell.open_viewers().len(), 1);
+        let body = refused(&mut shell, &ctx, "files.window", json!([960, 640]));
+        assert!(body["hint"].as_str().unwrap().contains("\"size\":"));
         let body = refused(&mut shell, &ctx, "files.window.close", json!(chooser));
         assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
 
@@ -1725,10 +1723,8 @@ mod tests {
         let id = open_chooser(&mut shell, &ctx);
         let mut early = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
         draw_chooser(&mut shell, &ctx, &id, false);
-        assert_eq!(
-            early.try_recv().unwrap(),
-            (10, json!({"error_code":"NOT_READY"}))
-        );
+        let starting = crate::app_host::not_ready("");
+        assert_eq!(early.try_recv().unwrap(), (10, starting));
         let window = shell.windows.lock().unwrap()[&id].clone();
         window
             .lock()

@@ -106,9 +106,10 @@ retired without an effect in flight can receive `CHOOSER_CLOSED`. One still
 queued behind it then gets `OWNER_CLOSED`.
 
 `files.view.*`, `files.ui.*`, `files.window` and `files.window.state` take a
-JSON object. An empty body and `null` count as no arguments, which is enough
-when only one window is open. Anything else, such as a bare id, is refused with
-`INVALID_ARGUMENT` and does not reach a window.
+JSON object. An empty body and `null` count as no arguments. The `viewport`
+may be left out while only one window is open; a command that needs more, such
+as the `size` of `files.window`, still needs it. Anything else, such as a bare
+id, is refused with `INVALID_ARGUMENT` and does not reach a window.
 
 ## Roles
 
