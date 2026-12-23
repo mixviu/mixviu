@@ -2016,17 +2016,15 @@ impl Host {
     /// the ticks stop, and with them the redraws. Whatever finishes next (a
     /// topic, a job, a timer, input) may have given the application work, so
     /// they start again. Events queue behind a running tick: none is missed.
+    /// `next_tick` stays, so after a rest the first tick is due at once, and
+    /// ticks never come faster than their period.
     fn rest_or_resume(&mut self, done: &crate::runtime::Completion) {
-        let Some(tick) = self.tick else { return };
-        if done.command == "viu.tick" {
-            self.tick_rests = done.error.is_none()
-                && done
-                    .reply
-                    .as_ref()
-                    .is_some_and(|r| r.rc == 0 && r.body["rest"] == true);
-        } else if std::mem::take(&mut self.tick_rests) {
-            self.next_tick = Instant::now() + tick;
-        }
+        self.tick_rests = done.command == "viu.tick"
+            && done.error.is_none()
+            && done
+                .reply
+                .as_ref()
+                .is_some_and(|r| r.rc == 0 && r.body["rest"] == true);
     }
     /// When the next tick is due; `None` without ticks or while they rest.
     fn tick_due(&self) -> Option<Instant> {

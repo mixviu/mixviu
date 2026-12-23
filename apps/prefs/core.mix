@@ -138,6 +138,7 @@ fn rests($s)
   if not ($s.connected and $s.subscribed and $s.release_started and ($s.catalogue_started ?? false)) then return false end
   if $s.needs_read or ($s.wallpaper_refresh ?? false) or len(keys($s.queue_changes))>0 then return false end
   if ($s.sound_due ?? nil)!=nil or ($s.sound_line_until ?? nil)!=nil or ($s.panel_refresh_at ?? nil)!=nil then return false end
+  if $s.nav.page=="email" and not ($s.email.queried ?? false) then return false end
   return not ($s.nav.page=="wallpaper" and ($s.gallery.adopt_pending ?? false))
 end
 

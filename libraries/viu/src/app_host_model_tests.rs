@@ -437,7 +437,6 @@ end
     };
     assert_eq!(count(&mut host, 2), "2", "no tick while they rest");
     // Any event starts them again, and one with nothing to do rests again.
-    assert!(host.tick_due().is_some());
     settle_resting(&mut host, &ctx);
     assert_eq!(count(&mut host, 3), "3");
     settle_resting(&mut host, &ctx);
@@ -447,6 +446,30 @@ end
     settle_resting(&mut host, &ctx);
     assert_eq!(count(&mut host, 4), "7");
     assert!(host.error.is_empty(), "{}", host.error);
+}
+
+#[test]
+fn a_tick_without_an_answer_goes_on() {
+    let mut bundle = review_bundle(
+        r#"
+$ctx=viu_context();$ticks=0
+send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:1,value:{label:"0"}}
+on viu.tick
+  $ticks=$ticks+1
+  if $ticks==3 then send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:2,value:{label:"3"}} end
+end
+"#,
+    );
+    bundle.manifest.tick_ms = Some(100);
+    let mut host = create(bundle, Arc::new(|| {}));
+    let ctx = egui::Context::default();
+    let end = Instant::now() + Duration::from_secs(5);
+    while host.view.model()["label"] != "3" {
+        host.pump(&ctx);
+        assert!(!host.tick_rests, "only an answer rests the ticks");
+        assert!(Instant::now() < end, "ticks stopped: {}", host.error);
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 fn settle(host: &mut Host, ctx: &egui::Context) {

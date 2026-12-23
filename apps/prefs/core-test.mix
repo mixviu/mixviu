@@ -336,7 +336,11 @@ if $c.rests($c.initial("desktop")) then raise("REST","The first tick has its sta
 for each $why in [{connected:false},{subscribed:false},{release_started:false},{catalogue_started:false},{needs_read:true},{wallpaper_refresh:true},{queue_changes:{"appearance.mode":"dark"}},{sound_due:1},{sound_line_until:1},{panel_refresh_at:1}]
   if $c.rests(merge($calm,$why)) then raise("REST","The tick must go on for "..json_encode($why)) end
 end
-$calm.gallery.adopt_pending=true
+$calm.nav.page="email"
+if $c.rests($calm) then raise("REST","The Email page has not asked for its accounts") end
+$calm.email.queried=true
+if not $c.rests($calm) then raise("REST","The Email page has asked") end
+$calm.nav.page="appearance";$calm.gallery.adopt_pending=true
 if not $c.rests($calm) then raise("REST","Another page does not wait for the wallpaper folder") end
 $calm.nav.page="wallpaper"
 if $c.rests($calm) then raise("REST","The Wallpaper page waits to adopt its folder") end
