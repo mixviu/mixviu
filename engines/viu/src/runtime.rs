@@ -901,10 +901,7 @@ mod notes_handover_tests {
         }
         panel.presentation(&ctx, &info);
         assert!(woken() > 0, "the toast is told that the panel moves");
-        toast::tests::advance(
-            &mut panel.state.lock().unwrap(),
-            Duration::from_millis(100),
-        );
+        toast::tests::advance(&mut panel.state.lock().unwrap(), Duration::from_millis(100));
         assert!(toast.presentation(&ctx, &info).margin.unwrap().1 < beside);
     }
 
