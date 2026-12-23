@@ -11,29 +11,27 @@ use edit::wire::Refusal;
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CallerKey {
     Local(String),
-    Mesh {
-        service: Option<String>,
-        peer: String,
-        account: String,
-    },
+    Mesh(String),
     Anon,
+}
+
+impl CallerKey {
+    fn mesh(node: &str, account: &str, service: Option<&str>) -> Self {
+        // Each field has been validated by Bus and excludes both separators.
+        let mut label = format!("{account}@{node}");
+        if let Some(service) = service {
+            label.push('/');
+            label.push_str(service);
+        }
+        Self::Mesh(label)
+    }
 }
 
 impl std::fmt::Display for CallerKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CallerKey::Local(from) => write!(f, "local:{from}"),
-            CallerKey::Mesh {
-                service,
-                peer,
-                account,
-            } => {
-                write!(f, "mesh:{account}@{peer}")?;
-                if let Some(service) = service {
-                    write!(f, "/{service}")?;
-                }
-                Ok(())
-            }
+            CallerKey::Mesh(label) => write!(f, "mesh:{label}"),
             CallerKey::Anon => f.write_str("anon"),
         }
     }
@@ -129,11 +127,7 @@ pub fn resolve(identity: &Identity, claim: Option<&str>) -> Result<Caller, Refus
             account,
             service,
         } => (
-            CallerKey::Mesh {
-                service: service.clone(),
-                peer: node.clone(),
-                account: account.clone(),
-            },
+            CallerKey::mesh(node, account, service.as_deref()),
             Via {
                 from: None,
                 broker_origin: "mesh".into(),
@@ -172,9 +166,8 @@ pub fn downgrade(origin: Origin, local_registered: bool) -> (Origin, bool) {
 /// past 64 chars so it always parses.
 pub fn derived_label(key: &CallerKey) -> String {
     let raw = match key {
-        CallerKey::Local(from) => from.clone(),
-        CallerKey::Mesh { .. } => key.to_string().trim_start_matches("mesh:").to_owned(),
-        CallerKey::Anon => "anon".to_string(),
+        CallerKey::Local(label) | CallerKey::Mesh(label) => label.as_str(),
+        CallerKey::Anon => "anon",
     };
     let clean: String = raw
         .chars()
@@ -276,11 +269,7 @@ mod tests {
     #[test]
     fn long_derived_label_truncates_and_parses() {
         let long = "s".repeat(50);
-        let key = CallerKey::Mesh {
-            service: Some(long.clone()),
-            account: "operator".into(),
-            peer: "p".repeat(40),
-        };
+        let key = CallerKey::mesh(&"p".repeat(40), "operator", Some(&long));
         let label = derived_label(&key);
         assert_eq!(label.len(), 64);
         assert_eq!(&label[55..56], "+");
@@ -293,11 +282,7 @@ mod tests {
         assert_eq!(origin.label, label);
         // Stable, and distinct for a different full label.
         assert_eq!(label, derived_label(&key));
-        let other = CallerKey::Mesh {
-            service: Some(long),
-            account: "operator".into(),
-            peer: "q".repeat(40),
-        };
+        let other = CallerKey::mesh(&"q".repeat(40), "operator", Some(&long));
         assert_ne!(label, derived_label(&other));
     }
 
@@ -305,19 +290,12 @@ mod tests {
     fn holder_keys_are_bounded_stable_and_distinct() {
         assert_eq!(holder_key(&CallerKey::Local("ced".into())), "local:ced");
         assert_eq!(holder_key(&CallerKey::Anon), "anon");
-        let long = CallerKey::Mesh {
-            service: Some("s".repeat(4_000)),
-            account: "operator".into(),
-            peer: "beta".into(),
-        };
+        let service = "s".repeat(4_000);
+        let long = CallerKey::mesh("beta", "operator", Some(&service));
         let key = holder_key(&long);
         assert!(key.len() <= crate::limits::HOLDER_KEY_MAX, "{}", key.len());
         assert_eq!(key, holder_key(&long), "stable");
-        let other = CallerKey::Mesh {
-            service: Some("s".repeat(4_000)),
-            account: "operator".into(),
-            peer: "gamma".into(),
-        };
+        let other = CallerKey::mesh("gamma", "operator", Some(&service));
         assert_ne!(key, holder_key(&other), "distinct");
         // Characters JSON must escape are rewritten, so the encoded size is bounded too.
         let odd = holder_key(&CallerKey::Local("a\"b\\c\u{1}".into()));
