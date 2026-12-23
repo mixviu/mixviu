@@ -131,6 +131,16 @@ fn read_request($s,$prefix=nil)
   return {op:"read",binding:$s.binding,catalog:$s.catalog_all ?? $s.catalog,incarnation:$s.incarnation,prefix:$prefix}
 end
 
+-- Whether the tick has nothing left to do or to wait for. Each line is one of
+-- its jobs in app.mix; whatever gives it work again is an event, and the host
+-- starts the ticks again after any event.
+fn rests($s)
+  if not ($s.connected and $s.subscribed and $s.release_started and ($s.catalogue_started ?? false)) then return false end
+  if $s.needs_read or ($s.wallpaper_refresh ?? false) or len(keys($s.queue_changes))>0 then return false end
+  if ($s.sound_due ?? nil)!=nil or ($s.sound_line_until ?? nil)!=nil or ($s.panel_refresh_at ?? nil)!=nil then return false end
+  return not ($s.nav.page=="wallpaper" and ($s.gallery.adopt_pending ?? false))
+end
+
 fn tick_read($s)
   if $s.busy then return nil end
   if $s.needs_read then return read_request($s) end
