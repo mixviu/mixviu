@@ -84,7 +84,9 @@ fn completed($s,$d)
   $s.sound=$d.body.state ?? {ok:false,reason:$d.body.message ?? "Sound unavailable"}
   $message=$d.body.message ?? ""
   -- A state read has nothing to say, so the line about an empty socket stays
-  -- for as long as it is true.
-  if $message!="" or $d.tag.id!="prefs-sound-read" or not $audio.still_empty($s.sound,$s.sound_message ?? "") then $s.sound_message=$message end
+  -- for as long as it is true. A failed read cannot tell, so any line stays.
+  $line=$s.sound_message ?? ""
+  $keep=if $s.sound.ok==true then $message=="" and $audio.still_empty($s.sound,$line) else $line!="" end
+  if $d.tag.id!="prefs-sound-read" or not $keep then $s.sound_message=$message end
   return $s
 end

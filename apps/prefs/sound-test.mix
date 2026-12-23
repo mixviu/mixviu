@@ -73,6 +73,10 @@ $s.sound_task=7;$s=$sound.completed($s,{tag:{id:"prefs-sound",owner:7},body:{mes
 check(contains($line,"plugged in") and $sound.volume_model($s).note==$line,"the line after choosing an empty socket: "..$sound.volume_model($s).note)
 $s=read_back($s,[$empty])
 check($sound.volume_model($s).note==$line,"a state read keeps the line while it is true")
+$s.sound_read_task=8;$s.sound_serial=8
+$s=$sound.completed($s,{tag:{id:"prefs-sound-read",owner:8},body:{message:"pw-dump failed",state:{ok:false,reason:"timeout"}}})
+$s=read_back($s,[$empty])
+check($sound.volume_model($s).note==$line,"a failed read leaves the line alone")
 $s=read_back($s,[merge($empty,{plugged:true})])
 check($sound.volume_model($s).note=="","plugged in: the line goes")
 $s.sound_message="Audio target unavailable"
