@@ -45,8 +45,12 @@ impl<'a> Events<'a> {
         }
         if let Some(translated) = block_events(&raw) {
             let source = self.source;
+            // An offset the parser moved may fall back; a block never starts
+            // before the one ahead of it.
+            let mut from = block.start;
             self.ready.extend(translated.into_iter().map(|(event, at)| {
-                let start = source_byte(source, &pieces, at).unwrap_or(block.start);
+                let start = source_byte(source, &pieces, at).map_or(from, |byte| byte.max(from));
+                from = start;
                 (event, start..block.end)
             }));
         } else {
