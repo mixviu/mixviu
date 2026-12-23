@@ -169,6 +169,27 @@ fn value_matches_shape(v: &Value, shape: &crate::builtin_info::TypeShape) -> boo
     }
 }
 
+/// A `${name}` that neither the scope nor the environment has. A name of
+/// digits only is a script argument, or else a group reference meant for
+/// `re_replace`, which the string has taken for itself: the message says how
+/// to pass one on.
+fn undefined_in_interpolation(name: &str) -> MixError {
+    let group = if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+        format!(
+            "; for group {name} in a regex replacement, single-quote the replacement: '${{{name}}}'"
+        )
+    } else {
+        String::new()
+    };
+    MixError::RuntimeError {
+        span: None,
+        msg: format!(
+            "undefined variable '${name}' in interpolation \
+             (use ${{{name} ?? default}} for a fallback){group}"
+        ),
+    }
+}
+
 pub(crate) fn split_interp_coalesce(spec: &str) -> (&str, Option<(InterpCoalesce, &str)>) {
     let bytes = spec.as_bytes();
     let mut i = 0;
@@ -8714,13 +8735,7 @@ impl Evaluator {
                             None => match coalesce {
                                 Some((_, src)) => return self.eval_interp_default(src).await,
                                 None => {
-                                    return Err(MixError::RuntimeError {
-                                        span: None,
-                                        msg: format!(
-                                            "undefined variable '${base}' in interpolation \
-                                             (use ${{{base} ?? default}} for a fallback)"
-                                        ),
-                                    });
+                                    return Err(undefined_in_interpolation(base));
                                 }
                             },
                         }
@@ -11261,13 +11276,7 @@ impl Evaluator {
                             let mut val: Value = match resolved {
                                 Some(v) => v,
                                 None => {
-                                    return Some(Err(MixError::RuntimeError {
-                                        span: None,
-                                        msg: format!(
-                                            "undefined variable '${head}' in interpolation \
-                                             (use ${{{head} ?? default}} for a fallback)"
-                                        ),
-                                    }));
+                                    return Some(Err(undefined_in_interpolation(head)));
                                 }
                             };
                             for field in parts_iter {
