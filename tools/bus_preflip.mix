@@ -32,8 +32,44 @@ READ_BROKER
   return $read
 end
 
-try
-  $argv = args()
+fn parse_options($argv)
+  $result = {citizens:[], peers:[], expect_sha:nil, ruling:nil, from_json:nil, positional:[]}
+  $flags = {"--accept-citizen":"citizens", "--accept-peer":"peers",
+    "--expect-sha":"expect_sha", "--ruling":"ruling", "--from-json":"from_json"}
+  $i = 0
+  while $i < len($argv)
+    $arg = $argv[$i]
+    $i = $i + 1
+    if not starts_with($arg, "--") then
+      $result.positional = concat($result.positional, [$arg])
+      continue
+    end
+    $key = $flags[$arg]
+    if $key == nil then raise("USAGE", "Unknown option " .. $arg) end
+    if $i == len($argv) or starts_with($argv[$i], "--") or trim($argv[$i]) == "" then
+      raise("USAGE", $arg .. " needs a value")
+    end
+    $value = $argv[$i]
+    $i = $i + 1
+    if type($result[$key]) == "list" then
+      if contains($result[$key], $value) then raise("USAGE", "Duplicate " .. $arg .. " " .. $value) end
+      $result[$key] = concat($result[$key], [$value])
+    else
+      if $result[$key] != nil then raise("USAGE", "Duplicate " .. $arg) end
+      $result[$key] = $value
+    end
+  end
+  $result.accepting = len($result.citizens) + len($result.peers) > 0
+  if $result.accepting and ($result.expect_sha == nil or $result.ruling == nil) then
+    raise("USAGE", "Exceptions require --expect-sha SHA and --ruling PATH")
+  end
+  if (len($result.positional) > 2 or ($result.from_json != nil and len($result.positional) != 0)) then
+    raise("USAGE", "mix tools/bus_preflip.mix [NODES.json TARGET | origin-hosts.json | --from-json FILE] [--accept-citizen NAME] [--accept-peer NODE] [--expect-sha SHA --ruling PATH]")
+  end
+  return $result
+end
+
+fn live_report($argv)
   $nodes = {}
   $target = {}
   if len($argv) == 2 then
@@ -48,8 +84,6 @@ try
       if type($host) != "string" or trim($host) == "" then raise("USAGE", "Inventory node " .. $name .. " needs a non-empty host") end
       $nodes[$name] = {name:$name,host:$host}
     end
-  elif len($argv) != 0 then
-    raise("USAGE", "mix tools/bus_preflip.mix [NODES.json TARGET | origin-hosts.json]")
   end
   $read = snapshot($target, true)
   $identity = $check.identity_status($read.info)
@@ -73,9 +107,79 @@ try
       push($unreachable_origins, {node:$node, error:to_string($error)})
     end
   end
-  $report = $check.flip_report($status, $identity, $read.services, $read.accounts, $agent_nodes, $unreachable_origins)
-  print(json_encode($report))
-  if not $report.ready then exit(1) end
+  return $check.flip_report($status, $identity, $read.services, $read.accounts, $agent_nodes, $unreachable_origins)
+end
+
+fn tool_revision()
+  $dir = dirname(realpath(script_path()))
+  $files = ["bus_preflip.mix", "bus_preflip_lib.mix"]
+  $git = ["git", "-C", $dir]
+  $tracked = run_argv(concat($git, ["ls-files", "--error-unmatch", "--"], $files))
+  if $tracked.ok and run_argv(concat($git, ["diff", "--quiet", "HEAD", "--"], $files)).ok then
+    $revision = run_argv(concat($git, ["log", "-1", "--format=%H", "HEAD", "--"], $files))
+    if $revision.ok and trim($revision.stdout) != "" then return trim($revision.stdout) end
+  end
+  return hash_sha256(json_encode(map($files, fn($file) = read_file($dir .. "/" .. $file))))
+end
+
+try
+  $options = parse_options(args())
+  $saved = $options.from_json != nil
+  $receipt = {}
+  if $options.accepting then
+    $receipt = {accepted_citizens:$options.citizens, accepted_peers:$options.peers,
+      requested_exceptions:{citizens:$options.citizens, peers:$options.peers},
+      expect_sha:$options.expect_sha, ruling:$options.ruling,
+      ruling_sha256:hash_sha256(read_file($options.ruling)), tool_revision:tool_revision()}
+  end
+  $raw = nil
+  try
+    if $saved then
+      $raw = read_file($options.from_json)
+      $report = json_parse($raw)
+      if type($report) != "map" then raise("STATUS", "Expected a JSON report object") end
+    else
+      $report = live_report($options.positional)
+    end
+  catch $error
+    $report = {ready:false,error:to_string($error)}
+  end
+  if $options.accepting then $receipt.report_sha256 = hash_sha256($raw ?? json_encode($report)) end
+  $failed = contains(keys($report), "error")
+  $frame_problem = nil
+  if not $failed then $frame_problem = $check.frame_blocker($report, $saved) end
+  if $saved then
+    $receipt.from_json = $options.from_json
+    if not contains(keys($report), "frame_refusals") then
+      $receipt.frame_refusals = nil
+      $receipt.frame_refusals_status = "not read"
+    end
+  end
+  if $options.accepting then
+    try
+      if $saved and not $failed then $report.blocking_citizens = $check.report_citizen_blockers($report) end
+      $result = $check.exception_verdict($report, $options, $frame_problem)
+    catch $error
+      $failed = true
+      $result = {verdict:"blocked", matched_exceptions:{citizens:[],peers:[]},
+        residual_blockers:["Invalid report: " .. to_string($error)]}
+    end
+    print(json_encode(merge(merge($report, $receipt), $result)))
+    if $failed then exit(2) end
+    if $result.verdict == "blocked" then exit(1) end
+  else
+    if $frame_problem != nil then
+      $report.ready = false
+      $receipt.residual_blockers = [$frame_problem]
+    end
+    if $saved and not $failed then
+      $report.blocking_citizens = $check.report_citizen_blockers($report)
+      if type($report.blocking_citizens) == "list" and len($report.blocking_citizens) > 0 then $report.ready = false end
+    end
+    print(json_encode(merge($report, $receipt)))
+    if $failed then exit(2) end
+    if $report.ready != true then exit(1) end
+  end
 catch $error
   print(json_encode({ready:false,error:to_string($error)}))
   exit(2)

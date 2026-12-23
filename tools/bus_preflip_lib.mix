@@ -18,45 +18,57 @@ fn identity_status($info)
     end
     $counters[$name] = $meta[$name]
   end
-  return {node:$info.node,links:$links,counters:$counters}
+  return {node:$info.node,links:$links,counters:$counters,frame_refusals:($meta.refusal_totals ?? {}).frame_refusals}
+end
+
+fn citizen_blockers($citizens, $standing_allows)
+  $caller_aware = ["hostd", "comp", "inputd", "edit", "editd", "settingsd", "settings", "agentd", "agent", "maild", "mail"]
+  $blocked = []
+  for $citizen in $citizens
+    $name = $citizen.name
+    if $citizen.principal_version < 2 then
+      $standing = any($standing_allows, fn($allow) = $allow.service == $name)
+      $aware = contains($caller_aware, $name) or $name == "workshop" or re_match($name, "^workshop-[0-9]+$")
+      if $standing or $aware then
+        push($blocked, {name:$name, caller_aware:$aware, standing_allow:$standing})
+      end
+    end
+  end
+  return $blocked
+end
+
+fn missing_link($peer, $direction)
+  return {peer:$peer, direction:$direction, reason:"configured peer has no advertised " .. $direction .. " link"}
+end
+
+fn link_blockers($links, $identity_links)
+  $blocked = filter($identity_links, fn($link) = $link.advertised != true)
+  for $peer in $links
+    if type($peer.node) != "string" or $peer.node == "" then
+      raise("STATUS", "Expected a peer node name in noded.remote.status.links")
+    end
+    for $direction in ["inbound", "outbound"]
+      if not any($identity_links, fn($link) = $link.peer == $peer.node and $link.direction == $direction and $link.advertised == true) then
+        push($blocked, missing_link($peer.node, $direction))
+      end
+    end
+  end
+  return $blocked
 end
 
 fn flip_report($status, $identity, $services, $accounts, $agent_nodes=[], $unreachable_origins=[])
   if type($status.standing_allows) != "list" or type($status.runtime_allows) != "list" or type($services) != "list" then
     raise("STATUS", "Expected the broker allow and citizen lists")
   end
-  $caller_aware = ["hostd", "comp", "inputd", "editd", "settingsd", "settings", "agentd", "agent", "maild", "mail"]
-  $citizens = []
-  $blocked = []
-  for $service in $services
-    $meta = $service.meta ?? {}
-    $version = $meta["noded.principal_version"] ?? 1
-    push($citizens, {name:$service.name, principal_version:$version})
-    if $version < 2 then
-      $standing = any($status.standing_allows, fn($allow) = $allow.service == $service.name)
-      $aware = contains($caller_aware, $service.name) or $service.name == "workshop" or re_match($service.name, "^workshop-[0-9]+$")
-      if $standing or $aware then
-        push($blocked, {name:$service.name, caller_aware:$aware, standing_allow:$standing})
-      end
-    end
-  end
+  $citizens = map($services, fn($service) = {name:$service.name, principal_version:($service.meta ?? {})["noded.principal_version"] ?? 1})
+  $blocked = citizen_blockers($citizens, $status.standing_allows)
   $allows = concat($status.standing_allows, $status.runtime_allows)
   $blocking_allows = filter($allows, fn($allow) = $allow.agent == "allow")
   $reachable = filter($allows, fn($allow) = contains($agent_nodes, $allow.node))
   $invalid = filter($accounts, fn($name) = not re_match($name, "^[A-Za-z0-9_-]{1,64}$"))
   if $identity.node != $status.node then raise("STATUS", "noded.info and operator status disagree on the node name") end
   if type($status.links) != "list" then raise("STATUS", "Expected the configured peer list in noded.remote.status.links") end
-  $blocked_links = filter($identity.links, fn($link) = $link.advertised != true)
-  for $peer in $status.links
-    if type($peer.node) != "string" or $peer.node == "" then
-      raise("STATUS", "Expected a peer node name in noded.remote.status.links")
-    end
-    for $direction in ["inbound", "outbound"]
-      if not any($identity.links, fn($link) = $link.peer == $peer.node and $link.direction == $direction and $link.advertised == true) then
-        push($blocked_links, {peer:$peer.node, direction:$direction, reason:"configured peer has no advertised " .. $direction .. " link"})
-      end
-    end
-  end
+  $blocked_links = link_blockers($status.links, $identity.links)
   $identity_errors = []
   for $name in keys($identity.counters)
     if $identity.counters[$name] != 0 then
@@ -65,9 +77,100 @@ fn flip_report($status, $identity, $services, $accounts, $agent_nodes=[], $unrea
   end
   return merge($status, {citizens:$citizens, invalid_accounts:sort($invalid), blocking_citizens:$blocked,
     blocking_allows:$blocking_allows, "agent-reachable":$reachable, unreachable_origins:$unreachable_origins,
-    delivery_identity_links:$identity.links,
+    delivery_identity_links:$identity.links, frame_refusals:$identity.frame_refusals,
     blocking_links:$blocked_links, identity_counters:$identity.counters, identity_errors:$identity_errors,
     ready:len($status.links) > 0 and len($identity.links) > 0 and
       len($blocked) == 0 and len($blocking_allows) == 0 and len($blocked_links) == 0 and
       len($identity_errors) == 0 and len($invalid) == 0 and len($unreachable_origins) == 0})
+end
+
+fn frame_blocker($report, $from_json)
+  if $from_json and not contains(keys($report), "frame_refusals") then return nil end
+  if $report.frame_refusals == nil then
+    return "noded.info meta.refusal_totals.frame_refusals needs a local operator read"
+  end
+  if type($report.frame_refusals) != "number" or $report.frame_refusals != 0 then
+    return "frame_refusals must be zero"
+  end
+  return nil
+end
+
+fn report_citizen_blockers($report)
+  $blocked = $report.blocking_citizens
+  if type($blocked) == "list" and type($report.citizens) == "list" and type($report.standing_allows) == "list" then
+    -- Old reports omitted edit from the caller-aware list. Keep their recorded blockers too.
+    for $citizen in citizen_blockers($report.citizens, $report.standing_allows)
+      if not any($blocked, fn($row) = $row.name == $citizen.name) then push($blocked, $citizen) end
+    end
+  end
+  return $blocked
+end
+
+fn exception_verdict($report, $options, $frame_problem)
+  $reasons = []
+  if contains(keys($report), "error") then push($reasons, "report has an error") end
+  if $report.admission != "enforce" then push($reasons, "admission must be enforce") end
+  $sha = $report.git_sha
+  $expected = $options.expect_sha
+  if (type($sha) != "string" or trim($sha) == "" or
+      not ($sha == $expected or (len($sha) == 12 and starts_with($expected, $sha)) or
+        (len($expected) == 12 and starts_with($sha, $expected)))) then
+    push($reasons, "git_sha does not match --expect-sha")
+  end
+  for $name in ["blocking_allows", "invalid_accounts", "unreachable_origins", "identity_errors", "standing_allows", "runtime_allows"]
+    if not deep_eq($report[$name], []) then push($reasons, $name .. " must be an empty list") end
+  end
+  for $name in ["unadvertised_origin_assertion_total", "invalid_origin_assertion_total"]
+    if ($report.identity_counters ?? {})[$name] != 0 then push($reasons, $name .. " must be zero") end
+  end
+  for $name in ["links", "delivery_identity_links", "citizens"]
+    if type($report[$name]) != "list" or len($report[$name]) == 0 then
+      push($reasons, $name .. " must be a non-empty list")
+    end
+  end
+  if $frame_problem != nil then push($reasons, $frame_problem) end
+
+  $matched_citizens = []
+  if type($report.blocking_citizens) != "list" then
+    push($reasons, "blocking_citizens must be a list")
+  else
+    $eligible = []
+    if type($report.citizens) == "list" then $eligible = citizen_blockers($report.citizens, []) end
+    for $row in $report.blocking_citizens
+      if (contains($options.citizens, $row.name) and $row.standing_allow == false and $row.caller_aware == true and
+          any($eligible, fn($citizen) = $citizen.name == $row.name)) then
+        if not contains($matched_citizens, $row.name) then push($matched_citizens, $row.name) end
+      else
+        push($reasons, "blocking citizen " .. to_string($row.name))
+      end
+    end
+  end
+  $matched_peers = []
+  if type($report.blocking_links) != "list" then
+    push($reasons, "blocking_links must be a list")
+  elif type($report.links) == "list" and type($report.delivery_identity_links) == "list" then
+    $expected_links = link_blockers($report.links, $report.delivery_identity_links)
+    if (len($report.blocking_links) != len($expected_links) or
+        not all($expected_links, fn($row) = any($report.blocking_links, fn($actual) = deep_eq($actual, $row)))) then
+      push($reasons, "blocking_links disagree with the link inventories")
+    end
+    for $peer in $options.peers
+      $rows = filter($report.blocking_links, fn($row) = $row.peer == $peer)
+      $missing = [missing_link($peer, "inbound"), missing_link($peer, "outbound")]
+      if len($rows) == 2 and all($missing, fn($row) = any($rows, fn($actual) = deep_eq($actual, $row))) then
+        push($matched_peers, $peer)
+      end
+    end
+    for $row in $report.blocking_links
+      if not contains($matched_peers, $row.peer) then
+        push($reasons, "blocking link " .. to_string($row.peer) .. " " .. to_string($row.direction))
+      end
+    end
+  end
+  for $name in concat(filter($options.citizens, fn($name) = not contains($matched_citizens, $name)),
+      filter($options.peers, fn($name) = not contains($matched_peers, $name)))
+    push($reasons, "stale exception " .. $name)
+  end
+  return {verdict:len($reasons) == 0 ? "ready_with_exceptions" : "blocked",
+    matched_exceptions:{citizens:$matched_citizens, peers:$matched_peers}, residual_blockers:$reasons}
 end

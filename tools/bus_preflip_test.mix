@@ -9,7 +9,7 @@ $status = {links:[{node:"origin.example",configured:["ws-d2"],admitted:["ws-d2"]
   standing_allows:[{service:"mirror",node:"origin.example"}],runtime_allows:[]}
 $inbound = {peer:"origin.example",direction:"inbound",advertised:true}
 $outbound = {peer:"origin.example",direction:"outbound",advertised:true}
-$info = {meta:{delivery_identity_links:[$inbound,$outbound],
+$info = {meta:{delivery_identity_links:[$inbound,$outbound], refusal_totals:{frame_refusals:0},
   unadvertised_origin_assertion_total:0, "invalid_origin_assertion_total":0}}
 $v1 = [{name:"mirror"},{name:"hostd"},{name:"health"}]
 $blocked = $check.flip_report($status, $check.identity_status($info), $v1, ["valid-user","invalid.user"])
@@ -88,7 +88,7 @@ for $test in [{info:$non_operator,field:"delivery_identity_links"},
   end
   assert_equal(contains($message, $test.field .. " needs a local operator read"), true)
 end
-for $name in ["agent", "agentd", "workshop", "workshop-123"]
+for $name in ["agent", "agentd", "edit", "editd", "workshop", "workshop-123"]
   $result = $check.flip_report($status, $check.identity_status($info), concat($v2, [{name:$name}]), [])
   assert_equal($result.ready, false)
   assert_equal(map($result.blocking_citizens, fn($s) = $s.name), [$name])
@@ -107,4 +107,112 @@ $status.runtime_allows = [{service:"mirror",node:"origin.example",agent:"require
 $reachable = $check.flip_report($status, $check.identity_status($info), $v2, [], ["origin.example"])
 assert_equal($reachable.ready, true)
 assert_equal($reachable["agent-reachable"], [$status.standing_allows[0], $status.runtime_allows[0]])
+
+fn replay($file, $report, $extra=[])
+  write_file($file, json_encode($report) .. "\n")
+  $tool = dirname(realpath(script_path())) .. "/bus_preflip.mix"
+  $run = run_argv(concat([realpath("/proc/self/exe"), $tool, "--from-json", $file], $extra))
+  return {rc:$run.exit_code, receipt:json_parse($run.stdout)}
+end
+
+assert_equal($check.frame_blocker($ready, false), nil)
+assert_equal($check.frame_blocker({}, true), nil)
+assert_equal(contains($check.frame_blocker({}, false), "needs a local operator read"), true)
+assert_equal($check.frame_blocker({frame_refusals:"0"}, true), "frame_refusals must be zero")
+
+$sha = "123456789abc"
+$offline_peer = {node:"offline.example",configured:["ws-d2"],admitted:[]}
+$desk = merge($status, {node:"desk.example",admission:"enforce",git_sha:$sha,frame_policy:"observe",
+  standing_allows:[],runtime_allows:[],links:concat($status.links, [$offline_peer])})
+$snapshot = merge($info, {node:$desk.node})
+$identity = $check.identity_status($snapshot)
+$report = $check.flip_report($desk, $identity, [{name:"inputd"},{name:"settingsd"}], [])
+$tmp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/bus-preflip-test-XXXXXX"]))
+try
+  $file = $tmp .. "/report.json"
+  $ruling = $tmp .. "/ruling.md"
+  write_file($ruling, "Synthetic exception ruling\n")
+  $accept = ["--accept-citizen", "inputd", "--accept-citizen", "settingsd",
+    "--accept-peer", $offline_peer.node, "--expect-sha", $sha, "--ruling", $ruling]
+  $legacy = replay($file, $ready)
+  assert_equal($legacy, {rc:0,receipt:merge($ready, {from_json:$file})})
+  $strict = replay($file, $report)
+  assert_equal($strict, {rc:1,receipt:merge($report, {from_json:$file})})
+  $pass = replay($file, $report, $accept)
+  assert_equal($pass.rc, 0)
+  assert_equal($pass.receipt.ready, false)
+  assert_equal($pass.receipt.verdict, "ready_with_exceptions")
+  assert_equal($pass.receipt.residual_blockers, [])
+  $exceptions = {citizens:["inputd","settingsd"],peers:[$offline_peer.node]}
+  assert_equal($pass.receipt.accepted_citizens, $exceptions.citizens)
+  assert_equal($pass.receipt.accepted_peers, $exceptions.peers)
+  assert_equal($pass.receipt.requested_exceptions, $exceptions)
+  assert_equal($pass.receipt.matched_exceptions, $exceptions)
+  assert_equal($pass.receipt.expect_sha, $sha)
+  assert_equal($pass.receipt.ruling, $ruling)
+  assert_equal($pass.receipt.ruling_sha256, hash_sha256(read_file($ruling)))
+  assert_equal($pass.receipt.report_sha256, hash_sha256(read_file($file)))
+  assert_equal(re_match($pass.receipt.tool_revision, "^([0-9a-f]{40}|[0-9a-f]{64})$"), true)
+  assert_equal($pass.receipt.frame_policy, "observe")
+  assert_equal($pass.receipt.frame_refusals, 0)
+  $full_sha = $sha .. "0123456789012345678901234567"
+  $prefix = replay($file, merge($report, {git_sha:$full_sha}), $accept)
+  assert_equal($prefix.rc, 0)
+
+  $old = delete($report, "frame_refusals")
+  $old.citizens = concat($old.citizens, [{name:"edit",principal_version:1}])
+  $rehearsal = replay($file, $old, concat($accept, ["--accept-citizen", "edit"]))
+  assert_equal($rehearsal.rc, 0)
+  assert_equal($rehearsal.receipt.verdict, "ready_with_exceptions")
+  assert_equal($rehearsal.receipt.frame_refusals, nil)
+  assert_equal($rehearsal.receipt.frame_refusals_status, "not read")
+  assert_equal($rehearsal.receipt.matched_exceptions.citizens, ["inputd","settingsd","edit"])
+  assert_equal($rehearsal.receipt.report_sha256, hash_sha256(read_file($file)))
+
+  $extra_citizen = concat($report.blocking_citizens, [{name:"hostd",caller_aware:true,standing_allow:false}])
+  $extra_link = concat($report.blocking_links, [merge($missing_inbound,{peer:"other.example"})])
+  $live_link = [{peer:$offline_peer.node,direction:"inbound",advertised:false}]
+  $grant = {service:"inputd",node:$offline_peer.node}
+  for $test in [
+    {change:{blocking_citizens:$extra_citizen}, reason:"blocking citizen hostd"},
+    {change:{blocking_links:$extra_link}, reason:"blocking link other.example inbound"},
+    {change:{blocking_links:concat($live_link,$report.blocking_links),
+      delivery_identity_links:concat($live_link,$report.delivery_identity_links)}, reason:"blocking link offline.example inbound"},
+    {change:{standing_allows:[$grant]}, reason:"standing_allows must be an empty list"},
+    {change:{runtime_allows:[$grant]}, reason:"runtime_allows must be an empty list"},
+    {change:{invalid_accounts:["invalid.user"]}, reason:"invalid_accounts must be an empty list"},
+    {change:{blocking_allows:[$grant]}, reason:"blocking_allows must be an empty list"},
+    {change:{unreachable_origins:[{node:"other.example"}]}, reason:"unreachable_origins must be an empty list"},
+    {change:{identity_errors:["fixture failure"]}, reason:"identity_errors must be an empty list"},
+    {change:{git_sha:"abcdef123456"}, reason:"git_sha does not match --expect-sha"},
+    {change:{admission:"observe"}, reason:"admission must be enforce"},
+    {change:{identity_counters:{invalid_origin_assertion_total:1}}, reason:"invalid_origin_assertion_total must be zero"},
+    {change:{links:[]}, reason:"links must be a non-empty list"},
+    {change:{delivery_identity_links:[]}, reason:"delivery_identity_links must be a non-empty list"},
+    {change:{blocking_links:[$report.blocking_links[0]]}, reason:"stale exception offline.example"},
+    {change:{frame_refusals:1}, reason:"frame_refusals must be zero"}]
+    $result = replay($file, merge($report,$test.change), $accept)
+    assert_equal($result.rc, 1)
+    assert_equal($result.receipt.verdict, "blocked")
+    assert_equal(contains($result.receipt.residual_blockers, $test.reason), true)
+  end
+  $stale = replay($file, $report, concat($accept, ["--accept-citizen", "old.example"]))
+  assert_equal($stale.rc, 1)
+  assert_equal($stale.receipt.verdict, "blocked")
+  assert_equal($stale.receipt.residual_blockers, ["stale exception old.example"])
+  $bad_read = replay($file, {ready:false,error:"fixture status failure"}, $accept)
+  assert_equal($bad_read.rc, 2)
+  assert_equal($bad_read.receipt.verdict, "blocked")
+  assert_equal(contains($bad_read.receipt.residual_blockers, "report has an error"), true)
+  $unbound = replay($file, $report, ["--accept-peer", $offline_peer.node])
+  assert_equal($unbound.rc, 2)
+  assert_equal(contains($unbound.receipt.error, "Exceptions require --expect-sha SHA and --ruling PATH"), true)
+  $refused = replay($file, merge($ready, {frame_refusals:1}))
+  assert_equal($refused.rc, 1)
+  assert_equal($refused.receipt.ready, false)
+  assert_equal($refused.receipt.residual_blockers, ["frame_refusals must be zero"])
+finally
+  run_argv_must(["rm", "--", $tmp .. "/report.json", $tmp .. "/ruling.md"])
+  run_argv_must(["rmdir", "--", $tmp])
+end
 print("pre-flip checks passed")
