@@ -50,14 +50,9 @@ fn try_runs_the_embedded_help_and_dry_run() {
         assert!(embedded.status.success(), "{embedded:?}");
         assert!(String::from_utf8_lossy(&embedded.stdout).contains(expected));
         assert_eq!(embedded.status, file.status);
+        assert_eq!(embedded.stderr, file.stderr);
         if args[0] == "--help" {
-            // Run as a file, `--help` draws a warning that mix flags go before
-            // the script. Nothing after `mixit try` can be a mix flag.
             assert!(embedded.stderr.is_empty(), "{embedded:?}");
-            let warning = String::from_utf8_lossy(&file.stderr);
-            assert!(warning.contains("'--help' after the source"), "{warning}");
-        } else {
-            assert_eq!(embedded.stderr, file.stderr);
         }
         let embedded_stdout = String::from_utf8(embedded.stdout).unwrap();
         let file_stdout = String::from_utf8(file.stdout).unwrap();

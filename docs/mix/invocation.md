@@ -233,6 +233,12 @@ The contract:
   `mix --serve SCRIPT --version` is the cold provenance route for an
   opted-out script: it only reads the file, whether or not the script is a
   citizen, and never starts it.
+- **`--help` and `-h` after the script go to the script**, wherever they stand;
+  `mix --help` is Mix's own. `mix script.mix --help` warns when the script
+  seems to have no help of its own, because it then runs as normal. Help of its
+  own means the string `"--help"` in the code, or a `help` option given to
+  `getopt` (for `-h`: the string `"-h"`, or an option with `short: "h"`). Help
+  in a file the script loads is not seen, so the warning can be wrong there.
 - **`mix --serve script.mix --version`** answers the same way and exits before
   any broker connect. **`mix - --version`** reads the script from stdin and
   names it `-`, with no `modified` field:
