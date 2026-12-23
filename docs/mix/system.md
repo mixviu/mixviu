@@ -1651,10 +1651,11 @@ print(argv_split("cargo test -p 'a b'"))
 
 It refuses what a shell would act on instead of passing it through as text:
 an unquoted `|`, `&`, `;`, `<`, `>`, `(`, `)`, `$`, backtick, `*`, `?` or `[`,
-a word that starts with `~` or `#`, and a line break between words. `$` and a
-backtick are refused inside double quotes too. An open quote, a backslash at
-the very end and a NUL are errors. Each raises `ARGV_SPLIT`, with the place and
-a way forward in `$err.details`:
+a word that starts with `~` or `#`, a variable set before the command
+(`FOO=1 make`), and a line break between words. `$` and a backtick are refused
+inside double quotes too. An open quote, a backslash at the very end and a NUL
+are errors. Each raises `ARGV_SPLIT`, with the place and a way forward in
+`$err.details`:
 
 ```mix
 try
@@ -1669,7 +1670,9 @@ end
 quote it to pass it as text; to run several commands, call run_argv() for each
 ```
 
-Braces and `!` are plain text, as in POSIX `sh`; bash would expand `{a,b}`.
+Braces and `!` are plain text, as they are in the arguments of a POSIX `sh`
+command; bash would expand `{a,b}`. Shell keywords (`if`, `time`, a leading `!`)
+are words like any other, so `run_argv` looks for a program of that name.
 
 ### sql_quote
 

@@ -5,8 +5,9 @@
 //!
 //! Every line it accepts splits into the words a POSIX shell would pass on.
 //! Anything a shell would treat as more than text (an operator, an
-//! expansion, a comment) is refused with a hint: the result usually goes to
-//! `run_argv`, where a `&&` would reach the program as an argument.
+//! expansion, a comment, a variable set before the command) is refused with
+//! a hint: the result usually goes to `run_argv`, where a `&&` would reach
+//! the program as an argument.
 
 /// Why a line was refused. `offset` is in characters, as `substr` counts.
 #[derive(Debug, PartialEq, Eq)]
@@ -43,6 +44,13 @@ fn syntax_hint(c: char) -> Option<&'static str> {
 
 const EXPANSION_HINT: &str = "put it in single quotes to pass it as text; to use a value, build the list in Mix: [\"echo\", $value]";
 
+/// A name a shell variable can have.
+fn is_name(word: &str) -> bool {
+    !word.starts_with(|c: char| c.is_ascii_digit())
+        && !word.is_empty()
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Split `line` into words.
 pub(crate) fn split(line: &str) -> Result<Vec<String>, Refusal> {
     if let Some(at) = line.chars().position(|c| c == '\0') {
@@ -55,14 +63,18 @@ pub(crate) fn split(line: &str) -> Result<Vec<String>, Refusal> {
     let mut words = Vec::new();
     // None between words; `''` starts an empty one.
     let mut word: Option<String> = None;
+    // Part of the first word was quoted, so it cannot set a variable.
+    let mut quoted = false;
     let mut chars = line.chars().enumerate();
     while let Some((at, c)) = chars.next() {
         match c {
             ' ' | '\t' => words.extend(word.take()),
             '\n' => {
                 words.extend(word.take());
-                let more = chars.clone().any(|(_, c)| !matches!(c, ' ' | '\t' | '\n'));
-                if more && !words.is_empty() {
+                if words.is_empty() {
+                    continue;
+                }
+                if chars.any(|(_, c)| !matches!(c, ' ' | '\t' | '\n')) {
                     return refuse(
                         at,
                         "a line break between words",
@@ -80,10 +92,26 @@ pub(crate) fn split(line: &str) -> Result<Vec<String>, Refusal> {
                 }
                 // A continued line: both characters go.
                 Some((_, '\n')) => {}
-                Some((_, c)) => word.get_or_insert_default().push(c),
+                Some((_, c)) => {
+                    quoted = true;
+                    word.get_or_insert_default().push(c);
+                }
             },
-            '\'' => single_quoted(at, &mut chars, word.get_or_insert_default())?,
-            '"' => double_quoted(at, &mut chars, word.get_or_insert_default())?,
+            '\'' => {
+                quoted = true;
+                single_quoted(at, &mut chars, word.get_or_insert_default())?;
+            }
+            '"' => {
+                quoted = true;
+                double_quoted(at, &mut chars, word.get_or_insert_default())?;
+            }
+            '=' if words.is_empty() && !quoted && word.as_deref().is_some_and(is_name) => {
+                return refuse(
+                    at,
+                    "a variable set before the command",
+                    "use the env option of run_argv(), or quote the word to pass it as text",
+                );
+            }
             '~' if word.is_none() => {
                 return refuse(
                     at,
@@ -197,9 +225,13 @@ mod tests {
             assert_eq!(words(blank), Vec::<String>::new(), "{blank:?}");
         }
         assert_eq!(words("\n a b \n\n"), ["a", "b"]);
+        // Only a bare name before the `=` of the first word sets a variable.
+        for line in ["'A'=b", "A\\B=c", "A''=b", "--a=b", "1a=b", "=b", "a.b=c", "x A=b"] {
+            assert!(split(line).is_ok(), "{line:?}");
+        }
     }
 
-    /// The same lines through a real shell.
+    /// The same lines through a real shell, as arguments.
     #[test]
     fn accepted_lines_split_as_sh_splits_them() {
         for (line, expected) in ACCEPTED {
@@ -266,6 +298,9 @@ mod tests {
             ("ls ~/x", 3, "an unquoted ~ at the start of a word", "env(\"HOME\")"),
             ("ls # x", 3, "an unquoted # at the start of a word", "comment"),
             ("a\nb", 1, "a line break between words", "one line at a time"),
+            ("a\n\n b", 1, "a line break between words", "one line at a time"),
+            (" FOO=1 make", 4, "a variable set before the command", "env option"),
+            ("_a1=~/x ls", 3, "a variable set before the command", "env option"),
             ("a \\", 2, "a backslash with nothing after it", "write \\\\"),
             ("a 'b c", 2, "a ' that is never closed", "write \\'"),
             ("a \"b c", 2, "a \" that is never closed", "write \\\""),
