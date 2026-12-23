@@ -49,6 +49,10 @@ check("default toggle",deep_eq($s.toggle_command({target:"out"},$snap),["wpctl",
 check("unknown stream refused",len($s.command("set_stream_mute",{stream:999,mute:true},nil,nil,$snap))==0)
 check("numeric device name is not an id",len($s.command("set_default_output",{output:"2"},nil,nil,$snap))==0)
 
+-- Choosing an empty socket names the device to explain; other requests do not.
+check("picked input",$s.picked("set_default_input",{input:"usb_mic"},$snap).index==4 and $s.picked("set_default_output",{output:"headphones"},$snap).index==2)
+check("nothing picked",$s.picked("set_mute",{mute:true,output:"speakers"},$snap)==nil and $s.picked("set_default_input",{input:"gone"},$snap)==nil)
+
 -- Display caps must not remove valid targets from the service's write API.
 $many_devices=[]; $many_streams=[]
 for $i=1 to 40

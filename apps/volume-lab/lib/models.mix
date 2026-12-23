@@ -149,6 +149,7 @@ $TEXT = {
   vol_mute: "Mute", vol_unmute: "Unmute", vol_down: "−", vol_up: "+",
   vol_no_device: "No audio device", vol_unavailable: "Audio service unavailable",
   vol_no_default_out: "Default output not found", vol_no_default_in: "Default input not found",
+  vol_none_plugged_out: "No output plugged in", vol_unplugged: "Not plugged in", vol_unplugged_chosen: "Not plugged in · chosen",
   vol_failed: "Change failed: {why}",
   network_title: "Network", wireless: "Connected (wireless)", wired: "Connected (wired)", offline: "Offline",
   network_hint: "Click for network details",
@@ -744,8 +745,11 @@ end
 fn vol_rows($devices, $prefix)
   $rows = []
   for each $d in $devices
+    -- An empty socket stays listed, dimmed: choosing it now is remembered.
+    $empty = $d.plugged == false
+    $sub = $empty ? text($d.chosen == true ? "vol_unplugged_chosen" : "vol_unplugged") : ($d.default ? text("vol_default") : "")
     push($rows, {id: $prefix .. to_string($d.index), cells: [], name: $d.description,
-      mark: $d.default ? "●" : "○", sub: $d.default ? text("vol_default") : "",
+      mark: $d.default ? "●" : "○", sub: $sub, color: $empty ? "panel.muted" : "panel.foreground",
       background: $d.default ? $C.accent_bg : $C.card})
   end
   return $rows
@@ -795,12 +799,15 @@ fn volume($snap, $ui = nil)
     $status = text("vol_unavailable")
   elif $ok and length($sinks) == 0 then
     $status = text("vol_no_device")
+  elif $ok and $snap.sinks_plugged == false then
+    $status = text("vol_none_plugged_out")
   elif $ok and $snap.default_sink_found != true then
     $status = text("vol_no_default_out")
   elif $ok then
     $status = vol_default($sinks) != nil ? vol_default($sinks).description : ""
   end
-  if $ok and not (($snap.raw_sources ?? -1) == 0 or $snap.default_source_found == true) then $status = $status .. " · " .. text("vol_no_default_in") end
+  -- An empty microphone socket is normal, so it is not reported.
+  if $ok and $snap.sources_plugged != false and not (($snap.raw_sources ?? -1) == 0 or $snap.default_source_found == true) then $status = $status .. " · " .. text("vol_no_default_in") end
   $rows = []
   for each $s in $streams
     push($rows, {id: "si_" .. to_string($s.index), cells: [], name: $s.name, sub: $s.media,

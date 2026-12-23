@@ -58,6 +58,12 @@ fn command($id,$p,$player,$file,$snap=nil)
   end
   return []
 end
+-- The device a set_default_* request names, else nil.
+fn picked($id,$p,$snap)
+  if not contains(["set_default_output","set_default_input"],$id) then return nil end
+  $input=$id=="set_default_input"
+  return filter((if $input then $snap.sources else $snap.sinks end) ?? [],fn($d)=$d.name==(if $input then $p.input else $p.output end))[0]
+end
 fn step_command($p,$snap)
   check_action("step_volume",$p)
   if not ($snap.ok ?? false) then return [] end

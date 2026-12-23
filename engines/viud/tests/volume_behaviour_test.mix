@@ -144,7 +144,7 @@ end
 fn at($m, $path)
   $v = $m
   for each $part in split($path, ".")
-    $v = type($v) == "map" ? $v[$part] : nil
+    $v = type($v) == "map" ? $v[$part] : (type($v) == "list" ? $v[to_number($part)] : nil)
   end
   return $v
 end
@@ -436,6 +436,20 @@ try
     check(deep_eq(map($w, function ($c) = $c[0]), $case.writes), $case.what .. ": the writes: " .. json_encode($w))
     check(not any($w, function ($c) = $c[1] == "gone"), $case.what .. ": nothing is written to a missing device: " .. json_encode($w))
   end
+  -- H2: choosing an empty socket is written and remembered, and the popup says
+  -- why nothing else changes. The next write that takes clears the line.
+  set_case("output_1", "", ["input_1"])
+  external("sources", "input_1", {plugged: false})
+  $m = wait_model("an empty microphone socket", "status", "Output 1")
+  $m = wait_model("the socket listed as empty", "inputs.0.sub", "Not plugged in")
+  $before = length(writes())
+  expect_rc(panel_event("vol_input_pick", "v_ins", {id: "source_401"}), 0, "choose the empty socket")
+  $m = wait_model("the note", "note", "Input 1 isn't plugged in. It will be used when it is.")
+  check($m.has_note and not $m.has_in and $m.inputs[0].sub == "Not plugged in · chosen" and $m.status == "Output 1", "the empty socket is chosen, not in use: " .. json_encode($m.inputs))
+  check(deep_eq(slice(writes(), $before, length(writes())), [["set-default-source", "input_1"]]), "the choice reached pipewire once")
+  expect_rc(panel_event("vol_out_up", "vo_up"), 0, "output + after the note")
+  wait_model("the note cleared", "note", "")
+
   -- H: the server goes away: the popup says so.
   write_file($tmp .. "/pipewire/down", "")
   append_file($tmp .. "/pipewire/events", "Event 'change' on server\n")

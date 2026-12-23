@@ -36,6 +36,11 @@ check(contains($why,"No default input: pick one in the input list"),"no default 
 $lone.sound.sources=[];$why=""
 try $sound.fragment_request($lone,"vol_in_mute",{}) catch $m $why=$m end
 check(contains($why,"No default input: connect an input device"),"nothing listed: the refusal does not point at an empty list: "..$why)
+-- An empty socket: the same words as the panel, and it can still be chosen.
+$lone.sound.sources=[merge($snap.sources[0],{default:false,plugged:false,chosen:false})];$lone.sound.sources_plugged=false
+$model=$sound.volume_model($lone)
+check($model.status=="Speakers" and $model.inputs[0].sub=="Not plugged in","an empty microphone socket is not a fault: "..$model.status)
+check($sound.fragment_request($lone,"vol_input_pick",{item:{id:"source_3"}}).params.input=="mic","an empty socket can be chosen")
 $s.sound_selected=$sound.fragment_request($s,"vol_stream_pick",{item:{id:"si_13"}}).selected
 check($sound.volume_model($s).stream.name=="Player","selected stream model")
 check($sound.fragment_request($s,"vol_stream_set",{item:{pct:30}}).params.stream==13,"bar targets selected stream")
