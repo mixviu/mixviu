@@ -25,7 +25,7 @@ it appears; a matching live default absorbs the write's echo. Only local
 settingsd publications for the bound profile trigger a refresh, and reconnection
 reads the current settings owner before applying. One `pw-dump --monitor` stream
 says when a device comes or goes; the service does nothing in between. It tries
-again on its own only after a failure, from 5 seconds up to 5 minutes apart.
+again on its own only after a failure, from 5 to 60 seconds apart.
 Once applied, the preference leaves later live output picks alone until the
 preference changes or the device reappears.
 

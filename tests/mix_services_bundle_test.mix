@@ -130,7 +130,7 @@ try
     for $field in ["Wants=", "Upholds="]
       $members = []
       for $line in $target
-        if starts_with($line, $field) then $members = concat($members, split(replace($line, $field, ""), " ")) end
+        if starts_with($line, $field) then $members = concat($members, filter(split(trim(replace($line, $field, "")), " "), fn($m) = $m != "")) end
       end
       if not contains($members, "sound@%i.service") then raise("BUNDLE", $field .. " lacks sound@%i.service") end
       for $member in $members
