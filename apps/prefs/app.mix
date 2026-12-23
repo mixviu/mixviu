@@ -278,7 +278,16 @@ fn sound_request($s,$request)
   if $rc!=0 then $s.sound_task=nil;$s.sound_read_task=nil;$s.sound_message=to_string($result);$s=$sound.failed($s,monotonic()) end
   return $s
 end
+-- Reads at once when one is wanted: on a notice, on opening the page and after
+-- a job. The two second tick only covers retries and the line that expires.
+fn pump_sound($s)
+  $s=$sound.tick($s,monotonic())
+  if not $sound.read_due($s,monotonic()) then return $s end
+  $s.sound_due=nil
+  return sound_request($s,{id:"state",params:{}})
+end
 fn enter_page($s)
+  $s=pump_sound($s)
   if $s.nav.page=="panel" then $s=$panel.refresh($s) end
   $s=wallpaper_page($s)
   if $s.nav.page=="email" and not ($s.email.queried ?? false) then $s.email.queried=true;$s=query_email($s)
@@ -379,11 +388,7 @@ end
 publish_prefs($state)
 on viu.tick
   $line=$state.sound_message ?? ""
-  $state=$sound.tick($state,monotonic())
-  if $sound.read_due($state,monotonic()) then
-    $state.sound_due=nil
-    $state=sound_request($state,{id:"state",params:{}})
-  end
+  $state=pump_sound($state)
   if ($state.sound_message ?? "")!=$line then publish_prefs($state) end
   if $state.connected and $panel.due($state) then
     $state.panel_refresh_at=nil
@@ -587,7 +592,7 @@ on prefs.reset
 end
 on viu.job.completed
   $d=$event.args
-  if contains(["prefs-sound","prefs-sound-read"],$d.tag.id) then $state=$sound.completed($state,$d);publish_prefs($state);return end
+  if contains(["prefs-sound","prefs-sound-read"],$d.tag.id) then $state=pump_sound($sound.completed($state,$d));publish_prefs($state);return end
   if $d.tag.id=="prefs-catalogues" then
     if $d.rc==0 then $state.live.options=$d.body.options
     else $state.status=$d.body.message ?? "Installed catalogues could not be read";$state.failed=true end
@@ -994,7 +999,7 @@ on settingsd.desktop.keys.default.state
 end
 
 on sound.changed
-  $state=$sound.changed($state,monotonic())
+  $state=pump_sound($sound.changed($state,monotonic()))
 end
 on settingsd.desktop.look.default
   $state=hint_prefs($state)
