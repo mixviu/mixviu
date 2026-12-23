@@ -157,7 +157,7 @@ fn bash_case_and_tests_name_the_mix_form_in_a_file_too() {
     let (_, _, err) = run(&[path.to_str().unwrap()]);
     assert!(err.contains("shell-style arguments?"), "{err}");
     assert!(!err.contains("bash `case`"), "{err}");
-    for source in ["$x = [1 2]", "$x = [[ 1 2 ], [ 3, 4 ]]"] {
+    for source in ["$x = [1 2]", "$x = [ -1 2 ]", "$x = [[ 1 2 ], [ 3, 4 ]]"] {
         let (_, _, err) = run(&["-c", source]);
         assert!(err.contains("expected RBracket"), "{source}: {err}");
         assert!(!err.contains("bash test"), "{source}: {err}");

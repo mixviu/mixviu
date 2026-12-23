@@ -744,6 +744,8 @@ fn bare_assignment(piece: &str) -> Option<String> {
             && value.starts_with("$(")
             && !value.starts_with("$((")
             && value.ends_with(')')
+            // The command inside does not see Mix variables.
+            && !value[1..].contains('$')
     {
         value.to_string()
     } else if value.chars().all(plain) {
@@ -2523,6 +2525,7 @@ mod refusal_tests {
             ("n=$((1 + 2))", "$n = …"),
             ("v=${1:-x}", "$v = …"),
             ("d=$(pwd)/src", "$d = …"),
+            ("d=$(echo $x)", "$d = …"),
             ("d=$(a)$(b)", "$d = …"),
             ("d=$(a (b) c)", "$d = $(a (b) c)"),
         ] {
