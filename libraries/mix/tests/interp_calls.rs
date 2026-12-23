@@ -63,7 +63,10 @@ async fn an_unset_number_in_interpolation_names_the_regex_group_fix() {
     ] {
         let err = run(src).await.expect_err("unset");
         assert!(err.contains("undefined variable '$1'"), "{src}: {err}");
-        assert!(err.contains("(use ${1 ?? default} for a fallback)"), "{src}: {err}");
+        assert!(
+            err.contains("(use ${1 ?? default} for a fallback)"),
+            "{src}: {err}"
+        );
         assert!(err.contains(fix), "{src}: {err}");
     }
     let err = run("print(\"${NOPE_NOT_SET_1}\")\n")
