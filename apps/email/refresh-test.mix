@@ -280,6 +280,8 @@ $wire_pending={};$wire_waiting=[];$busy_kept=$wire_running;$wire_running={}
 $out=wire_refresh("local");$wire_running=$busy_kept
 equal([$out.rc,$out.body.message,$wire_views.local.state,asked()],[10,"Mail worker unavailable","failed",[]],"a connect that never started is reported")
 $wire_sessions=$session_kept;$active="local"
+$wire_running={};$out=wire_refresh("local");$wire_running=$busy_kept
+equal([$out.rc,$out.body.message,asked()],[10,"Mail worker unavailable",[]],"nor is a refresh of a connected account that never started")
 $entries[0].enabled=false
 $out=wire_refresh("local")
 equal([$out.rc,$out.body.error_code,$out.body.hint,asked()],[10,"NOT_CONNECTED","Turn it on: email.account.set {\"enabled\":true,\"id\":\"local\"}",[]],"one that is turned off is refused, with the way to turn it on")

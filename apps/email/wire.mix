@@ -111,6 +111,8 @@ fn wire_refresh($id)
     return $out
   end
   $out=wire_refresh_boxes($id)
+  -- rc 0 only means queued: without a worker the request has gone already.
+  if $out.rc==0 and not any(values($wire_pending),fn($j)=$j.account==$id and $j.purpose=="boxes" and $j.sequence==$wire_box_asked[$id]) then $out=wire_refuse("SERVER",$wire_data[$id].boxes_error) end
   if $id==$active then wire_refresh_list($id) end
   wire_start("email.calendars",{account:$id},nil,"parents");wire_start("email.books",{account:$id},nil,"parents")
   return $out
