@@ -2043,7 +2043,34 @@ mod baseline_tests {
             reply["hint"],
             "Use \"DP-1\" or \"DP-2\", or leave output out for the default"
         );
+        // Both ways out that the hint offers work.
         assert_eq!(call(&mut state, json!({"output":"DP-2"})).0, 0);
+        assert_eq!(call(&mut state, json!({})).0, 0);
+
+        // A default output that has no name yet cannot be offered.
+        state.outputs = json!({"o_a":{"default":true},"o_b":{"name":"DP-2"}});
+        for (args, message) in [
+            (json!({}), "The default output is not ready yet"),
+            (json!({"output":"o_a"}), "Output \"o_a\" is not ready yet"),
+            (json!({"output":"DP-9"}), "There is no output \"DP-9\""),
+        ] {
+            let (rc, reply) = call(&mut state, args);
+            assert_eq!(rc, 10);
+            assert_eq!(reply["message"], message);
+            assert_eq!(reply["hint"], "Use \"DP-2\"");
+        }
+        assert_eq!(call(&mut state, json!({"output":"DP-2"})).0, 0);
+    }
+
+    #[test]
+    fn a_settings_refusal_says_to_try_again() {
+        let state = State::new();
+        let reply = order::transaction(&state, BTreeMap::new(), None)
+            .err()
+            .unwrap();
+        assert_eq!(reply["error_code"], "SETTINGS_NOT_READY");
+        assert_eq!(reply["message"], "The settings have not arrived yet");
+        assert_eq!(reply["hint"], "Send the same command again in a moment");
     }
 
     #[test]

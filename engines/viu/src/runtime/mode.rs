@@ -70,7 +70,7 @@ pub(super) fn queue(
         shared
             .settings_snapshot
             .as_ref()
-            .ok_or_else(|| json!({"error_code":"SETTINGS_NOT_READY","message":"The settings have not arrived yet","hint":"Send the same command again in a moment"}))?;
+            .ok_or_else(State::settings_refusal)?;
         let path = format!("shell.panels.{}", owner.id);
         let value = match mode {
             PanelMode::Pinned => "overlay",
