@@ -23,8 +23,10 @@ settingsd owns `sound.preferred_output` (stable node name or null),
 `sound.test_enabled`, `sound.alerts_enabled`, and `sound.test_sound` (chime or two-tone).
 The service never stores live volume/mute. Preferred output is reapplied when
 it appears; a matching live default absorbs the write's echo. Only local
-settingsd publications for the bound profile trigger a refresh. Reconnection
-and a five-second retry read the current settings owner before applying.
+settingsd publications for the bound profile trigger a refresh, and reconnection
+reads the current settings owner before applying. One `pw-dump --monitor` stream
+says when a device comes or goes; the service does nothing in between. It tries
+again on its own only after a failure, from 5 to 60 seconds apart.
 Once applied, the preference leaves later live output picks alone until the
 preference changes or the device reappears.
 

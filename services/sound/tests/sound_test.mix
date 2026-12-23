@@ -39,6 +39,13 @@ check("later live pick retained",len($s.preferred_presence($snap,$prefs,$follow.
 $gone=$snap;$gone.sinks=[]
 $absent=$s.preferred_presence($gone,$prefs,$follow.next)
 check("returning preference applied",len($s.preferred_presence($snap,$prefs,$absent.next).argv)>0)
+-- It can go and come back between two reads, with the same index.
+$sink=fn($serial)={index:7,name:"headphones",properties:{"object.serial":$serial}}
+$before=$a.from_devices({default_sink_name:"speakers"},[$sink(40)],[],[])
+$after=$a.from_devices({default_sink_name:"speakers"},[$sink(52)],[],[])
+$first=$s.preferred_presence($before,$prefs,nil)
+check("same device left alone",len($s.preferred_presence($before,$prefs,$first.next).argv)==0)
+check("unseen return applied",deep_eq($s.preferred_presence($after,$prefs,$first.next).argv,["wpctl","set-default","7"]))
 for $bad in [{stream:"12; bad",volume:20},{stream:-1,volume:20},{stream:1.5,volume:20}]
   $refused=false
   try $s.command("set_stream_volume",$bad,nil,nil,$snap) catch $m $refused=true end
