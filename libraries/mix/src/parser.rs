@@ -2726,12 +2726,17 @@ impl Parser {
     }
 
     /// Whether the `[` at character `open` was written like a bash test: the
-    /// inner bracket of `[[ `, or a `[ -f ` with a one-letter operator.
+    /// inner bracket of `[[ … ]]`, or a `[ -f ` with a one-letter operator. A
+    /// list of lists has a `,` or a second list between its closing brackets.
     fn looks_like_bash_test(&self, open: usize) -> bool {
         let at = |i: usize| self.source.get(i).copied().unwrap_or(' ');
-        at(open + 1) == ' '
-            && (open > 0 && at(open - 1) == '['
-                || at(open + 2) == '-' && at(open + 3).is_alphabetic() && at(open + 4) == ' ')
+        let double = || {
+            let close = self.source[open..].iter().position(|c| *c == ']');
+            open > 0 && at(open - 1) == '[' && close.is_some_and(|n| at(open + n + 1) == ']')
+        };
+        let option =
+            || at(open + 2) == '-' && at(open + 3).is_alphabetic() && at(open + 4) == ' ';
+        at(open + 1) == ' ' && (option() || double())
     }
 
     fn parse_list_literal(&mut self) -> MixResult<Expr> {

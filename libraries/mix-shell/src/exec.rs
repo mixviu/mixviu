@@ -724,9 +724,10 @@ fn bare_assignment(piece: &str) -> Option<String> {
         s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     };
-    if !ident(name) || !is_one_shell_word(value) {
+    if !ident(name) {
         return None;
     }
+    let groups = one_shell_word(value)?;
     let digits = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
     let quoted = |q: char| {
         value.len() > 1
@@ -739,7 +740,10 @@ fn bare_assignment(piece: &str) -> Option<String> {
         || quoted('\'')
         || digits && (value.len() == 1 || !value.starts_with('0'))
         || value.strip_prefix('$').is_some_and(ident)
-        || value.starts_with("$(") && !value.starts_with("$((")
+        || groups == 1
+            && value.starts_with("$(")
+            && !value.starts_with("$((")
+            && value.ends_with(')')
     {
         value.to_string()
     } else if value.chars().all(plain) {
@@ -750,11 +754,12 @@ fn bare_assignment(piece: &str) -> Option<String> {
     Some(format!("${name} = {value}"))
 }
 
-/// Whether `text` is at most one shell word: no space, pipe, `&` or redirect
-/// outside quotes and `$(…)`, and nothing left open.
-fn is_one_shell_word(text: &str) -> bool {
+/// The number of `(…)` groups side by side in `text`, when it is at most one
+/// shell word: no space, pipe, `&` or redirect outside quotes and groups, and
+/// every quote and bracket paired. `None` for anything else.
+fn one_shell_word(text: &str) -> Option<usize> {
     let mut quote = None;
-    let mut depth = 0usize;
+    let (mut depth, mut groups) = (0usize, 0usize);
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         match (quote, c) {
@@ -765,13 +770,16 @@ fn is_one_shell_word(text: &str) -> bool {
             (Some(_), _) => {}
             (None, '"' | '\'' | '`') => quote = Some(c),
             (None, '(') => depth += 1,
-            (None, ')') => depth = depth.saturating_sub(1),
-            (None, '|' | '&' | '<' | '>') if depth == 0 => return false,
-            (None, _) if depth == 0 && c.is_whitespace() => return false,
+            (None, ')') => {
+                depth = depth.checked_sub(1)?;
+                groups += usize::from(depth == 0);
+            }
+            (None, '|' | '&' | '<' | '>') if depth == 0 => return None,
+            (None, _) if depth == 0 && c.is_whitespace() => return None,
             _ => {}
         }
     }
-    quote.is_none() && depth == 0
+    (quote.is_none() && depth == 0).then_some(groups)
 }
 
 pub fn execute_command_list_with_policy(
@@ -2514,6 +2522,9 @@ mod refusal_tests {
             ("s=\"hi $x\"", "$s = …"),
             ("n=$((1 + 2))", "$n = …"),
             ("v=${1:-x}", "$v = …"),
+            ("d=$(pwd)/src", "$d = …"),
+            ("d=$(a)$(b)", "$d = …"),
+            ("d=$(a (b) c)", "$d = $(a (b) c)"),
         ] {
             assert_eq!(bare_assignment(piece).as_deref(), Some(form), "{piece}");
         }
@@ -2522,6 +2533,8 @@ mod refusal_tests {
             "X=1 Y=2",
             "x=1 > f",
             "x=1|cat",
+            "x=$(pwd))",
+            "x=$(pwd",
             "make X=1",
             "--x=1",
             "echo",

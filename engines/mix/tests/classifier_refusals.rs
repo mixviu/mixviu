@@ -144,10 +144,15 @@ fn bash_case_and_tests_name_the_mix_form_in_a_file_too() {
         }
     }
     // Other words and lists keep their own message.
-    let (_, _, err) = run(&["-c", "zqxcase $x"]);
+    std::fs::write(&path, "zqxcase $x").unwrap();
+    let (_, _, err) = run(&[path.to_str().unwrap()]);
+    assert!(err.contains("shell-style arguments?"), "{err}");
     assert!(!err.contains("bash `case`"), "{err}");
-    let (_, _, err) = run(&["-c", "$x = [1 2]"]);
-    assert!(err.contains("expected RBracket") && !err.contains("bash test"), "{err}");
+    for source in ["$x = [1 2]", "$x = [[ 1 2 ], [ 3, 4 ]]"] {
+        let (_, _, err) = run(&["-c", source]);
+        assert!(err.contains("expected RBracket"), "{source}: {err}");
+        assert!(!err.contains("bash test"), "{source}: {err}");
+    }
 }
 
 #[test]
