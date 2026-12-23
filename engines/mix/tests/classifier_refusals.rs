@@ -113,15 +113,30 @@ fn a_bareword_assignment_suggests_the_sigil() {
 #[test]
 fn a_bash_assignment_before_a_command_suggests_the_sigil() {
     let (code, out, err) = run(&["-c", "echo first; zqx=5; echo $zqx"]);
-    assert_eq!(code, 2, "stderr={err}");
+    assert_eq!(code, 1, "stderr={err}");
     assert!(out.is_empty(), "nothing may run: {out}");
     assert!(
         err.contains("`zqx=5` is bash, not Mix — write `$zqx = 5`"),
         "{err}"
     );
     let (code, _, err) = run(&["-c", "echo first\nzqx=world\necho $zqx"]);
-    assert_eq!(code, 2, "stderr={err}");
+    assert_eq!(code, 1, "stderr={err}");
     assert!(err.contains("line 2: `zqx=world`"), "{err}");
+    // The form it names runs, and gives the value bash would.
+    for (value, expected) in [
+        ("5", "5"),
+        ("a-b", "a-b"),
+        ("'a b'", "a b"),
+        ("\"a b\"", "a b"),
+        ("$(echo a b)", "a b"),
+        ("", ""),
+    ] {
+        let (_, _, err) = run(&["-c", &format!("zqx={value}; echo hi")]);
+        let form = err.split("write `").nth(1).and_then(|s| s.split('`').next());
+        let program = format!("{}\nprint($zqx)", form.expect(&err));
+        let (code, out, err) = run(&["-c", &program]);
+        assert_eq!((code, out.trim_end()), (0, expected), "{program}: {err}");
+    }
     // An environment prefix with a program stays a command.
     let (code, out, err) = run(&["-c", "ZQX=5 printenv ZQX; echo done"]);
     assert_eq!((code, out.as_str()), (0, "5\ndone\n"), "stderr={err}");

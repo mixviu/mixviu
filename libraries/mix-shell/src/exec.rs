@@ -233,7 +233,14 @@ pub fn parse_command_list(
     // callers passing `NoVars`, or single-shot uses — execution paths with a
     // live resolver must use `split_command_list` + `execute_command_list_outcome`
     // so a `$(...)` in a short-circuited branch never runs.
-    split_command_list(line)?
+    let items = split_command_list(line)?;
+    if let Some(refusal) = items
+        .iter()
+        .find_map(|(_, piece)| refuse_bare_assignment(Some(line), piece))
+    {
+        return Err(refusal);
+    }
+    items
         .into_iter()
         .map(|(conn, part)| Ok((conn, parse_pipeline(part, vars)?)))
         .collect()
@@ -601,12 +608,8 @@ pub fn refuse_bash_keywords_in(
                 at(piece)
             ));
         }
-        if let Some(mix_form) = bare_assignment(piece) {
-            return Err(format!(
-                "{}`{piece}` is bash, not Mix — write `{mix_form}` (a variable carries the `$` \
-                 sigil). The whole command list was refused.",
-                at(piece)
-            ));
+        if let Some(refusal) = refuse_bare_assignment(source, piece) {
+            return Err(refusal);
         }
     }
     for (_, piece) in items {
@@ -714,20 +717,29 @@ fn foreign_assignment(piece: &str) -> Option<String> {
     Some(format!("${name} = {}", value.join(" ")))
 }
 
+/// The refusal of a [`bare_assignment`]. Without it the piece is an environment
+/// prefix with nothing to run, and the error speaks of an empty command.
+fn refuse_bare_assignment(source: Option<&str>, piece: &str) -> Option<String> {
+    let mix_form = bare_assignment(piece)?;
+    Some(format!(
+        "{}`{piece}` is bash, not Mix — write `{mix_form}` (a variable carries the `$` sigil). \
+         The whole command list was refused.",
+        line_prefix(source, piece)
+    ))
+}
+
 /// The bash assignment `name=value` with no program after it, as its Mix form.
-/// Alone on a line it is the parser that refuses it; in a list (`x=5; echo hi`)
-/// it came here as an environment prefix with nothing to run. `None` for more
-/// than one word. A value that Mix would read differently is shown as `…`.
+/// `None` for more than one word. A value that Mix would read differently is
+/// shown as `…`.
 fn bare_assignment(piece: &str) -> Option<String> {
     let (name, value) = piece.trim().split_once('=')?;
     let ident = |s: &str| {
         s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     };
-    if !ident(name) {
+    if !ident(name) || value.starts_with('=') || !is_one_shell_word(value) {
         return None;
     }
-    let groups = one_shell_word(value)?;
     let digits = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
     let quoted = |q: char| {
         value.len() > 1
@@ -740,14 +752,12 @@ fn bare_assignment(piece: &str) -> Option<String> {
         || quoted('\'')
         || digits && (value.len() == 1 || !value.starts_with('0'))
         || value.strip_prefix('$').is_some_and(ident)
-        || groups == 1
-            && value.starts_with("$(")
-            && !value.starts_with("$((")
-            && value.ends_with(')')
-            // The command inside does not see Mix variables.
-            && !value[1..].contains('$')
+        // The command inside does not see Mix variables.
+        || value.starts_with("$(") && value.ends_with(')') && !value[2..].contains(['$', '('])
     {
         value.to_string()
+    } else if value == "$?" {
+        "$rc".to_string()
     } else if value.chars().all(plain) {
         format!("\"{value}\"")
     } else {
@@ -756,12 +766,11 @@ fn bare_assignment(piece: &str) -> Option<String> {
     Some(format!("${name} = {value}"))
 }
 
-/// The number of `(…)` groups side by side in `text`, when it is at most one
-/// shell word: no space, pipe, `&` or redirect outside quotes and groups, and
-/// every quote and bracket paired. `None` for anything else.
-fn one_shell_word(text: &str) -> Option<usize> {
+/// Whether `text` is at most one shell word: no space, pipe, `&` or redirect
+/// outside quotes and `(…)`, and every quote and bracket paired.
+fn is_one_shell_word(text: &str) -> bool {
     let mut quote = None;
-    let (mut depth, mut groups) = (0usize, 0usize);
+    let mut depth = 0usize;
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         match (quote, c) {
@@ -772,16 +781,13 @@ fn one_shell_word(text: &str) -> Option<usize> {
             (Some(_), _) => {}
             (None, '"' | '\'' | '`') => quote = Some(c),
             (None, '(') => depth += 1,
-            (None, ')') => {
-                depth = depth.checked_sub(1)?;
-                groups += usize::from(depth == 0);
-            }
-            (None, '|' | '&' | '<' | '>') if depth == 0 => return None,
-            (None, _) if depth == 0 && c.is_whitespace() => return None,
+            (None, ')' | '|' | '&' | '<' | '>') if depth == 0 => return false,
+            (None, ')') => depth -= 1,
+            (None, _) if depth == 0 && c.is_whitespace() => return false,
             _ => {}
         }
     }
-    (quote.is_none() && depth == 0).then_some(groups)
+    quote.is_none() && depth == 0
 }
 
 pub fn execute_command_list_with_policy(
@@ -2527,7 +2533,8 @@ mod refusal_tests {
             ("d=$(pwd)/src", "$d = …"),
             ("d=$(echo $x)", "$d = …"),
             ("d=$(a)$(b)", "$d = …"),
-            ("d=$(a (b) c)", "$d = $(a (b) c)"),
+            ("d=$(a (b) c)", "$d = …"),
+            ("r=$?", "$r = $rc"),
         ] {
             assert_eq!(bare_assignment(piece).as_deref(), Some(form), "{piece}");
         }
@@ -2537,6 +2544,7 @@ mod refusal_tests {
             "x=1 > f",
             "x=1|cat",
             "x=$(pwd))",
+            "x==5",
             "x=$(pwd",
             "make X=1",
             "--x=1",
