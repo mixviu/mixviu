@@ -1506,12 +1506,12 @@ fn pipeline_has_plumbing(pipeline: &exec::Pipeline) -> bool {
 
 /// True when a `mix …` line opens with a flag of the `mix` command line
 /// (`-c`, `--no-lint`, `--help`, …). Those need a fresh process, never this
-/// shell's state. The version flags stay in-process: the answer is the same.
+/// shell's state.
 fn starts_with_cli_flag(pipeline: &exec::Pipeline) -> bool {
     pipeline.segments[0]
         .args
         .first()
-        .is_some_and(|arg| arg.starts_with('-') && !matches!(arg.as_str(), "--version" | "-V"))
+        .is_some_and(|arg| arg.starts_with('-'))
 }
 
 /// Meta-subcommands whose answer comes from live state of THIS shell
