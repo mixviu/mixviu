@@ -120,7 +120,9 @@ pub(crate) fn check(name: &str, re: &regex::Regex, replacement: &str) -> MixResu
         format!("it has {}", groups.join(", "))
     };
     let braced = match whole_name(re, &unknown) {
-        Some(group) => format!("; for group '{group}', write '${{{group}}}'"),
+        Some(group) => {
+            format!("; for group '{group}', write '${{{group}}}' in place of '${group}'")
+        }
         None => braced_fix(re, &unknown)
             .map(|fix| format!("; for a group with text after it, write '{fix}'"))
             .unwrap_or_default(),
@@ -242,12 +244,12 @@ mod tests {
         // A name that only braces can reach.
         let accent = message("(?<café>a)", "$café");
         assert!(
-            accent.contains("for group 'café', write '${café}'"),
+            accent.contains("for group 'café', write '${café}' in place of '$café'"),
             "{accent}"
         );
         let dotted = message("(?<a.b>a)", "$a.b");
         assert!(
-            dotted.contains("for group 'a.b', write '${a.b}'"),
+            dotted.contains("for group 'a.b', write '${a.b}' in place of '$a.b'"),
             "{dotted}"
         );
     }

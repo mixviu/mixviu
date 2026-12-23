@@ -225,8 +225,8 @@ price: $5
 ```
 
 **Group names parse greedily.** `$1x` is one reference to a group *named* `1x`,
-not group 1 and an `x`. Brace the number when a letter, digit or underscore
-follows: `'${1}x'`. (`'$2.$1'` needs no
+not group 1 and an `x`. Brace the number or name when a letter, digit or
+underscore follows: `'${1}x'`. (`'$2.$1'` needs no
 braces, because without them a name stops at the `.`.)
 
 **A reference to a group the pattern does not have raises `GROUP_UNKNOWN`**,
