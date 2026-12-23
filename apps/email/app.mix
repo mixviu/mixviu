@@ -45,6 +45,7 @@ fn publish_email()
     if $status!="" then $look.status=$look.status.." — "..$status end
     if $push.state=="refused" then $look.status=$look.status.." — Live updates off: sign-in refused" end
     if $mail_settings.source=="missing" then $look.status=$look.status.." — Settings service not running: showing the saved accounts, read-only" end
+    $look.status=$look.status..wire_boxes_notice($active)
   end
   $m=$frame.apply($m,$look)
   if $chrome.search==true then
@@ -236,7 +237,7 @@ fn apply_email($id,$origin)
   elif $id=="file.refresh" then
     if not $fixture then push_rearm(time()) end
     if not $fixture then
-      wire_start("email.mailboxes",{},nil,"boxes")
+      wire_refresh_boxes($active)
       wire_refresh_list($active)
       wire_start("email.calendars",{},nil,"parents");wire_start("email.books",{},nil,"parents")
     elif len($entries)>0 then begin_mail("connect",{});$serial=$serial+1;$busy=true;$pending={op:"connect"};$status="Connecting" end
@@ -471,7 +472,7 @@ on email.refresh
   $id=$argument_policy.text($event.args,"account") ?? $active
   if wire_entry($id)==nil then reply(10,json_encode({error_code:"UNKNOWN_ACCOUNT",message:"No account "..to_string($id)}));return end
   if $id==$active then push_rearm(time()) end
-  wire_start("email.mailboxes",{account:$id},nil,"boxes")
+  wire_refresh_boxes($id)
   if $id==$active then wire_refresh_list($id) end
   wire_start("email.calendars",{account:$id},nil,"parents");wire_start("email.books",{account:$id},nil,"parents")
   publish_email();reply(0,json_encode({account:$id}))

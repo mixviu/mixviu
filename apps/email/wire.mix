@@ -5,7 +5,7 @@
 $account_policy=require("accounts.mix")
 $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
-$wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_pim_targets={};$wire_waiting=[];$wire_running={}
+$wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_box_listed={};$wire_pim_targets={};$wire_waiting=[];$wire_running={}
 $mail_settings={binding:{instance:env("MIX_INSTANCE",env("MIX_SETTINGS_INSTANCE",hostname())),profile:"default"},source:"cache",default_account:nil,page_size:100,mark_read_on_open:true,confirm_delete:true,quote_on_reply:true,reply_position:"above",revision:nil}
 fn wire_entry($id)
   for $e in $entries if $e.id==$id then return $e end end
@@ -27,7 +27,7 @@ fn wire_start($command,$args,$event=nil,$purpose="query")
   end
 end
 fn wire_schedule($command,$args,$event,$purpose)
-  global $wire_sequence,$wire_pending,$wire_views,$wire_sessions,$wire_generations,$wire_open_targets,$wire_list_targets,$wire_pim_targets,$wire_waiting
+  global $wire_sequence,$wire_pending,$wire_views,$wire_sessions,$wire_generations,$wire_open_targets,$wire_list_targets,$wire_box_asked,$wire_pim_targets,$wire_waiting
   if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","arguments must be an object") end
   $settings=contains(["email.account.set","email.account.remove","email.account.default","email.account.password.set","email.account.migrate"],$command)
   if $settings then $purpose="settings" end
@@ -61,8 +61,9 @@ fn wire_schedule($command,$args,$event,$purpose)
   $token=if $event!=nil then $event.headers["viu-call"] else nil end
   if $token!=nil and not viu_reply("hold",$token,{}) then return wire_refuse("BUSY","Request receipt unavailable") end
   $wire_sequence=$wire_sequence+1;$job="email-wire-"..to_string($wire_sequence)
-  $owner={id:$job,account:$id,entry:$entry,generation:$wire_generations[$id] ?? 0,command:$command,args:$args,token:$token,purpose:$purpose}
+  $owner={id:$job,sequence:$wire_sequence,account:$id,entry:$entry,generation:$wire_generations[$id] ?? 0,command:$command,args:$args,token:$token,purpose:$purpose}
   if contains(["list","refresh-list"],$purpose) then $wire_list_targets[$id]=$job end
+  if $purpose=="boxes" and $args._push_epoch==nil then $wire_box_asked[$id]=$wire_sequence end
   if contains(["events","contacts"],$purpose) then $wire_pim_targets[$id.."/"..$purpose]=$job end
   if $command=="email.open" then
     if $id!=$active then surface_account($id) end
@@ -91,6 +92,49 @@ fn wire_refresh_list($id,$push_epoch=nil)
   $args.account=$id
   if $push_epoch!=nil then $args._push_epoch=$push_epoch end
   return wire_start("email.list",$args,nil,$purpose)
+end
+-- Ask for the folder list. If it can't be asked for or doesn't come, the account
+-- keeps the reason and the status line shows it until a list arrives: until then
+-- the list on screen can still name a deleted folder.
+-- Job sequence numbers order the answers: $wire_box_asked is each account's newest
+-- request, $wire_box_listed the one whose list is on screen. A refused request
+-- takes a number too, so a list asked for earlier can't clear it.
+fn wire_refresh_boxes($id)
+  global $wire_sequence,$wire_box_asked
+  $out=wire_start("email.mailboxes",{account:$id},nil,"boxes")
+  if $out.rc!=0 and wire_entry($id)!=nil then
+    $wire_sequence=$wire_sequence+1;$wire_box_asked[$id]=$wire_sequence
+    wire_boxes_failed($id,$out.body.message)
+  end
+  return $out
+end
+fn wire_boxes_failed($id,$reason)
+  global $wire_data
+  $wire_data[$id]=merge($wire_data[$id] ?? {},{boxes_error:$reason})
+end
+-- A request ended without a folder list. It counts if it is the newest and no later
+-- list has come. A live-update catch-up never counts: it asks again by itself.
+-- Nor does one for an account that has been removed.
+fn wire_boxes_lost($job,$reason)
+  if $job.purpose=="boxes" and wire_entry($job.account)!=nil and $wire_box_asked[$job.account]==$job.sequence and $job.sequence>($wire_box_listed[$job.account] ?? 0) then wire_boxes_failed($job.account,$reason) end
+end
+-- A folder list arrived. Returns false when a newer one is on screen already. One
+-- asked for before the newest request does not clear its error, but connecting
+-- does: only a refusal can be newer than the connect, and it was for want of one.
+fn wire_boxes_arrived($job)
+  global $wire_data,$wire_box_listed
+  $id=$job.account
+  if $job.sequence<($wire_box_listed[$id] ?? 0) then return false end
+  $wire_box_listed[$id]=$job.sequence
+  if $job.command=="email.account.connect" or $job.sequence>=($wire_box_asked[$id] ?? 0) then $wire_data[$id].boxes_error=nil end
+  return true
+end
+fn wire_boxes_notice($id)
+  $reason=($wire_data[$id] ?? {}).boxes_error
+  if $reason==nil then return "" end
+  -- Connecting brings the list, and Refresh is refused until then.
+  if $wire_sessions[$id]==nil then return " — The folder list may be out of date until the account connects" end
+  return " — The folder list may be out of date. Refresh to load it again ("..$reason..")"
 end
 -- Drop an unfinished "select everything" (selection.mix).
 fn wire_stop_selecting($id)
@@ -127,6 +171,7 @@ fn wire_pump()
     if not wire_current($job) then
       $wire_waiting=slice($wire_waiting,1);$wire_pending=delete($wire_pending,$id)
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
+      wire_boxes_lost($job,"The account reconnected")
       if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
       if $job.purpose=="preview" then preview_completed($job,{rc:10,body:{message:"The account changed"}}) end
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"}}) end
@@ -147,6 +192,7 @@ fn wire_pump()
     else
       $wire_pending=delete($wire_pending,$id)
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
+      wire_boxes_lost($job,"Mail worker unavailable")
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"SERVER",message:"Mail worker unavailable"}}) end
     end
   end
@@ -225,6 +271,7 @@ fn wire_apply_completed($d)
   $answer=if $d.rc==0 then $d.body else {rc:10,body:{error_code:"SERVER",message:"Mail worker failed"}} end
   if $job.purpose=="preview" then preview_completed($job,$answer);return end
   if not wire_current($job) then
+    wire_boxes_lost($job,"The account reconnected")
     if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
     if $job.purpose=="form" and $mail_form!=nil then $mail_form.busy=false;$mail_form.error="This account changed while the form was open. Close it and open it again." end
     if $job.purpose=="compose-send" then composer_sent($job.args.window,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"},attempt:$answer.attempt}) end
@@ -249,9 +296,10 @@ fn wire_apply_completed($d)
     $raw=$answer.session.raw
     $wire_views[$job.account]={state:"ready",error:nil,has_password:true,session:{account_name:$raw.accounts[$answer.session.account].name ?? "",account_id:$answer.session.account,max_size_upload:($raw.capabilities["urn:ietf:params:jmap:core"] ?? {}).maxSizeUpload},unread:($wire_views[$job.account] ?? {}).unread ?? 0}
   end
+  if $answer.rc!=0 then wire_boxes_lost($job,$answer.body.message ?? "No reason given") end
   if $answer.rc==0 and $job.purpose!="settings" then
     $wire_data[$job.account]=$wire_data[$job.account] ?? {}
-    if $answer.body.mailboxes!=nil then
+    if $answer.body.mailboxes!=nil and wire_boxes_arrived($job) then
       $wire_data[$job.account].boxes=$answer.body.mailboxes
       if $job.account==$active then $boxes=$answer.body.mailboxes end
       $view=$wire_views[$job.account] ?? {};$view.unread=0
@@ -339,7 +387,7 @@ fn wire_apply_completed($d)
   if $job.command=="email.print" and $answer.rc==0 then $status=if $answer.body.opened then "The print page is open in the browser: "..$answer.body.path else "No browser to print with: open "..$answer.body.path.." yourself" end end
   if $job.token!=nil then viu_reply("finish",$job.token,{rc:$answer.rc,body:$answer.body}) end
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
-    wire_start("email.mailboxes",{account:$job.account},nil,"boxes")
+    wire_refresh_boxes($job.account)
     $left=false
     if $job.command=="email.mailbox.delete" then $left=wire_leave_mailbox($job.account,$job.args.id) end
     if $job.account==$active and not $left then wire_refresh_list($job.account) end
