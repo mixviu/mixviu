@@ -1783,7 +1783,9 @@ impl Widgets {
                 let r = if let Some(button) = widget.scene_button() {
                     let response = ui.add(button);
                     if widget.properties["style"] == "icon"
-                        && !widget.properties["tooltip"].is_string()
+                        && widget.properties["tooltip"]
+                            .as_str()
+                            .is_none_or(str::is_empty)
                     {
                         response.with_tooltip(&widget.label)
                     } else {
