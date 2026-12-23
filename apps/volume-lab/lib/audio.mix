@@ -89,9 +89,9 @@ fn pick_note($d)
   return $d.description .. " isn't plugged in. It will be used when it is."
 end
 
--- Whether $note is still true of a device in this snapshot.
+-- Whether $note is still true: its device is still empty and still the choice.
 fn still_empty($snap, $note)
-  return any(concat($snap.sinks ?? [], $snap.sources ?? []), function ($d) = pick_note($d) == $note)
+  return any(concat($snap.sinks ?? [], $snap.sources ?? []), function ($d) = $d.chosen == true and pick_note($d) == $note)
 end
 
 -- from_devices: PipeWire's four JSON documents (info, sinks, sources, sink-inputs) as one

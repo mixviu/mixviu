@@ -451,9 +451,9 @@ try
   wait_model("the note cleared", "note", "")
   expect_rc(panel_event("vol_input_pick", "v_ins", {id: "source_401"}), 0, "choose the empty socket again")
   wait_model("the note again", "has_note", true)
-  external("sources", "input_1", {mute: true})
-  wait_model("another change, the socket still empty", "inputs.0.sub", "Not plugged in · chosen")
-  check(last_model().has_note, "the note stays while the socket is empty")
+  external("sinks", "output_1", {mute: true})
+  $m = wait_model("another change, the socket still empty", "out.level_text", "Muted")
+  check($m.has_note and $m.inputs[0].sub == "Not plugged in · chosen", "the note stays while the socket is empty")
   external("sources", "input_1", {plugged: true})
   wait_model("the note gone with the microphone in", "note", "")
 
