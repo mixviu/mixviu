@@ -1107,10 +1107,7 @@ fn spawn_mesh_with_policies(
     };
     let names = ["alpha", "beta"];
     let ips = ["127.0.0.2", "127.0.0.3"];
-    let reservations: Vec<_> = ips
-        .iter()
-        .map(|ip| ports::reserve(ip))
-        .collect();
+    let reservations: Vec<_> = ips.iter().map(|ip| ports::reserve(ip)).collect();
     let ports: Vec<_> = reservations
         .iter()
         .map(|listener| listener.local_addr().unwrap().port())

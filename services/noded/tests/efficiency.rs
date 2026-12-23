@@ -163,10 +163,7 @@ impl Mesh {
         // Native ingress refuses non-traversable ancestors.
         fs::set_permissions(&root, fs::Permissions::from_mode(0o711)).unwrap();
         let ips: Vec<String> = (0..count).map(|i| format!("127.0.0.{}", i + 2)).collect();
-        let reservations: Vec<_> = ips
-            .iter()
-            .map(|ip| ports::reserve(ip))
-            .collect();
+        let reservations: Vec<_> = ips.iter().map(|ip| ports::reserve(ip)).collect();
         let ports: Vec<u16> = reservations
             .iter()
             .map(|listener| listener.local_addr().unwrap().port())
