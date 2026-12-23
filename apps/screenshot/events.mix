@@ -87,14 +87,8 @@ fn canvas($s,$a)
   end
   $size=clamp($s.ui.text_size/$v.scale,8,1024)
   if $a.action=="pick" then
-    if $tool=="number" then
-      $half=$size*0.8;$points=[{x:$first.x-$half,y:$first.y-$half},{x:$first.x+$half,y:$first.y+$half}]
-    elif $tool=="text" then
-      $lines=split($s.ui.text,"\n");$longest=1
-      for $line in $lines $longest=max($longest,len($line)) end
-      $width=max($longest*$size*0.62+$size,$size*2);$height=max(len($lines),1)*$size*1.25+$size*0.25
-      $points=[$first,{x:$first.x+$width,y:$first.y+$height}]
-    else return $s end
+    if not contains(["text","number"],$tool) then return $s end
+    $points=[$first]
   elif not contains(["pen","highlighter"],$tool) then $points=[$first,$last] end
   if $tool=="text" and trim($s.ui.text)=="" then $s.status="Type the text in the options bar first";return $s end
   $shape={kind:$tool,points:$points,colour:$s.ui.colour,width:clamp($s.ui.width/$v.scale,0.5,512)}

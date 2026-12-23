@@ -37,3 +37,7 @@ serde = { workspace = true }
 [[example]]
 name = "containment-probe"
 path = "examples/containment_probe.rs"
+
+[lints.cargo]
+# Keep the locked dependency graph for the toolchain bump.
+unused_dependencies = "allow"

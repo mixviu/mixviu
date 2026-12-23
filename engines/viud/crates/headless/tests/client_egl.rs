@@ -4,6 +4,8 @@
 //! WAYLAND_DEBUG records the first wl_buffer's actual creation request.
 #[path = "support/process.rs"]
 mod process;
+#[path = "../../../../../tests/lib/binaries.rs"]
+mod test_binaries;
 use std::{
     fs,
     os::unix::net::UnixStream,
@@ -105,13 +107,7 @@ fn egl_client_buffer_type_and_rendered_frame() {
         println!("{line}");
     }
     let shot = process.root.join("egl.ppm");
-    let screenshot = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("testkit-screenshot");
+    let screenshot = test_binaries::binary("testkit-screenshot", env!("CARGO_MANIFEST_DIR"));
     let output = Command::new(screenshot)
         .arg(&shot)
         .env("XDG_RUNTIME_DIR", &process.root)
@@ -132,11 +128,15 @@ fn egl_client_buffer_type_and_rendered_frame() {
     // does not establish that the compositor has applied a full-output size.
     let pixels = &bytes[header.len()..];
     let dark = pixels
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter(|px| px.iter().all(|c| *c < 5))
         .count();
     let bright = pixels
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter(|px| px.iter().any(|c| *c > 200))
         .count();
     assert!(

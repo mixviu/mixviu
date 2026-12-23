@@ -1447,7 +1447,12 @@ impl LayerProgram for TooltipProgram {
                 ..Default::default()
             };
         };
-        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1));
+        // The shadow must fit as well: the compositor narrows a surface that
+        // passes the output's far edge, and the card would lose that much text.
+        let bounds = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(size.0, size.1) - egui::Vec2::splat(crate::tooltip::MARGIN),
+        );
         let layout = tip.layout(&card.metrics, size.0, card.view.scale());
         let rect = toolkit::tooltip::place(bounds, anchor, layout.size, None);
         if card.view.viewport_width != size.0 || card.view.tip != tip {

@@ -120,6 +120,13 @@ cleanup. Keep these commands in one REPL so the process IDs remain available.
 
 ## Where next
 
+For a local signed desktop release, use `--release-dir DIR --trust-file FILE`
+with [mixit try](try.md#testing-an-unpublished-build) or
+[mixit install](install.md#upgrade-a-proxmox-desk-installed-with-mixit).
+Keep `revoked_signers` beside your trust file or pass `--revoked-file FILE`
+with a list outside the release directory. Mixit checks the published list
+too when GitHub is reachable and uses your trust-side list alone offline.
+
 Check the [laptop services safety map](services.md) before starting more services.
 See [Alpha known limits and support](known-limits.md) for platform coverage
 and how to get help.

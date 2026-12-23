@@ -41,16 +41,46 @@ end
 $installer = "share/quickstart/install-mixviu.mix"
 $install_source = read_file($installer)
 $guard.check_text($installer, $install_source)
-for $bad in [
-  'write_file("/etc/mix/x", "host")',
-  replace($install_source, '"/etc/mix/session/" .. $vt', '"/etc/mix/session/"  .. $vt')
-]
+$env_line = '  $env = "/etc/mix/session/" .. $vt .. ".env"'
+$run_line = '  if $scale == nil or not contains(lines($text),"MIX_RUN=/run/mix/session/" .. $vt) then'
+for $line in [$env_line, $run_line]
+  if not contains(lines($install_source), $line) then raise("HOST_ROOT_TEST", "installer fixture line missing: " .. $line) end
+end
+-- The literals above duplicate the guard's list on purpose: they pin it.
+-- Each case is a whole installer text that must be refused, and `by` names
+-- the rule that must refuse it. `scan` cases keep both exempt lines intact
+-- (each still exactly once), so only the root scan after masking can catch
+-- them; a mask that stopped matching whole lines would let them through.
+$scan_msg = "root outside the prefix"
+$once_msg = "exactly once"
+$edited_env = replace($env_line, '" .. $vt', '"  .. $vt')
+$edited_run = replace($run_line, '" .. $vt)', '"  .. $vt)')
+$install_bad = {
+  planted_host_write: {by: $scan_msg, text: $install_source .. "\n" .. 'write_file("/etc/mix/x", "host")'},
+  planted_session_write: {by: $scan_msg, text: $install_source .. "\n" .. 'write_file("/etc/mix/session/x", "host")'},
+  -- An edited copy beside the intact line: its own root must be scanned.
+  env_line_edited_copy: {by: $scan_msg, text: $install_source .. "\n" .. $edited_env},
+  run_line_edited_copy: {by: $scan_msg, text: $install_source .. "\n" .. $edited_run},
+  -- A same-line suffix with no root of its own: only the fragment's root
+  -- remains, so this fails only if the mask matches whole lines.
+  env_line_suffix: {by: $scan_msg, text: $install_source .. "\n" .. $env_line .. " ; nil"},
+  run_line_suffix: {by: $scan_msg, text: $install_source .. "\n" .. $run_line .. " nil end"},
+  -- Editing an exempt line in place, or copying it, fails closed.
+  env_line_edited: {by: $once_msg, text: replace($install_source, $env_line, $edited_env)},
+  run_line_edited: {by: $once_msg, text: replace($install_source, $run_line, $edited_run)},
+  env_line_twice: {by: $once_msg, text: $install_source .. "\n" .. $env_line},
+  run_line_twice: {by: $once_msg, text: $install_source .. "\n" .. $run_line}
+}
+for $case in keys($install_bad)
+  $want = $install_bad[$case]
+  if $want.text == $install_source then raise("HOST_ROOT_TEST", "installer fixture did not change the source: " .. $case) end
   $refused = false
-  try $guard.check_text($installer, $install_source .. "\n" .. $bad) catch $msg, $err
+  try $guard.check_text($installer, $want.text) catch $msg, $err
     if $err.code != "HOST_ROOT" then raise("HOST_ROOT_TEST", $msg) end
+    if not contains($msg, $want.by) then raise("HOST_ROOT_TEST", "installer case " .. $case .. " refused by the wrong rule: " .. $msg) end
     $refused = true
   end
-  if not $refused then raise("HOST_ROOT_TEST", "accepted planted installer root") end
+  if not $refused then raise("HOST_ROOT_TEST", "accepted installer case: " .. $case) end
 end
 $noded = $renderer.external(read_file("services/noded/units/noded.service"), $roots, "unit")
 for $directive in ["ReadWritePaths=", "RequiresMountsFor="]

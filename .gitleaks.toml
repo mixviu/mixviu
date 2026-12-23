@@ -14,6 +14,7 @@ paths = [
   '''^libraries/mix/tests/fixtures/(jwt-rsa-test|socket-test-key)\.pem$''',
   '''^libraries/mix/src/builtins\.rs$''',
   '''^services/maild/crates/maild-auth/src/(keygen|signer)\.rs$''',
+  '''^services/maild/crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8\.pem\.txt$''',
   '''^services/maild/src/config\.rs$''',
   '''^services/maild/src/smtp/delivery\.rs$''',
   '''^services/maild/tests/multi_vhost_outbound_e2e\.rs$''',

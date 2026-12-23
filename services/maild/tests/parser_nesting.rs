@@ -44,6 +44,21 @@ fn forward(raw: &str, encoding: &str) -> String {
 }
 
 #[test]
+fn malformed_embedded_message_preserves_outer_author_in_both_views() {
+    use mail_auth::AuthenticatedMessage;
+
+    // The embedded message ends mid-header. The app parses MIME with its
+    // own limits, and mail-auth reads the outer headers for authentication.
+    let raw = b"From: Outer <outer@example.org>\r\nContent-Type: message/rfc822\r\n\r\n\
+        From: Inner <inner@example.net>\r\nSubject: truncated";
+    let app = MessageParser::default().parse_checked(raw).unwrap();
+    let auth = AuthenticatedMessage::parse(raw).unwrap();
+    let author = app.from().unwrap().first().unwrap().address().unwrap();
+    assert_eq!(author, "outer@example.org");
+    assert_eq!(auth.from_addresses(), &[author]);
+}
+
+#[test]
 fn direct_parser_refuses_excess_multipart_depth_and_preserves_depth_at_limit() {
     let parser = MessageParser::default();
     let legal = nested_multipart(MAX_MIME_DEPTH - 1);

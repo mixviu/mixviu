@@ -162,8 +162,8 @@ impl EvdevDevice {
             match self.file.read(&mut buffer) {
                 Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
                 Ok(n) => {
-                    for chunk in buffer[..n].chunks_exact(EVENT_SIZE) {
-                        events.push(decode(chunk.try_into().expect("event-sized chunk")));
+                    for chunk in buffer[..n].as_chunks::<EVENT_SIZE>().0 {
+                        events.push(decode(chunk));
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(events),
@@ -517,7 +517,7 @@ pub(crate) mod tests {
             .unwrap_or_default()
             .split_whitespace()
             .rev();
-        for (word, bytes) in words.zip(keys.0.chunks_exact_mut(8)) {
+        for (word, bytes) in words.zip(keys.0.as_chunks_mut::<8>().0) {
             bytes.copy_from_slice(&u64::from_str_radix(word, 16).unwrap().to_le_bytes());
         }
         PassthroughConfig::build(

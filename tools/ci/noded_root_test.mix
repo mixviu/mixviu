@@ -1,0 +1,24 @@
+$noded = require("noded_root.mix")
+
+fn expect($ok, $message)
+  if not $ok then raise("NODED_ROOT_CLASSIFIER", $message) end
+end
+
+$absent = $noded.discovery({ok: false, exit_code: 101, stdout: 'error: no test target named `mesh_processes` in `noded` package'})
+expect($absent.status == "fail" and contains($absent.reason, "noded/mesh_processes is absent"), "an absent target must fail with its reason")
+
+$absent = $noded.discovery({ok: true, stdout: "another_ignored_test: test\n\n1 test, 0 benchmarks\n"})
+expect($absent.status == "fail" and contains($absent.reason, $noded.test_name), "an absent ignored test must fail with its reason")
+
+$broken = $noded.discovery({ok: false, exit_code: 101, stdout: "error: could not compile noded"})
+expect($broken.status == "fail", "an unrelated Cargo error must fail")
+
+$present = $noded.discovery({ok: true, stdout: $noded.test_name .. ": test\n\n1 test, 0 benchmarks\n"})
+expect($present.status == "present", "the named ignored test must run")
+
+$marker = "operator refusal proven with a second kernel UID in both postures\n"
+$summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out\n"
+expect($noded.proven({ok: true, stdout: $marker .. $summary}), "one pass with the marker must prove the run")
+expect(not $noded.proven({ok: true, stdout: $marker .. replace($summary, "1 passed", "0 passed")}), "zero passes must fail")
+expect(not $noded.proven({ok: true, stdout: $summary}), "one pass without the marker must fail")
+print("noded root classifier passed")

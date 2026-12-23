@@ -235,6 +235,12 @@ builtin_table! {
     ("acos", CapabilityClass::Pure,            "math",    "Arccosine in radians (domain [-1, 1], else NaN) (v0.19.0)", contract!((x: number) -> number)),
     ("atan", CapabilityClass::Pure,            "math",    "Arctangent in radians (v0.19.0)", contract!((x: number) -> number)),
     ("atan2", CapabilityClass::Pure,           "math",    "Angle in radians of the point (x, y): atan2(y, x) (v0.19.0)", contract!((y: number, x: number) -> number)),
+    ("sinh", CapabilityClass::Pure,            "math",    "Hyperbolic sine", contract!((x: number) -> number)),
+    ("cosh", CapabilityClass::Pure,            "math",    "Hyperbolic cosine", contract!((x: number) -> number)),
+    ("tanh", CapabilityClass::Pure,            "math",    "Hyperbolic tangent (result in [-1, 1])", contract!((x: number) -> number)),
+    ("asinh", CapabilityClass::Pure,           "math",    "Inverse hyperbolic sine", contract!((x: number) -> number)),
+    ("acosh", CapabilityClass::Pure,           "math",    "Inverse hyperbolic cosine (domain [1, inf], else NaN)", contract!((x: number) -> number)),
+    ("atanh", CapabilityClass::Pure,           "math",    "Inverse hyperbolic tangent (domain [-1, 1], ±1→±inf, else NaN)", contract!((x: number) -> number)),
     ("pi", CapabilityClass::Pure,              "math",    "The constant π (v0.19.0)", contract!(() -> number)),
     ("e", CapabilityClass::Pure,               "math",    "Euler's number e (v0.19.0)", contract!(() -> number)),
     ("random", CapabilityClass::Pure,          "math",    "random() -> float in [0,1); random(min, max) -> integer in [min, max] inclusive (v0.23.0)", contract!((min?: number, max?: number) -> number; arities[0, 2])),
@@ -391,7 +397,7 @@ builtin_table! {
     ("hostname", CapabilityClass::Env,        "system",  "Return the system hostname", contract!(() -> string)),
     ("cwd", CapabilityClass::Env,             "system",  "Return current working directory", contract!(() -> string)),
     ("chdir", CapabilityClass::Process,           "system",  "Change current working directory", contract!((path: string) -> nil; failure[raises])),
-    ("platform", CapabilityClass::Env,        "system",  "Return OS platform string (linux, macos, windows, etc.)", contract!(() -> map("platform"))),
+    ("platform", CapabilityClass::Env,        "system",  "Return {os, arch}: the OS (linux, macos, windows, etc.) and the CPU architecture this mix was built for", contract!(() -> map("platform"))),
     ("has_builtin", CapabilityClass::Pure,    "type",    "Does THIS mix have the named builtin? has_builtin(name) -> bool. `mix builtins NAME` exits 0 for any name and cannot answer this; use for feature gates and compat shims: `if not has_builtin(\"ws_connect\") then die \"needs mix >= 0.74\" end`. A feature-gated name absent from this build still reads true (the binary knows it, and calling raises 'requires the X feature') (v0.78.0)", contract!((name: string) -> bool)),
     ("script_path", CapabilityClass::FsRead, "system",  "The absolute, symlink-resolved path of the running ENTRY script, fixed when it starts: the same answer as realpath($0) at start, and a chdir() does not move it. nil under `mix -c`, in the REPL and for `mix -` (stdin). Always the entry script: a require()d module, even during its top-level init, gets the entry script's path, not its own (v0.111.0)", contract!(() -> any_of(string, nil); failure[raises])),
     ("script_version", CapabilityClass::Pure, "system",  "The running entry script's provenance: {name, version, sha, sha256, modified, mix: {version, sha, dirty}} — `version` is the `-- version: X.Y.Z` header (nil when absent or malformed), `sha` the first 12 hex of the content SHA-256, `modified` the file mtime as RFC 3339 UTC (nil for `mix -`). Always the ENTRY script (a require()d module gets its caller's record); held per evaluator, so each --serve RELOAD generation answers for its own file. Returns nil in the REPL, under `mix -c`, and in embedders that install no record. The same facts `mix SCRIPT --version` prints, as data (v0.95.0)", contract!(() -> any_of(map, nil))),
@@ -421,7 +427,7 @@ builtin_table! {
     ("http_request", CapabilityClass::Network,    "system",  "HTTP any-command. http_request(method, url, [body], [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem, max_redirects}]) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). Opts (incl. ssl_verify: false → skip TLS verification like curl -k) and `body`/`bytes` semantics (incl. the 64 MiB body cap) match http_get. failed_url names the current attempted hop on every explicit-path failure and is absent on success or when max_redirects is omitted; os_errno is included when the OS exposes it.", contract!((method: string, url: string, body?: any, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
     ("http_post_multipart", CapabilityClass::Network, "system", "HTTP POST with a multipart/form-data body: http_post_multipart(url, fields, files, [headers], [opts]) → http_response map. `fields` is a map of string form fields; `files` is a map of field_name → {filename, content_type?, data: bytes|buffer} (raw binary payloads, the webhook/file-upload slot — v0.103.12). The boundary is generated, and the Content-Type header is set accordingly. Redirect options and structured transport fields match http_get. failed_url names the current attempted hop on every explicit-path failure and is absent on success or when max_redirects is omitted; os_errno is included when the OS exposes it.", contract!((url: string, fields: map, files: map, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
     ("http_put_file", CapabilityClass::Network, "system", "Stream a regular file or inclusive range with exact Content-Length. Opts: method PUT/POST/PATCH (default PUT), range:{start,end}, headers, idle_timeout (seconds, default 30), deadline (seconds, default 0), ssl_verify, ca_file, ca_pem. Redirects disabled; 3xx returned. max_redirects is not supported; transport errors include os_errno when available. Deadline is cooperative and best-effort during blocking DNS/IO. Fixed 64 KiB transfer buffer; response capped at 64 MiB. Operational errors return status:0; invalid options raise. bytes_written counts source bytes consumed, size is window size, blake3 hashes that window (nil on failure). published is false (no local publication).", contract!((url: string, path: string, opts?: map("http_put_file_options", {method: string, range: map, headers: map, idle_timeout: number, deadline: number, ssl_verify: bool, ca_file: string, ca_pem: any})) -> map("http_file_response", {status: number, headers: map, bytes_written: number, size: number, blake3: any, body: any, bytes: bytes, final_url: string, duration_ms: number, error_code: any, error: any, os_errno: number, published: bool}); effects[must_use, blocking]; failure[returns_result]; caps[FsRead])),
-    ("http_get_file", CapabilityClass::Network, "system", "Stream GET through a unique temp sibling and publish atomically. Opts: overwrite (default false), append (default false; requires expect_blake3 and matching 206 Content-Range), expect_blake3 (64 lowercase hex), max_bytes (final size), headers, idle_timeout (seconds, default 30), deadline (seconds, default 0), ssl_verify, ca_file, ca_pem. 200/206 require identity framing and Content-Length; missing length or encoded responses return HTTP_IDENTITY_FRAMING. Append copies and hashes the existing prefix. Redirects returned; error bodies never installed. max_redirects is not supported; transport errors include os_errno when available. No-replace is atomic. Deadline is cooperative and best-effort during blocking DNS/IO. bytes_written counts downloaded bytes, size includes prefix, blake3 hashes the final file. published records publication even if directory fsync fails. Operational errors return status:0; invalid options raise.", contract!((url: string, path: string, opts?: map("http_get_file_options", {overwrite: bool, append: bool, expect_blake3: string, max_bytes: number, headers: map, idle_timeout: number, deadline: number, ssl_verify: bool, ca_file: string, ca_pem: any})) -> map("http_file_response", {status: number, headers: map, bytes_written: number, size: number, blake3: any, body: any, bytes: bytes, final_url: string, duration_ms: number, error_code: any, error: any, os_errno: number, published: bool}); effects[must_use, blocking]; failure[returns_result]; caps[FsWrite]; cond_caps[append: FsRead, ca_file: FsRead])),
+    ("http_get_file", CapabilityClass::Network, "system", "Stream GET through a unique temp sibling and publish atomically. Opts: overwrite (default false), append (default false; requires expect_blake3 and matching 206 Content-Range), expect_blake3 (64 lowercase hex), max_bytes (final size), max_redirects (0..=100), headers, idle_timeout (seconds, default 30), deadline (seconds, default 0), ssl_verify, ca_file, ca_pem. 200/206 require identity framing and Content-Length; missing length or encoded responses return HTTP_IDENTITY_FRAMING. Append copies and hashes the existing prefix. Redirects are returned unless max_redirects allows that many hops, under http_get's rules, and then failed_url names the hop behind a network or verification failure; error bodies never installed. Transport errors include os_errno when available. No-replace is atomic. Deadline is cooperative and best-effort during blocking DNS/IO. bytes_written counts downloaded bytes, size includes prefix, blake3 hashes the final file. published records publication even if directory fsync fails. Operational errors return status:0; invalid options raise.", contract!((url: string, path: string, opts?: map("http_get_file_options", {overwrite: bool, append: bool, expect_blake3: string, max_bytes: number, max_redirects: number, headers: map, idle_timeout: number, deadline: number, ssl_verify: bool, ca_file: string, ca_pem: any})) -> map("http_file_response", {status: number, headers: map, bytes_written: number, size: number, blake3: any, body: any, bytes: bytes, final_url: string, duration_ms: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map, published: bool}); effects[must_use, blocking]; failure[returns_result]; caps[FsWrite]; cond_caps[append: FsRead, ca_file: FsRead])),
     ("bytes_len", CapabilityClass::Pure,       "system",  "Length of a Value::Bytes buffer in bytes (v0.3.1)", contract!((b: any_of(bytes, buffer)) -> number)),
     ("string_to_bytes", CapabilityClass::Pure, "system",  "Convert a string to its UTF-8 byte representation (v0.3.1)", contract!((s: string) -> bytes)),
     ("bytes_to_string", CapabilityClass::Pure, "system",  "Convert a bytes buffer to a string; strict UTF-8, or pass {lossy:true} for a from_utf8_lossy decode (v0.17.2). Also accepts a Buffer.", contract!((b: any_of(bytes, buffer), opts?: any_of(map("bytes_to_string_options", {lossy: bool}), nil)) -> string)),
@@ -567,6 +573,14 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> MixResult<Option<Value>> {
         "asin" => builtin_unary_math("asin", args, f64::asin),
         "acos" => builtin_unary_math("acos", args, f64::acos),
         "atan" => builtin_unary_math("atan", args, f64::atan),
+        // glibc 2.44 gave sinh and cosh new symbol versions, so a binary built
+        // there and using them does not start on an older server.
+        "sinh" => builtin_unary_math("sinh", args, libm::sinh),
+        "cosh" => builtin_unary_math("cosh", args, libm::cosh),
+        "tanh" => builtin_unary_math("tanh", args, libm::tanh),
+        "asinh" => builtin_unary_math("asinh", args, f64::asinh),
+        "acosh" => builtin_unary_math("acosh", args, f64::acosh),
+        "atanh" => builtin_unary_math("atanh", args, f64::atanh),
         "pow" => builtin_binary_math("pow", args, f64::powf),
         "log" => builtin_binary_math("log", args, f64::log),
         "atan2" => builtin_binary_math("atan2", args, f64::atan2),
@@ -23848,7 +23862,7 @@ pub(crate) mod tcp_client {
 
         pub(super) fn try_acquire(&'static self) -> Option<TcpPermit> {
             self.live
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                     (n < self.max).then_some(n + 1)
                 })
                 .ok()
@@ -31376,7 +31390,7 @@ mod sqlopen_mode_tests {
 // map ready to write to disk + paste into a DNS TXT record:
 //   {algorithm, private_pem, public_b64, dns_txt_record}
 //
-// Uses `rsa` and `mail-auth` directly rather than `maild-auth::keygen`
+// Uses `mail-auth` directly instead of `maild-auth::keygen`
 // to avoid a cargo dep cycle (mix-maild-auth ↔ mix via
 // optional mix-lib-client → mix-lib-config → mix
 // edges; cargo's cycle check is feature-blind across optional deps).
@@ -31385,9 +31399,8 @@ mod sqlopen_mode_tests {
 
 #[cfg(feature = "dkim")]
 fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
-    use getrandom::SysRng;
-    use mail_auth::common::crypto::Ed25519Key;
-    use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey};
+    use mail_auth::dkim::generate::DkimKeyPair;
+    use zeroize::Zeroizing;
 
     if args.is_empty() {
         return Err(MixError::RuntimeError {
@@ -31405,17 +31418,14 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
         "rsa" => {
             // Default 2048; second arg overrides. Cap at 4096 to keep
             // a single keygen well under a second; refuse < 1024 to
-            // match mix-maild-auth::keygen's floor (anything weaker
-            // is rejected by modern receivers anyway).
+            // enforce the DKIM floor from RFC 8301 §3.2. Mail-auth 0.17.3
+            // delegates to RSA without enforcing that floor.
             let bits = if args.len() >= 2 {
                 let n =
                     extract_number(&args[1], InputPolicy::StandardCoercion).ok_or_else(|| {
                         MixError::RuntimeError {
                             span: None,
-                            msg: format!(
-                                "dkim_keygen: rsa bits must be a number, got {:?}",
-                                args[1]
-                            ),
+                            msg: "dkim_keygen: rsa bits must be a number".into(),
                         }
                     })?;
                 // The domain gate filters entry; the pinned DKIM diagnostics
@@ -31439,30 +31449,25 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
             Spec::Rsa(bits)
         }
         "ed25519" => Spec::Ed25519,
-        other => {
+        _ => {
             return Err(MixError::RuntimeError {
                 span: None,
-                msg: format!(
-                    "dkim_keygen: unknown algorithm {other:?} (expected \"rsa\" or \"ed25519\")"
-                ),
+                msg: "dkim_keygen: unknown algorithm (expected \"rsa\" or \"ed25519\")".into(),
             });
         }
     };
 
     let (algorithm, private_pem, public_b64, dns_txt_record) = match spec {
         Spec::Rsa(bits) => {
-            let rsa_error = |e: &dyn std::fmt::Display| MixError::RuntimeError {
-                span: None,
-                msg: format!("dkim_keygen: rsa: {e}"),
-            };
-            let private = rsa::PrivateKey::new(&mut SysRng, bits).map_err(|e| rsa_error(&e))?;
-            let private_der = private.to_pkcs1_der().map_err(|e| rsa_error(&e))?;
-            let public_der = private
-                .as_public_key()
-                .to_pkcs1_der()
-                .map_err(|e| rsa_error(&e))?;
-            let pem = dkim_pem_encode("RSA PRIVATE KEY", private_der.as_bytes());
-            let pubb64 = dkim_base64_encode(public_der.as_bytes());
+            let (private, public) = DkimKeyPair::generate_rsa(bits)
+                .map_err(|_| MixError::RuntimeError {
+                    span: None,
+                    msg: format!("dkim_keygen: RSA key generation failed for {bits} bits"),
+                })?
+                .into_inner();
+            let private = Zeroizing::new(private);
+            let pem = dkim_pem_encode("RSA PRIVATE KEY", &private);
+            let pubb64 = dkim_base64_encode(&public);
             (
                 "rsa-sha256",
                 pem,
@@ -31471,14 +31476,15 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
             )
         }
         Spec::Ed25519 => {
-            let ed25519_error = |e| MixError::RuntimeError {
-                span: None,
-                msg: format!("dkim_keygen: ed25519: {e}"),
-            };
-            let private_der = Ed25519Key::generate_pkcs8().map_err(ed25519_error)?;
-            let key = Ed25519Key::from_pkcs8_der(&private_der).map_err(ed25519_error)?;
-            let pem = dkim_pem_encode("PRIVATE KEY", &private_der);
-            let pubb64 = dkim_base64_encode(&key.public_key());
+            let (private, public) = DkimKeyPair::generate_ed25519()
+                .map_err(|_| MixError::RuntimeError {
+                    span: None,
+                    msg: "dkim_keygen: Ed25519 key generation failed".into(),
+                })?
+                .into_inner();
+            let private = Zeroizing::new(private);
+            let pem = dkim_pem_encode("PRIVATE KEY", &private);
+            let pubb64 = dkim_base64_encode(&public);
             (
                 "ed25519-sha256",
                 pem,
@@ -31490,7 +31496,12 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
 
     let mut map = indexmap::IndexMap::new();
     map.insert("algorithm".into(), Value::String(algorithm.into()));
-    map.insert("private_pem".into(), Value::String(private_pem));
+    // The intermediate private DER, base64 and PEM buffers are wiped on drop.
+    // The caller owns the returned Mix string, which does not zeroise on drop.
+    map.insert(
+        "private_pem".into(),
+        Value::String(private_pem.as_str().to_owned()),
+    );
     map.insert("public_b64".into(), Value::String(public_b64));
     map.insert("dns_txt_record".into(), Value::String(dns_txt_record));
     Ok(Some(Value::map(map)))
@@ -31502,10 +31513,12 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
 /// stay byte-identical to `mix-maild-auth::keygen::pem_encode` so
 /// files produced here re-load via the same PEM decoder path.
 #[cfg(feature = "dkim")]
-fn dkim_pem_encode(label: &str, der: &[u8]) -> String {
+fn dkim_pem_encode(label: &str, der: &[u8]) -> zeroize::Zeroizing<String> {
     use std::fmt::Write as _;
-    let b64 = dkim_base64_encode(der);
-    let mut out = String::with_capacity(b64.len() + 64);
+    let b64 = zeroize::Zeroizing::new(dkim_base64_encode(der));
+    let mut out = zeroize::Zeroizing::new(String::with_capacity(
+        b64.len() + b64.len().div_ceil(64) + label.len() * 2 + 32,
+    ));
     writeln!(out, "-----BEGIN {label}-----").unwrap();
     for chunk in b64.as_bytes().chunks(64) {
         out.push_str(std::str::from_utf8(chunk).unwrap());
@@ -31519,8 +31532,7 @@ fn dkim_pem_encode(label: &str, der: &[u8]) -> String {
 fn dkim_base64_encode(bytes: &[u8]) -> String {
     const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let chunks = bytes.chunks_exact(3);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = bytes.as_chunks::<3>();
     for c in chunks {
         let n = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
         for shift in [18, 12, 6, 0] {
@@ -34842,6 +34854,20 @@ mod dkim_tests {
         let err = builtin_dkim_keygen(vec![Value::String("dsa".into())]).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("unknown algorithm"), "msg: {msg}");
+    }
+
+    #[test]
+    fn dkim_keygen_errors_do_not_echo_private_material() {
+        let private =
+            "-----BEGIN PRIVATE KEY-----\nprivate-key-test-marker\n-----END PRIVATE KEY-----";
+        for args in [
+            vec![Value::String(private.into())],
+            vec![Value::String("rsa".into()), Value::String(private.into())],
+        ] {
+            let msg = builtin_dkim_keygen(args).unwrap_err().to_string();
+            assert!(!msg.contains("private-key-test-marker"));
+            assert!(!msg.contains("BEGIN PRIVATE KEY"));
+        }
     }
 
     #[test]
@@ -40256,13 +40282,17 @@ mod char_aware_tests {
             // Math (v0.19.0) — pure f64 numerics, no host authority.
             "abs",
             "acos",
+            "acosh",
             "asin",
+            "asinh",
             "atan",
             "atan2",
+            "atanh",
             "cbrt",
             "ceil",
             "clamp",
             "cos",
+            "cosh",
             "e",
             "exp",
             "floor",
@@ -40279,8 +40309,10 @@ mod char_aware_tests {
             "round",
             "sign",
             "sin",
+            "sinh",
             "sqrt",
             "tan",
+            "tanh",
             "trunc",
         ];
         for &name in BUILTIN_NAMES {
@@ -40931,6 +40963,25 @@ mod math_tests {
     }
 
     #[test]
+    fn hyperbolic_values_and_domains() {
+        let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} != {want}");
+        close(num("sinh", &[1.0]), 1.1752011936438014);
+        close(num("cosh", &[1.0]), 1.5430806348152437);
+        close(num("tanh", &[1.0]), 0.7615941559557649);
+        close(num("asinh", &[1.1752011936438014]), 1.0);
+        close(num("acosh", &[1.5430806348152437]), 1.0);
+        close(num("atanh", &[0.7615941559557649]), 1.0);
+        // Large inputs saturate; the exp(x) formula would give inf/inf = NaN.
+        assert_eq!(num("tanh", &[1000.0]), 1.0);
+        assert_eq!(num("tanh", &[-1000.0]), -1.0);
+        assert!(num("acosh", &[0.5]).is_nan());
+        assert_eq!(num("acosh", &[1.0]), 0.0);
+        assert_eq!(num("atanh", &[1.0]), f64::INFINITY);
+        assert_eq!(num("atanh", &[-1.0]), f64::NEG_INFINITY);
+        assert!(num("atanh", &[1.5]).is_nan());
+    }
+
+    #[test]
     fn min_max_variadic_list_and_nan_skip() {
         assert_eq!(num("min", &[3.0, 1.0, 2.0]), 1.0);
         assert_eq!(num("max", &[3.0, 1.0, 2.0]), 3.0);
@@ -41104,7 +41155,7 @@ mod math_tests {
         for name in [
             "round", "floor", "ceil", "trunc", "abs", "sign", "sqrt", "cbrt", "pow", "exp", "ln",
             "log10", "log2", "log", "min", "max", "clamp", "hypot", "sin", "cos", "tan", "asin",
-            "acos", "atan", "atan2", "pi", "e",
+            "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "pi", "e",
         ] {
             assert!(is_builtin(name), "{name} missing from is_builtin()");
         }

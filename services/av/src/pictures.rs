@@ -18,6 +18,7 @@ const CONVERT: &[&str] = &["--quality", "--max-size", "--size", "--to", "--out"]
 
 pub struct Args {
     files: Vec<PathBuf>,
+    fonts: Vec<PathBuf>,
     options: BTreeMap<String, OsString>,
     switches: HashSet<String>,
 }
@@ -39,6 +40,7 @@ fn parse(command: &str, args: &[OsString]) -> Result<Args> {
     };
     let mut parsed = Args {
         files: Vec::new(),
+        fonts: Vec::new(),
         options: BTreeMap::new(),
         switches: HashSet::new(),
     };
@@ -50,6 +52,12 @@ fn parse(command: &str, args: &[OsString]) -> Result<Args> {
             parsed.files.push(arg.into());
         } else if name == "--" {
             literal = true;
+        } else if command == "convert" && name == "--font" {
+            let (_, path) = args
+                .next()
+                .filter(|(_, v)| !v.to_string_lossy().starts_with("--"))
+                .ok_or("missing value for --font. Prefix paths starting with -- with ./")?;
+            parsed.fonts.push(path.into());
         } else if allowed.contains(&name) {
             let value = args
                 .next()
@@ -109,6 +117,7 @@ fn args_without_option(
         "--width",
         "--loop",
         "--each",
+        "--font",
     ]
     .iter()
     .any(|name| flag == *name);
@@ -116,6 +125,11 @@ fn args_without_option(
     for (key, value) in args.options {
         retry.extend([key.into(), value]);
     }
+    retry.extend(
+        args.fonts
+            .into_iter()
+            .flat_map(|path| ["--font".into(), path.into_os_string()]),
+    );
     retry.extend(args.switches.into_iter().map(OsString::from));
     if retry.is_empty() && index == 0 {
         return vec![OsString::from("--help")];
@@ -191,6 +205,13 @@ impl Args {
             if !omit.contains(&name.as_str()) && !matches!(name.as_str(), "--to" | "--out") {
                 argv.extend([name.into(), value.clone()]);
             }
+        }
+        if extension(input).eq_ignore_ascii_case("svg") {
+            argv.extend(
+                self.fonts
+                    .iter()
+                    .flat_map(|path| ["--font".into(), path.as_os_str().to_owned()]),
+            );
         }
         for name in ["--lossless", "--strip", "--srgb"] {
             if self.has(name) && !omit.contains(&name) {
@@ -287,6 +308,17 @@ fn convert(args: &Args) -> Result<u8> {
         let (input, output) = args.pair()?;
         vec![(input, output.to_owned())]
     };
+    if !args.fonts.is_empty()
+        && !jobs
+            .iter()
+            .any(|(input, _)| extension(input).eq_ignore_ascii_case("svg"))
+    {
+        return Err("--font requires SVG input".into());
+    }
+    #[cfg(feature = "image-svg")]
+    if args.fonts.len() > av::svg::MAX_FONT_FILES {
+        return Err(format!("SVG accepts at most {} font files", av::svg::MAX_FONT_FILES).into());
+    }
 
     for (input, output) in &jobs {
         if max.is_some() && size.is_some() {
@@ -309,7 +341,10 @@ fn convert(args: &Args) -> Result<u8> {
             && max.is_none()
             && size.is_none()
         {
-            if format == Some(Format::Gif) && Format::from_path(input).is_none() {
+            if format == Some(Format::Gif)
+                && Format::from_path(input).is_none()
+                && !extension(input).eq_ignore_ascii_case("svg")
+            {
                 if args.has("--dry-run") {
                     return receipt(
                         json!({"published":false, "command":"gif", "input":input, "output":output}),
@@ -319,6 +354,7 @@ fn convert(args: &Args) -> Result<u8> {
                     "gif",
                     &Args {
                         files: vec![input.to_path_buf(), output.clone()],
+                        fonts: Vec::new(),
                         options: Default::default(),
                         switches: args.switches.clone(),
                     },
@@ -383,7 +419,13 @@ fn convert(args: &Args) -> Result<u8> {
                 ),
             );
         }
-        if Format::from_path(input).is_none() {
+        if extension(input).eq_ignore_ascii_case("svg") {
+            #[cfg(not(feature = "image-svg"))]
+            return hint::refuse(
+                "SVG input requires an av build with image-svg enabled",
+                "cargo build --release -p av --features image-svg".into(),
+            );
+        } else if Format::from_path(input).is_none() {
             return hint::refuse(
                 "av does not support this image input extension. Use ffmpeg first.",
                 hint::image(input, |png| args.convert_command(png, output, &[], None)),
@@ -393,17 +435,48 @@ fn convert(args: &Args) -> Result<u8> {
     if args.has("--dry-run") {
         return receipt(json!({"published":false, "jobs":jobs}));
     }
+    #[cfg(feature = "image-svg")]
+    let text = if args.fonts.is_empty() {
+        av::svg::Text::Refuse
+    } else {
+        av::svg::Text::Fonts(av::svg::Fonts::load(&args.fonts)?)
+    };
     if let Some((_, dir)) = batch {
         fs::create_dir_all(dir)?;
     }
     let mut pending = Vec::new();
     for (input, output) in &jobs {
         let format = Format::from_path(output).expect("validated output format");
-        let source = Format::from_path(input).expect("validated input format");
-        let picture = still::decode(source, &still::read(input)?)?;
+        let source = Format::from_path(input);
+        let picture = if let Some(source) = source {
+            still::decode(source, &still::read(input)?)?
+        } else {
+            #[cfg(feature = "image-svg")]
+            {
+                let svg = av::svg::Svg::read_with_text(fs::File::open(input)?, text.clone())
+                    .map_err(|error| {
+                        if error == av::svg::TEXT_NEEDS_FONTS {
+                            format!("{error}. Supply --font (e.g. av convert in.svg out.avif --font /path/Inter.ttf), or convert text to paths first.")
+                        } else {
+                            error
+                        }
+                    })?;
+                let (w, h) = svg.size();
+                let target = size
+                    .or_else(|| max.map(|cap| still::fit(w, h, cap)))
+                    .unwrap_or((w, h));
+                still::Picture {
+                    image: still::rgba(target.0, target.1, svg.render(target)?)?,
+                    depth: 8,
+                    frames: 1,
+                }
+            }
+            #[cfg(not(feature = "image-svg"))]
+            unreachable!("validated input format")
+        };
         if picture.frames > 1 {
             let path = output.with_extension("webm");
-            let command = if matches!(source, Format::Gif | Format::Webp) {
+            let command = if matches!(source, Some(Format::Gif | Format::Webp)) {
                 args.convert_command(
                     input,
                     &path,

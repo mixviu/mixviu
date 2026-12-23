@@ -178,14 +178,14 @@ impl SceneView {
         Self::prepare(source, Some(model))
     }
     fn prepare(source: &str, model: Option<Value>) -> Result<Self, String> {
-        let mut document = scene::parse(source).map_err(|e| format!("{e:?}"))?;
+        let mut document = scene::parse(source).map_err(|e| scene::format_diagnostics(&e))?;
         if let Some(model) = model {
             validate_model_budget(&model)?;
             document.model = Some(model);
         } else if let Some(model) = &document.model {
             validate_model_budget(model)?;
         }
-        let tree = scene::resolve(&document).map_err(|e| format!("{e:?}"))?;
+        let tree = scene::resolve(&document).map_err(|e| scene::format_diagnostics(&e))?;
         let lists = validate_templates(&tree).map_err(|e| e.to_string())?;
         validate_controls(&tree, None)?;
         let bindings = scene::bindings::BindingSet::from_resolved(&tree);
@@ -258,7 +258,7 @@ impl SceneView {
         let result = (|| {
             let nodes =
                 scene::bindings::prepare_model_roots(&self.tree, &self.bindings, &patch.roots())
-                    .map_err(|e| format!("{e:?}"))?;
+                    .map_err(|e| scene::format_diagnostics(&e))?;
             for (id, node) in nodes {
                 displaced.insert(id.clone(), self.tree.nodes.insert(id, node).unwrap());
             }
@@ -500,7 +500,7 @@ impl SceneView {
                 &model,
                 MAX_MODEL_BYTES,
             )
-            .map_err(|e| format!("{e:?}"))?
+            .map_err(|e| scene::format_diagnostics(&e))?
         };
         #[cfg(test)]
         {
@@ -792,6 +792,7 @@ impl SceneView {
         }
         self.geometry
             .extend(self.widgets.geometry.iter().map(|(id, r)| (id.clone(), *r)));
+        self.focus_error = self.widgets.finish_frame().err();
         if self.collect_widget_rects {
             let focused = ui
                 .ctx()
@@ -813,7 +814,6 @@ impl SceneView {
             }
             self.collect_widget_rects = false;
         }
-        self.focus_error = self.widgets.finish_frame().err();
         self.shown_revision = Some(self.revision);
         events
     }

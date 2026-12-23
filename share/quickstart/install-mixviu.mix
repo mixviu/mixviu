@@ -17,9 +17,9 @@ end
 
 $install_command = if $guest_source != nil then "sudo ./mixit install" else "sudo mix " .. shell_quote(script_path()) end
 $install_version = "1.0.0-preview.1"
-$install_values = ["version","release-dir","trust-file","node","id","vt","scale","bridge","storage","cores","memory","disk"]
-$install_usage = $install_command .. " [--yes] [--dry-run] [--version V] [--release-dir DIR --trust-file FILE] [--node N] [--id ID] [--vt N] [--scale N] [--bridge B] [--storage S] [--cores N] [--memory MB] [--disk GB] [plan|create|status|remove]\n" ..
-  $install_command .. " --id ID [--yes] [--dry-run] [--force] [--version V | --release-dir DIR --trust-file FILE] upgrade"
+$install_values = ["version","release-dir","trust-file","revoked-file","node","id","vt","scale","bridge","storage","cores","memory","disk"]
+$install_usage = $install_command .. " [--yes] [--dry-run] [--version V] [--release-dir DIR --trust-file FILE [--revoked-file FILE]] [--node N] [--id ID] [--vt N] [--scale N] [--bridge B] [--storage S] [--cores N] [--memory MB] [--disk GB] [plan|create|status|remove]\n" ..
+  $install_command .. " --id ID [--yes] [--dry-run] [--force] [--version V | --release-dir DIR --trust-file FILE [--revoked-file FILE]] upgrade"
 
 fn install_quote($value)
   return if re_match($value,'^[A-Za-z0-9_./:+-]+$') then $value else shell_quote($value) end
@@ -72,8 +72,8 @@ fn install_parse($argv)
     end
   end
   if $action == "create" and $o["dry-run"] then $action = "plan" end
-  if ($o["release-dir"] == nil) != ($o["trust-file"] == nil) then
-    refuse("USAGE","Local releases require a directory and a separate trust file. For the published release, run " .. install_hint($o,$action,{"release-dir":nil,"trust-file":nil}))
+  if ($o["release-dir"] == nil) != ($o["trust-file"] == nil) or ($o["release-dir"] == nil and $o["revoked-file"] != nil) then
+    refuse("USAGE","Use --release-dir DIR --trust-file FILE [--revoked-file FILE] for a local release. For the published release, run " .. install_hint($o,$action,{"release-dir":nil,"trust-file":nil,"revoked-file":nil}))
   end
   if not re_match($o.version ?? $install_version,'^[0-9][A-Za-z0-9.+-]*$') then
     refuse("VERSION","Invalid release version. Run " .. install_hint($o,$action,{version:$install_version}))
@@ -361,17 +361,13 @@ fn install_receipt($state,$id)
   end
 end
 
-fn install_local_release($p)
-  $dir = $p.opts["release-dir"]
-  $trust = $p.opts["trust-file"]
-  if not is_dir($dir) or not is_file($trust) or not is_file($dir .. "/revoked_signers") then
-    refuse("TRUST","The local release needs an asset directory, revoked_signers and an independent trust file. Inspect with ls -ld -- " .. shell_quote($dir) .. " " .. shell_quote($trust) .. " " .. shell_quote($dir .. "/revoked_signers"))
-  end
-  return {dir:$dir,trust:$trust,fingerprint:check_signer($trust,false)}
+fn install_local_release($p,$action)
+  $hint = install_hint($p.opts,$action,{"revoked-file":"/path/to/revoked_signers"})
+  return local_release_source($p.opts,$hint)
 end
 
-fn install_stage_release($p,$stage,$source_dir,$action="create")
-  $local = if $p.opts["release-dir"] != nil then install_local_release($p) else nil end
+fn install_stage_release($p,$stage,$source_dir,$action="create",$download=nil)
+  $local = if $p.opts["release-dir"] != nil then install_local_release($p,$action) else nil end
   $metadata = nil
   if $local == nil then
     -- Like try: the bundled key, else allowed_signers beside the script, else the repository copy.
@@ -389,9 +385,10 @@ fn install_stage_release($p,$stage,$source_dir,$action="create")
     copy($metadata.trust,$stage .. "/allowed_signers")
     copy($metadata.revoked,$stage .. "/revoked_signers")
   else
+    $fingerprint = check_signer($local.trust,false)
     copy($local.trust,$stage .. "/allowed_signers")
-    copy($local.dir .. "/revoked_signers",$stage .. "/revoked_signers")
-    if check_signer($stage .. "/allowed_signers",false) != $local.fingerprint then
+    stage_local_revocations($local,$stage,$download)
+    if check_signer($stage .. "/allowed_signers",false) != $fingerprint then
       refuse("TRUST","The supplied key changed during staging. Inspect with cat -- " .. shell_quote($local.trust))
     end
   end
@@ -546,7 +543,7 @@ fn install_upgrade($opts,$node,$io)
       end
       $requested = install_semver($version)
       if $requested == nil then refuse("VERSION","Expected a release version such as " .. $install_version) end
-      install_stage_release({opts:$opts,version:$version},$stage,$io.source_dir,"upgrade")
+      install_stage_release({opts:$opts,version:$version},$stage,$io.source_dir,"upgrade",$io.download_revocations)
       $io.say("Verified MixViu " .. $version)
     catch $message
       refuse("RELEASE",$message .. ". Retry with " .. $hint)
@@ -772,6 +769,7 @@ fn install_main($argv,$source_dir)
   $cfg = install_parse($argv)
   if $cfg.opts.help then
     print($install_usage)
+    print("  --revoked-file FILE uses a local revocation list. Defaults to revoked_signers beside --trust-file. Also checks published revocations when reachable.")
     print("  Defaults: create, 4 cores, 8192 MiB, 32 GiB and output scale 1. Without --vt the desktop is headless.")
     print("  --node selects the local Proxmox node. --bridge takes a bridge or SDN VNet with DHCP. Storage and the Arch template are discovered locally.")
     print("  status and remove require --id. A failed creation leaves its owned CT available for inspection and removal.")
@@ -790,7 +788,7 @@ fn install_main($argv,$source_dir)
   if $cfg.action == "create" then
     $tools = concat($tools,["mktemp","install"])
   end
-  if contains(["create","upgrade"],$cfg.action) and $cfg.opts["release-dir"] == nil then push($tools,"curl") end
+  if contains(["create","upgrade"],$cfg.action) or ($cfg.action == "plan" and $cfg.opts["release-dir"] != nil) then push($tools,"curl") end
   for $tool in $tools
     if which($tool) == nil then refuse("PREREQUISITE","Missing " .. $tool .. ". Inspect Proxmox with sudo pveversion -v, then run " .. $hint) end
   end
@@ -807,8 +805,9 @@ fn install_main($argv,$source_dir)
     end
   end
   $check_local = fn($p)
-    $local = install_local_release($p)
-    check_release($local.dir,$local.trust,$local.dir .. "/revoked_signers",$p.version)
+    $local = install_local_release($p,"plan")
+    check_signer($local.trust,false)
+    verify_local_release($local,$p.version)
   end
   $create = fn($p)
     $stage = trim(run_argv_must(["mktemp","-d","/var/tmp/mixviu-install.XXXXXX"]))

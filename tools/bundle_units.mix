@@ -2,16 +2,26 @@
 -- Raw unit catalogue shared by apps_bundle.mix and personality package checks.
 -- Caller supplies tracked repository-relative paths, from the repository root.
 $layout = require("../share/layout/files.mix")
+-- One flat directory holds every unit, so a sysusers/tmpfiles snippet that
+-- does not already carry its owner gets it as a prefix: several services keep
+-- theirs as plain `sysusers.conf`.
+fn unit_name($path)
+  $owner = split($path, "/")[1]
+  $name = basename($path)
+  if ends_with($name, ".conf") and not starts_with($name, $owner .. ".") then return $owner .. "." .. $name end
+  return $name
+end
 fn install($stage, $paths, $root=".")
+  $placed = {}
   for $f in $paths
     $unit = re_match($f, "\\.(service|socket|target|slice|timer|path)$")
     $snippet = contains($f, "/units/") and ends_with($f, ".conf")
     $session = starts_with($f, "share/session/units/")
     if ($unit or $snippet) and ($session or starts_with($f, "engines/") or starts_with($f, "services/") or starts_with($f, "apps/")) and not contains($f, "/tests/") then
       if not $layout.desk_unit(read_file($root .. "/" .. $f)) then continue end
-      $owner = split($f, "/")[1]
-      $name = basename($f)
-      if $snippet and not $session and not starts_with($name, $owner .. ".") then $name = $owner .. "." .. $name end
+      $name = if $session then basename($f) else unit_name($f) end
+      if $placed[$name] != nil then raise("UNIT_NAME", $f .. ": " .. $placed[$name] .. " already ships " .. $name) end
+      $placed[$name] = $f
       $dest = $stage .. "/share/mixviu/units/" .. $name
       mkdir(dirname($dest), {parents: true})
       copy($root .. "/" .. $f, $dest)

@@ -20,7 +20,8 @@ try
   if not $r.ok then eprint($r.stderr) end
   assertion($r.ok,"PATH_FIXTURES")
   $graph = require("third_party_graph.mix")
-  $parser = filter($graph.closure(dirname(dirname(realpath($0)))),fn($p) = $p.name == "mail-parser")
+  -- The vendored copy has no registry source; mail-auth brings its own from crates.io.
+  $parser = filter($graph.closure(dirname(dirname(realpath($0)))),fn($p) = $p.name == "mail-parser" and $p.source == nil)
   assertion(len($parser) == 1,"MAIL_PARSER_IN_CLOSURE")
   $parser_dir = "share/mixviu/licenses/" .. $parser[0].name .. "-" .. $parser[0].version
   $a = $tmp .. "/a"
