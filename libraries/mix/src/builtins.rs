@@ -3965,7 +3965,7 @@ fn builtin_exit(args: Vec<Value>) -> MixResult<Option<Value>> {
 /// short values (`-svalue`), no long-option abbreviation.
 ///
 /// A malformed SPEC (non-map entry, unknown key, multi-char `short`, duplicate
-/// `short`, non-bool `arg`) is a script bug and raises a catchable error — distinct from
+/// `short`, non-bool `arg` or `multi`, `multi` without `arg`) is a script bug and raises a catchable error — distinct from
 /// bad user input, which is collected into `errors`.
 fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("getopt", &args, 2)?;
@@ -4030,7 +4030,7 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
             .find(|key| !matches!(key.as_str(), "short" | "arg" | "multi"))
         {
             return Err(err(format!(
-                "getopt() spec '{long}': unknown key '{key}' (an option takes short: \"x\", arg: true and multi: true)"
+                "getopt() spec '{long}': unknown key '{key}' (an option takes only short: \"x\", arg: true and multi: true, all optional)"
             )));
         }
         let short = match def_map.get("short") {
@@ -40614,7 +40614,8 @@ mod getopt_tests {
             ("default", Value::Nil),
         ] {
             let mut def = IndexMap::new();
-            def.insert("short".into(), Value::String("o".into()));
+            // Malformed as well: the unknown key is the one to name.
+            def.insert("short".into(), Value::String("oo".into()));
             def.insert("arg".into(), Value::Bool(true));
             def.insert(key.into(), value);
             let mut sp = IndexMap::new();
