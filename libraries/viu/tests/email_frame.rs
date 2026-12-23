@@ -428,7 +428,7 @@ end
             view.show(ui);
         },
     );
-    let bottom = view.geometry["workspace"].bottom();
+    let status = view.geometry["gold-status-text"].top();
     let lines = output
         .shapes
         .iter()
@@ -447,8 +447,8 @@ end
     output.drop_without_applying_deltas();
     assert!(lines.len() >= 2, "{lines:?}");
     assert!(
-        lines.iter().all(|(_, end)| *end <= bottom + 1.0),
-        "panes end at {bottom}, lines at {lines:?}"
+        lines.iter().all(|(_, end)| *end <= status + 1.0),
+        "the status line starts at {status}, lines end at {lines:?}"
     );
     assert!(view.geometry["places-pane"].width() > 150.0);
     assert!(view.geometry["message-list"].width() > 400.0);
