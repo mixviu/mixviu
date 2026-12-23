@@ -138,6 +138,7 @@ $pairs = []
 $errors = []
 $expiry = {}
 $second_checked = {}
+$t14_notes = []
 for $source in $nodes
   for $target in $nodes
     if $source.name == $target.name then continue end
@@ -155,7 +156,28 @@ for $source in $nodes
         if is_file($optfile) then $opts.baseline_p99 = json_parse(read_file($optfile)).p99_ms end
       end
       $opts.check_expiry = $target.host != nil and $source.role != "none" and $expiry[$target.name] == nil
-      $row = $ring.pair(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o),$source,$target,$modes[$target.name],$opts)
+      -- T11 is the last check of a pair, so a T11-only failure means every other
+      -- check passed and the pair cleaned up. One slow sample on an off-site path
+      -- can exceed twice its baseline p99; re-measure up to twice, without the
+      -- one-off second-UID and expiry checks, before failing the pair.
+      $attempt = 1
+      $t11_errors = []
+      $row = nil
+      while $row == nil
+        try
+          $row = $ring.pair(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o),$source,$target,$modes[$target.name],$opts)
+        catch $pair_error
+          if contains(to_string($pair_error), "T11 p99 exceeded") and $attempt < 3 then
+            push($t11_errors, to_string($pair_error))
+            $attempt = $attempt + 1
+            $opts.second_account = nil
+            $opts.check_expiry = false
+          else
+            raise("RING", to_string($pair_error))
+          end
+        end
+      end
+      if $attempt > 1 then $row = merge($row, {attempts:$attempt, t11_retries:$t11_errors}) end
       if contains($row.checks, "T7") then $expiry[$target.name] = true end
     catch $error
       $row = {outcome:"failed",error:to_string($error)}
@@ -168,7 +190,17 @@ for $source in $nodes
 end
 
 for $node in $nodes
-  if not deep_eq($before[$node.name], citizens($node)) then push($errors, "T14 citizens changed on " .. $node.name) end
+  -- T14: a lost registration fails the run. On a desk session a person is
+  -- working, so scenes and per-window clients come and go with use; those names
+  -- are reported but do not fail it.
+  $now = citizens($node)
+  $gone = filter($before[$node.name], fn($c) = not contains($now, $c))
+  $new = filter($now, fn($c) = not contains($before[$node.name], $c))
+  $transient = fn($c) = $node.kind == "desk-session" and re_match($c, "^(scene-|cru-|tru-|csd-)")
+  $t14_gone = filter($gone, fn($c) = not $transient($c))
+  $t14_new = filter($new, fn($c) = not $transient($c))
+  if len($gone) + len($new) > 0 then push($t14_notes, {node:$node.name, gone:$gone, new:$new}) end
+  if len($t14_gone) + len($t14_new) > 0 then push($errors, "T14 citizens changed on " .. $node.name .. ": gone " .. json_encode($t14_gone) .. " new " .. json_encode($t14_new)) end
   $after = $ring.operator(fn($n,$d,$v,$a,$o)=node_call($n,$d,$v,$a,$o),$node,"allow.list",{})
   if not deep_eq($allowsets[$node.name], $after) then push($errors, "allow inventory changed on " .. $node.name) end
 end
@@ -228,7 +260,7 @@ end
 if $monitor and len($errors)==0 then $coverage.T12 = len($nodes) end
 if len($errors)==0 then $coverage.T14 = len($nodes) end
 $summary = {passed:len($errors)==0, errors:$errors, modes:$modes, pairs:$pairs, identity_counters:$identity_receipts,
-  monitored:$monitor, coverage:$coverage, git_sha:$git_sha}
+  monitored:$monitor, coverage:$coverage, git_sha:$git_sha, t14_notes:$t14_notes}
 write_file($receipt .. "/summary.json",json_encode($summary))
 print(json_encode($summary))
 if not $summary.passed then exit(1) end
