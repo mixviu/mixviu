@@ -1782,8 +1782,10 @@ impl Widgets {
                 use toolkit::button::IconButton;
                 let r = if let Some(button) = widget.scene_button() {
                     let response = ui.add(button);
-                    if widget.properties["style"] == "icon" {
-                        response.on_hover_text(&widget.label)
+                    if widget.properties["style"] == "icon"
+                        && !widget.properties["tooltip"].is_string()
+                    {
+                        response.with_tooltip(&widget.label)
                     } else {
                         response
                     }

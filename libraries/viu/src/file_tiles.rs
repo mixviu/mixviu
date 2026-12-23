@@ -82,7 +82,19 @@ pub(crate) fn menu(
             p["enabled"] == true,
         )),
     ];
-    if let Some(action) = menu::context(ui, response, &entries) {
+    // Say why a row is grey.
+    let reasons: &[(&'static str, &str)] = if p["enabled"] != true {
+        &[("open", "undecodable"), ("save", "undecodable")]
+    } else if !open {
+        &[("open", "save_only")]
+    } else {
+        &[]
+    };
+    let reasons: Vec<_> = reasons
+        .iter()
+        .map(|(row, reason)| (*row, text(v, reason).to_owned()))
+        .collect();
+    if let Some(action) = menu::context_with_tooltips(ui, response, &entries, &reasons) {
         emit(events, id, &action, p["key"].clone());
     }
 }
@@ -287,6 +299,90 @@ mod tests {
 
     thread_local! {
         static CONTEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn painted(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| painted(s, out)),
+            _ => {}
+        }
+    }
+
+    /// Right-click one attachment, rest the pointer on `row` of its menu and
+    /// return the text on screen.
+    fn hovering(item: serde_json::Value, row: &str) -> Vec<String> {
+        use egui::{Event, PointerButton, Rect, pos2, vec2};
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let words = serde_json::json!({"open":"Open","save":"Save",
+            "save_only":"Never opened from mail","undecodable":"Could not be decoded"});
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>, step: f64| {
+            time += step;
+            let mut owner = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let tile = ui.interact(
+                        Rect::from_min_size(pos2(10.0, 10.0), vec2(80.0, 40.0)),
+                        egui::Id::unique("tile"),
+                        egui::Sense::click(),
+                    );
+                    owner = Some(tile.id);
+                    super::menu(ui, &tile, &item, &words, "files", &mut Vec::new());
+                },
+            );
+            let mut text = Vec::new();
+            for clipped in std::mem::take(&mut output.shapes) {
+                painted(&clipped.shape, &mut text);
+            }
+            output.drop_without_applying_deltas();
+            (owner.unwrap(), text)
+        };
+        let at = pos2(40.0, 30.0);
+        frame(vec![Event::PointerMoved(at)], 0.1);
+        for pressed in [true, false] {
+            let button = PointerButton::Secondary;
+            let modifiers = egui::Modifiers::NONE;
+            frame(
+                vec![Event::PointerButton {
+                    pos: at,
+                    button,
+                    pressed,
+                    modifiers,
+                }],
+                0.1,
+            );
+        }
+        let (owner, _) = frame(Vec::new(), 0.1);
+        let rows = toolkit::menu::context_rows(&ctx, owner);
+        let (_, rect) = rows.iter().find(|(id, _)| id == row).unwrap();
+        frame(vec![Event::PointerMoved(rect.center())], 0.1);
+        frame(Vec::new(), 1.0);
+        frame(Vec::new(), 0.1).1
+    }
+
+    #[test]
+    fn a_grey_attachment_row_says_why() {
+        let shows = |item: serde_json::Value, row: &str, reason: &str| {
+            let text = hovering(item, row);
+            assert!(text.iter().any(|t| t == "Open"), "no menu: {text:?}");
+            text.iter().any(|t| t == reason)
+        };
+        let item = |enabled: bool, save_only: bool| serde_json::json!({"key":"1","enabled":enabled,"save_only":save_only});
+        let program = "Never opened from mail";
+        assert!(shows(item(true, true), "open", program));
+        assert!(!shows(item(true, true), "save", program));
+        assert!(!shows(item(true, false), "open", program));
+        for row in ["open", "save"] {
+            assert!(shows(item(false, false), row, "Could not be decoded"));
+        }
     }
 
     // Called with the outer read held. A barrier starts the writer, then
