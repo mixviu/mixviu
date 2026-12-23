@@ -98,6 +98,7 @@ end
 $tmp_clock = trim(run_argv_must(["mktemp", "-d", "/tmp/clock-setting.XXXXXXXX"]))
 try
   $source = read_file($root .. "/share/scenes/lib/runtime.mix")
+  $clock_topic = before(after($source, "$CLOCK_TOPIC = \""), "\"")
   $reader = "fn clock_24h()" .. before(after($source, "fn clock_24h()"), "fn respond(") -- and what builds on it
   write_file($tmp_clock .. "/probe.mix", '
 $calls={rows:[],answers:[]}
@@ -127,13 +128,16 @@ check(ask([$wrong,stored(true)])==true and deep_eq($calls.rows[1].args.binding,$
 check(ask([{ok:false,rc:21,value:{error_code:"upstream_refused",context:{reply:"Service not found"}}}])==nil,"no settingsd is no answer")
 check(ask(["raise"])==nil,"a lost Bus is no answer")
 $calls.rows=[]
-$calls.answers=[stored(true),"raise",stored(false)]
+$calls.answers=[stored(true),"raise","raise",stored(false),"raise","raise","raise","raise"]
 $clock=read_clock($CLOCK)
-check(deep_eq($clock,{h24:true,owed:false,changed:true}),"a new format is told")
+check(deep_eq($clock,{h24:true,owed:0,changed:true}),"a new format is told")
 $clock=read_clock($clock)
-check(deep_eq($clock,{h24:true,owed:true,changed:false}),"no answer keeps the format and is owed")
+check(deep_eq($clock,{h24:true,owed:3,changed:false}),"no answer keeps the format and is owed")
+$clock=read_clock(read_clock($clock,true),true)
+check(deep_eq($clock,{h24:false,owed:0,changed:true}),"the owed answer settles it")
 $clock=read_clock($clock)
-check(deep_eq($clock,{h24:false,owed:false,changed:true}),"the owed answer settles it")
+while $clock.owed>0 $clock=read_clock($clock,true) end
+check(len($calls.rows)==8 and not $clock.changed,"it asks three more times, then stops")
 check(arrived({path:"services.registered",old:["comp"],new:["comp","settingsd"]},"settingsd"),"settingsd came back")
 check(not arrived({path:"services.registered",old:["settingsd"],new:["comp","settingsd"]},"settingsd"),"another service came")
 check(not arrived({path:"services.registered",old:["comp","settingsd"],new:["comp"]},"settingsd"),"settingsd left")
@@ -145,6 +149,10 @@ print("PASS 24-hour clock setting reader")
   check($out.ok, "24-hour clock setting reader")
 finally
   run_argv_must(["rm", "-r", "--", $tmp_clock])
+end
+for $name in ["panel", "topbar", "calendar"]
+  $source = read_file($root .. "/share/scenes/" .. $name .. "/behaviour.mix")
+  check(contains($source, "subscribe($r.CLOCK_TOPIC)") and contains($source, "on \"" .. $clock_topic .. "\"\n"), $name .. " handles the clock topic it subscribes to")
 end
 $nine_pm = date_parse("2024-02-29T21:05:07Z")
 $h24_panel = $models.panel({clock_24h: true}, {}, $nine_pm).clock.time

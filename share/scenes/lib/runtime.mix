@@ -47,7 +47,7 @@ fn clock_24h()
     $out = call("settingsd", "settings.get", $want)
     $context = type($out.value) == "map" ? ($out.value.context ?? {}) : {}
     $answer = $context.reply
-    if not $out.ok and type($answer) == "map" and $answer.status == "wrong_target" and $answer.binding.profile == "default" then
+    if not $out.ok and type($answer) == "map" and $answer.status == "wrong_target" and type($answer.binding) == "map" and $answer.binding.profile == "default" then
       $want.binding = $answer.binding
       $out = call("settingsd", "settings.get", $want)
     end
@@ -60,12 +60,13 @@ fn clock_24h()
 end
 
 -- A scene's clock format, read again: {h24, owed, changed}. An unanswered read
--- keeps h24 and is owed: the clock asks again at the next minute.
-$CLOCK = {h24: false, owed: false, changed: false}
-fn read_clock($clock)
+-- keeps h24 and is owed: the clock asks again ($again) at the next three
+-- minutes, for a settingsd that is still starting, and then stops.
+$CLOCK = {h24: false, owed: 0, changed: false}
+fn read_clock($clock, $again = false)
   $h24 = clock_24h()
-  if $h24 == nil then return {h24: $clock.h24, owed: true, changed: false} end
-  return {h24: $h24, owed: false, changed: $h24 != $clock.h24}
+  if $h24 == nil then return {h24: $clock.h24, owed: $again ? $clock.owed - 1 : 3, changed: false} end
+  return {h24: $h24, owed: 0, changed: $h24 != $clock.h24}
 end
 
 -- Whether a props.changed delivery says that $name has just registered.

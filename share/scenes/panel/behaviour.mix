@@ -691,7 +691,7 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
-        if $state.clock.owed then $state.clock = $r.read_clock($state.clock) end
+        if $state.clock.owed > 0 then $state.clock = $r.read_clock($state.clock, true) end
         schedule()
       catch $message
         eprint("panel clock: " .. to_string($message))

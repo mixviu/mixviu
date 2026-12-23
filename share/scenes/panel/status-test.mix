@@ -21,7 +21,7 @@ fn check($ok) if not $ok then raise("TEST", "status loading contract failed") en
 $PW_RUNTIME = ""
 $APPS = "apps"
 $ICON_THEME = ""
-$r = {CLOCK:{h24:true,owed:false,changed:false},status_net:fn()={up:true,wireless:true},status_volume:fn($dir)={ok:true,level:52,muted:false}}
+$r = {CLOCK:{h24:true,owed:0,changed:false},status_net:fn()={up:true,wireless:true},status_volume:fn($dir)={ok:true,level:52,muted:false}}
 ' .. 'fn empty_icons()' .. before(after($source, "fn empty_icons()"), "\n$first = ") .. "\n" ..
     'fn apply_net()' .. before(after($source, "fn apply_net()"), "\n-- ── service state") .. '
 fn model() return status_model($m.panel($state, {}, 0), $state.net, $state.vol) end
