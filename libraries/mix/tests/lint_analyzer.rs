@@ -2384,7 +2384,10 @@ fn a_value_before_a_statement_chain_warns() {
             let found = value_chains(&src);
             assert_eq!(found.len(), 1, "{src}: {found:?}");
             assert_eq!(found[0].0, Some(3), "{src}");
-            assert!(found[0].1.starts_with(&format!("`{op}` tests")), "{found:?}");
+            assert!(
+                found[0].1.starts_with(&format!("`{op}` tests")),
+                "{found:?}"
+            );
         }
     }
     // Wherever a statement can stand.
