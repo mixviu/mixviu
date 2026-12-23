@@ -45,6 +45,36 @@ print("email protocol: URL templates, UTF-8 encoding, sentAt fallback and EmailA
 -- Source the same policy with only its transport call replaced.
 -- lint: ignore MIX-W2401
 source dirname(script_path()).."/protocol.mix"
+-- No answer: connecting and reading name the server, a change keeps the host's warning.
+$email_protocol_transport={tokens:{},ambiguous:true}
+$e={id:"local",url:"https://example.test",user:"person"}
+$s={account:"a",token:"t",using:[],api:"https://example.test/api"}
+$legacy_accounts=$accounts;$accounts={password:fn($id)="p"}
+fn viu_http($request)
+  raise("HOST",$host_error)
+end
+fn failure($run)
+  try $run()
+  catch $message return $message end
+  return nil
+end
+$transport="HTTP transport failed; delivery outcome may be unknown"
+for $case in [
+  [$transport,"Could not connect to https://example.test"],
+  ["HTTP deadline; delivery outcome may be unknown","No answer in time from https://example.test"],
+  ["HTTP response exceeds its byte limit","HTTP response exceeds its byte limit"]
+]
+  $host_error=$case[0]
+  equal(failure(fn()=connect($e)),$case[1])
+  equal(failure(fn()=call($e,$s,"Mailbox/get",{})),$case[1])
+  equal(failure(fn()=call($e,$s,"Email/query",{})),$case[1])
+  equal(failure(fn()=chained($e,$s,"Email",{})),$case[1])
+  equal(failure(fn()=call($e,$s,"Email/set",{})),$case[0])
+  equal(failure(fn()=call($e,$s,"EmailSubmission/set",{})),$case[0])
+end
+equal($email_protocol_transport.ambiguous,true)
+$accounts=$legacy_accounts
+print("email protocol: unanswered requests pass")
 $calls=[];$mode="confirm";$email_protocol_transport={tokens:{},ambiguous:true}
 fn call($e,$s,$method,$args)
   global $calls
