@@ -2897,9 +2897,10 @@ impl SceneView {
             // A top strip may follow its intrinsic content height. This keeps
             // forms and search rows correct when live typography changes.
             if edge == "top" && placement["size"] == "content" {
-                if let Some(background) = nodes.get(child).and_then(|node| {
-                    scene_paint(ui.ctx(), text(node, "background"))
-                }) {
+                if let Some(background) = nodes
+                    .get(child)
+                    .and_then(|node| scene_paint(ui.ctx(), text(node, "background")))
+                {
                     ui.painter().rect_filled(remaining, 0.0, background);
                 }
                 let mut child_ui = ui.new_child(
