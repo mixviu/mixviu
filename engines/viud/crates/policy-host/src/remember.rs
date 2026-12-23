@@ -5,12 +5,13 @@ use serde_json::{Value, json};
 use world::state::Loop;
 use world::window::interface::record::window::LoopWindow;
 
-pub fn snapshot(lp: &Loop) -> Result<(), String> {
+/// True if the places were written, false if the old ones were kept.
+pub fn snapshot(lp: &Loop) -> Result<bool, String> {
     let now = capture(lp);
     if wipes(&now, &read()) {
-        return Ok(());
+        return Ok(false);
     }
-    store(now)
+    store(now).map(|()| true)
 }
 
 /// At shutdown. The apps stop before viud, so the unit that holds them asks for a
@@ -20,7 +21,7 @@ pub fn at_shutdown(lp: &Loop) -> Result<(), String> {
     if just_saved(lp.inner.comp.places_saved.map(|at| at.elapsed())) {
         return Ok(());
     }
-    snapshot(lp)
+    snapshot(lp).map(|_| ())
 }
 
 /// With no window open there is nothing new to save, and the places from before are

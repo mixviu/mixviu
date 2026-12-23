@@ -265,7 +265,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             lp.state
                 .schedule_redraw(dispatcher::state::RedrawReason::WindowState);
             Some(match crate::remember::snapshot(lp) {
-                Ok(()) => ControlReply::Body(serde_json::json!({
+                Ok(_) => ControlReply::Body(serde_json::json!({
                     "id": id,
                     "keep_above": lp.inner.comp.registry.get(sid).unwrap().keep_above(),
                     "all_workspaces": lp.inner.comp.registry.get(sid).unwrap().all_workspaces(),
@@ -285,10 +285,13 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             },
         ),
         WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
-            Ok(()) => {
+            Ok(true) => {
                 lp.inner.comp.places_saved = Some(std::time::Instant::now());
                 ControlReply::Body(serde_json::json!({"persisted":true}))
             }
+            Ok(false) => ControlReply::Body(
+                serde_json::json!({"persisted":false,"reason":"no windows open; kept the places saved before"}),
+            ),
             Err(error) => {
                 ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
             }
