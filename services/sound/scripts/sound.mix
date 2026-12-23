@@ -12,8 +12,17 @@ $preferred=nil
 -- What to say in the next sound.changed, and whether its wait is running.
 $told=[];$telling=false
 fn execute($id,$p)
+  global $unavailable
   $s.check_action($id,$p)
-  if contains(["state","devices","streams"],$id) then return $audio.snapshot($runtime) end
+  if contains(["state","devices","streams"],$id) then
+    $read=$audio.snapshot($runtime)
+    -- It worked, so pw-dump has arrived since the watch gave up on it.
+    if $read.ok and $unavailable then
+      $unavailable=false
+      if not watch() then retry(true) end
+    end
+    return $read
+  end
   if contains(["step_volume","toggle_mute"],$id) then
     $snap=$audio.snapshot($runtime,false)
     $argv=if $id=="step_volume" then $s.step_command($p,$snap) else $s.toggle_command($p,$snap) end

@@ -275,7 +275,7 @@ fn sound_request($s,$request)
   if $request.id=="state" then $s.sound_read_task=$s.sound_serial else $s.sound_task=$s.sound_serial end
   $path=path_join(dirname(script_path()),"sound-job.mix")
   send "viu-local" "jobs.start" id=if $request.id=="state" then "prefs-sound-read" else "prefs-sound" end owner=$s.sound_serial path=$path source=read_file($path) command="job.run" args=$request
-  if $rc!=0 then $s.sound_task=nil;$s.sound_read_task=nil;$s.sound_message=to_string($result);$s=$sound.failed($s,monotonic()) end
+  if $rc!=0 then $s.sound_task=nil;$s.sound_read_task=nil;$s.sound_message=to_string($result);$s.sound_line_until=nil;$s=$sound.failed($s,monotonic()) end
   return $s
 end
 -- Reads at once when one is wanted: on a notice, on opening the page and after
@@ -285,6 +285,13 @@ fn pump_sound($s)
   if not $sound.read_due($s,monotonic()) then return $s end
   $s.sound_due=nil
   return sound_request($s,{id:"state",params:{}})
+end
+-- The same, showing the line at once if it changed (a read that cannot start).
+fn follow_sound($s)
+  $line=$s.sound_message ?? ""
+  $s=pump_sound($s)
+  if ($s.sound_message ?? "")!=$line then publish_prefs($s) end
+  return $s
 end
 fn enter_page($s)
   $s=pump_sound($s)
@@ -387,9 +394,7 @@ fn email_task($s,$kind,$id,$command,$body,$launch,$token)
 end
 publish_prefs($state)
 on viu.tick
-  $line=$state.sound_message ?? ""
-  $state=pump_sound($state)
-  if ($state.sound_message ?? "")!=$line then publish_prefs($state) end
+  $state=follow_sound($state)
   if $state.connected and $panel.due($state) then
     $state.panel_refresh_at=nil
     $state=$panel.refresh($state);publish_prefs($state)
@@ -999,7 +1004,7 @@ on settingsd.desktop.keys.default.state
 end
 
 on sound.changed
-  $state=pump_sound($sound.changed($state,monotonic()))
+  $state=follow_sound($sound.changed($state,monotonic()))
 end
 on settingsd.desktop.look.default
   $state=hint_prefs($state)
