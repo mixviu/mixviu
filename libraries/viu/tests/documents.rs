@@ -244,8 +244,7 @@ fn document_focus_returns_when_the_dialog_opener_is_disabled() {
         };
         seed(&h.docs, "one", "/tmp/one.txt", "");
         h.frame(&[document("one")], "");
-        h.ctx
-            .memory_mut(|m| m.request_focus(egui::Id::new("late")));
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("late")));
         h.frame(&[document("one")], "");
         h.frame(&[document("one")], "field");
         assert_eq!(h.late.as_ref().unwrap().0, "field");
