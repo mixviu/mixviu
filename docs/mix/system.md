@@ -1608,7 +1608,7 @@ The optional status may be a number or numeric string. `exit()` still defaults
 to status `0`; a supplied non-numeric value raises `TYPE_MISMATCH` instead of
 silently exiting successfully.
 
-## Safe interpolation — shell_quote, sql_quote, sanitize
+## Safe interpolation — shell_quote, argv_split, sql_quote, sanitize
 
 When you *must* compose a string for an external shell or SQL statement, quote
 the untrusted parts. These are the inert-by-construction helpers — but prefer
@@ -1635,6 +1635,41 @@ print(run("echo " .. shell_quote($name)))
 ```text
 rm -rf /; echo pwned
 ```
+
+### argv_split
+
+`argv_split(s)` goes the other way: it turns a command line, such as one typed
+into a text field, into the list `run_argv` takes. It follows the POSIX rules
+for quotes and backslashes. Nothing runs and nothing expands.
+
+```mix
+print(argv_split("cargo test -p 'a b'"))
+```
+```text
+[cargo, test, -p, a b]
+```
+
+It refuses what a shell would act on instead of passing it through as text:
+an unquoted `|`, `&`, `;`, `<`, `>`, `(`, `)`, `$`, backtick, `*`, `?` or `[`,
+a word that starts with `~` or `#`, and a line break between words. `$` and a
+backtick are refused inside double quotes too. An open quote, a backslash at
+the very end and a NUL are errors. Each raises `ARGV_SPLIT`, with the place and
+a way forward in `$err.details`:
+
+```mix
+try
+  argv_split("make && make install")
+catch $msg, $err
+  print($err.details.offset)
+  print($err.details.hint)
+end
+```
+```text
+5
+quote it to pass it as text; to run several commands, call run_argv() for each
+```
+
+Braces and `!` are plain text, as in POSIX `sh`; bash would expand `{a,b}`.
 
 ### sql_quote
 
