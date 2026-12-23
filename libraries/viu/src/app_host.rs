@@ -4029,10 +4029,10 @@ pub(crate) fn not_ready(error: &str) -> Value {
 mod tests {
     #[test]
     fn not_ready_names_the_failure_once_there_is_one() {
-        let starting = super::not_ready("");
-        assert_eq!(starting["error_code"], "NOT_READY");
-        assert_eq!(starting["message"], "Still starting");
-        assert!(starting["hint"].as_str().unwrap().contains("again"));
+        assert_eq!(
+            super::not_ready(""),
+            serde_json::json!({"error_code":"NOT_READY","message":"Still starting","hint":"Send the same command again in a moment"})
+        );
         assert_eq!(
             super::not_ready("core.mix:13: cannot access field language on nil"),
             serde_json::json!({"error_code":"NOT_READY","message":"core.mix:13: cannot access field language on nil"})

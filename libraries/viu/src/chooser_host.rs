@@ -1445,6 +1445,8 @@ mod tests {
             "INVALID_ARGUMENT"
         );
         assert_eq!(shell.open_viewers().len(), 1);
+        let body = refused(&mut shell, &ctx, "files.window", json!([960, 640]));
+        assert!(body["hint"].as_str().unwrap().contains("\"size\":"));
         let body = refused(&mut shell, &ctx, "files.window.close", json!(chooser));
         assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
 
@@ -1721,8 +1723,8 @@ mod tests {
         let id = open_chooser(&mut shell, &ctx);
         let mut early = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
         draw_chooser(&mut shell, &ctx, &id, false);
-        let (rc, body) = early.try_recv().unwrap();
-        assert_eq!((rc, &body["message"]), (10, &json!("Still starting")));
+        let starting = crate::app_host::not_ready("");
+        assert_eq!(early.try_recv().unwrap(), (10, starting));
         let window = shell.windows.lock().unwrap()[&id].clone();
         window
             .lock()
