@@ -678,6 +678,17 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
         if (b.height() - height).abs() > 2. || b.left() != 16. || (b.right() - 384.).abs() > 1. {
             wrong.push(format!("{id}: prefs {b:?}"));
         }
+        // The device or app name sits in the middle of its card.
+        let (item, row) = id.split_once("#").unwrap();
+        let name = match row {
+            "vs_row" => "vs_col",
+            "vi_row" => "vi_dname",
+            _ => "vo_dname",
+        };
+        let name = prefs[&format!("{item}#{name}")];
+        if (name.center().y - b.center().y).abs() > 2. {
+            wrong.push(format!("{id}: prefs {b:?}, name {name:?}"));
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
