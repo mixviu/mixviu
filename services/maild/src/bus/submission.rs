@@ -370,7 +370,12 @@ mod tests {
             .to_string(),
         };
         let original_actor = "operator@alpha";
-        assert_eq!(dispatch(&cmd, original_actor, &db, &store, &aliases, 1).await.0, 10);
+        assert_eq!(
+            dispatch(&cmd, original_actor, &db, &store, &aliases, 1)
+                .await
+                .0,
+            10
+        );
         assert_eq!(
             db.conn
                 .lock()
@@ -393,7 +398,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(actor, original_actor);
-        assert_eq!(dispatch(&cmd, original_actor, &db, &store, &aliases, 1).await, first);
+        assert_eq!(
+            dispatch(&cmd, original_actor, &db, &store, &aliases, 1).await,
+            first
+        );
         assert_eq!(
             dispatch(&cmd, original_actor, &db, &store, &aliases, 1024 * 1024).await,
             first
@@ -423,7 +431,9 @@ mod tests {
         changed["text"] = json!("different");
         cmd.body = changed.to_string();
         assert_eq!(
-            dispatch(&cmd, original_actor, &db, &store, &aliases, 1024 * 1024).await.0,
+            dispatch(&cmd, original_actor, &db, &store, &aliases, 1024 * 1024)
+                .await
+                .0,
             10
         );
         assert_eq!(
@@ -441,7 +451,9 @@ mod tests {
         changed["operation_id"] = json!("locked-2");
         cmd.body = changed.to_string();
         assert_eq!(
-            dispatch(&cmd, original_actor, &db, &store, &aliases, 1024 * 1024).await.0,
+            dispatch(&cmd, original_actor, &db, &store, &aliases, 1024 * 1024)
+                .await
+                .0,
             10
         );
         assert_eq!(

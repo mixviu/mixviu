@@ -354,7 +354,11 @@ fn obj_mut(body: &mut PropValue) -> Result<&mut std::collections::BTreeMap<Strin
 
 // ---- generate ----
 
-async fn handle_generate(cmd: &IncomingCommand, actor: &str, state: &DkimState) -> Result<JsonValue> {
+async fn handle_generate(
+    cmd: &IncomingCommand,
+    actor: &str,
+    state: &DkimState,
+) -> Result<JsonValue> {
     let args = parse_args(cmd, true)?;
     ensure_not_baseline(state, &args.domain)?;
 
@@ -911,7 +915,10 @@ mod tests {
                 "generate",
                 json!({"domain": "k4.example", "selector": sel, "algorithm": "rsa-sha256"}),
             );
-            assert_eq!(dispatch("generate", &cmd, "operator", &state).await.0, RC_OK);
+            assert_eq!(
+                dispatch("generate", &cmd, "operator", &state).await.0,
+                RC_OK
+            );
         }
         let cmd = cmd_with_args("rotate", json!({"domain": "k4.example", "selector": "b"}));
         let (rc, body) = dispatch("rotate", &cmd, "operator", &state).await;
@@ -947,7 +954,10 @@ mod tests {
                 "generate",
                 json!({"domain": "k6.example", "selector": sel, "algorithm": "rsa-sha256"}),
             );
-            assert_eq!(dispatch("generate", &cmd, "operator", &state).await.0, RC_OK);
+            assert_eq!(
+                dispatch("generate", &cmd, "operator", &state).await.0,
+                RC_OK
+            );
         }
         let pem_b = dkim_rebuild::pem_path(&state.key_root, "k6.example", "b");
         assert!(pem_b.exists());
@@ -975,7 +985,10 @@ mod tests {
             "generate",
             json!({"domain": "k7.example", "selector": "only", "algorithm": "rsa-sha256"}),
         );
-        assert_eq!(dispatch("generate", &cmd, "operator", &state).await.0, RC_OK);
+        assert_eq!(
+            dispatch("generate", &cmd, "operator", &state).await.0,
+            RC_OK
+        );
         let cmd = cmd_with_args(
             "retire",
             json!({"domain": "k7.example", "selector": "only"}),
@@ -1026,7 +1039,10 @@ mod tests {
             "generate",
             json!({"domain": "k9.example", "selector": "a", "algorithm": "rsa-sha256"}),
         );
-        assert_eq!(dispatch("generate", &cmd1, "operator", &state).await.0, RC_OK);
+        assert_eq!(
+            dispatch("generate", &cmd1, "operator", &state).await.0,
+            RC_OK
+        );
         let after_gen = state.signer_slot.load_full();
         let after_gen_arc = after_gen.as_ref().as_ref().expect("present").clone();
 
@@ -1034,7 +1050,10 @@ mod tests {
             "generate",
             json!({"domain": "k9.example", "selector": "b", "algorithm": "rsa-sha256"}),
         );
-        assert_eq!(dispatch("generate", &cmd2, "operator", &state).await.0, RC_OK);
+        assert_eq!(
+            dispatch("generate", &cmd2, "operator", &state).await.0,
+            RC_OK
+        );
         let after_gen2 = state.signer_slot.load_full();
         let after_gen2_arc = after_gen2.as_ref().as_ref().expect("present").clone();
         assert!(
@@ -1080,8 +1099,10 @@ mod tests {
             "generate",
             json!({"domain": "race.example", "selector": "b", "algorithm": "rsa-sha256"}),
         );
-        let h1 = tokio::spawn(async move { dispatch("generate", &cmd_a, "operator", &state1).await });
-        let h2 = tokio::spawn(async move { dispatch("generate", &cmd_b, "operator", &state2).await });
+        let h1 =
+            tokio::spawn(async move { dispatch("generate", &cmd_a, "operator", &state1).await });
+        let h2 =
+            tokio::spawn(async move { dispatch("generate", &cmd_b, "operator", &state2).await });
         let (r1, r2) = tokio::join!(h1, h2);
         let (rc1, _) = r1.unwrap();
         let (rc2, _) = r2.unwrap();

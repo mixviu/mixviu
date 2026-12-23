@@ -40,11 +40,16 @@ fn native_bus_submission_replays_across_actors_without_duplicate_mail() -> Resul
     std::fs::create_dir_all(&artifact_dir)?;
     // Retain failures as well as successes; worker collection owns cleanup.
     let root = tempfile::tempdir_in(&artifact_dir)?.keep();
-    let socket_dir = tempfile::Builder::new().prefix("maild-bus-").tempdir_in("/tmp")?;
+    let socket_dir = tempfile::Builder::new()
+        .prefix("maild-bus-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(socket_dir.path(), std::fs::Permissions::from_mode(0o755))?;
     let socket = socket_dir.path().join("broker.sock");
     let account = Command::new("id").arg("-un").output()?;
-    ensure!(account.status.success(), "could not resolve the fixture broker account");
+    ensure!(
+        account.status.success(),
+        "could not resolve the fixture broker account"
+    );
     let account = std::str::from_utf8(&account.stdout)?.trim();
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
@@ -211,7 +216,10 @@ async fn run_child() -> Result<()> {
         )
         .await?;
     assert_eq!(rc, 10);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&refusal)?["error"], "caller identity required");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&refusal)?["error"],
+        "caller identity required"
+    );
     let payload = json!({"operation_id":"native-once-1","account":"sender@example.test",
         "to":["local@example.test","remote@outside.test"],"subject":"Native fixture","text":"Actual ABP text ✓"});
     let first = call(&first_actor, "maild.submit", payload.clone()).await?;

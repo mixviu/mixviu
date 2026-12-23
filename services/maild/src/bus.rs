@@ -637,7 +637,9 @@ async fn connect(
         anyhow::bail!("maild requires a verified Unix broker");
     };
     connection.client().set_commands(command_manifest());
-    connection.client().set_command_manifest(command_permissions());
+    connection
+        .client()
+        .set_command_manifest(command_permissions());
     Ok(connection)
 }
 
@@ -656,7 +658,8 @@ async fn connect_with_backoff(
             let mut options = unix_connect_options(resolve_broker_account()?)?;
             options.require_native_session = true;
             connect(&resolve_noded_url(), &options, Some(prov.clone())).await
-        }.await;
+        }
+        .await;
         match result {
             Ok(c) => {
                 tracing::info!(service = BUS_SERVICE, "registered as Bus service");
@@ -820,13 +823,21 @@ async fn dispatch_loop(
             let actor = match caller {
                 Caller::Remote(peer) => remote_actor(peer),
                 Caller::Local(_) if !cmd.from.is_empty() => cmd.from.clone(),
-                Caller::Local(_) | Caller::Anonymous => cmd.header("broker_connection")
+                Caller::Local(_) | Caller::Anonymous => cmd
+                    .header("broker_connection")
                     .filter(|connection| !connection.is_empty())
                     .map(|connection| format!("connection:{connection}"))
                     .unwrap_or_else(|| "bus".into()),
             };
-            submission::dispatch(cmd, &actor, &db, &mailstore, &aliases_runtime, max_message_size)
-                .await
+            submission::dispatch(
+                cmd,
+                &actor,
+                &db,
+                &mailstore,
+                &aliases_runtime,
+                max_message_size,
+            )
+            .await
         } else if cmd.command == "maild.submission.status" {
             submission::status(cmd, &db).await
         } else if let Some(action) = cmd.command.strip_prefix("maild.rules.") {
@@ -971,7 +982,10 @@ mod tests {
         use axum::extract::ws::{Message, WebSocketUpgrade};
         use serde_json::json;
 
-        let dir = tempfile::Builder::new().prefix("maild-bus-").tempdir_in("/tmp").unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("maild-bus-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let endpoint = dir.path().join("broker.sock");
         let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
         let app = axum::Router::new().route(
@@ -1040,7 +1054,9 @@ mod tests {
         options.require_native_session = true;
 
         tokio::time::timeout(Duration::from_secs(5), async {
-            let connection = connect("ws://127.0.0.1:1/ws", &options, None).await.unwrap();
+            let connection = connect("ws://127.0.0.1:1/ws", &options, None)
+                .await
+                .unwrap();
             for expected in [true, false, true, false] {
                 let delivery = connection.recv_shared().await.unwrap();
                 let caller = delivery.caller();
@@ -1054,7 +1070,9 @@ mod tests {
                 }
             }
             connection.client().close().await;
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         broker.abort();
     }
 
