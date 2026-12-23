@@ -264,6 +264,9 @@ mod tests {
             panic!("the row that stays shows its tip");
         };
         assert_eq!(shown.tip.title, "b");
+        // A row that scrolls away leaves nothing to hand over.
+        assert!(matches!(hover.pass(2.0, None, false, true), Outcome::Hide));
+        assert_eq!(hover.pass(2.1, row("a"), false, false), wait(600, false));
     }
 
     /// A decorated window's box takes its frame's size: content plus chrome.

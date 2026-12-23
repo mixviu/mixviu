@@ -514,6 +514,10 @@ mod tests {
         let mut dwell = shown();
         assert_eq!(dwell.pass(1.0, None, false, true), Visibility::Hidden);
         assert_eq!(dwell.pass(1.05, b, false, true), whole);
+        // The row that left had scrolled away; the next one is slow to come.
+        let mut dwell = shown();
+        assert_eq!(dwell.pass(1.25, None, false, true), Visibility::Hidden);
+        assert_eq!(dwell.pass(1.35, b, false, false), whole);
         // Without the wheel the same steps hand over at once.
         let mut dwell = shown();
         assert_eq!(dwell.pass(1.0, None, false, false), Visibility::Hidden);
