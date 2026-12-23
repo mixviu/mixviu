@@ -5,7 +5,7 @@ $m = require($LIB .. "/models.mix")
 $p = require($LIB .. "/data.mix")
 $ctx = $r.scene_context("calendar")
 $APPS = env("APPS_SERVICE", "apps")
-$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, clock_24h: nil, model: $m.calendar(time(), 0)}
+$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, clock: $r.CLOCK, model: $m.calendar(time(), 0)}
 
 fn marker_size($width)
   -- Leave room around the circle and cap it at the fixed week-row height.
@@ -27,17 +27,10 @@ fn sync_marker($hint = nil)
   return true
 end
 
--- True when the format changed.
-fn read_clock_format()
-  $before = $state.clock_24h == true
-  $state.clock_24h = $r.clock_24h() ?? $state.clock_24h
-  return ($state.clock_24h == true) != $before
-end
-
 fn refresh()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
-  $state.model = $m.calendar(time(), $state.offset, $state.clock_24h == true)
+  $state.model = $m.calendar(time(), $state.offset, $state.clock.h24)
   $state.model.marker_size = $state.marker_size
   return $r.publish_model($ctx, $state.model)
 end
@@ -60,6 +53,7 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
+        if $state.clock.owed then $state.clock = $r.read_clock($state.clock) end
         refresh()
       catch $message
         eprint("calendar clock: " .. to_string($message))
@@ -113,7 +107,7 @@ end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   start_clock()
-  read_clock_format()
+  $state.clock = $r.read_clock($state.clock)
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
@@ -123,12 +117,15 @@ on bus.connected
   end
 end
 on "settingsd.desktop.keys.default.time"
-  read_clock_format()
-  refresh()
+  $state.clock = $r.read_clock($state.clock)
+  if $state.clock.changed then refresh() end
 end
 on props.changed
   $a = $r.event_args($event)
-  if $r.arrived($a, "settingsd") and read_clock_format() and $state.ready then refresh() end
+  if $r.arrived($a, "settingsd") then
+    $state.clock = $r.read_clock($state.clock)
+    if $state.clock.changed and $state.ready then refresh() end
+  end
   if not $state.ready and $a.path == "services.registered" then
     $ready = $r.ready($ctx)
     $state.ready = $ready.ok
@@ -141,7 +138,7 @@ end
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 subscribe($ctx.host .. ".panel.changed")
 subscribe($r.CLOCK_TOPIC)
-read_clock_format()
+$state.clock = $r.read_clock($state.clock)
 $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok

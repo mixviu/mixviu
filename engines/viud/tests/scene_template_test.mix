@@ -98,7 +98,7 @@ end
 $tmp_clock = trim(run_argv_must(["mktemp", "-d", "/tmp/clock-setting.XXXXXXXX"]))
 try
   $source = read_file($root .. "/share/scenes/lib/runtime.mix")
-  $reader = "fn clock_24h()" .. before(after($source, "fn clock_24h()"), "fn respond(") -- and arrived()
+  $reader = "fn clock_24h()" .. before(after($source, "fn clock_24h()"), "fn respond(") -- and what builds on it
   write_file($tmp_clock .. "/probe.mix", '
 $calls={rows:[],answers:[]}
 fn call($target,$command,$args)
@@ -126,6 +126,14 @@ $wrong={ok:false,rc:21,value:{error_code:"upstream_refused",context:{reply:{stat
 check(ask([$wrong,stored(true)])==true and deep_eq($calls.rows[1].args.binding,$moved),"the binding settingsd names is used")
 check(ask([{ok:false,rc:21,value:{error_code:"upstream_refused",context:{reply:"Service not found"}}}])==nil,"no settingsd is no answer")
 check(ask(["raise"])==nil,"a lost Bus is no answer")
+$calls.rows=[]
+$calls.answers=[stored(true),"raise",stored(false)]
+$clock=read_clock($CLOCK)
+check(deep_eq($clock,{h24:true,owed:false,changed:true}),"a new format is told")
+$clock=read_clock($clock)
+check(deep_eq($clock,{h24:true,owed:true,changed:false}),"no answer keeps the format and is owed")
+$clock=read_clock($clock)
+check(deep_eq($clock,{h24:false,owed:false,changed:true}),"the owed answer settles it")
 check(arrived({path:"services.registered",old:["comp"],new:["comp","settingsd"]},"settingsd"),"settingsd came back")
 check(not arrived({path:"services.registered",old:["settingsd"],new:["comp","settingsd"]},"settingsd"),"another service came")
 check(not arrived({path:"services.registered",old:["comp","settingsd"],new:["comp"]},"settingsd"),"settingsd left")

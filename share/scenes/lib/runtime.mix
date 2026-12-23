@@ -59,6 +59,15 @@ fn clock_24h()
   end
 end
 
+-- A scene's clock format, read again: {h24, owed, changed}. An unanswered read
+-- keeps h24 and is owed: the clock asks again at the next minute.
+$CLOCK = {h24: false, owed: false, changed: false}
+fn read_clock($clock)
+  $h24 = clock_24h()
+  if $h24 == nil then return {h24: $clock.h24, owed: true, changed: false} end
+  return {h24: $h24, owed: false, changed: $h24 != $clock.h24}
+end
+
 -- Whether a props.changed delivery says that $name has just registered.
 fn arrived($a, $name)
   if $a.path != "services.registered" or type($a.new) != "list" then return false end
