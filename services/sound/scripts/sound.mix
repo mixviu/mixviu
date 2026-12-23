@@ -115,7 +115,7 @@ on audio.changed
   -- A volume drag sends a "change" for every step; only a device that comes or
   -- goes can matter here.
   if not $event.args.overflow and not any($event.args.changes,fn($c)=$c.kind!="change") then return end
-  if $connected and not follow() then retry(true) end
+  if $seen!=nil and not follow() then retry(true) end
 end
 on sound.retry async
   if len(keys($event.headers ?? {}))!=0 then return end
