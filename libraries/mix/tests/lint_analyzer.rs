@@ -2300,6 +2300,10 @@ fn a_word_that_is_a_condition_elsewhere_is_still_a_value_here() {
         "if ((word) == $x) then print(1) end",
         "if true then print($x or word) end",
         "print($x and word)",
+        "$m = {word: 1}\nif $m.word then print(1) end",
+        "$m = {word: 1}\nprint($m.word ? 1 : 2)",
+        "if word() then print(1) end",
+        "if true and word() then print(1) end",
     ] {
         let src = format!("$x = nil\nfn f($a) = $a\nif \"word\" then print(1) end\n{line}\n");
         assert_eq!(bare_conditions(&src), vec![], "{line}");
