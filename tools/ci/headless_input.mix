@@ -3,21 +3,34 @@
 -- entry, ends the whole harness with 0, so a run can stop half-way and look
 -- green. The run must pass as many tests as the listing names.
 
+$owner = "bus::owned_bus::owner_process"
 -- Full test names. A real test that must sit out goes here too, with `until`,
 -- a date like "2027-01-31": from that day on it runs again.
-$skip = [
-  {name: "bus::owned_bus::owner_process", reason: "not a test: other tests start it as a child"}
-]
+$skip = [{name: $owner, reason: "not a test: other tests start it as a child"}]
 
 fn today()
   return date_format(time(), "%Y-%m-%d", {utc: true})
+end
+
+fn real_date($text)
+  if $text == nil or not re_match($text, "^[0-9]{4}-[0-9]{2}-[0-9]{2}$") then return false end
+  try
+    date_parse($text .. "T00:00:00Z")
+  catch $message
+    return false
+  end
+  return true
 end
 
 fn selection($today, $entries = $skip)
   -- --exact makes --skip match the whole name, so no other test sits out.
   $argv = ["--ignored", "--exact"]
   for $e in $entries
-    if $e.until == nil or $today < $e.until then $argv = concat($argv, ["--skip", $e.name]) end
+    -- No date, or one that cannot be read, would sit a test out for ever.
+    if $e.name != $owner and not real_date($e.until) then
+      raise("HEADLESS_INPUT_SKIP", $e.name .. " needs `until`, a date like 2027-01-31")
+    end
+    if $e.name == $owner or $today < $e.until then $argv = concat($argv, ["--skip", $e.name]) end
   end
   return $argv
 end

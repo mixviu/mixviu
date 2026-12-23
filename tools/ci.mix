@@ -227,7 +227,7 @@ fn stage_test_headless_input($mix)
   $r = run_argv($list, {env: $test_env, stderr: "inherit", timeout: 3600, max_output: 16000000})
   $count = $input.listed($r)
   if $count == 0 then
-    raise("HEADLESS_INPUT_TEST", "could not list the ignored tests in headless/input:\n" .. $r.stdout)
+    raise("HEADLESS_INPUT_TEST", "could not list the ignored tests in headless/input:\n" .. substr($r.stdout, 0, 4000))
   end
   $built = monotonic()
   $argv = concat($cargo, ["--test-threads=1"])

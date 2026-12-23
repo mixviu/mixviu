@@ -63,6 +63,7 @@ before that test landed fails here with "is absent". Merge `main` to fix it.
 render node. It is red unless every test in the listing passed: one entry there
 can end the harness early with exit 0. To sit a test out, add its full name to
 `$skip` in `headless_input.mix` with a reason and `until`, the day it runs again.
+The gate uses the list from `main`, so a skip counts only once it has landed.
 
 The CI Mix lint stage runs the harness locator fixtures for both Cargo
 layouts, a tree containing both, and ambiguous matches.

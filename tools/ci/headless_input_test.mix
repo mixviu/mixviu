@@ -25,4 +25,13 @@ expect(deep_eq($input.selection("2026-12-24"), ["--ignored", "--exact", "--skip"
 $late = [{name: "a::b", reason: "flaky", until: "2027-01-10"}]
 expect(contains($input.selection("2027-01-09", $late), "a::b"), "a dated skip holds until its date")
 expect(not contains($input.selection("2027-01-10", $late), "a::b"), "a dated skip ends on its date")
+for $until in [nil, "31-12-2026", "2027-13-01", "soon"]
+  $code = ""
+  try
+    $input.selection("2026-12-24", [{name: "a::b", reason: "flaky", until: $until}])
+  catch $message, $error
+    $code = $error.code
+  end
+  expect($code == "HEADLESS_INPUT_SKIP", json_encode($until) .. ": a skip without a real date is refused")
+end
 print("headless input classifier passed")
