@@ -74,4 +74,5 @@ if not deep_eq(marked(["slow.desktop","mix.term.desktop","mix.ced.desktop"]),["b
 if not deep_eq(marked([]),["begin"]) then raise("RESTORE","an empty batch is used up") end
 $open=[{app_id:"mix.term"}]
 if not deep_eq(marked(["mix.term.desktop"]),["begin"]) then raise("RESTORE","a batch that is already open is used up") end
+if not deep_eq(marked(["slow.desktop","mix.term.desktop"]),["begin"]) then raise("RESTORE","an open app settles the batch, whatever else could not be read") end
 print("PASS batch marker, restore precedence, stale topology, refusal, disabled restore and ordinal 2")

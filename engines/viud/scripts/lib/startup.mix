@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- One snapshot, ordered launches, no watches or retry loop.
 -- $begin runs once: just before the first launch, or at the end when there was
--- nothing to launch. It does not run if reading an entry failed and nothing was
--- launched, so the caller may try the batch again. An unknown id is not a failure.
+-- nothing to launch. It does not run if every read of an entry failed, so the
+-- caller may try the batch again. An unknown id is not a failure.
 $app_ids = require("apps.mix")
 fn launch_entries($values, $rpc, $begin = nil)
   $snapshot = $rpc("comp", "comp.windows.list", {})
@@ -52,7 +52,7 @@ fn launch_entries($values, $rpc, $begin = nil)
     push($results, {id: $id, status: $launch.rc == 0 ? "launched" : "failed", rc: $launch.rc})
     if $launch.rc == 0 then push($seen, $key) end
   end
-  if not $begun and not any($results, fn($r) = $r.status == "unreadable") then $begin() end
+  if not $begun and (len($results) == 0 or any($results, fn($r) = $r.status != "unreadable")) then $begin() end
   return $results
 end
 
