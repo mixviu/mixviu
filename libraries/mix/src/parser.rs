@@ -764,11 +764,17 @@ impl Parser {
                     | Token::Comma
             )
         {
+            let hint = if matches!(&self.tokens[start].token, Token::String(head) if head == "case") {
+                "bash `case`? Write `select $x when \"a\" then print(\"one\") \
+                 otherwise print(\"other\") end`"
+            } else {
+                "shell-style arguments? \
+                 Call a Mix function with parentheses, as in `len(\"hello\")`, or run a program with \
+                 `run_argv([\"ls\", \"-l\"])`"
+            };
             return Err(MixError::ParseError {
                 msg: format!(
-                    "expected end of statement, got {:?} — shell-style arguments? \
-                    Call a Mix function with parentheses, as in `len(\"hello\")`, or run a program with \
-                    `run_argv([\"ls\", \"-l\"])` (see: mix man from-bash)",
+                    "expected end of statement, got {:?} — {hint} (see: mix man from-bash)",
                     self.peek()
                 ),
                 span: self.peek_span(),
@@ -2719,7 +2725,20 @@ impl Parser {
         self.parse_postfix(expr)
     }
 
+    /// Whether the `[` at character `open` was written like a bash test: the
+    /// inner bracket of `[[ `, or a `[ -f ` with a one-letter operator.
+    fn looks_like_bash_test(&self, open: usize) -> bool {
+        let at = |i: usize| self.source.get(i).copied().unwrap_or(' ');
+        at(open + 1) == ' '
+            && (open > 0 && at(open - 1) == '['
+                || at(open + 2) == '-' && at(open + 3).is_alphabetic() && at(open + 4) == ' ')
+    }
+
     fn parse_list_literal(&mut self) -> MixResult<Expr> {
+        const BASH_TEST_HINT: &str = " — a bash test? In Mix `[ ]` makes a list. Write the \
+             condition without it, as in `if is_file(\"data.txt\") then` or \
+             `if $x == \"\" then` (see: mix man from-bash)";
+        let open = self.tokens[self.pos].offset;
         self.advance(); // skip [
         let mut items = Vec::new();
         if !self.check(&Token::RBracket) {
@@ -2731,7 +2750,12 @@ impl Parser {
                 items.push(self.parse_expression()?);
             }
         }
-        self.expect(&Token::RBracket)?;
+        let hint = if self.looks_like_bash_test(open) {
+            BASH_TEST_HINT
+        } else {
+            ""
+        };
+        self.expect_with_hint(&Token::RBracket, hint)?;
         Ok(Expr::ListLiteral(items))
     }
 

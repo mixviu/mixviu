@@ -601,6 +601,13 @@ pub fn refuse_bash_keywords_in(
                 at(piece)
             ));
         }
+        if let Some(mix_form) = bare_assignment(piece) {
+            return Err(format!(
+                "{}`{piece}` is bash, not Mix — write `{mix_form}` (a variable carries the `$` \
+                 sigil). The whole command list was refused.",
+                at(piece)
+            ));
+        }
     }
     for (_, piece) in items {
         // A literal `$?` is bash's last-status — Mix has `$rc` and
@@ -705,6 +712,66 @@ fn foreign_assignment(piece: &str) -> Option<String> {
         return None;
     }
     Some(format!("${name} = {}", value.join(" ")))
+}
+
+/// The bash assignment `name=value` with no program after it, as its Mix form.
+/// Alone on a line it is the parser that refuses it; in a list (`x=5; echo hi`)
+/// it came here as an environment prefix with nothing to run. `None` for more
+/// than one word. A value that Mix would read differently is shown as `…`.
+fn bare_assignment(piece: &str) -> Option<String> {
+    let (name, value) = piece.trim().split_once('=')?;
+    let ident = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    if !ident(name) || !is_one_shell_word(value) {
+        return None;
+    }
+    let digits = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    let quoted = |q: char| {
+        value.len() > 1
+            && value.starts_with(q)
+            && value.ends_with(q)
+            && !value[1..value.len() - 1].contains([q, '$', '`', '\\'])
+    };
+    let plain = |c: char| c.is_alphanumeric() || "_-./:,+@%~".contains(c);
+    let value = if quoted('"')
+        || quoted('\'')
+        || digits && (value.len() == 1 || !value.starts_with('0'))
+        || value.strip_prefix('$').is_some_and(ident)
+        || value.starts_with("$(") && !value.starts_with("$((")
+    {
+        value.to_string()
+    } else if value.chars().all(plain) {
+        format!("\"{value}\"")
+    } else {
+        "…".to_string()
+    };
+    Some(format!("${name} = {value}"))
+}
+
+/// Whether `text` is at most one shell word: no space, pipe, `&` or redirect
+/// outside quotes and `$(…)`, and nothing left open.
+fn is_one_shell_word(text: &str) -> bool {
+    let mut quote = None;
+    let mut depth = 0usize;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None | Some('"'), '\\') => {
+                chars.next();
+            }
+            (Some(q), _) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth = depth.saturating_sub(1),
+            (None, '|' | '&' | '<' | '>') if depth == 0 => return false,
+            (None, _) if depth == 0 && c.is_whitespace() => return false,
+            _ => {}
+        }
+    }
+    quote.is_none() && depth == 0
 }
 
 pub fn execute_command_list_with_policy(
@@ -2429,6 +2496,38 @@ mod refusal_tests {
         assert_eq!(foreign_assignment("i=1"), None);
         assert_eq!(foreign_assignment("let"), None);
         assert_eq!(foreign_assignment("1x = 2"), None);
+    }
+
+    #[test]
+    fn a_bare_bash_assignment_gets_its_mix_form() {
+        for (piece, form) in [
+            ("x=5", "$x = 5"),
+            ("NAME=world", "$NAME = \"world\""),
+            ("dir=~/src", "$dir = \"~/src\""),
+            ("s=\"a b\"", "$s = \"a b\""),
+            ("s='a b'", "$s = 'a b'"),
+            ("d=$(git log | head -1)", "$d = $(git log | head -1)"),
+            ("y=$x", "$y = $x"),
+            ("x=", "$x = \"\""),
+            // Mix would read these another way, or not at all.
+            ("m=0755", "$m = \"0755\""),
+            ("s=\"hi $x\"", "$s = …"),
+            ("n=$((1 + 2))", "$n = …"),
+            ("v=${1:-x}", "$v = …"),
+        ] {
+            assert_eq!(bare_assignment(piece).as_deref(), Some(form), "{piece}");
+        }
+        for piece in [
+            "X=1 make",
+            "X=1 Y=2",
+            "x=1 > f",
+            "x=1|cat",
+            "make X=1",
+            "--x=1",
+            "echo",
+        ] {
+            assert_eq!(bare_assignment(piece), None, "{piece}");
+        }
     }
 
     #[test]
