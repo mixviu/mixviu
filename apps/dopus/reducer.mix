@@ -174,8 +174,15 @@ fn dp_answer($s,$choice)
   if $choice!="ok" then raise("INVALID_ARGUMENT","Unknown dialog choice") end
   $op=$s.reservation.operation
   if $s.reservation.kind=="mkdir" or $s.reservation.kind=="rename" then
+    if $s.reservation.kind=="rename" and $s.form.field==$dp.dp_leaf_text($op.source) then return dp_next_form($s) end
     try $op.name=$dp.dp_filename($s.form.field)
     catch $message $s.form.error=$message;$s.reply={error_code:"INVALID_ARGUMENT",message:$message};return $s end
+    -- Refuse a taken name here, where it can still be edited. The job checks again.
+    $target=$dp.dp_join(if $s.reservation.kind=="mkdir" then $op.destination else $dp.dp_parent($op.source) end,$op.name)
+    if $dp.dp_present($target) then
+      $s.form.error="That name is already in use here. Choose another."
+      $s.reply={error_code:"CONFLICT",message:"Destination already exists: "..$dp.dp_display($target)};return $s
+    end
   end
   if $s.reservation.kind=="message" then return dp_next_form($s) end
   if $s.busy then
@@ -229,15 +236,24 @@ fn dp_legacy_dialog($s,$contract,$a)
       if $choice!="done" then raise("ARGUMENT","expected {}, {open: kind or null}, or {answer: button id, name?: string}") end
       $choice="ok"
     elif not any($s.form.choices,fn($c)=$c.id==$choice and $c.enabled) then raise("ARGUMENT","expected {}, {open: kind or null}, or {answer: button id, name?: string}") end
+    $before=$s
     if has_key($a,"name") then
       if type($a.name)!="string" or not contains(["mkdir","rename"],$s.reservation.kind) then raise("ARGUMENT","expected {}, {open: kind or null}, or {answer: button id, name?: string}") end
       $s.form.field=$a.name
     end
     if $choice=="ok" and contains(["mkdir","rename"],$s.reservation.kind) then
       try $dp.dp_filename($s.form.field)
-      catch $message $s.reply={error_code:"ARGUMENT",message:$message};return $s end
+      catch $message
+        $before.reply={error_code:"ARGUMENT",message:$message}
+        if not has_key($a,"name") then $before.form.error=$message end
+        return $before
+      end
     end
-    return dp_handle_answer($s,$contract,$choice)
+    $s=dp_handle_answer($s,$contract,$choice)
+    -- A name refused over the Bus is the caller's to correct. The dialog keeps
+    -- the text a person may be typing in it.
+    if has_key($a,"name") and $s.form.open and $s.reply.error_code!=nil then $before.reply=$s.reply;return $before end
+    return $s
   end
   return $s
 end
