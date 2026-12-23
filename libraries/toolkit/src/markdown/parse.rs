@@ -649,7 +649,9 @@ mod tests {
         );
         let doc = PositionedDocument::parse(source, ParseOptions::default());
         assert_eq!(doc.document, parse(source));
-        assert_eq!(doc.block_at(0), None);
+        assert_eq!(doc.block_at(0), Some(super::super::BlockId(0)));
+        let empty = PositionedDocument::parse("\n", ParseOptions::default());
+        assert_eq!(empty.block_at(0), None);
         let blocks: &[(&str, &[usize])] = &[
             ("# Héading", &[0]),
             ("Páragraph", &[1]),

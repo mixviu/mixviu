@@ -388,6 +388,7 @@ struct Preview {
     ctx: egui::Context,
     widgets: Widgets,
     docs: Documents,
+    server: editor_model::fake::FakeEditd,
     widget: Widget,
     time: f64,
     width: f32,
@@ -398,7 +399,7 @@ impl Preview {
         let ctx = egui::Context::default();
         viu::appearance::install(&ctx);
         let docs = Documents::default();
-        seed(&docs, "md", "/tmp/preview.md", text);
+        let server = seed(&docs, "md", "/tmp/preview.md", text);
         docs.call("preview", "md", json!({})).unwrap();
         let mut widgets = Widgets::default();
         widgets.set_documents(docs.clone());
@@ -406,6 +407,7 @@ impl Preview {
             ctx,
             widgets,
             docs,
+            server,
             widget: Widget::new("preview", "markdown", "", json!({"document":"md"}))
                 .with_properties(json!({"native_document":true,"preview_mode":mode})),
             time: 0.0,
@@ -418,6 +420,43 @@ impl Preview {
         self.docs
             .call("select", "md", json!({"anchor":point,"head":point}))
             .unwrap();
+    }
+
+    /// Turn the wheel well away from the caret's block, and let it settle.
+    fn scroll_up(&mut self) -> Vec<(String, f32)> {
+        self.draw(vec![
+            egui::Event::PointerMoved(egui::pos2(100.0, 100.0)),
+            egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 600.0),
+                modifiers: Default::default(),
+            },
+        ]);
+        for _ in 0..60 {
+            self.draw(vec![]);
+        }
+        self.draw(vec![])
+    }
+
+    /// Someone else inserts `text`, and the new parse arrives.
+    fn other_inserts(&mut self, at: usize, text: &str) -> Vec<(String, f32)> {
+        let state = self.docs.call("state", "md", json!({})).unwrap();
+        let reply = self.server.handle(
+            "local:agent",
+            "edit.insert",
+            &json!({"buffer":state["buffer"],"at":at,"text":text,"origin":"agent:other"}),
+        );
+        assert_eq!(reply.rc, 0);
+        for event in self.server.take_events() {
+            self.docs
+                .call("event", "md", serde_json::to_value(event).unwrap())
+                .unwrap();
+        }
+        self.docs.call("preview", "md", json!({})).unwrap();
+        self.draw(vec![]);
+        self.draw(vec![])
     }
 
     fn draw(&mut self, events: Vec<egui::Event>) -> Vec<(String, f32)> {
@@ -482,20 +521,7 @@ fn split_markdown_preview_follows_only_a_new_local_block_or_parse() {
         "movement within the visible block"
     );
 
-    h.draw(vec![
-        egui::Event::PointerMoved(egui::pos2(100.0, 100.0)),
-        egui::Event::MouseWheel {
-            source: egui::MouseWheelSource::Wheel,
-            phase: egui::TouchPhase::Move,
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, 600.0),
-            modifiers: Default::default(),
-        },
-    ]);
-    for _ in 0..60 {
-        h.draw(vec![]);
-    }
-    let manual = h.draw(vec![]);
+    let manual = h.scroll_up();
     assert_ne!(manual, selected);
     assert!(!manual.iter().any(|(text, _)| text == "Item 78"));
     h.select(80, 9);
@@ -549,6 +575,39 @@ fn readme_html_preview_follows_the_caret() {
     let selected = h.draw(vec![]);
     assert!(selected.iter().any(|(text, _)| text == "Item 78"));
     assert!(!selected.iter().any(|(text, _)| text == "Start"));
+}
+
+#[test]
+fn an_edit_by_someone_else_leaves_the_preview_where_the_reader_put_it() {
+    let shows = |seen: &[(String, f32)], item: &str| seen.iter().any(|(text, _)| text == item);
+    let source = preview_source();
+    let mut h = Preview::new(&source, "split");
+    h.select(80, 6);
+    h.draw(vec![]);
+    assert!(shows(&h.draw(vec![]), "Item 78"));
+    let manual = h.scroll_up();
+    assert!(!shows(&manual, "Item 78"));
+    assert_eq!(
+        h.other_inserts(source.len(), "\nEnd\n"),
+        manual,
+        "after the caret"
+    );
+    // Before the caret, so its byte and its block's number both change.
+    let seen = h.other_inserts(0, "New\n\n");
+    assert!(!shows(&seen, "Item 78"));
+    h.select(82, 8);
+    h.draw(vec![]);
+    assert!(!shows(&h.draw(vec![]), "Item 78"), "the same block");
+    h.select(83, 6);
+    h.draw(vec![]);
+    assert!(shows(&h.draw(vec![]), "Item 79"), "their own move");
+    // Their own typing brings it back, also when someone else edits before the parse.
+    assert!(!shows(&h.scroll_up(), "Item 79"));
+    h.docs
+        .call("command", "md", json!({"name":"insert","text":"x"}))
+        .unwrap();
+    let seen = h.other_inserts(0, "Newer\n\n");
+    assert!(seen.iter().any(|(text, _)| text.contains("79")), "{seen:?}");
 }
 
 #[test]
