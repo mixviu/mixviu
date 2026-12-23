@@ -275,7 +275,7 @@ fn sound_request($s,$request)
   if $request.id=="state" then $s.sound_read_task=$s.sound_serial else $s.sound_task=$s.sound_serial end
   $path=path_join(dirname(script_path()),"sound-job.mix")
   send "viu-local" "jobs.start" id=if $request.id=="state" then "prefs-sound-read" else "prefs-sound" end owner=$s.sound_serial path=$path source=read_file($path) command="job.run" args=$request
-  if $rc!=0 then $s.sound_task=nil;$s.sound_read_task=nil;$s.sound_message=to_string($result) end
+  if $rc!=0 then $s.sound_task=nil;$s.sound_read_task=nil;$s.sound_message=to_string($result);$s=$sound.failed($s,monotonic()) end
   return $s
 end
 fn enter_page($s)
@@ -378,9 +378,13 @@ fn email_task($s,$kind,$id,$command,$body,$launch,$token)
 end
 publish_prefs($state)
 on viu.tick
-  if $state.nav.page=="sound" and $state.connected and ($state.sound_task ?? nil)==nil and ($state.sound_read_task ?? nil)==nil and monotonic()-($state.sound_read_at ?? 0)>2 then
+  $line=$state.sound_message ?? ""
+  $state=$sound.tick($state,monotonic())
+  if $sound.read_due($state,monotonic()) then
+    $state.sound_due=nil
     $state=sound_request($state,{id:"state",params:{}})
   end
+  if ($state.sound_message ?? "")!=$line then publish_prefs($state) end
   if $state.connected and $panel.due($state) then
     $state.panel_refresh_at=nil
     $state=$panel.refresh($state);publish_prefs($state)
@@ -388,6 +392,7 @@ on viu.tick
   if not $state.subscribed then
     for $prefix in ["wallpaper","appearance","window","shell.panels","workspaces","displays","sound","power","input","keymaps","apps_default","apps_startup","xwayland","agent_seat","time","region","accessibility","terminal","email","ced","apps","tune","state"] subscribe("settingsd.desktop.keys.default."..$prefix) end
     subscribe("settingsd.desktop.look.default")
+    subscribe("sound.changed")
     subscribe($panel.topic())
     $state=$panel.refresh($state)
     $state.subscribed=true
@@ -988,6 +993,9 @@ on settingsd.desktop.keys.default.state
   $state=hint_prefs($state)
 end
 
+on sound.changed
+  $state=$sound.changed($state,monotonic())
+end
 on settingsd.desktop.look.default
   $state=hint_prefs($state)
 end

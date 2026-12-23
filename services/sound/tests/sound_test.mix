@@ -61,9 +61,13 @@ check("picked input",$s.picked("set_default_input",{input:"usb_mic"},$snap).inde
 check("nothing picked",$s.picked("set_mute",{mute:true,output:"speakers"},$snap)==nil and $s.picked("set_default_input",{input:"gone"},$snap)==nil)
 
 -- Notices from the PipeWire stream.
-$add={watch:7,changes:[{kind:"change"},{kind:"new"}]}
+$add={watch:7,changes:[{facility:"sink",kind:"change"},{facility:"sink",kind:"new"},{facility:"card",kind:"change"}]}
 check("a new device is read",$s.notice($add,7,100,5).act=="read" and $s.notice({watch:7,overflow:true,changes:[]},7,100,5).act=="read")
-check("a volume drag is not",$s.notice({watch:7,overflow:false,changes:[{kind:"change"}]},7,100,5).act=="ignore")
+check("a volume drag is not",$s.notice({watch:7,overflow:false,changes:[{facility:"sink",kind:"change"}]},7,100,5).act=="ignore")
+check("nor is an app that starts to play",$s.notice({watch:7,changes:[{facility:"sink-input",kind:"new"}]},7,100,5).act=="ignore")
+check("every kind is passed on once",deep_eq($s.notice($add,7,100,5).touched,["sink","card"]) and deep_eq($s.notice({watch:7,changes:[{facility:"sink-input",kind:"change"}]},7,100,5).touched,["sink-input"]))
+check("an overflow or a closed stream is passed on too",deep_eq($s.notice({watch:7,overflow:true,changes:[]},7,100,5).touched,$s.watched()) and deep_eq($s.notice({watch:7,closed:{message:"gone"}},7,100,5).touched,["server"]))
+check("another stream has nothing to pass on",len($s.notice($add,8,100,5).touched)==0)
 check("another stream is not",$s.notice($add,8,100,5).act=="ignore" and $s.notice($add,nil,100,5).act=="ignore" and $s.notice({watch:6,closed:{message:"gone"}},7,100,5).act=="ignore")
 $closed=$s.notice({watch:7,closed:{message:"gone"}},7,100,60)
 check("a closed stream is dropped",$closed.act=="closed" and $closed.watch==nil and $closed.fresh)
