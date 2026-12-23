@@ -67,24 +67,65 @@ end
 
 fn history_cursor($call, $node)
   $reply = $call($node, "", "history", {position:true}, {})
-  demand($reply.rc == 0 and type($reply.cursor) == "map", "read history on " .. $node.name)
+  demand($reply.rc == 0 and type($reply.cursor) == "map",
+    "Cannot read history cursor on " .. $node.name .. " (rc=" .. to_string($reply.rc) .. ")")
   return $reply.cursor
+end
+
+fn require_would_refuse($call, $source, $target, $cursor, $command)
+  $read_ok = false
+  $last_error = nil
+  for $attempt = 1 to 10
+    try
+      $rows = $call($target, "", "history", {direction:"mesh_in",origin:$source.name,after:$cursor}, {})
+      if $rows.rc == 0 then
+        if any($rows.body, fn($r) = $r.message_type == "request" and
+          $r.peer == $source.name and ($r.command == $command or $r.command == "unknown") and
+          $r.caller.decision == "would-refuse" and $r.caller.node == $source.name) then return end
+        $read_ok = true
+      else
+        $last_error = "rc=" .. to_string($rows.rc) .. ": " .. to_string($rows.error ?? $rows.body ?? "unknown")
+      end
+    catch $error
+      $last_error = to_string($error)
+    end
+    if $attempt < 10 then sleep(0.2) end
+  end
+  if not $read_ok then
+    raise("RING", "Cannot read would-refuse history on " .. $target.name .. " for " ..
+      $source.name .. " -> " .. $target.name .. " (" .. $command .. "): " .. $last_error)
+  end
+  $detail = if $last_error == nil then "" else "; last read error: " .. $last_error end
+  raise("RING", "Missing would-refuse history on " .. $target.name .. " for " ..
+    $source.name .. " -> " .. $target.name .. " (" .. $command .. ")" .. $detail)
 end
 
 fn pair($call, $source, $target, $mode, $options={})
   $destination = "probe." .. $target.name .. ".bus"
-  $initial = counter($call, $target)
-  $cursor = history_cursor($call, $target)
-  $outbound_cursor = history_cursor($call, $source)
   -- Always use a value different from the account the origin should assert.
   $claimed = if $source.account == "ring-forged" then "ring-forged-other" else "ring-forged" end
   if $source.role == "none" then
+    if $mode == "enforce" then
+      $initial = counter($call, $target)
+      $query = $call($source, $destination, "probe.whoami", {}, {broker_account:$claimed})
+      demand(refusal($query) and $query.body.hint == nil, "T2 peer role none")
+      demand(deep_eq($initial, counter($call, $target)), "T2 counters changed")
+      return {outcome:"expected refusal", checks:["T2"]}
+    end
+    $cursor = if $mode == "observe" then history_cursor($call, $target) else nil end
     $query = $call($source, $destination, "probe.whoami", {}, {broker_account:$claimed})
-    demand(refusal($query) and $query.body.hint == nil, "T2 peer role none")
-    demand(deep_eq($initial, counter($call, $target)), "T2 counters changed")
-    return {outcome:"expected refusal", checks:["T2"]}
+    demand($query.rc == 0, $mode .. " probe.whoami delivery for " .. $source.name .. " -> " .. $target.name)
+    if $mode == "observe" then
+      demand($query.body == nil, "observe probe.whoami must be anonymous for " .. $source.name .. " -> " .. $target.name)
+      require_would_refuse($call, $source, $target, $cursor, "probe.whoami")
+      return {outcome:"observed", checks:["observe"]}
+    end
+    return {outcome:"passed", checks:["off"]}
   end
 
+  $initial = counter($call, $target)
+  $cursor = history_cursor($call, $target)
+  $outbound_cursor = history_cursor($call, $source)
   $batch = $call($source, $destination, "probe.whoami", {}, {samples:$options.samples ?? 50})
   $sample = []
   for $result in $batch.samples
@@ -123,16 +164,7 @@ fn pair($call, $source, $target, $mode, $options={})
   if $mode == "observe" then
     demand($intent.rc == 0 and $intent.body.caller == nil, "observe intent delivered anonymously")
     demand($intent.body.pokes == $initial.pokes + 1, "observe intent incremented the counter")
-    $recorded = false
-    for $attempt = 1 to 10
-      $rows = $call($target, "", "history", {origin:$source.name, after:$cursor}, {})
-      if any($rows.body, fn($r) = $r.caller.decision == "would-refuse") then
-        $recorded = true
-        break
-      end
-      sleep(0.2)
-    end
-    demand($recorded, "observe requires a would-refuse row")
+    require_would_refuse($call, $source, $target, $cursor, "probe.poke")
     $forged = $call($source, $destination, "probe.whoami", {}, {broker_account:$claimed})
     demand($forged.rc == 0 and $forged.body == nil, "T9 observe caller stays anonymous")
     return {outcome:"observed", p50_ms:$p50, p99_ms:$p99, checks:["observe","T9"]}
