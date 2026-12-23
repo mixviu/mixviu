@@ -63,7 +63,7 @@ fn failure($run)
   return nil
 end
 for $case in [
-  ["HTTP transport failed; delivery outcome may be unknown","Could not connect to https://example.test"],
+  ["HTTP transport failed; delivery outcome may be unknown","No answer from https://example.test"],
   ["HTTP deadline; delivery outcome may be unknown","No answer in time from https://example.test"],
   ["HTTP response exceeds its byte limit","HTTP response exceeds its byte limit"]
 ]
@@ -77,10 +77,10 @@ equal($email_protocol_transport.ambiguous,true)
 -- An expired token is exchanged once; the second try is worded by the same rule.
 $host_error="HTTP transport failed; delivery outcome may be unknown"
 $expired=[{status:401},{status:200,body:json_encode({token:"new"})}]
-$answers=$expired;equal(failure(fn()=call($e,$s,"Email/get",{})),["HOST","Could not connect to https://example.test"])
+$answers=$expired;equal(failure(fn()=call($e,$s,"Email/get",{})),["HOST","No answer from https://example.test"])
 $email_protocol_transport.tokens={}
 $answers=$expired;equal(failure(fn()=call($e,$s,"Email/set",{})),["HOST",$host_error])
-equal(read_failure({url:"https://a:secret@example.test:8443/jmap?key=secret"},$host_error),"Could not connect to https://example.test:8443")
+equal(read_failure({url:"https://a:secret@example.test:8443/jmap?key=secret"},$host_error),"No answer from https://example.test:8443")
 print("email protocol: unanswered requests pass")
 $calls=[];$mode="confirm";$email_protocol_transport={tokens:{},ambiguous:true}
 fn call($e,$s,$method,$args)
