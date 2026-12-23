@@ -785,6 +785,11 @@ mod tests {
                 ),
                 &[0, 0, 0, 1, 1, 2, 3, 3, 3, 3, 4, 4][..],
             ),
+            // Nothing is shown for a <source>, so it leads nowhere either.
+            (
+                "<h1>A</h1>\n<source srcset='a'>\n<h2>B</h2>\n",
+                &[0, 0, 1][..],
+            ),
         ] {
             let doc = PositionedDocument::parse(source, options);
             assert_eq!(doc.document, Document::parse_with_options(source, options));
