@@ -70,6 +70,30 @@ impl State {
         row["name"].as_str().map(|_| id.clone())
     }
 
+    /// Why `resolve_output` found nothing, and what to send instead.
+    pub(super) fn output_refusal(&self, selector: Option<&str>) -> Value {
+        let names: Vec<_> = self
+            .outputs
+            .as_object()
+            .into_iter()
+            .flat_map(|rows| rows.values())
+            .filter_map(|row| row["name"].as_str())
+            .map(|name| json!(name).to_string())
+            .collect();
+        match selector {
+            Some(selector) if !names.is_empty() => json!({
+                "error_code":"OUTPUT_NOT_READY",
+                "message":format!("There is no output {}", json!(selector)),
+                "hint":format!("Use {}, or leave output out for the default", names.join(" or ")),
+            }),
+            _ => json!({
+                "error_code":"OUTPUT_NOT_READY",
+                "message":"No output is known yet",
+                "hint":"Send the same command again in a moment",
+            }),
+        }
+    }
+
     pub(super) fn page_order(&self, output_name: &str, edge: &str) -> Vec<String> {
         let pages: Vec<_> = self
             .store

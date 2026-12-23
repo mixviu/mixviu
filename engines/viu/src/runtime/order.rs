@@ -6,7 +6,7 @@ fn request(shared: &State, args: &Value) -> Result<settings::ApplyRequest, Value
     let snapshot = shared
         .settings_snapshot
         .as_ref()
-        .ok_or_else(|| json!({"error_code":"SETTINGS_NOT_READY"}))?;
+        .ok_or_else(|| json!({"error_code":"SETTINGS_NOT_READY","message":"The settings have not arrived yet","hint":"Send the same command again in a moment"}))?;
     let expected_revision = match args.get("expected_revision") {
         Some(value) => serde_json::from_value(value.clone()).map_err(|_| json!({"error_code":"INVALID_ARGUMENT","message":"expected_revision must be a settings revision"}))?,
         None => snapshot.revision,
@@ -40,7 +40,7 @@ pub(super) fn transaction(
     let snapshot = shared
         .settings_snapshot
         .as_ref()
-        .ok_or_else(|| json!({"error_code":"SETTINGS_NOT_READY"}))?;
+        .ok_or_else(|| json!({"error_code":"SETTINGS_NOT_READY","message":"The settings have not arrived yet","hint":"Send the same command again in a moment"}))?;
     let expected_revision = revision
         .map(|v| serde_json::from_value(v.clone()))
         .transpose()
