@@ -55,11 +55,15 @@ fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
         .find(|row| row["app_id"] == "headless-agent-confinement")
         .unwrap()
         .clone();
+    // Name the output: the window may open on either, and only on output0 does
+    // the pointer keep its second zone when it moves there.
     let mut place = target(&confined_row);
-    place
-        .as_object_mut()
-        .unwrap()
-        .extend(json!({"x":100,"y":100}).as_object().unwrap().clone());
+    place.as_object_mut().unwrap().extend(
+        json!({"output":"headless-0","x":100,"y":100})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
     bus.call(SERVICE, "comp.window.place", place);
     let windows = bus.call(SERVICE, "comp.windows.list", json!({}));
     confined_row = windows["windows"]
