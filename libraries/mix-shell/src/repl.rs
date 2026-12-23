@@ -1171,10 +1171,11 @@ pub fn run_repl() -> i32 {
                                 job_table.add(cmd_str, child);
                             }
                             Err(e) => {
-                                eprintln!("{}: {}", pipeline.segments[0].program, e);
+                                let why = exec::launch_error(&pipeline, &e);
+                                eprintln!("{why}");
                                 if let Some(report) = report.as_mut() {
                                     report.status = Some(127);
-                                    report.fail(format!("{}: {}", pipeline.segments[0].program, e));
+                                    report.fail(why);
                                 }
                                 eval.set_global("status", Value::Number(127.0));
                             }

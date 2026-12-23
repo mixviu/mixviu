@@ -1549,12 +1549,7 @@ fn run_command_line(
                             0
                         }
                         Err(e) => {
-                            let prog = pipeline
-                                .segments
-                                .first()
-                                .map(|s| s.program.as_str())
-                                .unwrap_or("command");
-                            eprintln!("mix: {}: {}", prog, e);
+                            eprintln!("mix: {}", exec::launch_error(&pipeline, &e));
                             127
                         }
                     };
