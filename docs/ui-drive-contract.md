@@ -102,7 +102,12 @@ A `files.ui.*` input that ends the file requester gets rc 0 with
 Inputs queued behind it get rc 0 with `closed: true` and no `outcome`.
 An input whose effect reaches the engine after a caller cancel gets the same
 closure reply without an `outcome`. An input still waiting when the window is
-retired without an effect in flight can receive `CHOOSER_CLOSED`.
+retired without an effect in flight can receive `CHOOSER_CLOSED`. One still
+queued behind it then gets `OWNER_CLOSED`.
+
+`files.view.*`, `files.ui.*` and `files.window*` take a JSON object, or no
+arguments when one window is open. Anything else, such as a bare id, is
+refused with `INVALID_ARGUMENT` and does not reach a window.
 
 ## Roles
 
