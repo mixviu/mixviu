@@ -881,14 +881,19 @@ fn run_stats_subcommand(sub_args: &[String]) -> i32 {
 /// results, which is the correct behaviour: there IS no session.
 /// `mix agent ...`: run agentd's CLI script with this same binary and
 /// return its exit code.
-pub(crate) fn run_agent_cli(args: &[String]) -> i32 {
+fn run_agent_cli(args: &[String]) -> i32 {
     run_component_cli("agent", "agentd", "agent_cli.mix", args)
 }
 
 /// `mix peers ...`: run peersd's CLI script with this same binary and
 /// return its exit code.
-pub(crate) fn run_peers_cli(args: &[String]) -> i32 {
+fn run_peers_cli(args: &[String]) -> i32 {
     run_component_cli("peers", "peersd", "peers_cli.mix", args)
+}
+
+/// `mix remote ...`: noded's command line, likewise.
+fn run_remote_cli(args: &[String]) -> i32 {
+    run_component_cli("remote", "noded", "remote_cli.mix", args)
 }
 
 /// The signer belongs to the containing shell engine, not this library.
@@ -898,24 +903,52 @@ pub(crate) fn run_mesh_cli(args: &[String]) -> i32 {
         eprintln!("mix mesh: the signer requires the mix shell engine; invoke mix mesh");
         return 2;
     }
+    run_this_mix("mesh", args)
+}
+
+/// Run `mix NAME ARGS` with this same binary and return its exit code.
+fn run_this_mix(name: &str, args: &[String]) -> i32 {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(error) => {
-            eprintln!("mix mesh: cannot find this mix binary: {error}");
+            eprintln!("mix {name}: cannot find this mix binary: {error}");
             return 1;
         }
     };
     match std::process::Command::new(exe)
-        .arg("mesh")
+        .arg(name)
         .args(args)
         .status()
     {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
-            eprintln!("mix mesh: {error}");
+            eprintln!("mix {name}: {error}");
             1
         }
     }
+}
+
+/// Subcommands with their own exit code, so `meta::dispatch` cannot serve
+/// them. The command line and the prompt each dispatch these themselves.
+pub(crate) const RESERVED_COMMANDS: &[&str] = &[
+    "stats", "lint", "edit", "agent", "peers", "remote", "mesh", "try", "install",
+];
+
+/// What the prompt runs for a reserved subcommand. `stats` is not here: it
+/// needs the live collector. `mesh`, `try` and `install` belong to the command
+/// line, so they run in a child.
+pub(crate) fn reserved_cli(name: &str) -> Option<fn(&[String]) -> i32> {
+    Some(match name {
+        "lint" => |args| lint::run_lint(args, VERSION),
+        "edit" => edit::run_edit,
+        "agent" => run_agent_cli,
+        "peers" => run_peers_cli,
+        "remote" => run_remote_cli,
+        "mesh" => run_mesh_cli,
+        "try" => |args| run_this_mix("try", args),
+        "install" => |args| run_this_mix("install", args),
+        _ => return None,
+    })
 }
 
 /// Run `<prefix>/lib/<component>/<script>` with this same binary, passing
@@ -1516,12 +1549,7 @@ fn run_command_line(
                             0
                         }
                         Err(e) => {
-                            let prog = pipeline
-                                .segments
-                                .first()
-                                .map(|s| s.program.as_str())
-                                .unwrap_or("command");
-                            eprintln!("mix: {}: {}", prog, e);
+                            eprintln!("mix: {}", exec::launch_error(&pipeline, &e));
                             127
                         }
                     };
@@ -2522,18 +2550,7 @@ pub fn main() -> process::ExitCode {
         let reserved = |s: &str| {
             // `mesh` is dispatched by the containing mix engine before this
             // parser; it must never be interpreted as a script-version query.
-            matches!(
-                s,
-                "stats"
-                    | "lint"
-                    | "edit"
-                    | "agent"
-                    | "peers"
-                    | "remote"
-                    | "mesh"
-                    | "try"
-                    | "install"
-            ) || META_CLI_COMMANDS.contains(&s)
+            RESERVED_COMMANDS.contains(&s) || META_CLI_COMMANDS.contains(&s)
         };
         match script_meta::script_version_request(&args, &reserved) {
             script_meta::Answer::Print(line) => {
@@ -2960,7 +2977,7 @@ fn real_main() -> i32 {
                 return run_peers_cli(&sub_args);
             }
             "remote" => {
-                return run_component_cli("remote", "noded", "remote_cli.mix", &args[i + 1..]);
+                return run_remote_cli(&args[i + 1..]);
             }
             "edit" => {
                 // `mix edit` owns its exit code (0 edited / 1 absent /
@@ -3012,6 +3029,22 @@ fn real_main() -> i32 {
 
     // If we get here with no script, start REPL
     repl::run_repl()
+}
+
+#[cfg(test)]
+mod reserved_command_tests {
+    use super::{RESERVED_COMMANDS, reserved_cli};
+
+    /// `edit`, then `remote`, `lint`, `try` and `install`, each worked on the
+    /// command line and not at the prompt. That the prompt uses this table is
+    /// tested in `engines/mix/tests/edit_repl.rs`.
+    #[test]
+    fn every_reserved_command_has_something_for_the_prompt_to_run() {
+        // The prompt gives `stats` its own arm.
+        for name in RESERVED_COMMANDS.iter().filter(|name| **name != "stats") {
+            assert!(reserved_cli(name).is_some(), "mix {name} at the prompt");
+        }
+    }
 }
 
 #[cfg(test)]

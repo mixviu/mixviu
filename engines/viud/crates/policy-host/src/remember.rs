@@ -2,12 +2,42 @@
 //! Existing session memory; also saved when user placement flags change.
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::{Value, json};
-use smithay::wayland::seat::WaylandFocus;
 use world::state::Loop;
 use world::window::interface::record::window::LoopWindow;
 
-pub fn snapshot(lp: &Loop) -> Result<(), String> {
-    store(capture(lp))
+/// True if the places were written, false if the old ones were kept.
+pub fn snapshot(lp: &Loop) -> Result<bool, String> {
+    let now = capture(lp);
+    if wipes(&now, &read()) {
+        return Ok(false);
+    }
+    store(now).map(|()| true)
+}
+
+/// At shutdown. The apps stop before viud, so the unit that holds them asks for a
+/// snapshot as it stops. A second one now would find their windows gone. If a window
+/// from outside that unit were still open, it alone would replace all their places.
+pub fn at_shutdown(lp: &Loop) -> Result<(), String> {
+    if just_saved(lp.inner.comp.places_saved.map(|at| at.elapsed())) {
+        model::info!("window places: saved as the apps stopped");
+    } else if snapshot(lp)? {
+        model::info!("window places: saved at shutdown; the apps did not ask for it first");
+    } else {
+        model::info!("window places: no window to remember; kept the places saved before");
+    }
+    Ok(())
+}
+
+/// With no window open there is nothing new to save, and the places from before are
+/// still wanted: the apps may have gone first. `comp.windows.forget` clears them.
+fn wipes(now: &Value, saved: &Value) -> bool {
+    let empty = |places: &Value| places.as_object().is_none_or(|apps| apps.is_empty());
+    empty(now) && !empty(saved)
+}
+
+/// Longer than the apps and then viud may take to stop (10 s each).
+fn just_saved(age: Option<std::time::Duration>) -> bool {
+    age.is_some_and(|age| age < std::time::Duration::from_secs(30))
 }
 
 pub fn capture(lp: &Loop) -> Value {
@@ -19,18 +49,16 @@ pub fn capture(lp: &Loop) -> Value {
             .into_iter()
             .filter_map(|u| lp.inner.comp.registry.id_for_uuid(u))
             .collect::<Vec<_>>(),
-        |w| {
-            w.wl_surface()
-                .is_some_and(|s| crate::input::agent_seat_offered(lp, &s))
-        },
     )
 }
 
+/// Every ordinary window with an application name, whoever may drive it. The agent
+/// seat is offered per application, so it says nothing about who opened a window.
+/// Titles are left out: nothing reads them back, and one can hold a path or a command.
 pub fn capture_windows(
     comp: &world::comp::CompState,
     spaces: Vec<&protocols::space::state::SpaceState>,
     order: &[surfaces::SurfaceId],
-    is_agent: impl Fn(&smithay::desktop::Window) -> bool,
 ) -> Value {
     let registry = &comp.registry;
     let mut records: Vec<_> = registry.windows().collect();
@@ -53,9 +81,6 @@ pub fn capture_windows(
         else {
             continue;
         };
-        if is_agent(&window) {
-            continue;
-        }
         let app_id = config::app_id::canonical(app_id);
         if !apps.contains_key(&app_id) && apps.len() >= 64 {
             continue;
@@ -84,11 +109,7 @@ pub fn capture_windows(
             .map(str::to_owned)
             .or_else(|| saved.as_ref().map(|g| g.output.clone()))
             .or_else(|| {
-                space
-                    .state
-                    .outputs_for_element(&window)
-                    .first()
-                    .map(|o| o.name())
+                world::comp::geometry::window_output(&space.state, &window).map(|o| o.name())
             });
         let geometry = saved.map_or_else(
             || json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}),
@@ -103,15 +124,30 @@ pub fn capture_windows(
                 world::comp::Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
             }
         };
-        rows.push(json!({"keep_above":record.keep_above(),"all_workspaces":record.all_workspaces(),"app_id":app_id,"title":record.title(),"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
+        rows.push(json!({"keep_above":record.keep_above(),"all_workspaces":record.all_workspaces(),"app_id":app_id,"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
     }
     Value::Object(apps)
 }
 
 pub fn read() -> Value {
-    model::environment::preference::base::read_field("remembered_windows")
+    let mut saved = model::environment::preference::base::read_field("remembered_windows")
         .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
+        .unwrap_or_else(|| json!({}));
+    drop_titles(&mut saved);
+    saved
+}
+
+/// Places saved by an older viud still hold window titles.
+fn drop_titles(saved: &mut Value) {
+    let apps = saved
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|apps| apps.values_mut());
+    for row in apps.filter_map(Value::as_array_mut).flatten() {
+        if let Some(row) = row.as_object_mut() {
+            row.remove("title");
+        }
+    }
 }
 
 pub fn store(value: Value) -> Result<(), String> {
@@ -119,4 +155,33 @@ pub fn store(value: Value) -> Result<(), String> {
         "remembered_windows".into(),
         value,
     )]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{drop_titles, just_saved, wipes};
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[test]
+    fn only_a_fresh_snapshot_replaces_the_one_at_shutdown() {
+        assert!(just_saved(Some(Duration::from_secs(20))));
+        assert!(!just_saved(Some(Duration::from_secs(30))));
+        assert!(!just_saved(None));
+    }
+
+    #[test]
+    fn titles_saved_by_an_older_viud_are_not_served() {
+        let mut saved = json!({"mix.term": [{"title": "~/private", "workspace": 2}]});
+        drop_titles(&mut saved);
+        assert_eq!(saved, json!({"mix.term": [{"workspace": 2}]}));
+    }
+
+    #[test]
+    fn an_empty_desktop_does_not_wipe_saved_places() {
+        let saved = json!({"mix.term": [{"workspace": 2}]});
+        assert!(wipes(&json!({}), &saved));
+        assert!(!wipes(&saved, &saved));
+        assert!(!wipes(&json!({}), &json!({})));
+    }
 }

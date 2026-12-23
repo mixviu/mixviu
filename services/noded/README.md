@@ -300,7 +300,7 @@ mode is `off`.
 A recipient can publish names or descriptors through `noded.commands.set`.
 Descriptors accept `kind: "query" | "private" | "intent"` and an optional
 `selector: "id"` for `execute`. Bare and undeclared commands are intents.
-Directed remote events require an intent allow. A topic publish already
+Directed remote events use the same policy as intents. A topic publish already
 permitted by the gate still uses the receiving broker's subscription records
 for delivery.
 
@@ -320,6 +320,38 @@ Standing allows use the `noded.remote.allow` array in the root-owned config.
 They require one named account, the default agent scope and an operator note.
 `noded.remote.never_free` adds exact commands to the broker's floor.
 `noded.remote.peers` maps node names to `query` or `none`.
+
+Use `noded.remote.trusted` for standing operator access from an exact node
+and resolved account. Trusted entries are set in the receiving broker's
+startup config and apply to non-query calls, including directed events,
+when no named allow matches.
+
+```mix
+noded: {
+  remote: {
+    trusted: [
+      {node: "alpha", account: "operator", agent: "allow", sensitive: true,
+       transport: "ws-d2", note: "Example operator access"}
+    ]
+  }
+}
+```
+
+The broker accepts up to 32 entries, one per node and account pair.
+`agent` defaults to `deny` (unclassified callers only). Use `allow` for
+either marker or `require` for registered agents only. `sensitive` defaults
+to false. `transport` is `tls` or `ws-d2`. When omitted, the broker
+requires a single configured transport for the node. `note` is optional
+and can be up to 512 bytes.
+
+The peer policy, work budgets and broker command floor still apply. A
+trusted recipient must advertise Bus principal v2 through
+`principal_versions` at registration or in `noded.commands.set`. In enforce
+mode, an otherwise matching call to a v1 recipient receives a migration
+hint. A trusted match records a `trusted` decision in operator history in
+both observe and enforce modes. Local operators can see the entries in
+`noded.remote.status` and counts by decision in
+`noded.info` under `meta.remote_decision_totals`.
 
 Run the production canary as `mix --serve /opt/mix/lib/noded/bus_probe.mix
 --name probe` against the node's verified Unix broker. Its queries describe
@@ -365,6 +397,9 @@ exits 0 when all listed nodes share a build in observe, both counters
 are zero and all directed links advertise. Check the reported build
 against the 2c gold and the inventory against the fleet before the first flip.
 Readiness and pre-flip fail if the link flags or either counter are missing.
+For an enforce node, readiness reports probe query failures in
+`probe_query_errors`. It checks `probe.whoami` and `probe.count` from an
+eligible peer and identifies handlers refused as intents.
 
 `mix tools/bus_ring.mix NODES.json RECEIPTS [OBSERVE_RECEIPTS]` runs each
 ordered cross-node pair. Each input record names a mesh node, the originating
@@ -372,13 +407,22 @@ operator `account` and absolute local Bus `history` file in addition to
 the shared inventory fields. The SSH
 login must be root or the broker user so the ring can read the counters over
 the local Unix socket. A node with
-`role: "none"` is checked as a refused origin. Supply the observe receipts to
-compare p99 latency, a `second_host` on the same node for the second-account
-case, and `health_checks` with local service, command and optional args for
+`role: "none"` must be refused in enforce. In observe, its probe must reach
+the target and leave a would-refuse request in the target's inbound mesh
+history after the cursor. The ring requires both `peer` and `caller.node`
+to name the source and accepts the probe verb or the projected `unknown`
+command.
+Supply the observe receipts to compare p99 latency. For the second-account
+check (T8), set either `second_host` to a different login on the same node
+or `second_uid` to the string `"nobody"`. With `second_uid`, the main login
+must be uid 0 and the ring runs the probe as `nobody` via `runuser`. For one
+enforce pair per source, the ring verifies the account differs from the main
+login and checks that the broker refuses `probe.poke` while the main
+account's grant is live.
+Supply `health_checks` with local service, command and optional args for
 the post-run monitor. Each pair writes its own JSON receipt. The summary
 records failures, the two broker counters before and after, and checks
 exercised, including the post-run monitor. In enforce, the canary must see
 the origin broker's account even when the local request supplied a different
-account header. Observe deliveries remain anonymous and excluded origins
-must still be refused.
+account header. Observe deliveries remain anonymous.
 

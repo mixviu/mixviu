@@ -70,6 +70,7 @@ impl Monitor {
                 if let Ok(Value::Array(objects)) = serde_json::from_slice(&self.frame) {
                     for object in objects {
                         if let Some((key, value)) = self.change(&object, facilities, &mut overflow)
+                            && !super::keeps_new(changes.get(&key), &value)
                         {
                             changes.insert(key, value);
                         }
@@ -220,6 +221,25 @@ mod tests {
             json!({"facility":"sink","kind":"remove","index":5})
         );
         assert!(m.push(br#"[{"id":5,"info":null}]"#, &f).0.is_empty());
+    }
+    #[test]
+    fn a_new_object_that_changes_at_once_is_still_new() {
+        let mut m = Monitor::default();
+        let f = vec!["sink".into()];
+        let kinds = |m: &mut Monitor, objects: Value| -> Vec<Value> {
+            let (changes, overflow) = m.push(objects.to_string().as_bytes(), &f);
+            assert!(!overflow);
+            changes
+                .into_iter()
+                .map(|(_, v)| v["kind"].clone())
+                .collect()
+        };
+        let gone = json!({"id":5,"info":null});
+        assert_eq!(kinds(&mut m, json!([node(0.4), node(0.5)])), ["new"]);
+        assert_eq!(kinds(&mut m, json!([node(0.6)])), ["change"]);
+        // PipeWire gives a freed id to the next object.
+        assert_eq!(kinds(&mut m, json!([gone, node(0.4), node(0.5)])), ["new"]);
+        assert_eq!(kinds(&mut m, json!([node(0.6), gone])), ["remove"]);
     }
     #[test]
     fn overflow_resynchronises_and_filters_churn() {

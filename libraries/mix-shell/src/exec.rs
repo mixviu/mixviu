@@ -615,6 +615,20 @@ pub fn refuse_bash_keywords_in(
         }
         let head = head_word(piece);
         if let Some((kw, equivalent)) = BASH_KEYWORDS.iter().find(|(k, _)| *k == head) {
+            // A Mix-only statement head favours the parse error. A bash block
+            // word anywhere in the list keeps the hint for rewriting the block.
+            if let Some(source) = source
+                && items.iter().any(|(_, piece)| has_mix_statement_head(piece))
+                && !items.iter().any(|(_, piece)| {
+                    matches!(
+                        piece.split_whitespace().next(),
+                        Some("fi" | "done" | "esac" | "do")
+                    )
+                })
+                && let Err(error) = crate::shell::probe_parse_mix_result(source)
+            {
+                return Err(error.to_string());
+            }
             return Err(format!(
                 "{}`{kw}` is bash, not Mix — {equivalent}. The whole command list was refused; \
                  write the Mix form instead.",
@@ -623,6 +637,31 @@ pub fn refuse_bash_keywords_in(
         }
     }
     Ok(())
+}
+
+fn has_mix_statement_head(piece: &str) -> bool {
+    let (name_and_tail, function) = if let Some(rest) = piece.strip_prefix('$') {
+        (rest, false)
+    } else if let Some(rest) = piece.strip_prefix("fn")
+        && rest.starts_with(char::is_whitespace)
+    {
+        (rest.trim_start(), true)
+    } else {
+        return false;
+    };
+    if !name_and_tail.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_') {
+        return false;
+    }
+    let tail = name_and_tail
+        .trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+        .trim_start();
+    if function {
+        tail.starts_with('(')
+    } else {
+        // A plain `=` only: not `==`, `=~` or `=>`.
+        tail.strip_prefix('=')
+            .is_some_and(|rest| !rest.starts_with(['=', '~', '>']))
+    }
 }
 
 /// `line N: `piece` — ` for a piece of a multi-line `source`, so a refusal
@@ -794,12 +833,7 @@ pub fn execute_command_list_with_policy(
                 0
             }
             Err(e) => {
-                let prog = pipeline
-                    .segments
-                    .first()
-                    .map(|s| s.program.as_str())
-                    .unwrap_or("command");
-                eprintln!("mix: {}: {}", prog, e);
+                eprintln!("mix: {}", launch_error(&pipeline, &e));
                 executed += 1;
                 let msg = format!("{e}");
                 if msg.contains("No such file") || msg.contains("os error 2") {
@@ -1959,6 +1993,43 @@ pub enum PipelineResult {
     Background(Child),
 }
 
+/// Why a pipeline did not start, and which of its programs it was. Travels inside
+/// the `io::Error`, so [`launch_error`] can name the right one.
+#[derive(Debug)]
+struct StageError {
+    program: String,
+    source: io::Error,
+}
+
+impl std::fmt::Display for StageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.source.fmt(f)
+    }
+}
+
+impl std::error::Error for StageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+fn at_stage(segment: &PipeSegment, source: io::Error) -> io::Error {
+    let program = segment.program.clone();
+    io::Error::new(source.kind(), StageError { program, source })
+}
+
+/// `PROGRAM: why` for a pipeline that did not start. An error that belongs to no
+/// one program names the first.
+pub fn launch_error(pipeline: &Pipeline, error: &io::Error) -> String {
+    let program = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<StageError>())
+        .map(|stage| stage.program.as_str())
+        .or_else(|| pipeline.segments.first().map(|s| s.program.as_str()))
+        .unwrap_or("command");
+    format!("{program}: {error}")
+}
+
 /// Execute a pipeline.
 /// Build a `Command` for a segment's program, self-resolving the `mix`
 /// command to THIS executable. A mix-login-shell node runs ssh commands via
@@ -2014,10 +2085,12 @@ pub fn execute_pipeline_with_policy(
     // fails (bad redirect path, missing binary), the already-spawned
     // upstream children must not be dropped un-waited — in a long-lived
     // REPL/login shell each dropped `Child` is a zombie forever.
+    let mut stage = 0;
     let spawned = (|| -> io::Result<()> {
         let mut prev_stdout: Option<Stdio> = None;
 
         for (i, seg) in pipeline.segments.iter().enumerate() {
+            stage = i;
             let is_last = i == n - 1;
             let expanded = expand_args_globs(&seg.args, &seg.quoted);
             let mut cmd = command_for(&seg.program);
@@ -2065,7 +2138,7 @@ pub fn execute_pipeline_with_policy(
             let _ = child.kill();
             let _ = child.wait();
         }
-        return Err(e);
+        return Err(at_stage(&pipeline.segments[stage], e));
     }
 
     if pipeline.background {
@@ -2095,9 +2168,11 @@ fn execute_managed(
     let mut children = Vec::new();
     let mut commands = Vec::new();
     let mut pgid = 0;
+    let mut current = 0;
     let spawned = (|| -> io::Result<()> {
         let mut previous = None;
         for (i, seg) in pipeline.segments.iter().enumerate() {
+            current = i;
             let args = expand_args_globs(&seg.args, &seg.quoted);
             commands.push(
                 std::iter::once(seg.program.as_str())
@@ -2147,7 +2222,8 @@ fn execute_managed(
             }
         }
         Ok(())
-    })();
+    })()
+    .map_err(|e| at_stage(&pipeline.segments[current], e));
     if children.is_empty() {
         return Err(spawned
             .err()
@@ -2176,11 +2252,11 @@ fn execute_managed(
             }
         }
     };
-    for stage in stages {
+    for (seg, stage) in pipeline.segments.iter().zip(stages) {
         if let Err(e) = stage.release(controller, id) {
             drop(lease); // reclaim the terminal before bounded abort cleanup
             controller.abort_launch(id);
-            return Err(e);
+            return Err(at_stage(seg, e));
         }
     }
     controller.finish(id, pipeline.background, return_on_stop, lease)
@@ -2328,7 +2404,7 @@ fn apply_output_redirects(cmd: &mut Command, redirects: &[Redirect]) -> io::Resu
 }
 
 #[cfg(test)]
-mod foreign_assignment_tests {
+mod refusal_tests {
     use super::*;
 
     #[test]
@@ -2364,6 +2440,80 @@ mod foreign_assignment_tests {
         let items = split_command_list("let i = 0").unwrap();
         let err = refuse_bash_keywords_in(Some("let i = 0"), &items).unwrap_err();
         assert!(err.starts_with("`let i = 0` is not Mix"), "{err}");
+    }
+
+    fn command_refusal(source: &str) -> String {
+        let crate::shell::InputKind::ExternalCommand(command) =
+            crate::shell::classify_input(source, &Default::default())
+        else {
+            panic!("expected shell dispatch for {source:?}");
+        };
+        let items = split_command_list(&command).unwrap();
+        refuse_bash_keywords_in(Some(&command), &items).unwrap_err()
+    }
+
+    #[test]
+    fn a_reserved_function_name_is_reported_before_a_valid_if() {
+        let source = "fn step($a) print(\"s\");return 1 end\n\
+                      $c = step(1)\n\
+                      if $c != 0 then print(\"c\") end";
+        assert_eq!(
+            command_refusal(source),
+            "Parse error at line 1:4: `step` is a reserved word; choose another name"
+        );
+    }
+
+    #[test]
+    fn bash_lists_keep_their_keyword_refusal() {
+        for (source, head_and_hint) in [
+            (
+                "if [ -f x ]; then echo y; fi",
+                "`if` is bash, not Mix — write `if EXPR then … end`",
+            ),
+            (
+                "for i in a b; do echo $i; done",
+                "`for` is bash, not Mix — write `for $i = 1 to N … end`",
+            ),
+            (
+                "X=1 if [ -f x ]; then echo y; fi",
+                "`if` is bash, not Mix — write `if EXPR then … end`",
+            ),
+        ] {
+            assert_eq!(
+                command_refusal(source),
+                format!(
+                    "{head_and_hint}. The whole command list was refused; write the Mix form instead."
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_mix_assignment_with_a_bash_if_keeps_the_bash_hint() {
+        assert_eq!(
+            command_refusal("$x = 1\nif [ -f x ]; then echo y; fi"),
+            "line 2: `if` is bash, not Mix — write `if EXPR then … end`. \
+             The whole command list was refused; write the Mix form instead."
+        );
+    }
+
+    #[test]
+    fn a_comparison_is_not_a_mix_statement() {
+        for head in ["$x =~ y", "$x == y", "$x => y"] {
+            assert!(!has_mix_statement_head(head), "{head}");
+        }
+        for head in ["$x = y", "$x=y", "fn f($a)"] {
+            assert!(has_mix_statement_head(head), "{head}");
+        }
+    }
+
+    #[test]
+    fn a_mix_assignment_with_a_bash_for_keeps_the_bash_hint() {
+        assert_eq!(
+            command_refusal("$x = 1\nfor i in a b; do echo $i; done"),
+            "line 2: `for` is bash, not Mix — write `for $i = 1 to N … end`. \
+             The whole command list was refused; write the Mix form instead."
+        );
     }
 }
 

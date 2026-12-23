@@ -1002,51 +1002,6 @@ pub fn run_repl() -> i32 {
                                             println!("Usage: mix diagnose on|off");
                                         }
                                     },
-                                    // `mix edit` owns an exit code, so like
-                                    // the one-shot CLI it cannot ride
-                                    // `meta::dispatch` (which returns
-                                    // nothing and would report the name as
-                                    // an unknown meta-command). The whole
-                                    // point of the subcommand is a one-line
-                                    // edit FROM A PROMPT, and Mix is the
-                                    // login shell here — so the REPL is the
-                                    // prompt it has to work at. The rc lands
-                                    // in `$status` like any other command.
-                                    Some("edit") => {
-                                        let owned: Vec<String> = meta_args[1..]
-                                            .iter()
-                                            .map(|s| (*s).to_string())
-                                            .collect();
-                                        let rc = crate::edit::run_edit(&owned);
-                                        eval.set_global("status", Value::Number(f64::from(rc)));
-                                    }
-                                    // `mix agent` at the prompt: the same
-                                    // CLI and exit code as from a shell.
-                                    Some("agent") => {
-                                        let owned: Vec<String> = meta_args[1..]
-                                            .iter()
-                                            .map(|s| (*s).to_string())
-                                            .collect();
-                                        let rc = crate::run_agent_cli(&owned);
-                                        eval.set_global("status", Value::Number(f64::from(rc)));
-                                    }
-                                    // `mix peers` at the prompt, likewise.
-                                    Some("peers") => {
-                                        let owned: Vec<String> = meta_args[1..]
-                                            .iter()
-                                            .map(|s| (*s).to_string())
-                                            .collect();
-                                        let rc = crate::run_peers_cli(&owned);
-                                        eval.set_global("status", Value::Number(f64::from(rc)));
-                                    }
-                                    Some("mesh") => {
-                                        let owned: Vec<String> = meta_args[1..]
-                                            .iter()
-                                            .map(|s| (*s).to_string())
-                                            .collect();
-                                        let rc = crate::run_mesh_cli(&owned);
-                                        eval.set_global("status", Value::Number(f64::from(rc)));
-                                    }
                                     Some("stats") => match eval.stats_mut() {
                                         Some(mut stats) => {
                                             let _ = stats_io::cmd_stats_dispatch(
@@ -1059,8 +1014,19 @@ pub fn run_repl() -> i32 {
                                                 stats_io::cmd_stats_dispatch(&meta_args[1..], None);
                                         }
                                     },
-                                    _ => {
-                                        if let Some(exec_path) =
+                                    name => {
+                                        // These own an exit code, so like the
+                                        // one-shot CLI they cannot ride
+                                        // `meta::dispatch`. The rc lands in
+                                        // `$status` like any other command.
+                                        if let Some(run) = name.and_then(crate::reserved_cli) {
+                                            let owned: Vec<String> = meta_args[1..]
+                                                .iter()
+                                                .map(|s| (*s).to_string())
+                                                .collect();
+                                            let rc = run(&owned);
+                                            eval.set_global("status", Value::Number(f64::from(rc)));
+                                        } else if let Some(exec_path) =
                                             meta::dispatch(&meta_args, &eval, VERSION)
                                         {
                                             // Save stats and history before exec'ing into new binary
@@ -1124,17 +1090,9 @@ pub fn run_repl() -> i32 {
                                 // plumbed `mix ./script.mix | …` is not a
                                 // meta name and keeps plain command
                                 // tracking.
-                                let is_meta_name = matches!(
-                                    sub,
-                                    "stats"
-                                        | "lint"
-                                        | "edit"
-                                        | "agent"
-                                        | "peers"
-                                        | "mesh"
-                                        | "--version"
-                                        | "-V"
-                                ) || crate::META_CLI_COMMANDS.contains(&sub);
+                                let is_meta_name = crate::RESERVED_COMMANDS.contains(&sub)
+                                    || crate::META_CLI_COMMANDS.contains(&sub)
+                                    || matches!(sub, "--version" | "-V");
                                 if is_meta_name {
                                     plumbed_meta_recorded = true;
                                     if let Some(mut s) = eval.stats_mut() {
@@ -1213,10 +1171,11 @@ pub fn run_repl() -> i32 {
                                 job_table.add(cmd_str, child);
                             }
                             Err(e) => {
-                                eprintln!("{}: {}", pipeline.segments[0].program, e);
+                                let why = exec::launch_error(&pipeline, &e);
+                                eprintln!("{why}");
                                 if let Some(report) = report.as_mut() {
                                     report.status = Some(127);
-                                    report.fail(format!("{}: {}", pipeline.segments[0].program, e));
+                                    report.fail(why);
                                 }
                                 eval.set_global("status", Value::Number(127.0));
                             }

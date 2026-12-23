@@ -63,6 +63,37 @@ try
       end
     end
   end
+  -- A harness that cannot list its tests is named, with or without a good one.
+  $bin = $root .. "/broken"
+  $good = $bin .. "/deps/paths-aa"
+  $bad = $bin .. "/build/paths/bb/out/paths-bb"
+  $marker = "env_tests::staged_install_resolves_installed_defaults: test"
+  mkdir(dirname($bad), {parents: true})
+  write_file($bad, "#!" .. $mix .. "\nexit(3)\n")
+  chmod($bad, 0o755)
+  $probe = $root .. "/probe.mix"
+  write_file($probe, "\$h = require(" .. json_encode(dirname(script_path()) .. "/harnesses.mix") .. ")\nprint(\"FOUND \" .. $h.prebuilt_harness(" ..
+    join(map([$bin, "ci-paths-tests", "paths", "paths-*"], fn($v) = json_encode($v)), ", ") .. ", [" .. json_encode($marker) .. "]))\n")
+  $r = run_argv([$mix, $probe])
+  assert(not $r.ok and contains($r.stderr, "need one prebuilt ci-paths-tests") and contains($r.stderr, $bad), $r.stdout .. $r.stderr)
+  fixture($good, [$marker], "123")
+  -- One that names the test and then hangs, and one cut off before the name.
+  $hangs = $bin .. "/deps/paths-cc"
+  write_file($hangs, "#!" .. $mix .. "\nprint(" .. json_encode($marker) .. ")\nsleep(30)\n")
+  $long = $bin .. "/deps/paths-dd"
+  write_file($long, "#!" .. $mix .. "\nfor \$i in range(1, 400)\n  print(repeat(\"x\", 65536))\nend\nprint(" .. json_encode($marker) .. ")\n")
+  chmod($hangs, 0o755)
+  chmod($long, 0o755)
+  $r = run_argv([$mix, $probe])
+  assert($r.ok and contains($r.stdout, "FOUND " .. $good) and contains($r.stdout, "passed over"), $r.stdout .. $r.stderr)
+  for $path in [$bad, $hangs, $long]
+    assert(contains($r.stdout, $path), $path .. " must be named: " .. $r.stdout)
+  end
+  -- Under its own name there is nothing to pass over to.
+  write_file($bin .. "/ci-paths-tests", read_file($bad))
+  chmod($bin .. "/ci-paths-tests", 0o755)
+  $r = run_argv([$mix, $probe])
+  assert(not $r.ok and contains($r.stderr, "/ci-paths-tests: could not list its tests"), $r.stdout .. $r.stderr)
 finally
   remove_dir($root)
 end
