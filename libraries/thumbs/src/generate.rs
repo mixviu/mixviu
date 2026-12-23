@@ -84,7 +84,7 @@ struct Slot(Arc<AtomicUsize>);
 impl Slot {
     fn take(probes: &Arc<AtomicUsize>) -> Option<Slot> {
         probes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < MAX_PROBES).then_some(n + 1)
             })
             .ok()

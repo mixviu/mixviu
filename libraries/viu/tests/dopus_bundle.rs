@@ -217,6 +217,11 @@ fn file_job_refusals_and_completion_use_the_dopus_bus_contract() {
         }
         assert_eq!(queued.rc, 0, "{:?}", queued.body);
         assert_eq!(call("dopus.execute", copy).body["error_code"], "BUSY");
+        let selected = call(
+            "dopus.select",
+            json!({"names":["selected.txt"],"pane":"left"}),
+        );
+        assert_eq!(selected.rc, 0, "{:?}", selected.body);
         let id = &queued.body["result"]["job"];
         let sources: Vec<_> = (0..9).map(|i| format!("/source/{i}")).collect();
         let items: Vec<_> = sources
@@ -679,6 +684,117 @@ end
         assert_eq!(state["theme_mode"], expected["mode"]);
         assert_eq!(state["theme_scheme"], expected["scheme"]);
     }
+}
+
+#[test]
+fn headless_dopus_select_uses_the_live_pane_listing() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let left = fixture.path().join("left");
+    let right = fixture.path().join("right");
+    std::fs::create_dir(&left).unwrap();
+    std::fs::create_dir(&right).unwrap();
+    let photo = right.join("harbour.jpg");
+    let hidden = right.join(".hidden");
+    let raw = right.join(OsStr::from_bytes(b"raw\xff.txt"));
+    for path in [&photo, &hidden, &raw] {
+        std::fs::write(path, "fixture").unwrap();
+    }
+    std::fs::write(
+        fixture.path().join("config.conf.mix"),
+        json!({"schema_version":2,"left":{"path":left,"previews":false},"right":{"path":right,"previews":false}})
+            .to_string(),
+    )
+    .unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
+    let bundle = viu::launch::load(
+        &root,
+        &[
+            "--headless".into(),
+            "--profile".into(),
+            fixture.path().to_string_lossy().into_owned(),
+        ],
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::new(8, Arc::new(move || tx.send(()).unwrap()), None);
+    runtime.load(bundle.program).unwrap();
+    done(&runtime, &rx);
+    let mut call = |command: &str, args| {
+        runtime.event(command.into(), args).unwrap();
+        done(&runtime, &rx).reply.unwrap()
+    };
+    assert_eq!(call("dopus.ping", json!({})).body["headless"], true);
+    let selected = call(
+        "dopus.select",
+        json!({"pane":"right","names":["harbour.jpg"]}),
+    );
+    assert_eq!(selected.rc, 0, "{:?}", selected.body);
+    assert_eq!(
+        selected.body,
+        json!({"pane":1,"count":1,"selected":[photo]})
+    );
+    let before = call("dopus.state", json!({})).body;
+    assert_eq!(before["panes"][0]["active"], true);
+    assert_eq!(before["panes"][1]["selected"], json!(photo));
+
+    let refused = call(
+        "dopus.select",
+        json!({"pane":1,"names":["raw�.txt","missing.jpg"],"extend":true}),
+    );
+    assert_eq!(refused.rc, 10);
+    assert_eq!(refused.body["error_code"], "NOT_FOUND");
+    assert!(
+        refused.body["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing.jpg")
+    );
+    assert_eq!(refused.body["hint"]["command"], "dopus.state");
+    assert_eq!(call("dopus.state", json!({})).body, before);
+    for (args, field) in [
+        (json!({}), "names"),
+        (json!({"names":["harbour.jpg"],"glob":"*"}), "glob"),
+        (json!({"names":[1]}), "names"),
+        (json!({"glob":"a".repeat(257)}), "glob"),
+        (json!({"glob":"*","pane":true}), "pane"),
+        (json!({"glob":"*","extend":null}), "extend"),
+        (json!({"glob":"*","id":12}), "id"),
+    ] {
+        let invalid = call("dopus.select", args);
+        assert_eq!(invalid.body["error_code"], "INVALID_ARGUMENT");
+        assert!(invalid.body["message"].as_str().unwrap().contains(field));
+    }
+
+    let args = json!({"pane":1,"glob":".hid*"});
+    let refused = call("dopus.select", args.clone());
+    assert_eq!(refused.body["error_code"], "NOT_FOUND");
+    assert!(
+        refused.body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Hidden files are off")
+    );
+    assert_eq!(call("dopus.state", json!({})).body, before);
+    let hint = &refused.body["hint"];
+    let toggled = call(hint["command"].as_str().unwrap(), hint["body"].clone());
+    assert_eq!(toggled.rc, 0, "{:?}", toggled.body);
+    let selected = call("dopus.select", args);
+    assert_eq!(selected.body["selected"], json!([hidden]));
+    let state = call("dopus.state", json!({})).body;
+    assert_eq!(state["panes"][0]["active"], true);
+    assert_eq!(state["panes"][0]["show_hidden"], false);
+    assert_eq!(state["panes"][1]["show_hidden"], true);
+    assert_eq!(state["panes"][1]["selected_paths"], json!([hidden]));
+
+    let opened = call("dopus.execute", json!({"id":"file.new-folder"}));
+    assert_eq!(opened.rc, 0, "{:?}", opened.body);
+    let selected = call("dopus.select", json!({"pane":1,"names":["raw�.txt"]}));
+    assert_eq!(selected.rc, 0, "{:?}", selected.body);
+    let token = selected.body["selected"][0].as_str().unwrap();
+    assert_eq!(viu::file_data::decode_path(token).unwrap(), raw);
+    assert_eq!(call("dopus.dialog", json!({"answer":"cancel"})).rc, 0);
 }
 
 #[test]

@@ -546,10 +546,8 @@ fn slideshow_next_skips_failed_entries_and_keeps_source_document() {
     let rx = app.request("backdrop.set", doc);
     assert_eq!(app.wait(rx).0, 0);
     let saved = std::fs::read(app.directory.path().join("backdrop.mx")).unwrap();
-    let rx = app.request("backdrop.next", json!({}));
-    let (rc, body) = app.wait(rx);
-    assert_eq!(rc, 10);
-    assert_eq!(body["error_code"], "IMAGE");
+    // One `next` skips the broken slide and lands on the next good one
+    // (personal-wallpapers: skip a bad slide and advance, never stall on it).
     let rx = app.request("backdrop.next", json!({}));
     let (rc, body) = app.wait(rx);
     assert_eq!(rc, 0, "{body}");

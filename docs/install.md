@@ -65,6 +65,11 @@ Choose `--profile desktop` to install server plus the desktop and Mix apps.
 Installation puts unit templates under `share/mixviu/units`; it does not
 enable services or start a session. Review and configure the templates before
 enabling them. Their `@{prefix}` placeholders need your chosen prefix.
+Beside the units, `<service>.sysusers.conf` declares a service's account and
+`<service>.tmpfiles.conf` its directories. `share/layout/host.tmpfiles.conf`
+declares the directories of the per-host services, `noded` included. Replace
+the `@{...}` placeholders in these files too. Create the accounts first, then
+the directories, then start the units.
 On first start with an empty scene directory, the shipped desktop scene
 service installs and enables the factory scenes, including the top bar and
 launcher. Existing scene profiles keep their layout.
@@ -78,7 +83,8 @@ install has indexd and you omit the flag, confirm the change at the prompt
 or pass `--yes` for a non-interactive upgrade. See the
 [indexd setup](../services/indexd/README.md) before enabling the service.
 
-Re-run the command to upgrade. Versions remain in `<prefix>.versions`, and
+Re-run the command to upgrade. The profile is kept unless you pass
+`--profile`. Versions remain in `<prefix>.versions`, and
 the prefix link switches after verification and extraction succeed. Keep
 your configuration and data outside these immutable version directories.
 `--version latest` follows GitHub's latest non-pre-release; use an explicit
@@ -209,9 +215,15 @@ sudo ./mixit install --id 246 --version 1.0.0-preview.2 upgrade
 ```
 
 Substitute the published version you want. With a local release set, replace
-`--version` with `--release-dir /path/to/assets --trust-file /path/to/allowed_signers`.
-The signed manifest identifies the local version. `--yes` skips the prompt.
-`--force` allows an equal or older release.
+`--version` with `--release-dir /path/to/assets --trust-file /path/to/trust/allowed_signers`.
+Create and upgrade both require `revoked_signers` beside the trust file.
+Use `--revoked-file /path/to/trust/local-revocations` to select another list
+outside the release directory. When GitHub is reachable, mixit also checks
+the current published list. Either list can revoke a signer. Offline, mixit
+prints a notice and uses the trust-side list alone.
+
+The signed manifest identifies the local upgrade version. `--yes` skips the
+prompt. `--force` allows an equal or older release.
 
 The dry run verifies the release and lists the units and session restart.
 The upgrade checks that guest packages are present, then restarts the existing

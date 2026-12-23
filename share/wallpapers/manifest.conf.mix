@@ -1,60 +1,24 @@
--- Pinned wallpapers, published as the GitHub release below (asset name = path
--- with / as --). The bundle step downloads them and refuses any byte that does
--- not match. Credits beside them in */CREDITS.md.
+-- The bundle verifies the size and SHA-256 of each release asset.
 {
-  "schema": 1,
-  "release": {
-    "tag": "assets-wallpapers-2026-10-14",
-    "base_url": "https://github.com/mixviu/mixviu/releases/download/assets-wallpapers-2026-10-14"
-  },
+  "schema": 2,
   "files": [
     {
-      "path": "photos/etang-de-thau.jpg",
-      "bytes": 1470760,
-      "sha256": "c285675e7a2337a3ed7d27b426dbd5466458eba82e55cdfca1056c963915467a",
-      "licence": "CC-BY-4.0",
-      "author": "Christian Ferrer",
-      "source": "https://commons.wikimedia.org/wiki/File:Étang_de_Thau_and_Sète.jpg"
-    },
-    {
-      "path": "photos/ijen-banyuwangi.jpg",
-      "bytes": 1007118,
-      "sha256": "43118bcf7f19584a2b396478c8a5e16878c00873861c7c51af99818b7f87c6c1",
-      "licence": "CC-BY-SA-4.0",
-      "author": "Gardian Novel",
-      "source": "https://commons.wikimedia.org/wiki/File:Ijen_Banyuwangi.jpg"
-    },
-    {
-      "path": "photos/nepal-chola-lake.jpg",
-      "bytes": 2797605,
-      "sha256": "c3ae66371ac48b9fe568187b2aa3623ca11b8e2b5523a20cd7d055f7c9d4e33a",
-      "licence": "CC-BY-4.0",
-      "author": "Vyacheslav Argenberg",
-      "source": "https://commons.wikimedia.org/wiki/File:Mountains_in_snow,_Mountain_lake,_Chola_Valley,_Nepal,_Himalayas.jpg"
-    },
-    {
-      "path": "photos/nunivak-dunes.jpg",
-      "bytes": 1337475,
-      "sha256": "3fed44639d705a9c1d6e4b2178854c4f984d0fd33105d8367dc70b47dded5716",
+      "path": "mixart/welcome-ailien.avif",
+      "url": "https://github.com/mixviu/mixart/releases/download/welcome-ailien-alpha2-2026-12-22/welcome-ailien.avif",
+      "bytes": 104383,
+      "sha256": "594a9dbadc4ef39603076615013d7d0367ab573c008d99aa2f08a04ef4d72553",
       "licence": "CC0-1.0",
-      "author": "Babelball (own work)",
-      "source": "https://commons.wikimedia.org/wiki/File:Sand_Dunes_on_the_Northern_Coast_of_Nunivak_Island.jpg"
+      "author": "MixViu contributors (mixart)",
+      "source": "https://github.com/mixviu/mixart/tree/main/wallpapers/welcome-ailien"
     },
     {
-      "path": "photos/yosemite-mirror-lake.jpg",
-      "bytes": 3935344,
-      "sha256": "0032c4e7e907c0cb9d84c0462528b4686065db654d91cffc0cecd1760dfed036",
-      "licence": "CC-BY-SA-4.0",
-      "author": "Dietmar Rabich",
-      "source": "https://commons.wikimedia.org/wiki/File:Yosemite_National_Park_(CA,_USA),_Yosemite_Valley,_Mirror_Lake_--_2022_--_2814.jpg"
-    },
-    {
-      "path": "photos/zanskar-shila-tsarap.jpg",
-      "bytes": 4661329,
-      "sha256": "041db9a9fb893a348a51942db9dfa8aa9097d47283da225e64e51d68b1a17e05",
-      "licence": "CC-BY-SA-4.0",
-      "author": "Timothy A. Gonsalves",
-      "source": "https://commons.wikimedia.org/wiki/File:Shila_Tsarap_Mountains_Zanskar_Oct22_A7C_04113.jpg"
+      "path": "mixart/welcome-ailien.webm",
+      "url": "https://github.com/mixviu/mixart/releases/download/welcome-ailien-alpha2-2026-12-22/welcome-ailien.webm",
+      "bytes": 412530,
+      "sha256": "65447cf84516973804521e5d881d4787255a6f44383b71c751748983be7916d3",
+      "licence": "CC0-1.0",
+      "author": "MixViu contributors (mixart)",
+      "source": "https://github.com/mixviu/mixart/tree/main/wallpapers/welcome-ailien"
     }
   ]
 }

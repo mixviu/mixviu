@@ -86,7 +86,7 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif $id=="file.open" then
     if $a.paths==nil then $s=$chooser.request($s,"open",$t,$a,$who,$call);$kind="chooser"
     else for $path in $a.paths $s=$ced_core.operation($s,"open",{path:$path}) end end
-  elif $id=="file.exit" then $s.exit_after_save=true;$s=$ced_session.save_session($ced_session.session_changed($s))
+  elif $id=="file.exit" then $s=$ced_core.begin_exit($s)
   elif $id=="file.save_all" then
     for $tab in $s.tabs
       if $s.mail[$tab.document]!=nil then $out=$ced_mail.mail_action($s,"file.save",{},$tab.document);$s=$out.state

@@ -3,7 +3,7 @@
 -- Current reader ownership and a process-wide two-job download/decode budget.
 $preview_owner=nil;$preview_epoch=0;$preview_serial=0;$preview_entries={};$preview_jobs={}
 fn preview_eligible($p)
-  return not $p.undecodable and $p.blobId!=nil and $p.blobId!="" and $p.size<=16777216 and contains(["image/png","image/jpeg","image/gif","image/webp"],lower(trim($p.type ?? "")))
+  return not $p.undecodable and $p.blobId!=nil and $p.blobId!="" and $p.size<=16777216 and contains(["image/png","image/jpeg","image/gif","image/webp","image/avif"],lower(trim($p.type ?? "")))
 end
 fn previews_sync()
   global $preview_owner,$preview_epoch,$preview_entries,$preview_serial,$preview_jobs

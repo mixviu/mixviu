@@ -30,11 +30,12 @@ tokio.workspace = true
 serde.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
-getrandom = { version = "0.4", features = ["sys_rng"] }
-rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "getrandom"] }
+# getrandom supplies the OS RNG for mail-auth's RSA signing calls.
+# RSA 0.10 wipes decoded private keys on drop with its required zeroize dependency.
+rsa = { version = "0.10.0", default-features = false, features = ["encoding", "getrandom", "pkcs1v15"] }
 base64.workspace = true
+zeroize.workspace = true
 bus = { workspace = true, features = ["native"], optional = true }
 
 [dev-dependencies]
 x509-parser.workspace = true
-rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }

@@ -281,7 +281,7 @@ fn payload(
         .get("urgency")
         .and_then(|v| v.downcast_ref::<u8>().ok())
         .unwrap_or(1);
-    let actions: Vec<_> = actions.chunks_exact(2).take(4).map(|pair| json!({"id":pair[0],"label":if pair[1].is_empty() { &pair[0] } else { &pair[1] }})).collect();
+    let actions: Vec<_> = actions.as_chunks::<2>().0.iter().take(4).map(|pair| json!({"id":pair[0],"label":if pair[1].is_empty() { &pair[0] } else { &pair[1] }})).collect();
     let mut value = json!({"app":if app.is_empty() { owner } else { app }, "source":"dbus", "summary":summary, "body":body, "actions":actions, "urgency":match urgency { 0 => "low", 2 => "critical", _ => "normal" }});
     if timeout > 0 {
         value["timeout_ms"] = json!(timeout.min(86_400_000));

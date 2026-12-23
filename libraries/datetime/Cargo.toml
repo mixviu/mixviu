@@ -19,3 +19,6 @@ component = "datetime"
 kind = "lib"
 layer = "core"
 contract = "public"
+
+# Keep this crate's existing lint levels.
+[lints]

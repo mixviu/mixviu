@@ -582,7 +582,7 @@ impl Host {
             if !self.commands.contains(&r.command) {
                 if let Some(handler) = self.unknown_handler.clone() {
                     if !self.ready {
-                        let _ = r.reply.send((10, json!({"error_code":"NOT_READY"})));
+                        let _ = r.reply.send((10, not_ready(&self.error)));
                         return;
                     }
                     // Preserve authored admission policy without running any
@@ -755,7 +755,7 @@ impl Host {
                 }
             },
             _ if !self.ready => {
-                let _ = r.reply.send((10, json!({"error_code":"NOT_READY"})));
+                let _ = r.reply.send((10, not_ready(&self.error)));
             }
             command if command.starts_with("viu.ui.") => {
                 let result = if self.input_reply.is_some() {
@@ -1333,7 +1333,11 @@ impl Host {
             }
             if let Some(error) = done.error.as_ref() {
                 eprintln!("viu callback {}: {error}", done.sequence);
-                self.error = error.clone();
+                // A refusal only repeats why the behaviour stopped: keep the
+                // first error for the window and for `NOT_READY`.
+                if !done.refused || self.error.is_empty() {
+                    self.error = error.clone();
+                }
             } else if done.model.is_some() || done.model_patch.is_some() {
                 self.error.clear();
             }
@@ -1622,8 +1626,8 @@ impl Host {
             if !self.error.is_empty()
                 && let Some(token) = self.deferred.remove(&done.sequence)
             {
-                self.calls
-                    .finish(&token, 10, json!({"error":self.error}), false);
+                let error = done.error.as_ref().unwrap_or(&self.error);
+                self.calls.finish(&token, 10, json!({"error":error}), false);
             }
 
             if let Some(reply) = self.pending.remove(&done.sequence) {
@@ -1648,7 +1652,10 @@ impl Host {
                     continue;
                 }
                 let answer = if !self.error.is_empty() {
-                    (10, json!({"error":self.error}))
+                    (
+                        10,
+                        json!({"error":done.error.as_ref().unwrap_or(&self.error)}),
+                    )
                 } else if let Some(r) = done.reply {
                     (r.rc, r.body)
                 } else {
@@ -2869,6 +2876,8 @@ pub(crate) struct ProviderWindow {
     host: Host,
     requests: std::collections::VecDeque<Request>,
     pub closed: bool,
+    /// A close was accepted; the window goes once its app has answered.
+    pub closing: bool,
     fullscreen: Option<bool>,
     pending_session: Option<Value>,
     /// Requests are held until the app is ready, but never past this point.
@@ -2893,6 +2902,7 @@ impl ProviderWindow {
             host,
             requests: std::collections::VecDeque::new(),
             closed: false,
+            closing: false,
             fullscreen: None,
             pending_session: None,
             hold_until: Instant::now() + PROVIDER_READY_HOLD,
@@ -2911,6 +2921,7 @@ impl ProviderWindow {
         if self.requests.len() >= 32 {
             let _ = request.reply.send((10, json!({"error_code":"BUSY"})));
         } else {
+            self.closing |= request.command == "viewer.close";
             self.requests.push_back(request);
         }
     }
@@ -4004,8 +4015,68 @@ fn contexts_wake(
     })
 }
 
+/// The refusal before the first model. Once the behaviour has failed, say why:
+/// the caller cannot see the window or the journal.
+fn not_ready(error: &str) -> Value {
+    if error.is_empty() {
+        json!({"error_code":"NOT_READY"})
+    } else {
+        json!({"error_code":"NOT_READY","message":crate::runtime::brief(error)})
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn not_ready_names_the_failure_once_there_is_one() {
+        assert_eq!(
+            super::not_ready(""),
+            serde_json::json!({"error_code":"NOT_READY"})
+        );
+        assert_eq!(
+            super::not_ready("core.mix:13: cannot access field language on nil"),
+            serde_json::json!({"error_code":"NOT_READY","message":"core.mix:13: cannot access field language on nil"})
+        );
+        let long = super::not_ready(&"é".repeat(5000));
+        let message = long["message"].as_str().unwrap();
+        assert_eq!(message.chars().count(), 1001);
+        assert!(message.ends_with('…'));
+    }
+
+    #[test]
+    fn a_refused_callback_does_not_replace_the_first_error() {
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let mut bundle = super::Bundle::load(&app, &[]).unwrap();
+        bundle.program.source = "raise(\"LAB\",\"first cause\")".into();
+        let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+        let ctx = egui::Context::default();
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while host.error.is_empty() {
+            assert!(std::time::Instant::now() < limit, "the load never failed");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            host.pump(&ctx);
+        }
+        let first = host.error.clone();
+        assert!(first.contains("first cause"), "{first}");
+        assert!(!first.contains("behaviour_unavailable"), "{first}");
+        for _ in 0..2 {
+            host.dispatch(
+                "bump".into(),
+                serde_json::json!({}),
+                Default::default(),
+                None,
+            );
+            assert!(!host.inflight.is_empty(), "the event was not queued");
+            while !host.inflight.is_empty() {
+                assert!(std::time::Instant::now() < limit, "no refusal arrived");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                host.pump(&ctx);
+            }
+            assert_eq!(host.error, first);
+        }
+        assert_eq!(super::not_ready(&host.error)["message"], first.as_str());
+    }
+
     #[test]
     fn client_frame_gives_the_scene_the_full_viewport_width() {
         let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");

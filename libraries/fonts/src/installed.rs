@@ -215,6 +215,29 @@ fn directories() -> Vec<PathBuf> {
     roots
 }
 
+/// Largest font file the scan or admission will read. Real fonts, even large
+/// CJK collections, sit well under this; anything bigger is skipped.
+const MAX_FONT_BYTES: u64 = 256 << 20;
+
+/// Reads a font only if `path` (after symlinks) is a regular file within
+/// `MAX_FONT_BYTES`, so a link to a FIFO or device never blocks the worker
+/// and a huge file is never read whole. The read is capped as well, in case
+/// the file grows between the check and the read.
+fn read_font(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_FONT_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_FONT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_FONT_BYTES).then_some(bytes)
+}
+
 fn files(root: &Path, result: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -228,6 +251,10 @@ fn files(root: &Path, result: &mut Vec<PathBuf>) {
             files(&entry.path(), result);
         } else if kind.is_file() || kind.is_symlink() {
             let path = entry.path();
+            // A symlink counts only when its target is a regular file.
+            if kind.is_symlink() && !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+                continue;
+            }
             if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
                 ["ttf", "otf", "ttc", "otc"]
                     .iter()
@@ -255,7 +282,7 @@ fn scan(roots: &[PathBuf]) -> fontdb::Database {
         files(root, &mut paths);
         paths.sort();
         for path in paths {
-            let Ok(bytes) = std::fs::read(&path) else {
+            let Some(bytes) = read_font(&path) else {
                 continue;
             };
             let mut parsed = fontdb::Database::new();
@@ -300,7 +327,7 @@ fn resolve(db: &fontdb::Database, request: &Request, mut log: impl FnMut(String)
                 && let fontdb::Source::File(path) = &face.source
             {
                 let data = bytes.get(path).cloned().or_else(|| {
-                    let data = Arc::new(std::fs::read(path).ok()?);
+                    let data = Arc::new(read_font(path)?);
                     bytes.insert(path.clone(), data.clone());
                     Some(data)
                 });
@@ -537,6 +564,29 @@ mod tests {
         let result = resolve(&db, &request, |line| lines.push(line));
         assert!(matches!(result.primaries[0], Primary::Embedded(_)));
         assert_eq!(lines.len(), 1);
+    }
+
+    #[test]
+    fn scan_keeps_only_symlinks_to_regular_files() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("fonts-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let fonts = root.join("fonts");
+        std::fs::create_dir_all(&fonts).unwrap();
+        let real = root.join("real.ttf");
+        std::fs::write(&real, crate::EMBEDDED[1].bytes).unwrap();
+        let socket = root.join("sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        symlink(&real, fonts.join("good.ttf")).unwrap();
+        symlink(&socket, fonts.join("socket.ttf")).unwrap();
+        symlink(&root, fonts.join("dir.ttf")).unwrap();
+        symlink(root.join("missing"), fonts.join("dangling.ttf")).unwrap();
+        let mut found = Vec::new();
+        files(&fonts, &mut found);
+        assert_eq!(found, vec![fonts.join("good.ttf")]);
+        assert!(read_font(&socket).is_none());
+        assert_eq!(scan(&[fonts]).len(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

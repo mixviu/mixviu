@@ -268,7 +268,7 @@ impl Document {
     pub fn open(path: &Path) -> Result<Self, String> {
         use std::io::{BufReader, Seek};
         use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path)
@@ -276,15 +276,18 @@ impl Document {
         if !file.metadata().map_err(|e| e.to_string())?.is_file() {
             return Err("image input must be a regular file".into());
         }
-        let probe = file.try_clone().map_err(|e| e.to_string())?;
-        let (w, h) = image::ImageReader::new(BufReader::new(probe))
+        let mut file = BufReader::new(file);
+        if let Some(rgba) = crate::raster_decode::read_avif(&mut file, path, MAX_PIXELS)? {
+            return Self::new(rgba);
+        }
+        let (w, h) = image::ImageReader::new(&mut file)
             .with_guessed_format()
             .map_err(|e| e.to_string())?
             .into_dimensions()
             .map_err(|e| e.to_string())?;
         check_size(w, h)?;
         file.rewind().map_err(|e| e.to_string())?;
-        let mut reader = image::ImageReader::new(BufReader::new(file))
+        let mut reader = image::ImageReader::new(file)
             .with_guessed_format()
             .map_err(|e| e.to_string())?;
         let mut limits = image::Limits::default();

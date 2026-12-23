@@ -19,9 +19,9 @@ These options also work with `idle_timeout` and `http_stream`.
 HTTP transport failures add `os_errno` when the underlying OS error supplies
 one. `failed_url` names the current attempted hop on every explicit-path failure
 and is absent on success or when `max_redirects` is omitted.
-Existing `error` text is retained. `http_get_file` and `http_put_file` keep
-redirects disabled and do not accept `max_redirects`; they add `os_errno`
-where available.
+Existing `error` text is retained. `http_get_file` accepts `max_redirects` but
+returns redirects when it is omitted; `http_put_file` keeps redirects disabled
+and does not accept it. Both add `os_errno` where available.
 
 Explicit traversal rejects redirect schemes other than HTTP/HTTPS with
 `HTTP_PROTOCOL`. Failure maps set `final_url` to the current hop, include

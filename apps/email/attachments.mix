@@ -4,7 +4,7 @@
 $protocol=require("protocol.mix");$arguments=require("arguments.mix");$ids=require("identity.mix")
 fn extension($mime)
   $mime=lower(trim(split($mime ?? "",";")[0]))
-  $extensions={"application/pdf":"pdf","image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/webp":"webp","image/svg+xml":"svg","text/plain":"txt","text/html":"html","text/markdown":"md","text/csv":"csv","text/calendar":"ics","text/vcard":"vcf","text/x-vcard":"vcf","message/rfc822":"eml","application/zip":"zip","application/gzip":"gz","application/x-tar":"tar","application/json":"json","audio/mpeg":"mp3","audio/ogg":"ogg","video/mp4":"mp4","application/vnd.oasis.opendocument.text":"odt","application/vnd.oasis.opendocument.spreadsheet":"ods","application/vnd.openxmlformats-officedocument.wordprocessingml.document":"docx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"xlsx"}
+  $extensions={"application/pdf":"pdf","image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/webp":"webp","image/avif":"avif","image/svg+xml":"svg","text/plain":"txt","text/html":"html","text/markdown":"md","text/csv":"csv","text/calendar":"ics","text/vcard":"vcf","text/x-vcard":"vcf","message/rfc822":"eml","application/zip":"zip","application/gzip":"gz","application/x-tar":"tar","application/json":"json","audio/mpeg":"mp3","audio/ogg":"ogg","video/mp4":"mp4","application/vnd.oasis.opendocument.text":"odt","application/vnd.oasis.opendocument.spreadsheet":"ods","application/vnd.openxmlformats-officedocument.wordprocessingml.document":"docx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"xlsx"}
   return $extensions[$mime] ?? "bin"
 end
 fn cap($value,$bytes)

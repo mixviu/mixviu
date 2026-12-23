@@ -577,7 +577,7 @@ struct SubmitSlot;
 impl SubmitSlot {
     fn take() -> Option<Self> {
         SUBMITTING
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
                 |held| (held < SUBMIT_SLOTS).then_some(held + 1),

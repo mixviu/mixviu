@@ -63,7 +63,7 @@ fn record(app: &str, hostname: &str, trace: String) -> Value {
 fn next_sequence(now: i64) -> i64 {
     static LAST: AtomicI64 = AtomicI64::new(0);
     let previous = LAST
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
             Some(now.max(last + 1))
         })
         .expect("sequence update always supplies a value");

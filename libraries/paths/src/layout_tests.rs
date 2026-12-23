@@ -366,9 +366,19 @@ fn an_empty_rel_names_the_root_without_a_trailing_slash() {
 fn a_cargo_build_tree_is_not_an_install() {
     let temp = std::env::temp_dir().join(format!("mix-paths-cargo-{}", std::process::id()));
     let profile = temp.join("target/debug");
+    let new_profile = temp.join("target/release");
+    let unit = new_profile.join("build/paths/0123");
     std::fs::create_dir_all(profile.join(".fingerprint")).unwrap();
     std::fs::create_dir_all(profile.join("deps")).unwrap();
-    for exe in [profile.join("term"), profile.join("deps/term-0123")] {
+    std::fs::create_dir_all(unit.join("out")).unwrap();
+    std::fs::create_dir_all(unit.join("fingerprint")).unwrap();
+    std::fs::write(new_profile.join(".cargo-lock"), "").unwrap();
+    for exe in [
+        profile.join("term"),
+        profile.join("deps/term-0123"),
+        new_profile.join("term"),
+        unit.join("out/paths-0123"),
+    ] {
         assert_eq!(
             prefix_from_exe(&exe).unwrap(),
             Path::new(DEFAULT_PREFIX),
@@ -380,7 +390,7 @@ fn a_cargo_build_tree_is_not_an_install() {
     let env = Environment {
         uid: 1000,
         home: Some("/home/user".into()),
-        exe: Some(profile.join("deps/term-0123")),
+        exe: Some(unit.join("out/paths-0123")),
         prefix: Some("/srv/moved tree".into()),
         ..Environment::default()
     };
