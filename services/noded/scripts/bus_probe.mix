@@ -2,7 +2,6 @@
 -- version: 1.0.0
 -- bus-metadata: 2
 -- Run with mix --serve bus_probe.mix --name probe
--- Run the production ring in observe until the next gold ships handler kinds.
 
 global $pokes, $notices, $solicited
 $pokes = 0
@@ -10,12 +9,14 @@ $notices = 0
 $solicited = 0
 subscribe("probe.solicited")
 
-on probe.whoami desc "Describe the verified caller metadata"
+on probe.whoami kind "query" desc "Describe the verified caller metadata"
   reply(0, $event.caller)
 end
 
-on probe.count desc "Read the canary counters"
-  reply(0, {pokes:$pokes, notices:$notices, solicited:$solicited})
+on probe.count kind "query" desc "Read the canary counters"
+  $counters = {pokes:$pokes, notices:$notices, solicited:$solicited}
+  if $event.caller != nil then $counters.kind = $event.caller.kind end
+  reply(0, $counters)
 end
 
 on probe.poke desc "Increment the canary counter"

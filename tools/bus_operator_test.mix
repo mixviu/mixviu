@@ -2,6 +2,13 @@
 $operator = require("../services/noded/scripts/operator_read.mix")
 $ring = require("bus_ring_lib.mix")
 $mix = realpath("/proc/self/exe")
+$healthy = {name:"alpha",probe_query_errors:[]}
+$failed = {name:"beta",probe_query_errors:["probe.count did not receive query attribution under enforce"]}
+$observe = {name:"gamma"}
+$ring.demand($operator.probe_queries_ready([$healthy, $observe]), "Healthy and observe rows satisfy the probe readiness check")
+for $nodes in [[$healthy, $failed], [$failed, $healthy]]
+  $ring.demand(not $operator.probe_queries_ready($nodes), "A probe error on any node blocks readiness")
+end
 $root = env("TMPDIR", "/tmp") .. "/example-operator-" .. uuid()
 mkdir($root, {parents:true})
 try
