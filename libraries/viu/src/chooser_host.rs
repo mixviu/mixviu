@@ -1215,7 +1215,10 @@ mod tests {
                 json!({"viewport":wrong}),
             )
             .unwrap();
-            assert_eq!((rc, &body["message"]), (10, &json!("The viewport must be text")));
+            assert_eq!(
+                (rc, &body["message"]),
+                (10, &json!("The viewport must be text"))
+            );
             assert!(body["hint"].as_str().unwrap().contains("view-1"));
         }
         assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-1");
