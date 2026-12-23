@@ -1154,8 +1154,8 @@ fn spawn_mesh_with_policies(
         .collect();
     // The fixture answers from the start, before the other broker dials it.
     let fixture_listener = fixture_index.map(|i| {
-        drop(reservations[i].take());
-        TcpListener::bind((ips[i], ports[i])).unwrap()
+        let held = reservations[i].take().unwrap();
+        held.listen(16).unwrap().into_std().unwrap()
     });
     for i in 0..2 {
         if fixture_index == Some(i) {
