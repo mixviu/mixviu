@@ -94,7 +94,8 @@ fn wire_refresh_list($id,$push_epoch=nil)
   return wire_start("email.list",$args,nil,$purpose)
 end
 -- File > Refresh and email.refresh. A disconnected account has nothing to ask, so
--- connect it again: that brings its folders, inbox, calendars and address books.
+-- connect it again: that brings its folders, calendars and address books, and the
+-- list on screen (purpose "reconnect"), or the inbox if there is none.
 fn wire_refresh($id)
   $entry=wire_entry($id)
   if $entry==nil then return wire_refuse("UNKNOWN_ACCOUNT",if ($id ?? "")=="" then "No account is selected" else "No account "..to_string($id) end) end
@@ -104,8 +105,10 @@ fn wire_refresh($id)
     return $out
   end
   if $wire_sessions[$id]==nil then
-    if any(keys($wire_pending),fn($k)=$wire_pending[$k].command=="email.account.connect" and $wire_pending[$k].account==$id) then return {rc:0,body:{}} end
-    return wire_start("email.account.connect",{id:$id},nil,"connect")
+    if any(keys($wire_pending),fn($k)=$wire_pending[$k].command=="email.account.connect" and $wire_pending[$k].account==$id and wire_current($wire_pending[$k])) then return {rc:0,body:{}} end
+    $out=wire_start("email.account.connect",{id:$id},nil,"reconnect")
+    if $out.rc==0 and $wire_views[$id].state=="failed" then return wire_refuse("SERVER",$wire_views[$id].error) end
+    return $out
   end
   $out=wire_refresh_boxes($id)
   if $id==$active then wire_refresh_list($id) end
@@ -183,7 +186,7 @@ fn push_start_catchup($epoch)
   if $out==nil or $out.rc!=0 then push_finished($epoch) end
 end
 fn wire_pump()
-  global $wire_waiting,$wire_running,$wire_pending
+  global $wire_waiting,$wire_running,$wire_pending,$wire_views
   while len(keys($wire_running))<4 and len($wire_waiting)>0
     $id=$wire_waiting[0];$job=$wire_pending[$id]
     if $job.purpose=="settings" and any(keys($wire_running),fn($id)=($wire_pending[$id] ?? {}).purpose=="settings") then return end
@@ -212,6 +215,7 @@ fn wire_pump()
       $wire_pending=delete($wire_pending,$id)
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
       wire_boxes_lost($job,"Mail worker unavailable")
+      if $job.command=="email.account.connect" then $wire_views[$job.account]={state:"failed",error:"Mail worker unavailable",has_password:true} end
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"SERVER",message:"Mail worker unavailable"}}) end
     end
   end
@@ -361,9 +365,12 @@ fn wire_apply_completed($d)
     if $answer.rc==0 and $job.account==$active then
       $session={account:$answer.session.account,accounts:map(keys($answer.session.raw.accounts),fn($k)=merge({id:$k},$answer.session.raw.accounts[$k]))}
       $boxes=$answer.body.mailboxes
-      $connected=true;$account=$entry.label.." · "..$entry.user;$status="";$box="";$rows=[]
+      $connected=true;$account=$entry.label.." · "..$entry.user;$status=""
+      $keep=$job.purpose=="reconnect" and any($boxes,fn($b)=$b.id==$box)
+      if not $keep then $box="";$rows=[] end
       $inbox=filter($boxes,fn($b)=$b.role=="inbox")
-      if len($inbox)>0 then wire_start("email.list",{mailbox:$inbox[0].id,limit:$mail_settings.page_size},nil,"list") end
+      if $keep then wire_refresh_list($job.account)
+      elif len($inbox)>0 then wire_start("email.list",{mailbox:$inbox[0].id,limit:$mail_settings.page_size},nil,"list") end
     end
     if $answer.rc==0 then
       wire_start("email.calendars",{account:$job.account},nil,"parents")
