@@ -2412,11 +2412,7 @@ fn the_hint_for_a_value_chain_names_the_right_test() {
     for (left, op, start) in [
         ("$x == 2", "&&", "write `if … then … end`; "),
         ("$x == 2", "||", "write `if not (…) then … end`; "),
-        (
-            "is_file(\"/nope\")",
-            "&&",
-            "write `if … then … end`; ",
-        ),
+        ("is_file(\"/nope\")", "&&", "write `if … then … end`; "),
         (
             "[ $x == 2 ]",
             "&&",
