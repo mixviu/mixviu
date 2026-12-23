@@ -301,10 +301,22 @@ end
 $mail_settings.source="settings";$box="work";$rows=[{key:"m"}];$wire_data.local=merge($data_kept,{box:"work",list_args:{mailbox:"work",query:"invoice"}})
 settings(merge($entries[0],{label:"Renamed"}))
 equal([$box,$wire_data.local.box,asked()],["work","work",[]],"a new name changes nothing on screen")
+$mailbox="Work";$selected="m";$mail_everything=true
 settings(merge($entries[0],{url:"https://other.test"}))
 equal([$box,$rows,$wire_data.local],["",[],nil],"another server starts afresh")
+equal([$mailbox,$selected,$mail_everything],["",nil,false],"with no folder named and nothing selected")
 $active="other";wire_refresh("local");$active="local";connected("email-wire-"..to_string($wire_sequence))
 equal(lists(),[["in",nil,nil]],"and its inbox opens")
+-- Moved and turned off at once: a list the old server still sends is not shown.
+$wire_pending={};$wire_waiting=[]
+wire_start("email.list",{mailbox:"in"},nil,"list");$late=$wire_list_targets.local;$wire_data.local.boxes_error="no answer"
+equal(wire_boxes_notice("local")!="",true,"an old folder list is mentioned")
+settings(merge($entries[0],{enabled:false}))
+equal(wire_boxes_notice("local"),"","but not once the account is turned off")
+settings(merge($entries[0],{url:"https://third.test"}))
+finish($late,[{id:"old"}])
+equal([$box,$rows,$wire_data.local],["",[],nil],"a late list from the old server is dropped")
+$entries[0].enabled=true
 equal(wire_refresh("gone").body.message,"No account gone","an unknown account is named")
 equal(wire_refresh("").body.message,"No account is selected","and so is having none")
 print("email refresh: start-up, mailbox change, search, sort, page, failure, deleted folder, catch-up and reconnect pass")
