@@ -764,7 +764,7 @@ fn bare_assignment(piece: &str) -> Option<String> {
         // Bash fills `$_` itself.
         || value != "$_" && value.strip_prefix('$').is_some_and(ident)
         // The command inside does not see Mix variables.
-        || value.starts_with("$(") && value.ends_with(')') && !value[2..].contains(['$', '('])
+        || value.starts_with("$(") && value.ends_with(')') && !value[2..].contains(['$', '(', '`', '\\'])
     {
         value.to_string()
     } else if value == "$?" {
@@ -2548,6 +2548,8 @@ mod refusal_tests {
             ("d=$(echo $x)", "$d = …"),
             ("d=$(a)$(b)", "$d = …"),
             ("d=$(a (b) c)", "$d = …"),
+            ("d=$(echo `x`)", "$d = …"),
+            ("d=$(echo a\\ b)", "$d = …"),
             ("r=$?", "$r = $rc"),
             ("d=\"~/src\"", "$d = '~/src'"),
             ("d=\"~\"", "$d = '~'"),

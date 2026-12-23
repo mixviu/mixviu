@@ -2751,12 +2751,25 @@ impl Parser {
                 .iter()
                 .take_while(|c| !matches!(c, ']' | '\n'))
                 .collect();
-            inside
-                .split_whitespace()
-                .skip(1)
-                .any(|word| matches!(word, "=" | "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge"))
+            // Every second piece between double quotes is code, not text.
+            inside.split('"').step_by(2).any(|code| {
+                code.split_whitespace().any(|word| {
+                    matches!(
+                        word,
+                        "=" | "-eq"
+                            | "-ne"
+                            | "-lt"
+                            | "-le"
+                            | "-gt"
+                            | "-ge"
+                            | "-nt"
+                            | "-ot"
+                            | "-ef"
+                    )
+                })
+            })
         };
-        at(open + 1) == ' ' && (option() || double() || compared())
+        at(open + 1).is_whitespace() && (option() || double() || compared())
     }
 
     fn parse_list_literal(&mut self) -> MixResult<Expr> {

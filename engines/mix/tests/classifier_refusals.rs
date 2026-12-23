@@ -119,6 +119,9 @@ fn a_bash_assignment_before_a_command_suggests_the_sigil() {
         err.contains("`zqx=5` is bash, not Mix — write `$zqx = 5`"),
         "{err}"
     );
+    let (code, out, err) = run(&["-c", "zqx=5; echo $zqx"]);
+    assert_eq!((code, out.as_str()), (1, ""), "stderr={err}");
+    assert!(err.contains("write `$zqx = 5`"), "{err}");
     let (code, _, err) = run(&["-c", "echo first\nzqx=world\necho $zqx"]);
     assert_eq!(code, 1, "stderr={err}");
     assert!(err.contains("line 2: `zqx=world`"), "{err}");
@@ -144,7 +147,7 @@ fn a_bash_assignment_before_a_command_suggests_the_sigil() {
             .and_then(|s| s.split('`').next());
         let program = format!("{}\nprint($zqx)", form.expect(&err));
         let (code, out, err) = run(&["-c", &program]);
-        assert_eq!((code, out.trim_end()), (0, expected), "{program}: {err}");
+        assert_eq!((code, out), (0, format!("{expected}\n")), "{program}: {err}");
     }
     // An environment prefix with a program stays a command.
     let (code, out, err) = run(&["-c", "ZQX=5 printenv ZQX; echo done"]);
@@ -172,6 +175,8 @@ fn bash_case_and_tests_name_the_mix_form_in_a_file_too() {
         ("if [ $x -eq 1 ] then print(1) end", "a bash test?"),
         ("if [ $x -ne 1 ] then print(1) end", "a bash test?"),
         ("if [ $x -lt 5 ] then print(1) end", "a bash test?"),
+        ("if [ a -nt b ] then print(1) end", "a bash test?"),
+        ("if [\t-n \"a\" ] then print(1) end", "a bash test?"),
     ] {
         std::fs::write(&path, source).unwrap();
         for args in [vec!["-c", source], vec![path.to_str().unwrap()]] {
@@ -191,6 +196,7 @@ fn bash_case_and_tests_name_the_mix_form_in_a_file_too() {
         "$x = [1 2]",
         "$x = [ -1 2 ]",
         "$x = [ 1 - 2 3 ]",
+        "$x = [ \"a = b\" 1 ]",
         "$x = [[ 1 2 ], [ 3, 4 ]]",
     ] {
         let (_, _, err) = run(&["-c", source]);
