@@ -77,7 +77,8 @@ if not $all_meta.ok then
   eprint("foreign_gate: cargo metadata --all-features failed\n" .. $all_meta.stderr)
   exit(2)
 end
-$craft = $admission.craft_packages(json_parse($all_meta.stdout).packages)
+$all_doc = json_parse($all_meta.stdout)
+$craft = $admission.craft_packages($all_doc.packages)
 
 -- Use the resolved graph, not the manifests: a manifest also lists optional
 -- build-dependencies that no enabled feature turns on (signal-hook's cc).
@@ -102,6 +103,14 @@ for each $node in $doc.resolve.nodes
         end
       end
     end
+  end
+end
+
+-- SVG text relies on rustybuzz's native buffer limits.
+$rustybuzz_ids = map(filter($all_doc.packages, fn($p) = $p.name == "rustybuzz"), fn($p) = $p.id)
+for each $node in $all_doc.resolve.nodes
+  if contains($rustybuzz_ids, $node.id) and contains($node.features, "wasm-shaper") then
+    push($fail, "rustybuzz wasm-shaper bypasses the native SVG text limits")
   end
 end
 

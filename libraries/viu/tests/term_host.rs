@@ -39,13 +39,7 @@ impl Drop for Owned {
 fn headless_term_default_and_override_attach_and_exit_after_last_tab_reply() {
     let broker = test_broker::Broker::start();
     let root = tempfile::tempdir().unwrap();
-    let bin = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_owned();
+    let bin = test_binaries::profile_dir(env!("CARGO_MANIFEST_DIR"));
     let prefix = root.path().join("prefix");
     std::fs::create_dir_all(prefix.join("bin")).unwrap();
     for name in ["mix", "mixd"] {
@@ -235,3 +229,6 @@ fn headless_term_default_and_override_attach_and_exit_after_last_tab_reply() {
         caller.client().close().await;
     });
 }
+#[path = "../../../tests/lib/binaries.rs"]
+#[allow(dead_code)] // This target uses the shared profile lookup.
+mod test_binaries;

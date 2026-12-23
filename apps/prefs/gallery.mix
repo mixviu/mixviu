@@ -2,15 +2,37 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
 $catalog=require("catalog.mix")
+$media=require("../../share/scenes/lib/wallpaper-media.mix")
+$files=require("wallpaper-files.mix")
 $colours=["#000000","#262626","#4d4d4d","#808080","#d9d9d9","#1e3a5f","#2f6f9f","#2e7d6b","#4f7d2e","#8a7a2a","#a0522d","#8b2e3c","#6a3d7c","#3d3a7c","gradient:#1e3a5f,#6a3d7c@180","gradient:#2e7d6b,#1e3a5f@180","gradient:#a0522d,#8b2e3c@180","gradient:#262626,#4d4d4d@180","gradient:#8a7a2a,#2e7d6b@180"]
 fn initial()
-  return {category:nil,system:path_join(env("MIX_PREFIX","/opt/mix"),"share/wallpapers"),scanned:nil,scanned_at:nil,images:[],truncated:false,scanning:nil,error:nil,serial:0}
+  return {category:nil,system:$media.system_folder(),personal:$media.personal_folder(),results:{},scanning:nil,serial:0,entered:false,adopt_pending:false,effect:nil}
 end
 fn value_of($s,$key)
   $default=$catalog.definition($s,$key).default
   if contains(keys($s.queue_changes ?? {}),$key) then return $s.queue_changes[$key] ?? $default end
   if contains(keys($s.inflight_changes ?? {}),$key) then return $s.inflight_changes[$key] ?? $default end
   return $s.values[$key] ?? $default
+end
+fn effective_values($s)
+  return merge($s.values,merge($s.inflight_changes,$s.queue_changes))
+end
+fn slideshow_source($s)
+  return value_of($s,"wallpaper.slideshow.source") ?? "folder"
+end
+fn adopt_request($s)
+  if not $files.needs_adopt($s.gallery.system,$s.values) then return nil end
+  $values={}
+  for $key in keys($s.values)
+    if starts_with($key,"wallpaper.") then $values[$key]=$s.values[$key] end
+  end
+  return {values:$values,incarnation:$s.incarnation,revision:$s.revision}
+end
+fn adopt_ready($s)
+  return not $s.busy and not $s.uncertain and not ($s.wallpaper_refresh ?? false) and len(keys($s.queue_changes))==0
+end
+fn outcome($effect,$completion)
+  return {token:$effect.token,op:$effect.op,rc:$completion.rc,result:$completion.body}
 end
 fn category($s)
   if $s.gallery.category!=nil then return $s.gallery.category end
@@ -20,14 +42,11 @@ fn category($s)
 end
 fn folder($s)
   $c=category($s)
-  return if $c.kind=="wallpapers" then $s.gallery.system elif $c.kind=="folder" then $c.folder else nil end
+  return if $c.kind=="wallpapers" then $s.gallery.system elif $c.kind=="personal" then $s.gallery.personal elif $c.kind=="folder" then $c.folder else nil end
 end
 fn images($s)
-  $images=if category($s).kind=="wallpapers" then value_of($s,"wallpaper.custom_images") ?? [] else [] end
-  if $s.gallery.scanned==folder($s) then
-    for $image in $s.gallery.images if not contains($images,$image) then push($images,$image) end end
-  end
-  return $images
+  $folder=folder($s)
+  return if $folder==nil then [] else ($s.gallery.results[$folder] ?? {}).images ?? [] end
 end
 fn output($s)
   $outputs=$s.live.outputs ?? []
@@ -39,18 +58,26 @@ fn shown_image($s)
     $own=value_of($s,"wallpaper.outputs."..output($s)..".image")
     if $own!=nil then return $own end
   end
-  return value_of($s,"wallpaper.image") ?? if value_of($s,"wallpaper.slideshow.enabled") then images($s)[0] else nil end
+  if value_of($s,"wallpaper.slideshow.enabled") then
+    if slideshow_source($s)=="items" then return (value_of($s,"wallpaper.slideshow.images") ?? [])[0] end
+    $folder=value_of($s,"wallpaper.slideshow.folder")
+    $scanned=if $folder==nil then [] else ($s.gallery.results[$folder] ?? {}).images ?? [] end
+    return $scanned[0]
+  end
+  return value_of($s,"wallpaper.image") ?? if value_of($s,"wallpaper.color")==nil then $media.welcome($s.gallery.system) else nil end
 end
 fn view($s)
-  return {category:category($s),folder:folder($s),output:output($s),recent:value_of($s,"wallpaper.folders.recent") ?? [],images:images($s),colours:concat(value_of($s,"wallpaper.custom_colors") ?? [],$colours),custom_images:value_of($s,"wallpaper.custom_images") ?? [],custom_colours:value_of($s,"wallpaper.custom_colors") ?? [],reading:$s.gallery.scanning!=nil,error:$s.gallery.error,truncated:$s.gallery.truncated}
+  $folder=folder($s)
+  $result=if $folder==nil then {} else $s.gallery.results[$folder] ?? {} end
+  return {category:category($s),folder:$folder,output:output($s),recent:value_of($s,"wallpaper.folders.recent") ?? [],images:images($s),colours:concat(value_of($s,"wallpaper.custom_colors") ?? [],$colours),custom_colours:value_of($s,"wallpaper.custom_colors") ?? [],reading:$s.gallery.scanning!=nil,error:$result.error,truncated:$result.truncated ?? false,default:$media.welcome($s.gallery.system),slides:value_of($s,"wallpaper.slideshow.images") ?? [],operation:$s.gallery.effect,last_operation:$s.gallery.last_operation,groups:[{kind:"wallpapers",label:"MixViu",folder:$s.gallery.system},{kind:"personal",label:"Yours",folder:$s.gallery.personal}]}
 end
 fn writes($s,$key,$value)
   $changes={};$changes[$key]=$value
   if $key=="wallpaper.same_on_all" and $value==true then
     for $path in keys($s.values) if starts_with($path,"wallpaper.outputs.") and ends_with($path,".image") then $changes[$path]=nil end end
   elif $key=="wallpaper.slideshow.enabled" then
-    if $value==true then $changes["wallpaper.slideshow.folder"]=folder($s) ?? value_of($s,"wallpaper.slideshow.folder") ?? value_of($s,"wallpaper.folders.current") ?? $s.gallery.system
-    elif value_of($s,"wallpaper.image")==nil and len(images($s))>0 then $changes["wallpaper.image"]=images($s)[0] end
+    if $value==true and slideshow_source($s)=="folder" then $changes["wallpaper.slideshow.folder"]=value_of($s,"wallpaper.slideshow.folder") ?? folder($s) ?? value_of($s,"wallpaper.folders.current") ?? $s.gallery.system
+    elif $value==false and value_of($s,"wallpaper.image")==nil and len(images($s))>0 then $changes["wallpaper.image"]=images($s)[0] end
   elif contains(["wallpaper.image","wallpaper.color"],$key) and $value!=nil then
     if $key=="wallpaper.image" and not value_of($s,"wallpaper.same_on_all") and output($s)!=nil then
       $changes={};$changes["wallpaper.outputs."..output($s)..".image"]=$value;return $changes
@@ -68,22 +95,51 @@ end
 fn action($s,$action,$value)
   $changes={}
   if $action=="category" then
-    if not contains(["wallpapers","colours"],$value.kind) and not ($value.kind=="folder" and type($value.folder)=="string") then raise("ARGUMENT","Unknown gallery category") end
+    if not contains(["wallpapers","personal","colours"],$value.kind) and not ($value.kind=="folder" and $files.local_path($value.folder)) then raise("ARGUMENT","Unknown gallery category") end
     $s.gallery.category=$value
     if $value.kind!="colours" then $changes["wallpaper.folders.current"]=if $value.kind=="folder" then $value.folder else nil end end
   elif $action=="folder" and len($value)>0 then
     $folder=$value[0];$recent=value_of($s,"wallpaper.folders.recent") ?? []
     $changes={"wallpaper.folders.recent":slice(concat([$folder],filter($recent,fn($f)=$f!=$folder)),0,5),"wallpaper.folders.current":$folder}
     $s.gallery.category={kind:"folder",folder:$folder}
-  elif $action=="images" and len($value)>0 then
-    $changes=writes($s,"wallpaper.image",$value[0]);$old=value_of($s,"wallpaper.custom_images") ?? []
-    $changes["wallpaper.custom_images"]=slice(concat($value,filter($old,fn($p)=not contains($value,$p))),0,64)
-  elif $action=="pick_image" then $changes=writes($s,"wallpaper.image",$value)
+  elif $action=="pick_image" then
+    $files.check_media($value)
+    $changes=writes($s,"wallpaper.image",$value)
+  elif $action=="slide" then
+    $files.check_media($value.path)
+    if type($value.checked)!="bool" then raise("ARGUMENT","checked must be true or false") end
+    $old=value_of($s,"wallpaper.slideshow.images") ?? []
+    $items=filter($old,fn($path)=$path!=$value.path)
+    if $value.checked and not contains($old,$value.path) then push($items,$value.path)
+    elif $value.checked then $items=$old end
+    $changes=slide_changes($s,$items)
+    if $value.checked then $changes["wallpaper.slideshow.source"]="items" end
+  elif $action=="item_slides" then
+    if len(value_of($s,"wallpaper.slideshow.images") ?? [])>0 then $changes["wallpaper.slideshow.source"]="items" end
+  elif $action=="folder_slides" then
+    $folder=folder($s)
+    if $folder==nil then raise("ARGUMENT","Open a gallery folder first") end
+    $changes={"wallpaper.slideshow.source":"folder","wallpaper.slideshow.folder":$folder,"wallpaper.slideshow.enabled":true}
   elif $action=="pick_colour" then $changes=writes($s,"wallpaper.color",$value)
-  elif $action=="remove_image" or $action=="remove_colour" then
-    $key=if $action=="remove_image" then "wallpaper.custom_images" else "wallpaper.custom_colors" end
+  elif $action=="remove_colour" then
+    $key="wallpaper.custom_colors"
     $changes[$key]=filter(value_of($s,$key) ?? [],fn($v)=$v!=$value)
   elif $action=="output" then $s.nav.output=$value
   end
   return {state:$s,changes:$changes}
+end
+fn slide_changes($s,$items)
+  $changes={"wallpaper.slideshow.images":$items}
+  if len($items)==0 and slideshow_source($s)=="items" and value_of($s,"wallpaper.slideshow.enabled") then $changes["wallpaper.slideshow.enabled"]=false end
+  return $changes
+end
+fn removed($s,$path)
+  $changes={}
+  $effective=effective_values($s)
+  for $key in $files.wallpaper_keys($effective)
+    if $effective[$key]==$path then $changes[$key]=nil end
+  end
+  $old=$effective["wallpaper.slideshow.images"] ?? []
+  if contains($old,$path) then $changes=merge($changes,slide_changes($s,filter($old,fn($item)=$item!=$path))) end
+  return $changes
 end

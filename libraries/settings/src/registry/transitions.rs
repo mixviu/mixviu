@@ -145,6 +145,17 @@ pub fn declared() -> Vec<Transition> {
             remaps: vec![],
             retired: vec![],
         },
+        Transition {
+            from: 8,
+            defaults: vec![DefaultChange {
+                key: "wallpaper.slideshow.source",
+                old: Value::Null,
+                new: "folder".into(),
+                policy: Policy::Adopt,
+            }],
+            remaps: vec![],
+            retired: vec![],
+        },
     ]
 }
 /// Require every intervening version, exactly once and in order.
@@ -223,6 +234,19 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
         {
             record("shared_mono_size", "appearance.mono_size", old, new);
         }
+        if step.from == 8
+            && !values.contains_key("wallpaper.slideshow.source")
+            && values
+                .get("wallpaper.slideshow.images")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty())
+        {
+            // Before the source was stored, a populated list took precedence.
+            let key = "wallpaper.slideshow.source";
+            let source = Value::from("items");
+            values.insert(key.into(), source.clone());
+            record("slideshow_source", key, Value::Null, source);
+        }
         for change in &step.defaults {
             // Sources are immutable inputs, never migration destinations.
             debug_assert_ne!(change.old, change.new, "no-op default transition");
@@ -287,6 +311,25 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn slideshow_migration_preserves_list_precedence_and_both_sources() {
+        let table = declared();
+        let steps = chain(8, 9, &table).unwrap();
+        let mut values = Values::from([
+            ("wallpaper.slideshow.enabled".into(), true.into()),
+            ("wallpaper.slideshow.folder".into(), "/srv/walls".into()),
+        ]);
+        apply(&mut values, &steps);
+        assert!(!values.contains_key("wallpaper.slideshow.source"));
+        let items = serde_json::json!(["/srv/slide.avif"]);
+        values.insert("wallpaper.slideshow.images".into(), items.clone());
+        apply(&mut values, &steps);
+        assert_eq!(values["wallpaper.slideshow.source"], "items");
+        assert_eq!(values["wallpaper.slideshow.folder"], "/srv/walls");
+        assert_eq!(values["wallpaper.slideshow.images"], items);
+        assert!(super::super::apply(&values, &Values::new(), &[]).is_ok());
+    }
+
     #[test]
     fn gaps_migrate_old_defaults_to_auto_and_keep_nondefaults() {
         let table = declared();

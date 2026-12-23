@@ -520,12 +520,12 @@ pub mod testing {
             Box::pin(async move {
                 let failing = self
                     .fail_next
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
                     .is_ok()
                     || (out.topic == TOPIC_CHANGED
                         && self
                             .fail_next_changed
-                            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+                            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
                             .is_ok());
                 if failing {
                     return Err(SinkError::Failed("injected failure".into()));

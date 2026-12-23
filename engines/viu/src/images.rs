@@ -82,7 +82,7 @@ pub(crate) fn rasterise_at(
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     let mut rgba = pixmap.take();
     if svg.symbolic {
-        for pixel in rgba.chunks_exact_mut(4) {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
             // Premultiplied white at the glyph's coverage.
             let a = pixel[3];
             pixel[0] = a;
@@ -520,7 +520,7 @@ fn raster_with_cache(path: &Path, cache: &Mutex<RasterCache>) -> Option<Raster> 
     {
         return Some(handle.clone());
     }
-    let pixels = image::open(path).ok()?.into_rgba8();
+    let pixels = viu::raster_decode::open_raster(path, viu::raster_decode::MAX_PIXELS).ok()?;
     let handle = Raster::from_rgba(
         pixels.width() as usize,
         pixels.height() as usize,
@@ -1130,7 +1130,9 @@ icon: {widget: "image", src: "", w: 31, h: 31}
         assert!(
             raster
                 .rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|pixel| pixel[0] > 0 && pixel[3] > 0),
             "blank decoded PNG"
         );

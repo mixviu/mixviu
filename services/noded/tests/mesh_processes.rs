@@ -1758,7 +1758,9 @@ async fn production_probe_ring_and_printed_grant_command() {
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("Timed out waiting for probe.beta.bus {command} intent refusal"));
+        .unwrap_or_else(|_| {
+            panic!("Timed out waiting for probe.beta.bus {command} intent refusal")
+        });
     }
     let output = mix_cmd(&roots[0])
         .args(["remote", "readiness"])
@@ -1775,9 +1777,9 @@ async fn production_probe_ring_and_printed_grant_command() {
     for command in ["probe.whoami", "probe.count"] {
         let expected = format!("{command} is an intent under enforce");
         assert!(
-            errors
-                .iter()
-                .any(|error| error.as_str().is_some_and(|message| message.starts_with(&expected))),
+            errors.iter().any(|error| error
+                .as_str()
+                .is_some_and(|message| message.starts_with(&expected))),
             "{readiness}"
         );
     }

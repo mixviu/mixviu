@@ -10,13 +10,11 @@
 -- store is rebuilt from the pins whenever something is missing:
 -- - fonts: share/assets/install.mix --root DIR/assets downloads each pinned
 --   upstream URL at its revision and checks BLAKE3 and SHA-256 before storing;
--- - wallpapers: downloaded from the pinned GitHub release named in
---   share/wallpapers/manifest.conf.mix (asset name = path with / as --),
+-- - wallpapers: downloaded from the per-file URLs pinned in
+--   share/wallpapers/manifest.conf.mix,
 --   following at most 3 redirects, and stored only when size and SHA-256 match
 --   the pin; the gold install (/opt/mix/share/wallpapers, read only) is the
---   last resort. They are not rebuilt from Commons: the photos are 3840x2160
---   crops re-encoded at JPEG quality 92 and the generated ones plasma fields
---   with unrecorded seeds.
+--   last resort.
 -- Gold /opt/mix/share/assets is the last resort for fonts too. Every byte is
 -- checked against share/assets/core.conf.mix and share/wallpapers/
 -- manifest.conf.mix before it is stored and again before it is packed.
@@ -31,12 +29,15 @@
 --   share/applications/mixviu-mimeapps.list     the desktop's default handlers
 --   share/scenes/, share/viud/scripts/
 --   lib/<owner>/                     every desk service's tracked scripts
---   share/icons/, share/assets/, share/wallpapers/, share/layout/, share/daylight/
+--   share/icons/, share/assets/, share/wallpapers/, share/layout/, share/daylight/,
+--   share/thumbnailers/ (the av thumbnailer for AVIF and WebM)
 --   env.mx                               setting defaults (tools/env_mx.mix), 0644
 $g = getopt(args(), {mix: {arg: true}, assets: {arg: true}})
 if len($g.errors) != 0 or len($g.rest) != 1 or $g.opts.mix == nil or $g.opts.assets == nil then
   raise("USAGE", "apps_bundle.mix OUT.tar --mix MIX --assets DIR")
 end
+$wall_manifest = require("wallpaper_manifest.mix")
+$walls = $wall_manifest.check_schema(load_data("share/wallpapers/manifest.conf.mix"))
 $out = $g.rest[0]
 $mix = realpath($g.opts.mix) ?? raise("USAGE", "no such mix: " .. $g.opts.mix)
 $viu = path_join(dirname($mix), "viu")
@@ -152,7 +153,7 @@ place($stage, "services/webd/vhosts/apps/tools_registry.mix", "lib/toolsd/lib/to
 $layout = require("../share/layout/files.mix")
 $unit_bundle = require("bundle_units.mix")
 $unit_bundle.install($stage, filter(tracked("."), fn($f) = not starts_with($f, "services/indexd/units/")))
-for $dir in ["share/layout", "share/daylight"]
+for $dir in ["share/layout", "share/daylight", "share/thumbnailers"]
   for $f in tracked($dir)
     if $dir == "share/layout" and ($f == "share/layout/templates.mx" or starts_with($f, "share/layout/manifests/")) then continue end
     place($stage, $f, $f)
@@ -214,15 +215,13 @@ end
 symlink("sets/" .. $core.set_id, $stage .. "/share/assets/current")
 
 -- Wallpapers, pinned by hash.
-$walls = load_data("share/wallpapers/manifest.conf.mix")
 fn wall_ok($path, $file)
   return is_file($path) and stat($path).size == $file.bytes and hash_file($path, "sha256") == $file.sha256
 end
 -- One pinned wallpaper from the release: at most 3 redirects, then size and
 -- SHA-256 against the pin; the URL is never trusted. Returns "release" or nil.
-fn fetch_wallpaper($release, $file, $dest)
-  if $release == nil then return nil end
-  $url = $release.base_url .. "/" .. replace($file.path, "/", "--")
+fn fetch_wallpaper($file, $dest)
+  $url = $file.url
   $tmp = $dest .. ".fetch-" .. to_string(pid())
   $hops = 0
   while $hops <= 3
@@ -247,7 +246,7 @@ for $file in $walls.files
   $src = $store .. "/wallpapers/" .. $file.path
   if not wall_ok($src, $file) then
     mkdir(dirname($src), {parents: true})
-    $via = fetch_wallpaper($walls.release, $file, $src)
+    $via = fetch_wallpaper($file, $src)
     if $via == nil then
       $gpath = $gold .. "/wallpapers/" .. $file.path
       if not wall_ok($gpath, $file) then raise("WALLPAPER_HASH", "neither the release, the store nor gold has the pinned " .. $file.path) end

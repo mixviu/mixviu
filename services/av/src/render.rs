@@ -41,6 +41,12 @@ const FRAMES_LIMIT: usize = 10800 * 30;
 #[derive(Debug)]
 struct Still {
     file: std::fs::File,
+    #[cfg(feature = "image-svg")]
+    svg: bool,
+    #[cfg(feature = "image-svg")]
+    svg_fonts: Vec<PathBuf>,
+    #[cfg(feature = "image-svg")]
+    font_base: Option<PathBuf>,
     scaled: std::sync::Mutex<HashMap<(usize, usize), Arc<Bgra>>>,
     #[cfg(test)]
     decodes: std::sync::atomic::AtomicUsize,
@@ -81,9 +87,9 @@ fn png_reader(
     }
     Ok(reader)
 }
-/// Open a PNG inside the canonical `base`: a regular file, no symlink escape,
+/// Open a still inside the canonical `base`: a regular file, no symlink escape,
 /// within the per-file size cap.
-fn open_confined_png(base: &Path, path: &Path) -> Result<std::fs::File> {
+fn open_confined_image(base: &Path, path: &Path) -> Result<std::fs::File> {
     let file = std::fs::File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -101,6 +107,63 @@ fn open_confined_png(base: &Path, path: &Path) -> Result<std::fs::File> {
     }
     Ok(file)
 }
+fn composite_channel(channel: u8, alpha: u8) -> u8 {
+    ((u16::from(channel) * u16::from(alpha) + 127) / 255) as u8
+}
+
+#[cfg(feature = "image-svg")]
+fn read_svg(
+    file: impl io::Read,
+    fonts: &[PathBuf],
+    font_base: Option<&Path>,
+) -> Result<crate::svg::Svg> {
+    use crate::svg::{Fonts, Svg, Text};
+    let text = if fonts.is_empty() {
+        Text::Refuse
+    } else if let Some(base) = font_base {
+        Text::Fonts(Fonts::load_with(fonts, |path| {
+            if path.as_os_str().is_empty()
+                || path.components().any(|part| {
+                    !matches!(
+                        part,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    )
+                })
+            {
+                return Err(
+                    "timeline font paths must be relative to the timeline directory".into(),
+                );
+            }
+            open_confined_image(base, &base.join(path)).map_err(|e| e.to_string())
+        })?)
+    } else {
+        Text::Fonts(Fonts::load(fonts)?)
+    };
+    Ok(Svg::read_with_text(file, text).map_err(|error| {
+        if error == crate::svg::TEXT_NEEDS_FONTS {
+            format!("{error}. Supply --font (e.g. av render timeline.json --out out.webm --font /path/Inter.ttf), or convert text to paths first.")
+        } else {
+            error
+        }
+    })?)
+}
+
+#[cfg(feature = "image-svg")]
+fn decode_svg(svg: crate::svg::Svg, width: usize, height: usize) -> Result<Bgra> {
+    let (w, h) = svg.size();
+    let (sw, sh) = fit_frame(w as usize, h as usize, width, height);
+    let mut pixels = svg.render((sw as u32, sh as u32))?;
+    for p in pixels.chunks_exact_mut(4) {
+        p.swap(0, 2);
+        let alpha = p[3];
+        for channel in &mut p[..3] {
+            *channel = composite_channel(*channel, alpha);
+        }
+        p[3] = 255;
+    }
+    pad_frame(Bgra::new(sw, sh, pixels)?, width, height)
+}
+
 /// Decode a PNG to BGRA, compositing any transparency onto black.
 fn decode_png(file: &std::fs::File) -> Result<Bgra> {
     let mut r = png_reader(file)?;
@@ -122,7 +185,7 @@ fn decode_png(file: &std::fs::File) -> Result<Bgra> {
         };
         // Composite transparency onto the programme's black canvas.
         for c in [blue, green, red] {
-            bgra.push(((u16::from(c) * u16::from(alpha) + 127) / 255) as u8);
+            bgra.push(composite_channel(c, alpha));
         }
         bgra.push(255);
     }
@@ -162,7 +225,7 @@ fn open_frames(base: &Path, relative: &Path) -> Result<(Input, u64, u64)> {
         ));
     }
     names.sort_unstable();
-    let first = open_confined_png(&base, &dir.join(&names[0]))?;
+    let first = open_confined_image(&base, &dir.join(&names[0]))?;
     let reader = png_reader(&first)?;
     let (width, height) = (reader.info().width, reader.info().height);
     Ok((
@@ -177,14 +240,55 @@ fn open_frames(base: &Path, relative: &Path) -> Result<(Input, u64, u64)> {
         u64::from(height),
     ))
 }
-fn open_still(base: &Path, relative: &Path) -> Result<(Input, u64, u64)> {
+fn open_still(
+    base: &Path,
+    relative: &Path,
+    _canvas: (usize, usize),
+    fonts: &[PathBuf],
+    _cli_fonts: &[PathBuf],
+) -> Result<(Input, u64, u64)> {
     let base = std::fs::canonicalize(base)?;
-    let file = open_confined_png(&base, &base.join(relative))?;
-    let reader = png_reader(&file)?;
-    let (w, h) = (reader.info().width, reader.info().height);
+    let file = open_confined_image(&base, &base.join(relative))?;
+    let png_size = || -> Result<(u32, u32)> {
+        let reader = png_reader(&file)?;
+        Ok((reader.info().width, reader.info().height))
+    };
+    let svg = is_svg(relative);
+    if !svg && !fonts.is_empty() {
+        return refuse("fonts require an SVG still");
+    }
+    #[cfg(feature = "image-svg")]
+    let (svg_fonts, font_base) = if !svg {
+        (&[][..], None)
+    } else if fonts.is_empty() {
+        (_cli_fonts, None)
+    } else {
+        (fonts, Some(base))
+    };
+    #[cfg(feature = "image-svg")]
+    let (w, h) = if svg {
+        let size = (_canvas.0 as u32, _canvas.1 as u32);
+        crate::svg::check_size(size)?;
+        read_svg(&file, svg_fonts, font_base.as_deref())?;
+        size
+    } else {
+        png_size()?
+    };
+    #[cfg(not(feature = "image-svg"))]
+    let (w, h) = if svg {
+        return Err("SVG stills require the image-svg build feature".into());
+    } else {
+        png_size()?
+    };
     Ok((
         Input::Still(Arc::new(Still {
             file,
+            #[cfg(feature = "image-svg")]
+            svg,
+            #[cfg(feature = "image-svg")]
+            svg_fonts: svg_fonts.to_vec(),
+            #[cfg(feature = "image-svg")]
+            font_base,
             scaled: Default::default(),
             #[cfg(test)]
             decodes: Default::default(),
@@ -193,6 +297,12 @@ fn open_still(base: &Path, relative: &Path) -> Result<(Input, u64, u64)> {
         u64::from(h),
     ))
 }
+
+fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+}
+
 const SOURCE_LIMIT: usize = 256;
 use std::collections::{HashMap, HashSet};
 struct VflSource {
@@ -205,8 +315,9 @@ struct VflSource {
 struct SourceCatalog {
     paths: HashMap<PathBuf, Arc<VflSource>>,
     resolved: HashMap<PathBuf, Arc<VflSource>>,
-    stills: HashMap<PathBuf, (Input, u64, u64)>,
+    stills: HashMap<(PathBuf, Vec<PathBuf>), (Input, u64, u64)>,
     frames: HashMap<PathBuf, (Input, u64, u64)>,
+    cli_fonts: Vec<PathBuf>,
     #[cfg(test)]
     opens: usize,
     #[cfg(test)]
@@ -519,6 +630,7 @@ struct Segment {
     at_s: f64,
     solid: Option<[u8; 3]>,
     still: bool,
+    fonts: Vec<PathBuf>,
     frames: bool,
 }
 #[derive(Deserialize)]
@@ -526,6 +638,7 @@ struct Segment {
 struct SegmentSpec {
     path: Option<PathBuf>,
     still: Option<PathBuf>,
+    fonts: Option<Vec<PathBuf>>,
     frames: Option<PathBuf>,
     solid: Option<serde_json::Value>,
     from_slot: Option<u64>,
@@ -548,6 +661,12 @@ impl TryFrom<SegmentSpec> for Segment {
             at_s: s.at_s,
             ..Self::default()
         };
+        if let Some(fonts) = s.fonts {
+            if !s.still.as_deref().is_some_and(is_svg) {
+                return Err("render: fonts require an SVG still".into());
+            }
+            out.fonts = fonts;
+        }
         if let Some(path) = s.path {
             if s.duration_s.is_some() {
                 return Err("render: segment_kind_fields".into());
@@ -669,6 +788,9 @@ impl Timeline {
         }
         // Pure lexical preflight: reject excess source names before any VFL open.
         let paths = source_paths(&v.segments)?;
+        if !catalog.cli_fonts.is_empty() && !v.segments.iter().any(|s| s.still && is_svg(&s.path)) {
+            return refuse("--font requires an SVG still");
+        }
         if self.audio.sample_rate != 48000 {
             return refuse("audio_sample_rate");
         }
@@ -740,11 +862,21 @@ impl Timeline {
                 }
                 source
             } else if s.still {
-                if let Some(source) = catalog.stills.get(&relative) {
+                let key = (relative, s.fonts.clone());
+                if let Some(source) = catalog.stills.get(&key) {
                     source.clone()
                 } else {
-                    let source = open_still(base, &relative)?;
-                    catalog.stills.insert(relative, source.clone());
+                    if catalog.stills.len() >= SOURCE_LIMIT {
+                        return refuse("too_many_sources");
+                    }
+                    let source = open_still(
+                        base,
+                        &key.0,
+                        (v.width, v.height),
+                        &s.fonts,
+                        &catalog.cli_fonts,
+                    )?;
+                    catalog.stills.insert(key, source.clone());
                     source
                 }
             } else {
@@ -881,18 +1013,29 @@ fn scale_frame(b: Bgra, width: usize, height: usize, stats: &mut ScaleStats) -> 
     if w == width && h == height {
         return Ok(b);
     }
-    let ratio = (width as f64 / w as f64).min(height as f64 / h as f64);
-    let sw = ((w as f64 * ratio).round() as usize).clamp(1, width);
-    let sh = ((h as f64 * ratio).round() as usize).clamp(1, height);
+    let (sw, sh) = fit_frame(w, h, width, height);
     let start = Instant::now();
     let scaled = b.resample(sw, sh)?;
     stats.frames += 1;
     stats.wall_s += start.elapsed().as_secs_f64();
-    Ok(scaled.pad(
+    pad_frame(scaled, width, height)
+}
+fn fit_frame(w: usize, h: usize, width: usize, height: usize) -> (usize, usize) {
+    let ratio = (width as f64 / w as f64).min(height as f64 / h as f64);
+    let sw = ((w as f64 * ratio).round() as usize).clamp(1, width);
+    let sh = ((h as f64 * ratio).round() as usize).clamp(1, height);
+    (sw, sh)
+}
+fn pad_frame(b: Bgra, width: usize, height: usize) -> Result<Bgra> {
+    let (w, h) = (b.width(), b.height());
+    if w == width && h == height {
+        return Ok(b);
+    }
+    Ok(b.pad(
         width,
         height,
-        (width - sw) / 2,
-        (height - sh) / 2,
+        (width - w) / 2,
+        (height - h) / 2,
         [0, 0, 0, 255],
     )?)
 }
@@ -935,12 +1078,17 @@ impl Source {
                 // Each chunk has an independent open file description: cloned FDs share offsets.
                 let independent =
                     std::fs::File::open(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-                let image = Arc::new(scale_frame(
-                    decode_png(&independent)?,
-                    width,
-                    height,
-                    stats,
-                )?);
+                let mut decoded = || scale_frame(decode_png(&independent)?, width, height, stats);
+                #[cfg(feature = "image-svg")]
+                let image = if still.svg {
+                    let svg = read_svg(independent, &still.svg_fonts, still.font_base.as_deref())?;
+                    decode_svg(svg, width, height)?
+                } else {
+                    decoded()?
+                };
+                #[cfg(not(feature = "image-svg"))]
+                let image = decoded()?;
+                let image = Arc::new(image);
                 #[cfg(test)]
                 still
                     .decodes
@@ -971,7 +1119,7 @@ impl Source {
             if *shown == Some(k) {
                 return Ok((self.current.as_ref().ok_or("missing_frame")?.clone(), true));
             }
-            let file = open_confined_png(&seq.base, &seq.dir.join(&seq.names[k]))?;
+            let file = open_confined_image(&seq.base, &seq.dir.join(&seq.names[k]))?;
             let b = decode_png(&file)?;
             if b.width() != seq.width as usize || b.height() != seq.height as usize {
                 return refuse(&format!(
@@ -1491,11 +1639,22 @@ fn run_inner(
     progress.event("input", "start", serde_json::json!({}));
     let path = Path::new(args.first().ok_or("render: missing timeline")?);
     let mut out = None;
+    let mut cli_fonts = Vec::new();
     let mut limits = Limits::default();
     let mut i = 1;
     while i < args.len() {
-        let value = args.get(i + 1).ok_or("missing_option_value")?;
-        match args[i].to_str() {
+        let option = args[i].to_str();
+        let value = args.get(i + 1);
+        if option == Some("--font") {
+            let value = value
+                .filter(|value| !value.to_string_lossy().starts_with("--"))
+                .ok_or("missing value for --font. Prefix paths starting with -- with ./")?;
+            cli_fonts.push(value.into());
+            i += 2;
+            continue;
+        }
+        let value = value.ok_or("missing_option_value")?;
+        match option {
             Some("--out") if out.is_none() => out = Some(Path::new(value)),
             Some("--cpu") if limits.cpu.is_none() => {
                 limits.cpu = Some(media_audio::cli::cpu_limit(value)?)
@@ -1504,6 +1663,14 @@ fn run_inner(
             _ => return Err("unknown_or_duplicate_option".into()),
         }
         i += 2;
+    }
+    #[cfg(feature = "image-svg")]
+    if cli_fonts.len() > crate::svg::MAX_FONT_FILES {
+        return Err(format!(
+            "SVG accepts at most {} font files",
+            crate::svg::MAX_FONT_FILES
+        )
+        .into());
     }
     let out = out.ok_or("render: missing --out")?;
     let format = match out.extension().and_then(|ext| ext.to_str()) {
@@ -1520,7 +1687,11 @@ fn run_inner(
     let mut t: Timeline = serde_json::from_slice(&read_timeline(file)?)?;
     t.limits = limits;
     let requested = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
-    let (mut starts, directories) = t.validate(&base)?;
+    let mut catalog = SourceCatalog {
+        cli_fonts,
+        ..Default::default()
+    };
+    let (mut starts, directories) = t.validate_sources(&base, &mut catalog)?;
     if let Format::Mp4(options) = format {
         if !options.keyint_fits(t.video.fps) {
             let _ = media_audio::cli::diagnostic(format_args!(
@@ -2019,6 +2190,76 @@ mod tests {
         };
         assert_eq!(still.decodes.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert_eq!(stats.frames, 1);
+    }
+    #[cfg(feature = "image-svg")]
+    #[test]
+    fn svg_still_rasterises_at_timeline_size_once() {
+        let root = tempfile::tempdir().unwrap();
+        let svg = include_str!("../tests/fixtures/still.svg");
+        // Keep the 16:9 viewBox while making the intrinsic raster too large.
+        let svg = svg.replace(
+            "width=\"160\" height=\"90\" viewBox",
+            "width=\"20000\" height=\"11250\" viewBox",
+        );
+        std::fs::write(root.path().join("a.svg"), svg).unwrap();
+        let mut t = fixture(root.path());
+        t.video.crossfades.clear();
+        t.video.segments = (0..3)
+            .map(|i| {
+                serde_json::from_value(json!({"still":"a.svg","at_s":i,"duration_s":1})).unwrap()
+            })
+            .collect();
+        let (_, inputs) = t.validate(root.path()).unwrap();
+        let mut stats = ScaleStats::default();
+        let first = Source::new(inputs[0].clone(), 32, 32, &mut stats)
+            .unwrap()
+            .current
+            .unwrap();
+        for input in inputs {
+            let source = Source::new(input, 32, 32, &mut stats).unwrap();
+            assert!(Arc::ptr_eq(source.current.as_ref().unwrap(), &first));
+        }
+        assert_eq!((first.width(), first.height()), (32, 32));
+        assert_eq!(&first.pixels()[..4], &[0, 0, 0, 255]);
+        let artwork_top = 7 * 32 * 4;
+        assert_eq!(
+            &first.pixels()[artwork_top..artwork_top + 4],
+            &[0, 0, 255, 255]
+        );
+        let centre = (16 * 32 + 16) * 4;
+        assert_eq!(&first.pixels()[centre..centre + 4], &[255, 0, 0, 255]);
+        assert_eq!(stats.frames, 0);
+    }
+    #[test]
+    fn svg_still_validation_checks_the_profile_and_input_size() {
+        let root = tempfile::tempdir().unwrap();
+        let mut t = fixture(root.path());
+        t.video.crossfades.clear();
+        t.video.segments =
+            vec![serde_json::from_value(json!({"still":"a.svg","at_s":0,"duration_s":3})).unwrap()];
+        let path = root.path().join("a.svg");
+        #[cfg(feature = "image-svg")]
+        for (source, reason) in [
+            (
+                "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><text>label</text></svg>".into(),
+                "convert text to paths first",
+            ),
+            (" ".repeat(1024 * 1024 + 1), "SVG input exceeds 1 MiB limit"),
+            (
+                "<svg xmlns='http://www.w3.org/2000/svg' width='0' height='0'/>".into(),
+                "SVG intrinsic width and height must be positive and finite",
+            ),
+        ] {
+            std::fs::write(&path, source).unwrap();
+            let error = t.validate(root.path()).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+        #[cfg(not(feature = "image-svg"))]
+        {
+            std::fs::write(path, include_bytes!("../tests/fixtures/still.svg")).unwrap();
+            let error = t.validate(root.path()).unwrap_err().to_string();
+            assert!(error.contains("image-svg"), "{error}");
+        }
     }
     #[test]
     fn still_memory_admission_counts_each_cached_source_once() {

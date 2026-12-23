@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$media=require("../../share/scenes/lib/wallpaper-media.mix")
+$schedule=require("schedule.mix")
+
+-- Playback will enter here for both single wallpapers and slides.
+fn load_item($path,$decode)
+  if not is_file($path) then raise("IMAGE","Wallpaper file is missing: "..$path) end
+  $still=$media.still($path)
+  return if $still==nil then nil else $decode($still) end
+end
+
+fn resolve($start,$now,$decode,$images={},$attempts={})
+  $s=$start
+  $tried={};$broken=[]
+  for $i=1 to len($s.files)
+    $path=$schedule.current($s)
+    $image=$images[$path]
+    $status=$attempts[$path]
+    if $image==nil and $status==nil then
+      try
+        $image=load_item($path,$decode)
+        if $image==nil then $status="posterless" end
+      catch $message $status="broken" end
+      if $status!=nil then $tried[$path]=$status end
+    end
+    if $image!=nil then return {path:$path,image:$image,schedule:$s,tried:$tried,broken:$broken} end
+    if $status=="broken" then push($broken,$path) end
+    -- Walk this permutation once, even if the candidate began mid-cycle.
+    $s=$schedule.advance($s,$now,false)
+  end
+  return {path:$schedule.current($start),image:nil,schedule:$start,tried:$tried,broken:$broken}
+end

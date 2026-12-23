@@ -166,8 +166,7 @@ pub(crate) fn contact_sheet(paths: &[String], destination: &Path) -> Result<Valu
         if !Path::new(path).is_absolute() {
             return Err("capture paths must be absolute".into());
         }
-        let image = crate::image_view::decode_surface(Path::new(path))
-            .ok_or("contact sheet source refused by image budgets")?;
+        let image = crate::image_view::decode_surface(Path::new(path))?;
         if index == 0 {
             tile_size = image.size;
             let width = tile_size[0]

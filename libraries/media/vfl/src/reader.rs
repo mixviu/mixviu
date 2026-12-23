@@ -716,8 +716,8 @@ impl Reader {
                         return Err(self.error(ErrorKind::Structure, "short rectangle"));
                     }
                     let mut c = [0usize; 4];
-                    for (i, b) in self.payload[..16].chunks_exact(4).enumerate() {
-                        c[i] = u32::from_le_bytes(b.try_into().unwrap()) as usize;
+                    for (i, b) in self.payload[..16].as_chunks::<4>().0.iter().enumerate() {
+                        c[i] = u32::from_le_bytes(*b) as usize;
                     }
                     let [x, y, w, ht] = c;
                     if w == 0

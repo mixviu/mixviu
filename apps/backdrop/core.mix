@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 $document=require("document.mix")
+$media=require("../../share/scenes/lib/wallpaper-media.mix")
 fn rgb($text)
   if starts_with($text,"gradient:") then $text=split(substr($text,9),",")[0] end
   if not re_match($text,"^#[0-9a-fA-F]{6}$") then raise("COLOUR","Expected #RRGGBB") end
@@ -42,27 +43,41 @@ fn document_model($doc)
   return $model
 end
 -- settingsd's wallpaper.* values (prefs writes them) as a backdrop document.
--- An enabled slideshow with a folder wins over a single image; a document
--- with no default and no outputs means "nothing chosen" (see settings_empty).
-fn settings_document($v)
+fn settings_document($v,$root=$media.system_folder())
   $fill={}
-  if $v["wallpaper.slideshow.enabled"]==true and $v["wallpaper.slideshow.folder"]!=nil then
-    $fill={slideshow:{folder:$v["wallpaper.slideshow.folder"],interval_s:$v["wallpaper.slideshow.interval_s"] ?? 600,shuffle:$v["wallpaper.slideshow.shuffle"] ?? false},fit:$v["wallpaper.fit"] ?? "fill"}
-  elif $v["wallpaper.image"]!=nil then $fill={image:$v["wallpaper.image"],fit:$v["wallpaper.fit"] ?? "fill"}
-  elif $v["wallpaper.color"]!=nil then $fill={colour:$v["wallpaper.color"]} end
+  $fit=$v["wallpaper.fit"] ?? "fill"
+  $colour=$v["wallpaper.color"]
+  if $colour!=nil and starts_with($colour,"gradient:") then $colour=split(substr($colour,9),",")[0] end
+  $items=$v["wallpaper.slideshow.images"] ?? []
+  $folder=$v["wallpaper.slideshow.folder"]
+  $use_items=$v["wallpaper.slideshow.source"]=="items"
+  if $v["wallpaper.slideshow.enabled"]==true and (if $use_items then len($items)>0 else $folder!=nil end) then
+    $slides={interval_s:$v["wallpaper.slideshow.interval_s"] ?? 600,shuffle:$v["wallpaper.slideshow.shuffle"] ?? false}
+    if $use_items then $slides.images=$items else $slides.folder=$folder end
+    $fill={slideshow:$slides,fit:$fit,fallback:$colour}
+  elif $v["wallpaper.image"]!=nil then $fill={image:$v["wallpaper.image"],fit:$fit,fallback:$colour}
+  elif $colour!=nil then $fill={colour:$colour}
+  else
+    $welcome=$media.welcome($root)
+    if $welcome!=nil then $fill={image:$welcome,fit:$fit} end
+  end
   $doc={schema:1,outputs:{}}
   if len(keys($fill))>0 then
-    if $fill.colour!=nil and starts_with($fill.colour,"gradient:") then $fill.colour=split(substr($fill.colour,9),",")[0] end
     $doc.default=$fill
   end
   if $v["wallpaper.same_on_all"]==false then
     for $key in keys($v)
       if starts_with($key,"wallpaper.outputs.") and ends_with($key,".image") and $v[$key]!=nil then
         $name=substr($key,18,len($key)-24)
-        $doc.outputs[$name]={image:$v[$key],fit:$v["wallpaper.fit"] ?? "fill"}
+        $doc.outputs[$name]={image:$v[$key],fit:$fit,fallback:$colour}
       end
     end
   end
   return $doc
 end
 fn settings_empty($doc) = $doc.default==nil and len(keys($doc.outputs ?? {}))==0
+
+fn follow_settings($values,$startup_document,$root=$media.system_folder())
+  $doc=settings_document($values,$root)
+  return if settings_empty($doc) then $startup_document else $doc end
+end

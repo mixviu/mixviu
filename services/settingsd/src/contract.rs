@@ -294,10 +294,11 @@ mod tests {
             .map(|key| authority.topic(key).unwrap())
             .collect();
         assert_eq!(bodies.len(), 26);
-        // The exact topic names and JSON strings emitted at 473a79207.
+        // The exact topic names and JSON strings of registry 9. Against registry 8
+        // the snapshot gains only wallpaper.slideshow.source and .images.
         assert_eq!(
             settings::digest(&bodies).unwrap(),
-            "aaaf841ef4e054027c09e8e9f341da787f680b6e29e5062d232bcb0acd33366c"
+            "e2e7647938a1dc2c69953b5ad54a76f05dea04474729d21aec234bdf20755ab0"
         );
     }
 

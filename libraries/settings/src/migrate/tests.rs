@@ -750,18 +750,24 @@ fn backdrop_slideshow_maps_to_the_folder_form() {
 }
 
 #[test]
-fn backdrop_slideshow_of_images_without_a_folder_is_dropped() {
+fn backdrop_slideshow_of_images_maps_to_the_ordered_list() {
     let m = backdrop(json!({
         "schema": 1,
         "default": {"slideshow": {"images": ["/home/user/walls/a.png"]}}
     }));
-    assert!(
-        m.values
-            .keys()
-            .all(|k| !k.starts_with("wallpaper.slideshow"))
+    assert_eq!(
+        stored(&m, "wallpaper.slideshow.images"),
+        Some(&json!(["/home/user/walls/a.png"]))
     );
-    assert_eq!(m.report.dropped.len(), 1);
-    assert_eq!(m.report.dropped[0].from, "backdrop.default.slideshow");
+    assert_eq!(
+        stored(&m, "wallpaper.slideshow.source"),
+        Some(&json!("items"))
+    );
+    assert_eq!(
+        stored(&m, "wallpaper.slideshow.enabled"),
+        Some(&json!(true))
+    );
+    assert!(m.report.dropped.is_empty());
 }
 
 #[test]
@@ -769,6 +775,32 @@ fn a_slideshow_with_neither_folder_nor_images_is_refused() {
     let failed = migrate_backdrop(&json!({"schema": 1, "default": {"slideshow": {}}})).unwrap_err();
     assert_eq!(failed.errors.len(), 1);
     assert_eq!(failed.errors[0].path, "backdrop.default.slideshow");
+}
+
+#[test]
+fn an_empty_legacy_slideshow_list_is_dropped() {
+    let m = backdrop(json!({
+        "schema": 1,
+        "default": {
+            "colour": "#123456",
+            "slideshow": {"images": [], "interval_s": 300, "shuffle": true}
+        }
+    }));
+    assert_eq!(stored(&m, "wallpaper.color"), Some(&json!("#123456")));
+    assert_eq!(stored(&m, "wallpaper.slideshow.enabled"), None);
+    assert_eq!(
+        stored(&m, "wallpaper.slideshow.interval_s"),
+        Some(&json!(300))
+    );
+    assert_eq!(
+        stored(&m, "wallpaper.slideshow.shuffle"),
+        Some(&json!(true))
+    );
+    assert_eq!(m.report.dropped.len(), 1);
+    assert_eq!(
+        m.report.dropped[0].from,
+        "backdrop.default.slideshow.images"
+    );
 }
 
 #[test]
