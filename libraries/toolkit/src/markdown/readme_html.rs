@@ -809,6 +809,22 @@ mod tests {
     }
 
     #[test]
+    fn block_starts_never_go_backwards() {
+        // In a list item the parser splits a tab, so the text it hands over no
+        // longer lines up with the source and an offset can fall inside a letter.
+        for indent in ["\t", " \t", "\t\t", "  "] {
+            for lead in ["", "é", "éé", "aé", "語", "a語"] {
+                let source =
+                    format!("- <h1>é</h1>\n{indent}{lead}<h2>é</h2><h3>語</h3><hr><h4>é</h4>\n\nEnd\n");
+                let options = ParseOptions { readme_html: true };
+                let doc = PositionedDocument::parse(&source, options);
+                let starts: Vec<_> = doc.positions.iter().map(|p| p.byte).collect();
+                assert!(starts.is_sorted(), "{source:?} {starts:?}");
+            }
+        }
+    }
+
+    #[test]
     fn github_readme_header() {
         let fixture = concat!(
             "<p align=\"center\">\n",
