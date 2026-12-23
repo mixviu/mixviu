@@ -682,10 +682,11 @@ impl Shell {
                 }
             }
             command if command.starts_with("files.view.") => {
-                let id = request.args["viewport"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| self.only_viewer());
+                let id = match &request.args["viewport"] {
+                    Value::String(id) => Some(id.clone()),
+                    Value::Null => self.only_viewer(),
+                    _ => None,
+                };
                 if let Some((id, window)) = id.and_then(|id| self.viewers.get(&id).map(|w| (id, w)))
                 {
                     let mut window = window.lock().unwrap();
@@ -718,6 +719,8 @@ impl Shell {
                 } else {
                     let message = if request.args["viewport"].is_string() {
                         "No open viewer has that viewport".to_owned()
+                    } else if !request.args["viewport"].is_null() {
+                        "The viewport must be text".to_owned()
                     } else {
                         match self.open_viewers().len() {
                             0 => "No viewer is open".to_owned(),
@@ -1276,6 +1279,22 @@ mod tests {
         assert_eq!((rc, &body["message"]), (10, &json!("No viewer is open")));
 
         ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
+        assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-1");
+        // A viewport that is not text is a mistake, not a missing one.
+        for wrong in [json!(1), json!(["view-1"]), json!({"id":"view-1"})] {
+            let (rc, body) = ask(
+                &mut shell,
+                &ctx,
+                "files.view.close",
+                json!({"viewport":wrong}),
+            )
+            .unwrap();
+            assert_eq!(
+                (rc, &body["message"]),
+                (10, &json!("The viewport must be text"))
+            );
+            assert!(body["hint"].as_str().unwrap().contains("view-1"));
+        }
         assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-1");
         // Not drawn yet, so it closes at once; it stays listed until a frame.
         assert_eq!(
