@@ -749,8 +749,8 @@ fn bare_assignment(piece: &str) -> Option<String> {
     };
     let plain = |c: char| c.is_alphanumeric() || "_-./:,+@%~".contains(c);
     // Mix expands `~` and `~/…` as bash does, but not `~user` or `a:~/b`.
-    let other_home = value.contains(":~")
-        || value.starts_with('~') && value != "~" && !value.starts_with("~/");
+    let other_home =
+        value.contains(":~") || value.starts_with('~') && value != "~" && !value.starts_with("~/");
     let value = if quoted('"')
         || quoted('\'')
         || digits && (value.len() == 1 || !value.starts_with('0'))
