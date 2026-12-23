@@ -3924,6 +3924,7 @@ mod choice_control_tests {
                     assert!(control.left() - whole.left() >= 200.0, "{seen}");
                     assert!(whole.height() < 48.0, "{seen}");
                 } else {
+                    assert!(control.left() - whole.left() < 200.0, "{seen}");
                     assert!(whole.height() >= 48.0, "{seen}");
                 }
                 // A short name is not stretched by its device id.
