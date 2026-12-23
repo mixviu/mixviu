@@ -26,8 +26,9 @@ ExecStartPost=-/usr/bin/env XDG_RUNTIME_DIR=@{run}/session/%i/desktop @{prefix}/
 TimeoutStartSec=60
 Delegate=yes
 # The apps live in this unit and stop before the compositor does. Save where
-# their windows are while they are still open.
-ExecStop=-@{prefix}/bin/mix -c "send comp comp.windows.snapshot timeout=3"
+# their windows are while they are still open. The exit code puts a failed send
+# in the journal; the leading "-" keeps it from failing the stop.
+ExecStop=-@{prefix}/bin/mix -c "send comp comp.windows.snapshot timeout=3\nexit($$rc)"
 KillMode=control-group
 TimeoutStopSec=10
 Restart=on-failure

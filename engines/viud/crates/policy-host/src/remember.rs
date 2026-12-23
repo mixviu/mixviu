@@ -15,13 +15,17 @@ pub fn snapshot(lp: &Loop) -> Result<bool, String> {
 }
 
 /// At shutdown. The apps stop before viud, so the unit that holds them asks for a
-/// snapshot as it stops. A second one now would find their windows gone and
-/// replace their places with nothing.
+/// snapshot as it stops. A second one now would find their windows gone. If a window
+/// from outside that unit were still open, it alone would replace all their places.
 pub fn at_shutdown(lp: &Loop) -> Result<(), String> {
     if just_saved(lp.inner.comp.places_saved.map(|at| at.elapsed())) {
-        return Ok(());
+        model::info!("window places: saved as the apps stopped");
+    } else if snapshot(lp)? {
+        model::info!("window places: saved at shutdown; the apps did not ask for it first");
+    } else {
+        model::info!("window places: no window to remember; kept the places saved before");
     }
-    snapshot(lp).map(|_| ())
+    Ok(())
 }
 
 /// With no window open there is nothing new to save, and the places from before are
@@ -130,9 +134,24 @@ pub fn capture_windows(
 }
 
 pub fn read() -> Value {
-    model::environment::preference::base::read_field("remembered_windows")
+    let mut saved = model::environment::preference::base::read_field("remembered_windows")
         .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
+        .unwrap_or_else(|| json!({}));
+    drop_titles(&mut saved);
+    saved
+}
+
+/// Places saved by an older viud still hold window titles.
+fn drop_titles(saved: &mut Value) {
+    let apps = saved
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|apps| apps.values_mut());
+    for row in apps.filter_map(Value::as_array_mut).flatten() {
+        if let Some(row) = row.as_object_mut() {
+            row.remove("title");
+        }
+    }
 }
 
 pub fn store(value: Value) -> Result<(), String> {
@@ -144,7 +163,7 @@ pub fn store(value: Value) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{just_saved, wipes};
+    use super::{drop_titles, just_saved, wipes};
     use serde_json::json;
     use std::time::Duration;
 
@@ -153,6 +172,13 @@ mod tests {
         assert!(just_saved(Some(Duration::from_secs(20))));
         assert!(!just_saved(Some(Duration::from_secs(30))));
         assert!(!just_saved(None));
+    }
+
+    #[test]
+    fn titles_saved_by_an_older_viud_are_not_served() {
+        let mut saved = json!({"mix.term": [{"title": "~/private", "workspace": 2}]});
+        drop_titles(&mut saved);
+        assert_eq!(saved, json!({"mix.term": [{"workspace": 2}]}));
     }
 
     #[test]

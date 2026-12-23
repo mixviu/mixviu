@@ -290,7 +290,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                 ControlReply::Body(serde_json::json!({"persisted":true}))
             }
             Ok(false) => ControlReply::Body(
-                serde_json::json!({"persisted":false,"reason":"no windows open; kept the places saved before"}),
+                serde_json::json!({"persisted":false,"reason":"no window to remember; kept the places saved before"}),
             ),
             Err(error) => {
                 ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
@@ -312,6 +312,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             } else {
                 saved = serde_json::json!({});
             }
+            lp.inner.comp.places_saved = None;
             Some(match crate::remember::store(saved) {
                 Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
                 Err(error) => {
