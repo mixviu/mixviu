@@ -658,6 +658,14 @@ impl Shell {
             return;
         }
         let command = request.command.clone();
+        if ["files.view.", "files.ui.", "files.window"]
+            .iter()
+            .any(|prefix| command.starts_with(prefix))
+            && !object_or_none(&request)
+        {
+            let _ = request.reply.send((10, json!({"error_code":"INVALID_ARGUMENT","message":format!("{command} takes a JSON object"),"hint":format!("{command} {{\"viewport\":\"ID\"}}, with the id its files.view or files.choose reply had")})));
+            return;
+        }
         match command.as_str() {
             "files.view" => {
                 if !request.args.is_object() {
@@ -808,7 +816,7 @@ impl Shell {
                         ctx.request_repaint_of(viewport(&window.id));
                         return;
                     }
-                    let _ = request.reply.send((10, json!({"error_code":"BUSY","message":format!("{MAX_REQUESTS} commands are already waiting for this file requester"),"hint":"Wait for their replies, then send the command again"})));
+                    let _ = request.reply.send((10, json!({"error_code":"BUSY","message":format!("{MAX_REQUESTS} commands are already waiting for this file requester"),"hint":"Send the same command again in a moment"})));
                     return;
                 }
                 let message = match (&request.args["viewport"], windows.len()) {
@@ -823,6 +831,11 @@ impl Shell {
             }
         }
     }
+}
+/// Whether the arguments are an object, or none were sent. A body that is not
+/// JSON arrives as null arguments, so a bare id would pass for no viewport.
+fn object_or_none(request: &Request) -> bool {
+    request.args.is_object() || request.args.is_null() && request.body.trim() == "null"
 }
 // Same broker-origin identity rule used by the original native chooser. Caller
 // claims never replace the broker's connection/service facts for rate limits.
@@ -1398,6 +1411,35 @@ mod tests {
         );
         let named = ask(&mut shell, &ctx, tree, json!({"viewport":second})).unwrap();
         assert_eq!((named.0, &named.1["request"]), (0, &json!(second)));
+    }
+
+    /// With one window open, a bare id would act on it whatever it named.
+    #[test]
+    fn arguments_that_are_not_an_object_are_refused() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
+        let chooser = open_chooser(&mut shell, &ctx);
+        for command in ["files.view.close", "files.ui.tree", "files.window.state"] {
+            for wrong in [json!("view-9"), json!([chooser]), json!(1), json!(false)] {
+                let body = refused(&mut shell, &ctx, command, wrong);
+                assert_eq!(body["error_code"], "INVALID_ARGUMENT");
+                assert_eq!(body["message"], format!("{command} takes a JSON object"));
+            }
+        }
+        // Text that is not JSON arrives with null arguments and its own body.
+        let mut answer = send(&ctx, "files.view.close", Value::Null, |mut request, ctx| {
+            request.body = "view-9".into();
+            shell.request(request, ctx)
+        });
+        assert_eq!(answer.try_recv().unwrap().1["error_code"], "INVALID_ARGUMENT");
+        assert_eq!(shell.open_viewers().len(), 1);
+
+        for command in ["files.view.state", "files.ui.tree"] {
+            for none in [json!({}), Value::Null] {
+                assert_eq!(ask(&mut shell, &ctx, command, none).unwrap().0, 0);
+            }
+        }
     }
 
     #[test]
