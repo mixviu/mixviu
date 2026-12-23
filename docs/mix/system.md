@@ -1438,7 +1438,17 @@ fallback
 parsed, not a slice off the process command line: flags to `mix` itself are not
 in it, wherever they appear, and under `-c` the program text is not in it
 either. An embedded interpreter that was never given script arguments returns
-`[]`. Reach for [`getopt`](builtins.md) when you want flag parsing.
+`[]`. Reach for [`getopt`](builtins.md) when you want flag parsing. There, an option
+given twice keeps its last value, unless its spec says `multi: true`: then it is
+always a list.
+
+```mix
+$o = getopt(["--tag", "a", "--tag", "b"], {tag: {arg: true, multi: true}})
+print($o.opts.tag)
+```
+```text
+[a, b]
+```
 
 ```mix
 -- script.mix:
