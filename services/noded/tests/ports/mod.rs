@@ -6,7 +6,7 @@
 //! signed inventory names it, so the port is free for a moment in between.
 //! Port 0 answers from the kernel's ephemeral range, where any outgoing
 //! connection may take it in that moment. These come from below the range.
-use std::{collections::BTreeSet, net::TcpListener, sync::Mutex};
+use std::{collections::BTreeSet, io::ErrorKind, net::TcpListener, sync::Mutex};
 
 const FIRST: u16 = 10_000;
 /// Linux starts its ephemeral range at 32768.
@@ -21,8 +21,10 @@ pub fn reserve(ip: &str) -> TcpListener {
         if !HANDED_OUT.lock().unwrap().insert(port) {
             continue;
         }
-        if let Ok(listener) = TcpListener::bind((ip, port)) {
-            return listener;
+        match TcpListener::bind((ip, port)) {
+            Ok(listener) => return listener,
+            Err(error) if error.kind() == ErrorKind::AddrInUse => {}
+            Err(error) => panic!("cannot bind {ip}:{port}: {error}"),
         }
     }
     panic!("no free port on {ip} from {FIRST} to {END}");
