@@ -25,7 +25,7 @@ fn sections($s)
   $preferred=setting_value($s,"sound.preferred_output")
   $choices=concat([{value:nil,label:"No preferred output"}],map($live.sinks ?? [],fn($d)={value:$d.name,label:$d.description}))
   if $preferred!=nil and not any($choices,fn($c)=$c.value==$preferred) then push($choices,{value:$preferred,label:$preferred.." (unavailable)"}) end
-  $rows=[{id:"sound.preferred_output",title:"Use this output when it's available",kind:"choice",presentation:"dropdown",value:$preferred,choices:$choices,blocked:$why}]
+  $rows=[{id:"sound.preferred_output",title:"Preferred output",kind:"choice",presentation:"dropdown",value:$preferred,choices:$choices,blocked:$why}]
   for $key in ["sound.test_enabled","sound.alerts_enabled","sound.test_sound"]
     $def=$catalog.definition($s,$key)
     push($rows,{id:$key,title:{"sound.test_enabled":"Enable test sounds","sound.alerts_enabled":"Enable alert sounds","sound.test_sound":"Test sound choice"}[$key],kind:if $key=="sound.test_sound" then "choice" else "toggle" end,presentation:"dropdown",value:setting_value($s,$key),choices:if $key=="sound.test_sound" then map($def.variants ?? [],fn($v)={value:$v,label:$v}) else nil end,blocked:$why})

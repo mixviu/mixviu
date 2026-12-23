@@ -1454,11 +1454,9 @@ fn draw_row(
                 }
                 "number" => 96.0,
                 "slider" | "steps" => 360.0,
-                "choice" => {
-                    array(&row["choices"])
-                        .map(|c| text_width(ui, text(c, "label"), 14.0))
-                        .fold(0.0_f32, f32::max)
-                        + 33.0
+                // One long choice must not push the control under its label.
+                "choice" if !stacked => {
+                    dropdown_width(ui, row).min((width - look.xs - 200.0).max(120.0))
                 }
                 "pick" => text_width(ui, text(row, "display_value"), 14.0) + 28.0,
                 "info" => text_width(ui, text(row, "value"), 14.0),
@@ -2035,11 +2033,7 @@ fn draw_control(
             let pad = chrome.style.field_padding_x as f32;
             let icon = chrome.style.icon_width as f32;
             let trailing = pad + icon + pad;
-            let width = array(&row["choices"])
-                .map(|c| text_width(ui, text(c, "label"), 14.0))
-                .fold(text_width(ui, current, 14.0), f32::max)
-                + trailing
-                + pad;
+            let width = dropdown_width(ui, row).min(ui.available_width());
             let (rect, r) = ui.allocate_exact_size(
                 vec2(
                     width,
@@ -2063,8 +2057,12 @@ fn draw_control(
                 icon,
                 ink,
             );
-            ui.painter().text(
-                pos2(rect.right() - trailing, rect.center().y),
+            elided_text(
+                ui,
+                Rect::from_min_max(
+                    pos2(rect.left() + pad, rect.top()),
+                    pos2(rect.right() - trailing, rect.bottom()),
+                ),
                 egui::Align2::RIGHT_CENTER,
                 current,
                 text_font(ui, 14.0),
@@ -3345,6 +3343,18 @@ fn text_width(ui: &Ui, text: &str, base_size: f32) -> f32 {
         .x
 }
 
+/// A dropdown wide enough for any of its choices.
+fn dropdown_width(ui: &Ui, row: &Value) -> f32 {
+    let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
+    array(&row["choices"])
+        .map(|c| text(c, "label"))
+        .chain([text(row, "value")])
+        .map(|label| text_width(ui, label, 14.0))
+        .fold(0.0_f32, f32::max)
+        + 3.0 * style.field_padding_x as f32
+        + style.icon_width as f32
+}
+
 fn images(
     ui: &mut Ui,
     id: &str,
@@ -3637,6 +3647,38 @@ mod choice_control_tests {
                         if circle.fill == look.knob.gamma_multiply(expected_alpha)
                 )));
                 output.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    fn a_dropdown_with_a_long_choice_stays_at_the_right_of_its_row() {
+        let ctx = egui::Context::default();
+        let theme = toolkit::Theme::embedded();
+        crate::appearance::install_theme(&ctx, &theme).unwrap();
+        let look = Look::of(&theme, &Value::Null);
+        let long = "Built-in Audio Digital Stereo (HDMI) [LG ULTRAFINE] on the desk";
+        for (page, choice) in [(560.0, long), (360.0, long), (560.0, "Speakers")] {
+            for value in ["", "hdmi"] {
+                let row = json!({"id":"output","title":"Preferred output","kind":"choice",
+                    "presentation":"dropdown","value":value,"blocked":null,"choices":[
+                    {"value":"","label":"No preferred output"},{"value":"hdmi","label":choice}]});
+                let mut geometry = BTreeMap::new();
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(page, 200.0))),
+                        ..Default::default()
+                    },
+                    |ui| draw_row(ui, "browser", &row, &look, &mut geometry, &mut Vec::new()),
+                )
+                .drop_without_applying_deltas();
+                let whole = geometry["browser.row.output"];
+                let control = geometry["browser.row.output.control"];
+                let right = whole.right() - look.row_pad();
+                assert!((control.right() - right).abs() < 1.0, "{control} in {whole}");
+                assert!(control.left() - whole.left() >= 120.0, "{control} in {whole}");
+                assert!(control.width() >= 100.0, "{control} in {whole}");
+                assert!(whole.height() < 48.0, "one line: {whole}");
             }
         }
     }
