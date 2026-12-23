@@ -79,12 +79,11 @@ impl PositionedDocument {
     }
 
     /// The block starting on or before this byte. Gaps use the preceding
-    /// block, including blank lines between items of a list or quote.
+    /// block, including blank lines between items of a list or quote. Text
+    /// before the first block uses the first.
     pub fn block_at(&self, byte: usize) -> Option<BlockId> {
-        self.positions
-            .partition_point(|start| start.byte <= byte)
-            .checked_sub(1)
-            .map(BlockId)
+        let after = self.positions.partition_point(|start| start.byte <= byte);
+        (!self.positions.is_empty()).then(|| BlockId(after.saturating_sub(1)))
     }
 
     /// Draw the document and return the target's bounds in screen coordinates.

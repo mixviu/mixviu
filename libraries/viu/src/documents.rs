@@ -19,6 +19,8 @@ use std::{
 
 struct Document {
     preview: Option<(u64, Arc<PositionedDocument>)>,
+    /// The caret the preview last followed. Other people's edits carry it along.
+    followed: Option<PreviewCaret>,
     diagnostics: editor_model::diag::Diagnostics,
     matches: Vec<std::ops::Range<usize>>,
     resyncs: u64,
@@ -227,6 +229,14 @@ fn scalar_offset(text: &edit::text::Text, mut n: usize) -> usize {
 }
 impl Document {
     fn step(&mut self, step: Step) {
+        let head = self.model.sel.head;
+        let own = step.deltas.iter().any(|delta| {
+            delta.kind == editor_model::types::DeltaKind::Local
+                || delta
+                    .origin
+                    .as_ref()
+                    .is_some_and(|o| o.to_string() == editor_model::types::UI_ORIGIN)
+        });
         for delta in step.deltas {
             if delta.kind == editor_model::types::DeltaKind::Resync {
                 self.resyncs += 1;
@@ -237,6 +247,13 @@ impl Document {
             self.highlight.apply_delta(self.mirror.text(), &delta);
         }
         self.model.clamp(self.mirror.text());
+        self.followed = self
+            .followed
+            .filter(|followed| !own && followed.byte == head)
+            .map(|followed| PreviewCaret {
+                byte: self.model.sel.head,
+                ..followed
+            });
         self.model.remote = self
             .mirror
             .remote_cursors()
@@ -249,6 +266,29 @@ impl Document {
         if self.notices.len() > 64 {
             self.notices.drain(..self.notices.len() - 64);
         }
+    }
+    /// The block to scroll the preview to: only after the person's own edit, or
+    /// when their own caret has moved to another block.
+    fn preview_target(
+        &mut self,
+        generation: u64,
+        preview: &PositionedDocument,
+    ) -> Option<BlockId> {
+        let byte = self.model.sel.head;
+        let last = self.followed;
+        if last.is_some_and(|last| last.generation == generation && last.byte == byte) {
+            return None;
+        }
+        let block = preview.block_at(byte);
+        self.followed = Some(PreviewCaret {
+            generation,
+            byte,
+            block,
+        });
+        let seen = last.is_some_and(|last| {
+            last.byte == byte || (last.generation == generation && last.block == block)
+        });
+        if seen { None } else { block }
     }
     fn state(&self, key: &str) -> Value {
         let m = &self.mirror;
@@ -383,6 +423,7 @@ impl Documents {
             state.next += 1;
             let mut doc = Document {
                 preview: None,
+                followed: None,
                 diagnostics: Default::default(),
                 matches: Vec::new(),
                 resyncs: 0,
@@ -779,24 +820,23 @@ impl Documents {
         let key = value["document"].as_str();
         let mode = widget.properties["preview_mode"].as_str();
         let preview = {
-            let state = self.0.lock().unwrap();
-            key.and_then(|key| state.documents.get(key)).and_then(|d| {
-                let (generation, preview) = d.preview.as_ref()?;
-                let current = *generation == d.mirror.view_gen();
-                // Keep Ced's scroll extent while a replacement parse is in flight.
-                if !current && !matches!(mode, Some("split" | "preview")) {
-                    return None;
-                }
-                let caret = (current && mode == Some("split")).then_some(d.model.sel.head);
-                Some((Arc::clone(preview), (d.identity, *generation), caret))
-            })
+            let mut state = self.0.lock().unwrap();
+            key.and_then(|key| state.documents.get_mut(key))
+                .and_then(|d| {
+                    let (generation, preview) = d.preview.clone()?;
+                    let current = generation == d.mirror.view_gen();
+                    // Keep Ced's scroll extent while a replacement parse is in flight.
+                    if !current && !matches!(mode, Some("split" | "preview")) {
+                        return None;
+                    }
+                    let follow = current && mode == Some("split") && !ui.is_sizing_pass();
+                    let target = follow
+                        .then(|| d.preview_target(generation, &preview))
+                        .flatten();
+                    Some((preview, target))
+                })
         };
-        let follow_id = ui.make_persistent_id((&widget.id, key, "markdown-follow"));
-        let target = preview.as_ref().and_then(|(document, revision, caret)| {
-            caret
-                .filter(|_| !ui.is_sizing_pass())
-                .and_then(|caret| preview_target(ui.ctx(), follow_id, document, *revision, caret))
-        });
+        let target = preview.as_ref().and_then(|(_, target)| *target);
         let palette = crate::editor::native_palette(ui, widget);
         let view = crate::editor::native_view(ui, widget);
         let theme = crate::editor::content_theme(ui.ctx(), widget);
@@ -830,7 +870,7 @@ impl Documents {
                         let bounds = egui::Frame::new()
                             .inner_margin(content_padding(widget, 8.0))
                             .show(ui, |ui| {
-                                if let Some((document, _, _)) = preview {
+                                if let Some((document, _)) = preview {
                                     document.show(ui, target)
                                 } else {
                                     ui.weak("Preparing preview…");
@@ -862,37 +902,9 @@ impl Documents {
 
 #[derive(Clone, Copy)]
 struct PreviewCaret {
-    revision: (u64, u64),
+    generation: u64,
     byte: usize,
     block: Option<BlockId>,
-}
-
-fn preview_target(
-    ctx: &egui::Context,
-    id: egui::Id,
-    document: &PositionedDocument,
-    revision: (u64, u64),
-    byte: usize,
-) -> Option<BlockId> {
-    let previous = ctx.data(|data| data.get_temp::<PreviewCaret>(id));
-    if previous.is_some_and(|p| p.revision == revision && p.byte == byte) {
-        return None;
-    }
-    let block = document.block_at(byte);
-    ctx.data_mut(|data| {
-        data.insert_temp(
-            id,
-            PreviewCaret {
-                revision,
-                byte,
-                block,
-            },
-        )
-    });
-    if previous.is_some_and(|p| p.revision == revision && p.block == block) {
-        return None;
-    }
-    block
 }
 
 fn content_padding(widget: &crate::widgets::Widget, default: f64) -> egui::Margin {
