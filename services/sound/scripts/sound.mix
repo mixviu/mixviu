@@ -93,7 +93,7 @@ fn start()
 end
 on bus.connected
   -- pw-dump may have been installed since, so look for it again.
-  $connected=true;$retry.delay=5;$unavailable=false
+  $connected=true;$retry=$s.retry_reset($retry);$unavailable=false
   start()
 end
 on bus.disconnected

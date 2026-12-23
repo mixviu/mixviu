@@ -84,6 +84,10 @@ $fast=$s.retry_after($slow.retry,true,$now+10)
 check("a fresh failure does not wait for a sleeping retry",$slow.start.delay==60 and $fast.start.delay==5)
 check("the replaced retry is ignored",$s.retry_due($fast.retry,$slow.start.id)==nil and $s.retry_due($fast.retry,$fast.start.id)!=nil)
 check("a retry that comes sooner is kept",$s.retry_after($fast.retry,true,$now+11).start==nil and $s.retry_after($slow.retry,true,$now+56).start==nil)
+check("a kept retry doubles from the start again",$s.retry_after($slow.retry,true,$now+56).retry.delay==10)
+$new=$s.retry_reset($slow.retry)
+check("a new connection forgets the sleeping retry",$s.retry_due($new,$slow.start.id)==nil and $s.retry_after($new,false,$now+1).start.delay==5)
+check("its old timer stays forgotten",$s.retry_due($s.retry_after($new,false,$now+1).retry,$slow.start.id)==nil)
 check("a retry runs once",$s.retry_due($s.retry_due($fast.retry,$fast.start.id),$fast.start.id)==nil)
 
 -- Display caps must not remove valid targets from the service's write API.

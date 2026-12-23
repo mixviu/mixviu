@@ -128,9 +128,13 @@ end
 -- to a minute. A fresh failure starts again from five seconds, and replaces a
 -- retry that would come later than that; the replaced one is ignored by its id.
 fn retry_none() = {delay:5,due:nil,id:0}
+-- Start afresh, for instance on a new connection: a sleeping retry is ignored.
+fn retry_reset($retry) = merge($retry,{delay:5,due:nil})
 fn retry_after($retry,$fresh,$now)
   $delay=if $fresh then 5 else $retry.delay end
-  if $retry.due!=nil and (not $fresh or $retry.due<=$now+$delay) then return {retry:$retry,start:nil} end
+  if $retry.due!=nil and (not $fresh or $retry.due<=$now+$delay) then
+    return {retry:if $fresh then merge($retry,{delay:10}) else $retry end,start:nil}
+  end
   $id=$retry.id+1
   return {retry:{delay:min($delay*2,60),due:$now+$delay,id:$id},start:{delay:$delay,id:$id}}
 end
