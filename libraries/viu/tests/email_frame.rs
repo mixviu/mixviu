@@ -415,6 +415,41 @@ end
         )
         .drop_without_applying_deltas();
     }
+    // The lines between the panes stop where the panes do, above the status line.
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1040.0, 680.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            view.show(ui);
+        },
+    );
+    let bottom = view.geometry["workspace"].bottom();
+    let lines = output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { points, .. }
+                if points[0].x == points[1].x && (points[1].y - points[0].y).abs() > 300.0 =>
+            {
+                Some((
+                    points[0].x,
+                    points[0].y.max(points[1].y).min(clipped.clip_rect.bottom()),
+                ))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    output.drop_without_applying_deltas();
+    assert!(lines.len() >= 2, "{lines:?}");
+    assert!(
+        lines.iter().all(|(_, end)| *end <= bottom + 1.0),
+        "panes end at {bottom}, lines at {lines:?}"
+    );
     assert!(view.geometry["places-pane"].width() > 150.0);
     assert!(view.geometry["message-list"].width() > 400.0);
     assert!(view.geometry["reader-pane"].width() > 300.0);
