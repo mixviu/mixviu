@@ -86,7 +86,7 @@ fn round_trip(
     assert_eq!(rendered["encode"], encode);
     assert_eq!(rendered["target_reached"], true);
     let probe = receipt(run(root, &["probe", &file]));
-    assert_eq!(probe["container"], ext);
+    assert_eq!(probe["container"], if ext == "opus" { "ogg" } else { ext });
     assert_eq!(probe["tracks"][0]["codec"], codec);
     assert_eq!(probe["duration"], f64::from(SAMPLES) / f64::from(RATE));
     assert_eq!(probe["tracks"][0]["sample_rate"], RATE);
@@ -302,7 +302,7 @@ fn codec_options_refuse_invalid_values_and_containers() {
             &["--title", "Coast"],
             "MP4 tag writing is unavailable",
         ),
-        ("out.opus", &["--artist", "Jóhann"], "--artist requires"),
+        ("out.webm", &["--artist", "Jóhann"], "--artist requires"),
     ] {
         let mut args = vec!["audio", "unused", "--out", out];
         args.extend_from_slice(flags);
@@ -485,10 +485,105 @@ fn render_audio_options_offer_a_working_audio_command() {
 }
 
 #[test]
-fn av_opus_extension_probes_and_decodes_as_webm() {
+fn opus_is_ogg_opus_with_tags_and_an_exact_length() {
     let root = fixture();
     let root = root.path();
-    receipt(run(root, &["audio", "audio.json", "--out", "out.opus"]));
+    let (rendered, probe) = round_trip(root, "opus", "A_OPUS", &[], json!({"opus_kbps":128}));
+    assert!(probe["tracks"][0]["bitrate"].as_u64().unwrap() > 0);
+    assert_loudness(root, &rendered);
+    let bytes = fs::read(root.join("out.opus")).unwrap();
+    assert!(bytes.starts_with(b"OggS"));
+    assert_eq!(&bytes[28..36], b"OpusHead");
+    let decoded = receipt(run(root, &["decode", "out.opus"]));
+    assert_eq!(decoded["sample_count"], SAMPLES);
+    assert_eq!(decoded["output_bytes"], 0);
+
+    // Without its last page the file has lost its end: say so.
+    let last = bytes.windows(4).rposition(|w| w == b"OggS").unwrap();
+    fs::write(root.join("cut.opus"), &bytes[..last]).unwrap();
+    let cut = run(root, &["decode", "cut.opus"]);
+    assert_eq!(cut.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&cut.stderr).contains("truncated Opus stream"));
+}
+
+/// An independent reader agrees on the length and the sound, and av reads a
+/// file from another encoder: mono, with 60 ms packets.
+#[test]
+fn opus_interoperates_with_ffmpeg() {
+    let ffmpeg = |root: &Path, args: &[&str]| {
+        let output = Command::new("ffmpeg")
+            .current_dir(root)
+            .args(["-v", "error", "-y"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("ffmpeg unavailable");
+        return;
+    }
+    let root = fixture();
+    let root = root.path();
+    let read = |name: &str| -> Vec<f32> {
+        hound::WavReader::open(root.join(name))
+            .unwrap()
+            .samples::<f32>()
+            .map(Result::unwrap)
+            .collect()
+    };
+    receipt(run(root, &["audio", "audio.json", "--out", "ours.opus"]));
+    receipt(run(root, &["decode", "ours.opus", "--wav", "ours.wav"]));
+    ffmpeg(
+        root,
+        &["-i", "ours.opus", "-c:a", "pcm_f32le", "theirs.wav"],
+    );
+    let (ours, theirs) = (read("ours.wav"), read("theirs.wav"));
+    assert_eq!(ours.len(), SAMPLES as usize * 2);
+    assert_eq!(ours.len(), theirs.len());
+    let worst = ours
+        .iter()
+        .zip(&theirs)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    println!("largest sample difference from ffmpeg: {worst}");
+    assert!(worst < 0.01, "{worst}");
+
+    ffmpeg(
+        root,
+        &[
+            "-i",
+            "tone.wav",
+            "-ac",
+            "1",
+            "-c:a",
+            "libopus",
+            "-frame_duration",
+            "60",
+            "foreign.opus",
+        ],
+    );
+    let probe = receipt(run(root, &["probe", "foreign.opus"]));
+    assert_eq!(probe["tracks"][0]["channels"], 1);
+    receipt(run(root, &["decode", "foreign.opus", "--wav", "foreign.wav"]));
+    ffmpeg(
+        root,
+        &["-i", "foreign.opus", "-c:a", "pcm_f32le", "foreign-ff.wav"],
+    );
+    assert_eq!(read("foreign.wav").len(), read("foreign-ff.wav").len());
+}
+
+/// av used to write WebM under the `.opus` name. Those files still open.
+#[test]
+fn webm_named_opus_still_probes_and_decodes() {
+    let root = fixture();
+    let root = root.path();
+    receipt(run(root, &["audio", "audio.json", "--out", "out.webm"]));
+    fs::rename(root.join("out.webm"), root.join("out.opus")).unwrap();
     assert!(
         fs::read(root.join("out.opus"))
             .unwrap()
@@ -510,17 +605,18 @@ fn av_opus_extension_probes_and_decodes_as_webm() {
 }
 
 #[test]
-fn foreign_ogg_opus_names_the_unsupported_format() {
+fn surround_ogg_opus_names_the_unsupported_format() {
     let root = tempfile::tempdir().unwrap();
     let mut writer = craft_media::ogg::PageWriter::new(1);
-    let mut bytes = writer.header(b"OpusHead\x01\x01\x38\x01\x80\xbb\0\0\0\0\0");
+    let mut bytes = writer
+        .header(b"OpusHead\x01\x06\x38\x01\x80\xbb\0\0\0\0\x01\x04\x02\0\x04\x01\x02\x03\x05");
     bytes.extend(writer.header(b"OpusTags\0\0\0\0\0\0\0\0"));
     bytes.extend(writer.finish(None));
     fs::write(root.path().join("foreign.ogg"), bytes).unwrap();
     for verb in ["probe", "decode"] {
         let result = run(root.path(), &[verb, "foreign.ogg", "--json"]);
         assert!(
-            String::from_utf8_lossy(&result.stderr).contains("Ogg Opus reading is unsupported")
+            String::from_utf8_lossy(&result.stderr).contains("Ogg Opus with a channel mapping")
         );
         refusal_hint(result, "ffmpeg -i foreign.ogg foreign.wav");
     }
