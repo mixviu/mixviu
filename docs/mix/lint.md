@@ -106,6 +106,7 @@ MIX-E1202  user-function arity mismatch     MIX-E1502  discarded pure transform
                                             MIX-W2313  function name collides with a shell extension
                                             MIX-W2314  require() export: wrong argument count
                                             MIX-W2315  require() module has no such export
+                                            MIX-W2317  bareword condition is always true
                                             MIX-W2401  source/include defeats analysis
                                             MIX-W2402  bare bound variable in heredoc
                                             MIX-W2405  unknown escape kept literally
@@ -214,6 +215,15 @@ move, since a code's letter fixes its severity permanently. It is now
   `print("a") && null` where `null` may call a `fn null()`, it warns without
   one. There is no runtime alias, by decision: the language
   keeps one null. Like D3015 it needs the source text.
+- **MIX-W2317** warns on a bareword used as a condition, or as an operand
+  of its `and`, `or` or `not`. The word is a string, and a string that is
+  not empty is true, so `if APPLY then` runs its branch whatever `$APPLY`
+  holds, `if ready then` does not call `fn ready()`, and `if False then`
+  runs too. It covers `if`/`elif`, `while`, `break if`/`continue if`, an
+  `if` used as a value and the condition of `? :`. A quoted string, a
+  comparison (`$x == ready`) and a fallback value (`$x = $given or fallback`)
+  stay silent. The hint names the fix: `$APPLY`, `ready()`, `true` or
+  `false`. It needs the source text too.
 - **MIX-W2313** (0.117.0) warns at the definition of a function named after
   one of the `mix` binary's shell extensions (`ai`, `ai_diagnose`,
   `context`). An extension beats a user function at a bareword call, so
@@ -290,7 +300,7 @@ the third suppresses MIX-D3015 everywhere in the file.
   statement on that line is covered, and a finding on a later line of the
   same statement is not, so put the pragma right above the line that reports
   the code. Most findings carry their statement's first line; a few (such as
-  `MIX-W2312`) carry the line of the offending word. Written after code on
+  `MIX-W2312` and `MIX-W2317`) carry the line of the offending word. Written after code on
   the same line, `ignore` covers that line.
 - Every suppression names its code (several may be listed, comma- or
   space-separated; the `MIX-` prefix and case are optional). A bare

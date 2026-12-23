@@ -2189,3 +2189,92 @@ fn real_result_fields_stay_clean() {
     let src = "$r = run_argv([\"true\"])\nprint($r.exit_code)\nprint($r.ok)\nprint($r.stdout)\n";
     assert_eq!(codes(src), Vec::<String>::new());
 }
+
+// ── MIX-W2317 bareword condition ────────────────────────────────────
+
+fn bare_conditions(src: &str) -> Vec<(Option<usize>, Option<usize>, String)> {
+    source_diags(src)
+        .into_iter()
+        .filter(|d| d.code == "MIX-W2317")
+        .map(|d| (d.line, d.column, d.hint.unwrap_or_default()))
+        .collect()
+}
+
+#[test]
+fn a_bareword_condition_warns_wherever_a_condition_can_stand() {
+    for src in [
+        "if APPLY then print(1) end\n",
+        "if (APPLY) then print(1) end\n",
+        "if not APPLY then print(1) end\n",
+        "if !APPLY then print(1) end\n",
+        "if len(\"a\") == 1 and APPLY then print(1) end\n",
+        "if APPLY or len(\"a\") == 1 then print(1) end\n",
+        "if true and (APPLY or false) then print(1) end\n",
+        "if false then print(1) elif APPLY then print(2) end\n",
+        "while APPLY\n  break\nend\n",
+        "loop\n  break if APPLY\nend\n",
+        "loop break if APPLY end\n",
+        "for $i = 1 to 2\n  continue if APPLY\nend\n",
+        "$x = if APPLY then 1 else 2 end\nprint($x)\n",
+        "print(APPLY ? 1 : 2)\n",
+        "$x = APPLY ? 1 : 2\nprint($x)\n",
+        "fn f() = if APPLY then 1 else 2 end\nprint(f())\n",
+        "$f = fn() = APPLY ? 1 : 2\nprint($f())\n",
+        "$f = fn()\n  if APPLY then return 1 end\n  return 2\nend\nprint($f())\n",
+    ] {
+        let found = bare_conditions(src);
+        assert_eq!(found.len(), 1, "{src}: {found:?}");
+        assert_eq!(
+            found[0].2, "write `$APPLY` for the variable, or `APPLY()` for a call",
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn the_bareword_condition_hint_names_the_fix() {
+    let hint = |src: &str| bare_conditions(src)[0].2.clone();
+    assert_eq!(
+        hint("$APPLY = false\nif APPLY then print(1) end\n"),
+        "write `$APPLY`"
+    );
+    assert_eq!(
+        hint("fn ready() = false\nif ready then print(1) end\n"),
+        "write `ready()` to call it"
+    );
+    assert_eq!(hint("if False then print(1) end\n"), "write `false`");
+    assert_eq!(hint("while True\n  break\nend\n"), "write `true`");
+    // The word's own place, past the first line of the statement.
+    let found = bare_conditions("if false then\n  print(1)\nelif APPLY then\n  print(2)\nend\n");
+    assert_eq!((found[0].0, found[0].1), (Some(3), Some(6)));
+}
+
+#[test]
+fn text_that_is_not_a_condition_stays_silent() {
+    for src in [
+        "if \"APPLY\" then print(1) end\n",
+        "$x = \"a\"\nif $x == APPLY then print(1) end\n",
+        "$x = \"a\"\nif APPLY == $x and $x != other then print(1) end\n",
+        "if contains([APPLY], APPLY) then print(1) end\n",
+        "fn f($a) = $a\nif f(APPLY) then print(1) end\n",
+        "$x = nil\n$y = $x or fallback\nprint($y)\n",
+        "$x = nil\nprint($x and yes)\n",
+        "$x = true ? APPLY : other\nprint($x)\n",
+        "if true then print(APPLY) end\n",
+        "$m = {APPLY: true}\nif $m.APPLY then print(1) end\n",
+        "fn APPLY() = true\nif APPLY() then print(1) end\n",
+        // The same word is a condition on one line and a value on the next.
+        "$x = nil\n-- lint: ignore MIX-W2317\nif APPLY then print(1) end\n$y = $x or APPLY\nprint($y == APPLY ? 1 : 2)\n",
+    ] {
+        assert_eq!(bare_conditions(src), vec![], "{src}");
+    }
+}
+
+#[test]
+fn a_bareword_condition_in_an_ssh_mix_body_warns() {
+    // The 2026-12-09 dry run: the body read `APPLY`, not `$APPLY`.
+    let src = "$r = ssh_mix(\"h\", <<EOF\nif APPLY then\n  print(1)\nend\nEOF\n, {bindings: {APPLY: false}})\nprint($r.ok)\n";
+    let found = bare_conditions(src);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].2, "write `$APPLY`");
+}

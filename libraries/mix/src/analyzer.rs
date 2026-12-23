@@ -663,6 +663,7 @@ fn analyze_at(
     check_require_calls(stmts, &ctx, &mut a);
     check_extension_collisions(stmts, &ctx, cfg, &mut a);
     check_null_barewords(stmts, &ctx, cfg, &mut a);
+    check_bareword_conditions(stmts, &ctx, cfg, &mut a);
     check_scope(
         stmts,
         &ctx,
@@ -5454,6 +5455,26 @@ fn push_unparsable(
 /// using those.
 const MINUS_ONE_SENTINEL_BUILTINS: &[&str] = &["index_of", "byte_index_of", "bytes_find"];
 
+/// The parts of a condition that are truth values themselves: `and`, `or`
+/// and `not` pass the condition position on to their operands.
+fn condition_operands(expr: &Expr, visit: &mut dyn FnMut(&Expr)) {
+    match expr {
+        Expr::UnaryOp {
+            op: UnaryOp::Not,
+            operand,
+        } => condition_operands(operand, visit),
+        Expr::BinaryOp {
+            left,
+            op: BinOp::And | BinOp::Or,
+            right,
+        } => {
+            condition_operands(left, visit);
+            condition_operands(right, visit);
+        }
+        _ => visit(expr),
+    }
+}
+
 /// Flag a `-1`-sentinel builtin used directly as a truth value.
 ///
 /// Deliberately narrow, in line with this analyzer's false-positives-near-zero
@@ -5463,7 +5484,9 @@ const MINUS_ONE_SENTINEL_BUILTINS: &[&str] = &["index_of", "byte_index_of", "byt
 /// condition itself.
 fn check_truthiness_traps(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis) {
     fn check_cond(expr: &Expr, line: usize, ctx: &FileContext, a: &mut Analysis) {
-        match expr {
+        // Boolean operators propagate the condition position to their
+        // operands: `if index_of(..) and $x` has the same bug.
+        condition_operands(expr, &mut |operand| match operand {
             Expr::FunctionCall { name, .. }
                 if MINUS_ONE_SENTINEL_BUILTINS.contains(&name.as_str()) =>
             {
@@ -5488,22 +5511,8 @@ fn check_truthiness_traps(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis) {
                     }),
                 ));
             }
-            // Boolean operators propagate the condition position to their
-            // operands: `if index_of(..) and $x` has the same bug.
-            Expr::UnaryOp {
-                op: UnaryOp::Not,
-                operand,
-            } => check_cond(operand, line, ctx, a),
-            Expr::BinaryOp {
-                left,
-                op: BinOp::And | BinOp::Or,
-                right,
-            } => {
-                check_cond(left, line, ctx, a);
-                check_cond(right, line, ctx, a);
-            }
             _ => {}
-        }
+        });
     }
 
     fn walk(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis) {
@@ -7206,6 +7215,185 @@ fn check_null_barewords(stmts: &[Stmt], ctx: &FileContext, cfg: &AnalyzerConfig,
                 with: "nil".to_string(),
             });
         }
+        a.diagnostics.push(d);
+    }
+}
+
+// ── W2317 bareword condition ─────────────────────────────────────────
+
+/// Whether the word between `before` and `next` is a condition, or one
+/// operand of its `and`, `or` and `not`.
+fn is_condition_word(before: &[crate::token::SpannedToken], next: Option<&Token>) -> bool {
+    let prev = before.last().map(|tok| &tok.token);
+    if matches!(next, Some(Token::Question)) {
+        return matches!(
+            prev,
+            None | Some(
+                Token::Assign
+                    | Token::Return
+                    | Token::Comma
+                    | Token::Colon
+                    | Token::LParen
+                    | Token::LBracket
+                    | Token::Newline
+                    | Token::Semicolon
+                    | Token::If
+                    | Token::Elif
+                    | Token::While
+                    | Token::Then
+                    | Token::Else
+                    | Token::And
+                    | Token::Or
+                    | Token::Not
+                    | Token::Bang
+            )
+        );
+    }
+    let ends_an_operand = matches!(
+        next,
+        None | Some(
+            Token::Then
+                | Token::End
+                | Token::And
+                | Token::Or
+                | Token::RParen
+                | Token::Newline
+                | Token::Semicolon
+        )
+    );
+    // What may stand before an operand, or before a `(` that only groups.
+    let leads = |tok: Option<&Token>| {
+        matches!(
+            tok,
+            Some(
+                Token::If
+                    | Token::Elif
+                    | Token::While
+                    | Token::And
+                    | Token::Or
+                    | Token::Not
+                    | Token::Bang
+                    | Token::LParen
+            )
+        )
+    };
+    if !ends_an_operand || !leads(prev) {
+        return false;
+    }
+    // Back to the keyword that opens the condition. Anything that opens a
+    // value or ends a statement on the way means the word belongs to that:
+    // `$name = $given or fallback` takes the text on purpose.
+    let mut depth = 0usize;
+    for (i, tok) in before.iter().enumerate().rev() {
+        match tok.token {
+            Token::RParen | Token::RBrace | Token::RBracket => depth += 1,
+            Token::LParen | Token::LBrace | Token::LBracket if depth > 0 => depth -= 1,
+            _ if depth > 0 => {}
+            Token::If | Token::Elif | Token::While => return true,
+            Token::LParen if leads(i.checked_sub(1).map(|j| &before[j].token)) => {}
+            Token::LParen
+            | Token::LBrace
+            | Token::LBracket
+            | Token::Comma
+            | Token::Colon
+            | Token::Assign
+            | Token::Return
+            | Token::Then
+            | Token::Else
+            | Token::Newline
+            | Token::Semicolon => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// MIX-W2317: a bareword as a condition. It is text, and text that is not
+/// empty is true, so `if APPLY then` runs its branch whatever `$APPLY`
+/// holds, `if ready then` never calls `fn ready()`, and `if False then` runs.
+/// A dry run removed two worktrees this way (2026-12-09).
+///
+/// Like MIX-W2312 it needs the source text: the tree says which words are
+/// conditions, the tokens say which of those are written without quotes.
+fn check_bareword_conditions(
+    stmts: &[Stmt],
+    ctx: &FileContext,
+    cfg: &AnalyzerConfig,
+    a: &mut Analysis,
+) {
+    let Some(source) = cfg.source.as_deref() else {
+        return;
+    };
+    let mut words: HashSet<String> = HashSet::new();
+    let mut collect = |condition: &Expr| {
+        condition_operands(condition, &mut |operand| {
+            if let Expr::StringLiteral(text) = operand
+                && text.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            {
+                words.insert(text.clone());
+            }
+        })
+    };
+    walk_every_stmt(stmts, &mut |stmt| match &stmt.kind {
+        StmtKind::If {
+            condition,
+            else_ifs,
+            ..
+        } => {
+            collect(condition);
+            for (c, _) in else_ifs {
+                collect(c);
+            }
+        }
+        StmtKind::While { condition, .. } => collect(condition),
+        StmtKind::BreakIf(c, _) | StmtKind::ContinueIf(c, _) => collect(c),
+        _ => {}
+    });
+    walk_all_exprs(stmts, &mut |_, expr| match expr {
+        Expr::If(ifexpr) => {
+            collect(&ifexpr.condition);
+            for (c, _) in &ifexpr.else_ifs {
+                collect(c);
+            }
+        }
+        Expr::Ternary { cond, .. } => collect(cond),
+        _ => {}
+    });
+    if words.is_empty() {
+        return;
+    }
+    let Ok(tokens) = crate::lexer::Lexer::new(source).tokenize() else {
+        return;
+    };
+    let chars: Vec<char> = source.chars().collect();
+    for (i, tok) in tokens.iter().enumerate() {
+        let Token::String(text) = &tok.token else {
+            continue;
+        };
+        if !words.contains(text)
+            || chars.get(tok.offset) != text.chars().next().as_ref()
+            || !is_condition_word(&tokens[..i], tokens.get(i + 1).map(|t| &t.token))
+        {
+            continue;
+        }
+        let hint = match text.as_str() {
+            "True" | "TRUE" => "write `true`".to_string(),
+            "False" | "FALSE" => "write `false`".to_string(),
+            _ if ctx.top_level_names.contains(text) => format!("write `${text}`"),
+            _ if ctx.known_callables.contains(text) => format!("write `{text}()` to call it"),
+            _ => format!("write `${text}` for the variable, or `{text}()` for a call"),
+        };
+        let mut d = diag(
+            ctx,
+            "MIX-W2317",
+            Severity::Warning,
+            tok.line,
+            format!(
+                "bareword `{text}` in a condition is the string \"{text}\", which is always true"
+            ),
+            Some(hint),
+        );
+        d.column = Some(tok.column);
         a.diagnostics.push(d);
     }
 }
