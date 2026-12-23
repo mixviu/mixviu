@@ -25,6 +25,14 @@ use crate::strings::{own, own_with};
 /// [`openable`](super::openable) link has also been handed to
 /// [`egui::Context::open_url`].
 pub fn show(ui: &mut Ui, document: &Document) -> Option<String> {
+    show_with_target(ui, document, None).0
+}
+
+pub(super) fn show_with_target(
+    ui: &mut Ui,
+    document: &Document,
+    target: Option<&[usize]>,
+) -> (Option<String>, Option<egui::Rangef>) {
     let mut view = View::new(ui);
     let width = ui
         .available_width()
@@ -32,9 +40,9 @@ pub fn show(ui: &mut Ui, document: &Document) -> Option<String> {
     ui.vertical(|ui| {
         ui.set_max_width(width);
         ui.spacing_mut().item_spacing.y = 0.0;
-        view.blocks(ui, &document.blocks, 0, false);
+        view.blocks(ui, &document.blocks, 0, false, target);
     });
-    view.clicked
+    (view.clicked, view.target_bounds)
 }
 
 /// Baseline of an opening heading, relative to its row's top. Adjacent
@@ -81,6 +89,7 @@ struct View {
     /// The text colour of the block being drawn (dimmer inside a quote).
     color: Color32,
     clicked: Option<String>,
+    target_bounds: Option<egui::Rangef>,
 }
 
 impl View {
@@ -97,6 +106,7 @@ impl View {
             color: palette.text,
             palette,
             clicked: None,
+            target_bounds: None,
         }
     }
 
@@ -146,7 +156,15 @@ impl View {
     /// `blocks` with the theme's spacing between them; `depth` is the list
     /// nesting, for the bullet shape. Inside a list item the blocks sit as
     /// close as the items do.
-    fn blocks(&mut self, ui: &mut Ui, blocks: &[Block], depth: usize, in_item: bool) {
+    fn blocks(
+        &mut self,
+        ui: &mut Ui,
+        blocks: &[Block],
+        depth: usize,
+        in_item: bool,
+        target: Option<&[usize]>,
+    ) {
+        let (target_index, rest) = target.and_then(<[usize]>::split_first).unzip();
         for (index, block) in blocks.iter().enumerate() {
             if index > 0 {
                 let gap = match (&blocks[index - 1], block) {
@@ -165,11 +183,22 @@ impl View {
                 };
                 ui.add_space(self.em(gap));
             }
-            ui.push_id(index, |ui| self.block(ui, block, depth));
+            let target = if target_index == Some(&index) {
+                rest
+            } else {
+                None
+            };
+            let top = target
+                .is_some_and(<[usize]>::is_empty)
+                .then(|| ui.cursor().top());
+            ui.push_id(index, |ui| self.block(ui, block, depth, target));
+            if let Some(top) = top {
+                self.target_bounds = Some(egui::Rangef::new(top, ui.cursor().top()));
+            }
         }
     }
 
-    fn block(&mut self, ui: &mut Ui, block: &Block, depth: usize) {
+    fn block(&mut self, ui: &mut Ui, block: &Block, depth: usize, target: Option<&[usize]>) {
         match block {
             Block::Heading { level, text } => {
                 let base = self.heading_base(ui, *level);
@@ -190,8 +219,8 @@ impl View {
                 };
                 self.plain(ui, text, &base);
             }
-            Block::Quote(blocks) => self.quote(ui, blocks, depth),
-            Block::List { start, items } => self.list(ui, *start, items, depth),
+            Block::Quote(blocks) => self.quote(ui, blocks, depth, target),
+            Block::List { start, items } => self.list(ui, *start, items, depth, target),
             Block::Table { head, rows, .. } => self.table(ui, head, rows),
             Block::Rule => {
                 ui.add_space(self.em(0.25));
@@ -363,7 +392,7 @@ impl View {
     }
 
     /// A quote: its blocks indented after a rule, in the dim text colour.
-    fn quote(&mut self, ui: &mut Ui, blocks: &[Block], depth: usize) {
+    fn quote(&mut self, ui: &mut Ui, blocks: &[Block], depth: usize, target: Option<&[usize]>) {
         let saved = self.color;
         self.color = self.palette.text_dim;
         let indent = self.em(crate::chrome::Chrome::of(ui.ctx()).style.md_quote_indent as f32);
@@ -371,7 +400,7 @@ impl View {
             ui.add_space(indent);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                self.blocks(ui, blocks, depth, false);
+                self.blocks(ui, blocks, depth, false, target);
             });
         });
         self.color = saved;
@@ -390,23 +419,39 @@ impl View {
         );
     }
 
-    fn list(&mut self, ui: &mut Ui, start: Option<u64>, items: &[Item], depth: usize) {
+    fn list(
+        &mut self,
+        ui: &mut Ui,
+        start: Option<u64>,
+        items: &[Item],
+        depth: usize,
+        target: Option<&[usize]>,
+    ) {
         let gutter = self.em(crate::chrome::Chrome::of(ui.ctx()).style.md_gutter as f32);
         let line = self.em(crate::chrome::Chrome::of(ui.ctx()).style.md_line as f32);
+        let (target_index, rest) = target.and_then(<[usize]>::split_first).unzip();
         for (index, item) in items.iter().enumerate() {
             if index > 0 {
                 ui.add_space(self.em(crate::chrome::Chrome::of(ui.ctx()).style.md_item_gap as f32));
             }
-            ui.push_id(index, |ui| {
+            let target = if target_index == Some(&index) {
+                rest
+            } else {
+                None
+            };
+            let row = ui.push_id(index, |ui| {
                 ui.with_layout(Layout::left_to_right(egui::Align::Min), |ui| {
                     let (marker, _) = ui.allocate_exact_size(vec2(gutter, line), Sense::hover());
                     self.marker(ui, marker, start, index, item.task, depth);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        self.blocks(ui, &item.blocks, depth + 1, true);
+                        self.blocks(ui, &item.blocks, depth + 1, true, target);
                     });
                 });
             });
+            if target.is_some_and(<[usize]>::is_empty) {
+                self.target_bounds = Some(row.response.rect.y_range());
+            }
         }
     }
 
