@@ -171,21 +171,20 @@ fn value_matches_shape(v: &Value, shape: &crate::builtin_info::TypeShape) -> boo
 
 /// A `${name}` that neither the scope nor the environment has. A name of
 /// digits only is a script argument, or else a group reference meant for
-/// `re_replace`, which the string has taken for itself: the message says how
-/// to pass one on.
+/// `re_replace`, which the string has taken for itself: the message names
+/// both, because only the author knows which was meant.
 fn undefined_in_interpolation(name: &str) -> MixError {
-    let group = if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
-        format!(
-            "; for group {name} in a regex replacement, single-quote the replacement: '${{{name}}}'"
-        )
+    let number = if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+        "; a number names a script argument; for a regex group, put the whole replacement in \
+         single quotes"
     } else {
-        String::new()
+        ""
     };
     MixError::RuntimeError {
         span: None,
         msg: format!(
             "undefined variable '${name}' in interpolation \
-             (use ${{{name} ?? default}} for a fallback){group}"
+             (use ${{{name} ?? default}} for a fallback){number}"
         ),
     }
 }

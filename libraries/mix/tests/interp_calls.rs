@@ -50,10 +50,11 @@ async fn interpolation_takes_indexes_and_calls() {
 }
 
 /// `"${1}x"` as a regex replacement: the string takes the group reference
-/// for a variable. Both evaluator paths say how to pass it on.
+/// for a variable. Both evaluator paths say what a number means there.
 #[tokio::test]
 async fn an_unset_number_in_interpolation_names_the_regex_group_fix() {
-    let fix = "for group 1 in a regex replacement, single-quote the replacement: '${1}'";
+    let fix = "; a number names a script argument; for a regex group, put the whole replacement in \
+               single quotes";
     for src in [
         "print(re_replace(\"ab\", \"(a)\", \"${1}x\"))\n",
         "$to = \"${1}x\"\nprint($to)\n",
