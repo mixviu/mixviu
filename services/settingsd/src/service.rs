@@ -1025,7 +1025,7 @@ async fn run(
                     Some(BoundedDeliveryEvent::Overflow { dropped, .. }) => tracing::warn!(dropped,"settings request input overflow; callers must resolve receipts"),
                     Some(BoundedDeliveryEvent::Command(delivery)) => {
                         if delivery.command().is_topic_delivery() { continue; }
-                        authority = handle(authority, &mut ctx, delivery).await?;
+                        authority = handle(authority, &mut ctx, *delivery).await?;
                     }
                 }
             }
