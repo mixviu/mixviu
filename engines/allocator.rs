@@ -16,10 +16,16 @@ static ARENA_DEFAULT: extern "C" fn() = {
             fn mi_option_set_default(option: c_int, value: c_long);
         }
 
-        // SAFETY: libmimalloc-sys 0.1.49 bundles mimalloc 3.3.2. Its
-        // mimalloc.h assigns mi_option_arena_eager_commit index 4. The
-        // setter only updates the static default, leaving environment
-        // parsing intact. Reserve arenas and commit pages as needed.
+        // Eager commit backs a small script with huge pages it never uses.
+        // On demand costs a first pass over a very large heap about a third
+        // more time; typical scripts and the broker do not slow down.
+        //
+        // The crate exports no name for this option. mimalloc.h in
+        // libmimalloc-sys 0.1.49 (mimalloc 3.3.2) gives it index 4;
+        // arena_commit.rs checks it by name in every build.
+        //
+        // SAFETY: the setter only writes the option table, allocates nothing
+        // and leaves the environment to override the value.
         const ARENA_EAGER_COMMIT: c_int = 4;
         unsafe { mi_option_set_default(ARENA_EAGER_COMMIT, 0) }
     }

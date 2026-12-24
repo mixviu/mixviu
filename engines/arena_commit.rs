@@ -1,56 +1,60 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Exercise each engine in a fresh process, including mimalloc's startup report.
+//! Exercise each engine in a fresh process through mimalloc's startup report,
+//! which names every option. It catches an initialiser that ran too late or
+//! was dropped by the linker, and an option number that moved in an update.
+//! Memory use itself depends on the host's huge-page mode, so it is measured
+//! on a desk and not asserted here.
 #![cfg(target_os = "linux")]
 
 use std::process::Command;
 
 const ENGINE: &str = env!(concat!("CARGO_BIN_EXE_", env!("CARGO_PKG_NAME")));
-const OPTION: &str = "MIMALLOC_ARENA_EAGER_COMMIT";
-const SCRIPT: &str = r#"for $name in ["models", "popup-menu", "runtime", "taskbar", "data", "plain", "network"]
-  $module = require("./" .. $name .. ".mix")
-end
-print(read_file("/proc/self/status"))"#;
 
-fn script(setting: Option<&str>, expected: &str) -> usize {
-    let mut cmd = Command::new(ENGINE);
-    cmd.env_clear().env("MIMALLOC_VERBOSE", "1");
-    if let Some(value) = setting {
-        cmd.env(OPTION, value);
-    }
-    let output = cmd
-        .current_dir(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../share/scenes/lib"
-        ))
-        .args(["-c", SCRIPT])
-        .output()
-        .unwrap();
-    let report = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{report}");
-    assert!(
-        report.contains(&format!("option 'arena_eager_commit': {expected} ")),
-        "{report}"
-    );
-    let status = String::from_utf8(output.stdout).unwrap();
-    status
+fn option(report: &str, name: &str) -> i64 {
+    let prefix = format!("option '{name}': ");
+    let value = report
         .lines()
-        .find_map(|line| line.strip_prefix("RssAnon:"))
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap()
+        .find_map(|line| line.split_once(prefix.as_str()))
+        .unwrap_or_else(|| panic!("no {name} in the report:\n{report}"))
+        .1;
+    value.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+fn report(setting: Option<&str>) -> String {
+    let mut cmd = Command::new(ENGINE);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().to_uppercase().starts_with("MIMALLOC_") {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.env("MIMALLOC_VERBOSE", "1");
+    if let Some(value) = setting {
+        cmd.env("MIMALLOC_ARENA_EAGER_COMMIT", value);
+    }
+    let output = cmd.args(["-c", "print(1)"]).output().unwrap();
+    let report = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "{report}");
+    report
 }
 
 #[test]
-fn idle_scene_script_commits_on_demand() {
-    let kib = script(None, "0");
-    // Allow twice the typical anonymous footprint after loading the scene modules.
-    assert!(kib < 16 * 1024, "idle script uses {kib} KiB anonymous RSS");
+fn arenas_commit_on_demand_by_default() {
+    let report = report(None);
+    assert_eq!(option(&report, "arena_eager_commit"), 0, "{report}");
+    // The options either side keep mimalloc's defaults. If this fails after
+    // an update, check the option number in allocator.rs.
+    assert_eq!(option(&report, "deprecated_eager_commit"), 1, "{report}");
+    assert_eq!(option(&report, "purge_decommits"), 1, "{report}");
 }
 
 #[test]
-fn explicit_eager_commit_wins() {
-    script(Some("1"), "1");
+fn the_environment_wins() {
+    for value in ["1", "2"] {
+        let report = report(Some(value));
+        assert_eq!(
+            option(&report, "arena_eager_commit").to_string(),
+            value,
+            "{report}"
+        );
+    }
 }
