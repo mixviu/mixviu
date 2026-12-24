@@ -57,7 +57,7 @@ pub fn new_layer_surface(
 }
 
 /// Re-run smithay's layer arrangement for whichever output owns `surface`, if it is a
-/// mapped layer surface. Called on every commit so a client's LIVE anchor / size / margin /
+/// mapped layer surface. Called on potential changes so a client's LIVE anchor / size / margin /
 /// exclusive-zone change repositions the surface and re-reserves exclusive space. Returns
 /// whether a layer was re-arranged (so the caller can schedule a redraw).
 pub fn arrange_on_commit(space: &protocols::space::state::SpaceState, surface: &WlSurface) -> bool {

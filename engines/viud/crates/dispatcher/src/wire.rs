@@ -882,7 +882,7 @@ impl<A: WireTrait + 'static> Wire<A> {
         }
         // Commits: on_commit, initial configure + placement, resize.
         let committed = std::mem::take(&mut self.state.committed);
-        for surface in &committed {
+        for (surface, _) in &committed {
             // Against the Space of the world that OWNS the window — a window in a
             // world the user is not in still commits, and its `on_commit` (bbox) and
             // startup jiggle must land there, not be dropped because it is absent
@@ -916,7 +916,7 @@ impl<A: WireTrait + 'static> Wire<A> {
         // Each committed surface's buffer state, once per iteration however many
         // commits it made: the registry maps buffer-mapped roles and unmaps on a null
         // attach (a toplevel's map is its placement, from the frame hook).
-        for surface in &committed {
+        for (surface, _) in &committed {
             let attached =
                 smithay::backend::renderer::utils::with_renderer_surface_state(surface, |state| {
                     state.buffer().is_some()
@@ -962,7 +962,12 @@ impl<A: WireTrait + 'static> Wire<A> {
         // surface, re-arrange its output so anchor / size / margin / exclusive-zone
         // changes take effect (and reserved space updates) without a remap.
         let mut layer_relayout = false;
-        for surface in &committed {
+        for (surface, reason) in &committed {
+            // arrange_on_commit requests a Layer redraw for any mapped layer.
+            // Reuse this commit's classification even in a mixed batch.
+            if *reason == RedrawReason::Background {
+                continue;
+            }
             if crate::wayland::layershell::dispatch::wire::arrange_on_commit(
                 self.inner.host_space(),
                 surface,

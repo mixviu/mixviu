@@ -81,7 +81,9 @@ impl CommitHistory {
             .into_iter()
             .flat_map(|region| &region.rects)
             .map(|(kind, rect)| (matches!(kind, RectangleKind::Add), *rect));
-        if self.background.as_ref() == Some(&placement)
+        // Bufferless commits still need the initial/remap configure handshake.
+        if size.is_some()
+            && self.background.as_ref() == Some(&placement)
             && self.opaque == opaque
             && self.declared.iter().copied().eq(rects.clone())
         {
@@ -294,6 +296,7 @@ mod tests {
         assert!(commit(layer, size, &region, &[]), "map");
         assert!(!commit(layer, size, &region, &[]), "next video frame");
         assert!(commit(layer, None, &region, &[]), "unmap");
+        assert!(commit(layer, None, &region, &[]), "remap handshake");
         assert!(commit(layer, size, &region, &[]), "remap");
         let rect = Rectangle::from_size((120, 80).into());
         let size = Some(rect.size);
