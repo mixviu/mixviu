@@ -5,7 +5,7 @@ $mix=env("MIX_TEST_MIX_EXE")!="" ? env("MIX_TEST_MIX_EXE") : "/opt/mix/bin/mix"
 $noded=env("MIX_TEST_NODED_EXE")!="" ? env("MIX_TEST_NODED_EXE") : "/opt/mix/bin/noded"
 $tmp=trim(run_argv_must(["mktemp","-d","/tmp/startup-test.XXXXXXXX"]))
 $pids=[];$bus=nil
--- The caller kills this test at 5 s. Fail before that, by name, and clean up.
+-- The caller kills this test at 10 s. Fail before that, by name, and clean up.
 $deadline=monotonic()+4
 try
   $bus=$pb.start({dir:$tmp.."/bus",name:"startup-test",noded:$noded})
@@ -53,9 +53,10 @@ try
   -- noded putting the true list back in between changes nothing. A script that
   -- trusts the stale list gives up instead of answering.
   send apps-startup startup.ping timeout=1
-  publish("world.noded",$stale,{retain:true,command:"noded"})
+  $ready=$rc
+  $sent=publish("world.noded",$stale,{retain:true,command:"noded"})
   send apps-startup startup.ping timeout=1
-  if $rc<10 or not process_alive($run) or read_file($tmp.."/calls")!="" then raise("STARTUP_TEST","a stale service list must launch nothing and not end the run: rc="..$rc.." "..read_file($tmp.."/restart.log")) end
+  if $ready<10 or $sent!=0 or $rc<10 or not process_alive($run) or read_file($tmp.."/calls")!="" then raise("STARTUP_TEST","a stale service list must launch nothing and not end the run: rc="..$rc.." "..read_file($tmp.."/restart.log")) end
   $pids[2]=spawn($settings,{env:$client,stdout:{file:$tmp.."/settingsd-2.log"},stderr:"stdout"})
   while process_alive($run) and monotonic()<$deadline sleep(0.01) end
   $calls=filter(split(read_file($tmp.."/calls"),"\n"),fn($s)=$s!="")

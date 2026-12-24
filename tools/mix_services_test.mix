@@ -71,7 +71,7 @@ end
 if len($failed) > 0 then raise("SERVICE_TEST", join($failed, ", ")) end
 
 if $g.opts.service == nil then
-  $r = run_argv([$mix, "engines/viud/tests/startup_test.mix"], {timeout:5, stdout:"inherit", stderr:"inherit", env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded"}})
+  $r = run_argv([$mix, "engines/viud/tests/startup_test.mix"], {timeout:10, stdout:"inherit", stderr:"inherit", env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded"}})
   if not $r.ok then raise("STARTUP_TEST", "startup runner regression failed") end
 end
 
