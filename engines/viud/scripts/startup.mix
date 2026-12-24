@@ -19,7 +19,10 @@ on noded
   -- still list the last session's services. Ask the broker itself, once, so all
   -- three are there at the same moment; a port that is missing now brings
   -- another event when it registers.
-  $live = rpc("noded", "noded.props.get", {path: "services.registered"})
+  $ask = fn() = rpc("noded", "noded.props.get", {path: "services.registered"})
+  $live = $ask()
+  -- This may be the last change of the start, so try once more.
+  if $live.rc != 0 then $live = $ask() end
   if $live.rc != 0 then
     eprint("apps-startup: no service list from noded; waiting for the next change")
     return
