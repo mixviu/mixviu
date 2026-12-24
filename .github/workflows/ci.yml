@@ -92,7 +92,7 @@ jobs:
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: mkdir -p /opt/mix/bin
       - name: Download pinned Mix bootstrap
-        run: curl -fL --retry 3 -o /opt/mix/bin/mix https://github.com/mixviu/mixviu/releases/download/nightly-20261207/mix-1.0.0-preview.1-nightly.20261207-x86_64-linux
+        run: curl -fL --retry 3 -o /opt/mix/bin/mix https://github.com/mixviu/mixviu/releases/download/nightly-20261223/mix-1.0.0-preview.1-nightly.20261223-x86_64-linux
       - name: Verify Mix bootstrap
         run: sha256sum -c .github/mix-bootstrap.sha256
       - run: chmod +x /opt/mix/bin/mix

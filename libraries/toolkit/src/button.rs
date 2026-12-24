@@ -179,6 +179,8 @@ pub struct SceneButton<'a> {
     pub label: &'a str,
     pub icon: Option<Icon>,
     pub icon_size: Option<f32>,
+    /// The authored width, whatever the label needs.
+    pub width: Option<f32>,
     pub size: ButtonSize,
     pub variant: ButtonVariant,
     pub panel: bool,
@@ -242,6 +244,7 @@ impl SceneButton<'_> {
                 )
             }
         };
+        let size = vec2(self.width.unwrap_or(size.x), size.y);
         (label, size)
     }
 

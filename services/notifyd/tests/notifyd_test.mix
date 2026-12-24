@@ -159,6 +159,16 @@ try
   check("re-armed timeout expired after restart", call("notify.get", {id: $t.v.id}).v.outcome.kind == "expired")
   $info = call("notify.send", {summary: "Legacy info sender", level: "info"})
   check("level info is accepted as normal", $info.rc == 0 and call("notify.get", {id: $info.v.id}).v.urgency == "normal")
+  -- The ninth open question is refused with the way out; that way works.
+  $asked = {rc: 0}
+  for $i = 1 to 9
+    if $asked.rc == 0 then $asked = call("notify.send", {summary: "Question", actions: [{id: "ok", label: "OK"}]}) end
+  end
+  check("too many questions: refused with a hint", $asked.rc == 16 and code($asked.v) == "TOO_MANY_OPEN" and contains($asked.v.hint, "without actions") and contains($asked.v.hint, "notify.close {id}"))
+  check("the hinted urgent note is accepted", call("notify.send", {summary: "Urgent", urgency: "critical"}).rc == 0)
+  $closed = call("notify.close", {id: $open_q.v.id})
+  $ninth = call("notify.send", {summary: "Question", actions: [{id: "ok", label: "OK"}]})
+  check("closing a question, the other way in the hint, makes room", $closed.rc == 0 and $ninth.rc == 0)
   check("explicit invalid urgency remains strict", call("notify.send", {summary: "Invalid urgency", urgency: "info", level: "warning"}).rc == 10)
 finally
   for each $p in $pids

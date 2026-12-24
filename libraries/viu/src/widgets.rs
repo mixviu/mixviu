@@ -299,6 +299,7 @@ impl Widget {
             icon_size: self.properties["icon_size"]
                 .as_f64()
                 .map(|size| size as f32),
+            width: self.properties["width"].as_f64().map(|width| width as f32),
             size: self.button_size(),
             variant: match self.text("tone") {
                 "primary" => design::ButtonVariant::Primary,
@@ -1782,8 +1783,12 @@ impl Widgets {
                 use toolkit::button::IconButton;
                 let r = if let Some(button) = widget.scene_button() {
                     let response = ui.add(button);
-                    if widget.properties["style"] == "icon" {
-                        response.on_hover_text(&widget.label)
+                    if widget.properties["style"] == "icon"
+                        && widget.properties["tooltip"]
+                            .as_str()
+                            .is_none_or(str::is_empty)
+                    {
+                        response.with_tooltip(&widget.label)
                     } else {
                         response
                     }

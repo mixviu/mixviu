@@ -1,14 +1,27 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Whether anything is plugged into a node's socket: false only when its
+-- device lists routes for it and every one says "no". A built-in microphone
+-- ("unknown") beside an empty socket is plugged in, and so is a virtual
+-- device, which has no routes. EnumRoute, because Route leaves out the routes
+-- that are not in use, an empty socket among them.
+fn plugged($routes,$props,$direction)
+  $mine=filter($routes[to_string($props["device.id"])] ?? [],fn($r)=type($r)=="map" and $r.direction==$direction and contains($r.devices ?? [],$props["card.profile.device"]))
+  return len($mine)==0 or any($mine,fn($r)=$r.available!="no")
+end
+
 -- One graph, normalised to the volume model's device/channel records.
 fn lists($graph)
   $out={info:{},sinks:[],sources:[],sink_inputs:[]}
   if type($graph)!="list" then return $out end
-  $links={}
+  $links={}; $routes={}
   for $o in $graph
     if type($o)!="map" then continue end
     if $o.type=="PipeWire:Interface:Link" then
       $i=$o.info ?? {}
       if $i["output-node-id"]!=nil then $links[to_string($i["output-node-id"])]=$i["input-node-id"] end
+    end
+    if $o.type=="PipeWire:Interface:Device" then
+      $routes[to_string($o.id)]=(($o.info ?? {}).params ?? {}).EnumRoute ?? []
     end
     if $o.type=="PipeWire:Interface:Metadata" and (($o.props ?? {})["metadata.name"] ?? "")=="default" then
       for $entry in $o.metadata ?? []
@@ -17,6 +30,8 @@ fn lists($graph)
         if type($v)!="map" then continue end
         if $entry.key=="default.audio.sink" then $out.info.default_sink_name=$v.name end
         if $entry.key=="default.audio.source" then $out.info.default_source_name=$v.name end
+        if $entry.key=="default.configured.audio.sink" then $out.info.configured_sink_name=$v.name end
+        if $entry.key=="default.configured.audio.source" then $out.info.configured_source_name=$v.name end
       end
     end
   end
@@ -38,7 +53,8 @@ fn lists($graph)
       end
     end
     $row={index:$o.id,name:$p["node.name"] ?? "",description:$p["node.description"] ?? $p["node.nick"] ?? "",properties:$p,
-      mute:$control.mute ?? false,volume:$volume,sink:$links[to_string($o.id)]}
+      mute:$control.mute ?? false,volume:$volume,sink:$links[to_string($o.id)],
+      plugged:plugged($routes,$p,if $key=="sources" then "Input" else "Output" end)}
     $out[$key]=concat($out[$key],[$row])
   end
   return $out

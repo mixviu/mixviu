@@ -43,7 +43,11 @@ for $list in ["sinks","sources","sink_inputs"]
     append_file($dir.."/calls.jsonl",json_encode($semantic)..chr(10))
     if is_file($dir.."/fail") then eprint("Failure: Access denied"); exit(1) end
     if $op=="set-default" then
-      if $list=="sinks" then $s.info.default_sink_name=$d.name else $s.info.default_source_name=$d.name end
+      if $list=="sinks" then $s.info.configured_sink_name=$d.name else $s.info.configured_source_name=$d.name end
+      -- WirePlumber never puts an empty socket in use.
+      if $d.plugged!=false then
+        if $list=="sinks" then $s.info.default_sink_name=$d.name else $s.info.default_source_name=$d.name end
+      end
     elif $op=="set-mute" then
       $d.mute=if $argv[2]=="toggle" then not $d.mute else $argv[2]=="1" end
     elif $op=="set-volume" then

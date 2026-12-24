@@ -4,6 +4,7 @@ $sound=require("sound.mix")
 $view=require("../../share/scenes/lib/volume-view.mix")
 $models=require("../../share/scenes/lib/models.mix")
 $snap=require("../../services/sound/tests/fixture.mix")
+$pick_note=require("../../share/scenes/lib/audio.mix").pick_note
 fn check($ok,$why)
   if not $ok then raise("SOUND_TEST",$why) end
 end
@@ -22,6 +23,32 @@ check($sound.fragment_request($s,"vol_out_up",{}).params.delta==5,"output step")
 check($sound.fragment_request($s,"vol_in_mute",{}).params.mute==false,"input mute")
 check($sound.fragment_request($s,"vol_output_pick",{item:{id:"sink_2"}}).params.output=="headphones","output pick is live only")
 check($sound.fragment_request($s,"vol_input_pick",{item:{id:"source_4"}}).params.input=="usb_mic","input pick")
+-- One microphone and no default input: the output still works, and the input
+-- list is there to choose it.
+$lone=$s;$lone.sound.default_source="";$lone.sound.default_source_found=false;$lone.sound.raw_sources=1
+$lone.sound.sources=[merge($snap.sources[0],{default:false})]
+$model=$sound.volume_model($lone)
+check($model.has_out and not $model.has_in and $model.has_inputs and $model.stream.shown,"no default input: output, streams and the input list stay")
+check($sound.fragment_request($lone,"vol_out_up",{}).params.delta==5,"no default input: output step")
+check($sound.fragment_request($lone,"vol_input_pick",{item:{id:"source_3"}}).params.input=="mic","no default input: pick the only one")
+$why=""
+try $sound.fragment_request($lone,"vol_in_mute",{}) catch $m $why=$m end
+check(contains($why,"No default input: pick one in the input list"),"no default input: the refusal says what to do: "..$why)
+$lone.sound.sources=[];$why=""
+try $sound.fragment_request($lone,"vol_in_mute",{}) catch $m $why=$m end
+check(contains($why,"No default input: connect an input device"),"nothing listed: the refusal does not point at an empty list: "..$why)
+$lone.sound.default_sink_found=false;$why=""
+try $sound.fragment_request($lone,"vol_out_up",{}) catch $m $why=$m end
+check(contains($why,"No default output: pick one in the output list"),"no default output: the refusal says what to do: "..$why)
+$lone.sound.sinks=[];$why=""
+try $sound.fragment_request($lone,"vol_out_up",{}) catch $m $why=$m end
+check(contains($why,"No default output: connect an output device"),"no output listed: the refusal does not point at an empty list: "..$why)
+$lone.sound.sinks=$snap.sinks;$lone.sound.default_sink_found=true
+-- An empty socket: the same words as the panel, and it can still be chosen.
+$lone.sound.sources=[merge($snap.sources[0],{default:false,plugged:false,chosen:false})];$lone.sound.sources_plugged=false
+$model=$sound.volume_model($lone)
+check($model.status=="Speakers" and $model.inputs[0].sub=="Not plugged in","an empty microphone socket is not a fault: "..$model.status)
+check($sound.fragment_request($lone,"vol_input_pick",{item:{id:"source_3"}}).params.input=="mic","an empty socket can be chosen")
 $s.sound_selected=$sound.fragment_request($s,"vol_stream_pick",{item:{id:"si_13"}}).selected
 check($sound.volume_model($s).stream.name=="Player","selected stream model")
 check($sound.fragment_request($s,"vol_stream_set",{item:{pct:30}}).params.stream==13,"bar targets selected stream")
@@ -34,5 +61,30 @@ $s.sound_read_task=3;$s.sound_serial=3;$s.sound_task=nil
 check($sound.sections($s)[0].rows[0].blocked==nil,"reads do not block controls")
 $s=$sound.completed($s,{tag:{id:"prefs-sound-read",owner:3},body:{state:{ok:true,sinks:[],sources:[],streams:[]}}})
 check($sound.volume_model($s).status=="No audio devices","explicit empty state")
+-- The line about an empty socket outlives the state reads that follow, until
+-- the device is plugged in. Any other line goes with the next read.
+fn read_back($s,$sources)
+  $s.sound_read_task=8;$s.sound_serial=8
+  return $sound.completed($s,{tag:{id:"prefs-sound-read",owner:8},body:{message:"",state:{ok:true,sinks:[],sources:$sources,streams:[]}}})
+end
+$empty={index:3,name:"mic",description:"Microphone",default:false,plugged:false,chosen:true}
+$line=$pick_note($empty)
+$s.sound_task=7;$s=$sound.completed($s,{tag:{id:"prefs-sound",owner:7},body:{message:$line,state:{ok:true,sinks:[],sources:[$empty],streams:[]}}})
+check(contains($line,"plugged in") and $sound.volume_model($s).note==$line,"the line after choosing an empty socket: "..$sound.volume_model($s).note)
+$s=read_back($s,[$empty])
+check($sound.volume_model($s).note==$line,"a state read keeps the line while it is true")
+$s.sound_read_task=8;$s.sound_serial=8
+$s=$sound.completed($s,{tag:{id:"prefs-sound-read",owner:8},body:{message:"pw-dump failed",state:{ok:false,reason:"timeout"}}})
+$s=read_back($s,[$empty])
+check($sound.volume_model($s).note==$line,"a failed read leaves the line alone")
+$s=read_back($s,[merge($empty,{plugged:true})])
+check($sound.volume_model($s).note=="","plugged in: the line goes")
+$s.sound_message="Audio target unavailable"
+check($sound.volume_model(read_back($s,[$empty])).note=="","any other line goes with the next read")
+-- With no line showing, a failed read says why, until a read works.
+$s.sound_message="";$s.sound_read_task=8;$s.sound_serial=8
+$failed=$sound.completed($s,{tag:{id:"prefs-sound-read",owner:8},body:{message:"pw-dump failed",state:{ok:false,reason:"timeout"}}})
+check($failed.sound_message=="pw-dump failed","a failed read says why: "..$failed.sound_message)
+check(read_back($failed,[$empty]).sound_message=="","a read that works clears it")
 $s.sound_read_task=4;$s.sound_serial=5;$s.sound_task=5
 check($sound.completed($s,{tag:{id:"prefs-sound-read",owner:4},body:{state:{ok:false}}}).sound.ok,"read cannot overwrite newer write")

@@ -11,7 +11,7 @@ use crate::{
 use eframe::egui;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -22,6 +22,16 @@ fn viewport(id: &str) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("viu-files", id))
 }
 type Windows = Arc<Mutex<BTreeMap<String, Arc<Mutex<Window>>>>>;
+
+struct Effect {
+    args: Value,
+    driven: bool,
+}
+
+fn is_driven_input(command: &str) -> bool {
+    command.starts_with("files.ui.") && !matches!(command, "files.ui.tree" | "files.ui.capture")
+}
+
 struct Window {
     id: String,
     ready: bool,
@@ -30,14 +40,14 @@ struct Window {
     scene: String,
     model: Value,
     error: String,
-    pending: BTreeSet<u64>,
+    pending: BTreeMap<u64, bool>,
     input: Input,
     requests: VecDeque<Request>,
-    input_replies: Vec<Reply>,
-    input_wait: bool,
+    input_reply: Option<Reply>,
+    driven_pass: bool,
     capture: crate::capture::Capture,
     capture_reply: Option<Reply>,
-    effect: Option<Value>,
+    effect: Option<Effect>,
     seen_effect: u64,
     closed: bool,
     engine_pending: bool,
@@ -94,11 +104,11 @@ impl Window {
                 .map_err(|e| e.to_string())?,
             model: json!({}),
             error: String::new(),
-            pending: BTreeSet::from([sequence]),
+            pending: BTreeMap::from([(sequence, false)]),
             input: Input::default(),
             requests: VecDeque::new(),
-            input_replies: Vec::new(),
-            input_wait: false,
+            input_reply: None,
+            driven_pass: false,
             capture: crate::capture::Capture::new(captures, wake),
             capture_reply: None,
             effect: None,
@@ -138,13 +148,16 @@ impl Window {
             .collect();
         json!({"settings":self.session_values,"ready":self.ready&&self.mapped&&self.view.as_ref().is_some_and(|view|view.current_revision_drawn()),"request":self.id,"model":self.model,"geometry":geometry,"error":self.error,"pending":self.pending.len(),"endpoint":"model applied/native input consumed; physical presentation unmeasured"})
     }
-    fn call(&mut self, args: Value) {
+    fn call(&mut self, args: Value, driven: bool) {
         match self.worker.event("chooser.call".into(), args) {
             Ok(seq) => {
-                self.pending.insert(seq);
+                self.pending.insert(seq, driven);
             }
             Err(error) => self.error = format!("BUSY: {error:?}"),
         }
+    }
+    fn not_ready(&self) -> Value {
+        crate::app_host::not_ready(self.fatal.as_deref().unwrap_or_default())
     }
     fn poll(&mut self, ctx: &egui::Context) -> Result<(), String> {
         if let Some(error) = &self.fatal {
@@ -158,7 +171,7 @@ impl Window {
     }
     fn poll_inner(&mut self, ctx: &egui::Context) -> Result<(), String> {
         for result in self.worker.drain() {
-            self.pending.remove(&result.sequence);
+            let driven = self.pending.remove(&result.sequence).unwrap_or(false);
             if let Some(error) = result.error {
                 return Err(error);
             }
@@ -166,7 +179,7 @@ impl Window {
                 && reply.rc >= 10
             {
                 self.error = reply.body.to_string();
-                if self.input_wait {
+                if driven {
                     self.input_error = Some(self.error.clone());
                 }
             }
@@ -187,7 +200,10 @@ impl Window {
                 let serial = model["effect"]["serial"].as_u64().unwrap_or(0);
                 if serial > self.seen_effect {
                     self.seen_effect = serial;
-                    self.effect = Some(model["effect"].clone());
+                    self.effect = Some(Effect {
+                        args: model["effect"].clone(),
+                        driven,
+                    });
                 }
                 self.model = model;
                 if let Some(style) = style {
@@ -199,6 +215,7 @@ impl Window {
     }
     fn show(&mut self, ui: &mut egui::Ui) {
         self.mapped = true;
+        let driven = std::mem::take(&mut self.driven_pass);
         let ctx = ui.ctx().clone();
         let framed = self.model["frame"].is_object();
         let style_key = json!({"values":self.session_snapshot["state"]["values"],"lost":self.session_snapshot["state"]["lost"]});
@@ -278,9 +295,18 @@ impl Window {
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closed {
             self.closed = true;
-            self.effect = Some(json!({"command":"cancel","body":{"request":self.id}}));
+            self.effect = Some(Effect {
+                args: json!({"command":"cancel","body":{"request":self.id}}),
+                driven: false,
+            });
         }
         while let Some(request) = self.requests.pop_front() {
+            if is_driven_input(&request.command)
+                && (self.input_reply.is_some() || self.engine_pending || self.effect.is_some())
+            {
+                self.requests.push_front(request);
+                break;
+            }
             let Request {
                 command,
                 args,
@@ -293,7 +319,7 @@ impl Window {
                 continue;
             }
             if !self.ready || self.view.is_none() {
-                let _ = reply.send((10, json!({"error_code":"NOT_READY"})));
+                let _ = reply.send((10, self.not_ready()));
                 continue;
             }
             if suffix == "capture" {
@@ -325,13 +351,12 @@ impl Window {
                     let _ = reply.send((0, json!({"accepted":true})));
                     continue;
                 }
-                let _ = reply.send((10, json!({"error_code":"INVALID_ARGUMENT"})));
+                let _ = reply.send((10, json!({"error_code":"INVALID_ARGUMENT","message":"files.window needs a size of 320 to 8000 by 240 to 8000","hint":"files.window {\"size\":[960,640]}"})));
                 continue;
             }
             match self.input.queue(suffix, &args, self.view.as_mut().unwrap()) {
                 Ok(()) => {
-                    self.input_replies.push(reply);
-                    self.input_wait = true;
+                    self.input_reply = Some(reply);
                     self.input_error = None;
                     ctx.request_repaint();
                 }
@@ -362,7 +387,7 @@ impl Window {
                 }
                 let mut args = event.body;
                 args["command"] = json!("intent");
-                self.call(args);
+                self.call(args, driven);
             }
         } else {
             ui.label("Loading chooser…");
@@ -379,13 +404,16 @@ impl Window {
             }
             if self.frame.close_requested && !self.closed {
                 self.closed = true;
-                self.effect = Some(json!({"command":"cancel","body":{"request":self.id}}));
+                self.effect = Some(Effect {
+                    args: json!({"command":"cancel","body":{"request":self.id}}),
+                    driven,
+                });
             }
         }
         if let Some(view) = &mut self.view {
             if let Some(error) = view.take_focus_error() {
                 self.error = error.clone();
-                if self.input_wait {
+                if self.input_reply.is_some() {
                     self.input_error = Some(error);
                 }
             }
@@ -407,23 +435,22 @@ impl Window {
                 if let egui::Event::Key{key,pressed:true,repeat:false,modifiers,..}=event{Some(json!({"command":"key","key":crate::input::key_name(*key),"ctrl":modifiers.ctrl,"shift":modifiers.shift,"alt":modifiers.alt}))}else{None}
             }).collect());
             for key in keys {
-                self.call(key);
+                self.call(key, driven);
             }
         }
         if self.input.now.is_empty() {
             if let Some(next) = self.input.later.pop_front() {
                 self.input.now = next;
                 ctx.request_repaint();
-            } else if self.input_wait
-                && self.pending.is_empty()
+            } else if self.pending.is_empty()
                 && self.effect.is_none()
                 && !self.engine_pending
                 && !self
                     .view
                     .as_ref()
                     .is_some_and(|v| v.focus_pending() || !v.current_revision_drawn())
+                && let Some(reply) = self.input_reply.take()
             {
-                self.input_wait = false;
                 let mut state = self.state();
                 let rc = if let Some(error) = self.input_error.take() {
                     state["message"] = json!(error);
@@ -431,8 +458,9 @@ impl Window {
                 } else {
                     0
                 };
-                for reply in self.input_replies.drain(..) {
-                    let _ = reply.send((rc, state.clone()));
+                let _ = reply.send((rc, state));
+                if !self.requests.is_empty() {
+                    ctx.request_repaint();
                 }
             }
         }
@@ -445,7 +473,7 @@ impl Drop for Window {
                 .reply
                 .send((20, json!({"error_code":"OWNER_CLOSED"})));
         }
-        for reply in self.input_replies.drain(..) {
+        if let Some(reply) = self.input_reply.take() {
             let _ = reply.send((20, json!({"error_code":"CHOOSER_CLOSED"})));
         }
         if let Some(reply) = self.capture_reply.take() {
@@ -453,13 +481,25 @@ impl Drop for Window {
         }
     }
 }
+/// Viewer windows open at once.
+const MAX_VIEWERS: usize = 8;
+/// Bus commands one chooser window holds until its next frame.
+const MAX_REQUESTS: usize = 32;
+
+fn unknown_command(command: &str) -> Value {
+    json!({"error_code":"UNKNOWN_COMMAND","message":format!("The file requester has no command {command}"),"hint":"HELP lists the commands"})
+}
+
 enum Pending {
     External {
         reply: Reply,
         delivery: Arc<AtomicU8>,
         choose: bool,
     },
-    Window(String),
+    Window {
+        id: String,
+        driven: bool,
+    },
     Internal,
 }
 struct Shell {
@@ -486,21 +526,39 @@ struct Shell {
 impl Shell {
     /// Hand an engine answer to the window whose effect asked for it. When the
     /// effect ended the request, the input that caused it succeeded.
-    fn window_answered(&self, id: &str, answer: (u8, Value)) {
+    fn window_answered(&self, id: &str, driven: bool, answer: (u8, Value)) {
         let Some(window) = self.windows.lock().unwrap().get(id).cloned() else {
             return;
         };
         let mut window = window.lock().unwrap();
         window.engine_pending = false;
-        if answer.0 == 0 && !self.service.prepared().contains_key(id) {
+        // The engine includes the id only when this call produced the terminal
+        // outcome. A repeated cancel can return rc 0 with no such record.
+        let (rc, mut body) = answer;
+        let ended = body["closed_request"].as_str() == Some(id);
+        if let Some(effect_body) = body.as_object_mut().and_then(|reply| reply.remove("body")) {
+            body = effect_body;
+        }
+        if ended || !self.service.prepared().contains_key(id) {
             let mut state = window.state();
             state["closed"] = json!(true);
-            state["outcome"] = answer.1;
-            for reply in window.input_replies.drain(..) {
-                let _ = reply.send((0, state.clone()));
+            if let Some(reply) = window.input_reply.take() {
+                let mut reply_state = state.clone();
+                if ended && driven {
+                    reply_state["outcome"] = body;
+                }
+                let _ = reply.send((0, reply_state));
+            }
+            for request in window.requests.drain(..) {
+                let result = if is_driven_input(&request.command) {
+                    (0, state.clone())
+                } else {
+                    (20, json!({"error_code":"OWNER_CLOSED"}))
+                };
+                let _ = request.reply.send(result);
             }
         } else {
-            window.call(json!({"command":"result","rc":answer.0,"body":answer.1}));
+            window.call(json!({"command":"result","rc":rc,"body":body}), driven);
         }
     }
 
@@ -582,7 +640,7 @@ impl Shell {
     ) -> Result<(), Pending> {
         match self.engine.event(
             "engine.call".into(),
-            json!({"command":command,"body":body,"caller":caller,"topic":self.topic}),
+            json!({"command":command,"body":body,"caller":caller,"topic":self.topic,"window_effect":matches!(pending, Pending::Window { .. })}),
         ) {
             Ok(seq) => {
                 self.pending.insert(seq, pending);
@@ -596,12 +654,20 @@ impl Shell {
             return;
         }
         let command = request.command.clone();
+        if let Some(example) = window_arguments(&command)
+            && !object_or_none(&request)
+        {
+            let _ = request.reply.send((10, json!({"error_code":"INVALID_ARGUMENT","message":format!("{command} takes a JSON object"),"hint":format!("{command} {example}")})));
+            return;
+        }
         match command.as_str() {
             "files.view" => {
-                if self.viewers.len() >= 8 || !request.args.is_object() {
-                    let _ = request
-                        .reply
-                        .send((10, json!({"error_code":"BUSY_OR_INVALID_ARGUMENT"})));
+                if !request.args.is_object() {
+                    let _ = request.reply.send((10, json!({"error_code":"INVALID_ARGUMENT","message":"files.view takes a JSON object","hint":"files.view {\"path\":\"/home/user/picture.png\"}"})));
+                    return;
+                }
+                if self.viewers.len() >= MAX_VIEWERS {
+                    let _ = request.reply.send((10, json!({"error_code":"BUSY","message":format!("{MAX_VIEWERS} viewers are open, the most there can be"),"hint":"Close one with files.view.close {\"viewport\":\"view-1\"}, giving the id its files.view reply had"})));
                     return;
                 }
                 self.next_viewer += 1;
@@ -629,10 +695,11 @@ impl Shell {
                 }
             }
             command if command.starts_with("files.view.") => {
-                let id = request.args["viewport"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| self.only_viewer());
+                let id = match &request.args["viewport"] {
+                    Value::String(id) => Some(id.clone()),
+                    Value::Null => self.only_viewer(),
+                    _ => None,
+                };
                 if let Some((id, window)) = id.and_then(|id| self.viewers.get(&id).map(|w| (id, w)))
                 {
                     let mut window = window.lock().unwrap();
@@ -653,9 +720,7 @@ impl Shell {
                             "capture" => "viu.capture".into(),
                             suffix if suffix.starts_with("ui.") => format!("viu.{suffix}"),
                             _ => {
-                                let _ = request
-                                    .reply
-                                    .send((10, json!({"error_code":"UNKNOWN_COMMAND"})));
+                                let _ = request.reply.send((10, unknown_command(command)));
                                 return;
                             }
                         };
@@ -665,6 +730,8 @@ impl Shell {
                 } else {
                     let message = if request.args["viewport"].is_string() {
                         "No open viewer has that viewport".to_owned()
+                    } else if !request.args["viewport"].is_null() {
+                        "The viewport must be text".to_owned()
                     } else {
                         match self.open_viewers().len() {
                             0 => "No viewer is open".to_owned(),
@@ -686,7 +753,7 @@ impl Shell {
                 }
                 self.viewers.clear();
                 if self.quitting.is_some() {
-                    let _ = request.reply.send((10, json!({"error_code":"CLOSING"})));
+                    let _ = request.reply.send((10, json!({"error_code":"CLOSING","message":"The file requester is already closing"})));
                     return;
                 }
                 let ids: Vec<_> = self.service.prepared().keys().cloned().collect();
@@ -716,33 +783,67 @@ impl Shell {
                 if let Err(Pending::External { reply, .. }) =
                     self.engine_call(suffix, request.args, caller, pending)
                 {
-                    let _ = reply.send((10, json!({"error_code":"BUSY"})));
+                    let _ = reply.send((10, json!({"error_code":"BUSY","message":"The file requester cannot take another call now","hint":"Send the same command again in a moment"})));
                 }
             }
+            command
+                if !command.starts_with("files.ui.")
+                    && !matches!(command, "files.window" | "files.window.state") =>
+            {
+                let _ = request.reply.send((10, unknown_command(command)));
+            }
             _ => {
-                let mut windows = self.windows.lock().unwrap();
-                let id = request.args["viewport"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        (windows.len() == 1).then(|| windows.keys().next().unwrap().clone())
-                    });
-                if let Some(window) = id.and_then(|id| windows.get_mut(&id)) {
+                let windows = self.windows.lock().unwrap();
+                let id = match &request.args["viewport"] {
+                    Value::String(id) => Some(id.clone()),
+                    Value::Null if windows.len() == 1 => windows.keys().next().cloned(),
+                    _ => None,
+                };
+                if let Some(window) = id.and_then(|id| windows.get(&id)) {
                     let mut window = window.lock().unwrap();
                     if command == "files.ui.tree" {
                         let _ = request.reply.send((0, window.state()));
                         return;
                     }
-                    if window.requests.len() < 32 {
+                    if window.requests.len() < MAX_REQUESTS {
                         window.requests.push_back(request);
                         ctx.request_repaint_of(viewport(&window.id));
                         return;
                     }
+                    let _ = request.reply.send((10, json!({"error_code":"BUSY","message":format!("{MAX_REQUESTS} commands are already waiting for this file requester"),"hint":"Send the same command again in a moment"})));
+                    return;
                 }
-                let _=request.reply.send((10,json!({"error_code":"INVALID_VIEWPORT_OR_BUSY","message":"Specify an open viewport unless exactly one chooser exists"})));
+                let message = match (&request.args["viewport"], windows.len()) {
+                    (Value::String(_), _) => "No open file requester has that viewport".to_owned(),
+                    (Value::Null, 0) => "No file requester is open".to_owned(),
+                    (Value::Null, open) => {
+                        format!("{open} file requesters are open, so the viewport is needed")
+                    }
+                    _ => "The viewport must be text".to_owned(),
+                };
+                let _ = request.reply.send((10, json!({"error_code":"INVALID_VIEWPORT","message":message,"hint":"Pass the request id from the files.choose reply as the viewport; it may be omitted only while exactly one file requester is open"})));
             }
         }
     }
+}
+/// Example arguments for a command that acts on an open window.
+fn window_arguments(command: &str) -> Option<&'static str> {
+    if command.starts_with("files.view.") {
+        Some("{\"viewport\":\"view-1\"}, giving the id the files.view reply had")
+    } else if command == "files.window" {
+        Some(
+            "{\"viewport\":\"ID\",\"size\":[960,640]}, giving the request id the files.choose reply had",
+        )
+    } else if command.starts_with("files.ui.") || command == "files.window.state" {
+        Some("{\"viewport\":\"ID\"}, giving the request id the files.choose reply had")
+    } else {
+        None
+    }
+}
+/// Whether the arguments are an object, or none were sent. A body that is not
+/// JSON arrives as null arguments, so a bare id would pass for no viewport.
+fn object_or_none(request: &Request) -> bool {
+    request.args.is_object() || request.args.is_null() && request.body.trim() == "null"
 }
 // Same broker-origin identity rule used by the original native chooser. Caller
 // claims never replace the broker's connection/service facts for rate limits.
@@ -785,7 +886,17 @@ impl eframe::App for Shell {
             // The Context still names the preceding pass here. RawInput is
             // authoritative before egui enters the addressed child viewport.
             if viewport(id) == input.viewport_id {
-                input.events.append(&mut window.lock().unwrap().input.now);
+                let mut window = window.lock().unwrap();
+                if !window.input.now.is_empty() {
+                    // Keep native events in their own pass so their callbacks
+                    // cannot pick up the driven input's reply.
+                    if input.events.is_empty() && !input.viewport().close_requested() {
+                        input.events.append(&mut window.input.now);
+                        window.driven_pass = true;
+                    } else {
+                        ctx.request_repaint_of(input.viewport_id);
+                    }
+                }
                 break;
             }
         }
@@ -850,7 +961,7 @@ impl eframe::App for Shell {
                     }
                     let _ = reply.send(answer);
                 }
-                Pending::Window(id) => self.window_answered(&id, answer),
+                Pending::Window { id, driven } => self.window_answered(&id, driven, answer),
                 Pending::Internal => {
                     if answer.0 != 0 {
                         self.error = answer.1.to_string();
@@ -927,6 +1038,12 @@ impl eframe::App for Shell {
                 continue;
             }
             if let Err(error) = window.poll(ctx) {
+                if window.view.is_none() {
+                    let body = window.not_ready();
+                    for request in window.requests.drain(..) {
+                        let _ = request.reply.send((10, body.clone()));
+                    }
+                }
                 let _ = self.engine_call(
                     "failed",
                     json!({"request":id,"message":error}),
@@ -934,13 +1051,17 @@ impl eframe::App for Shell {
                     Pending::Internal,
                 );
             }
-            if let Some(effect) = window.effect.clone()
+            if !window.engine_pending
+                && let Some(effect) = &window.effect
                 && self
                     .engine_call(
-                        effect["command"].as_str().unwrap_or(""),
-                        effect["body"].clone(),
+                        effect.args["command"].as_str().unwrap_or(""),
+                        effect.args["body"].clone(),
                         "host".into(),
-                        Pending::Window(id.clone()),
+                        Pending::Window {
+                            id: id.clone(),
+                            driven: effect.driven,
+                        },
                     )
                     .is_ok()
             {
@@ -1165,6 +1286,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::App as _;
 
     fn offline_shell(ctx: &egui::Context) -> Shell {
         let wake: Wake = Arc::new(|| {});
@@ -1203,6 +1325,22 @@ mod tests {
 
         ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
         assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-1");
+        // A viewport that is not text is a mistake, not a missing one.
+        for wrong in [json!(1), json!(["view-1"]), json!({"id":"view-1"})] {
+            let (rc, body) = ask(
+                &mut shell,
+                &ctx,
+                "files.view.close",
+                json!({"viewport":wrong}),
+            )
+            .unwrap();
+            assert_eq!(
+                (rc, &body["message"]),
+                (10, &json!("The viewport must be text"))
+            );
+            assert!(body["hint"].as_str().unwrap().contains("view-1"));
+        }
+        assert_eq!(bare(&mut shell).unwrap().1["viewport"], "view-1");
         // Not drawn yet, so it closes at once; it stays listed until a frame.
         assert_eq!(
             ask(&mut shell, &ctx, "files.view.close", json!({}))
@@ -1237,72 +1375,385 @@ mod tests {
         );
     }
 
-    /// Open one request, map its window and leave one driven input waiting.
-    fn waiting_window(
-        shell: &Shell,
-        ctx: &egui::Context,
-        engine_pending: bool,
-    ) -> (String, tokio::sync::oneshot::Receiver<(u8, Value)>) {
-        let opened = shell
-            .service
-            .command("choose", &json!({"mode":"open"}), "test");
-        let id = opened["body"]["request"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{opened}"))
-            .to_owned();
-        shell
-            .service
-            .command("ready", &json!({"request":id}), "host");
-        let open = shell.service.prepared().remove(&id).unwrap();
-        let mut window =
-            Window::new(&open, &shell.app_dir, &shell.profile, &shell.home, ctx).unwrap();
-        let (reply, result) = tokio::sync::oneshot::channel();
-        window.input_replies.push(reply);
-        window.input_wait = true;
-        window.engine_pending = engine_pending;
-        shell
-            .windows
-            .lock()
-            .unwrap()
-            .insert(id.clone(), Arc::new(Mutex::new(window)));
-        (id, result)
+    fn refused(shell: &mut Shell, ctx: &egui::Context, command: &str, args: Value) -> Value {
+        let (rc, body) = ask(shell, ctx, command, args).unwrap();
+        assert_eq!(rc, 10, "{command}: {body}");
+        assert!(body["message"].is_string(), "{command}: {body}");
+        assert!(body["hint"].is_string(), "{command}: {body}");
+        body
     }
 
     #[test]
-    fn the_input_that_closes_a_chooser_is_answered_as_a_success() {
+    fn a_refused_requester_command_says_which_mistake_it_was() {
         let ctx = egui::Context::default();
-        let shell = offline_shell(&ctx);
-        let (id, mut result) = waiting_window(&shell, &ctx, true);
-        let answer = shell
-            .service
-            .command("cancel", &json!({"request":id}), "host");
-        assert_eq!(answer["rc"], 0, "{answer}");
-        // The service has dropped the request; the engine answer is still due.
-        shell.retire_windows(&ctx, &shell.service.prepared());
-        assert!(shell.windows.lock().unwrap().contains_key(&id));
-        assert!(result.try_recv().is_err());
+        let mut shell = offline_shell(&ctx);
+        let tree = "files.ui.tree";
+        let body = refused(&mut shell, &ctx, tree, json!({}));
+        assert_eq!(body["error_code"], "INVALID_VIEWPORT");
+        assert_eq!(body["message"], "No file requester is open");
 
-        shell.window_answered(&id, (0, answer["body"].clone()));
-        let (rc, body) = result.try_recv().unwrap();
-        assert_eq!(rc, 0, "{body}");
-        assert_eq!(body["closed"], true, "{body}");
-        assert_eq!(body["outcome"], answer["body"], "{body}");
-        shell.retire_windows(&ctx, &shell.service.prepared());
-        assert!(shell.windows.lock().unwrap().is_empty());
+        let first = open_chooser(&mut shell, &ctx);
+        assert_eq!(ask(&mut shell, &ctx, tree, json!({})).unwrap().0, 0);
+        // A viewport that is not text is a mistake, not a missing one.
+        for wrong in [json!(1), json!([first]), json!({"id":first})] {
+            let body = refused(&mut shell, &ctx, tree, json!({"viewport":wrong}));
+            assert_eq!(body["message"], "The viewport must be text");
+        }
+        let body = refused(&mut shell, &ctx, tree, json!({"viewport":"gone"}));
+        assert_eq!(body["message"], "No open file requester has that viewport");
+
+        // Its queue is emptied by a frame, and none is drawn here.
+        let click = json!({"viewport":first,"key":"cancel"});
+        let mut waiting = Vec::new();
+        for _ in 0..MAX_REQUESTS {
+            waiting.push(queue(&mut shell, &ctx, "files.ui.click", click.clone()));
+        }
+        let body = refused(&mut shell, &ctx, "files.ui.click", click);
+        assert_eq!(body["error_code"], "BUSY");
+
+        let second = open_chooser(&mut shell, &ctx);
+        let body = refused(&mut shell, &ctx, tree, json!({}));
+        assert_eq!(
+            body["message"],
+            "2 file requesters are open, so the viewport is needed"
+        );
+        let named = ask(&mut shell, &ctx, tree, json!({"viewport":second})).unwrap();
+        assert_eq!((named.0, &named.1["request"]), (0, &json!(second)));
+    }
+
+    /// With one window open, a bare id would act on it whatever it named.
+    #[test]
+    fn arguments_that_are_not_an_object_are_refused() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        ask(&mut shell, &ctx, "files.view", json!({})).unwrap();
+        let chooser = open_chooser(&mut shell, &ctx);
+        for command in ["files.view.close", "files.ui.tree", "files.window.state"] {
+            for wrong in [json!("view-9"), json!([chooser]), json!(1), json!(false)] {
+                let body = refused(&mut shell, &ctx, command, wrong);
+                assert_eq!(body["error_code"], "INVALID_ARGUMENT");
+                assert_eq!(body["message"], format!("{command} takes a JSON object"));
+            }
+        }
+        // Text that is not JSON arrives with null arguments and its own body.
+        let mut answer = send(&ctx, "files.view.close", Value::Null, |mut request, ctx| {
+            request.body = "view-9".into();
+            shell.request(request, ctx)
+        });
+        assert_eq!(
+            answer.try_recv().unwrap().1["error_code"],
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(shell.open_viewers().len(), 1);
+        let body = refused(&mut shell, &ctx, "files.window", json!([960, 640]));
+        assert!(body["hint"].as_str().unwrap().contains("\"size\":"));
+        let body = refused(&mut shell, &ctx, "files.window.close", json!(chooser));
+        assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
+
+        for command in ["files.view.state", "files.ui.tree"] {
+            for none in [json!({}), Value::Null] {
+                assert_eq!(ask(&mut shell, &ctx, command, none).unwrap().0, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_commands_and_a_full_set_of_viewers_are_named() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let body = refused(&mut shell, &ctx, "files.nonsense", json!({}));
+        assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
+        assert!(body["message"].as_str().unwrap().contains("files.nonsense"));
+        let body = refused(&mut shell, &ctx, "files.view", json!([]));
+        assert_eq!(body["error_code"], "INVALID_ARGUMENT");
+        for _ in 0..MAX_VIEWERS {
+            assert_eq!(ask(&mut shell, &ctx, "files.view", json!({})).unwrap().0, 0);
+        }
+        let body = refused(&mut shell, &ctx, "files.view", json!({}));
+        assert_eq!(body["error_code"], "BUSY");
+        let body = refused(
+            &mut shell,
+            &ctx,
+            "files.view.nonsense",
+            json!({"viewport":"view-1"}),
+        );
+        assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
     }
 
     #[test]
     fn input_pending_when_the_caller_cancels_reports_the_closed_chooser() {
         let ctx = egui::Context::default();
-        let shell = offline_shell(&ctx);
-        let (id, mut result) = waiting_window(&shell, &ctx, false);
+        let mut shell = offline_shell(&ctx);
+        let id = ready_chooser(&mut shell, &ctx);
+        let mut result = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        draw_chooser(&mut shell, &ctx, &id, false);
         shell
             .service
             .command("cancel", &json!({"request":id}), "host");
-        shell.retire_windows(&ctx, &shell.service.prepared());
-        assert!(shell.windows.lock().unwrap().is_empty());
+        finish_close(&mut shell, &ctx);
         let (rc, body) = result.try_recv().unwrap();
         assert_eq!((rc, &body["error_code"]), (20, &json!("CHOOSER_CLOSED")));
+    }
+
+    fn tick(shell: &mut Shell, ctx: &egui::Context) {
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+            shell.logic(ctx, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    fn until(mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "chooser did not settle"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    fn draw_chooser(shell: &mut Shell, ctx: &egui::Context, id: &str, close: bool) {
+        let child = viewport(id);
+        let mut raw = egui::RawInput {
+            viewport_id: child,
+            ..Default::default()
+        };
+        let info = raw.viewports.entry(child).or_default();
+        if close {
+            info.events.push(egui::ViewportEvent::Close);
+        }
+        let window = shell.windows.lock().unwrap()[id].clone();
+        shell.raw_input_hook(ctx, &mut raw);
+        ctx.run_ui(raw, |ui| window.lock().unwrap().show(ui))
+            .drop_without_applying_deltas();
+    }
+
+    fn open_chooser(shell: &mut Shell, ctx: &egui::Context) -> String {
+        let opened = shell
+            .service
+            .command("choose", &json!({"mode":"open"}), "test");
+        let id = opened["body"]["request"].as_str().unwrap().to_owned();
+        let ready = shell
+            .service
+            .command("ready", &json!({"request":id}), "host");
+        assert_eq!(ready["rc"], 0, "{ready}");
+        tick(shell, ctx);
+        id
+    }
+
+    fn ready_chooser(shell: &mut Shell, ctx: &egui::Context) -> String {
+        ctx.set_embed_viewports(false);
+        let id = open_chooser(shell, ctx);
+        until(|| {
+            tick(shell, ctx);
+            let window = shell.windows.lock().unwrap()[&id].clone();
+            let window = window.lock().unwrap();
+            assert!(window.fatal.is_none(), "{:?}", window.fatal);
+            window.view.is_some()
+        });
+        draw_chooser(shell, ctx, &id, false);
+        id
+    }
+
+    // Hold calls until both sides of the race are in the mailbox, then hold the
+    // winning reply so logic can see a closed service request with a live window.
+    fn gated_engine(shell: &mut Shell, gate: &std::path::Path) {
+        shell.engine = Runtime::with_services(
+            32,
+            Arc::new(|| {}),
+            Some(shell.bus.backend()),
+            Services {
+                chooser: Some(shell.service.clone()),
+                ..Default::default()
+            },
+        );
+        let path = shell.app_dir.join("chooser-engine.mix");
+        let source = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(
+                "on engine.call\n",
+                &format!("on engine.call\n  wait_for({})\n", json!(gate)),
+            )
+            .replace(
+                "if $answer.outcome!=nil then\n",
+                &format!(
+                    "if $answer.outcome!=nil then\n    wait_for({})\n",
+                    json!(gate.with_extension("reply"))
+                ),
+            );
+        let source = format!(
+            "fn wait_for($path)\n  for $i in range(0, 5000)\n    if is_file($path) then return nil end\n    sleep(0.001)\n  end\nend\n{source}"
+        );
+        shell
+            .engine
+            .load(Program {
+                source,
+                path,
+                scene: "files-engine".into(),
+                citizen: "files-engine".into(),
+            })
+            .unwrap();
+    }
+
+    fn queue(shell: &mut Shell, ctx: &egui::Context, command: &str, args: Value) -> Answer {
+        send(ctx, command, args, |request, ctx| {
+            shell.request(request, ctx)
+        })
+    }
+
+    fn dispatch_escape(shell: &mut Shell, ctx: &egui::Context, id: &str) {
+        draw_chooser(shell, ctx, id, false);
+        draw_chooser(shell, ctx, id, false);
+        until(|| {
+            tick(shell, ctx);
+            shell.windows.lock().unwrap()[id]
+                .lock()
+                .unwrap()
+                .engine_pending
+        });
+    }
+
+    fn finish_close(shell: &mut Shell, ctx: &egui::Context) {
+        until(|| {
+            tick(shell, ctx);
+            shell.pending.is_empty() && shell.windows.lock().unwrap().is_empty()
+        });
+    }
+
+    #[test]
+    fn only_the_winner_of_a_caller_cancel_race_gets_the_outcome() {
+        for caller_first in [false, true] {
+            let ctx = egui::Context::default();
+            let mut shell = offline_shell(&ctx);
+            let dir = tempfile::tempdir().unwrap();
+            let gate = dir.path().join("run-engine");
+            gated_engine(&mut shell, &gate);
+            let id = ready_chooser(&mut shell, &ctx);
+            let mut input = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+            let cancel = |shell: &mut Shell| {
+                queue(shell, &ctx, "files.choose.cancel", json!({"request":id}))
+            };
+            let mut caller = if caller_first {
+                let reply = cancel(&mut shell);
+                dispatch_escape(&mut shell, &ctx, &id);
+                reply
+            } else {
+                dispatch_escape(&mut shell, &ctx, &id);
+                cancel(&mut shell)
+            };
+            std::fs::write(&gate, "").unwrap();
+            until(|| shell.service.prepared().is_empty());
+            tick(&mut shell, &ctx);
+            assert!(shell.windows.lock().unwrap().contains_key(&id));
+            assert_eq!(
+                input.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            );
+            std::fs::write(gate.with_extension("reply"), "").unwrap();
+            finish_close(&mut shell, &ctx);
+            assert_eq!(caller.try_recv().unwrap(), (0, json!({})));
+            let (rc, body) = input.try_recv().unwrap();
+            assert_eq!(rc, 0, "{body}");
+            assert_eq!(body["closed"], true, "{body}");
+            assert_eq!(
+                body.get("outcome"),
+                (!caller_first).then_some(&json!({})),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_queued_input_only_learns_that_the_requester_closed() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let gate = dir.path().join("run-engine");
+        gated_engine(&mut shell, &gate);
+        let id = ready_chooser(&mut shell, &ctx);
+        let mut first = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        let mut second = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        dispatch_escape(&mut shell, &ctx, &id);
+        std::fs::write(gate.with_extension("reply"), "").unwrap();
+        std::fs::write(gate, "").unwrap();
+        finish_close(&mut shell, &ctx);
+        let (rc, body) = first.try_recv().unwrap();
+        assert_eq!(
+            (rc, &body["closed"], body.get("outcome")),
+            (0, &json!(true), Some(&json!({}))),
+            "{body}"
+        );
+        let (rc, body) = second.try_recv().unwrap();
+        assert_eq!(
+            (rc, &body["closed"], body.get("outcome")),
+            (0, &json!(true), None),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn a_window_sends_only_one_effect_while_its_engine_reply_is_due() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let gate = dir.path().join("run-engine");
+        gated_engine(&mut shell, &gate);
+        let id = ready_chooser(&mut shell, &ctx);
+        let mut reply = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        dispatch_escape(&mut shell, &ctx, &id);
+        draw_chooser(&mut shell, &ctx, &id, true);
+        tick(&mut shell, &ctx);
+        let in_flight = shell.pending.len();
+        std::fs::write(gate.with_extension("reply"), "").unwrap();
+        std::fs::write(gate, "").unwrap();
+        finish_close(&mut shell, &ctx);
+        assert_eq!(in_flight, 1);
+        assert_eq!(reply.try_recv().unwrap().1["closed"], true);
+    }
+
+    #[test]
+    fn not_ready_includes_the_behaviour_load_error_once_known() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chooser.mix");
+        std::fs::write(&path, "on chooser.open\n  reply(0, \"{}\")\nend\n").unwrap();
+        std::fs::write(dir.path().join("chooser.scene.mix"), "").unwrap();
+        shell.app_dir = dir.path().to_owned();
+        let id = open_chooser(&mut shell, &ctx);
+        let mut early = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        draw_chooser(&mut shell, &ctx, &id, false);
+        let starting = crate::app_host::not_ready("");
+        assert_eq!(early.try_recv().unwrap(), (10, starting));
+        let window = shell.windows.lock().unwrap()[&id].clone();
+        window
+            .lock()
+            .unwrap()
+            .worker
+            .load(Program {
+                source: "raise(\"TEST\", \"chooser load failed\")".into(),
+                path,
+                scene: "chooser".into(),
+                citizen: "files-window".into(),
+            })
+            .unwrap();
+        until(|| {
+            tick(&mut shell, &ctx);
+            window.lock().unwrap().fatal.is_some()
+        });
+        let mut late = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        draw_chooser(&mut shell, &ctx, &id, false);
+        let (rc, body) = late.try_recv().unwrap();
+        assert_eq!((rc, &body["error_code"]), (10, &json!("NOT_READY")));
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("chooser load failed")),
+            "{body}"
+        );
+        let mut undrawn = queue(&mut shell, &ctx, "files.ui.key", json!({"key":"Escape"}));
+        tick(&mut shell, &ctx);
+        assert_eq!(undrawn.try_recv().unwrap(), (10, body));
     }
 
     type Answer = tokio::sync::oneshot::Receiver<(u8, Value)>;
