@@ -501,6 +501,7 @@ mod tests {
         assert!(s.needs("a"));
         s.rendering("a");
         assert_eq!(s.coverage_revision(), withheld);
+        assert!(!s.withheld_commit);
     }
 
     #[test]

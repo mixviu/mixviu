@@ -34,7 +34,11 @@ fn wallpaper() -> (Harness, WlSurface, ZwlrLayerSurfaceV1) {
 fn one_geometry_commit_is_classified_once_and_scheduled_before_drain() {
     let (mut h, root, layer) = wallpaper();
     let s = &h.wire.state.redraw;
-    let before = (s.epoch(), s.coverage_revision(), s.capture_request_revision());
+    let before = (
+        s.epoch(),
+        s.coverage_revision(),
+        s.capture_request_revision(),
+    );
     layer.set_margin(0, 1, 0, 0);
     root.commit();
     h.dispatch_before_drain();
@@ -91,6 +95,11 @@ fn synchronised_child_and_position_only_commits_rearrange_the_parent() {
         assert_eq!(layer.bbox().size.w, x + width.unwrap_or(30));
         assert_eq!(map.layer_geometry(layer).unwrap().size.w, 100);
     }
+    sub.place_below(&root);
+    root.commit();
+    h.dispatch_before_drain();
+    assert_eq!(h.wire.state.committed[0].1, RedrawReason::Commit);
+    h.roundtrip();
     sub.destroy();
     root.commit();
     h.dispatch_before_drain();
@@ -116,5 +125,9 @@ fn content_commit_delivers_output_resize_and_scale_configures() {
         h.roundtrip();
         assert!(h.client.state.layer_configures.is_empty());
         assert_eq!(h.wire.state.redraw.coverage_revision(), before);
+        let map = layer_map_for_output(&output);
+        let layer = map.layers().next().unwrap().layer_surface();
+        let size = layer.with_committed_state(|state| state.unwrap().size);
+        assert_eq!(size, Some((912 / scale, 608 / scale).into()));
     }
 }

@@ -76,7 +76,10 @@ where
     R::TextureId: Texture + Clone + Send + 'static,
 {
     let output = lp.inner.current_output();
-    let revision = lp.state.redraw.coverage_revision_for(&world::state::output_key(output));
+    let revision = lp
+        .state
+        .redraw
+        .coverage_revision_for(&world::state::output_key(output));
     if matches!(lp.inner.status_session, StatusSession::Paused)
         || BACKGROUNDS.with_borrow(|state| {
             state
@@ -161,7 +164,10 @@ pub fn service(lp: &mut Loop, parked: bool, dpms_off: bool) {
             .retain(|output, _| space.outputs().any(|current| current == output));
         let mut next = HashMap::new();
         for output in space.outputs() {
-            let revision = lp.state.redraw.coverage_revision_for(&world::state::output_key(output));
+            let revision = lp
+                .state
+                .redraw
+                .coverage_revision_for(&world::state::output_key(output));
             let off =
                 dpms_off || output.current_mode().is_none() || state.output_off.contains(output);
             for layer in layer_map_for_output(output)
@@ -307,7 +313,10 @@ mod tests {
         s.rendering("b");
         let old = s.coverage_revision_for("a");
         s.request_for(RedrawReason::Commit);
-        assert_eq!(current_reason(Reason::Covered, old, s.coverage_revision_for("a")), None);
+        assert_eq!(
+            current_reason(Reason::Covered, old, s.coverage_revision_for("a")),
+            None
+        );
         s.rendering("a");
         let sampled = s.coverage_revision_for("a");
         s.rendering("b");
