@@ -2036,6 +2036,7 @@ impl Views {
         let size = font_px * text_scale;
         let family = p["font_family"].as_str().unwrap_or("");
         let weight = crate::widgets::whole(&p["font_weight"]).unwrap_or(400) as u16;
+let timer = std::time::Instant::now();
         let look = (scale, size, family.to_owned(), weight);
         let cursor = match p["cursor"].as_str() {
             Some("block") => Cursor::Block,
@@ -2212,6 +2213,7 @@ impl Views {
             )
         });
         // Term and Ced share the tinted text surface and ANSI/syntax hues.
+let pre = timer.elapsed().as_nanos();
         let body = crate::editor::native_palette(ui, widget);
         terminal.set_theme_colours(
             [body.text.r(), body.text.g(), body.text.b()],
@@ -2246,6 +2248,7 @@ impl Views {
             })
         });
         terminal.set_prompt_colour([prompt[0], prompt[1], prompt[2]]);
+eprintln!("ROWS leaf {} {}",pre,timer.elapsed().as_nanos()-pre);
 let clock = std::time::Instant::now();
         let mut snapshot = super::view_search::snapshot(
             &mut surface.search,

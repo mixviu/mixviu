@@ -814,6 +814,7 @@ impl eframe::App for Host {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+let timer = std::time::Instant::now();
         // Request after the surface exists: restored geometry can override the
         // initial viewport builder on Wayland.
         request_initial_fullscreen(ctx, &mut self.initial_fullscreen);
@@ -834,6 +835,7 @@ impl eframe::App for Host {
             self.owner_close_pending = false;
             self.dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
         }
+eprintln!("ROWS logic {}",timer.elapsed().as_nanos());
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.windows.raw_input(raw) {
@@ -2077,6 +2079,7 @@ impl Host {
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
+let timer = std::time::Instant::now();
         // An app-owned modal may claim keys before native widgets consume them.
         // Keep normal editor/widget-first delivery when capture is disabled.
         let captured = (self.model["keyboard_capture"] == true).then(|| {
@@ -2165,6 +2168,7 @@ impl Host {
                 self.window_frame.content_edges(ui);
             }
             let started = Instant::now();
+let frame = timer.elapsed().as_nanos();
             let mut input_headers = self.facilities.input_headers(ui.ctx());
             if self.input_reply.is_some() {
                 input_headers.insert("viu_input".into(), "bus".into());
@@ -2221,6 +2225,7 @@ impl Host {
             } else {
                 self.view.show(ui)
             };
+eprintln!("ROWS scene {} {}",frame,timer.elapsed().as_nanos()-frame);
             for event in events {
                 self.dispatch(event.command, event.body, input_headers.clone(), None);
             }
