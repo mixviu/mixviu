@@ -1086,13 +1086,14 @@ mod tests {
             scale: 2.5,
         };
         let fill = Colours::resolve(&toolkit::Theme::embedded()).fill;
-        for sized in [true, false] {
+        // The app always sends the mark; without one the backing hugs too.
+        for mark in [Some(true), Some(false), None] {
             let mut item = json!({
                 "scene":{"kind":"card","title":"","title_size":24,"text":"One line","text_size":22,"width":352,"height":212},
                 "anchor":{"output":"HEADLESS-1","edge":"bottom-right","margin":{"right":16,"bottom":16}}
             });
-            if sized {
-                item["scene"]["fill"] = json!(true);
+            if let Some(mark) = mark {
+                item["scene"]["fill"] = json!(mark);
             }
             let bounds = geometry(&item, &Value::Null, &info).unwrap();
             assert_eq!(bounds.size(), egui::vec2(352., 212.));
@@ -1109,8 +1110,12 @@ mod tests {
             }
             assert!(text.is_positive());
             assert!(bounds.shrink(12.).contains_rect(text), "{text:?}");
-            let expected = if sized { bounds } else { text.expand(12.) };
-            assert_eq!(backing.unwrap(), expected, "sized {sized}");
+            let expected = if mark == Some(true) {
+                bounds
+            } else {
+                text.expand(12.)
+            };
+            assert_eq!(backing.unwrap(), expected, "fill {mark:?}");
         }
     }
 
