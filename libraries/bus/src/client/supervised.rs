@@ -1280,7 +1280,7 @@ async fn supervisor_run(ctx: &mut SupervisorCtx, mut current_rx: Option<Connecti
                 }
                 maybe = receiver.recv() => {
                     match maybe {
-                        Some((mut command, caller, protected_recipient, refuse)) => {
+                        Some((mut command, caller, protected_recipient, refusal)) => {
                             if let BoundedIncomingEvent::Command(incoming) = &mut command {
                                 incoming.generation = ctx.connection_generation.load(Ordering::SeqCst);
                             }
@@ -1290,7 +1290,7 @@ async fn supervisor_run(ctx: &mut SupervisorCtx, mut current_rx: Option<Connecti
                                 if sender.send(SupervisedDelivery { command, caller, protected_recipient }).is_err() { return; }
                                 continue;
                             }
-                            let outcome = if refuse {
+                            let outcome = if refusal.is_some() {
                                 let BoundedIncomingEvent::Command(command) = command else { unreachable!() };
                                 ForwardOutcome::Refused(command)
                             } else if matches!(&ctx.out_tx, SupervisorOutgoing::ContextualBounded(_)) {

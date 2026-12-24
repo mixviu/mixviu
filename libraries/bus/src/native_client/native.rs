@@ -136,6 +136,9 @@ impl NativeIncomingSender {
                 gap,
                 lost,
             } => {
+                use crate::native_client::unix::{Refusal, RefusalReason};
+
+                const LIMIT: usize = 65_536;
                 let bytes = command
                     .headers
                     .iter()
@@ -147,7 +150,7 @@ impl NativeIncomingSender {
                 // a sticky gap instead: the receive owner re-reads its state
                 // exactly as it would for a broker lifecycle gap.
                 if command.id.is_none() {
-                    if bytes > 65536 {
+                    if bytes > LIMIT {
                         gap.store(true, Ordering::Release);
                         return NativeSend::Accepted;
                     }
@@ -165,20 +168,26 @@ impl NativeIncomingSender {
                 }
                 let event = crate::native_client::unix::VerifiedCommand::new(command, _principal)
                     .with_delivery_identity(_identity);
-                let refused = if bytes > 65536 {
-                    event
+                let (refused, reason) = if bytes > LIMIT {
+                    (event, RefusalReason::TooLarge)
                 } else {
                     match commands.try_send(event) {
                         Ok(()) => return NativeSend::Accepted,
                         Err(mpsc::error::TrySendError::Closed(_)) => return NativeSend::Closed,
-                        Err(mpsc::error::TrySendError::Full(event)) => event,
+                        Err(mpsc::error::TrySendError::Full(event)) => {
+                            (event, RefusalReason::QueueFull)
+                        }
                     }
                 };
                 // A full refusal queue means the owner has not drained the ones
                 // already handed over, so writing more cannot help; the caller
                 // still has its own deadline.
                 if matches!(
-                    refusals.try_send(refused.refusal()),
+                    refusals.try_send(refused.refusal(Refusal {
+                        reason,
+                        bytes,
+                        limit: LIMIT,
+                    })),
                     Err(mpsc::error::TrySendError::Full(_))
                 ) {
                     lost.fetch_add(1, Ordering::Relaxed);
@@ -1939,6 +1948,107 @@ impl NodedClient {
 #[cfg(all(test, unix))]
 mod verified_bound_tests {
     use super::*;
+    use crate::native_client::{Delivery, Refusal, RefusalReason, VerifiedCommand};
+
+    #[tokio::test]
+    async fn eight_max_frame_refusals_drop_the_body_and_retain_under_64_kib() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            let (local, peer) = tokio::net::UnixStream::pair().unwrap();
+            let socket = WebSocketStream::from_raw_socket(local, Role::Client, None).await;
+            let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+            let (sink, stream) = socket.split();
+            let sink: Arc<Mutex<WsSink>> = Arc::new(Mutex::new(Box::pin(sink)));
+            let (commands, mut accepted) = mpsc::channel(8);
+            let (refusals, mut refused) = mpsc::channel(8);
+            let lost = Arc::new(AtomicU64::new(0));
+            let sender = NativeIncomingSender::VerifiedBounded {
+                commands,
+                refusals,
+                gap: Arc::new(AtomicBool::new(false)),
+                lost: lost.clone(),
+            };
+            let (reply_tx, reply_rx) = oneshot::channel();
+            let reader = tokio::spawn(NodedClient::reader_loop(
+                stream,
+                Arc::new(StdMutex::new(HashMap::from([("pending".into(), reply_tx)]))),
+                sender,
+                Arc::new(AtomicBool::new(true)),
+                Arc::new(RwLock::new("target".into())),
+                sink,
+                Arc::new(RwLock::new(None)),
+            ));
+            let mut request = BusMessage::new()
+                .with_header("command", "probe")
+                .with_header("from", "caller")
+                .with_header("id", "0")
+                .with_header("extra", &"x".repeat(65_536));
+            let body_bytes = crate::WS_MAX_FRAME_BYTES - request.to_wire().len() - 3;
+            request.body = format!("\"{}\"\n", "x".repeat(body_bytes));
+            for id in 0..8 {
+                request.set("id", &id.to_string());
+                let wire = request.to_wire();
+                assert_eq!(wire.len(), crate::WS_MAX_FRAME_BYTES);
+                peer.send(Message::Text(wire.into())).await.unwrap();
+            }
+            request.body = String::new();
+            request.set("id", "overflow");
+            let reply = BusMessage::new()
+                .with_header("type", "response")
+                .with_header("id", "pending")
+                .with_body("reply");
+            let small_rpc = BusMessage::new()
+                .with_header("command", "probe")
+                .with_header("id", "small")
+                .with_body("accepted");
+            for message in [&request, &reply, &small_rpc] {
+                peer.send(Message::Text(message.to_wire().into()))
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(reply_rx.await.unwrap().body, "reply");
+            let accepted = accepted.recv().await.unwrap();
+            assert_eq!(accepted.command().id.as_deref(), Some("small"));
+            assert_eq!(accepted.command().body, "accepted");
+
+            // Leave the refusal queue undrained until the reader is done.
+            peer.close(None).await.unwrap();
+            reader.await.unwrap();
+            assert_eq!(lost.load(Ordering::Relaxed), 1);
+            assert_eq!(refused.len(), 8);
+            let mut retained = 0;
+            for id in 0..8 {
+                let refusal = refused.try_recv().unwrap();
+                let command = refusal.command();
+                assert_eq!(refusal.delivery(), Delivery::Refuse);
+                assert_eq!(command.id.as_deref(), Some(id.to_string().as_str()));
+                assert_eq!(command.command, "probe");
+                assert_eq!(command.from, "caller");
+                assert_eq!(
+                    refusal.refusal_details(),
+                    Some(Refusal {
+                        reason: RefusalReason::TooLarge,
+                        // Two fences, three framing bytes per header and the
+                        // trailing body newline do not count towards the cap.
+                        bytes: crate::WS_MAX_FRAME_BYTES - 8 - 3 * 4 - 1,
+                        limit: 65_536,
+                    })
+                );
+                assert!(command.body.is_empty(), "refusal kept the body");
+                assert!(command.args.is_null(), "refusal kept the parsed body");
+                assert!(command.headers.is_empty(), "refusal kept request headers");
+                retained += std::mem::size_of::<VerifiedCommand>()
+                    + command.body.capacity()
+                    + command.command.capacity()
+                    + command.from.capacity()
+                    + command.id.as_ref().unwrap().capacity();
+            }
+            assert!(retained < 65_536, "eight refusals retain {retained} bytes");
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn verified_reader_help_uses_live_identity_and_consumes_the_command() {
@@ -2028,7 +2138,7 @@ mod verified_bound_tests {
             id,
             args: serde_json::Value::Null,
             body: "{}".into(),
-            headers: Default::default(),
+            headers: BTreeMap::from([("extra".into(), "value".into())]),
         };
         assert!(matches!(
             sender.send(command(Some("1".into())), None, None).await,
@@ -2041,11 +2151,17 @@ mod verified_bound_tests {
         // The reader hands the overflowed request to the receive owner instead
         // of writing to the sink it does not own.
         let refused = refusals.recv().await.unwrap();
-        assert_eq!(
-            refused.delivery(),
-            crate::native_client::unix::Delivery::Refuse
-        );
+        assert_eq!(refused.delivery(), Delivery::Refuse);
         assert_eq!(refused.command().id.as_deref(), Some("2"));
+        assert_eq!(
+            refused.refusal_details(),
+            Some(Refusal {
+                reason: RefusalReason::QueueFull,
+                bytes: 12,
+                limit: 65_536,
+            })
+        );
+        assert!(refused.command().body.is_empty());
         assert!(!gap.load(Ordering::Acquire));
         // A dropped id-less notice is a delivery gap, not a refusal: nothing is
         // queued for reply and the reader still does not block on a full lane.
@@ -2055,10 +2171,22 @@ mod verified_bound_tests {
         ));
         assert!(gap.swap(false, Ordering::AcqRel));
         assert!(refusals.try_recv().is_err(), "notices are never refused");
-        assert_eq!(
-            commands.recv().await.unwrap().command().id.as_deref(),
-            Some("1")
-        );
+        let accepted = commands.recv().await.unwrap();
+        assert_eq!(accepted.command().id.as_deref(), Some("1"));
+        assert_eq!(accepted.command().body, "{}");
+        assert_eq!(accepted.refusal_details(), None);
+
+        // The lane is empty. The header alone takes this id-less notice over
+        // the limit, so a gap here cannot be caused by queue pressure.
+        let mut oversized_notice = command(None);
+        oversized_notice.body = "x".repeat(65_535);
+        assert!(matches!(
+            sender.send(oversized_notice, None, None).await,
+            NativeSend::Accepted
+        ));
+        assert!(gap.swap(false, Ordering::AcqRel));
+        assert!(commands.try_recv().is_err());
+        assert!(refusals.try_recv().is_err());
         assert!(matches!(
             sender.send(command(None), None, None).await,
             NativeSend::Accepted

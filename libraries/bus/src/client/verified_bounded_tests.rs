@@ -95,6 +95,9 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
     for _ in 0..2 {
         let refused = refusals.recv().await.unwrap();
         assert_eq!(refused.delivery(), crate::native_client::Delivery::Refuse);
+        assert_eq!(refused.trusted_context().unwrap().unix_uid, unsafe {
+            libc::geteuid()
+        });
         assert!(ids.insert(refused.command().id.clone().unwrap()));
     }
     assert!(matches!(
@@ -103,7 +106,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
             BoundedIncomingEvent::Overflow { dropped: 96 },
             CallerContext::Anonymous,
             true,
-            false
+            None
         ))
     ));
     for _ in 0..10 {
@@ -126,7 +129,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
     // work gets the next turn even though notices have raised another gap.
     assert!(matches!(
         incoming.recv().await,
-        Some((BoundedIncomingEvent::Command(_), _, true, false))
+        Some((BoundedIncomingEvent::Command(_), _, true, None))
     ));
     assert!(matches!(
         incoming.recv().await,
@@ -134,7 +137,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
             BoundedIncomingEvent::Overflow { dropped: 1 },
             CallerContext::Anonymous,
             true,
-            false
+            None
         ))
     ));
     let ConnectionIncoming::Unix(
@@ -250,6 +253,7 @@ fn queued(id: usize) -> IncomingCommand {
 
 #[tokio::test]
 async fn connection_commands_progress_with_controls_replenished_on_every_poll() {
+    use crate::native_client::{Refusal, RefusalReason};
     use crate::native_client::unix::{VerifiedCommand, VerifiedIncoming};
     use std::sync::atomic::AtomicBool;
     for (gaps, losses, refusals) in [
@@ -286,9 +290,13 @@ async fn connection_commands_progress_with_controls_replenished_on_every_poll() 
             }
             if refusals {
                 while rtx.capacity() > 0 {
-                    rtx.try_send(VerifiedCommand::new(queued(99), None).refusal())
-                        .ok()
-                        .unwrap();
+                    rtx.try_send(VerifiedCommand::new(queued(99), None).refusal(Refusal {
+                        reason: RefusalReason::QueueFull,
+                        bytes: 0,
+                        limit: 65_536,
+                    }))
+                    .ok()
+                    .unwrap();
                 }
             }
             let event = futures_util::poll!(std::pin::pin!(lane.recv()));
@@ -297,7 +305,7 @@ async fn connection_commands_progress_with_controls_replenished_on_every_poll() 
             };
             assert!(matches!(caller, CallerContext::Anonymous));
             if let BoundedIncomingEvent::Command(command) = event
-                && !refused
+                && refused.is_none()
             {
                 assert_eq!(command.id.as_deref(), Some(delivered.to_string().as_str()));
                 delivered += 1;
