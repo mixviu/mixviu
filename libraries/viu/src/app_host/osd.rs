@@ -272,6 +272,7 @@ fn show_text_item(
     view: &mut SceneView,
     bounds: egui::Rect,
     backing: Option<egui::Color32>,
+    fill_box: bool,
 ) {
     const PADDING: f32 = 12.;
     // Reserve the backing's place in the paint list before laying out the text.
@@ -313,7 +314,8 @@ fn show_text_item(
             }
             ink.translate(shift).intersect(content)
         });
-        let rect = if text_rect.is_positive() {
+        // A card given a size covers its whole box; anything else hugs its text.
+        let rect = if text_rect.is_positive() && !fill_box {
             text_rect.expand(PADDING)
         } else {
             bounds
@@ -635,7 +637,8 @@ impl LayerProgram for Program {
             } else {
                 let entry = self.items.get_mut(&key).unwrap();
                 let backing = (snapshot["backing"] != "none").then_some(colours.fill);
-                show_text_item(&mut child, &mut entry.view, draw_rect, backing);
+                let fill_box = snapshot["scene"]["fill"] == true;
+                show_text_item(&mut child, &mut entry.view, draw_rect, backing, fill_box);
             }
             let transform = egui::emath::TSTransform {
                 scaling: scale,
@@ -1006,7 +1009,8 @@ mod tests {
         let mut output = ctx.run_ui(input, |ui| {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
             child.set_clip_rect(bounds);
-            show_text_item(&mut child, &mut view, bounds, Some(fill));
+            let fill_box = scene["fill"] == true;
+            show_text_item(&mut child, &mut view, bounds, Some(fill), fill_box);
         });
         let shapes = std::mem::take(&mut output.shapes);
         output.drop_without_applying_deltas();
@@ -1070,6 +1074,43 @@ mod tests {
             }
             assert_eq!(text_count, lines, "{}", item["scene"]["kind"]);
             assert_eq!(backing.unwrap(), text_rect.expand(12.));
+        }
+    }
+
+    #[test]
+    fn a_sized_card_covers_its_whole_box() {
+        let info = SurfaceInfo {
+            output: Some("HEADLESS-1".into()),
+            width: 1536,
+            height: 864,
+            scale: 2.5,
+        };
+        let fill = Colours::resolve(&toolkit::Theme::embedded()).fill;
+        for sized in [true, false] {
+            let mut item = json!({
+                "scene":{"kind":"card","title":"","title_size":24,"text":"One line","text_size":22,"width":352,"height":212},
+                "anchor":{"output":"HEADLESS-1","edge":"bottom-right","margin":{"right":16,"bottom":16}}
+            });
+            if sized {
+                item["scene"]["fill"] = json!(true);
+            }
+            let bounds = geometry(&item, &Value::Null, &info).unwrap();
+            assert_eq!(bounds.size(), egui::vec2(352., 212.));
+            let mut backing = None;
+            let mut text = egui::Rect::NOTHING;
+            for paint in paint_text_item(&item["scene"], &info, bounds, fill) {
+                match &paint.shape {
+                    egui::Shape::Rect(rect) if rect.fill == fill => backing = Some(rect.rect),
+                    egui::Shape::Text(shape) if shape.galley.mesh_bounds.is_positive() => {
+                        text = text.union(paint.shape.visual_bounding_rect());
+                    }
+                    _ => {}
+                }
+            }
+            assert!(text.is_positive());
+            assert!(bounds.shrink(12.).contains_rect(text), "{text:?}");
+            let expected = if sized { bounds } else { text.expand(12.) };
+            assert_eq!(backing.unwrap(), expected, "sized {sized}");
         }
     }
 

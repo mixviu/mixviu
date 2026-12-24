@@ -138,4 +138,19 @@ for $anchor in [{output:"HEADLESS-1",edge:"center"},{window:{id:1,generation:1},
   assert_eq($new.items.caption.scene.rect,$highlight.rect)
 end
 expect_refusal("INVALID_ARGS","show",merge($a,{scene:$highlight,pointer_input:true}),$c.fresh())
+-- Only a card given a size covers its whole box.
+fn fills($scene) = $c.scene($scene).fill
+assert_eq(fills({kind:"card",text:"x",width:352}),true)
+assert_eq(fills({kind:"card",text:"x",height:212}),true)
+assert_eq(fills({kind:"card",text:"x",width:352,height:212}),true)
+assert_eq(fills({kind:"card",text:"x"}),false)
+assert_eq(fills({kind:"card",text:"x",size:"large"}),false)
+assert_eq(fills({kind:"caption",text:"x",width:600,height:80}),false)
+assert_eq(fills({kind:"title",text:"x",width:600,height:80}),false)
+$sized=$c.apply($c.fresh(),"show",merge($a,{scene:{kind:"card",text:"x",width:352,height:212}}),100,$presets,"test")
+assert_eq($sized.items.caption.scene.fill,true)
+assert_eq($c.apply($sized,"update",{id:"caption",duration_ms:5000},100.1,$presets,"test").items.caption.scene.fill,true)
+$bare=$c.apply($sized,"update",{id:"caption",scene:{kind:"card",text:"x"}},100.1,$presets,"test")
+assert_eq($bare.items.caption.scene.fill,false)
+expect_refusal("INVALID_SCENE","show",merge($a,{scene:{kind:"card",text:"x",fill:true}}),$c.fresh())
 print("OSD shapes, size and center tests passed")
