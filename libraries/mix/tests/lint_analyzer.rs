@@ -2318,3 +2318,165 @@ fn a_bareword_condition_in_an_ssh_mix_body_warns() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].2, "write `$APPLY`");
 }
+
+#[test]
+fn a_list_as_a_condition_warns() {
+    let found = |src: &str| -> Vec<Option<usize>> {
+        source_diags(src)
+            .into_iter()
+            .filter(|d| d.code == "MIX-W2317")
+            .map(|d| d.line)
+            .collect()
+    };
+    for src in [
+        "$x = 1\nif [ $x == 2 ] then print(1) end\n",
+        "$x = 1\nif [[ $x == 2 ]] then print(1) end\n",
+        "$x = 1\nif not [ $x == 2 ] then print(1) end\n",
+        "$x = 1\nif $x == 1 and [ $x == 2 ] then print(1) end\n",
+        "$x = 1\nwhile [ $x == 2 ]\n  break\nend\n",
+        "$x = 1\nprint([ $x == 2 ] ? 1 : 2)\n",
+    ] {
+        assert_eq!(found(src), vec![Some(2)], "{src}");
+    }
+    for src in [
+        "if [] then print(1) end\n",
+        "$x = 1\nif contains([1, 2], $x) then print(1) end\n",
+        "$x = [1]\nif $x == [1] then print(1) end\n",
+        "$x = nil\n$y = $x or [1]\nprint($y)\n",
+    ] {
+        assert_eq!(found(src), vec![], "{src}");
+    }
+}
+
+// ── MIX-W2318 value before `&&` or `||` ─────────────────────────────
+
+fn value_chains(src: &str) -> Vec<(Option<usize>, String)> {
+    source_diags(src)
+        .into_iter()
+        .filter(|d| d.code == "MIX-W2318")
+        .map(|d| (d.line, d.message))
+        .collect()
+}
+
+#[test]
+fn a_value_before_a_statement_chain_warns() {
+    for left in [
+        "$x == 2",
+        "$x != 2",
+        "$x > 2",
+        "$x eq \"a\"",
+        "($x == 2)",
+        "[ $x == 2 ]",
+        "not $x",
+        "$x and $m",
+        "$x",
+        "$m.ok",
+        "$m[\"ok\"]",
+        "false",
+        "nil",
+        "is_file(\"/nope\")",
+        "starts_with(\"ab\", \"b\")",
+        "$rc != 0",
+        "run_argv([\"false\"])",
+        "run_rc(\"false\")",
+        "run_pipeline([[\"false\"]])",
+        "ssh_exec(\"h\", [\"false\"])",
+        "ssh_mix(\"h\", \"exit(1)\")",
+        "print(1) && $x == 2",
+    ] {
+        for op in ["&&", "||"] {
+            let src = format!("$x = 1\n$m = {{ok: false}}\n{left} {op} print(1)\n");
+            let found = value_chains(&src);
+            assert_eq!(found.len(), 1, "{src}: {found:?}");
+            assert_eq!(found[0].0, Some(3), "{src}");
+            assert!(
+                found[0].1.starts_with(&format!("`{op}` tests")),
+                "{found:?}"
+            );
+        }
+    }
+    // Wherever a statement can stand.
+    for src in [
+        "fn f($a)\n  $a == 1 && print(1)\nend\nf(1)\n",
+        "$f = fn($a)\n  $a == 1 && print(1)\nend\n$f(1)\n",
+        "if true then\n  1 == 2 && print(1)\nend\n",
+    ] {
+        assert_eq!(value_chains(src).len(), 1, "{src}");
+    }
+}
+
+/// The hint names a form that works: a map or a list is true whatever it
+/// holds, so `if run_argv(…) then` would be wrong again.
+#[test]
+fn the_hint_for_a_value_chain_names_the_right_test() {
+    for (left, op, start) in [
+        ("$x == 2", "&&", "write `if … then … end`; "),
+        ("$x == 2", "||", "write `if not (…) then … end`; "),
+        ("is_file(\"/nope\")", "&&", "write `if … then … end`; "),
+        (
+            "[ $x == 2 ]",
+            "&&",
+            "write `if … then … end` without the brackets; ",
+        ),
+        (
+            "run_argv([\"false\"])",
+            "&&",
+            "write `if run_argv(…).ok then … end`; ",
+        ),
+        (
+            "run_argv([\"false\"])",
+            "||",
+            "write `if not (run_argv(…).ok) then … end`; ",
+        ),
+        (
+            "run_pipeline([[\"false\"]])",
+            "&&",
+            "write `if run_pipeline(…).ok then … end`; ",
+        ),
+        (
+            "ssh_run(\"h\", \"false\")",
+            "&&",
+            "write `if ssh_run(…).ok then … end`; ",
+        ),
+        (
+            "run_rc(\"false\")",
+            "&&",
+            "write `if run_rc(…).rc == 0 then … end`; ",
+        ),
+        (
+            "run_rc(\"false\")",
+            "||",
+            "write `if not (run_rc(…).rc == 0) then … end`; ",
+        ),
+    ] {
+        let src = format!("$x = 1\n{left} {op} print(1)\n");
+        let hint = source_diags(&src)
+            .into_iter()
+            .find(|d| d.code == "MIX-W2318")
+            .and_then(|d| d.hint)
+            .unwrap_or_default();
+        let word = if op == "&&" { "and" } else { "or" };
+        assert_eq!(
+            hint,
+            format!("{start}to join two tests, write `{word}`"),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn a_command_before_a_statement_chain_stays_silent() {
+    for src in [
+        "print(1) && print(2)\n",
+        "run_argv_must([\"true\"]) && print(2)\n",
+        "mkdir(\"/tmp/x\") && print(2)\n",
+        "sh \"true\" && print(2)\n",
+        "fn f() = 1\nf() && print(2)\n",
+        "true && print(1)\n",
+        "sh \"true\"\n$rc == 0 && print(1)\n",
+        "$x = 1\nprint(1) && $x == 2\n",
+        "$x = 1\nif $x == 1 and $x != 2 then print(1) end\n",
+    ] {
+        assert_eq!(value_chains(src), vec![], "{src}");
+    }
+}
