@@ -209,13 +209,18 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
     if name == "selection.background" {
         return Some(ctx.global_style().visuals.selection.bg_fill);
     }
-    ctx.data(|d| {
+    let colours = ctx.data(|d| {
         d.get_temp::<std::sync::Arc<std::collections::BTreeMap<String, Color32>>>(egui::Id::unique(
             "viu-design-colours",
         ))
-    })?
-    .get(name)
-    .copied()
+    });
+    let installed = colours.and_then(|colours| colours.get(name).copied());
+    installed.or_else(|| {
+        // The other panel roles, as the scene engine resolves them,
+        // with or without an installed look.
+        let [r, g, b, a] = roles(ctx).panel(name.strip_prefix("panel.")?)?.to_srgba8();
+        Some(Color32::from_rgba_unmultiplied(r, g, b, a))
+    })
 }
 fn accent_button_colours(
     colours: &mut std::collections::BTreeMap<String, Color32>,
@@ -276,6 +281,11 @@ pub fn session_base(
     } else {
         &snapshot["state"]["values"]
     };
+    // The first snapshot, before the session worker has published anything:
+    // the theme file is the whole base, and a local choice applies over it.
+    if !raw.is_object() {
+        return Ok((file.clone(), last_ui.clone()));
+    }
     let values: settings::registry::Values =
         serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
     let look = settings::view::Look::of(&values);

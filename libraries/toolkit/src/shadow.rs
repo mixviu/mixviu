@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! KWin shadows on the root window's own connection. Winit owns socket reads;
+//! Opaque regions and KWin shadows on the window's own connection. Winit owns socket reads;
 //! we dispatch only our guest backend's dedicated queue, never winit's queue.
 use std::io::Write;
 use std::os::fd::AsFd;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_client::protocol::{
-    wl_buffer, wl_callback, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
 
@@ -28,9 +28,24 @@ use protocol::org_kde_kwin_shadow_manager::OrgKdeKwinShadowManager;
 
 #[derive(Default)]
 struct Globals {
+    compositor: Option<wl_compositor::WlCompositor>,
     manager: Option<OrgKdeKwinShadowManager>,
     shm: Option<wl_shm::WlShm>,
     done: bool,
+    retry: Duration,
+}
+
+impl Globals {
+    // Winit reads the socket, but only a pass dispatches our guest queue.
+    // Back off during a slow startup without stranding the final sync.
+    fn ready(&mut self, ctx: &egui::Context) -> bool {
+        if !self.done {
+            self.retry =
+                (self.retry * 2).clamp(Duration::from_millis(16), Duration::from_millis(250));
+            ctx.request_repaint_after(self.retry);
+        }
+        self.done
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Globals {
@@ -49,6 +64,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Globals {
         } = event
         {
             match interface.as_str() {
+                "wl_compositor" => state.compositor = Some(registry.bind(name, 1, qh, ())),
                 "org_kde_kwin_shadow_manager" => {
                     state.manager = Some(registry.bind(name, version.min(2), qh, ()))
                 }
@@ -75,6 +91,23 @@ delegate_noop!(Globals: ignore OrgKdeKwinShadow);
 delegate_noop!(Globals: ignore wl_shm::WlShm);
 delegate_noop!(Globals: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Globals: ignore wl_buffer::WlBuffer);
+delegate_noop!(Globals: ignore wl_compositor::WlCompositor);
+delegate_noop!(Globals: ignore wl_region::WlRegion);
+
+// The native frame pass clears to alpha one and only cuts the corners.
+// Regions are in surface coordinates. Round the size down and leave one
+// extra logical pixel around the mask for fractional scale and antialiasing.
+fn opaque_rects(size: [i32; 2], radius: f32) -> Vec<[i32; 4]> {
+    let [w, h] = size;
+    if radius == 0.0 {
+        return vec![[0, 0, i32::MAX, i32::MAX]];
+    }
+    let r = radius.ceil() as i32 + 1;
+    [[0, r, w, h - 2 * r], [r, 0, w - 2 * r, h]]
+        .into_iter()
+        .filter(|[_, _, w, h]| *w > 0 && *h > 0)
+        .collect()
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct ShadowSettings {
@@ -150,14 +183,23 @@ impl Drop for Attached {
     }
 }
 
+type RegionKey = ([u32; 2], f32, f32);
+
+fn needs_region(ctx: &egui::Context, cached: Option<RegionKey>, key: RegionKey) -> bool {
+    // Winit clears the hint on state-only resizes too. Consume the flag
+    // even on a cache miss so coalesced resizes cost just one update.
+    let resized = egui::Id::unique(("egui-wgpu.resized", egui::ViewportId::ROOT));
+    ctx.data_mut(|d| d.remove_temp::<bool>(resized)) == Some(true) || cached != Some(key)
+}
+
 struct NativeShadow {
+    opaque: Option<RegionKey>,
     attached: Option<Attached>,
     globals: Globals,
     surface: wl_surface::WlSurface,
     registry: wl_registry::WlRegistry,
     queue: EventQueue<Globals>,
     connection: Connection,
-    deadline: Instant,
     // Drop last: the foreign display and surface stay live through cleanup,
     // including when an egui Context outlives the eframe integration.
     _owner: Arc<winit::window::Window>,
@@ -167,6 +209,7 @@ pub(crate) fn install(ctx: &egui::Context, window: Arc<winit::window::Window>) {
     let Some(shadow) = NativeShadow::new(window) else {
         return;
     };
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toolkit.wayland"), true));
     ctx.add_plugin(ShadowOwner(Some(shadow)));
 }
 
@@ -216,13 +259,13 @@ impl NativeShadow {
         connection.display().sync(&qh, ());
         connection.flush().ok()?;
         Some(Self {
+            opaque: None,
             attached: None,
             globals: Globals::default(),
             surface,
             registry,
             queue,
             connection,
-            deadline: Instant::now() + Duration::from_millis(250),
             _owner: window,
         })
     }
@@ -308,10 +351,7 @@ impl egui::Plugin for NativeShadow {
         if self.queue.dispatch_pending(&mut self.globals).is_err() {
             return;
         }
-        if !self.globals.done {
-            if Instant::now() < self.deadline {
-                ui.ctx().request_repaint_after(Duration::from_millis(16));
-            }
+        if !self.globals.ready(ui.ctx()) {
             return;
         }
         let visible = ui.input(|i| {
@@ -330,6 +370,30 @@ impl egui::Plugin for NativeShadow {
             focused: ui.input(|i| i.viewport().focused.unwrap_or(i.focused)),
             size: [size.x.max(1.0) as u32, size.y.max(1.0) as u32],
         };
+        // Only the native wgpu frame pass guarantees an opaque foundation.
+        // Winit resets the hint on resize, so cache physical dimensions too.
+        let frame_key = egui::Id::unique(("egui-wgpu.window-frame", egui::ViewportId::ROOT));
+        let framed = ui.ctx().data(|d| {
+            d.get_temp::<(f32, f32, [f32; 4], [f32; 4])>(frame_key)
+                .is_some()
+        });
+        let key = (settings.size, scale, settings.radius);
+        if !framed {
+            if self.opaque.take().is_some() {
+                self.surface.set_opaque_region(None);
+            }
+        } else if needs_region(ui.ctx(), self.opaque, key)
+            && let Some(compositor) = &self.globals.compositor
+        {
+            let region = compositor.create_region(&self.queue.handle(), ());
+            let logical = settings.size.map(|v| (v as f32 / scale).floor() as i32);
+            for [x, y, w, h] in opaque_rects(logical, settings.radius) {
+                region.add(x, y, w, h);
+            }
+            self.surface.set_opaque_region(Some(&region));
+            region.destroy();
+            self.opaque = Some(key);
+        }
         if !visible
             || self
                 .attached
@@ -371,6 +435,60 @@ impl Drop for NativeShadow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_size_configure_restores_opaque_region_once() {
+        let ctx = egui::Context::default();
+        let key = ([1920, 1080], 1.0, 0.0);
+        let cached = Some(key);
+        assert!(!needs_region(&ctx, cached, key));
+        // Winit emits Resized even when only RESIZING changed.
+        let resized = egui::Id::unique(("egui-wgpu.resized", egui::ViewportId::ROOT));
+        ctx.data_mut(|d| d.insert_temp(resized, true));
+        assert!(needs_region(&ctx, cached, key));
+        assert!(!needs_region(&ctx, cached, key));
+    }
+
+    #[test]
+    fn late_sync_keeps_scheduling_until_region_can_be_sent() {
+        let ctx = egui::Context::default();
+        let mut globals = Globals::default();
+        let mut elapsed = Duration::ZERO;
+        let mut sent = false;
+        for _ in 0..32 {
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if globals.ready(ui.ctx()) {
+                    sent = needs_region(ui.ctx(), None, ([1920, 1080], 1.0, 0.0));
+                }
+            });
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            out.drop_without_applying_deltas();
+            if sent {
+                assert_eq!(delay, Duration::MAX);
+                break;
+            }
+            assert!(delay <= Duration::from_millis(250));
+            elapsed += delay;
+            globals.done = elapsed > Duration::from_millis(500);
+        }
+        assert!(sent);
+    }
+
+    #[test]
+    fn opaque_frame_excludes_corners_and_covers_square_windows() {
+        let contains = |radius, x, y| {
+            opaque_rects([100, 60], radius)
+                .into_iter()
+                .any(|[l, t, w, h]| x >= l && x - l < w && y >= t && y - t < h)
+        };
+        for (x, y) in [(0, 0), (99, 0), (0, 59), (99, 59)] {
+            assert!(!contains(8.5, x, y));
+            assert!(contains(0.0, x, y));
+        }
+        assert!(contains(8.5, 50, 0));
+        assert!(contains(8.5, 0, 30));
+        assert!(opaque_rects([8, 8], 8.5).is_empty());
+    }
 
     #[test]
     fn protocol_geometry_stays_logical_at_every_native_scale() {

@@ -304,9 +304,10 @@ impl<R: Read> Read for TarRead<R> {
         if !extension {
             size = self.pax_size.unwrap_or(size);
         }
-        // tar-rs returns global PAX (and unrecognised extension headers) as
-        // entries, ending the current local-extension chain. They do not use
-        // its size override, and it must not leak into a later record.
+        // An unrecognised extension header is an entry of its own and ends the
+        // current local-extension chain; tar-rs refuses a global PAX header
+        // inside one. Neither uses the chain's size override, and it must not
+        // leak into a later record.
         if !gnu_name && !local_pax {
             self.pax_size = None;
         }

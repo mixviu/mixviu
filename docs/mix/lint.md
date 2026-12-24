@@ -106,6 +106,8 @@ MIX-E1202  user-function arity mismatch     MIX-E1502  discarded pure transform
                                             MIX-W2313  function name collides with a shell extension
                                             MIX-W2314  require() export: wrong argument count
                                             MIX-W2315  require() module has no such export
+                                            MIX-W2317  bareword or list condition is always true
+                                            MIX-W2318  `&&`/`||` after a value tests $rc
                                             MIX-W2401  source/include defeats analysis
                                             MIX-W2402  bare bound variable in heredoc
                                             MIX-W2405  unknown escape kept literally
@@ -238,6 +240,29 @@ move, since a code's letter fixes its severity permanently. It is now
   also a parameter), a module whose top-level `return` replaces the
   auto-export or that uses `source`/`include`, and a file that does.
 - **MIX-E1601** (0.117.0) refuses a malformed [`-- lint:` pragma](#in-file-pragmas-01170): a bare `ignore` or `ignore-file`, an unknown code or directive, a `globals` with no valid names.
+- **MIX-W2317** warns on a bareword used as a condition, or as an operand
+  of its `and`, `or` or `not`. The word is a string, and a string that is
+  not empty is true, so `if APPLY then` runs its branch whatever `$APPLY`
+  holds, `if ready then` does not call `fn ready()`, and `if False then`
+  runs too. It covers `if`/`elif`, `while`, `break if`/`continue if`, an
+  `if` used as a value and the condition of `? :`. A quoted string, a
+  comparison (`$x == ready`) and a fallback value (`$x = $given or fallback`)
+  stay silent. The hint names the fix: `$APPLY`, `ready()`, `true` or
+  `false`. It needs the source text too. A list in brackets, the bash test,
+  gets the same code: `if [ $x == 1 ] then` runs its branch whatever `$x`
+  holds. An empty list is false and stays silent.
+- **MIX-W2318** warns on a value before a statement `&&` or `||`: a
+  comparison, `not`, `and`/`or`, `false`, `nil`, a list, a variable, a field
+  or index, a builtin that answers yes or no (`is_file($p) && …`), or one that
+  returns the outcome of a command (`run_argv([…]) && …`, and `run_rc`,
+  `run_pipeline`, `ssh_exec`, `ssh_mix` and their like). The operators look
+  only at `$rc`, the last exit code, which none of these sets. With no failed
+  command before it, the right side always runs after `&&` and never after
+  `||`. Write `if … then … end`, or `and`/`or` to join two tests. For the
+  outcome of a command, test its field, because the map itself is always
+  true: `if run_argv([…]).ok then`, `if run_rc("…").rc == 0 then`.
+  `sh "…" && …`, a call of your own function, `true && …` and `$rc == 0 && …`
+  stay silent.
 - **MIX-W2401**: one `source`/`include` anywhere disables the undefined-name checks for the whole file (the loaded file can define anything) — reported once so you know analysis is degraded. Prefer `require()`: it is isolated, statically resolvable, and E1401/E1402 verify literal-path modules parse.
 - **MIX-W2402** warns when a heredoc literal contains bare `$NAME` and `NAME` is bound somewhere in the same visible universe. Heredocs interpolate `${NAME}`, not `$NAME`, so the bare form often means a generated config was silently corrupted. It does not fire for `${NAME}`, `$(` command substitution, explicitly escaped `\$NAME`, all-digit names such as `$1`, unknown names, or ordinary double-quoted strings. The warning is lint-only: bare `$NAME` still evaluates to literal `$NAME`, and intentional literal output requires no change. In a heredoc that ships as an `ssh_mix` body it stays silent for the names the **remote** program owns: the call's `bindings`/`env` keys and whatever the body binds itself. There, bare is exactly right, and `${NAME}` would splice the local value into the remote source. Any other bound name still warns.
 - **MIX-E1303** (0.90.0; was `MIX-W2403` from 0.74.0) errors at the *definition* of a function whose name is a builtin: the builtin wins at every call site (a builtin-named dot-call even desugars at parse time), so the definition is unreachable by name. The worst shape this produces is a script that keeps running while its own function quietly stops being called, and every release that adds a builtin name arms it again for older scripts. It was a warning on the theory that a compat shim for an older mix is legitimate authoring; the fleet refuted that — two sites across 785 scripts, neither a shim: one a hand-rolled `ends_with` duplicating the builtin, the other an `fn mix_version()` in a pre-commit hook written to report a *named* interpreter's version and silently answering with the running one's, a live wrong answer that sat behind a warning for sixteen releases. Lint is also the only gate an `ssh_mix` body passes through, and a warning stops nothing by default. The builtin still wins at a call site; the fix is to rename. Since 0.118.0 the **runtime refuses the definition** as well (`FN_SHADOWS_BUILTIN`), before the first statement for a top-level `fn`: `mix --check` is syntax-only, so a script that skipped `mix lint` used to run on and fail far from the cause (`fn run($argv)` died as `run(): argument 1 (cmd) must be string`). Since 0.118.0 the name set also includes the higher-order builtins (`count`, `map`, `filter`, `sort_by`, …), which slipped past this check before. Since 0.91.0 the check also covers the evaluator's inline forms that sit outside the builtin table's dispatch gate — `serve_name`, `printf` and its stdio siblings, and the Bus forms `quit`, `reply`, `subscribe` and the rest — which beat a same-named function just the same: `fn quit() return 1 end; print(quit())` printed `nil` with no diagnostic before. Since 0.92.0 the runtime agrees in operand position too: the binary-operator fast path used to call a user `fn printf` for `printf("B") .. "|"` while a bare `printf("B")` called the builtin; now the builtin wins in both.
@@ -290,7 +315,7 @@ the third suppresses MIX-D3015 everywhere in the file.
   statement on that line is covered, and a finding on a later line of the
   same statement is not, so put the pragma right above the line that reports
   the code. Most findings carry their statement's first line; a few (such as
-  `MIX-W2312`) carry the line of the offending word. Written after code on
+  `MIX-W2312` and `MIX-W2317`) carry the line of the offending word. Written after code on
   the same line, `ignore` covers that line.
 - Every suppression names its code (several may be listed, comma- or
   space-separated; the `MIX-` prefix and case are optional). A bare

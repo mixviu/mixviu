@@ -1073,6 +1073,7 @@ async fn mesh_incoming_loop(
                     None,
                     &service,
                     None,
+                    None,
                     &msg,
                 );
                 audit = Some(gate_audit(&state, node, None, None, &decision));
@@ -1434,7 +1435,9 @@ async fn serve(
     initial_authority.discovery_domain = network.discovery_domain.clone();
     initial_authority.discover().await;
     let remote_gate = if remote_identity_mode != AdmissionMode::Off {
-        let options = remote_gate::Options::load(&network)?;
+        let options = remote_gate::Options::load(&network, |node| {
+            configured_transport(&initial_authority, node)
+        })?;
         let directory = config::path(config::Dir::Var)
             .join("noded/remote-policy")
             .join(&node);
@@ -3857,6 +3860,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                             assertion.as_ref(),
                             "noded",
                             None,
+                            None,
                             &bus_msg,
                         );
                         let audit = gate_audit(&state, &node, assertion.as_ref(), None, &decision);
@@ -3901,6 +3905,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                             remote_gate::transport(&state.peer_context),
                             assertion.as_ref(),
                             "noded",
+                            None,
                             None,
                             &bus_msg,
                         );
@@ -5760,6 +5765,7 @@ async fn route_local(
                         remote_gate::transport(&state.peer_context),
                         assertion.as_ref(),
                         service,
+                        Some(recipient.commands.principal_versions.negotiated()),
                         permission,
                         msg,
                     );
@@ -6000,6 +6006,7 @@ async fn route_local(
                     remote_gate::transport(&state.peer_context),
                     assertion.as_ref(),
                     service,
+                    None,
                     None,
                     msg,
                 );
@@ -6302,6 +6309,17 @@ async fn handle_noded_command(
                         serde_json::json!([]),
                     ),
                 };
+                let trusted = state.remote_gate.as_ref().map_or_else(
+                    || {
+                        state
+                            .remote_config
+                            .as_deref()
+                            .and_then(|config| config.get("trusted"))
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!([]))
+                    },
+                    |gate| serde_json::json!(gate.trusted_entries()),
+                );
                 respond("0").with_body(
                     &serde_json::json!({
                         "node": state.node_name,
@@ -6311,6 +6329,7 @@ async fn handle_noded_command(
                         "links": links,
                         "standing_allows": standing,
                         "runtime_allows": runtime,
+                        "trusted": trusted,
                         "git_sha": buildinfo::build_info!().git_sha,
                     })
                     .to_string(),
@@ -6878,6 +6897,9 @@ async fn handle_noded_command(
                 }
             }
             if operator && state.remote_identity_mode != AdmissionMode::Off {
+                if let Some(gate) = &state.remote_gate {
+                    meta.insert("remote_decision_totals".into(), gate.decision_totals());
+                }
                 let mut links: Vec<_> = state
                     .mesh
                     .delivery_identity_links()
@@ -11086,6 +11108,167 @@ pub(crate) mod tests {
             state
                 .session_admission
                 .apply(super::AdmitOutcome::Refuse("malformed-response"));
+        }
+    }
+
+    #[tokio::test]
+    async fn trusted_route_requires_v2_and_reports_decision_in_history_and_status() {
+        use bus::native_session::{
+            AgentMarker, AssertedAccount, DeliveryIdentity, HexBytes, OriginAssertion,
+        };
+        use serde_json::{Value, json};
+
+        let mut state = mesh_delivery_test_state().await;
+        state.remote_identity_mode = AdmissionMode::Enforce;
+        state.identity_connection = Some(HexBytes([1; 16]));
+        let entry = json!({
+            "node":"beta", "account":"operator", "agent":"allow", "sensitive":false,
+            "transport":"ws-d2", "note":"example operator"
+        });
+        let mut config = config::node::NodedConfig::default();
+        config
+            .extra
+            .insert("remote".into(), json!({"trusted":[entry]}));
+        let options = super::remote_gate::Options::load(&config, |_| None).unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "noded-trusted-audit-{:032x}",
+            rand::random::<u128>()
+        ));
+        let store = super::allows::Store::open(&directory, &[], |_| None).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+        state.remote_gate = Some(Arc::new(super::remote_gate::Gate::new(store, options)));
+        state
+            .observe
+            .set_projector(super::history_projection::Projector {
+                registry: state.registry.clone(),
+                authority: state.authority.clone(),
+                node: state.node_name.clone(),
+            });
+        let (history, mut rows) = mpsc::channel(8);
+        state.observe.start_history(&history, None, "{}").unwrap();
+        rows.try_recv().unwrap();
+
+        let (caller, mut replies) = mpsc::channel(1);
+        let (recipient, mut received) = mpsc::channel(1);
+        for (name, tx) in [("bridge-beta", caller.clone()), ("probe", recipient)] {
+            state.registry.write().await.insert(
+                name.into(),
+                super::ServiceEntry {
+                    origin: super::Origin::Client,
+                    commands: Default::default(),
+                    tx,
+                    info: Default::default(),
+                    traffic_class: Default::default(),
+                    protected_responses: Default::default(),
+                },
+            );
+        }
+        let claim = OriginAssertion {
+            origin_node: "beta".into(),
+            broker_epoch: HexBytes([2; 16]),
+            account: AssertedAccount {
+                name: "operator".into(),
+                uid: 1000,
+                name_resolved: true,
+            },
+            session: None,
+            agent: AgentMarker::Agent,
+        };
+        for v2 in [false, true] {
+            state
+                .registry
+                .write()
+                .await
+                .get_mut("probe")
+                .unwrap()
+                .commands
+                .principal_versions
+                .v2 = v2;
+            let mut message = BusMessage::new()
+                .with_header("command", "probe.poke")
+                .with_header("type", "request")
+                .with_header("id", "probe-request");
+            let routed = super::route_local(
+                &state,
+                "probe",
+                &mut message,
+                &caller,
+                Some("bridge-beta"),
+                "192.0.2.2".parse().unwrap(),
+                Some("probe"),
+                None,
+                false,
+                Some(claim.clone()),
+            )
+            .await;
+            if v2 {
+                assert_eq!(routed.outcome, super::ObserveOutcome::Delivered);
+                let delivered = bus_mod::parse(&received.try_recv().unwrap()).unwrap();
+                let identity = DeliveryIdentity::read(&delivered).unwrap().unwrap();
+                assert_eq!(identity.account.name, "operator");
+            } else {
+                assert_eq!(routed.outcome, super::ObserveOutcome::Rejected);
+                assert!(received.try_recv().is_err());
+                let reply = bus_mod::parse(&replies.try_recv().unwrap()).unwrap();
+                let body: Value = serde_json::from_str(&reply.body).unwrap();
+                assert_eq!(body["error"], "remote_not_allowed");
+                assert!(
+                    body["hint"]["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("principal v1 to v2")
+                );
+            }
+            let audit = routed.audit.unwrap();
+            state.observe.observe(
+                super::Observation::canonical(
+                    super::ObserveDirection::MeshIn,
+                    routed.outcome,
+                    &message,
+                    None,
+                )
+                .with_peer(&audit.node)
+                .with_operator_fields(audit.fields.as_ref()),
+            );
+            state.observe.drain_once();
+            let row = bus_mod::parse(&rows.try_recv().unwrap()).unwrap();
+            let body: Value = serde_json::from_str(&row.body).unwrap();
+            assert_eq!(
+                body["operator_fields"]["caller"]["decision"],
+                if v2 { "trusted" } else { "refused" }
+            );
+        }
+
+        let operator = bus::native_session::PeerContext {
+            identity: bus::native_session::PeerIdentity::UnixPeer { uid: 0, pid: 1 },
+            transport: Some(super::TransportIdentity::LocalUnix {
+                uid: 0,
+                gid: 0,
+                peer_pid: 1,
+            }),
+            address: None,
+        };
+        for command in ["noded.remote.status", "noded.info"] {
+            super::handle_noded_command(
+                &BusMessage::new().with_header("command", command),
+                &caller,
+                &state,
+                &mut None,
+                "probe",
+                &operator,
+                &mut super::ObserveOutcome::BrokerHandled,
+            )
+            .await;
+            let reply = bus_mod::parse(&replies.try_recv().unwrap()).unwrap();
+            let body: Value = serde_json::from_str(&reply.body).unwrap();
+            if command == "noded.remote.status" {
+                assert_eq!(body["trusted"], json!([entry]));
+            } else {
+                let totals = &body["meta"]["remote_decision_totals"];
+                assert_eq!(totals["trusted"], 1);
+                assert_eq!(totals["allowed"], 0);
+                assert_eq!(totals["refused"], 1);
+            }
         }
     }
 

@@ -60,3 +60,14 @@ fn quoted_heads_and_valid_programs_are_untouched() {
         assert!(parses(src), "{src:?} must still parse");
     }
 }
+
+#[test]
+fn a_reserved_function_name_reports_its_spelling() {
+    for name in ["return", "fn", "function"] {
+        let msg = parse_error(&format!("fn {name}() return 1 end"));
+        assert_eq!(
+            msg,
+            format!("Parse error at line 1:4: `{name}` is a reserved word; choose another name")
+        );
+    }
+}

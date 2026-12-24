@@ -4,7 +4,8 @@ One `mix --serve` citizen, named `sound`, on the session's existing PipeWire
 server. `sound.actions` describes typed actions; `sound.execute` accepts
 `{id, params}`. Read actions return the shared audio snapshot (outputs in
 `sinks`, inputs in `sources`, per-app playback in `streams`). Writes return
-`{ok, message}`. `test` waits for the player to exit and reports failure.
+`{ok, message}`; choosing a device whose socket is empty succeeds, and the
+message says so. `test` waits for the player to exit and reports failure.
 
 Input volume/mute/default and per-stream volume/mute are also writable.
 `step_volume {target: out|in|stream, delta: -5|5, stream?}` reads the live
@@ -22,10 +23,17 @@ settingsd owns `sound.preferred_output` (stable node name or null),
 `sound.test_enabled`, `sound.alerts_enabled`, and `sound.test_sound` (chime or two-tone).
 The service never stores live volume/mute. Preferred output is reapplied when
 it appears; a matching live default absorbs the write's echo. Only local
-settingsd publications for the bound profile trigger a refresh. Reconnection
-and a five-second retry read the current settings owner before applying.
+settingsd publications for the bound profile trigger a refresh, and reconnection
+reads the current settings owner before applying. One `pw-dump --monitor` stream
+says when something changes; the service does nothing in between. It tries
+again on its own only after a failure, from 5 to 60 seconds apart.
 Once applied, the preference leaves later live output picks alone until the
 preference changes or the device reappears.
+
+`sound.changed {facilities: [sink|source|sink-input|server|card]}` is published
+when any of these change, at most four times a second and never at rest. It
+says what kind of thing changed, not the new state: read `state` for that.
+Prefs follows it while its Sound page is open.
 
 prefs embeds the panel's native nodes through a bounded `scene-fragment`
 browser row. `share/scenes/lib/volume-nodes.mix` is the sole node definition;

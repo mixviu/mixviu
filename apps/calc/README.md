@@ -80,7 +80,9 @@ a refusal in the hint line. Ctrl+F1 opens a dialog with the registry shortcut li
 The keypad retains digits, operators, Enter, equals, decimal point and percent.
 While help is open, `keyboard_capture` routes key/text events to Mix before
 widgets consume them: bare Escape, Enter or Space closes help; other keys are
-swallowed. Closed help keeps normal widget-first input and keypad Tab cycling.
+swallowed. Closed help keeps keypad Tab cycling. The scene declares
+`key_focus: "app"`, so Tab, Space and Enter reach the calculator alone and one
+press never also acts on a native button.
 
 The default window is 380×553 pt, fitted to the natural keypad and readout.
 The hint and keypad anchor to the bottom with an 18 pt margin, matching the

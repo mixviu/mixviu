@@ -74,6 +74,12 @@ $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scene-catalogue-test.XXXXXXXX"]
 try
   -- 1. The derived set carries the helpers the hand lists missed.
   $groups = $catalogue.catalogue_groups($here)
+  $retired = load_data($here .. "/retired.conf.mix")
+  check($retired.schema_version == 1 and type($retired.retired) == "map", "retired template list schema")
+  for $name in keys($retired.retired)
+    check(not is_dir($here .. "/" .. $name), "retired template directory still ships: " .. $name)
+  end
+  check(has_file($groups, ".", "retired.conf.mix"), "retired template list ships with the catalogue")
   for $f in ["audio.mix", "pipewire.mix", "popup-menu.mix", "volume-view.mix", "volume-nodes.mix"]
     check(has_file($groups, "lib", $f), "lib/" .. $f .. " is in the catalogue")
   end

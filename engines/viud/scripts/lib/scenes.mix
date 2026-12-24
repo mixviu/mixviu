@@ -88,6 +88,40 @@ fn regular($path)
   return exists($path, {follow_symlinks:false}) and stat($path, {follow_symlinks:false}).is_file
 end
 
+fn retired_list($s)
+  $path = $s.templates .. "/retired.conf.mix"
+  try
+    if not exists($path, {follow_symlinks:false}) then return {entries:{}, error:nil} end
+    if not regular($path) then fail("SCENES_RETIRED_LIST", "retired template list must be a regular file", {}) end
+    $v = data_parse(bounded_read($path, 65536))
+    if type($v) != "map" or $v.schema_version != 1 or type($v.retired) != "map" or len(keys($v.retired)) > 128 then
+      fail("SCENES_RETIRED_LIST", "invalid retired template list schema or entry count", {})
+    end
+    for $name in keys($v.retired)
+      $r = $v.retired[$name]
+      if not valid_name($name) or contains(["editor", "lib"], $name) or type($r) != "map" or type($r.since) != "string" or type($r.reason) != "string" then
+        fail("SCENES_RETIRED_LIST", "invalid retired template entry", {template:$name})
+      end
+    end
+    return {entries:$v.retired, error:nil}
+  catch $message, $error
+    return {entries:{}, error:{error_code:$error.code, message:$message, file:$path}}
+  end
+end
+
+fn require_current_template($s, $template, $install = false)
+  if not valid_name($template) then return end
+  $r = retired_list($s).entries[$template]
+  if $r == nil then return end
+  $hint = {reason:$r.reason}
+  if $install then
+    for $row in retired_rows($s)
+      if $row.template == $template then $hint.recovery = $row.recovery; break end
+    end
+  end
+  fail("SCENES_RETIRED", "template retired (" .. $r.reason .. ")", {template:$template, hint:$hint})
+end
+
 fn document($source)
   -- The host's core parser remains authoritative; this only reads the AMP
   -- metadata needed to route and preserve models, without evaluating code.
@@ -228,6 +262,10 @@ fn scene_dir($s, $name)
   return $s.root .. "/" .. $name
 end
 
+fn orphaned_scene($s, $name, $dir)
+  return not has_key($s.desired.origins, $name) and not contains($s.desired.enabled, $name) and not is_dir($dir)
+end
+
 fn shipped_editor($s)
   return $s.templates .. "/editor"
 end
@@ -331,9 +369,12 @@ end
 
 fn inventory($s)
   $rows = []
+  -- A single directory snapshot for this publication only. Admission
+  -- and the next inventory still read the live recovery directory.
+  $reviews = review_index($s)
   for each $name in sort(keys($s.scenes))
     $e = $s.scenes[$name]
-    if $e.reserved == true then continue end
+    if $e.reserved == true or (not $e.installed and orphaned_scene($s, $name, scene_dir($s, $name))) then continue end
     $diagnostic = failure($e)
     $diagnostics = []
     for each $d in $e.diagnostics ?? []
@@ -354,11 +395,15 @@ fn inventory($s)
     end
     $shown = $e.shown ?? {}
     $fork = ($s.desired.forks ?? {})[$name]
+    $paths = live_review_paths($s, $name, $reviews)
+    $usage = review_totals($paths)
+    $notice = upgrade_notice($s, $name, $paths, $usage)
     push($rows, {name:$name, installed:$e.installed, enabled:$e.enabled, mounted:$e.mounted,
       revision:$e.revision, generation:$e.generation, behaviour:$e.status, ready:$e.ready, converged:$e.converged == true,
-      template:$s.desired.origins[$name], stale:upgrade_notice($s, $name) != nil,
-      review_usage:review_usage($s, $name),
-      upgrade:upgrade_summary(upgrade_notice($s, $name)), diagnostic:$diagnostic, load_diagnostic:$e.load_diagnostic, diagnostics:$diagnostics, exit:$e.exit,
+      template:$s.desired.origins[$name], stale:$notice != nil,
+      template_retired:has_key($s.retired_templates ?? {}, $s.desired.origins[$name] ?? ""),
+      review_usage:$usage,
+      upgrade:upgrade_summary($notice), diagnostic:$diagnostic, load_diagnostic:$e.load_diagnostic, diagnostics:$diagnostics, exit:$e.exit,
       attempted_digest:$e.attempted, accepted_digest:$e.digest,
       journal:"journalctl -u mix-desk-scenes.service", open:$s.open == $name, pending:$e.pending,
       title:$shown.title ?? $name, edge:if $e.enabled then $e.edge ?? $shown.edge else $shown.edge end, page:$e.page ?? $shown.page,
@@ -369,10 +414,12 @@ fn inventory($s)
   return {needs_setup:needs_setup($s), root:$s.root, templates_root:$s.templates, state_ok:$s.state_ok,
     panel_retry_reads:$s.panel_retry_reads ?? 0,
     editor:editor_record($s), scenes:$rows, diagnostic:$s.diagnostic, recovery_prune_error:$s.recovery_prune_error,
-    review_usage:review_usage($s, nil)}
+    retired:retired_rows($s), retired_list_error:$s.retired_list_error,
+    review_usage:review_totals($reviews.all)}
 end
 
 fn field_changes($before, $after)
+  if deep_eq($before, $after) then return {} end
   $delta = {}
   for $key in unique(concat(keys($before), keys($after)))
     if not deep_eq($before[$key], $after[$key]) then $delta[$key] = $after[$key] end
@@ -470,6 +517,31 @@ fn valid_record_path($path, $prefix)
   return re_match($path, "^\\.recovery/[a-z0-9_-]+$")
 end
 
+fn recent_retirements($records)
+  if type($records) != "map" then return [] end
+  $rows = []
+  for $name in sort(keys($records))
+    $r = $records[$name]
+    if valid_name($name) and type($r) == "map" and valid_name($r.template) and type($r.reason) == "string" and type($r.at) == "number" and valid_record_path($r.recovery, ".recovery/") then
+      push($rows, {name:$name, template:$r.template, reason:$r.reason, at:$r.at, recovery:$r.recovery})
+    end
+  end
+  return take(reverse(sort_by($rows, fn($r) = $r.at)), 16)
+end
+
+fn retirement_records($records)
+  $out = {}
+  for $row in recent_retirements($records)
+    $out[$row.name] = delete($row, "name")
+  end
+  return $out
+end
+
+fn retired_rows($s)
+  $rows = recent_retirements($s.desired.retired)
+  return map($rows, fn($r) = merge($r, {recovery:$s.root .. "/" .. $r.recovery}))
+end
+
 fn read_state($s)
   $path = state_file($s)
   if not exists($path, {follow_symlinks:false}) then return $s end
@@ -513,6 +585,7 @@ fn read_state($s)
       if not template_record_valid($n, $r) then $v.templates = delete($v.templates, $n) end
     end
   end
+  if has_key($v, "retired") then $v.retired = retirement_records($v.retired) end
   if type($v.reviews) != "map" then $v.reviews = {} end
   for $n in keys($v.reviews)
     $paths = $v.reviews[$n]
@@ -885,12 +958,14 @@ end
 
 fn reconcile_one($s, $name, $force)
   if contains($s.reload_blocked ?? [], $name) and (contains($s.desired.enabled, $name) or ($s.scenes[$name] ?? {}).summoned == true) and regular(scene_dir($s, $name) .. "/scene.mix") then return $s end
+  $dir = scene_dir($s, $name)
+  $orphan = $name != "editor" and orphaned_scene($s, $name, $dir)
   if not has_key($s.scenes, $name) then
+    if $orphan then return $s end
     if $name == "editor" then fail("SCENES_RESERVED", "the editor entry is created only at loader start", {name:$name}) end
     $s.scenes[$name] = entry($name)
   end
   $e = $s.scenes[$name]
-  $dir = scene_dir($s, $name)
   $e.installed = is_dir($dir) and regular($dir .. "/scene.mix")
   if $e.reserved == true then
     $e.enabled = $e.summoned == true
@@ -921,7 +996,8 @@ fn reconcile_one($s, $name, $force)
         $e.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
       end
     end
-    $s.scenes[$name] = $e
+    if $orphan and not $e.mounted then $s.scenes = delete($s.scenes, $name)
+    else $s.scenes[$name] = $e end
     return $s
   end
   if not $s.host_live then return $s end
@@ -1021,10 +1097,7 @@ fn rescan_inner($s, $force)
   end
   $s.diagnostic = nil
   $s = recover_records($s, nil)
-  $names = keys($s.scenes)
-  for each $n in $s.desired.enabled
-    if not contains($names, $n) then push($names, $n) end
-  end
+  $names = unique(concat(keys($s.scenes), $s.desired.enabled, keys($s.desired.origins)))
   if is_dir($s.root) then
     for each $n in ls($s.root)
       if $n != "lib" and valid_name($n) and is_dir($s.root .. "/" .. $n) and not contains($names, $n) then push($names, $n) end
@@ -1274,6 +1347,19 @@ fn filesystem($s, $batch)
   return $s
 end
 
+-- Both recursive watches report atomic state saves. Compare the actual
+-- file, never a temporary name or a time window. A later external save
+-- must win even when its notification coalesces with our own.
+fn state_is_current($s)
+  if not $s.state_ok or $s.state_digest == "" then return false end
+  try
+    $path = state_file($s)
+    return regular($path) and hash_sha256(bounded_read($path, 65536)) == $s.state_digest
+  catch $ignored
+    return false
+  end
+end
+
 fn filesystem_scenes($s, $batch)
   if $batch.overflow then return rescan($s, false) end
   $names = []
@@ -1281,7 +1367,11 @@ fn filesystem_scenes($s, $batch)
   for each $change in $batch.changes
     for each $path in [$change.path, $change.old_path]
       if $path == nil then continue end
-      if $path == $s.root or $path == state_file($s) then return rescan($s, false) end
+      if $path == $s.root then return rescan($s, false) end
+      if $path == state_file($s) then
+        if not state_is_current($s) then return rescan($s, false) end
+        continue
+      end
       if not starts_with($path, $s.root .. "/") then continue end
       $parts = split(substr($path, len($s.root) + 1), "/")
       if $parts[0] == "editor" then
@@ -1738,23 +1828,32 @@ fn swap_in($s, $kind, $record, $to, $stage, $backup)
   return persist($s)
 end
 
-fn register_backup($s, $backup, $name, $expected)
+fn register_backup($s, $backup, $name, $expected, $retiring = false)
   if $s.desired.backup_records == nil then $s.desired.backup_records = {} end
-  $s.desired.backup_records[substr($backup, len($s.root) + 1)] = {name:$name,
-    template:$expected.template, fingerprint:hash_sha256(json_encode($expected))}
+  $record = {name:$name, template:$expected.template, fingerprint:hash_sha256(json_encode($expected))}
+  -- Tells a cut-off retirement from a remove, reset or promote backup.
+  if $retiring then $record.retiring = true end
+  $s.desired.backup_records[substr($backup, len($s.root) + 1)] = $record
   return $s
 end
 
 -- Removal and promote's retired sandbox also move directories out from under
 -- descriptors. Use the same registry and quarantine checks as swap backups.
-fn protected_backup_move($s, $source, $backup, $name, $expected = nil)
+fn protected_backup_move($s, $source, $backup, $name, $expected = nil, $retiring_template = false)
   if $s.io.upgrade_guard != nil then $s.io.upgrade_guard($source) end
   if $expected == nil then $expected = template_record($source, $s.desired.origins[$name] ?? $name) end
-  $s = persist(register_backup($s, $backup, $name, $expected))
+  $s = persist(register_backup($s, $backup, $name, $expected, $retiring_template))
+  if $retiring_template and not fingerprint_equal($source, $expected) then
+    fail("SCENES_EDITED", "scene changed before retirement; copy retained", {name:$name})
+  end
   recovery_move($s, $source, $backup)
   $s.last_backup_path = $backup
   $rel = substr($backup, len($s.root) + 1)
   if not fingerprint_equal($backup, $expected) then
+    if $retiring_template then
+      recovery_move($s, $backup, $source)
+      fail("SCENES_EDITED", "scene changed during retirement; copy retained", {name:$name})
+    end
     $s = quarantine_backup($s, $backup, $rel, $s.desired.backup_records[$rel])
     $s.last_backup_path = $s.last_quarantined
   end
@@ -1787,12 +1886,10 @@ fn remember_reviews($s, $name, $copies)
   return persist($s)
 end
 
-fn upgrade_notice($s, $name)
+fn upgrade_notice($s, $name, $paths, $usage)
   $notice = ($s.upgrades ?? {})[$name]
-  $paths = live_review_paths($s, $name)
   if len($paths) == 0 then return $notice end
   $reason = review_reason($s.root .. "/" .. $name, $paths)
-  $usage = review_usage($s, $name)
   if $usage.blocked then $reason = "review storage limit reached; saved copies retained; " .. $reason end
   if $notice == nil then return {error_code:$usage.blocked ? "SCENES_REVIEW_LIMIT" : "SCENES_EDITED", reason:$reason} end
   if contains($notice.reason ?? "", "replacement copies retained for review") then $notice.reason = $reason
@@ -1825,25 +1922,36 @@ end
 
 -- Review names carry the scene and two transaction UUIDs. Rebuild from disk
 -- as well as state: a successful rename must survive a failed state write.
-fn live_review_paths($s, $name)
-  $paths = []
+fn review_index($s)
+  $index = {valid:false, all:[], owners:{}}
   $dir = $s.root .. "/.recovery"
-  if not exists($dir, {follow_symlinks:false}) or not stat($dir, {follow_symlinks:false}).is_dir or realpath($dir) != $dir then return [] end
-  if $name != nil then
-    $paths = map(($s.desired.reviews ?? {})[$name] ?? [], fn($p) = $s.root .. "/" .. $p)
-  end
-  $paths = filter($paths, fn($p) = exists($p, {follow_symlinks:false}))
+  if not exists($dir, {follow_symlinks:false}) or not stat($dir, {follow_symlinks:false}).is_dir or realpath($dir) != $dir then return $index end
+  $index.valid = true
   for $base in ls($dir)
     if not starts_with($base, "review-") then continue end
-    if $name != nil and review_owner($base) != $name then continue end
     $path = $dir .. "/" .. $base
-    if not contains($paths, $path) then push($paths, $path) end
+    $index.all = push($index.all, $path)
+    $owner = review_owner($base)
+    if $owner != nil then $index.owners[$owner] = push($index.owners[$owner] ?? [], $path) end
   end
-  return sort($paths)
+  return $index
+end
+
+fn live_review_paths($s, $name, $index = nil)
+  if $index == nil then $index = review_index($s) end
+  if not $index.valid then return [] end
+  if $name == nil then return sort($index.all) end
+  $paths = map(($s.desired.reviews ?? {})[$name] ?? [], fn($p) = $s.root .. "/" .. $p)
+  -- A copy can be removed after the index was read.
+  $paths = unique(concat($paths, $index.owners[$name] ?? []))
+  return sort(filter($paths, fn($p) = exists($p, {follow_symlinks:false})))
 end
 
 fn review_usage($s, $name)
-  $paths = live_review_paths($s, $name)
+  return review_totals(live_review_paths($s, $name))
+end
+
+fn review_totals($paths)
   $total = 0
   $copies = 0
   for $p in $paths
@@ -2359,10 +2467,11 @@ end
 fn templates_list($s)
   $rows = []
   $root = $s.templates
+  $retired = retired_list($s).entries
   $names = is_dir($root) ? sort(ls($root)) : []
   for each $t in $names
     $dir = $root .. "/" .. $t
-    if $t == "lib" or not valid_name($t) or not is_dir($dir) or stat($dir, {follow_symlinks:false}).is_symlink then continue end
+    if $t == "lib" or has_key($retired, $t) or not valid_name($t) or not is_dir($dir) or stat($dir, {follow_symlinks:false}).is_symlink then continue end
     $row = {template:$t, name:$t, title:$t, description:"", edge:"right", kind:"edge", behaviour:false,
       recommended:false, order:1000, requires:[], installed_as:[]}
     $hidden = false
@@ -3022,6 +3131,9 @@ fn cap_recovery_inner($s, $keep)
       fault($s, "recovery:prune")
       remove_dir($items[$i].path)
       if $s.desired.backup_records != nil then $s.desired.backup_records = delete($s.desired.backup_records, $items[$i].rel) end
+      for $name in keys($s.desired.retired ?? {})
+        if $s.desired.retired[$name].recovery == $item.rel then $s.desired.retired = delete($s.desired.retired, $name) end
+      end
       $dirty = true
     catch $message, $error
       $s.recovery_prune_error = {error_code:$error.code, message:$message}
@@ -3033,11 +3145,11 @@ end
 
 -- Only availability failures are retryable. A host's validation/generation/
 -- ownership refusal (also rc 10) must never become a retry loop.
-fn upgrade_failure($s, $name, $message, $code, $context)
+fn upgrade_failure($s, $name, $message, $code, $context, $allow_retry = true)
   if $s.upgrades == nil then $s.upgrades = {} end
   $c = $context ?? {}
   $missing = $c.rc == 10 and type($c.upstream) == "map" and contains(["SERVICE_NOT_FOUND", "SERVICE_DISCONNECTED"], $c.upstream.error_code)
-  $retry = $code == "SCENES_UPSTREAM" and $c.target == $s.host and ($missing or (type($c.rc) == "number" and $c.rc < 0))
+  $retry = $allow_retry and $code == "SCENES_UPSTREAM" and $c.target == $s.host and ($missing or (type($c.rc) == "number" and $c.rc < 0))
   $s.upgrades[$name] = {reason:$message, error_code:$code, context:$c, retryable:$retry}
   eprint("scenes upgrade: " .. json_encode({scene:$name, error_code:$code, rc:$c.rc, reason:$message, context:$c}))
   return $s
@@ -3065,6 +3177,79 @@ fn upgrade($s, $retry = false, $only = nil)
   end
 end
 
+fn finish_removal($s, $name, $backup, $reason = nil)
+  $origin = $s.desired.origins[$name]
+  $s.desired.origins = delete($s.desired.origins, $name)
+  if $s.desired.templates != nil then $s.desired.templates = delete($s.desired.templates, $name) end
+  if $s.desired.forks != nil then $s.desired.forks = delete($s.desired.forks, $name) end
+  -- The mark means unfinished; a later scene of this name must not match it.
+  -- A crash before the move leaves a second marked record, so clear them all.
+  for $rel in keys($s.desired.backup_records ?? {})
+    if $s.desired.backup_records[$rel].name == $name then
+      $s.desired.backup_records[$rel] = delete($s.desired.backup_records[$rel], "retiring")
+    end
+  end
+  if $reason != nil then
+    -- Commit the receipt with the removal so a failed write can restore both.
+    if $s.desired.retired == nil then $s.desired.retired = {} end
+    $s.desired.retired[$name] = {template:$origin,
+      reason:$reason, at:time(), recovery:substr($backup, len($s.root) + 1)}
+    $s.desired.retired = retirement_records($s.desired.retired)
+  end
+  $s = persist($s)
+  $s.scenes = delete($s.scenes, $name)
+  $s.upgrades = delete($s.upgrades ?? {}, $name)
+  if $reason != nil then
+    eprint("<6>scenes retired: " .. json_encode({scene:$name, template:$origin, reason:$reason, recovery:$backup}))
+  end
+  return $s
+end
+
+fn interrupted_backup($s, $name, $origin)
+  $records = $s.desired.backup_records ?? {}
+  $newest = {path:nil, time:nil}
+  for $rel in sort(keys($records))
+    $r = $records[$rel]
+    if $r.retiring != true or $r.name != $name or $r.template != $origin or not starts_with($rel, ".recovery/" .. $name .. "-") then continue end
+    $path = $s.root .. "/" .. $rel
+    if not backup_matches($path, $r) then continue end
+    $st = stat($path, {follow_symlinks:false})
+    $at = $st.ctime + $st.ctime_nsec / 1000000000
+    if $newest.time == nil or $at > $newest.time then $newest = {path:$path, time:$at} end
+  end
+  return $newest.path
+end
+
+fn retire_scene($s, $name, $origin, $dir, $reason)
+  $p = $s.desired.promoting ?? {}
+  if contains([$p.from, $p.to, ($s.desired.resetting ?? {}).name], $name) then return $s end
+  try
+    if not is_dir($dir) then
+      if exists($dir, {follow_symlinks:false}) or contains($s.desired.enabled, $name) then return $s end
+      -- The remove path durably registers the backup before moving the directory.
+      $backup = interrupted_backup($s, $name, $origin)
+      if $backup == nil then return $s end
+      -- Keep a newly completed backup for this loader's lifetime, as for a fresh move.
+      $s.recovery_boot = filter($s.recovery_boot, fn($n) = $n != basename($backup))
+      return finish_removal($s, $name, $backup, $reason)
+    end
+    $old = ($s.desired.templates ?? {})[$name]
+    $local = $old == nil ? nil : template_record($dir, $origin)
+    if not code_equal($local, $old) then
+      $s.upgrades[$name] = {error_code:"SCENES_RETIRED", reason:"template retired (" .. $reason .. "): Remove or keep", retryable:false}
+      return $s
+    end
+    $s.retirement = {expected:$local, reason:$reason}
+    $s = request($s, "remove", {name:$name})
+    $s.retirement = nil
+    if $s.rc != 0 then raise($s.response.error_code, $s.response.message, $s.response.context) end
+  catch $message, $error
+    $s.rc = 0
+    $s = upgrade_failure($s, $name, $message, $error.code, $error.details, false)
+  end
+  return $s
+end
+
 fn upgrade_inner($s, $retry, $only)
   $s = prune_upgrades($s)
   -- A queued task may outlive removal of its last scene. Do not read state
@@ -3074,16 +3259,24 @@ fn upgrade_inner($s, $retry, $only)
   require_state($s)
   $s = prune_upgrades($s)
   $pending = upgrade_pending($s)
+  $retired = {}
+  $needed_setup = needs_setup($s)
   if $only != nil then
     known($s, $only)
     if not is_dir($s.root .. "/" .. $only) then fail("SCENES_NOT_FOUND", "scene is not installed", {name:$only}) end
     if $s.desired.origins[$only] == nil or ($s.desired.forks ?? {})[$only] != nil then
       fail("SCENES_NO_ORIGIN", "upgrade requires a recorded shipped template origin", {name:$only})
     end
+    require_current_template($s, $s.desired.origins[$only])
     if contains($s.reload_blocked ?? [], $only) then
       fail("SCENES_LIBRARY", "repair and reload the shared library before upgrading this scene", {name:$only})
     end
   elif not $retry then
+    $list = retired_list($s)
+    $retired = $list.entries
+    $s.retired_templates = $retired
+    $s.retired_list_error = $list.error
+    if $list.error != nil then eprint("<4>scenes retired list ignored: " .. json_encode($list.error)) end
     $s.upgrades = {}
     $s.upgrade_delay = 1
     $s.upgrade_seq = ($s.upgrade_seq ?? 0) + 1
@@ -3095,11 +3288,15 @@ fn upgrade_inner($s, $retry, $only)
     $s.upgrades = delete($s.upgrades ?? {}, $name)
     if ($s.desired.forks ?? {})[$name] != nil then continue end
     $dir = $s.root .. "/" .. $name
+    $origin = $s.desired.origins[$name]
+    if has_key($retired, $origin) then
+      $s = retire_scene($s, $name, $origin, $dir, $retired[$origin].reason)
+      continue
+    end
     if not is_dir($dir) then continue end
     $tmp = nil
     try
       require_review_capacity($s, $name)
-      $origin = $s.desired.origins[$name]
       -- Mix copies state into staging. Carry successful library checks back
       -- to this pass before staging another scene (including reset_scene).
       $staged = stage($s, $origin, $name, true)
@@ -3164,6 +3361,13 @@ fn upgrade_inner($s, $retry, $only)
     $s.response = {name:$only, accepted:true, revision:$s.scenes[$only].revision}
     if $recovery != nil then $s.response.recovery = $recovery end
     return $s
+  end
+  if not $retry and not $needed_setup and needs_setup($s) and $s.host_live then
+    try
+      $s = first_run($s)
+    catch $message, $error
+      $s.scenes.editor.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+    end
   end
   $s.response = inventory($s)
   return $s
@@ -3298,6 +3502,7 @@ fn request($s, $command, $args)
       end
     end
     if $command == "install" then
+      require_current_template($s, $args.template, true)
       $name = $args.name ?? authored_name($s, $args.template)
       if not valid_name($name) then fail("SCENES_NAME", "invalid installation name", {}) end
       if ($name == "editor") != ($args.template == "editor") then
@@ -3361,23 +3566,41 @@ fn request($s, $command, $args)
         fail("SCENES_FILES", "installation must be a real directory", {file:$installation})
       end
       $backup = $recovery .. "/" .. $name .. "-" .. uuid()
-      if $s.open == $name then $s.open = nil end
-      $s = drive_popups($s)
-      $s = invalidate($s, $name)
-      $s.desired.enabled = filter($s.desired.enabled, fn($n) = $n != $name)
-      $s = persist($s)
-      $s = reconcile_one($s, $name, false)
-      if exists($installation, {follow_symlinks:false}) then $s = protected_backup_move($s, $installation, $backup, $name) end
-      $s.scenes = delete($s.scenes, $name)
-      $s.desired.origins = delete($s.desired.origins, $name)
-      if $s.desired.templates != nil then $s.desired.templates = delete($s.desired.templates, $name) end
-      if $s.desired.forks != nil then $s.desired.forks = delete($s.desired.forks, $name) end
-      $s = persist($s)
-      $s.upgrades = delete($s.upgrades ?? {}, $name)
+      $retirement = $s.retirement
+      $moved = false
+      try
+        if $s.open == $name then $s.open = nil end
+        $s = drive_popups($s)
+        if $retirement != nil and $s.rc != 0 then raise($s.response.error_code, $s.response.message, $s.response.context) end
+        $s = invalidate($s, $name)
+        $s.desired.enabled = filter($s.desired.enabled, fn($n) = $n != $name)
+        $s = persist($s)
+        $s = reconcile_one($s, $name, false)
+        if $retirement != nil and $s.scenes[$name].mounted then
+          $d = $s.scenes[$name].diagnostic
+          raise($d.error_code, $d.message, $d.context)
+        end
+        if $retirement != nil or exists($installation, {follow_symlinks:false}) then
+          $s = protected_backup_move($s, $installation, $backup, $name, ($retirement ?? {}).expected, $retirement != nil)
+          $moved = true
+        end
+        if $retirement != nil then fault($s, "remove:moved") end
+        $s = finish_removal($s, $name, $backup, ($retirement ?? {}).reason)
+      catch $message, $error
+        if $retirement != nil then
+          if $moved then recovery_move($s, $backup, $installation) end
+          $s.desired = $previous_desired
+          $s = persist($s)
+          $s = reconcile_safe($s, $name, false)
+        end
+        raise($error.code, $message, $error.details)
+      end
       $s.response = {name:$name, recovery:$backup}
       $s = cap_recovery($s, $backup)
       return $s
     elif $command == "reset" then
+      -- Restoring a retired template would only have the next start retire it.
+      require_current_template($s, $s.desired.origins[$name] ?? "")
       return reset_scene($s, $name, $e)
     elif contains(["ready", "confirm", "model"], $command) then
       if not $e.enabled or $e.pid == nil or type($args.generation) != "number" or $e.generation != $args.generation then

@@ -278,6 +278,75 @@ fn settings_browser_scene_lays_out_page_text_at_the_live_scale() {
 }
 
 #[test]
+fn plain_sections_draw_buttons_and_notes_as_themselves() {
+    let ctx = egui::Context::default();
+    viu::appearance::install(&ctx);
+    let widget = Widget::new(
+        "browser",
+        "settings-browser",
+        "",
+        json!({
+            "title":"Wallpaper","pages":[],"sections":[{"native_plain":true,"rows":[
+                {"id":"slides","title":"Slideshow","kind":"buttons","choices":[
+                    {"value":"items","label":"Choose items","enabled":true},
+                    {"value":"folder","label":"Play folder","enabled":false}
+                ]},
+                {"id":"missing","title":"","kind":"info","value":"Two files are missing."}
+            ]}]
+        }),
+    );
+    let mut widgets = Widgets::default();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 400.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            widgets.begin_frame();
+            widgets.widget(ui, &widget, &json!({}));
+            widgets.finish_frame().unwrap();
+        },
+    );
+    output.textures_delta.clear();
+    for label in [
+        "Slideshow",
+        "Choose items",
+        "Play folder",
+        "Two files are missing.",
+    ] {
+        assert!(
+            output.shapes.iter().any(|shape| matches!(
+                &shape.shape,
+                egui::Shape::Text(text) if text.galley.job.text == label
+            )),
+            "{label} is not on screen"
+        );
+    }
+    let mut click = |index: usize| {
+        let pos = widgets.geometry[&format!("browser.row.slides.choice.{index}")].center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut intents = Vec::new();
+        for event in [egui::Event::PointerMoved(pos), button(true), button(false)] {
+            intents.extend(frame(&ctx, &mut widgets, &widget, vec![event]));
+        }
+        intents.retain(|intent| intent.action == "edit");
+        intents
+    };
+    let chosen = click(0);
+    assert_eq!(chosen.len(), 1, "{chosen:?}");
+    assert_eq!(chosen[0].value, json!({"row":"slides","value":"items"}));
+    assert!(click(1).is_empty(), "a disabled button answered a click");
+}
+
+#[test]
 fn passive_numeric_redraws_never_publish_rounded_or_clamped_settings() {
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
@@ -558,6 +627,66 @@ fn dock_and_split_validate_bounds_and_expose_live_divider_geometry() {
 }
 
 #[test]
+fn a_split_divider_keeps_the_pressed_point_under_the_pointer() {
+    for (axis, across) in [("horizontal", 800.0), ("vertical", 400.0)] {
+        let source = scene(
+            json!({"root":{"widget":"split","axis":axis,"children":["a","b"],"ratio":0.5,"on_change":"layout.change"},"a":{"widget":"text","text":"First"},"b":{"widget":"text","text":"Second"}}),
+        );
+        let mut view = SceneView::new(&source).unwrap();
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut observed = Vec::new();
+            let mut out = ctx.run_ui(input, |ui| observed = view.show(ui));
+            out.textures_delta.clear();
+            (observed, view.geometry["root.divider"])
+        };
+        let (_, grip) = frame(Vec::new());
+        let start = grip.center();
+        let to = |by: f32| {
+            egui::Event::PointerMoved(if axis == "horizontal" {
+                start + egui::vec2(by, 0.0)
+            } else {
+                start + egui::vec2(0.0, by)
+            })
+        };
+        frame(vec![
+            to(0.0),
+            egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        // The scene keeps its old ratio, as when an app is slow to answer.
+        for by in [40.0_f32, 60.0] {
+            let (observed, _) = frame(vec![to(by)]);
+            assert_eq!(observed.len(), 1, "{axis}");
+            let ratio = observed[0].body["value"].as_f64().unwrap();
+            let room = across - 6.0;
+            let moved = ratio * room - (room * 0.5_f64).round();
+            let wanted = f64::from(by);
+            assert!(
+                (moved - wanted).abs() < 0.01,
+                "{axis} moved {moved} points, not {wanted}"
+            );
+            // An app answers each ratio with a new frame. Held still, the
+            // divider must not turn that frame into another event.
+            let (observed, _) = frame(Vec::new());
+            assert!(observed.is_empty(), "{axis} sent {observed:?} again");
+        }
+    }
+}
+
+#[test]
 fn dock_resize_native_events_and_admission_share_the_declared_fraction_bounds() {
     let source = scene(
         json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.2,"resizable":true,"min_fraction":0.1,"max_fraction":0.3},"body":{"edge":"fill"}}},"side":{"widget":"text","text":"Sidebar"},"body":{"widget":"text","text":"Body"}}),
@@ -616,4 +745,91 @@ fn dock_resize_native_events_and_admission_share_the_declared_fraction_bounds() 
     let value = &observed[0].body["value"];
     assert!((value["fraction"].as_f64().unwrap() - 0.3).abs() < 1e-6);
     assert!(view.admit_intent("root", "set", value).is_ok());
+}
+
+#[test]
+fn a_resized_pane_reports_its_size_once() {
+    // An egui panel shrinks to its contents, so the resized one holds a dock,
+    // which fills its width.
+    let side = |panel: bool| json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.2,"resizable":true,"panel":panel,"min_fraction":0.1,"max_fraction":0.3},"body":{"edge":"fill","panel":panel}}},"side":{"widget":"dock","children":["label"],"placements":{"label":{"edge":"fill"}}},"label":{"widget":"text","text":"Label"},"body":{"widget":"text","text":"Body"}});
+    let panes = json!({"root":{"widget":"panes","on_change":"layout.change","children":["a","b","c"],"left_fraction":0.2,"right_fraction":0.4},"a":{"widget":"dock","children":["label"],"placements":{"label":{"edge":"fill"}}},"label":{"widget":"text","text":"Label"},"b":{"widget":"text","text":"B"},"c":{"widget":"text","text":"C"}});
+    for (name, mut source, field) in [
+        ("edge", side(false), "fraction"),
+        ("panel", side(true), "fraction"),
+        ("panes", panes, "left"),
+    ] {
+        let mut view = SceneView::new(&scene(source.clone())).unwrap();
+        let ctx = egui::Context::default();
+        let frame = |view: &mut SceneView, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut observed = Vec::new();
+            let mut out = ctx.run_ui(input, |ui| observed = view.show(ui));
+            out.textures_delta.clear();
+            observed
+        };
+        let at = |x: f32| egui::pos2(x, 200.0);
+        let button = |x: f32, pressed| egui::Event::PointerButton {
+            pos: at(x),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for _ in 0..3 {
+            frame(&mut view, Vec::new());
+        }
+        assert!(frame(&mut view, Vec::new()).is_empty(), "{name} is at rest");
+        // The scene never changes, like an app that refuses the new size.
+        frame(&mut view, vec![egui::Event::PointerMoved(at(160.0))]);
+        frame(&mut view, vec![button(160.0, true)]);
+        let mut sent = Vec::new();
+        for x in [140.0, 100.0, 40.0] {
+            sent.extend(frame(&mut view, vec![egui::Event::PointerMoved(at(x))]));
+            sent.extend(frame(&mut view, Vec::new()));
+        }
+        assert!(!sent.is_empty(), "{name} was not resized");
+        for event in &sent {
+            let value = event.body["value"][field].as_f64().unwrap();
+            if name != "panes" {
+                assert!((0.1 - 1e-6..=0.3).contains(&value), "{name} sent {value}");
+            }
+        }
+        for held in 0..3 {
+            let again = frame(&mut view, Vec::new());
+            assert!(again.is_empty(), "{name} held {held}: sent {again:?} again");
+        }
+        frame(&mut view, vec![button(40.0, false)]);
+        frame(&mut view, Vec::new());
+        for rest in 0..3 {
+            let again = frame(&mut view, Vec::new());
+            assert!(
+                again.is_empty(),
+                "{name} released {rest}: sent {again:?} again"
+            );
+        }
+        // The app takes the size, then goes back to the one it had. A panel
+        // keeps its own width, so the app must hear about that width again.
+        let before = source.clone();
+        let last = sent.last().unwrap().body["value"].clone();
+        if name == "panes" {
+            source["root"]["left_fraction"] = last["left"].clone();
+            source["root"]["right_fraction"] = last["right"].clone();
+        } else {
+            source["root"]["placements"]["side"]["fraction"] = last["fraction"].clone();
+        }
+        for (step, source, expected) in [
+            ("taken", source, 0),
+            ("put back", before, usize::from(name != "edge")),
+        ] {
+            view = SceneView::new(&scene(source)).unwrap();
+            let heard: Vec<_> = (0..4).flat_map(|_| frame(&mut view, Vec::new())).collect();
+            assert_eq!(heard.len(), expected, "{name} {step}: {heard:?}");
+        }
+    }
 }

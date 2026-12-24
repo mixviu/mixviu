@@ -11,6 +11,7 @@ pub mod color_management {
     pub use crate::wire::color::*;
 }
 
+pub mod background_visibility;
 pub mod clipboard;
 pub mod color;
 pub mod colorsurf;
@@ -102,6 +103,7 @@ impl<A: WireTrait + 'static> Wire<A> {
         // feature at all. A client binds whichever it knows; both land in the
         // same store, so the placeholder path cannot tell them apart.
         crate::wire::session::create_legacy_global::<Dispatch>(display_handle);
+        background_visibility::create_global(display_handle);
         Self {
             state: dispatch,
             inner,
@@ -880,7 +882,7 @@ impl<A: WireTrait + 'static> Wire<A> {
         }
         // Commits: on_commit, initial configure + placement, resize.
         let committed = std::mem::take(&mut self.state.committed);
-        for surface in &committed {
+        for (surface, _) in &committed {
             // Against the Space of the world that OWNS the window — a window in a
             // world the user is not in still commits, and its `on_commit` (bbox) and
             // startup jiggle must land there, not be dropped because it is absent
@@ -914,7 +916,7 @@ impl<A: WireTrait + 'static> Wire<A> {
         // Each committed surface's buffer state, once per iteration however many
         // commits it made: the registry maps buffer-mapped roles and unmaps on a null
         // attach (a toplevel's map is its placement, from the frame hook).
-        for surface in &committed {
+        for (surface, _) in &committed {
             let attached =
                 smithay::backend::renderer::utils::with_renderer_surface_state(surface, |state| {
                     state.buffer().is_some()
@@ -960,10 +962,11 @@ impl<A: WireTrait + 'static> Wire<A> {
         // surface, re-arrange its output so anchor / size / margin / exclusive-zone
         // changes take effect (and reserved space updates) without a remap.
         let mut layer_relayout = false;
-        for surface in &committed {
+        for (surface, reason) in &committed {
             if crate::wayland::layershell::dispatch::wire::arrange_on_commit(
                 self.inner.host_space(),
                 surface,
+                *reason,
             ) {
                 layer_relayout = true;
             }
@@ -1064,7 +1067,9 @@ impl<A: WireTrait + 'static> Wire<A> {
                     // Ordering between queues is unaffected: this takes whatever is queued
                     // so far, in arrival order, and the end-of-iteration drain takes the rest.
                     wire.drain_protocol();
-                    wire.state.schedule_redraw(RedrawReason::Commit);
+                    // The commit handler already classified each released
+                    // surface. Keep the wake without a second invalidation.
+                    wire.state.schedule_redraw(RedrawReason::Rearm);
                     Ok(())
                 });
             if let Err(err) = result {

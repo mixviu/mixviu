@@ -499,6 +499,12 @@ impl Painter {
     ) {
         profiling::function_scope!();
 
+        // Winit can reset the Wayland opaque region without changing size.
+        // Let the next native frame restore it, even for coalesced resizes.
+        let resized = egui::Id::unique(("egui-wgpu.resized", viewport_id));
+        self.context
+            .data_mut(|data| data.insert_temp(resized, true));
+
         if self.surfaces.contains_key(&viewport_id) {
             self.resize_and_generate_depth_texture_view_and_msaa_view(
                 viewport_id,

@@ -647,6 +647,59 @@ fn layout_in_both_renderers(source: &str, width: u32) -> Vec<BTreeMap<String, eg
 }
 
 #[test]
+fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
+    // The popup draws this scene with the engine, Prefs with the library.
+    let source = include_str!("../../../../share/scenes/volume/scene.mix");
+    let model = include_str!("../../../../services/sound/tests/volume-model.json").trim();
+    let old = source.lines().find(|l| l.starts_with("model: ")).unwrap();
+    let source = source.replacen(old, &format!("model: {model}"), 1);
+    let rects = layout_in_both_renderers(&source, 400);
+    let (popup, prefs) = (&rects[0], &rects[1]);
+    let doc = scene::parse(&source).unwrap();
+    let mut wrong = Vec::new();
+    for (id, a) in popup.iter().filter(|(id, _)| *id != "root") {
+        let b = prefs[id];
+        // The renderers measure text differently, so it only has to fit. The
+        // popup keeps 6 px at the right for its scroll bar.
+        if b.right() > 385.
+            || doc.nodes[id].widget != "text"
+                && ((a.left() - b.left()).abs() > 8.
+                    || (a.right() - b.right()).abs() > 8.
+                    || (a.height() - b.height()).abs() > 2.)
+        {
+            wrong.push(format!("{id}: popup {a:?}, prefs {b:?}"));
+        }
+    }
+    // Every list row keeps to its card and its authored height.
+    let rows = || prefs.iter().filter(|(id, _)| id.ends_with("_row"));
+    assert_eq!(rows().count(), 6);
+    for (id, b) in rows() {
+        let height = if id.ends_with("vs_row") { 44. } else { 36. };
+        if (b.height() - height).abs() > 2. || b.left() != 16. || (b.right() - 384.).abs() > 1. {
+            wrong.push(format!("{id}: prefs {b:?}"));
+        }
+        // The device or app name sits in the middle of its card.
+        let (item, row) = id.split_once("#").unwrap();
+        let name = match row {
+            "vs_row" => "vs_col",
+            "vi_row" => "vi_dname",
+            _ => "vo_dname",
+        };
+        let name = prefs[&format!("{item}#{name}")];
+        if (name.center().y - b.center().y).abs() > 2. {
+            wrong.push(format!("{id}: prefs {b:?}, name {name:?}"));
+        }
+    }
+    for id in ["vo_mute", "vi_mute"] {
+        let (pill, label) = (prefs[id], prefs[&format!("{id}_t")]);
+        if (label.center() - pill.center()).length() > 2. {
+            wrong.push(format!("{id}: prefs {pill:?}, label {label:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn auto_grid_fills_each_row_and_narrowing_adds_rows() {
     let source = responsive_grid_source(json!("auto"), 7);
     for (width, columns) in [

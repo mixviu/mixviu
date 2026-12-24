@@ -34,7 +34,7 @@
 -- a notification. Every broker-stamped caller, local or mesh, may use them.
 -- Replies: rc 0 with JSON; rc 10 bad request;
 -- rc 14 unknown id; rc 15 already answered; rc 16 too many open. Errors use
--- {error_code, message}.
+-- {error_code, message}, and rc 16 adds a hint: what to do instead.
 --
 -- State is one JSON file, written atomically on every change:
 -- $MIX_NOTIFYD_STATE, else $XDG_STATE_HOME/mix/notifyd/state.json. After a
@@ -69,9 +69,11 @@ fn body()
   return {}
 end
 
-fn fail($code, $message)
+fn fail($code, $message, $details = nil)
   $rc = if $code == "NOT_FOUND" then 14 elif $code == "ALREADY_ANSWERED" then 15 elif $code == "TOO_MANY_OPEN" then 16 else 10 end
-  reply($rc, json_encode({error_code: $code, message: $message}))
+  $answer = {error_code: $code, message: $message}
+  if type($details) == "map" and $details.hint != nil then $answer.hint = $details.hint end
+  reply($rc, json_encode($answer))
 end
 
 -- Require provenance stamped by the broker. Every honest origin is accepted.
@@ -118,7 +120,7 @@ on notify.send desc "post a notification, optionally with buttons; replies {id, 
     arm($out.record)
     reply(0, json_encode({id: $out.record.id, status: "open"}))
   catch $m, $err
-    fail($err.code, $m)
+    fail($err.code, $m, $err.details)
   end
 end
 

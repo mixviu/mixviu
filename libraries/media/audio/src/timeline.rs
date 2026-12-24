@@ -52,18 +52,30 @@ fn valid_time(s: f64) -> bool {
 fn refusal(name: &str) -> Box<dyn std::error::Error> {
     format!("timeline: {name}").into()
 }
+/// Name the source as its author knows it: by file and start time.
+fn source_refusal(index: usize, s: &Source, what: &str) -> Box<dyn std::error::Error> {
+    refusal(&format!(
+        "sources[{index}].{what} ({:?} at {} s)",
+        s.path, s.at_s
+    ))
+}
 /// Conservative offline peak: twelve stereo f64 buffers, detector envelope,
 /// packet/index storage, and the largest native decode/resampling window.
 /// Headers only; no PCM allocation. Also used while video encoding overlaps.
 pub fn peak_memory_bytes(duration_s: f64, sources: &[Source], base: &Path) -> Result<u64> {
     let output = frames(duration_s);
     let mut largest = 0;
-    for s in sources {
-        let source = crate::source::wav(crate::source::open(base, &s.path)?)?;
+    for (index, s) in sources.iter().enumerate() {
+        let fail = |what: &str| source_refusal(index, s, what);
+        let file = crate::source::open(base, &s.path).map_err(|e| fail(&e.to_string()))?;
+        let source = crate::source::wav(file).map_err(|e| fail(&e.to_string()))?;
         let from = frames(s.from_s);
         let to = s.to_s.map(frames).unwrap_or(source.frames);
-        if from > to || to > source.frames || frames(s.at_s) > output {
-            return Err(refusal("source_memory_range"));
+        if from > to || to > source.frames {
+            return Err(fail("trim: outside WAV"));
+        }
+        if frames(s.at_s) > output {
+            return Err(fail("at_s: past duration_s"));
         }
         let placed = (to - from).min(output - frames(s.at_s));
         largest = largest.max(source.decoded_samples(from..from + placed)?);
@@ -74,7 +86,79 @@ pub fn peak_memory_bytes(duration_s: f64, sources: &[Source], base: &Path) -> Re
         .and_then(|n| n.checked_add(32 * 1024 * 1024))
         .ok_or_else(|| refusal("audio_memory_budget"))
 }
+/// One opened source and its place in the mix. Everything here comes from the
+/// timeline and the WAV header; no PCM has been decoded.
+struct Clip {
+    source: crate::source::Wav<std::io::BufReader<std::fs::File>>,
+    from: usize,
+    len: usize,
+    start: usize,
+    placed: usize,
+}
+#[derive(Default)]
+struct Work {
+    placed_frames: usize,
+    decoded_samples: u64,
+}
 impl Timeline {
+    /// Make every check that needs only the timeline and the WAV headers, so a
+    /// caller can refuse before starting expensive work.
+    pub fn check(&self, base: &Path) -> Result<()> {
+        self.validate()?;
+        let base = canonical(base)?;
+        let mut work = Work::default();
+        for index in 0..self.sources.len() {
+            self.clip(index, &base, &mut work)?;
+        }
+        Ok(())
+    }
+    fn clip(&self, index: usize, base: &Path, work: &mut Work) -> Result<Clip> {
+        let s = &self.sources[index];
+        let fail = |what: &str| source_refusal(index, s, what);
+        let output_frames = frames(self.duration_s);
+        // Sixteen stereo layers at the highest admitted input rate. Count the
+        // exact native windows, including sinc support, before decoding.
+        let decoded_budget = output_frames as u64 * 2 * 8 * 16;
+        let file = crate::source::open(base, &s.path).map_err(|e| fail(&e.to_string()))?;
+        let source = crate::source::wav(file).map_err(|e| fail(&e.to_string()))?;
+        let from = frames(s.from_s);
+        let to = s.to_s.map(frames).unwrap_or(source.frames);
+        if from > to || to > source.frames {
+            return Err(fail("trim: outside WAV"));
+        }
+        let len = to - from;
+        if frames(s.fade_in_s) > len || frames(s.fade_out_s) > len {
+            return Err(fail("fade: longer than source"));
+        }
+        let start = frames(s.at_s);
+        let placed = len.min(output_frames - start);
+        work.placed_frames = work
+            .placed_frames
+            .checked_add(placed)
+            .ok_or(crate::Error::SizeOverflow)?;
+        if work.placed_frames > output_frames * 16 {
+            return Err(fail("work: summed placed frames exceed 16x output frames"));
+        }
+        let samples = source
+            .decoded_samples(from..from + placed)
+            .map_err(|e| fail(&e.to_string()))?;
+        work.decoded_samples = work
+            .decoded_samples
+            .checked_add(samples)
+            .ok_or(crate::Error::SizeOverflow)?;
+        if work.decoded_samples > decoded_budget {
+            return Err(fail(
+                "work: decoded input samples exceed 16x output frames x 2 channels x 8 rate budget",
+            ));
+        }
+        Ok(Clip {
+            source,
+            from,
+            len,
+            start,
+            placed,
+        })
+    }
     pub fn validate(&self) -> Result<()> {
         if self.version != 1 {
             return Err(refusal("version"));
@@ -102,7 +186,7 @@ impl Timeline {
             return Err(refusal("master.true_peak_dbtp"));
         }
         for (i, s) in self.sources.iter().enumerate() {
-            let fail = |field: &str| refusal(&format!("sources[{i}].{field}"));
+            let fail = |field: &str| source_refusal(i, s, field);
             for (name, v) in [
                 ("at_s", s.at_s),
                 ("from_s", s.from_s),
@@ -149,62 +233,24 @@ impl Timeline {
     /// The offline L5/L5b API consumes f64; see README for peak memory budgeting.
     pub fn mix(&self, base: &Path) -> Result<Audio> {
         self.validate()?;
-        let base = std::fs::canonicalize(if base.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            base
-        })?;
-        let output_frames = frames(self.duration_s);
-        let mut placed_frames = 0usize;
-        // Sixteen stereo layers at the highest admitted input rate. Count the
-        // exact native windows, including sinc support, before decoding.
-        let decoded_budget = output_frames as u64 * 2 * 8 * 16;
-        let mut decoded_samples = 0u64;
+        let base = canonical(base)?;
+        let mut work = Work::default();
         let mut out = Vec::<f32>::new();
         let n = frames(self.duration_s) * 2;
         out.try_reserve_exact(n)
             .map_err(|_| crate::Error::SizeOverflow)?;
         out.resize(n, 0.0);
         for (index, s) in self.sources.iter().enumerate() {
-            let fail = |e| refusal(&format!("sources[{index}].{e}"));
-            let file = crate::source::open(&base, &s.path).map_err(|e| fail(e.to_string()))?;
-            let source = crate::source::wav(file).map_err(|e| fail(e.to_string()))?;
-            let from = frames(s.from_s);
-            let to = s.to_s.map(frames).unwrap_or(source.frames);
-            if from > to || to > source.frames {
-                return Err(refusal(&format!("sources[{index}].trim: outside WAV")));
-            }
-            let len = to - from;
-            if frames(s.fade_in_s) > len || frames(s.fade_out_s) > len {
-                return Err(refusal(&format!(
-                    "sources[{index}].fade: longer than source"
-                )));
-            }
-            let start = frames(s.at_s);
-            let placed = len.min(output_frames - start);
-            placed_frames = placed_frames
-                .checked_add(placed)
-                .ok_or(crate::Error::SizeOverflow)?;
-            if placed_frames > output_frames * 16 {
-                return Err(refusal(&format!(
-                    "sources[{index}].work: summed placed frames exceed 16x output frames"
-                )));
-            }
-            decoded_samples = decoded_samples
-                .checked_add(
-                    source
-                        .decoded_samples(from..from + placed)
-                        .map_err(|e| fail(e.to_string()))?,
-                )
-                .ok_or(crate::Error::SizeOverflow)?;
-            if decoded_samples > decoded_budget {
-                return Err(refusal(&format!(
-                    "sources[{index}].work: decoded input samples exceed 16x output frames x 2 channels x 8 rate budget"
-                )));
-            }
+            let Clip {
+                source,
+                from,
+                len,
+                start,
+                placed,
+            } = self.clip(index, &base, &mut work)?;
             let clip = source
                 .decode(from..from + placed)
-                .map_err(|e| fail(e.to_string()))?;
+                .map_err(|e| source_refusal(index, s, &e.to_string()))?;
             let gain = 10.0_f64.powf(s.gain_db / 20.0)
                 * if clip.channels() == 1 {
                     std::f64::consts::FRAC_1_SQRT_2
@@ -219,7 +265,7 @@ impl Timeline {
                     let dst = &mut out[(start + k) * 2 + c];
                     *dst += (clip.samples()[src] * gain * fade) as f32;
                     if !dst.is_finite() {
-                        return Err(refusal(&format!("sources[{index}].mix: non-finite sum")));
+                        return Err(source_refusal(index, s, "mix: non-finite sum"));
                     }
                 }
             }
@@ -231,6 +277,13 @@ impl Timeline {
         programme.extend(out.into_iter().map(f64::from));
         Ok(Audio::new(48000, 2, programme)?)
     }
+}
+fn canonical(base: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(if base.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        base
+    })
 }
 /// N-frame inclusive linear ramp: first 0, last 1. A one-frame fade is 0.
 fn ramp(k: usize, n: usize) -> f64 {
@@ -476,9 +529,16 @@ pub(crate) fn render_prepared(
     Ok(receipt)
 }
 
-/// Decode only packets produced by our own encoder, never untrusted input.
-fn encode_checked(audio: &Audio) -> Result<(OpusHead, Vec<Packet>, Loudness)> {
-    let mut enc = OpusEncoder::new(Channels::Stereo, 128000)?;
+/// Bits per second of every Opus stream written here.
+pub const OPUS_BITRATE: u32 = 128_000;
+
+/// Encode 48 kHz stereo to 20 ms packets. Dropping the pre-skip and each
+/// packet's discard padding leaves exactly the input length.
+pub fn encode_opus(audio: &Audio) -> Result<(OpusHead, Vec<Packet>)> {
+    if (audio.rate(), audio.channels()) != (48_000, 2) {
+        return Err(refusal("Opus: 48 kHz stereo input"));
+    }
+    let mut enc = OpusEncoder::new(Channels::Stereo, OPUS_BITRATE)?;
     let head = enc.head().clone();
     let count = audio.frames();
     let blocks = count.div_ceil(960);
@@ -514,6 +574,13 @@ fn encode_checked(audio: &Audio) -> Result<(OpusHead, Vec<Packet>, Loudness)> {
         p.discard_padding += padding as u16;
         packets.push(p);
     }
+    Ok((head, packets))
+}
+
+/// Decode only packets produced by our own encoder, never untrusted input.
+fn encode_checked(audio: &Audio) -> Result<(OpusHead, Vec<Packet>, Loudness)> {
+    let (head, packets) = encode_opus(audio)?;
+    let count = audio.frames();
     let mut decoder = OpusDecoder::new(Channels::Stereo)?;
     let mut decoded = Vec::new();
     decoded

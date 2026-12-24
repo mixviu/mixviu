@@ -1,6 +1,7 @@
 use craft_audio::{flac, vorbis};
 use craft_media::ogg;
 use media_audio::{Audio, WavFormat, pending::Pending, timeline::CodecOutput};
+use media_opus::{Channels, Decoder as _, FRAME_SAMPLES, OpusDecoder};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -13,16 +14,49 @@ mod tags;
 
 type Result<T> = media_audio::timeline::Result<T>;
 
+/// An Ogg Opus file av cannot read, and why.
 #[derive(Debug)]
-pub(super) struct OggOpus;
+pub(super) struct OggOpus(&'static str);
 
 impl std::fmt::Display for OggOpus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Ogg Opus reading is unsupported. Use the WAV master or convert with ffmpeg.")
+        write!(
+            f,
+            "Ogg Opus {} is unsupported. Convert it with ffmpeg.",
+            self.0
+        )
     }
 }
 
 impl std::error::Error for OggOpus {}
+
+/// The fields of a mono or stereo `OpusHead` (RFC 7845 section 5.1, mapping
+/// family 0) that decoding needs.
+pub(super) struct OpusInfo {
+    pub(super) channels: Channels,
+    pub(super) pre_skip: u16,
+    /// Linear output gain.
+    pub(super) gain: f32,
+}
+
+impl OpusInfo {
+    pub(super) fn parse(h: &[u8]) -> Result<Self> {
+        // A later minor version may append fields.
+        if h.len() < 19 || &h[..8] != b"OpusHead" || h[8] > 15 || h[18] != 0 {
+            return Err("unsupported OpusHead".into());
+        }
+        let channels = match h[9] {
+            1 => Channels::Mono,
+            2 => Channels::Stereo,
+            _ => return Err("unsupported Opus channels".into()),
+        };
+        Ok(Self {
+            channels,
+            pre_skip: u16::from_le_bytes([h[10], h[11]]),
+            gain: 10f32.powf(f32::from(i16::from_le_bytes([h[16], h[17]])) / (256.0 * 20.0)),
+        })
+    }
+}
 pub(super) type Tags = BTreeMap<String, String>;
 pub(super) const TAG_FLAGS: &[&str] = &["--title", "--artist", "--album", "--date", "--comment"];
 pub(super) const FLAGS: &[&str] = &[
@@ -46,6 +80,7 @@ pub(super) enum Options {
     Mp3 { kbps: u32, vbr: Option<u8> },
     Flac { level: u8, bits: u8 },
     Vorbis { quality: f32 },
+    Opus,
 }
 
 impl Options {
@@ -101,6 +136,7 @@ impl Options {
                     "a number from -1 to 10",
                 )?,
             },
+            Some("opus") => Self::Opus,
             _ => return Ok(None),
         };
         Ok(Some((options, tags)))
@@ -116,6 +152,9 @@ impl Options {
             Self::Vorbis { quality } => {
                 json!({"codec":"vorbis", "encode":{"vorbis_quality":quality}})
             }
+            Self::Opus => json!({"codec":"opus", "encode":{
+                "opus_kbps":media_audio::timeline::OPUS_BITRATE / 1000
+            }}),
         }
     }
 
@@ -175,6 +214,23 @@ impl Options {
                     bytes.extend(writer.packet(&packet, granule));
                 }
                 bytes.extend(writer.finish(Some(audio.frames().try_into()?)));
+                bytes
+            }
+            Self::Opus => {
+                let (head, packets) = media_audio::timeline::encode_opus(audio)?;
+                let mut writer = ogg::PageWriter::new(1);
+                let mut bytes = writer.header(&head.bytes());
+                let comments: Vec<_> = tags.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                bytes.extend(writer.header(&ogg::opus_tags("av", &comments)));
+                // Granule positions count decoded samples, the pre-skip
+                // included. The last one ends the stream at the exact length.
+                let mut end = 0;
+                for packet in &packets {
+                    end += FRAME_SAMPLES as i64;
+                    bytes.extend(writer.packet(&packet.data, end));
+                }
+                let end = i64::from(head.pre_skip) + i64::try_from(audio.frames())?;
+                bytes.extend(writer.finish(Some(end)));
                 bytes
             }
         };
@@ -291,6 +347,13 @@ enum Format<'a> {
         index: usize,
         timing: ogg::VorbisTiming,
     },
+    Opus {
+        bytes: &'a [u8],
+        file: ogg::OggFile,
+        index: usize,
+        timing: ogg::OpusTiming,
+        head: OpusInfo,
+    },
 }
 
 pub(super) enum Samples<'a> {
@@ -366,8 +429,12 @@ impl<'a> Source<'a> {
             let file = ogg::open(bytes)?;
             let index = match file.stream_of(ogg::Codec::Vorbis) {
                 Some(index) => index,
-                None if file.stream_of(ogg::Codec::Opus).is_some() => return Err(OggOpus.into()),
-                None => return Err("Ogg: no Vorbis stream".into()),
+                None => {
+                    let index = file
+                        .stream_of(ogg::Codec::Opus)
+                        .ok_or("Ogg: no Vorbis or Opus stream")?;
+                    return Self::open_opus(bytes, file, index).map(Some);
+                }
             };
             let stream = &file.streams[index];
             if !stream.saw_eos {
@@ -413,6 +480,53 @@ impl<'a> Source<'a> {
             info,
             format: Format::Mp3(stream),
         }))
+    }
+
+    fn open_opus(bytes: &'a [u8], file: ogg::OggFile, index: usize) -> Result<Self> {
+        let opus = |s: &&ogg::Stream| s.codec == ogg::Codec::Opus;
+        if file.streams.iter().filter(opus).count() > 1 {
+            return Err(OggOpus("with more than one stream").into());
+        }
+        let stream = &file.streams[index];
+        let [head, comments, ..] = stream.headers.as_slice() else {
+            return Err("Ogg: missing Opus headers".into());
+        };
+        if head.get(18).is_some_and(|&family| family != 0) {
+            return Err(OggOpus("with a channel mapping (usually surround sound)").into());
+        }
+        let head = OpusInfo::parse(head)?;
+        let tags = tags::read_comments(
+            comments
+                .strip_prefix(b"OpusTags")
+                .ok_or("Ogg: invalid comment packet")?,
+        )?;
+        if !stream.saw_eos {
+            return Err("Ogg: truncated Opus stream (missing end page)".into());
+        }
+        let timing = ogg::OpusTiming::of(stream, u32::from(head.pre_skip));
+        let frames = u64::try_from(timing.total)?;
+        let payload: u64 = stream.packets.iter().map(|p| u64::from(p.size)).sum();
+        let info = Info {
+            container: "ogg",
+            codec: "A_OPUS",
+            rate: media_opus::SAMPLE_RATE,
+            channels: head.channels.count() as u16,
+            frames: Some(frames),
+            packets: Some(stream.packets.len()),
+            bitrate: (payload * 8 * u64::from(media_opus::SAMPLE_RATE)).checked_div(frames),
+            bits: None,
+            tags,
+        };
+        Ok(Self {
+            info,
+            format: Format::Opus {
+                bytes,
+                file,
+                index,
+                timing,
+                head,
+            },
+        })
     }
 
     pub(super) fn probe(&self) -> Result<Value> {
@@ -547,6 +661,55 @@ impl<'a> Source<'a> {
                 }
                 Ok(stream.packets.len())
             }
+            Format::Opus {
+                bytes,
+                file,
+                index,
+                timing,
+                head,
+            } => {
+                let count = file.streams[*index].packets.len();
+                if timing.starts.len() != count || timing.durations.len() != count {
+                    return Err("Ogg: Opus timing count differs from packet count".into());
+                }
+                let channels = head.channels.count();
+                let mut decoder = OpusDecoder::new(head.channels)?;
+                let mut packet = Vec::new();
+                let mut planes = vec![Vec::new(); channels];
+                let mut frames = 0;
+                for i in 0..count {
+                    file.read_packet_into(*bytes, *index, i, &mut packet)?;
+                    let pcm = decoder.decode(Some(&packet))?.pcm;
+                    let len = pcm.len() / channels;
+                    if len != timing.durations[i] as usize {
+                        return Err("Ogg: Opus packet length differs from its header".into());
+                    }
+                    // Negative before the end of the pre-skip.
+                    let pos = timing.starts[i];
+                    let start = usize::try_from(pos.saturating_neg()).unwrap_or(0).min(len);
+                    let end = usize::try_from(timing.total.saturating_sub(pos))
+                        .unwrap_or(0)
+                        .min(len)
+                        .max(start);
+                    if start == end {
+                        continue;
+                    }
+                    if pos.max(0) != frames {
+                        return Err("Ogg: discontinuous Opus granules".into());
+                    }
+                    let kept = &pcm[start * channels..end * channels];
+                    for (c, plane) in planes.iter_mut().enumerate() {
+                        plane.clear();
+                        plane.extend(kept.iter().skip(c).step_by(channels).map(|s| s * head.gain));
+                    }
+                    emit(Samples::Float(&planes))?;
+                    frames += (end - start) as i64;
+                }
+                if frames != timing.total {
+                    return Err("Ogg: decoded samples differ from Opus timing".into());
+                }
+                Ok(count)
+            }
         }
     }
 }
@@ -577,7 +740,7 @@ mod tests {
             assert_eq!(audio.frames(), frames as usize);
             // The loudness gate needs 400 ms. Exercise each encoder on the
             // timeline mix directly, including the reconstruction sample check.
-            for ext in ["mp3", "flac", "ogg"] {
+            for ext in ["mp3", "flac", "ogg", "opus"] {
                 let (options, tags) = Options::parse(Some(ext), &[]).unwrap().unwrap();
                 let encoded = options
                     .encode(&audio, &tags)
@@ -585,6 +748,84 @@ mod tests {
                 assert!(encoded.packet_count > 0);
                 let source = Source::open(&encoded.data).unwrap().unwrap();
                 assert_eq!(source.frames(), Some(frames as u64), "{ext}");
+            }
+        }
+    }
+
+    /// Mono and stereo, a header with appended bytes, the output gain on every
+    /// channel, and a stream cut from a longer one.
+    #[test]
+    fn ogg_opus_header_fields_reach_the_samples() {
+        use media_opus::{Encoder as _, OpusEncoder};
+
+        for channels in [Channels::Mono, Channels::Stereo] {
+            let n = channels.count();
+            let mut encoder = OpusEncoder::new(channels, 128_000).unwrap();
+            let head = encoder.head().clone();
+            let packets: Vec<_> = (0..10)
+                .map(|block| {
+                    let mut pcm = Vec::with_capacity(FRAME_SAMPLES * n);
+                    for i in 0..FRAME_SAMPLES {
+                        let t = (block * FRAME_SAMPLES + i) as f32 / 48_000.0;
+                        let v = (t * 440.0 * std::f32::consts::TAU).sin() * 0.25;
+                        // The right channel is quieter, so a swap shows.
+                        pcm.extend((0..n).map(|c| v / (c + 1) as f32));
+                    }
+                    encoder.encode(&pcm).unwrap()
+                })
+                .collect();
+            let end = (packets.len() * FRAME_SAMPLES) as i64;
+            let decode = |gain: i16, extra: &[u8], cut_at: i64| {
+                let mut header = head.bytes().to_vec();
+                header[16..18].copy_from_slice(&gain.to_le_bytes());
+                header.extend_from_slice(extra);
+                let mut writer = ogg::PageWriter::new(1);
+                let mut bytes = writer.header(&header);
+                bytes.extend(writer.header(&ogg::opus_tags("test", &[])));
+                for (i, packet) in packets.iter().enumerate() {
+                    let granule = cut_at + ((i + 1) * FRAME_SAMPLES) as i64;
+                    bytes.extend(writer.packet(&packet.data, granule));
+                }
+                bytes.extend(writer.finish(Some(cut_at + end)));
+                let source = Source::open(&bytes).unwrap().unwrap();
+                assert_eq!(usize::from(source.info.channels), n);
+                assert_eq!(
+                    source.frames(),
+                    Some((end - i64::from(head.pre_skip)) as u64)
+                );
+                let mut planes = vec![Vec::new(); n];
+                source
+                    .decode(|block| {
+                        let Samples::Float(block) = block else {
+                            panic!("Opus decodes to float")
+                        };
+                        for (plane, new) in planes.iter_mut().zip(block) {
+                            plane.extend_from_slice(new);
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                planes
+            };
+            let plain = decode(0, &[], 0);
+            // The first granule says where the cut was, not that sound is missing.
+            for cut_at in [100, 48_000] {
+                assert!(plain == decode(0, &[], cut_at), "cut at {cut_at}");
+            }
+            let peak = |plane: &[f32]| plane.iter().fold(0f32, |m, v| m.max(v.abs()));
+            for (c, plane) in plain.iter().enumerate() {
+                assert_eq!(plane.len() as i64, end - i64::from(head.pre_skip));
+                let want = 0.25 / (c + 1) as f32;
+                assert!((peak(plane) - want).abs() < 0.05, "{c}: {}", peak(plane));
+            }
+            // 6 dB in the header (Q7.8) and two bytes a reader must ignore.
+            let loud = decode(6 * 256, &[0, 0], 0);
+            let factor = 10f32.powf(6.0 / 20.0);
+            for (plain, loud) in plain.iter().zip(&loud) {
+                assert_eq!(plain.len(), loud.len());
+                for (a, b) in plain.iter().zip(loud) {
+                    assert!((a * factor - b).abs() < 1e-5, "{a} {b}");
+                }
             }
         }
     }

@@ -236,6 +236,9 @@ struct State {
     closing_notes: BTreeSet<String>,
     notes_reveals: BTreeMap<String, toast::NotesReveal>,
     visible_toast_cards: BTreeSet<String>,
+    /// Target, mapping and thickness of the right panel, per output, as last
+    /// presented: a toast beside it follows the panel.
+    right_motion: BTreeMap<String, (f32, bool, f32)>,
     errors: BTreeMap<String, String>,
     bus_wake: Arc<tokio::sync::Notify>,
 }
@@ -319,6 +322,7 @@ impl State {
             closing_notes: BTreeSet::new(),
             notes_reveals: BTreeMap::new(),
             visible_toast_cards: BTreeSet::new(),
+            right_motion: BTreeMap::new(),
             errors: BTreeMap::new(),
             bus_wake: Arc::new(tokio::sync::Notify::new()),
             preferences: crate::preferences::Preferences::prepare(&settings::view::Panels::of(
@@ -862,6 +866,46 @@ mod notes_handover_tests {
     }
 
     #[test]
+    fn a_panel_that_moves_on_its_own_timer_wakes_the_toast() {
+        let mut panel = right_panel();
+        let mut toast = toast::tests::paired_toast(panel.state.clone());
+        let ctx = egui::Context::default();
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        {
+            let mut state = panel.state.lock().unwrap();
+            toast::tests::load_handover(&mut state, json!("7"));
+            toast::tests::open_volume(&mut state, Duration::from_secs(1));
+        }
+        assert!(panel.presentation(&ctx, &info).visible);
+        let beside = toast.presentation(&ctx, &info).margin.unwrap().1;
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = wakes.clone();
+        panel.set_waker(Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
+        let woken = || wakes.load(std::sync::atomic::Ordering::Relaxed);
+        panel.presentation(&ctx, &info);
+        assert_eq!(woken(), 0, "a panel at rest wakes nobody");
+        {
+            // Straight to the model, as a timer does: State::input would wake.
+            let mut state = panel.state.lock().unwrap();
+            let now = state.started.elapsed();
+            let model = state.panel("test", "right");
+            model.apply(now, PanelInput::Hold(false)).unwrap();
+            assert_eq!(model.snapshot().target_fraction, 0.0);
+        }
+        panel.presentation(&ctx, &info);
+        assert!(woken() > 0, "the toast is told that the panel moves");
+        toast::tests::advance(&mut panel.state.lock().unwrap(), Duration::from_millis(100));
+        assert!(toast.presentation(&ctx, &info).margin.unwrap().1 < beside);
+    }
+
+    #[test]
     fn handover_close_then_reopen_starts_a_fresh_reveal() {
         let panel = right_panel();
         let mut state = panel.state.lock().unwrap();
@@ -1003,6 +1047,16 @@ impl LayerProgram for Program {
         let snap = model.snapshot();
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        if edge == edges::Edge::Right {
+            // A hide delay ends on a timer of this surface, so nothing else
+            // tells the toast that the panel has started to move.
+            let motion = (snap.target_fraction, snap.mapped, snap.thickness_px);
+            if state.right_motion.insert(output.into(), motion) != Some(motion)
+                && state.store.toast_seat().is_some()
+            {
+                state.wake();
+            }
         }
         state.layouts.visibility(
             &key,
@@ -1409,10 +1463,17 @@ impl LayerProgram for TooltipProgram {
             shared.started.elapsed().as_secs_f64(),
             candidate,
             active && hover["pressed"] == true,
+            // Title bars do not scroll.
+            false,
         ) {
             Outcome::Show(at) => card.shown = Some(at),
             Outcome::Hide => card.shown = None,
-            Outcome::Wait(delay) => ctx.request_repaint_after(delay),
+            Outcome::Wait { after, hide } => {
+                if hide {
+                    card.shown = None;
+                }
+                ctx.request_repaint_after(after);
+            }
             Outcome::Same => {}
         }
         // Panel configures describe the surface after exclusive-zone layout,
@@ -1955,6 +2016,71 @@ mod baseline_tests {
         let (rc, reply) = dispatch(&state, "shell", &command, &json!({"scene": "toast"}));
         assert_eq!(rc, 10);
         assert_eq!(reply["error_code"], "FORBIDDEN");
+    }
+
+    #[test]
+    fn an_output_refusal_names_the_outputs_there_are() {
+        let mut state = State::new();
+        let call = |state: &mut State, args: Value| {
+            let command = bus::IncomingCommand {
+                generation: 0,
+                from: "local".into(),
+                command: "shell.props.get".into(),
+                id: Some("1".into()),
+                args: args.clone(),
+                body: args.to_string(),
+                headers: BTreeMap::new(),
+            };
+            dispatch_inner(state, "shell", &command, &args)
+        };
+        // Before the compositor has named an output, waiting is the answer.
+        for outputs in [Value::Null, json!({"o_a":{"default":true}})] {
+            state.outputs = outputs;
+            for args in [json!({}), json!({"output":"o_a"})] {
+                let (rc, reply) = call(&mut state, args);
+                assert_eq!(rc, 10);
+                assert_eq!(reply["error_code"], "OUTPUT_NOT_READY");
+                assert_eq!(reply["message"], "No output is ready yet");
+                assert_eq!(reply["hint"], "Send the same command again in a moment");
+            }
+        }
+        state.outputs = json!({"o_a":{"name":"DP-1","default":true},"o_b":{"name":"DP-2"}});
+        let (rc, reply) = call(&mut state, json!({"output":"HDMI-A-1"}));
+        assert_eq!(rc, 10);
+        assert_eq!(reply["error_code"], "OUTPUT_NOT_READY");
+        assert_eq!(reply["message"], "There is no output \"HDMI-A-1\"");
+        assert_eq!(
+            reply["hint"],
+            "Use \"DP-1\" or \"DP-2\", or leave output out for the default"
+        );
+        // Both ways out that the hint offers work.
+        assert_eq!(call(&mut state, json!({"output":"DP-2"})).0, 0);
+        assert_eq!(call(&mut state, json!({})).0, 0);
+
+        // A default output that has no name yet cannot be offered.
+        state.outputs = json!({"o_a":{"default":true},"o_b":{"name":"DP-2"}});
+        for (args, message) in [
+            (json!({}), "The default output is not ready yet"),
+            (json!({"output":"o_a"}), "Output \"o_a\" is not ready yet"),
+            (json!({"output":"DP-9"}), "There is no output \"DP-9\""),
+        ] {
+            let (rc, reply) = call(&mut state, args);
+            assert_eq!(rc, 10);
+            assert_eq!(reply["message"], message);
+            assert_eq!(reply["hint"], "Use \"DP-2\"");
+        }
+        assert_eq!(call(&mut state, json!({"output":"DP-2"})).0, 0);
+    }
+
+    #[test]
+    fn a_settings_refusal_says_to_try_again() {
+        let state = State::new();
+        let reply = order::transaction(&state, BTreeMap::new(), None)
+            .err()
+            .unwrap();
+        assert_eq!(reply["error_code"], "SETTINGS_NOT_READY");
+        assert_eq!(reply["message"], "The settings have not arrived yet");
+        assert_eq!(reply["hint"], "Send the same command again in a moment");
     }
 
     #[test]
@@ -2653,7 +2779,7 @@ fn dispatch_inner(
     }
     let resolved = shared.resolve_output(args["output"].as_str());
     if args.get("output").is_some_and(|value| !value.is_null()) && resolved.is_none() {
-        return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+        return (10, shared.output_refusal(args["output"].as_str()));
     }
     let output = resolved.clone().unwrap_or_default();
     // Bus callers may use the compositor's stable output key; layer clients
@@ -2697,7 +2823,7 @@ fn dispatch_inner(
             .list(&comp_model::snapshot::output_key(&output)),
         SceneCommand::PropsGet => {
             let Some(id) = resolved else {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             };
             let mut snapshot = shared.panel_snapshot(&id);
             snapshot["corner_events"] = json!(shared.corner_events);
@@ -2712,7 +2838,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelState => {
             let Some(id) = resolved else {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             };
             let mut snapshot = shared.panel_snapshot(&id);
             let row = snapshot["panels"][edge].as_object().unwrap().clone();
@@ -2721,7 +2847,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelHold => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let (Some(owner), Some(held)) = (
                 args["owner"].as_str().filter(|s| !s.is_empty()),
@@ -2811,7 +2937,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelPageSet => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let Some(id) = args["id"].as_str() else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
@@ -2831,7 +2957,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelResize => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let Some(px) = args["thickness_px"].as_f64().filter(|v| v.is_finite()) else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
@@ -2851,7 +2977,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelMode | SceneCommand::Panel { .. } => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let input = match kind {
                 SceneCommand::PanelMode => match args["mode"].as_str().and_then(PanelMode::parse) {
@@ -2943,7 +3069,7 @@ fn dispatch_inner(
                 None
             };
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             if let Err(error) = shared.store.set_toast_visible(
                 name,
@@ -2964,7 +3090,7 @@ fn dispatch_inner(
         | SceneCommand::Unload
         | SceneCommand::Watch => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let output = comp_model::snapshot::output_key(&output);
             let mut mount = SceneMount {

@@ -77,7 +77,7 @@ Tags for MP3, FLAC and Ogg:
 
 H.264 options on audio-only MP4 are validated and have no effect on AAC.
 Video WebM decode requires a video output. MP4 and audio WebM accept WAV-only output.
-MP3, FLAC and Ogg Vorbis decode optionally write WAV."
+MP3, FLAC, Ogg Vorbis and Ogg Opus decode optionally write WAV."
 );
 
 fn usage_error(message: &str) -> ExitCode {
@@ -254,7 +254,7 @@ fn main() -> ExitCode {
                 encode_alternative(command, &plain, "mp4", options, json),
             );
         }
-        let tagged = matches!(ext, Some("mp3" | "flac" | "ogg"));
+        let tagged = matches!(ext, Some("mp3" | "flac" | "ogg" | "opus"));
         for (flag, _) in &audio_options {
             let option_ext = audio_file::option_extension(flag);
             let (needed, reason) = match option_ext {
@@ -285,7 +285,7 @@ fn main() -> ExitCode {
                 None if !tagged => (
                     "mp3",
                     format!(
-                        "{flag} requires .mp3, .flac or .ogg output (MP4 tag writing is unavailable)"
+                        "{flag} requires .mp3, .flac, .ogg or .opus output (MP4 tag writing is unavailable)"
                     ),
                 ),
                 _ => continue,

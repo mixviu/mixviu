@@ -397,6 +397,7 @@ end
     runtime.event("test.ready".into(), json!({})).unwrap();
     let model = complete(&runtime, &rx).model.unwrap();
     assert_eq!(model["native_table"]["initial"]["rows"][0]["strong"], true);
+    let compact_model = model.clone();
     let mut view = viu::gold_frame::mount(&bundle.scene, model).unwrap();
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
@@ -415,6 +416,78 @@ end
         )
         .drop_without_applying_deltas();
     }
+    // The lines between the panes stop where the panes do, above the status line.
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1040.0, 680.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            view.show(ui);
+        },
+    );
+    let status = view.geometry["gold-status-text"].top();
+    let lines = output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { points, .. }
+                if points[0].x == points[1].x && (points[1].y - points[0].y).abs() > 300.0 =>
+            {
+                Some((
+                    points[0].x,
+                    points[0].y.max(points[1].y).min(clipped.clip_rect.bottom()),
+                ))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    output.drop_without_applying_deltas();
+    assert!(
+        lines.len() >= 2 && lines.iter().any(|(x, _)| *x < 300.0),
+        "the line beside the sidebar is missing: {lines:?}"
+    );
+    assert!(
+        lines.iter().all(|(_, end)| *end <= status + 1.0),
+        "the status line starts at {status}, lines end at {lines:?}"
+    );
+    // The gap below each pane's panel does not make the pane taller.
+    let panes = view.geometry["workspace"].bottom();
+    assert!(
+        panes <= status + 1.0,
+        "the panes end at {panes}, the status line starts at {status}"
+    );
+    // Nor in the compact layout, which shows one pane at a time.
+    let mut compact = viu::gold_frame::mount(&bundle.scene, compact_model).unwrap();
+    for _ in 0..3 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 680.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                compact.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    assert!(
+        !compact.geometry.contains_key("places-pane"),
+        "not compact: {:?}",
+        compact.geometry
+    );
+    let panes = compact.geometry["workspace"].bottom();
+    let status = compact.geometry["gold-status-text"].top();
+    assert!(
+        panes <= status + 1.0,
+        "the compact pane ends at {panes}, the status line starts at {status}"
+    );
     assert!(view.geometry["places-pane"].width() > 150.0);
     assert!(view.geometry["message-list"].width() > 400.0);
     assert!(view.geometry["reader-pane"].width() > 300.0);

@@ -312,7 +312,7 @@ fn publish_ced($s)
   $model.shortcuts=[];$model.on_shortcut="ced.key"
   $preview=if $has and $t.language=="markdown" then $s.previews[$t.document] ?? "source" else "source" end
   $model.preview_mode=$preview
-  $model.preview={id:"preview",kind:"markdown",label:"Markdown preview",initial:"",properties:$editor.properties}
+  $model.preview={id:"preview",kind:"markdown",label:"Markdown preview",initial:"",properties:merge($editor.properties,{preview_mode:$preview})}
   $model.values.preview=if $has then {document:$t.document} else "" end
   for $action in $ced_actions.action_rows($s)
     if not contains(["edit.cut","edit.copy","edit.paste"],$action.id) or len($s.keys[$action.id] ?? [])>0 then
