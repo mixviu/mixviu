@@ -54,6 +54,7 @@ fn panel_progress($s)
 end
 
 on timer.tick
+  if len(keys($event.headers)) != 0 then return end
   if $event.args.tag == "scene-rescan" and $state.rescan_timer != nil and $event.args.id == $state.rescan_timer then
     $state.rescan_timer = nil
     -- Overflow means that paths may be missing. Read the library and all
@@ -595,6 +596,7 @@ on scenes.open desc "Request mutually exclusive popup {name}; completion via sce
 end
 
 on scenes.close desc "Release popup and restore saved panel mode {name}"
+  settle_rescan()
   $state = $loader.request($state, "close", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
