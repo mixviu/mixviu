@@ -287,7 +287,11 @@ impl WindowOwner {
             ("", Some(row)) if row.is_null() || row.is_object() => self.set_row(id, row),
             ("", _) => self.read_row(id, get).await,
             ("pid" | "wayland_surface_id", _) => {
-                let ours = if leaf == "pid" { self.pid } else { self.surface };
+                let ours = if leaf == "pid" {
+                    self.pid
+                } else {
+                    self.surface
+                };
                 match new {
                     Some(value) if value.is_null() || value.is_u64() => {
                         if value.as_u64() != Some(ours) {
@@ -862,7 +866,11 @@ mod tests {
         }
         assert_eq!(ends(&mut run).await, None, "one short of a dense run");
         run.record();
-        assert_eq!(ends(&mut run).await, None, "the quiet second started a new run");
+        assert_eq!(
+            ends(&mut run).await,
+            None,
+            "the quiet second started a new run"
+        );
         for _ in 0..Run::DENSE {
             run.record();
             tokio::time::advance(Duration::from_millis(100)).await;
