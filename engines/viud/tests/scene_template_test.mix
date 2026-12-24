@@ -182,14 +182,15 @@ try
   write_file($cal_probe, '$ctx = {}
 $real = require("' .. $root .. '/share/scenes/lib/runtime.mix")
 $seen = {reads: 0, asks: 0, draws: 0}
+$answers = {changed: true, ok: true}
 $state = {ready: true, clock: {changed: false}}
 fn read_clock()
   $seen.reads = $seen.reads + 1
-  return {changed: true}
+  return {changed: $answers.changed}
 end
 fn ask()
   $seen.asks = $seen.asks + 1
-  return {ok: true}
+  return {ok: $answers.ok}
 end
 fn sync_marker() end
 fn refresh()
@@ -208,9 +209,15 @@ expect("activity", {}, $activity, {reads: 0, asks: 0, draws: 0})
 expect("gap in the header", {gap: "true"}, $activity, {reads: 1, asks: 0, draws: 1})
 expect("gap in the body", {}, merge($activity, {gap: true}), {reads: 1, asks: 0, draws: 1})
 expect("settingsd", {}, {path: "services.registered", old: [], new: ["settingsd"]}, {reads: 1, asks: 0, draws: 1})
+$answers.changed = false
+expect("gap with the same setting", {gap: "true"}, $activity, {reads: 1, asks: 0, draws: 0})
 $state.ready = false
+$answers.ok = false
+expect("gap while the host is away", {gap: "true"}, $activity, {reads: 1, asks: 1, draws: 0})
+$answers.ok = true
 expect("activity before the handshake", {}, $activity, {reads: 0, asks: 0, draws: 0})
 expect("gap before the handshake", {gap: "true"}, $activity, {reads: 1, asks: 1, draws: 1})
+expect("gap after the handshake", {gap: "true"}, $activity, {reads: 1, asks: 0, draws: 0})
 print("PASS calendar event gap")
 ')
   print(run_argv_must([$test_bins.binary("mix"), $cal_probe], {timeout: 4}))
