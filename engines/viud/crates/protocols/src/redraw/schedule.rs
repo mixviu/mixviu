@@ -440,6 +440,21 @@ mod tests {
     use smithay::reexports::calloop::EventLoop;
     use std::time::Duration;
     #[test]
+    fn pacing_watchdog_presents_the_invalidated_revision() {
+        let mut s = Schedule::new();
+        s.rendering("a");
+        let sampled = s.coverage_revision();
+        s.invalidate_coverage();
+        let withheld = s.coverage_revision();
+        assert_ne!(withheld, sampled);
+        assert!(!s.needs("a"));
+        s.force_for(RedrawReason::Watchdog);
+        assert!(s.needs("a"));
+        s.rendering("a");
+        assert_eq!(s.coverage_revision(), withheld);
+    }
+
+    #[test]
     fn recording_does_not_observe_its_own_kms_flips_as_content() {
         let mut schedule = Schedule::new();
         schedule.register("kms");

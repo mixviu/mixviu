@@ -282,9 +282,9 @@ mod tests {
         Rectangle::new((x, y).into(), (w, h).into())
     }
 
-    fn window_coverage(transform: Transform, factor: f64, mode: (i32, i32)) {
-        let output = Output::new(
-            "test".into(),
+    fn test_output(name: &str) -> Output {
+        Output::new(
+            name.into(),
             PhysicalProperties {
                 size: (600, 340).into(),
                 subpixel: Subpixel::Unknown,
@@ -292,7 +292,41 @@ mod tests {
                 model: "Panel".into(),
                 serial_number: String::new(),
             },
+        )
+    }
+
+    #[test]
+    fn duplicate_off_outputs_cannot_hide_an_output_returning() {
+        let a = test_output("a");
+        let b = test_output("b");
+        native_outputs_off([a.clone(), b.clone()].into_iter());
+        native_outputs_off([a.clone(), a].into_iter());
+        BACKGROUNDS.with_borrow(|state| assert!(!state.output_off.contains(&b)));
+    }
+
+    #[test]
+    fn silent_setup_on_b_does_not_extend_a_deferred_cover_on_a() {
+        use protocols::redraw::schedule::{RedrawReason, Schedule};
+        let mut s = Schedule::new();
+        s.rendering("a");
+        s.rendering("b");
+        let old = s.coverage_revision();
+        s.request_for(RedrawReason::Commit);
+        assert_eq!(current_reason(Reason::Covered, old, s.coverage_revision()), None);
+        s.rendering("a");
+        let sampled = s.coverage_revision();
+        s.rendering("b");
+        s.request_pipe_silent("b", RedrawReason::Output);
+        assert!(!s.needs("a"));
+        assert!(s.needs("b"));
+        assert_eq!(
+            current_reason(Reason::Covered, sampled, s.coverage_revision()),
+            Some(Reason::Covered)
         );
+    }
+
+    fn window_coverage(transform: Transform, factor: f64, mode: (i32, i32)) {
+        let output = test_output("test");
         output.change_current_state(
             Some(Mode {
                 size: mode.into(),
@@ -322,6 +356,10 @@ mod tests {
             )
             .unwrap();
             let higher = [SceneElement::Canvas(Canvas::Window(window))];
+            if factor != 1.0 && offset == 0 {
+                let unscaled = opaque_pixels(&higher, Scale::from(1.0), bounds);
+                assert!(!fully_covered([wallpaper], &unscaled));
+            }
             let opaque = opaque_pixels(&higher, scale, bounds);
             let covered = fully_covered([wallpaper], &opaque);
             LayerVisibility::new(output_reason(
