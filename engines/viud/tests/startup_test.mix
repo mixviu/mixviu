@@ -41,15 +41,21 @@ try
   if not kill($pids[2],15) then raise("STARTUP_TEST","cannot stop settingsd") end
   for $i=1 to 200 if not port_exists("settingsd") then break end;sleep(0.005) end
   if port_exists("settingsd") then raise("STARTUP_TEST","settingsd did not stop") end
-  if publish("world.noded",json_encode({services:{registered:["apps","comp","settingsd"]}}),{retain:true,command:"noded"})!=0 then raise("STARTUP_TEST","cannot publish the stale service list") end
+  $stale=json_encode({services:{registered:["apps","comp","settingsd"]}})
+  if publish("world.noded",$stale,{retain:true,command:"noded"})!=0 then raise("STARTUP_TEST","cannot publish the stale service list") end
   $run=spawn($argv,{env:merge($client,{XDG_RUNTIME_DIR:$again}),stdout:{file:$tmp.."/restart.log"},stderr:"stdout"})
   push($pids,$run)
   for $i=1 to 200 if port_exists("apps-startup") or not process_alive($run) then break end;sleep(0.005) end
-  -- Time to read the stale list. A script that trusts it gives up here.
-  sleep(0.3)
+  if not port_exists("apps-startup") then raise("STARTUP_TEST","the restarted run did not register: "..read_file($tmp.."/restart.log")) end
+  -- noded may have put the true list back meanwhile, so send the stale one to
+  -- the running script as well. A script that trusts it gives up here.
+  for $i=1 to 3
+    publish("world.noded",$stale,{retain:true,command:"noded"})
+    sleep(0.1)
+  end
   if not process_alive($run) or read_file($tmp.."/calls")!="" then raise("STARTUP_TEST","a stale service list must launch nothing and not end the run: "..read_file($tmp.."/restart.log")) end
   $pids[2]=spawn($settings,{env:$client,stdout:{file:$tmp.."/settingsd-2.log"},stderr:"stdout"})
-  for $i=1 to 250 if not process_alive($run) then break end;sleep(0.01) end
+  for $i=1 to 350 if not process_alive($run) then break end;sleep(0.01) end
   $calls=filter(split(read_file($tmp.."/calls"),"\n"),fn($s)=$s!="")
   if process_alive($run) or len($calls)!=3 or not is_file($again.."/apps-startup.done") then raise("STARTUP_TEST","a restart must wait for the new settingsd: "..read_file($tmp.."/restart.log")) end
   print("PASS startup one-shot: failed read leaves the batch, ordered placement, running skip, one snapshot, exits, no replay, waits out a stale service list")
