@@ -90,7 +90,8 @@ $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], t
   tray_dirty: false, tray_retrying: false, tray_delay: 0.25,
   notes_dirty: false, notes_retrying: false, notes_delay: 0.25, windows_dirty: true,
   windows_watch_dirty: true, windows_retrying: false, windows_delay: 0.25,
-  comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0, comp_seq: nil}
+  comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0, comp_seq: nil,
+  comp_run: 0, comp_at: 0, comp_confirming: false}
 $first = read_settings()
 $state.tasks_scope = $first.scope ?? "all"
 if $first.scope == nil then eprint("panel: " .. $SETTINGS .. ": " .. $first.why .. "; using \"all\"") end
@@ -207,8 +208,9 @@ end
 -- ── service state (a start, a gap or a click reads; compositor changes
 -- are applied as they come, and the other events are hints to read) ──────
 -- Changes lost while the lists were on their way are in neither the lists nor
--- the log. The lists still serve this caller (the compositor refuses a stale
--- window itself), but the windows stay marked and the next redraw reads again.
+-- the log. The lists still serve this caller (the compositor refuses a window
+-- whose generation has changed), but the windows stay marked and the next
+-- redraw reads again.
 fn fetch_windows()
   $state.windows_dirty = true
   $lost = $state.comp_lost
@@ -241,8 +243,11 @@ fn read_windows()
     $state.windows_watch_dirty = false
   end
   -- A change can arrive while the lists are on their way and be newer than
-  -- they are. Those changes are logged and applied again on top; one that is
-  -- older than the lists is put right by its own later record.
+  -- they are. Those changes are logged and applied again on top. One that is
+  -- older than the lists can show for a moment, until the later records of the
+  -- same value are applied too; if one of those was lost, the lists are read
+  -- again. A record for an unknown window needs no mark here: the record that
+  -- opened it was lost, so comp_lost has already kept the windows marked.
   $from = len($state.comp_log)
   $state.comp_reads = $state.comp_reads + 1
   try
@@ -284,6 +289,47 @@ fn comp_change($a)
   if $did.draw then show_comp() end
   if $did.read then $state.windows_dirty = true end
   return $did.draw or $did.read
+end
+
+-- A dense run of records can end with one that noded dropped, and nothing says
+-- so (see comp_hole). That needs a full queue, so list once when the run has
+-- been quiet for a second. This goes when noded marks a dropped record.
+$COMP_DENSE = 32
+$COMP_QUIET = 1
+fn comp_seen()
+  $now = monotonic()
+  $state.comp_run = $now - $state.comp_at < $COMP_QUIET ? $state.comp_run + 1 : 1
+  $state.comp_at = $now
+  if $state.comp_run < $COMP_DENSE or $state.comp_confirming then return end
+  $state.comp_confirming = true
+  start_confirm()
+end
+
+fn confirm_windows()
+  try
+    while monotonic() - $state.comp_at < $COMP_QUIET
+      sleep(max(0.01, $COMP_QUIET - (monotonic() - $state.comp_at)))
+    end
+  finally
+    $state.comp_confirming = false
+    $state.comp_run = 0
+  end
+  fetch_windows()
+  schedule()
+end
+
+on windows.confirm async
+  if len(keys($event.headers)) != 0 then return end
+  confirm_windows()
+end
+
+fn start_confirm()
+  try
+    task_start("windows.confirm", "{}")
+  catch $message
+    $state.comp_confirming = false
+    eprint("panel: confirming read not scheduled: " .. to_string($message))
+  end
 end
 
 on windows.retry async
@@ -1036,7 +1082,8 @@ end
 -- noded numbers a topic before it delivers, and drops a record for a client
 -- that is too far behind. Nothing says so: the next number is just too high.
 -- The first number, or a lower one from a new broker, cannot tell what was
--- dropped before it, so anything but the next number counts as a hole.
+-- dropped before it, so anything but the next number counts as a hole. A
+-- dropped record with none after it shows no hole; comp_seen covers that.
 fn comp_hole($event)
   $seq = to_number($event.headers.topic_seq)
   if $seq == nil then return false end
@@ -1058,6 +1105,7 @@ on props.changed
     return
   end
   $hole = $event.headers.topic == $COMP .. ".props.changed" and comp_hole($event)
+  if $event.headers.topic == $COMP .. ".props.changed" then comp_seen() end
   if gap($event) then
     if $event.headers.topic == $COMP .. ".props.changed" then comp_lost() end
     resync()
@@ -1073,13 +1121,25 @@ on props.changed
 end
 
 -- comp.workspace.changed: count, current or a name moved. The same change
--- comes as comp.props.changed records, which the panel applies, so only a
--- gap needs work here.
+-- comes as comp.props.changed records, which the panel applies. This event
+-- comes on another topic, so it also shows up when those were dropped: read
+-- the workspaces, never the windows. The values go in as records, so that a
+-- list on its way cannot put older ones back.
 on workspace.changed
   if gap($event) then
     comp_lost()
     resync()
+    return
   end
+  $ws = read_workspaces()
+  if $ws == nil then
+    comp_lost()
+  else
+    for each $key in ["count", "current", "list"]
+      if has_key($ws, $key) then comp_change({path: "workspaces." .. $key, new: $ws[$key]}) end
+    end
+  end
+  schedule()
 end
 
 on tray.item.added

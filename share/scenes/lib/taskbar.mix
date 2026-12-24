@@ -28,7 +28,7 @@ $DRAWN = ["id", "generation", "band", "title", "app_id", "focused", "minimized",
 
 -- Applies one comp.props.changed record. A new window arrives as its whole
 -- row, a closed one as nil, and anything else as one leaf with its new value,
--- so applying a record again does no harm. Returns {state, draw, read}: draw
+-- so applying the same records again, in order, ends in the same state. Returns {state, draw, read}: draw
 -- when the panel shows it, read when only a fresh list can tell.
 fn comp_changed($state, $path, $new)
   if type($path) != "string" then return {state: $state, draw: false, read: true} end

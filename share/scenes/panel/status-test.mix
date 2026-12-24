@@ -97,10 +97,12 @@ print("PASS tray status glyphs, symbolic theme fallback, app task and tray outli
   -- The shipped handlers against a recorded compositor: ordinary changes are
   -- applied to a local copy, and only a start or a gap lists again.
   $fold = "$t = require(" .. json_encode($dir .. "/../lib/taskbar.mix") .. ")\n" .. read_file($dir .. "/tests/lib/comp-fold.mix") ..
-    "\nfn fetch_windows()" .. before(after($source, "fn fetch_windows()"), "\non windows.retry async") ..
+    "\nfn fetch_windows()" .. before(after($source, "fn fetch_windows()"), "\non windows.confirm async") ..
     "\nfn read_workspaces()" .. before(after($source, "fn read_workspaces()"), "\nfn fetch_tray()") ..
     "\nfn gap(\$event)" .. before(after($source, "fn gap(\$event)"), "\n-- Compositor (windows") ..
-    "\nfn ui_props(\$event)\n" .. before(after($source, "\non props.changed\n"), "\nend\n") .. "\nend\nfold_cases(fn(\$e) = ui_props(\$e), fn() = fetch_windows(), fn() = read_windows())\n"
+    "\nfn ui_props(\$event)\n" .. before(after($source, "\non props.changed\n"), "\nend\n") .. "\nend" ..
+    "\nfn ui_workspace(\$event)\n" .. before(after($source, "\non workspace.changed\n"), "\nend\n") ..
+    "\nend\nfold_cases(fn(\$e) = ui_props(\$e), fn() = fetch_windows(), fn() = read_windows(), fn() = confirm_windows(), fn(\$e) = ui_workspace(\$e))\n"
   write_file($tmp .. "/fold.mix", $fold)
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/fold.mix"], {timeout:4})
   print($out.stdout .. $out.stderr)
