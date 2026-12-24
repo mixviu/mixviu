@@ -5349,6 +5349,7 @@ dependencies = [
  "maildoc",
  "media-av1",
  "media-vfl",
+ "media-webm",
  "mimedb",
  "model",
  "motion",

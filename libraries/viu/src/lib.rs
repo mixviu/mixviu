@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Lab client scene runtime. The evaluator is created and retained on its worker.
+// Checking Send + Sync through retained views now reaches wgpu's device graph.
+#![recursion_limit = "256"]
+
 /// Register this engine's existing build stamp before any startup mode reads settings.
 pub fn register_build_snapshot() {
     let _ = buildinfo::build_info!();
@@ -62,6 +65,7 @@ pub mod raster_fit;
 mod registry_tests;
 mod sse;
 pub mod svg_image;
+mod video;
 
 pub mod lengths;
 pub(crate) mod model_patch;
