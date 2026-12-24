@@ -445,6 +445,60 @@ end
   check($done, "registration re-arms exhausted work within one second")
   print("PASS scenes boot/reload upgrade: late host, edited copy, validation refusal, bounded exhaustion; seconds=" .. to_string(monotonic() - $started) .. " load_workers=" .. to_string(len($load_children)) .. " load=" .. trim(read_file("/proc/loadavg")))
   named_upgrade()
+
+  -- Run the real dispatch chain, including the async-to-writer handoff.
+  -- Only the fault site and the barrier before the writer are substituted.
+  $failures = []
+  for $case in ["refusal", "commit", "reload"]
+    stop($children.loader)
+    $root = $tmp .. "/" .. $case
+    $vars.SCENES_DIR = $root
+    mkdir($root .. "/probe")
+    mkdir($tmp .. "/templates/probe")
+    for $dir in [$root .. "/probe", $tmp .. "/templates/probe"]
+      write_file($dir .. "/scene.mix", fixture_source("probe", "original"))
+      write_file($dir .. "/behaviour.mix", "on fixture.probe\n  reply(0, \"alive\")\nend\n")
+    end
+    write_file($tmp .. "/templates/probe/template.conf.mix", "{title:'Probe'}\n")
+    write_file($root .. "/state.conf.mix", data_encode({schema_version:1, enabled:["probe"], origins:{probe:"probe"}, recovery:{}}, true))
+    $fixture = replace(read_file($loader_script), 'require("lib/', 'require("' .. dirname($loader_script) .. '/lib/')
+    $fixture = replace($fixture, "on fs.changed\n", "on fs.changed\n  return\n")
+    $fixture = replace($fixture, 'subscribe("noded.props.changed")', "")
+    if $case == "refusal" then
+      $fixture = replace($fixture, 'task_start("scenes.upgrade.retry",', 'write_file($ROOT .. "/entered", "")
+    task_start("fixture.missing",')
+    elif $case == "commit" then
+      -- lifecycle.commit is native-only. Dispatch its body as the local
+      -- task completion so the failed pass runs with a live boot plan.
+      $fixture = replace($fixture, "on scenes.upgrade.retry\n", "on fixture.unused\n")
+      $fixture = replace($fixture, "on lifecycle.commit\n", "on scenes.upgrade.retry\n")
+      $fixture = replace($fixture, "    $state = schedule_upgrade($loader.upgrade($state))", '    write_file($ROOT .. "/entered", "")
+    raise("FIXTURE", "commit upgrade failed")')
+    else
+      $fixture = replace($fixture, "  sleep($event.args.delay)", '  write_file($ROOT .. "/entered", "")
+  while not is_file($ROOT .. "/release") sleep(0.01) end')
+      $fixture = replace($fixture, "on scenes.upgrade.retry\n", 'on scenes.upgrade.retry
+  write_file($ROOT .. "/completed", "")
+')
+    end
+    write_file($tmp .. "/task.mix", $fixture)
+    $children.loader = start("scenes", $tmp .. "/task.mix")
+    wait_file($root .. "/entered")
+    $row = rows().probe
+    $ok = true
+    if $case == "reload" then
+      $reply_reload = call("scenes", "scenes.reload", {name:"probe"})
+      $now = rows().probe
+      $ok = $row.boot_held == true and $reply_reload.rc == 0 and $now.generation > $row.generation and $now.boot_held == false
+      write_file($root .. "/release", "")
+      wait_file($root .. "/completed")
+      $row = rows().probe
+      $ok = $ok and $now.generation == $row.generation
+    end
+    print("boot task " .. $case .. " " .. json_encode($row))
+    if not $ok or $row.boot_held != false or ($row.generation ?? 0) != 1 then push($failures, $case) end
+  end
+  check(len($failures) == 0, "boot task failures: " .. json_encode($failures))
 catch $message, $error
   $failure.active = true
   -- Snapshot the original before diagnostics. The runtime supplies a record;
