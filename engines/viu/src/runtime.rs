@@ -32,6 +32,7 @@ use toolkit::layer::{
 
 type Shared = Arc<Mutex<State>>;
 type Key = (String, String);
+type EngagedCorners = BTreeMap<String, (String, String)>;
 const TOPBAR_SCENE: &str = "topbar";
 fn supports_window_previews(info: &Value) -> bool {
     info["capture_window_max"]["width"]
@@ -227,7 +228,7 @@ struct State {
     corner_events: u64,
     corner_phases: Vec<String>,
     // Each seat has one corner detector. Keep its output name and corner.
-    engaged_corners: BTreeMap<String, (String, String)>,
+    engaged_corners: EngagedCorners,
     outputs: Value,
     publish: Vec<String>,
     hover: Value,
@@ -356,9 +357,18 @@ impl State {
         }
     }
 
-    fn clear_corners(&mut self) {
-        if !self.engaged_corners.is_empty() {
-            self.engaged_corners.clear();
+    fn update_corners(&mut self, update: impl FnOnce(&mut EngagedCorners)) {
+        // One seat can move between outputs, or join another on the same one.
+        // Compare only the requested tips whose visibility depends on a corner.
+        let hidden = |corners: &EngagedCorners| {
+            self.tips
+                .keys()
+                .filter(|output| corners.values().any(|(o, _)| o == *output))
+                .collect::<BTreeSet<_>>()
+        };
+        let before = hidden(&self.engaged_corners);
+        update(&mut self.engaged_corners);
+        if before != hidden(&self.engaged_corners) {
             self.wake();
         }
     }
@@ -378,16 +388,20 @@ impl State {
         if present || was_present {
             self.window_previews = false;
         }
-        // Unrelated registrations also include the compositor in both lists.
+        // A coalesced restart looks like an unrelated registration when the
+        // compositor stays in both lists. Clearing then would show a waiting
+        // tip under a live corner. Keep it hidden until a gap or membership change.
         if gap || present != was_present {
-            self.clear_corners();
+            self.update_corners(BTreeMap::clear);
         }
         present || gap
     }
 
     fn sync_outputs(&mut self, outputs: Value) {
-        self.outputs = outputs;
-        self.outputs_changed();
+        if self.outputs != outputs {
+            self.outputs = outputs;
+            self.outputs_changed();
+        }
     }
 
     fn outputs_changed(&mut self) {
@@ -2304,7 +2318,7 @@ async fn worker_connected(
         if let Some(live) = settings::native::live_generation(&client) {
             if generation != Some(live) {
                 // The connection watch can coalesce a disconnect and reconnect.
-                state.lock().unwrap().clear_corners();
+                state.lock().unwrap().update_corners(BTreeMap::clear);
                 pending_scene_deltas.clear();
                 scene_floor = None;
                 scenes_stale = true;
@@ -2592,11 +2606,11 @@ async fn worker_connected(
                             let name = command.topic().unwrap_or("");
                             let gap = body["gap"]==true || command.header("gap")==Some("true");
                             if name == format!("{comp}.props.changed") && gap {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
-                            if matches!(name.strip_prefix(&comp), Some(".corner.entered" | ".corner.left")) {
-                                if generation != Some(command.generation) {continue;}
-                                if gap {state.lock().unwrap().clear_corners();}
+                            if matches!(name.strip_prefix(&comp), Some(".corner.entered" | ".corner.left"))
+                                && generation != Some(command.generation) {
+                                continue;
                             }
-                            topic(&state,&comp,name,&body);
+                            topic(&state,&comp,name,&body,gap);
                     }
                     if let Some(next)=consumer.native_delivery(&command) {work=Some(next);}
                     continue;
@@ -2642,7 +2656,7 @@ fn update_scene_errors(state: &Shared, diagnostics: &crate::dev_loop::Diagnostic
     }
 }
 
-fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
+fn topic(state: &Shared, comp: &str, topic: &str, body: &Value, gap: bool) {
     let mut shared = state.lock().unwrap();
     if topic == format!("{comp}.chrome.action.hover") {
         shared.hover = body["hover"].clone();
@@ -2662,6 +2676,9 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
                 let Some(slot) = shared.outputs.pointer_mut(&pointer) else {
                     return;
                 };
+                if *slot == body["new"] {
+                    return;
+                }
                 *slot = body["new"].clone();
             } else {
                 if !shared.outputs.is_object() {
@@ -2669,7 +2686,11 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
                 }
                 let rows = shared.outputs.as_object_mut().unwrap();
                 if body["new"].is_null() {
-                    rows.remove(rest);
+                    if rows.remove(rest).is_none() {
+                        return;
+                    }
+                } else if rows.get(rest) == Some(&body["new"]) {
+                    return;
                 } else {
                     rows.insert(rest.into(), body["new"].clone());
                 }
@@ -2699,24 +2720,25 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
         .cloned();
     let entered = topic == format!("{comp}.corner.entered");
     if entered || topic == format!("{comp}.corner.left") {
-        let name = || shared.outputs[key]["name"].as_str().map(String::from);
-        let Some(output) = output.or_else(name) else {
-            return;
-        };
-        let (Some(seat @ ("human" | "agent")), Some(corner @ ("tl" | "tr" | "bl" | "br"))) =
-            (body["seat"].as_str(), body["corner"].as_str())
-        else {
-            return;
-        };
-        let engagement = (output, corner.to_owned());
-        if entered {
-            shared.engaged_corners.insert(seat.into(), engagement);
-        } else if shared.engaged_corners.get(seat) == Some(&engagement) {
-            shared.engaged_corners.remove(seat);
-        } else {
-            return;
-        }
-        shared.wake();
+        let output = output.or_else(|| shared.outputs[key]["name"].as_str().map(String::from));
+        shared.update_corners(|corners| {
+            // A gap can arrive alone or accompany a fresh event.
+            if gap {
+                corners.clear();
+            }
+            let Some(output) = output else { return };
+            let (Some(seat @ ("human" | "agent")), Some(corner @ ("tl" | "tr" | "bl" | "br"))) =
+                (body["seat"].as_str(), body["corner"].as_str())
+            else {
+                return;
+            };
+            let engagement = (output, corner.to_owned());
+            if entered {
+                corners.insert(seat.into(), engagement);
+            } else if corners.get(seat) == Some(&engagement) {
+                corners.remove(seat);
+            }
+        });
         return;
     }
     let Some(output) = output else {
