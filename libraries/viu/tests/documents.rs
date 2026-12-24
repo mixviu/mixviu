@@ -252,8 +252,9 @@ fn closing_find_under_a_dialog_gives_the_keyboard_back_after_it() {
     h.frame(&controls, "");
     let events = h.key(&controls, egui::Key::Escape);
     assert!(events.iter().any(|e| e.id == "find" && e.action == "close"));
-    h.frame(&[document("one")], "");
-    h.frame(&[document("one")], "");
+    for _ in 0..3 {
+        h.frame(&[document("one")], "");
+    }
     h.frame(&[document("one")], "back");
     assert_eq!(h.text("one"), "back");
 }

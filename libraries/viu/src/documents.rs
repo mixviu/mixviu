@@ -70,8 +70,9 @@ pub(crate) struct Focus {
     panes: Vec<FocusPane>,
     /// The control whose pane last had the keyboard.
     last: Option<egui::Id>,
-    /// A search bar was closed; the document has not had its turn yet.
-    search_closed: bool,
+    /// A search bar was closed: for this many more frames, a document may
+    /// take a keyboard that nothing has.
+    search_closed: u8,
     /// The keyboard is inside a search bar in this frame.
     in_search: bool,
     /// In the last frame it was in neither a document nor a search bar.
@@ -91,7 +92,9 @@ impl Focus {
     /// of the frame. Escape in a field outside the bar closes it too, and
     /// that field's keys are not for the document.
     pub(crate) fn note_search_closed(&mut self) {
-        self.search_closed = !self.elsewhere;
+        // A dialog that closes next can hand the keyboard to the field of the
+        // bar, which has gone by then. egui drops that after a frame or two.
+        self.search_closed = if self.elsewhere { 0 } else { 4 };
     }
 
     /// A search bar was drawn, with the keyboard inside it or not.
@@ -133,7 +136,8 @@ impl Focus {
         let mut shown = HashMap::new();
         let mut back = None;
         // Under a dialog the request waits until the dialog has gone.
-        if !dialog_open && std::mem::take(&mut self.search_closed) {
+        if !dialog_open && self.search_closed > 0 {
+            self.search_closed -= 1;
             let mut usable = self.panes.iter().filter(|p| p.response.enabled());
             back = usable
                 .clone()
@@ -171,6 +175,12 @@ impl Focus {
                 });
             }
             anywhere = ctx.memory(|m| m.focused().is_some());
+            if self.search_closed > 0 {
+                ctx.request_repaint();
+            }
+        }
+        if focused {
+            self.search_closed = 0;
         }
         self.previous = shown;
         // A dialog keeps the answer from before it opened.
