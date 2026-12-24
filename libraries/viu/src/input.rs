@@ -639,20 +639,24 @@ mod tests {
             (clicks, sent)
         };
         let press = |key| vec![key_event(key, true, egui::Modifiers::NONE)];
+        // Without a release, egui marks the next press as a repeat.
+        let release = |key| vec![key_event(key, false, egui::Modifiers::NONE)];
         for key in [egui::Key::Enter, egui::Key::Space] {
             pass(vec![], true, true);
             pass(vec![], false, true);
             let (clicks, sent) = pass(press(key), false, true);
             assert_eq!(clicks, 1);
             assert!(sent.is_empty(), "the opener used {key:?}: {sent:?}");
+            pass(release(key), false, true);
             let (clicks, sent) = pass(press(key), false, true);
             assert_eq!(clicks, 0);
             assert_eq!(sent.len(), 1, "the canvas leaves {key:?} to the app");
-            pass(vec![], true, true);
+            pass(release(key), true, true);
             pass(vec![], false, true);
             let (clicks, sent) = pass(press(key), false, false);
             assert_eq!(clicks, 0);
             assert_eq!(sent.len(), 1, "the opener has gone: {key:?}");
+            pass(release(key), false, true);
         }
     }
 
