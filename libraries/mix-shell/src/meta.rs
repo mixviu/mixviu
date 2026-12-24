@@ -45,6 +45,15 @@ fn mark_missed() {
     META_MISSED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Exit code of the script file `dispatch` just ran. A script is a command
+/// like any other, so the REPL puts its code in `$status`.
+static SCRIPT_STATUS: std::sync::Mutex<Option<i32>> = std::sync::Mutex::new(None);
+
+/// The last script's exit code, once; `None` if the command ran no script.
+pub fn take_script_status() -> Option<i32> {
+    SCRIPT_STATUS.lock().ok().and_then(|mut code| code.take())
+}
+
 // Mix language keywords — the complete reserved-word set, read from the
 // lexer itself (`mix::lexer::KEYWORDS`) so the discovery surface
 // can never drift from the grammar. `mix keywords`, `mix what` and
@@ -1022,6 +1031,12 @@ pub fn dispatch(args: &[&str], eval: &Evaluator, version: &str) -> Option<String
                 .arg(filename)
                 .args(&args[1..])
                 .status();
+            let code = status
+                .as_ref()
+                .map_or(127, |status| crate::exec::exit_code(*status));
+            if let Ok(mut last) = SCRIPT_STATUS.lock() {
+                *last = Some(code);
+            }
             match status {
                 Ok(status) if !status.success() => {
                     eprintln!("mix: script '{}' exited with {}", filename, status);

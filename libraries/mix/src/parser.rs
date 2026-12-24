@@ -438,11 +438,15 @@ impl Parser {
 
     fn expect_identifier(&mut self) -> MixResult<String> {
         let span = self.peek_span();
+        let pos = self.pos;
         let tok = self.advance().clone();
         match tok {
             Token::String(s) => Ok(s),
             _ => Err(MixError::ParseError {
-                msg: format!("expected identifier, got {:?}", tok),
+                msg: self.bus_segment_at(pos).map_or_else(
+                    || format!("expected identifier, got {tok:?}"),
+                    |word| format!("`{word}` is a reserved word; choose another name"),
+                ),
                 span,
             }),
         }
@@ -760,11 +764,18 @@ impl Parser {
                     | Token::Comma
             )
         {
+            let hint = if matches!(&self.tokens[start].token, Token::String(head) if head == "case")
+            {
+                "bash `case`? Write `select $x when \"a\" then print(\"one\") \
+                 otherwise print(\"other\") end`"
+            } else {
+                "shell-style arguments? \
+                 Call a Mix function with parentheses, as in `len(\"hello\")`, or run a program with \
+                 `run_argv([\"ls\", \"-l\"])`"
+            };
             return Err(MixError::ParseError {
                 msg: format!(
-                    "expected end of statement, got {:?} — shell-style arguments? \
-                    Call a Mix function with parentheses, as in `len(\"hello\")`, or run a program with \
-                    `run_argv([\"ls\", \"-l\"])` (see: mix man from-bash)",
+                    "expected end of statement, got {:?} — {hint} (see: mix man from-bash)",
                     self.peek()
                 ),
                 span: self.peek_span(),
@@ -2715,11 +2726,68 @@ impl Parser {
         self.parse_postfix(expr)
     }
 
+    /// Whether the `[` at character `open` was written like a bash test: the
+    /// inner bracket of `[[ … ]]`, a `[ -f ` with a one-letter operator, or a
+    /// `=` or `-eq` between two values. A list of lists has a `,` or a second
+    /// list between its closing brackets.
+    fn looks_like_bash_test(&self, open: usize) -> bool {
+        let at = |i: usize| self.source.get(i).copied().unwrap_or(' ');
+        let double = || {
+            let rest = self.source.get(open..).unwrap_or_default();
+            let close = rest.iter().position(|c| *c == ']');
+            open > 0 && at(open - 1) == '[' && close.is_some_and(|n| at(open + n + 1) == ']')
+        };
+        let option = || {
+            let rest = self.source.get(open + 1..).unwrap_or_default();
+            let word = rest
+                .iter()
+                .position(|c| !c.is_whitespace())
+                .unwrap_or(rest.len());
+            matches!(&rest[word..], ['-', op, ' ', ..] if op.is_alphabetic())
+        };
+        let compared = || {
+            let rest = self.source.get(open + 1..).unwrap_or_default();
+            let inside: String = rest
+                .iter()
+                .take_while(|c| !matches!(c, ']' | '\n'))
+                .collect();
+            // Every second piece between double quotes is code, not text.
+            inside.split('"').step_by(2).any(|code| {
+                code.split_whitespace().any(|word| {
+                    matches!(
+                        word,
+                        "=" | "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" | "-nt" | "-ot" | "-ef"
+                    )
+                })
+            })
+        };
+        at(open + 1).is_whitespace() && (option() || double() || compared())
+    }
+
     fn parse_list_literal(&mut self) -> MixResult<Expr> {
+        const BASH_TEST_HINT: &str = " — a bash test? In Mix `[ ]` makes a list. Write the \
+             condition without it, as in `if is_file(\"data.txt\") then` or \
+             `if $x == \"\" then` (see: mix man from-bash)";
+        let open = self.tokens[self.pos].offset;
         self.advance(); // skip [
         let mut items = Vec::new();
         if !self.check(&Token::RBracket) {
-            items.push(self.parse_expression()?);
+            // `$x -eq 1` fails inside the expression: `eq` is an operator.
+            let first = self.parse_expression().map_err(|e| match e {
+                MixError::ParseError { msg, span }
+                    if matches!(
+                        msg.as_str(),
+                        "unexpected token StrEq" | "unexpected token StrNe"
+                    ) && self.looks_like_bash_test(open) =>
+                {
+                    MixError::ParseError {
+                        msg: msg + BASH_TEST_HINT,
+                        span,
+                    }
+                }
+                e => e,
+            })?;
+            items.push(first);
             while self.match_token(&Token::Comma) {
                 if self.check(&Token::RBracket) {
                     break; // trailing comma
@@ -2727,7 +2795,12 @@ impl Parser {
                 items.push(self.parse_expression()?);
             }
         }
-        self.expect(&Token::RBracket)?;
+        let hint = if !self.check(&Token::RBracket) && self.looks_like_bash_test(open) {
+            BASH_TEST_HINT
+        } else {
+            ""
+        };
+        self.expect_with_hint(&Token::RBracket, hint)?;
         Ok(Expr::ListLiteral(items))
     }
 

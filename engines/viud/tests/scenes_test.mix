@@ -718,6 +718,29 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $s = $l.request($s, "remove", {name:"example"})
   check($s.rc == 0 and not is_dir($s.root .. "/example") and is_dir($s.response.recovery), "remove recovery")
   install_fixture($s.root, "overflow", false)
+  install_fixture($s.root, "alongside", false)
+  $state_path = $l.state_file($s)
+  $save = {path:$state_path,kind:"moved"}
+  $s = $l.filesystem($s, {overflow:false,changes:[$save,{path:$s.root .. "/alongside",kind:"created"}]})
+  check($s.scenes.overflow == nil and $s.scenes.alongside.installed, "state echo skips scan but retains the other change")
+  check($l.state_is_current($s), "the accepted state file is current")
+  $unread = $s
+  $unread.state_ok = false
+  check(not $l.state_is_current($unread), "an unread state is never current")
+  $aside = $state_path .. ".aside"
+  run_argv_must(["mv", $state_path, $aside])
+  check(not $l.state_is_current($s), "a missing state file scans")
+  run_argv_must(["ln", "-s", $aside, $state_path])
+  check(not $l.state_is_current($s), "a link to the same bytes scans")
+  run_argv_must(["rm", $state_path])
+  mkdir($state_path)
+  check(not $l.state_is_current($s), "a directory in its place scans")
+  run_argv_must(["rmdir", $state_path])
+  run_argv_must(["mv", $aside, $state_path])
+  $external = read_file($state_path) .. "\n"
+  write_file($state_path,$external)
+  $changed_state = $l.filesystem($s, {overflow:false,changes:[$save]})
+  check($changed_state.scenes.overflow.installed and $changed_state.state_digest == hash_sha256($external), "an external save still scans")
   $s = $l.filesystem($s, {overflow:true, changes:[]})
   check($s.scenes.overflow.installed and not $s.scenes.overflow.enabled, "overflow rescan discovers disabled scene")
   $s = $l.request($s, "enable", {name:"overflow"})
@@ -2156,6 +2179,58 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
     $host_state.upgrade_open = false
     check($s.rc != 0 and $s.response.error_code == "SCENES_EDITOR_OPEN" and tree_digest($s.root .. "/" .. $name) == $before and len(stages($s.root)) == 0, $route .. ": Ced guard refuses without replacing files")
   end
+  -- One directory read serves every row of an inventory, and only that one.
+  $s = se_fresh("review-index", $tpl)
+  $s = $l.request($s, "install", {template:"alpha"})
+  $s = $l.request($s, "install", {template:"alpha", name:"second"})
+  $dir = $s.root .. "/.recovery"
+  if not is_dir($dir) then mkdir($dir) end
+  $copy = fn($owner) = "review-" .. $owner .. "-" .. uuid() .. "-" .. uuid()
+  $names = [$copy("alpha"), $copy("alpha"), $copy("second"), "review-unowned"]
+  for $i = 0 to 3
+    mkdir($dir .. "/" .. $names[$i])
+    write_file($dir .. "/" .. $names[$i] .. "/f", repeat("x", $i + 1))
+  end
+  $gone = ".recovery/" .. $copy("alpha")
+  $s.desired.reviews = {alpha:[".recovery/" .. $names[0], $gone]}
+  $row = fn($inv, $name) = filter($inv.scenes, fn($r) = $r.name == $name)[0]
+  $inv = $l.inventory($s)
+  $alpha = $row($inv, "alpha")
+  check($alpha.review_usage.count == 2 and $alpha.review_usage.bytes == 3, "copies on disk and in state count once, a missing one not at all: " .. json_encode($alpha.review_usage))
+  check($alpha.stale and contains($alpha.upgrade.reason, $names[1]) and not contains($alpha.upgrade.reason, $gone), "the notice names the copies that exist")
+  check($row($inv, "second").review_usage.count == 1 and $row($inv, "second").review_usage.bytes == 3, "a copy belongs to its own scene")
+  check($inv.review_usage.count == 4 and $inv.review_usage.bytes == 10, "the total includes a copy without an owner")
+  $index = $l.review_index($s)
+  remove_dir($dir .. "/" .. $names[2])
+  check(len($l.live_review_paths($s, "second", $index)) == 0, "a copy removed after the index was read is dropped")
+  check(not $row($l.inventory($s), "second").stale, "the next inventory reads the directory again")
+  $extra = []
+  for $i = 1 to 6
+    push($extra, $dir .. "/" .. $copy("alpha"))
+    mkdir($extra[-1])
+  end
+  $alpha = $row($l.inventory($s), "alpha")
+  check($alpha.review_usage.count == 8 and $alpha.review_usage.blocked and $alpha.upgrade.error_code == "SCENES_REVIEW_LIMIT", "eight copies block the row: " .. json_encode($alpha.upgrade))
+  $refused = nil
+  try
+    $l.require_review_capacity($s, "alpha")
+  catch $message, $error
+    $refused = $error.code
+  end
+  check($refused == "SCENES_REVIEW_LIMIT", "admission refuses at the limit")
+  remove_dir($extra[0])
+  $l.require_review_capacity($s, "alpha")
+  rename($dir, $s.root .. "/.recovery-aside")
+  symlink($s.root .. "/.recovery-aside", $dir)
+  $inv = $l.inventory($s)
+  check($inv.review_usage.count == 0 and $row($inv, "alpha").review_usage.count == 0, "a linked recovery directory reports nothing")
+  remove($dir)
+  rename($s.root .. "/.recovery-aside", $dir)
+  $a = {review_usage:{count:1}, gone:1, same:[1]}
+  check(len(keys($l.field_changes($a, $a))) == 0, "equal rows have no changes")
+  $delta = $l.field_changes($a, {review_usage:{count:2}, same:[1]})
+  check(deep_eq(sort(keys($delta)), ["gone", "review_usage"]) and $delta.gone == nil and $delta.review_usage.count == 2, "a nested change and a removed field are reported")
+
   -- A state-write failure after moving a changed backup cannot hide it.
   $s = se_fresh("orphan-review", $tpl)
   $s = $l.request($s, "install", {template:"alpha"})

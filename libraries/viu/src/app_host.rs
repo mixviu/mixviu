@@ -167,6 +167,9 @@ struct Host {
     error: String,
     tick: Option<Duration>,
     next_tick: Instant,
+    /// The last tick answered `{"rest": true}` and no other event has finished
+    /// since.
+    tick_rests: bool,
     last_viewport: Option<[f32; 3]>,
     notice_command: Option<String>,
     saved: Option<crate::saved_state::Saved>,
@@ -1325,6 +1328,7 @@ impl Host {
             if !self.runtime.accepts(&done) {
                 continue;
             }
+            self.rest_or_resume(&done);
             if !done.stderr.is_empty() {
                 tracing::warn!(callback = done.sequence, message = %done.stderr, "Mix callback diagnostic");
             }
@@ -1873,11 +1877,18 @@ impl Host {
                                 .notify("viu.keymap.changed".into(), json!(keymap));
                         }
                         self.last_ui = common_ui;
-                        self.session_update =
-                            Some(crate::appearance::session_update(ctx, &snapshot));
-                        self.session_notice = Some(snapshot.clone());
                         self.session_dirty = false;
-                        self.session_appearance = Some(appearance);
+                        // A local choice can come before the first settings.
+                        // Its theme is applied, but there is no session to
+                        // tell the application about yet: the notices carry
+                        // the snapshot, never the model's own theme_values.
+                        let delivered = snapshot["state"]["values"].is_object();
+                        if delivered {
+                            self.session_update =
+                                Some(crate::appearance::session_update(ctx, &snapshot));
+                            self.session_notice = Some(snapshot.clone());
+                            self.session_appearance = Some(appearance);
+                        }
                         let mut window =
                             if snapshot["state"]["lost"] == true && self.retain_window_on_loss {
                                 self.session_window
@@ -1894,7 +1905,9 @@ impl Host {
                                 window[key] = self.model["theme_choice"][axis].clone();
                             }
                         }
-                        self.session_window = Some(window);
+                        if delivered {
+                            self.session_window = Some(window);
+                        }
                         if (refresh_key.is_none() || key_changed)
                             && !self.model["theme_choice"].is_object()
                             && self
@@ -1999,7 +2012,7 @@ impl Host {
                 Err(e) => (10, json!({"error":e})),
             });
         }
-        if let Some(tick) = self.tick {
+        if let Some(tick) = self.tick.filter(|_| !self.tick_rests) {
             if self.ready && Instant::now() >= self.next_tick && self.inflight.is_empty() {
                 self.dispatch("viu.tick".into(), json!({}), BTreeMap::new(), None);
                 self.next_tick = Instant::now() + tick;
@@ -2008,6 +2021,92 @@ impl Host {
             ctx.request_repaint_after(if wait.is_zero() { tick } else { wait });
         }
     }
+    /// A tick that answers `{"rest": true}` has nothing left to wait for, so
+    /// the ticks stop, and with them the redraws. Whatever finishes next (a
+    /// topic, a job, a timer, input) may have given the application work, so
+    /// they start again. Events queue behind a running tick: none is missed.
+    /// `next_tick` stays, so after a rest the first tick is due at once, and
+    /// ticks never come faster than their period.
+    fn rest_or_resume(&mut self, done: &crate::runtime::Completion) {
+        self.tick_rests = done.command == "viu.tick"
+            && done.error.is_none()
+            && done
+                .reply
+                .as_ref()
+                .is_some_and(|r| r.rc == 0 && r.body["rest"] == true);
+    }
+    /// When the next tick is due; `None` without ticks or while they rest.
+    fn tick_due(&self) -> Option<Instant> {
+        (self.tick.is_some() && !self.tick_rests).then_some(self.next_tick)
+    }
+    fn native_shortcuts(&mut self, ctx: &egui::Context, list_focused: bool) {
+        if toolkit::menu::is_open(ctx)
+            || toolkit::titlebar::window_menu_open(ctx, ctx.viewport_id())
+        {
+            return;
+        }
+        let (Some(bindings), Some(command)) = (
+            self.model["shortcuts"].as_array(),
+            self.model["on_shortcut"].as_str(),
+        ) else {
+            return;
+        };
+        let bindings = bindings.clone();
+        let command = command.to_owned();
+        let editor_focus = ctx
+            .data(|d| d.get_temp::<bool>(egui::Id::unique("viu-editor-focused")))
+            .unwrap_or(false);
+        let focused = ctx.data(|d| d.get_temp::<String>(egui::Id::unique("viu-focused-widget")));
+        let blocked = !editor_focus
+            && !list_focused
+            && (self.view.text_input_active() || ctx.memory(|m| m.focused().is_some()));
+        for binding in bindings {
+            if blocked
+                && !binding["text_scopes"].as_array().is_some_and(|scopes| {
+                    focused
+                        .as_deref()
+                        .is_some_and(|id| scopes.iter().any(|v| v == id))
+                })
+            {
+                continue;
+            }
+            if binding["enabled"] == false {
+                continue;
+            }
+            if let (Some(chord), Some(id)) = (
+                binding["chord"]
+                    .as_str()
+                    .and_then(toolkit::keymap::parse_chord),
+                binding["id"].as_str(),
+            ) {
+                use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, Tab};
+                let key = chord.logical_key;
+                let arrow = matches!(key, ArrowDown | ArrowLeft | ArrowRight | ArrowUp);
+                let pressed = ctx.input_mut(|input| {
+                    if arrow || matches!(key, Home | End | Tab) {
+                        // Preserve Shift+Tab traversal and Shift+navigation ranges.
+                        let before = input.events.len();
+                        input.events.retain(|event| {
+                            !matches!(event, egui::Event::Key {
+                                key: pressed, modifiers, pressed: true, ..
+                            } if *pressed == key && modifiers.matches_exact(chord.modifiers))
+                        });
+                        input.events.len() != before
+                    } else {
+                        input.consume_shortcut(&chord)
+                    }
+                });
+                if pressed {
+                    // Egui recorded a pending focus move before the frame began.
+                    if list_focused && (arrow || key == Tab) {
+                        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                    }
+                    self.dispatch(command.clone(), json!({"id":id}), BTreeMap::new(), None);
+                }
+            }
+        }
+    }
+
     fn frame(&mut self, ui: &mut egui::Ui) {
         // An app-owned modal may claim keys before native widgets consume them.
         // Keep normal editor/widget-first delivery when capture is disabled.
@@ -2096,12 +2195,19 @@ impl Host {
                 }
                 self.window_frame.content_edges(ui);
             }
+            error_line(ui, &self.error);
+            let error_shown = self.error.clone();
             let started = Instant::now();
             let mut input_headers = self.facilities.input_headers(ui.ctx());
             if self.input_reply.is_some() {
                 input_headers.insert("viu_input".into(), "bus".into());
             }
             self.dispatching_ui = true;
+            let list_focused =
+                self.native_drive && crate::tree_table::begin_shortcut_frame(ui.ctx());
+            if list_focused {
+                self.native_shortcuts(ui.ctx(), true);
+            }
             if !self.widget_requests.is_empty() {
                 self.view.request_widget_rectangles();
             }
@@ -2241,43 +2347,8 @@ impl Host {
                     }
                     ui.ctx().request_repaint();
                 }
-                if let Some(bindings) = self.model["shortcuts"]
-                    .as_array()
-                    .filter(|_| !toolkit::menu::is_open(ui.ctx()))
-                {
-                    let bindings = bindings.clone();
-                    for binding in bindings {
-                        let editor_focus = ui
-                            .ctx()
-                            .data(|d| d.get_temp::<bool>(egui::Id::unique("viu-editor-focused")))
-                            .unwrap_or(false);
-                        let focused = ui
-                            .ctx()
-                            .data(|d| d.get_temp::<String>(egui::Id::unique("viu-focused-widget")));
-                        let allowed = binding["text_scopes"].as_array().is_some_and(|a| {
-                            focused
-                                .as_deref()
-                                .is_some_and(|id| a.iter().any(|v| v == id))
-                        });
-                        if (self.view.text_input_active()
-                            || ui.ctx().memory(|m| m.focused().is_some()))
-                            && !editor_focus
-                            && !allowed
-                        {
-                            continue;
-                        }
-                        if binding["enabled"] == false {
-                            continue;
-                        }
-                        if let (Some(chord), Some(id), Some(command)) = (
-                            binding["chord"].as_str(),
-                            binding["id"].as_str(),
-                            self.model["on_shortcut"].as_str(),
-                        ) && crate::input::consume_chord(ui.ctx(), chord)
-                        {
-                            self.dispatch(command.into(), json!({"id":id}), BTreeMap::new(), None);
-                        }
-                    }
+                if !list_focused {
+                    self.native_shortcuts(ui.ctx(), false);
                 }
             } else {
                 if !toolkit::menu::is_open(ui.ctx()) {
@@ -2311,6 +2382,9 @@ impl Host {
                 }
             }
             self.dispatching_ui = false;
+            if self.error != error_shown {
+                ui.ctx().request_repaint();
+            }
             if let Some((scene, revision, geometry)) = self.view.take_scene_layout()
                 && !ui.ctx().will_discard()
             {
@@ -2363,7 +2437,7 @@ impl Host {
                     .store(true, std::sync::atomic::Ordering::Release);
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
-        } else if !self.error.is_empty() {
+        } else if !self.ready && !self.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.error);
         }
         if !self.design_validation.notice.is_empty() {
@@ -2413,6 +2487,39 @@ impl Host {
     }
 }
 
+/// The application's own error, on a line of its own at the foot of the window.
+///
+/// Called before the page, which is then laid out in the room that is left, so
+/// the line never lies over a status bar. At most three rows; the rest of a
+/// longer message shows on hover.
+fn error_line(ui: &mut egui::Ui, message: &str) {
+    if message.is_empty() {
+        // The panel below takes one automatic id. Take it here too, or the ids
+        // of the page's widgets would shift when an error comes or goes, and a
+        // field would lose the keyboard.
+        ui.skip_ahead_auto_ids(1);
+        return;
+    }
+    let margin = egui::Margin::symmetric(8, 6);
+    let mut job = egui::text::LayoutJob::simple(
+        message.into(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        ui.visuals().error_fg_color,
+        (ui.available_width() - margin.sum().x).max(0.0),
+    );
+    job.wrap.max_rows = 3;
+    let text = ui.painter().layout_job(job);
+    egui::Panel::bottom("viu-app-error")
+        .exact_size((text.size().y + margin.sum().y).ceil())
+        .show_separator_line(false)
+        .frame(
+            egui::Frame::new()
+                .inner_margin(margin)
+                .fill(crate::appearance::root_surface(ui.ctx(), ui.visuals())),
+        )
+        .show(ui, |ui| ui.label(text));
+}
+
 fn macro_answer(answer: macros::commands::Answer) -> (u8, Value) {
     match answer {
         Ok(body) => (0, body),
@@ -2456,6 +2563,7 @@ fn create_with_probe(
         #[cfg(feature = "test-support")]
         test_cpu_probe,
         None,
+        None,
     )
 }
 
@@ -2464,6 +2572,7 @@ fn create_with_theme(
     wake: crate::runtime::Wake,
     #[cfg(feature = "test-support")] test_cpu_probe: bool,
     file_theme: Option<toolkit::Theme>,
+    terminal_wake: Option<crate::runtime::Wake>,
 ) -> Host {
     let headless = bundle.manifest.surface == "headless" && bundle.startup.is_some();
     let service = bundle.manifest.service.clone();
@@ -2662,7 +2771,8 @@ fn create_with_theme(
     };
     let documents = crate::documents::Documents::default();
     let rasters = crate::raster::Rasters::default();
-    let terminals = crate::terminal::sessions::Sessions::with_native(wake.clone());
+    let terminal_wake = terminal_wake.unwrap_or_else(|| wake.clone());
+    let terminals = crate::terminal::sessions::Sessions::with_native(terminal_wake);
     let http_streams = crate::http_stream::Streams::new(wake.clone());
     let timers = crate::timers::Timers::default();
     let calls = crate::calls::Calls::default();
@@ -2863,6 +2973,7 @@ fn create_with_theme(
         error: String::new(),
         tick: bundle.manifest.tick_ms.map(Duration::from_millis),
         next_tick: Instant::now(),
+        tick_rests: false,
         last_viewport: None,
         notice_command: bundle.manifest.notice_command.clone(),
         saved,
@@ -3357,7 +3468,14 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
                     .insert(state.target_format);
             }
             let wake = owner_wake(cc.egui_ctx.clone());
-            let mut host = create(bundle, wake.clone());
+            let mut host = create_with_theme(
+                bundle,
+                wake.clone(),
+                #[cfg(feature = "test-support")]
+                false,
+                None,
+                Some(terminal_wake(cc.egui_ctx.clone())),
+            );
             host.clear_context = Some(cc.egui_ctx.clone());
             crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
                 .map_err(std::io::Error::other)?;
@@ -3489,7 +3607,7 @@ pub mod test_support {
             crate::appearance::install(&ctx);
             toolkit::drive::install(&ctx, bundle.manifest.app());
             Self {
-                host: create_with_theme(bundle, Arc::new(|| {}), true, theme),
+                host: create_with_theme(bundle, Arc::new(|| {}), true, theme, None),
                 ctx,
             }
         }
@@ -3618,6 +3736,14 @@ pub mod test_support {
             self.host.session_appearance = Some(snapshot["appearance"].clone());
             self.owner_event("viu.session", snapshot);
         }
+        /// The time before the first settings arrive, for as long as wanted.
+        pub fn withhold_session(&mut self) {
+            self.host.session.as_mut().unwrap().withhold();
+        }
+        /// Whether the application has been told about a session.
+        pub fn session_told(&self) -> bool {
+            self.host.session_appearance.is_some()
+        }
         pub fn dark_visuals(&self) -> bool {
             self.ctx.global_style().visuals.dark_mode
         }
@@ -3726,8 +3852,8 @@ fn run_headless(bundle: Bundle) -> eframe::Result {
             .min()
             .unwrap_or(Duration::MAX);
         let delay = host
-            .tick
-            .map(|_| host.next_tick.saturating_duration_since(Instant::now()))
+            .tick_due()
+            .map(|at| at.saturating_duration_since(Instant::now()))
             .unwrap_or(Duration::MAX)
             .min(repaint);
         output.drop_without_applying_deltas();
@@ -3783,9 +3909,8 @@ fn run_terminal_headless(bundle: Bundle) -> Result<(), String> {
             .deadline()
             .into_iter()
             .chain(
-                host.tick
-                    .filter(|_| host.ready && host.inflight.is_empty())
-                    .map(|_| host.next_tick),
+                host.tick_due()
+                    .filter(|_| host.ready && host.inflight.is_empty()),
             )
             .min();
         match deadline {
@@ -3802,6 +3927,12 @@ fn run_terminal_headless(bundle: Bundle) -> Result<(), String> {
 // queue asleep until unrelated root input arrives.
 fn owner_wake(ctx: egui::Context) -> crate::runtime::Wake {
     Arc::new(move || ctx.request_repaint_of(egui::ViewportId::ROOT))
+}
+
+// egui schedules a second settling pass for a zero delay. PTY pixels
+// are ready on the first pass. Keep model and input wakes independent.
+fn terminal_wake(ctx: egui::Context) -> crate::runtime::Wake {
+    Arc::new(move || ctx.request_repaint_after_for(Duration::from_nanos(1), egui::ViewportId::ROOT))
 }
 
 struct LayerHost {
@@ -4016,10 +4147,10 @@ fn contexts_wake(
 }
 
 /// The refusal before the first model. Once the behaviour has failed, say why:
-/// the caller cannot see the window or the journal.
-fn not_ready(error: &str) -> Value {
+/// the caller cannot see the window or the journal. Until then, say to wait.
+pub(crate) fn not_ready(error: &str) -> Value {
     if error.is_empty() {
-        json!({"error_code":"NOT_READY"})
+        json!({"error_code":"NOT_READY","message":"Still starting","hint":"Send the same command again in a moment"})
     } else {
         json!({"error_code":"NOT_READY","message":crate::runtime::brief(error)})
     }
@@ -4027,11 +4158,399 @@ fn not_ready(error: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    struct HostedApp {
+        host: super::Host,
+        ctx: egui::Context,
+        fixture: tempfile::TempDir,
+    }
+
+    impl HostedApp {
+        fn dopus() -> Self {
+            let fixture = tempfile::tempdir_in("/var/tmp").unwrap();
+            let left = fixture.path().join("left");
+            let right = fixture.path().join("right");
+            std::fs::create_dir(&left).unwrap();
+            std::fs::create_dir(&right).unwrap();
+            std::fs::create_dir(left.join("a")).unwrap();
+            for name in ["b", "c", "d"] {
+                std::fs::write(left.join(name), "").unwrap();
+            }
+            let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
+            let args = [
+                "--profile".into(),
+                fixture.path().to_str().unwrap().into(),
+                left.to_str().unwrap().into(),
+                right.to_str().unwrap().into(),
+            ];
+            Self::new(crate::launch::load(&app, &args).unwrap(), fixture)
+        }
+
+        fn new(mut bundle: super::Bundle, fixture: tempfile::TempDir) -> Self {
+            bundle.manifest.bus = false;
+            let host = super::create_with_theme(
+                bundle,
+                std::sync::Arc::new(|| {}),
+                #[cfg(feature = "test-support")]
+                false,
+                Some(toolkit::Theme::embedded()),
+                None,
+            );
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            let mut app = Self { host, ctx, fixture };
+            app.settle();
+            app.frame(vec![]);
+            app.frame(vec![]);
+            app
+        }
+
+        fn settle(&mut self) {
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                self.host.pump(&self.ctx);
+                assert!(self.host.error.is_empty(), "{}", self.host.error);
+                if self.host.ready && self.host.inflight.is_empty() {
+                    break;
+                }
+                assert!(std::time::Instant::now() < limit, "App did not settle");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> usize {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(980.0, 640.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut input);
+            self.ctx
+                .run_ui(input, |ui| self.host.frame(ui))
+                .drop_without_applying_deltas();
+            let dispatched = self.host.ui_inflight.len();
+            self.settle();
+            dispatched
+        }
+
+        fn click(&mut self, target: &str) {
+            let pos = self.host.view.geometry[target].center();
+            for pressed in [true, false] {
+                self.frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+
+        fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> usize {
+            [true, false]
+                .into_iter()
+                .map(|pressed| {
+                    self.frame(vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    }])
+                })
+                .sum()
+        }
+
+        fn assert_selection(&self, names: &[&str]) {
+            let paths: Vec<_> = self.host.model["values"]["left-tree"]["selected_keys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|key| key.as_str().unwrap().rsplit('/').next().unwrap())
+                .collect();
+            assert_eq!(paths, names);
+        }
+
+        fn assert_text_keys(&mut self, end: usize) {
+            use egui::{Key, Modifiers};
+            let field = self.ctx.memory(|m| m.focused()).unwrap();
+            for (key, modifiers, primary, secondary) in [
+                (Key::End, Modifiers::NONE, end, end),
+                (Key::ArrowLeft, Modifiers::NONE, end - 1, end - 1),
+                (Key::ArrowRight, Modifiers::NONE, end, end),
+                (Key::Home, Modifiers::NONE, 0, 0),
+                (Key::ArrowDown, Modifiers::COMMAND, end, end),
+                (Key::ArrowUp, Modifiers::COMMAND, 0, 0),
+                (Key::A, Modifiers::COMMAND, end, 0),
+            ] {
+                self.key(key, modifiers);
+                assert_eq!(self.ctx.memory(|m| m.focused()), Some(field), "{key:?}");
+                let cursor = egui::text_edit::TextEditState::load(&self.ctx, field)
+                    .unwrap()
+                    .cursor
+                    .char_range()
+                    .unwrap();
+                assert_eq!(
+                    (cursor.primary.index.0, cursor.secondary.index.0),
+                    (primary, secondary),
+                    "{key:?}"
+                );
+                self.assert_selection(&["b"]);
+            }
+        }
+    }
+
+    #[test]
+    fn dopus_arrow_down_selects_next_after_click() {
+        let mut app = HostedApp::dopus();
+        app.click("left-tree.row.0");
+        app.assert_selection(&["a"]);
+        let focused = app.ctx.memory(|m| m.focused()).unwrap();
+        app.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+        app.assert_selection(&["b"]);
+        assert_eq!(app.ctx.memory(|m| m.focused()), Some(focused));
+    }
+
+    #[test]
+    fn dopus_extends_and_selects_all_after_click() {
+        use egui::{Key, Modifiers};
+        let mut app = HostedApp::dopus();
+        app.click("left-tree.row.0");
+        app.key(Key::ArrowDown, Modifiers::SHIFT);
+        app.assert_selection(&["a", "b"]);
+        app.key(Key::ArrowDown, Modifiers::SHIFT);
+        app.assert_selection(&["a", "b", "c"]);
+        app.key(Key::ArrowUp, Modifiers::SHIFT);
+        app.assert_selection(&["a", "b"]);
+        app.key(Key::End, Modifiers::SHIFT);
+        app.assert_selection(&["a", "b", "c", "d"]);
+        app.key(Key::Home, Modifiers::SHIFT);
+        app.assert_selection(&["a"]);
+        let focused = app.host.model["values"]["left-tree"]["focused_key"].clone();
+        app.key(Key::A, Modifiers::COMMAND);
+        app.assert_selection(&["a", "b", "c", "d"]);
+        assert_eq!(
+            app.host.model["values"]["left-tree"]["focused_key"],
+            focused
+        );
+
+        app.click("right-tree.background");
+        assert_eq!(app.host.model["values"]["right-tree"]["active"], true);
+        app.key(Key::Tab, Modifiers::NONE);
+        assert_eq!(app.host.model["values"]["left-tree"]["active"], true);
+    }
+
+    #[test]
+    fn dopus_tab_switches_panes_and_shift_tab_moves_focus() {
+        use egui::{Key, Modifiers};
+        let mut app = HostedApp::dopus();
+        app.click("left-tree.row.0");
+        let row = app.ctx.memory(|m| m.focused()).unwrap();
+        assert_eq!(app.key(Key::Tab, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["values"]["right-tree"]["active"], true);
+        assert_eq!(app.ctx.memory(|m| m.focused()), Some(row));
+        assert_eq!(app.key(Key::Tab, Modifiers::SHIFT), 0);
+        assert_eq!(app.host.model["values"]["right-tree"]["active"], true);
+        let focused = app.ctx.memory(|m| m.focused()).unwrap();
+        assert_ne!(focused, row);
+    }
+
+    #[test]
+    fn an_app_error_takes_its_own_room_below_the_page() {
+        let mut app = HostedApp::dopus();
+        app.click("left-tree.row.0");
+        let focused = app.ctx.memory(|m| m.focused());
+        assert!(focused.is_some());
+        let before = app.host.view.geometry.clone();
+        // One pass, and where the text that starts with "broken" was painted.
+        let draw_in = |app: &mut HostedApp, size: egui::Vec2| {
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let input = egui::RawInput {
+                screen_rect: Some(window),
+                ..Default::default()
+            };
+            let output = app.ctx.run_ui(input, |ui| app.host.frame(ui));
+            let line = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text().starts_with("broken") => {
+                        Some((text.visual_bounding_rect(), text.galley.rows.len()))
+                    }
+                    _ => None,
+                });
+            output.drop_without_applying_deltas();
+            line
+        };
+        let draw = |app: &mut HostedApp| {
+            let line = draw_in(app, egui::vec2(980.0, 640.0));
+            assert_eq!(app.ctx.memory(|m| m.focused()), focused);
+            line
+        };
+        for (message, rows) in [
+            ("broken".to_owned(), 1),
+            ("broken promise ".repeat(80), 3),
+            ("broken\n".repeat(9), 3),
+        ] {
+            app.host.error = message;
+            draw(&mut app);
+            let (line, shown) = draw(&mut app).expect("the error is painted");
+            assert_eq!(shown, rows);
+            // The foot of the page moves up by a strip that holds the line,
+            // with no gap but the 6 px margin.
+            let page = app.host.view.geometry["root"];
+            assert_eq!(page.top(), before["root"].top());
+            let strip = 640.0 - (before["root"].bottom() - page.bottom());
+            assert!(strip <= line.top(), "{page:?} {line:?}");
+            assert!(line.top() - strip < 12.0, "{page:?} {line:?}");
+            assert!(line.bottom() <= 640.0 && line.right() <= 980.0, "{line:?}");
+            let row = "left-tree.row.0";
+            assert_eq!(app.host.view.geometry[row], before[row]);
+        }
+        app.host.error.clear();
+        draw(&mut app);
+        assert!(draw(&mut app).is_none());
+        assert_eq!(app.host.view.geometry["root"], before["root"]);
+        // A window with less room than the line needs does not panic.
+        app.host.error = "broken promise ".repeat(80);
+        for size in [egui::vec2(200.0, 60.0), egui::vec2(10.0, 10.0)] {
+            draw_in(&mut app, size);
+            draw_in(&mut app, size);
+        }
+    }
+
+    #[test]
+    fn dopus_places_focus_keeps_enter_and_delete_local() {
+        use egui::{Key, Modifiers};
+        let mut app = HostedApp::dopus();
+        app.click("left-tree.row.0");
+        let places = app.host.view.geometry["places"];
+        let places_focused = |ctx: &egui::Context| {
+            ctx.memory(|m| m.focused())
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|response| places.contains(response.rect.center()))
+        };
+        for _ in 0..24 {
+            if places_focused(&app.ctx) {
+                break;
+            }
+            app.key(Key::Tab, Modifiers::SHIFT);
+        }
+        assert!(places_focused(&app.ctx));
+        assert_eq!(app.key(Key::Delete, Modifiers::NONE), 0);
+        app.assert_selection(&["a"]);
+        assert_eq!(app.host.model["values"]["form"]["open"], false);
+        assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
+        let model = &app.host.model["values"];
+        let folder = &model["left-tree"]["key"];
+        assert_ne!(folder, app.fixture.path().join("left/a").to_str().unwrap());
+        let rows = model["places"]["rows"].as_array().unwrap();
+        assert!(rows.iter().any(|row| &row["path"] == folder));
+        app.assert_selection(&[]);
+    }
+
+    #[test]
+    fn dopus_enter_answers_delete_confirmation_after_click() {
+        use egui::{Key, Modifiers};
+        let mut app = HostedApp::dopus();
+        app.click("left-tree.row.0");
+        let folder = app.host.model["values"]["left-tree"]["key"].clone();
+        assert_eq!(app.key(Key::Delete, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["values"]["form"]["title"], "Confirm");
+        assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["values"]["form"]["open"], false);
+        assert_eq!(app.host.model["values"]["left-tree"]["key"], folder);
+        app.assert_selection(&["a"]);
+    }
+
+    #[test]
+    fn dopus_text_fields_keep_their_keys() {
+        use egui::{Key, Modifiers};
+        let mut app = HostedApp::dopus();
+        app.click("left-tree.row.1");
+        app.click("left-location");
+        let end = app.host.model["values"]["left-location"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count();
+        app.assert_text_keys(end);
+
+        app.click("left-tree.row.1");
+        app.key(Key::E, Modifiers::COMMAND);
+        app.frame(vec![]);
+        app.frame(vec![]);
+        assert_eq!(app.host.model["values"]["form"]["title"], "Rename");
+        app.assert_text_keys(1);
+    }
+
+    #[test]
+    fn dopus_enter_opens_a_row_once_with_or_without_a_click() {
+        use egui::{Key, Modifiers};
+        for click in [false, true] {
+            let mut app = HostedApp::dopus();
+            if click {
+                app.click("left-tree.row.0");
+            } else {
+                app.key(Key::Home, Modifiers::NONE);
+                assert_eq!(app.ctx.memory(|m| m.focused()), None);
+            }
+            app.assert_selection(&["a"]);
+            assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
+            assert_eq!(
+                app.host.model["values"]["left-tree"]["key"],
+                app.fixture.path().join("left/a").to_str().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn dopus_delete_and_unbound_f2_before_any_click() {
+        use egui::{Key, Modifiers};
+        let mut app = HostedApp::dopus();
+        app.key(Key::Home, Modifiers::NONE);
+        app.assert_selection(&["a"]);
+        assert_eq!(app.key(Key::F2, Modifiers::NONE), 0);
+        app.key(Key::Delete, Modifiers::NONE);
+        assert_eq!(app.host.model["values"]["form"]["title"], "Confirm");
+    }
+
+    #[test]
+    fn email_quit_shortcut_still_works_with_a_focused_row() {
+        use serde_json::json;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/email");
+        let bundle = crate::launch::load(&path, &["--fixture".into()]).unwrap();
+        let mut app = HostedApp::new(bundle, tempfile::tempdir_in("/var/tmp").unwrap());
+        app.host.dispatch(
+            "email.fixture".into(),
+            json!({"messages":[{"id":"sample","subject":"Sample message"}]}),
+            Default::default(),
+            None,
+        );
+        app.settle();
+        app.frame(vec![]);
+        app.frame(vec![]);
+        app.click("messages.row.0");
+        assert_eq!(app.host.model["table"]["initial"]["focused_key"], "sample");
+        let row_focus = app
+            .ctx
+            .memory(|m| m.focused())
+            .and_then(|id| app.ctx.read_response(id))
+            .unwrap();
+        assert_eq!(row_focus.rect, app.host.view.geometry["messages.row.0"]);
+        assert_eq!(app.key(egui::Key::Q, egui::Modifiers::COMMAND), 1);
+        assert_eq!(app.host.model["window_close"], true);
+    }
+
     #[test]
     fn not_ready_names_the_failure_once_there_is_one() {
         assert_eq!(
             super::not_ready(""),
-            serde_json::json!({"error_code":"NOT_READY"})
+            serde_json::json!({"error_code":"NOT_READY","message":"Still starting","hint":"Send the same command again in a moment"})
         );
         assert_eq!(
             super::not_ready("core.mix:13: cannot access field language on nil"),
@@ -4242,6 +4761,50 @@ mod tests {
     #[test]
     fn held_registry_negative_control_times_out() {
         assert!(!registry_during_repaint(true));
+    }
+
+    #[test]
+    fn terminal_damage_wakes_from_idle_and_during_a_pass() {
+        use std::time::Duration;
+
+        let ctx = egui::Context::default();
+        let terminal = crate::terminal::Terminal::from_test_vt(80, 24, b"");
+        terminal.set_wake(super::terminal_wake(ctx.clone()));
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        ctx.set_request_repaint_callback(move |info| tx.send(info).unwrap());
+        let damage = || {
+            let listener = terminal.listener.clone();
+            std::thread::spawn(move || listener.wake()).join().unwrap();
+        };
+        damage();
+        for during_pass in [true, false] {
+            // Like eframe's RequestRepaint handler, only run on a callback
+            // for this pass (idle) or the one just finished (mid-pass).
+            let request = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(request.viewport_id, egui::ViewportId::ROOT);
+            assert_eq!(request.delay, Duration::from_nanos(1));
+            let age = ctx.cumulative_pass_nr() - request.current_cumulative_pass_nr;
+            assert_eq!(age, u64::from(!during_pass));
+            let out = ctx.run_ui(egui::RawInput::default(), |_| {
+                if during_pass {
+                    damage();
+                }
+            });
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            out.drop_without_applying_deltas();
+            let expected = if during_pass {
+                request.delay
+            } else {
+                Duration::MAX
+            };
+            assert_eq!(delay, expected);
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(!ctx.has_requested_repaint());
     }
 
     #[test]

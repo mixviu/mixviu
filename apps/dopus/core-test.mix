@@ -50,10 +50,29 @@ $started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_pa
 dptest_assert($started.panes[0].path==$base.."/left","an existing remembered folder is kept")
 dptest_assert($started.panes[1].path==$home and $started.panes[1].error==nil,"a missing remembered folder opens Home")
 $other=$dp.dp_restore_folder($base.."/left/first.txt/inner")
-dptest_assert($other.path==$base.."/left/first.txt/inner" and $other.notice=="","any other failure keeps the folder and its error")
-dptest_assert($started.info==$base.."/gone no longer exists, so Home is shown instead","the status line names the missing folder")
+dptest_assert($other.path==$base.."/left/first.txt/inner" and $other.missing=="","any other failure keeps the folder and its error")
+dptest_assert($started.info==$base.."/gone could not be found, so Home is shown instead","the status line names the missing folder")
+-- The missing folder stays remembered until its pane moves, even if it comes back to Home.
+dptest_assert($app.dp_config($started).right.path==$base.."/gone","a missing folder is saved again")
+$moved=$app.dp_go($started,1,$base.."/right")
+dptest_assert($app.dp_config($moved).right.path==$base.."/right","moving the pane replaces the missing folder")
+$moved=$app.dp_go($moved,1,$home)
+dptest_assert($app.dp_config($moved).right.path==$home,"Home chosen after a move is remembered")
 $started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_path()),paths:[$base.."/left",$base.."/right"]})
 dptest_assert($started.panes[1].path==$base.."/right" and $started.info==$dp.dp_idle_info,"a path given at start needs no notice")
+dptest_assert($app.dp_config($started).right.path==$base.."/right","a path given at start replaces the missing folder")
+$saved.left.path=$base.."/lost";write_file($base.."/profile/config.conf.mix",data_encode($saved))
+$started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_path()),paths:[]})
+dptest_assert($started.info==$base.."/lost and "..$base.."/gone could not be found, so Home is shown instead","the status line names both missing folders")
+$twice=$saved;$twice.right.path=$twice.left.path
+mkdir($base.."/twice");write_file($base.."/twice/config.conf.mix",data_encode($twice))
+$started=$app.dp_initialise({profile:$base.."/twice",app_dir:dirname(script_path()),paths:[]})
+dptest_assert($started.info==$base.."/lost could not be found, so Home is shown instead","one folder missing from both panes is named once")
+write_file($base.."/twice/config.conf.mix","{left:")
+$started=$app.dp_initialise({profile:$base.."/twice",app_dir:dirname(script_path()),paths:[]})
+dptest_assert(starts_with($started.info,"Configuration retained:"),"a configuration warning is shown first")
+$started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_path()),paths:[$base.."/left"]})
+dptest_assert($started.panes[0].path==$base.."/left" and $started.info==$base.."/gone could not be found, so Home is shown instead","one path given at start leaves the other pane's notice")
 
 dptest_assert($dp.dp_size(1536)=="1.5 KiB","binary size formatting")
 dptest_assert($dp.dp_permissions(0o4755)=="rwsr-xr-x (4755)","special permission bits")
@@ -83,6 +102,37 @@ $before=$p
 dptest_assert(dptest_refuses(fn()=$dp.dp_pick($p,"missing",false,false)),"missing row refuses")
 dptest_assert(deep_eq($p,$before),"refused selection leaves input state intact")
 push($checks,"tree-selection")
+$contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
+$paths=map($p.entries,fn($r)=$r.path)
+$unfocused=$app.dp_action($started,$contract,"selection.all",{pane:"left"}).panes[0]
+dptest_assert($unfocused.selected==$unfocused.selected_paths[0],"select all on a fresh listing gives file actions a focused row")
+$keys=$started
+$keys.active=1
+$keys.panes[0]=$dp.dp_pick($p,$paths[1],false,false)
+$keys.panes[1]=$dp.dp_pane({path:$base.."/right"})
+for $field in ["selected","anchor"]
+  $stale=$keys
+  $stale.panes[0][$field]=$base.."/left/gone"
+  $recovered=$app.dp_action($stale,$contract,"selection.all",{pane:"left"}).panes[0]
+  dptest_assert($recovered[$field]==$paths[0],"select all restores a stale "..$field.." to the first visible row")
+end
+for $case in [["extend-next",2,1,3],["extend-next",3,1,4],["extend-previous",2,1,3],["extend-first",0,0,2],["extend-last",len($paths)-1,1,len($paths)]]
+  $keys=$app.dp_action($keys,$contract,"selection."..$case[0],{pane:"left"})
+  $pane=$keys.panes[0]
+  dptest_assert($pane.selected==$paths[$case[1]] and $pane.anchor==$paths[1] and deep_eq($pane.selected_paths,slice($paths,$case[2],$case[3])),$case[0].." keeps the anchor and selects the visible range")
+end
+$all=$app.dp_action($keys,$contract,"selection.all",{pane:"left"})
+dptest_assert($all.active==1 and deep_eq($all.panes[0].selected_paths,$paths),"select all targets the requested pane and includes expanded rows")
+dptest_assert($all.panes[0].selected==$pane.selected and $all.panes[0].anchor==$pane.anchor,"select all keeps focus and anchor")
+for $id in ["all","extend-next","extend-previous","extend-first","extend-last"]
+  dptest_assert(deep_eq($app.dp_action($all,$contract,"selection."..$id,{}),$all),$id.." leaves the empty active pane alone")
+end
+$stale=$all
+$stale.dialog_status="Previous dialog"
+$stale.info=$stale.dialog_status
+$cleared=$app.dp_action($stale,$contract,"selection.all",{})
+dptest_assert($cleared.dialog_status==nil and $cleared.info==$dp.dp_idle_info and deep_eq($cleared.panes,$all.panes),"select all in an empty pane clears the previous dialog status")
+push($checks,"keyboard-selection-actions")
 $first=$base.."/left/first.txt";$second=$base.."/left/second.txt";$inside=$base.."/left/Folder/inside.txt"
 $named=$dp.dp_select($p,["second.txt","first.txt",$first],nil,false).pane
 dptest_assert(deep_eq($named.selected_paths,[$first,$second]) and $named.selected==$second and $named.anchor==$second,"names replace in listing order with the last match focused and anchored")

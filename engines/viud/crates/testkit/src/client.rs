@@ -27,6 +27,8 @@ use wayland_client::protocol::{
     wl_shm,
     wl_shm::WlShm,
     wl_shm_pool::WlShmPool,
+    wl_subcompositor::WlSubcompositor,
+    wl_subsurface::WlSubsurface,
     wl_surface::WlSurface,
     wl_touch::{self, WlTouch},
 };
@@ -396,6 +398,20 @@ impl TestClient {
             );
         layer.set_size(100, 30);
         layer
+    }
+
+    pub fn subsurface(&self, child: &WlSurface, parent: &WlSurface) -> WlSubsurface {
+        let name = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, interface, _)| interface == "wl_subcompositor")
+            .unwrap()
+            .0;
+        let manager: WlSubcompositor = self.registry.bind(name, 1, &self.qh, ());
+        let sub = manager.get_subsurface(child, parent, &self.qh, ());
+        manager.destroy();
+        sub
     }
 
     /// Retire the layer role and its per-role configure observations together.
@@ -833,6 +849,8 @@ impl Dispatch<XdgActivationTokenV1, ()> for ClientState {
     }
 }
 delegate_noop!(ClientState: WlCompositor);
+delegate_noop!(ClientState: WlSubcompositor);
+delegate_noop!(ClientState: WlSubsurface);
 delegate_noop!(ClientState: ignore ZwpIdleInhibitManagerV1);
 delegate_noop!(ClientState: ignore ZwpIdleInhibitorV1);
 delegate_noop!(ClientState: ignore ExtIdleNotifierV1);

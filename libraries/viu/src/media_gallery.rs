@@ -210,6 +210,14 @@ fn fill(ui: &Ui, rect: Rect, value: &str, radius: f32) {
     }
     ui.painter().add(egui::Shape::mesh(mesh));
 }
+/// Whether [`draw`] has a drawing for this row kind. It draws anything else as
+/// picture tiles, so callers with mixed rows ask first.
+pub(crate) fn draws(kind: &str) -> bool {
+    matches!(
+        kind,
+        "tiles" | "media-preview" | "media-chooser" | "display-picker" | "file-pick"
+    )
+}
 pub(crate) fn draw(
     ui: &mut Ui,
     id: &str,

@@ -275,10 +275,26 @@ fn sound_request($s,$request)
   if $request.id=="state" then $s.sound_read_task=$s.sound_serial else $s.sound_task=$s.sound_serial end
   $path=path_join(dirname(script_path()),"sound-job.mix")
   send "viu-local" "jobs.start" id=if $request.id=="state" then "prefs-sound-read" else "prefs-sound" end owner=$s.sound_serial path=$path source=read_file($path) command="job.run" args=$request
-  if $rc!=0 then $s.sound_task=nil;$s.sound_read_task=nil;$s.sound_message=to_string($result) end
+  if $rc!=0 then $s.sound_task=nil;$s.sound_read_task=nil;$s.sound_message=to_string($result);$s.sound_line_until=nil;$s=$sound.failed($s,monotonic()) end
+  return $s
+end
+-- Reads at once when one is wanted: on a notice, on opening the page and after
+-- a job. The two second tick only covers retries and the line that expires.
+fn pump_sound($s)
+  $s=$sound.tick($s,monotonic())
+  if not $sound.read_due($s,monotonic()) then return $s end
+  $s.sound_due=nil
+  return sound_request($s,{id:"state",params:{}})
+end
+-- The same, showing the line at once if it changed (a read that cannot start).
+fn follow_sound($s)
+  $line=$s.sound_message ?? ""
+  $s=pump_sound($s)
+  if ($s.sound_message ?? "")!=$line then publish_prefs($s) end
   return $s
 end
 fn enter_page($s)
+  $s=pump_sound($s)
   if $s.nav.page=="panel" then $s=$panel.refresh($s) end
   $s=wallpaper_page($s)
   if $s.nav.page=="email" and not ($s.email.queried ?? false) then $s.email.queried=true;$s=query_email($s)
@@ -338,7 +354,10 @@ fn confirm_dialog($s,$answer)
 end
 fn set_prefs($s,$key,$value,$page=nil,$require_control=false)
   $wallpaper_files.check_setting($key,$value)
-  if $require_control then $page=$pages.control_for($s,$key).page.id end
+  if $require_control then
+    -- The Sound page builds its own rows, so control_for does not know them.
+    if contains($sound.setting_keys(),$key) then $sound.check_set($s,$key,$value) else $page=$pages.control_for($s,$key).page.id end
+  end
   $admission=$s
   -- Stored writes queue while busy; synchronous scene commands cannot queue.
   if not $panel.supports($key) then $admission.busy=false end
@@ -378,9 +397,7 @@ fn email_task($s,$kind,$id,$command,$body,$launch,$token)
 end
 publish_prefs($state)
 on viu.tick
-  if $state.nav.page=="sound" and $state.connected and ($state.sound_task ?? nil)==nil and ($state.sound_read_task ?? nil)==nil and monotonic()-($state.sound_read_at ?? 0)>2 then
-    $state=sound_request($state,{id:"state",params:{}})
-  end
+  $state=follow_sound($state)
   if $state.connected and $panel.due($state) then
     $state.panel_refresh_at=nil
     $state=$panel.refresh($state);publish_prefs($state)
@@ -388,6 +405,7 @@ on viu.tick
   if not $state.subscribed then
     for $prefix in ["wallpaper","appearance","window","shell.panels","workspaces","displays","sound","power","input","keymaps","apps_default","apps_startup","xwayland","agent_seat","time","region","accessibility","terminal","email","ced","apps","tune","state"] subscribe("settingsd.desktop.keys.default."..$prefix) end
     subscribe("settingsd.desktop.look.default")
+    subscribe("sound.changed")
     subscribe($panel.topic())
     $state=$panel.refresh($state)
     $state.subscribed=true
@@ -407,6 +425,7 @@ on viu.tick
     if $read.prefix==nil then publish_prefs($state) end
   end
   if not $state.busy then $state=queued_prefs($state) end
+  reply(0,json_encode({rest:$core.rests($state)}))
 end
 on prefs.ping
   reply(0,json_encode({schema:"prefs.v1",version:"0.1.2"}))
@@ -531,8 +550,9 @@ on prefs.appearance.set
   $state=execute_direct($state,"appearance.set",$event.args)
 end
 on prefs.refresh
-  $state.dirty=false
-  $state=refresh_prefs($state);publish_prefs($state);reply(0,json_encode({accepted:true}))
+  try $state=refresh_prefs($state)
+  catch $message, $error reply(10,json_encode($pages.refresh_refusal($message,$error)));return end
+  $state.dirty=false;publish_prefs($state);reply(0,json_encode({accepted:true}))
 end
 on prefs.section
   try
@@ -569,7 +589,9 @@ on prefs.page.open
   $state=execute_direct($state,"page.open",$event.args)
 end
 on prefs.registry.select
-  $state=$core.choose($state,$event.args.key);publish_prefs($state);reply(0,"{}")
+  try $state=$core.choose($state,$pages.key_argument($event.args))
+  catch $message, $error reply(10,json_encode($pages.key_refusal($state,$message,$error)));return end
+  publish_prefs($state);reply(0,"{}")
 end
 on prefs.set
   $state=execute_direct($state,"set",$event.args)
@@ -578,11 +600,13 @@ on prefs.item
   $state=execute_direct($state,"item",$event.args)
 end
 on prefs.reset
-  $state=set_prefs($state,$event.args.key,nil);publish_prefs($state);reply(0,json_encode({accepted:true}))
+  try $state=set_prefs($state,$pages.key_argument($event.args),nil)
+  catch $message, $error reply(10,json_encode($pages.key_refusal($state,$message,$error)));return end
+  publish_prefs($state);reply(0,json_encode({accepted:true}))
 end
 on viu.job.completed
   $d=$event.args
-  if contains(["prefs-sound","prefs-sound-read"],$d.tag.id) then $state=$sound.completed($state,$d);publish_prefs($state);return end
+  if contains(["prefs-sound","prefs-sound-read"],$d.tag.id) then $state=pump_sound($sound.completed($state,$d));publish_prefs($state);return end
   if $d.tag.id=="prefs-catalogues" then
     if $d.rc==0 then $state.live.options=$d.body.options
     else $state.status=$d.body.message ?? "Installed catalogues could not be read";$state.failed=true end
@@ -988,6 +1012,9 @@ on settingsd.desktop.keys.default.state
   $state=hint_prefs($state)
 end
 
+on sound.changed
+  $state=follow_sound($sound.changed($state,monotonic()))
+end
 on settingsd.desktop.look.default
   $state=hint_prefs($state)
 end

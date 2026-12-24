@@ -6,10 +6,9 @@
 
 use std::process::ExitCode;
 
+#[path = "../../allocator.rs"]
+mod allocator;
 mod mesh;
-
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 // The mix engine is the shell profile. A build that unified mixd's features
 // into mix-shell (`cargo build --workspace`) fails here instead of shipping a

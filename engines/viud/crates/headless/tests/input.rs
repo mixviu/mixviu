@@ -27,6 +27,43 @@ use world::comp::injection::BackendInput;
 const SERVICE: &str = "comp-headless";
 
 #[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn floating_window_output_follows_position() {
+    use std::os::unix::net::UnixStream;
+
+    let label = "window-output-position";
+    let bus = Bus::start(label);
+    let process = process::spawn_preferences(label, &bus.url, json!({"_test_two_outputs":true}));
+    bus.ready(SERVICE);
+    let stream = UnixStream::connect(process.root.join("wayland-headless-test")).unwrap();
+    let mut client = pattern::Pattern::sized(stream, label, (180, 140), false);
+    client.wait_callback(0);
+    let row = window(&bus, SERVICE, label);
+    let place = |output: Option<&str>, x| {
+        let mut args = target(&row);
+        args["x"] = json!(x);
+        args["y"] = json!(100);
+        if let Some(output) = output {
+            args["output"] = json!(output);
+        }
+        bus.call(SERVICE, "comp.window.place", args);
+        window(&bus, SERVICE, label)
+    };
+
+    for (output, key, origin) in [
+        ("headless-0", "o_headless_0", 0.0),
+        ("headless-1", "o_headless_1", 1280.0),
+    ] {
+        let row = place(Some(output), 100);
+        assert_eq!(row["x"].as_f64(), Some(origin + 100.0), "{row}");
+        assert_eq!(row["output"], key, "{row}");
+    }
+    let row = place(None, 200);
+    assert_eq!(row["x"].as_f64(), Some(1480.0), "{row}");
+    assert_eq!(row["output"], "o_headless_1", "{row}");
+}
+
+#[test]
 #[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
 fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
     let bus = Bus::start("agent-extents");
@@ -55,11 +92,15 @@ fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
         .find(|row| row["app_id"] == "headless-agent-confinement")
         .unwrap()
         .clone();
+    // Name the output: the window may open on either, and only on output0 does
+    // the pointer keep its second zone when it moves there.
     let mut place = target(&confined_row);
-    place
-        .as_object_mut()
-        .unwrap()
-        .extend(json!({"x":100,"y":100}).as_object().unwrap().clone());
+    place.as_object_mut().unwrap().extend(
+        json!({"output":"headless-0","x":100,"y":100})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
     bus.call(SERVICE, "comp.window.place", place);
     let windows = bus.call(SERVICE, "comp.windows.list", json!({}));
     confined_row = windows["windows"]
@@ -69,6 +110,15 @@ fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
         .find(|row| row["app_id"] == "headless-agent-confinement")
         .unwrap()
         .clone();
+    // Row positions are global, so 100,100 is on output0: output1 starts at
+    // 1280. The row's `output` cannot tell, as viud enters every window on
+    // every output and names whichever comes first.
+    let position = json!([confined_row["x"], confined_row["y"]]);
+    assert_eq!(
+        position,
+        json!([100, 100]),
+        "the window did not move to headless-0: {confined_row}"
+    );
     bus.call(
         SERVICE,
         "comp.input.pointer.move",
@@ -102,14 +152,18 @@ fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
             "comp.input.pointer.move",
             json!({"seat":"agent","output":from,"x":x,"y":360}),
         );
-        bus.call(
+        let moved = bus.call(
             SERVICE,
             "comp.input.pointer.move",
             json!({"seat":"agent","dx":dx,"dy":0}),
         );
         let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
-        assert_eq!(seats["agent"]["pointer"]["output"], to);
-        assert_eq!(seats["agent"]["pointer"]["x"], expected_x);
+        let pointer = &seats["agent"]["pointer"];
+        assert_eq!(pointer["output"], to, "crossing {index}: {moved} {seats}");
+        assert_eq!(
+            pointer["x"], expected_x,
+            "crossing {index}: {moved} {seats}"
+        );
         assert_eq!(seats["human"], human);
         if index == 1 {
             // A client confines a move while this seat occupies output0's
@@ -321,13 +375,22 @@ fn agent_drag_transfers_between_clients_and_stop_cancels_without_touching_human(
             assert!(seats["human"]["last_input_us"].is_number());
             assert_ne!(seats["human"]["last_input_us"], human["last_input_us"]);
             human["last_input_us"] = seats["human"]["last_input_us"].clone();
-            let yielded = bus.request(
+            // The agent waits only for the window that human input reached: here
+            // the source, which has the human keyboard focus. The target is free.
+            let held = bus.request(
+                SERVICE,
+                "comp.input.pointer.move",
+                json!({"seat":"agent","window":target(&a),"x":60,"y":60}),
+            );
+            assert_ne!(held["rc"], 0);
+            assert!(held.to_string().contains("human_input"), "{held}");
+            bus.call(
                 SERVICE,
                 "comp.input.pointer.move",
                 json!({"seat":"agent","window":target(&b),"x":60,"y":60}),
             );
-            assert_ne!(yielded["rc"], 0);
-            assert!(yielded.to_string().contains("human_input"), "{yielded}");
+            let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+            assert_eq!(seats["human"], human);
             thread::sleep(Duration::from_millis(510));
         }
         assert_eq!(seats["human"], human);
@@ -514,6 +577,15 @@ fn agent_chord_tiles_its_window_without_human_input_or_focus_changes() {
     let after = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
     assert_eq!(after["human"], before["human"]);
     assert_eq!(after["agent"]["keyboard_focus"]["id"], row["id"]);
+    // An agent may drive this window and has just done so. Its place is still
+    // remembered, so the app comes back to it after a restart.
+    let snapshot = bus.call(SERVICE, "comp.windows.snapshot", json!({}));
+    assert_eq!(snapshot["persisted"], true, "{snapshot}");
+    let saved = bus.call(SERVICE, "comp.windows.remembered", json!({}));
+    let place = &saved["apps"]["headless-agent-chord"][0];
+    assert_eq!(place["placement"], "tiled", "{saved}");
+    assert_eq!(place["slot"], "left", "{saved}");
+    assert_eq!(place["workspace"], row["workspace"], "{saved}");
     probe.no_human_input();
     bus.call(
         SERVICE,
@@ -852,12 +924,7 @@ fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
         let refused = bus.request(SERVICE, command, args);
         assert_ne!(refused["rc"], 0, "{refused}");
         assert_eq!(refused["body"]["error"], "no_pointer_target");
-        assert!(
-            refused["body"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("move")
-        );
+        assert!(refused["body"]["hint"].as_str().unwrap().contains("move"));
     }
     thread::sleep(Duration::from_millis(100));
     assert_eq!(probe.text(), before, "off input must deliver nothing");

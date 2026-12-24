@@ -251,6 +251,8 @@ pub struct OutputGeneration {
 #[derive(Default)]
 pub struct CompState {
     pub expected: expected::Pending,
+    /// When `comp.windows.snapshot` last saved the window places.
+    pub places_saved: Option<std::time::Instant>,
     expected_workspaces: HashMap<SurfaceId, u32>,
     /// Scene or committed client input shape changed. Retained through grabs,
     /// output loss and parked frames; drained by the owning seat path.
@@ -829,6 +831,14 @@ impl CompState {
         for id in ids {
             self.causes.note_window(*id, "wayland.occlusion");
         }
+    }
+
+    pub fn layer_visibility_changed(&mut self, id: SurfaceId) {
+        self.revision = self.revision.wrapping_add(1);
+        self.causes.note(
+            format!("surfaces.s{}.layer.visibility", id.0),
+            "wayland.visibility",
+        );
     }
 
     /// The `_NET_CURRENT_DESKTOP` requests queued since the last call.

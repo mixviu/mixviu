@@ -22,7 +22,10 @@ the paths test harness. Provide these as `ci-app-mix-tests` and
 or `DIR/build/<package>/<unit>/out/`. The locator checks the test list.
 With one match per layout it selects the newer executable and reports both
 paths and modification times. An ambiguity reports every matching path and
-modification time. Missing helpers fail without invoking Cargo.
+modification time. A match that cannot list its tests (`--list` fails, times
+out, or is cut short before the expected ones) is reported and skipped; a
+`ci-app-mix-tests` or `ci-paths-tests` that cannot is refused. Missing helpers
+fail without invoking Cargo.
 
 The serial capture suite runs only when changed paths select `headless`
 through `outside-consumers.conf.mix` and the workspace consumer graph.
@@ -51,6 +54,16 @@ profile reported by Cargo, including when `CARGO_TARGET_DIR` is set. It runs
 the supplied-engine stage under a Cargo guard that rejects compilation.
 Add `--replay-601` to check the historical symlink and stale-test specimens.
 Use `--replay-only` to run those negative proofs independently of the full tier.
+
+`test-noded-root` looks for one ignored test in `noded/mesh_processes`. The gate
+runs the `ci.mix` from `main` against the tree under test, so a branch cut
+before that test landed fails here with "is absent". Merge `main` to fix it.
+
+`test-headless-input` runs the ignored tests in `headless/input`, which need a
+render node. It is red unless every test in the listing passed: one entry there
+can end the harness early with exit 0. To sit a test out, add its full name to
+`$skip` in `headless_input.mix` with a reason and `until`, the day it runs again.
+The gate uses the list from `main`, so a skip counts only once it has landed.
 
 The CI Mix lint stage runs the harness locator fixtures for both Cargo
 layouts, a tree containing both, and ambiguous matches.

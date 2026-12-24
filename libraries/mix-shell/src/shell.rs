@@ -555,7 +555,7 @@ fn try_parse_mix_result(input: &str) -> Result<Vec<Stmt>, MixError> {
 /// the line is known to be Mix at all, so its warnings would land on lines
 /// that then run as shell — and land twice on lines that really are Mix and
 /// get reparsed for execution.
-fn probe_parse_mix_result(input: &str) -> Result<Vec<Stmt>, MixError> {
+pub(crate) fn probe_parse_mix_result(input: &str) -> Result<Vec<Stmt>, MixError> {
     let mut lexer = Lexer::new(input);
     let tokens = lexer.tokenize()?;
     let mut parser = Parser::new_speculative(tokens, input);

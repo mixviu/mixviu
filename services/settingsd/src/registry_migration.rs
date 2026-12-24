@@ -559,7 +559,10 @@ mod tests {
         assert_eq!(next.values["appearance.mono_size"], json!(16.67));
         assert!(!next.values.contains_key("terminal.font.size"));
         assert_eq!(next.effective_map, next.effective().unwrap());
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-5-9-2");
+        assert_eq!(
+            next.receipts.last().unwrap().operation_id,
+            format!("registry-5-{}-2", registry::REGISTRY_VERSION)
+        );
         let bytes = std::fs::read(dir.path().join(PRIMARY)).unwrap();
         drop(store);
         let (_store, reopened) = Store::open(dir.path(), &record.binding).unwrap();
@@ -806,7 +809,10 @@ mod tests {
         let (_store, next) = Store::open(dir.path(), &record.binding).unwrap();
         assert_eq!(next.values, record.values);
         assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-9-2");
+        assert_eq!(
+            next.receipts.last().unwrap().operation_id,
+            format!("registry-3-{}-2", registry::REGISTRY_VERSION)
+        );
         let report: Value = strict::from_str(
             &std::fs::read_to_string(dir.path().join("desktop.format6.registry3.migration.mx"))
                 .unwrap(),
@@ -843,7 +849,10 @@ mod tests {
         assert_eq!(next.values, record.values);
         assert_eq!(next.interpretation_revision, 1);
         assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-4-9-2");
+        assert_eq!(
+            next.receipts.last().unwrap().operation_id,
+            format!("registry-4-{}-2", registry::REGISTRY_VERSION)
+        );
         let report: Value = strict::from_str(
             &std::fs::read_to_string(dir.path().join("desktop.format6.registry4.migration.mx"))
                 .unwrap(),

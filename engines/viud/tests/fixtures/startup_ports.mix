@@ -7,6 +7,8 @@ on settings.get
   reply(0,json_encode({values:json_parse(env("STARTUP_TEST_VALUES"))}))
 end
 on comp.windows.list
+  $refuse=env("STARTUP_TEST_LOG")..".refuse"
+  if is_file($refuse) then run_argv_must(["rm",$refuse]);reply(10,"Not ready");return end
   trace("windows",{})
   reply(0,json_encode({windows:[{app_id:"thunderbird"}]}))
 end

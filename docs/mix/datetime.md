@@ -164,7 +164,7 @@ print(date_format(1700000000, "%Y-%m-%d %H:%M:%S %z"))
 
 `date_parse` converts a date string back into a Unix timestamp (a number). It tries three formats in order and returns on the first that matches:
 
-1. **RFC 3339 / ISO 8601** with an explicit offset or `Z` — e.g. `2023-11-15T08:13:20+10:00`, `...Z`. The offset is honoured.
+1. **RFC 3339 / ISO 8601** with an explicit offset or `Z` — e.g. `2023-11-15T08:13:20+10:00`, `...Z`. The offset is honoured. It may also be written as `date_format`'s `%z` prints it, `+1000`, with or without a space before it.
 2. **`%Y-%m-%d %H:%M:%S`** (space-separated) — interpreted as **UTC**.
 3. **`%Y-%m-%d`** (date only) — interpreted as **UTC midnight**.
 
@@ -220,7 +220,7 @@ print(date_format($ts, "%Y-%m-%d %H:%M:%S %z"))
 2023-11-15 18:13:20 +1000
 ```
 
-Parsed at `08:13:20` UTC, re-rendered at `18:13:20 +1000`. This is correct behaviour (same instant, two zones), but it surprises people. To round-trip text-identically, either include an explicit offset in the input that matches your locale, or format with the offset printed (`%z`/`%Z`) so the shift is visible.
+Parsed at `08:13:20` UTC, re-rendered at `18:13:20 +1000`. This is correct behaviour (same instant, two zones), but it surprises people. This text, a full date and time ending in `%z`, parses back to the same timestamp. To round-trip text-identically, either include an explicit offset in the input that matches your locale, or format with the offset printed (`%z`/`%Z`) so the shift is visible.
 
 ## duration_format — human-readable spans
 

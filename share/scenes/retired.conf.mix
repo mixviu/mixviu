@@ -1,0 +1,2 @@
+-- Append only. Retired template names must never be reused.
+{schema_version: 1, retired: {apps: {since: "2026-12-13", reason: "replaced by the launcher"}}}

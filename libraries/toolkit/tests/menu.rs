@@ -376,6 +376,262 @@ fn an_outside_press_closes_the_bar_and_reaches_the_underlying_control() {
     assert_eq!(*h.state(), 1);
 }
 
+/// A click at `pos`, with frames between the press and the release.
+fn click<S>(h: &mut Harness<'_, S>, pos: Pos2) {
+    for pressed in [true, false] {
+        h.event(Event::PointerMoved(pos));
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    h.run_steps(3);
+}
+
+/// A window with File, Help (which has the search field) and two text fields.
+fn fields() -> Harness<'static, [String; 2]> {
+    let h = test_harness::configure(Harness::builder())
+        .with_size(egui::vec2(800.0, 600.0))
+        .build_ui_state(
+            |ui, text: &mut [String; 2]| {
+                let row = |id| vec![Entry::Row(Row::command(id, "Test", None, true))];
+                let menus = ["File", "Help"].map(|title| Menu {
+                    title: title.into(),
+                    entries: row(title),
+                });
+                ui.horizontal(|ui| {
+                    let _ = menu::bar_with(ui, &menus, Some(&menu::Search::new(1)));
+                });
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.add_space(250.0);
+                    for (text, name) in text.iter_mut().zip(["first", "second"]) {
+                        ui.add(egui::TextEdit::singleline(text).hint_text(name));
+                    }
+                });
+            },
+            Default::default(),
+        );
+    toolkit::install(&h.ctx, &toolkit::Theme::embedded());
+    h
+}
+
+#[test]
+fn closed_menus_give_the_keyboard_back() {
+    for title in ["File", "Help"] {
+        for way in [
+            "escape",
+            "title",
+            "outside",
+            "row",
+            "row by key",
+            "drive",
+            "second field",
+        ] {
+            let mut h = fields();
+            h.run_steps(5);
+            let field = |h: &Harness<'_, [String; 2]>, index: usize| {
+                h.get_all_by_role(Role::TextInput)
+                    .nth(index)
+                    .unwrap()
+                    .rect()
+                    .center()
+            };
+            let (first, second) = (field(&h, 0), field(&h, 1));
+            click(&mut h, first);
+            h.event(Event::Text("a".into()));
+            h.run_steps(2);
+            assert_eq!(
+                h.state()[0],
+                "a",
+                "{title} {way}: the field has the keyboard"
+            );
+            let at = h.get_by_label(title).rect().center();
+            click(&mut h, at);
+            assert!(menu::is_open(&h.ctx), "{title} {way}");
+            match way {
+                "escape" => h.key_press(Key::Escape),
+                "title" => click(&mut h, at),
+                "outside" => click(&mut h, egui::pos2(700.0, 550.0)),
+                "row" => {
+                    let row = h.get_by_label("Test").rect().center();
+                    click(&mut h, row);
+                }
+                "row by key" => {
+                    for key in [Key::ArrowDown, Key::Enter] {
+                        h.key_press(key);
+                        h.run_steps(2);
+                    }
+                }
+                "drive" => assert!(menu::close(&h.ctx)),
+                _ => click(&mut h, second),
+            }
+            h.run_steps(5);
+            assert!(!menu::is_open(&h.ctx), "{title} {way}");
+            h.event(Event::Text("b".into()));
+            h.run_steps(2);
+            let want = if way == "second field" {
+                ["a", "b"]
+            } else {
+                ["ab", ""]
+            };
+            assert_eq!(*h.state(), want, "{title} {way}");
+        }
+    }
+}
+
+#[test]
+fn a_dialog_opened_by_a_row_leaves_the_keyboard_to_return() {
+    #[derive(Default)]
+    struct Window {
+        text: String,
+        dialog: bool,
+        opened: bool,
+    }
+    for by_key in [false, true] {
+        let mut h = test_harness::configure(Harness::builder())
+            .with_size(egui::vec2(800.0, 600.0))
+            .build_ui_state(
+                |ui, state: &mut Window| {
+                    let menus = [Menu {
+                        title: "Help".into(),
+                        entries: vec![Entry::Row(Row::command("about", "About", None, true))],
+                    }];
+                    let fired = ui
+                        .horizontal(|ui| menu::bar_with(ui, &menus, Some(&menu::Search::new(1))))
+                        .inner;
+                    state.dialog |= fired.is_some();
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.add_space(250.0);
+                        ui.add(egui::TextEdit::singleline(&mut state.text).hint_text("field"));
+                    });
+                    if state.dialog {
+                        egui::Modal::new(egui::Id::unique("dialog")).show(ui.ctx(), |ui| {
+                            let close = ui.button("Close");
+                            if !state.opened {
+                                state.opened = true;
+                                close.request_focus();
+                            }
+                        });
+                    }
+                },
+                Window::default(),
+            );
+        toolkit::install(&h.ctx, &toolkit::Theme::embedded());
+        h.run_steps(5);
+        let field = h.get_by_role(Role::TextInput).rect().center();
+        click(&mut h, field);
+        let title = h.get_by_label("Help").rect().center();
+        click(&mut h, title);
+        if by_key {
+            for key in [Key::ArrowDown, Key::Enter] {
+                h.key_press(key);
+                h.run_steps(2);
+            }
+        } else {
+            let row = h.get_by_label("About").rect().center();
+            click(&mut h, row);
+        }
+        h.run_steps(3);
+        assert!(h.state().dialog, "by key {by_key}");
+        assert!(
+            h.get_by_label("Close").is_focused(),
+            "by key {by_key}: the dialog has the keyboard"
+        );
+        h.state_mut().dialog = false;
+        h.run_steps(5);
+        h.event(Event::Text("a".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().text, "a", "by key {by_key}");
+    }
+}
+
+#[test]
+fn a_field_that_went_away_or_is_disabled_does_not_get_the_keyboard() {
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    enum Field {
+        #[default]
+        Usable,
+        Gone,
+        Disabled,
+    }
+    #[derive(Default)]
+    struct Window {
+        text: String,
+        field: Field,
+    }
+    for after in [Field::Gone, Field::Disabled] {
+        for by_row in [false, true] {
+            let mut h = test_harness::configure(Harness::builder())
+                .with_size(egui::vec2(800.0, 600.0))
+                .build_ui_state(
+                    move |ui, state: &mut Window| {
+                        let menus = [Menu {
+                            title: "Help".into(),
+                            entries: vec![Entry::Row(Row::command("hide", "Hide", None, true))],
+                        }];
+                        let fired = ui
+                            .horizontal(|ui| {
+                                menu::bar_with(ui, &menus, Some(&menu::Search::new(1)))
+                            })
+                            .inner;
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.add_space(250.0);
+                            if state.field != Field::Gone {
+                                ui.add_enabled(
+                                    state.field == Field::Usable,
+                                    egui::TextEdit::singleline(&mut state.text).hint_text("field"),
+                                );
+                            }
+                        });
+                        // After the field was drawn: the frame in which the
+                        // keyboard goes back still finds it in the last one.
+                        if fired.is_some() {
+                            state.field = after;
+                        }
+                    },
+                    Window::default(),
+                );
+            toolkit::install(&h.ctx, &toolkit::Theme::embedded());
+            h.run_steps(5);
+            let field = h.get_by_role(Role::TextInput).rect().center();
+            click(&mut h, field);
+            h.event(Event::Text("a".into()));
+            h.run_steps(2);
+            assert_eq!(h.state().text, "a", "{after:?}, by row {by_row}");
+            let title = h.get_by_label("Help").rect().center();
+            click(&mut h, title);
+            assert!(menu::is_open(&h.ctx), "{after:?}, by row {by_row}");
+            if by_row {
+                for key in [Key::ArrowDown, Key::Enter] {
+                    h.key_press(key);
+                    h.run_steps(2);
+                }
+            } else {
+                h.state_mut().field = after;
+                h.run_steps(2);
+                h.key_press(Key::Escape);
+            }
+            h.run_steps(5);
+            assert_eq!(h.state().field, after, "by row {by_row}");
+            assert!(!menu::is_open(&h.ctx), "{after:?}, by row {by_row}");
+            assert_eq!(
+                h.ctx.memory(|m| m.focused()),
+                None,
+                "{after:?}, by row {by_row}"
+            );
+            // Nor does it have the keyboard when it is usable again.
+            h.state_mut().field = Field::Usable;
+            h.run_steps(3);
+            h.event(Event::Text("b".into()));
+            h.run_steps(2);
+            assert_eq!(h.state().text, "a", "{after:?}, by row {by_row}");
+        }
+    }
+}
+
 /// `keys` pressed within one frame.
 fn burst(h: &mut Harness<'_, Fixture>, keys: &[Key]) {
     for &key in keys {
@@ -839,6 +1095,139 @@ fn help_opens_with_a_focused_empty_search_that_lists_ranked_matches() {
         Some(""),
         "cleared each time it opens"
     );
+}
+
+/// A window whose one menu, Help, has a search field above these rows.
+fn help_only(
+    compact: bool,
+    height: f32,
+    entries: fn() -> Vec<Entry>,
+) -> Harness<'static, Vec<String>> {
+    let mut h = test_harness::configure(Harness::builder())
+        .with_size(egui::vec2(800.0, height))
+        .build_ui_state(
+            move |ui, ran: &mut Vec<String>| {
+                let menus = [Menu {
+                    title: "Help".into(),
+                    entries: entries(),
+                }];
+                ui.horizontal(|ui| {
+                    let search = menu::Search::new(0);
+                    let fired = if compact {
+                        let button = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(60.0, 24.0));
+                        menu::compact_picked(ui, &menus, Some(&search), button)
+                    } else {
+                        menu::bar_picked(ui, &menus, Some(&search))
+                    };
+                    ran.extend(fired.map(|(id, _)| id.to_owned()));
+                });
+            },
+            Vec::new(),
+        );
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+    h.run();
+    h
+}
+
+/// Open it: a click on the title, or by path in the compact form.
+fn open_help_only(h: &mut Harness<'_, Vec<String>>, compact: bool) {
+    if compact {
+        menu::open_path(&h.ctx, &["Help".into()]).unwrap();
+    } else {
+        h.get_by_label("Help").click();
+    }
+    h.run();
+    assert!(h.get_by_role(Role::TextInput).is_focused());
+}
+
+fn help_row(id: &'static str) -> Entry {
+    Entry::Row(Row::command(id, id, None, true))
+}
+
+/// Where the menu holding the search field ends.
+fn help_bottom(h: &Harness<'_, Vec<String>>) -> f32 {
+    let mut at = h.get_by_role(Role::TextInput).rect().center();
+    let menu = h.ctx.layer_id_at(at).expect("the field is in a menu");
+    while h.ctx.layer_id_at(at) == Some(menu) {
+        at.y += 1.0;
+    }
+    at.y
+}
+
+#[test]
+fn every_row_of_help_shows_below_its_search_field() {
+    let entries = || {
+        vec![
+            help_row("Macros"),
+            Entry::Separator,
+            help_row("Shortcuts"),
+            Entry::Separator,
+            help_row("About"),
+        ]
+    };
+    for compact in [false, true] {
+        let mut h = help_only(compact, 600.0, entries);
+        for id in ["Macros", "Shortcuts", "About"] {
+            open_help_only(&mut h, compact);
+            let row = h.get_by_label(id).rect();
+            assert!(row.bottom() <= help_bottom(&h), "{id}");
+            // A row scrolled out of view would leave this press to the window.
+            let at = row.center();
+            for pressed in [true, false] {
+                h.event(Event::PointerMoved(at));
+                h.event(Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+                h.run();
+            }
+            assert!(!menu::is_open(&h.ctx), "{id}");
+            assert_eq!(h.state().last().map(String::as_str), Some(id));
+        }
+        // The menu follows its rows: fewer matches make it shorter.
+        open_help_only(&mut h, compact);
+        let all = help_bottom(&h);
+        h.event(Event::Text("Abo".into()));
+        h.run();
+        assert!(help_bottom(&h) < all - 20.0);
+    }
+}
+
+#[test]
+fn a_long_help_menu_stays_inside_a_short_window() {
+    let entries = || {
+        [
+            "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+        ]
+        .map(help_row)
+        .into()
+    };
+    for compact in [false, true] {
+        let mut h = help_only(compact, 200.0, entries);
+        open_help_only(&mut h, compact);
+        let bottom = help_bottom(&h);
+        assert!(bottom > 150.0 && bottom < 200.0, "{compact}: {bottom}");
+        // Its last row can be brought into view and clicked.
+        for _ in 0..10 {
+            h.key_press(Key::ArrowDown);
+            h.run();
+        }
+        let row = h.get_by_label("Ten").rect();
+        assert!(row.bottom() <= bottom, "{compact}: {row:?}");
+        for pressed in [true, false] {
+            h.event(Event::PointerMoved(row.center()));
+            h.event(Event::PointerButton {
+                pos: row.center(),
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.run();
+        }
+        assert_eq!(h.state().last().map(String::as_str), Some("Ten"));
+    }
 }
 
 #[test]

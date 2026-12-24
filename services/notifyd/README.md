@@ -14,4 +14,12 @@ activation within five seconds answers. The changed label also settles for
 keyboard activation share this guard; there is no default confirmation key.
 This is a surface guard: `notify.action` itself retains its existing contract.
 
+At most eight notifications with buttons can be open at once. The next one with
+buttons is refused with `TOO_MANY_OPEN` (rc 16) and a `hint`. If no answer is needed, send
+it without `actions`: it doesn't count towards the eight, and with
+`urgency: "critical"` the toast keeps it until someone closes it. Otherwise
+answer one, or withdraw it with `notify.close {id}`. At 200 open notifications
+of any kind, every new one is refused the same way; `notify.close_all` closes
+those that have no buttons.
+
 Documentation: <https://mixviu.ai/notifyd/> — source the component manual (not included in this source tree).

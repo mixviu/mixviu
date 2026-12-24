@@ -123,10 +123,16 @@ end
 $type={pane:1,text:"x",request_id:"held"}
 $out=$b.dispatch($s,"term.type",$type,fn($op,$handle,$a)=held_native($op,$handle,$a,true));$body=json_parse($out.body)
 check($out.rc==10 and $body.error_code=="PENDING" and contains($body.message,"pane 1 ") and $body.hint.command=="term.tab.new" and $body.hint.reason!="","a pane with no shell yet says how to get one")
-check($b.dispatch($s,$body.hint.command,{},$n).rc==0,"the hinted command works")
+check(contains($body.hint.reason,"a number for this pane's child_pid"),"pending and none are not a shell to wait for")
+$opened=$b.dispatch($s,$body.hint.command,{},$n)
+check($opened.rc==0 and contains($opened.body," pane="),"the hinted command names the new pane")
+$new_pane=to_number(re_find($opened.body,'\bpane=(\d+)')[0].groups[0])
+check($new_pane!=1 and $b.dispatch($opened.state,"term.type",{pane:$new_pane,text:"x"},$n).rc==0,"the hinted command returns a pane that takes typing")
 check(len($out.state.replies)==len($s.replies),"a held pane keeps the request ID free")
 $out=$b.dispatch($out.state,"term.type",$type,$n)
 check($out.rc==0 and contains($out.body,"pane=1"),"the same request ID types once the shell is up")
+$again=$b.dispatch($out.state,"term.type",$type,fn($op,$handle,$a)=raise("TEST","a replay reached the terminal"))
+check($again.rc==0 and $again.body==$out.body and deep_eq($again.state,$out.state),"and that success is replayed, not typed twice")
 for $text in ["terminal closing","pending input queue full (64 KiB)"]
   $out=$b.dispatch($s,"term.type",merge($type,{request_id:$text}),fn($op,$handle,$a)=raise("FAILED",$text))
   check($out.rc==10 and $out.body==$text and len($out.state.replies)==len($s.replies)+1,"other failures are kept: "..$text)
@@ -136,3 +142,12 @@ end
 $two=$b.dispatch($s,"term.pane.split",{dir:"v"},$n).state;$id=$two.layout.tabs[$two.layout.active].active_pane
 $body=json_parse($b.dispatch($two,"term.type",{pane:$id,text:"x"},fn($op,$handle,$a)=held_native($op,$handle,$a,true)).body)
 check($id!=1 and contains($body.message,"pane "..to_string($id).." "),"a held split is named as itself")
+
+-- A failed second read must leave the first pane's new title unacknowledged.
+fn partial_native($op,$handle,$a)
+  if $op=="state" and $handle=="vt-9" then raise("FAILED","second pane failed") end
+  if $op=="ack" or $a.track==true then raise("TEST","acknowledged a partial refresh") end
+  return merge(native($op,$handle,$a),{title:"unpublished"})
+end
+$partial=$b.dispatch($two,"term.tabs",{},fn($op,$handle,$a)=partial_native($op,$handle,$a))
+check($partial.rc==10 and $partial.body=="second pane failed" and deep_eq($partial.state.layout,$two.layout),"partial refresh: "..$partial.body)
