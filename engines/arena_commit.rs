@@ -23,7 +23,11 @@ fn option(report: &str, name: &str) -> i64 {
 fn report(setting: Option<&str>) -> String {
     let mut cmd = Command::new(ENGINE);
     for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().to_uppercase().starts_with("MIMALLOC_") {
+        if name
+            .to_string_lossy()
+            .to_uppercase()
+            .starts_with("MIMALLOC_")
+        {
             cmd.env_remove(name);
         }
     }
