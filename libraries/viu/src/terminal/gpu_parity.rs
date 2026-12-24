@@ -158,6 +158,28 @@ fn spinner_upload_excludes_unchanged_rows() {
 }
 
 #[test]
+fn glyph_buffer_growth_preserves_the_unchanged_prefix() {
+    let term = Terminal::from_test_vt(80, 60, b"retained prefix\r\n");
+    let first = term.grid_snapshot();
+    term.advance_test_vt(&[b'W'; 4400]);
+    let second = term.grid_snapshot();
+    assert!(!second.dirty_rows[0]);
+    let mut raster = Raster::for_test(1.0, 13.0, Cursor::Block).unwrap();
+    let cpu = raster.render(&second.screen);
+    let frame = gpu_frames(
+        Arc::new(Mutex::new(raster)),
+        1.0,
+        vec![
+            (first.screen, first.dirty_rows),
+            (second.screen, second.dirty_rows),
+        ],
+    );
+    assert!(frame.stats.glyphs > 4096, "must exceed the initial buffer");
+    let (_, more) = compare(&frame.gpu, &cpu, frame.width, "grown buffer");
+    assert_eq!(more, 0);
+}
+
+#[test]
 fn random_damage_matches_full_repaint_pixel_for_pixel() {
     use super::model::{ScrollRequest, SelectionSide, SelectionType};
 
@@ -190,10 +212,28 @@ fn random_damage_matches_full_repaint_pixel_for_pixel() {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (seed >> 16) as u16
     };
-    for step in 0..80 {
-        let x = next() % 12;
-        let y = next() % 4;
-        match next() % 10 {
+    for step in 0..84 {
+        match step {
+            0 => {}
+            1 => {
+                // Two distinct edits arrive before the next GPU prepare.
+                term.advance_test_vt(b"\x1b[1;1HX");
+                let pending = term.grid_snapshot();
+                damaged.update(pending.screen, pending.dirty_rows);
+                term.advance_test_vt(b"\x1b[5;1HY");
+            }
+            2 => {
+                term.advance_test_vt(b"\x1b[?1049h\x1b[2J\x1b[Halternate");
+                assert!(term.alternate_screen());
+            }
+            3 => {
+                term.advance_test_vt(b"\x1b[?1049l");
+                assert!(!term.alternate_screen());
+            }
+            _ => {
+                let x = next() % 12;
+                let y = next() % 4;
+                match next() % 10 {
             0 => term.resize(12 + next() % 9, 4 + next() % 3, 0, 0),
             1 => term.advance_test_vt(b"\r\none\r\ntwo\r\nthree\r\nfour"),
             2 => term.selection_start(x, y, SelectionSide::Left, SelectionType::Simple),
@@ -204,6 +244,8 @@ fn random_damage_matches_full_repaint_pixel_for_pixel() {
             7 => term.scroll_view(ScrollRequest::Lines(i64::from(next() % 5) - 2)),
             8 => term.scroll_view(ScrollRequest::Bottom),
             _ => term.advance_test_vt("中e\u{301}abc".as_bytes()),
+                }
+            }
         }
         let snapshot = term.grid_snapshot();
         let rows = snapshot.screen.rows;
