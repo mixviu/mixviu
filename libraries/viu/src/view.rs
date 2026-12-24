@@ -1364,7 +1364,7 @@ impl SceneView {
                         let frame = if node.ports.get("native_frame")==Some(&Value::Bool(true)) {
                             toolkit::bars::dock_frame(ui.ctx())
                         } else {
-                            let background = color(text(node,"background")).or_else(||text(node,"background").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(Color32::TRANSPARENT);
+                            let background = scene_paint(ui.ctx(),text(node,"background")).unwrap_or(Color32::TRANSPARENT);
                             egui::Frame::new().fill(background).corner_radius(num(node,"radius").unwrap_or(0.0))
                         };
                         let rect=if node.ports.get("native_frame")==Some(&Value::Bool(true)) { frame.show(ui,|ui|draw_scroll(ui)).inner } else { padded_frame(frame,ui,node,|ui|draw_scroll(ui)).inner };
@@ -1616,7 +1616,7 @@ impl SceneView {
                             if text(node,"bar")=="options" {toolkit::bars::options(ui,&mut draw);}else{toolkit::bars::tools(ui,&mut draw);}
                             return;
                         }
-                        let background = color(text(node,"background")).or_else(||text(node,"background").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(Color32::TRANSPARENT);
+                        let background = scene_paint(ui.ctx(),text(node,"background")).unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
                         let frame_width = num(node,"width").or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
                         let bound_width=num(node,"width").or_else(||(node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width().max(num(node,"min_width").unwrap_or(0.)))).map(|width|constrained_width(node,width));
@@ -1966,7 +1966,7 @@ impl SceneView {
                                 toolkit::chrome::control_focus_ring(ui, response.rect, radius, &chrome);
                             }
                             if hit.hovered() && !ui.input(|i| i.pointer.any_down())
-                                && let Some(hover) = color(text(node,"hover")).or_else(||text(node,"hover").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))) {
+                                && let Some(hover) = scene_paint(ui.ctx(),text(node,"hover")) {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
                             }
                             let on_press = node.ports.get("activate_on_press") == Some(&Value::Bool(true));
@@ -2297,11 +2297,7 @@ impl SceneView {
         self.regions
             .insert(id.into(), rect.intersect(ui.clip_rect()));
         if let Some(node) = nodes.get(id)
-            && let Some(background) = color(text(node, "background")).or_else(|| {
-                text(node, "background")
-                    .strip_prefix("design.")
-                    .and_then(|role| crate::appearance::colour(ui.ctx(), role))
-            })
+            && let Some(background) = scene_paint(ui.ctx(), text(node, "background"))
         {
             ui.painter().rect_filled(
                 rect.intersect(ui.clip_rect()),
@@ -2331,6 +2327,39 @@ impl SceneView {
         }
     }
 
+    /// Report a measured size once. The app answers with a new scene, which
+    /// brings us back here: if it rounds, limits or refuses the size, sending
+    /// the same one again on each frame would never let either side rest.
+    /// `current` is what the scene holds now, so a later change is sent.
+    /// No `value` means the two agree, or nobody is resizing: forget the last
+    /// report, so the same size counts as news if they part again.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scene node renderers share one traversal signature"
+    )]
+    fn layout_measured(
+        &self,
+        ui: &egui::Ui,
+        node: &Node,
+        key: &str,
+        part: &str,
+        current: Value,
+        value: Option<Value>,
+        events: &mut Vec<Event>,
+    ) {
+        let id = egui::Id::unique((ui.ctx().viewport_id(), key, part, "size-sent"));
+        let Some(value) = value else {
+            ui.data_mut(|data| data.remove::<(Value, Value)>(id));
+            return;
+        };
+        let now = (current, value);
+        if ui.data(|data| data.get_temp::<(Value, Value)>(id)).as_ref() == Some(&now) {
+            return;
+        }
+        self.layout_change(node, key, now.1.clone(), events);
+        ui.data_mut(|data| data.insert_temp(id, now));
+    }
+
     /// Native resizable navigation/detail panes. Applications provide every
     /// child and persist the returned fractions; this owns only layout.
     #[expect(
@@ -2348,7 +2377,14 @@ impl SceneView {
         events: &mut Vec<Event>,
     ) {
         if node.ports.get("clip") == Some(&Value::Bool(false)) {
-            ui.set_clip_rect(ui.ctx().content_rect());
+            // Frames may show past the sides; below the panes is the status line.
+            let mut clip = ui.ctx().content_rect();
+            clip.max.y = clip
+                .max
+                .y
+                .min(ui.clip_rect().bottom())
+                .min(ui.available_rect_before_wrap().bottom());
+            ui.set_clip_rect(clip);
         }
         let children = children(node).collect::<Vec<_>>();
         let width = ui.available_width();
@@ -2457,7 +2493,7 @@ impl SceneView {
             egui::CentralPanel::default()
                 .frame(frame(focus))
                 .show(ui, |ui| {
-                    self.node(
+                    self.pane(
                         ui,
                         children[if focus == "left" {
                             0
@@ -2468,7 +2504,7 @@ impl SceneView {
                         }],
                         nodes,
                         route,
-                        depth + 1,
+                        depth,
                         events,
                     );
                 });
@@ -2494,7 +2530,7 @@ impl SceneView {
             left_panel = left_panel.size_range(width * low..=width * high);
         }
         let left = left_panel.show(ui, |ui| {
-            self.node(ui, children[0], nodes, route, depth + 1, events)
+            self.pane(ui, children[0], nodes, route, depth, events)
         });
         let left_fraction = left.response.rect.width() / width.max(1.0);
         let mut right_fraction = num(node, "right_fraction").unwrap_or(0.42);
@@ -2519,26 +2555,50 @@ impl SceneView {
                 right_panel = right_panel.size_range(remaining * low..=remaining * high);
             }
             let right = right_panel.show(ui, |ui| {
-                self.node(ui, children[2], nodes, route, depth + 1, events)
+                self.pane(ui, children[2], nodes, route, depth, events)
             });
             right_fraction = right.response.rect.width() / remaining.max(1.0);
         }
         egui::CentralPanel::default()
             .frame(center_frame)
             .show(ui, |ui| {
-                self.node(ui, children[1], nodes, route, depth + 1, events)
+                self.pane(ui, children[1], nodes, route, depth, events)
             });
-        if !narrow
-            && ((left_fraction - num(node, "left_fraction").unwrap_or(0.18)).abs() > 0.005
-                || (right_fraction - num(node, "right_fraction").unwrap_or(0.42)).abs() > 0.005)
-        {
-            self.layout_change(
+        if !narrow {
+            let moved = (left_fraction - num(node, "left_fraction").unwrap_or(0.18)).abs() > 0.005
+                || (right_fraction - num(node, "right_fraction").unwrap_or(0.42)).abs() > 0.005;
+            self.layout_measured(
+                ui,
                 node,
                 key,
-                json!({"left":left_fraction,"right":right_fraction}),
+                "panes",
+                json!([
+                    node.ports.get("left_fraction"),
+                    node.ports.get("right_fraction")
+                ]),
+                moved.then(|| json!({"left":left_fraction,"right":right_fraction})),
                 events,
             );
         }
+    }
+
+    /// One of `panes`. A panel adds a gap below itself; at the end of a pane it
+    /// would push the pane's outline past the bottom, so it is not counted.
+    fn pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        child: &str,
+        nodes: &BTreeMap<String, Node>,
+        route: Option<(&str, &Node, &Value)>,
+        depth: usize,
+        events: &mut Vec<Event>,
+    ) {
+        let area = ui.available_rect_before_wrap();
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        self.node(&mut inner, child, nodes, route, depth + 1, events);
+        let mut used = inner.min_rect();
+        used.max.y = used.max.y.min(area.max.y);
+        ui.advance_cursor_after_rect(used);
     }
 
     #[expect(
@@ -2640,17 +2700,25 @@ impl SceneView {
         } else if response.dragged()
             && let Some(pointer) = response.interact_pointer_pos()
         {
-            let offset = if horizontal {
-                pointer.x - area.left()
-            } else {
-                pointer.y - area.top()
-            };
-            self.layout_change(
-                node,
-                key,
-                json!((offset / (length - divider).max(1.0)).clamp(min, max)),
-                events,
-            );
+            let along = |pos: egui::Pos2| if horizontal { pos.x } else { pos.y };
+            // Keep the point of the divider that was under the pointer when
+            // the drag began there: (that point, the ratio last sent).
+            let drag_id = response.id.with("drag");
+            let (held, sent) = ui
+                .data(|data| data.get_temp::<(f32, Option<f32>)>(drag_id))
+                .filter(|_| !response.drag_started())
+                .unwrap_or_else(|| {
+                    let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+                    (along(press) - along(grip.min), None)
+                });
+            let offset = along(pointer) - held - along(area.min);
+            let ratio = (offset / (length - divider).max(1.0)).clamp(min, max);
+            // The app redraws the scene for each ratio, which brings us back
+            // here. Sending the same one again would never let that settle.
+            if sent != Some(ratio) {
+                ui.data_mut(|data| data.insert_temp(drag_id, (held, Some(ratio))));
+                self.layout_change(node, key, json!(ratio), events);
+            }
         }
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         if horizontal {
@@ -2796,9 +2864,14 @@ impl SceneView {
                 let panel = if placement["exact"] == true {
                     panel.exact_size(default_size)
                 } else {
-                    panel.size_range(
-                        0.0..=dimension * placement["max_fraction"].as_f64().unwrap_or(0.3) as f32,
-                    )
+                    let max = placement["max_fraction"].as_f64().unwrap_or(0.3) as f32;
+                    // The width reported below has to pass admission.
+                    let min = if horizontal && placement["resizable"] == true {
+                        (placement["min_fraction"].as_f64().unwrap_or(0.05) as f32).min(max)
+                    } else {
+                        0.0
+                    };
+                    panel.size_range(dimension * min..=dimension * max)
                 };
                 let panel = if placement["frame"] == "native" {
                     panel
@@ -2810,16 +2883,18 @@ impl SceneView {
                 });
                 if horizontal && placement["resizable"] == true {
                     let fraction = shown.response.rect.width() / area.width().max(1.0);
-                    if (fraction - placement["fraction"].as_f64().unwrap_or(0.2) as f32).abs()
-                        > 1.0 / area.width().max(1.0)
-                    {
-                        self.layout_change(
-                            node,
-                            key,
-                            json!({"child":child,"fraction":serde_json::from_str::<Value>(&fraction.to_string()).expect("finite panel fraction")}),
-                            events,
-                        );
-                    }
+                    let moved = (fraction - placement["fraction"].as_f64().unwrap_or(0.2) as f32)
+                        .abs()
+                        > 1.0 / area.width().max(1.0);
+                    self.layout_measured(
+                        ui,
+                        node,
+                        key,
+                        child,
+                        placement["fraction"].clone(),
+                        moved.then(|| json!({"child":child,"fraction":serde_json::from_str::<Value>(&fraction.to_string()).expect("finite panel fraction")})),
+                        events,
+                    );
                 }
                 remaining = panel_ui.available_rect_before_wrap();
                 continue;
@@ -2901,13 +2976,10 @@ impl SceneView {
             // A top strip may follow its intrinsic content height. This keeps
             // forms and search rows correct when live typography changes.
             if edge == "top" && placement["size"] == "content" {
-                if let Some(background) = nodes.get(child).and_then(|node| {
-                    color(text(node, "background")).or_else(|| {
-                        text(node, "background")
-                            .strip_prefix("design.")
-                            .and_then(|role| crate::appearance::colour(ui.ctx(), role))
-                    })
-                }) {
+                if let Some(background) = nodes
+                    .get(child)
+                    .and_then(|node| scene_paint(ui.ctx(), text(node, "background")))
+                {
                     ui.painter().rect_filled(remaining, 0.0, background);
                 }
                 let mut child_ui = ui.new_child(
@@ -3097,9 +3169,9 @@ impl SceneView {
                         egui::CursorIcon::ResizeVertical
                     });
                 }
-                if response.dragged()
-                    && let Some(pointer) = response.interact_pointer_pos()
-                {
+                if !response.dragged() {
+                    self.layout_measured(ui, node, key, child, Value::Null, None, events);
+                } else if let Some(pointer) = response.interact_pointer_pos() {
                     let pixels = match edge {
                         "left" => pointer.x - rect.left(),
                         "right" => rect.right() - pointer.x,
@@ -3109,10 +3181,13 @@ impl SceneView {
                     let min = placement["min_fraction"].as_f64().unwrap_or(0.05) as f32;
                     let max = placement["max_fraction"].as_f64().unwrap_or(0.8) as f32;
                     let fraction = (pixels / dimension.max(1.0)).clamp(min, max);
-                    self.layout_change(
+                    self.layout_measured(
+                        ui,
                         node,
                         key,
-                        json!({"child":child,"fraction":fraction}),
+                        child,
+                        placement["fraction"].clone(),
+                        Some(json!({"child":child,"fraction":fraction})),
                         events,
                     );
                 }
@@ -3492,6 +3567,7 @@ fn scene_button(node: &Node, key: &str) -> Widget {
         "button_size": text(node, "button_size"),
         "tone": text(node, "tone"),
         "icon_size": num(node, "icon_size"),
+        "width": num(node, "width"),
         "motion": node.ports.get("motion") != Some(&Value::Bool(false)),
         "enabled": node.ports.get("enabled") != Some(&Value::Bool(false)),
     }))
@@ -4519,12 +4595,18 @@ fn padded_frame<R>(
     })
 }
 
-fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
-    if let Some(outline) = color(text(node, "outline")).or_else(|| {
-        text(node, "outline")
+/// A background, hover or outline: `#rrggbb`, a `design.` role or a `panel.` role.
+fn scene_paint(ctx: &egui::Context, value: &str) -> Option<Color32> {
+    color(value).or_else(|| {
+        let role = value
             .strip_prefix("design.")
-            .and_then(|name| crate::appearance::colour(ui.ctx(), name))
-    }) {
+            .or_else(|| value.starts_with("panel.").then_some(value))?;
+        crate::appearance::colour(ctx, role)
+    })
+}
+
+fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
+    if let Some(outline) = scene_paint(ui.ctx(), text(node, "outline")) {
         ui.painter().rect_stroke(
             rect.shrink(0.5),
             num(node, "radius").unwrap_or(2.0),

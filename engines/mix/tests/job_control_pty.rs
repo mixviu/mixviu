@@ -726,7 +726,7 @@ fn failed_later_exec_kills_and_reaps_pipeline() {
     );
     let out = p.command(&line);
     assert!(
-        out.contains("No such file") || out.contains("os error 2"),
+        out.contains("/nonexistent-p0j-executable: No such file"),
         "{out}"
     );
     let jobs = p.command("jobs");

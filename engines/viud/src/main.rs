@@ -651,6 +651,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             info!("sd_notify: READY=1 Wayland socket accepting clients");
         }
     });
+    #[cfg(feature = "backend-native")]
+    let native_handles = drm_restore.clone();
     event_loop.run(None, &mut state, move |state| {
         #[cfg(all(feature = "backend-headless", feature = "test-support"))]
         headless::wire::fixture_remove_second_output(state);
@@ -730,6 +732,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if state.state.protocol_pending {
             state.drain_protocol();
         }
+        #[cfg(feature = "backend-native")]
+        if let Some(handles) = native_handles.as_ref()
+            && let Some(native) = handles.borrow().as_ref()
+        {
+            let context = native.ctx.borrow();
+            frames::scene::background_visibility::native_outputs_off(
+                context.outputs.iter().filter(|pipe| pipe.drm_output.is_none()).map(|pipe| pipe.output.clone()),
+            );
+        }
+        comp::service_background_visibility(state);
         // Then the Bus, so a read never sees state the drain has not applied.
         #[cfg(feature = "wlcs")]
         if let Some(wlcs) = wlcs.as_mut() {
@@ -842,7 +854,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // display and has programmed its own mode, so there is nothing of ours to put back.
     //
     // `try_borrow` because panicking here would replace one bad exit with another.
-    if let Err(error) = policy_host::remember::snapshot(&state) {
+    if let Err(error) = policy_host::remember::at_shutdown(&state) {
         warn!("window snapshot at shutdown: {error}");
     }
     if let Err(error) = world::comp::blank::set(&mut state, false, "shutdown") {

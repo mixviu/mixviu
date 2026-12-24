@@ -299,6 +299,7 @@ impl Widget {
             icon_size: self.properties["icon_size"]
                 .as_f64()
                 .map(|size| size as f32),
+            width: self.properties["width"].as_f64().map(|width| width as f32),
             size: self.button_size(),
             variant: match self.text("tone") {
                 "primary" => design::ButtonVariant::Primary,
@@ -1361,7 +1362,13 @@ impl Widgets {
         let response = match widget.kind.as_str() {
             "command-search" | "document-tabs" | "search-bar" | "form-fields" | "header-form"
             | "macro-menu" | "diagnostic-list" | "notice-bar" => {
-                crate::editor_controls::draw(ui, id, &widget.kind, value, events)
+                let before = events.len();
+                let response = crate::editor_controls::draw(ui, id, &widget.kind, value, events);
+                if widget.kind == "search-bar" {
+                    let closed = events[before..].iter().any(|e| e.action == "close");
+                    self.document_focus.note_search(&response, closed);
+                }
+                response
             }
             "widget-row" => {
                 let mut row = |ui: &mut egui::Ui| {
@@ -1782,8 +1789,12 @@ impl Widgets {
                 use toolkit::button::IconButton;
                 let r = if let Some(button) = widget.scene_button() {
                     let response = ui.add(button);
-                    if widget.properties["style"] == "icon" {
-                        response.on_hover_text(&widget.label)
+                    if widget.properties["style"] == "icon"
+                        && widget.properties["tooltip"]
+                            .as_str()
+                            .is_none_or(str::is_empty)
+                    {
+                        response.with_tooltip(&widget.label)
                     } else {
                         response
                     }

@@ -21,6 +21,7 @@
 use crate::button::paint_icon;
 use crate::chrome::{self, Chrome};
 use crate::icons::Icon;
+use crate::tooltip::TooltipResponse as _;
 use egui::emath::GuiRounding;
 use egui::{
     EventFilter, FontFamily, FontId, Key, Margin, Rect, Response, Sense, Stroke, StrokeKind,
@@ -688,7 +689,7 @@ impl TextField<'_> {
                 let label = self.clear_label.as_deref().unwrap_or("Clear search");
                 let clear = ui
                     .interact(target, response.id.with("clear"), Sense::click())
-                    .on_hover_text(label);
+                    .with_tooltip(label);
                 clear.widget_info(|| {
                     WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
                 });

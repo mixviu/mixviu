@@ -198,7 +198,7 @@ impl ReplShellHandler {
                     exec::reap_detached(child);
                     Ok((ShellExecResult::Status(0), commands))
                 }
-                Err(e) => Err(format!("shell: {}", e)),
+                Err(e) => Err(format!("shell: {}", exec::launch_error(&pipeline, &e))),
             };
         }
 

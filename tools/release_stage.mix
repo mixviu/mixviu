@@ -18,6 +18,7 @@ if not is_file($bin .. "/mixit") then
 end
 $deps = require("release_deps.mix")
 $unit_bundle = require("bundle_units.mix")
+$layout_rows = require("layout_rows.mix")
 $deps.check($bin, load_data("etc/release/deps.conf.mix"))
 $sha = trim(run_argv_must(["git", "rev-parse", "HEAD"]))
 $work = trim(run_argv_must(["mktemp", "-d"]))
@@ -73,9 +74,8 @@ try
   -- The per-host units take their state directories from this one file. The
   -- server gets the rows of root and of the accounts its units create.
   $accounts = concat(["root"], map(glob($server .. "/share/mixviu/units/*.sysusers.conf"), fn($c) = split(basename($c), ".")[0]))
-  $rows = filter(split(read_file("share/layout/host.tmpfiles.conf"), "\n"), fn($line) = not starts_with($line, "d ") or all(slice(split($line, " "), 3, 5), fn($name) = contains($accounts, $name)))
   mkdir($server .. "/share/layout", {parents:true})
-  write_file($server .. "/share/layout/host.tmpfiles.conf", join($rows, "\n"))
+  write_file($server .. "/share/layout/host.tmpfiles.conf", $layout_rows.rows(read_file("share/layout/host.tmpfiles.conf"), $accounts))
   place($indexd, "services/indexd/examples/config.conf.mix", "share/indexd/examples/config.conf.mix")
   for $f in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"] place($server, $f, "share/mixviu/" .. $f) end
   $env_mx = require("env_mx.mix")

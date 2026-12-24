@@ -24,4 +24,42 @@ for $a in [{name:"themes"},{name:"apps_term",group:"creative"},{name:"software",
   try $n.set_section($s,$a) catch $message $refused=true end
   if not $refused then raise("SECTION","Invalid section/group accepted") end
 end
-print("prefs navigation: read-only page-row search, software selection/groups and section refusals pass")
+-- Both contracts list exactly the names prefs.section accepts, and each works.
+$dir=dirname(script_path())
+$names=sort(concat(map($n.sections,fn($x)=$x.id),["accessibility"]))
+for $contract in [json_parse(read_file(path_join($dir,"bus.json"))),json_parse(read_file(path_join($dir,"contract.json"))).host]
+  $listed=filter($contract.command_metadata ?? $contract.commands,fn($c)=$c.name=="prefs.section")[0].args.name
+  if not deep_eq(sort($listed),$names) then raise("SECTION","The contract must list every section name: "..json_encode($listed)) end
+  for $name in $listed $n.set_section($s,{name:$name}) end
+end
+-- The app answers HELP and app.describe from bus.json; viu registers contract.json's rows on the Bus.
+$rows_by_name={}
+$host=json_parse(read_file(path_join($dir,"contract.json"))).host
+for $row in $host.command_metadata
+  $rows_by_name[$row.name]=$row
+end
+$bus_rows=json_parse(read_file(path_join($dir,"bus.json"))).commands
+for $row in $bus_rows
+  if not deep_eq($rows_by_name[$row.name],$row) then raise("CONTRACT","contract.json and bus.json must describe "..$row.name.." alike") end
+end
+$described=sort(map($host.command_metadata,fn($r)=$r.name))
+$listed=sort(map($bus_rows,fn($r)=$r.name))
+if not deep_eq($described,$listed) then raise("CONTRACT","contract.json and bus.json must list the same commands: "..json_encode($described).." and "..json_encode($listed)) end
+-- viu adds these four families itself; every other described command must be registered.
+$absent=filter($described,fn($name)=not contains($host.commands,$name) and not any(["prefs.ui.","prefs.window","prefs.macros.","prefs.debug"],fn($start)=starts_with($name,$start)))
+if len($absent)>0 then raise("CONTRACT","Commands described but not registered: "..json_encode($absent)) end
+-- A registered command with no row is announced as "Mix bundle command". Only these may be.
+$plain=sort(filter($host.commands,fn($name)=not has_key($rows_by_name,$name)))
+if not deep_eq($plain,sort(["prefs.intent","prefs.registry.select","viu.frame.close","viu.frame.intent"])) then raise("CONTRACT","Commands registered without a description: "..json_encode($plain)) end
+fn check_separators($rows)
+  $previous=true
+  for $row in $rows
+    $separator=$row.separator ?? false
+    if $separator and $previous then raise("MENU","A separator must follow a row") end
+    if $row.submenu!=nil then check_separators($row.submenu) end
+    $previous=$separator
+  end
+  if $previous then raise("MENU","A menu must not end with a separator") end
+end
+for $menu in json_parse(read_file(path_join($dir,"menus.json"))).menus check_separators($menu.rows) end
+print("prefs navigation: read-only page-row search, software selection/groups, section names and refusals, matching contracts, and menu separators pass")

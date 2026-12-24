@@ -517,11 +517,8 @@ impl Placements {
                 let Some(location) = space.state.element_location(window) else {
                     continue;
                 };
-                let output = space
-                    .state
-                    .outputs_for_element(window)
-                    .first()
-                    .and_then(key_of);
+                let output = world::comp::geometry::window_output(&space.state, window)
+                    .and_then(|output| key_of(&output));
                 placements.place_window(lp, handle, window, location, output);
             }
         }
@@ -549,6 +546,9 @@ impl Placements {
                     } else {
                         "default"
                     },
+                    visibility: (stratum == Layer::Background)
+                        .then(|| dispatcher::wire::background_visibility::get(layer.wl_surface()))
+                        .flatten(),
                 };
                 placements.by_handle.insert(
                     handle,
@@ -930,6 +930,7 @@ fn project_scene_surface(lp: &Loop, row: &world::comp::scenes::SceneRow) -> Surf
             interactivity: input.interactivity,
             exclusive_zone: input.exclusive_zone,
             binding: "explicit",
+            visibility: None,
         }),
         foreign_id: None,
         generation: row.generation,

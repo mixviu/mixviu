@@ -35,9 +35,10 @@ fn scene_dirs($source)
   return sort($out)
 end
 
--- [[dir, [file, ...]], ...]: lib/ first, then each scene directory.
+-- [[dir, [file, ...]], ...]: root metadata, lib/, then each scene directory.
 fn catalogue_groups($source)
   $out = [["lib", shipped_files($source .. "/lib")]]
+  if is_file($source .. "/retired.conf.mix") then push($out, [".", ["retired.conf.mix"]]) end
   for $dir in scene_dirs($source)
     push($out, [$dir, shipped_files($source .. "/" .. $dir)])
   end

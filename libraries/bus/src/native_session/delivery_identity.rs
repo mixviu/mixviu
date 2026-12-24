@@ -252,6 +252,7 @@ pub enum RemoteKind {
 pub enum RemoteDecision {
     Free,
     Allowed,
+    Trusted,
     Refused,
     WouldRefuse,
 }
@@ -486,6 +487,23 @@ mod tests {
         assert!(!account.valid());
         account.name_resolved = false;
         assert!(account.valid());
+    }
+
+    #[test]
+    fn trusted_verdict_round_trips_without_an_allow_id() {
+        let verdict = RemoteVerdict {
+            correlation_id: "mesh-id".into(),
+            kind: RemoteKind::Intent,
+            decision: RemoteDecision::Trusted,
+            allow: None,
+        };
+        let encoded = verdict.encode().unwrap();
+        let mut reply = BusMessage::new().with_header(REMOTE_VERDICT_HEADER, &encoded);
+        let wire = reply.to_wire();
+        assert_eq!(
+            RemoteVerdict::take(&mut reply, &wire, "mesh-id").unwrap(),
+            Some(verdict)
+        );
     }
 
     #[test]

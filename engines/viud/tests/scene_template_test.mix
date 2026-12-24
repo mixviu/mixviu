@@ -94,6 +94,85 @@ print("PASS topbar missing activity property and malformed activity event")
 finally
   run_argv_must(["rm", "--", $probe])
 end
+-- The 24-hour setting: the shipped reader with settingsd's answers recorded.
+$tmp_clock = trim(run_argv_must(["mktemp", "-d", "/tmp/clock-setting.XXXXXXXX"]))
+try
+  $source = read_file($root .. "/share/scenes/lib/runtime.mix")
+  $clock_topic = before(after($source, "$CLOCK_TOPIC = \""), "\"")
+  $reader = "fn clock_format()" .. before(after($source, "fn clock_format()"), "fn respond(") -- and what builds on it
+  write_file($tmp_clock .. "/probe.mix", '
+$calls={rows:[],answers:[]}
+fn call($target,$command,$args)
+  $calls.rows=concat($calls.rows,[{target:$target,command:$command,args:$args}])
+  $answer=$calls.answers[length($calls.rows)-1]
+  if $answer=="raise" then raise("BUS","disconnected") end
+  return $answer
+end
+fn ask($answers)
+  $calls.rows=[]
+  $calls.answers=$answers
+  return clock_format()
+end
+fn stored($value,$day=nil) = {ok:true,rc:0,value:{values:{"time.format.24h":$value,"time.format.first_day":$day}}}
+fn check($ok,$what)
+  if not $ok then raise("CLOCK_TEST",$what .. " " .. json_encode($calls.rows)) end
+end
+' .. $reader .. '
+check(deep_eq(ask([stored(true,"sunday")]),{h24:true,first_day:"sunday"}),"both settings")
+check($calls.rows[0].target=="settingsd" and $calls.rows[0].command=="settings.get" and deep_eq($calls.rows[0].args.keys,["time.format.24h","time.format.first_day"]),"one targeted read")
+check(ask([stored(false)]).h24==false,"off")
+check(deep_eq(ask([stored(nil)]),{h24:false,first_day:"monday"}),"never chosen is a 12-hour clock and a week from Monday")
+$moved={instance:"other",profile:"default"}
+$wrong={ok:false,rc:21,value:{error_code:"upstream_refused",context:{reply:{status:"wrong_target",binding:$moved}}}}
+check(ask([$wrong,stored(true)]).h24==true and deep_eq($calls.rows[1].args.binding,$moved),"the binding settingsd names is used")
+check(ask([{ok:false,rc:21,value:{error_code:"upstream_refused",context:{reply:"Service not found"}}}])==nil,"no settingsd is no answer")
+check(ask(["raise"])==nil,"a lost Bus is no answer")
+$calls.rows=[]
+$calls.answers=[stored(true,"sunday"),"raise","raise",stored(false,"sunday"),"raise","raise","raise","raise"]
+$clock=read_clock($CLOCK)
+check(deep_eq($clock,{h24:true,first_day:"sunday",owed:0,changed:true}),"a new format is told")
+$clock=read_clock($clock)
+check(deep_eq($clock,{h24:true,first_day:"sunday",owed:3,changed:false}),"no answer keeps the format and is owed")
+$clock=read_clock(read_clock($clock,true),true)
+check(deep_eq($clock,{h24:false,first_day:"sunday",owed:0,changed:true}),"the owed answer settles it")
+$clock=read_clock($clock)
+while $clock.owed>0 $clock=read_clock($clock,true) end
+check(len($calls.rows)==8 and not $clock.changed,"it asks three more times, then stops")
+$calls.rows=[]
+$calls.answers=[stored(false,"saturday")]
+check(read_clock($clock).changed,"a new first day alone is told")
+check(arrived({path:"services.registered",old:["comp"],new:["comp","settingsd"]},"settingsd"),"settingsd came back")
+check(not arrived({path:"services.registered",old:["settingsd"],new:["comp","settingsd"]},"settingsd"),"another service came")
+check(not arrived({path:"services.registered",old:["comp","settingsd"],new:["comp"]},"settingsd"),"settingsd left")
+check(not arrived({path:"bus.activity",old:nil,new:{level:"busy"}},"settingsd"),"another property")
+print("PASS 24-hour clock setting reader")
+')
+  $out = run_argv([$test_bins.binary("mix"), $tmp_clock .. "/probe.mix"], {timeout:4})
+  print($out.stdout .. $out.stderr)
+  check($out.ok, "24-hour clock setting reader")
+finally
+  run_argv_must(["rm", "-r", "--", $tmp_clock])
+end
+for $name in ["panel", "topbar", "calendar"]
+  $source = read_file($root .. "/share/scenes/" .. $name .. "/behaviour.mix")
+  check(contains($source, "subscribe($r.CLOCK_TOPIC)") and contains($source, "on \"" .. $clock_topic .. "\"\n"), $name .. " handles the clock topic it subscribes to")
+end
+$nine_pm = date_parse("2024-02-29T21:05:07Z")
+$h24_panel = $models.panel({clock_24h: true}, {}, $nine_pm).clock.time
+check($h24_panel == date_format($nine_pm, "%H:%M") and $models.panel({}, {}, $nine_pm).clock.time == date_format($nine_pm, "%-I:%M %P"), "the panel clock follows the 24-hour setting")
+check(ends_with($models.calendar($nine_pm, 0, true).full, "  ·  " .. $h24_panel) and $models.calendar($nine_pm, 0).full != $models.calendar($nine_pm, 0, true).full, "the calendar follows the 24-hour setting")
+-- 1 February 2024 is a Thursday, and the month has a 29th. Saturday and Sunday
+-- keep the weekend colour in whichever column they are.
+$feb = {monday: 3, sunday: 4, saturday: 5, friday: 6}
+for each $day, $column in $feb
+  $cal = $models.calendar($nine_pm, 0, false, $day)
+  check(starts_with($day, lower($cal.weekdays.c0)), "the week starts on " .. $day)
+  check($cal.cells["d_0_" .. to_string($column)].text == "1", "the 1st is under Thu with " .. $day .. " first")
+  check($cal.weekdays["c" .. to_string($column)] == "Thu", "Thu heads the column of the 1st with " .. $day .. " first")
+  $weekend = filter(range(0, 6), fn($c) = $cal.cells["d_1_" .. to_string($c)].color == $models.C.weekend)
+  check(deep_eq(sort(map($weekend, fn($c) = $cal.weekdays["c" .. to_string($c)])), ["Sat", "Sun"]), "the weekend is Sat and Sun with " .. $day .. " first")
+end
+check(deep_eq($models.calendar($nine_pm, 0, false, "someday"), $models.calendar($nine_pm, 0)), "an unknown first day is Monday")
 -- Real identity reader and power handler, with the hostd boundary recorded.
 $tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
 try
@@ -1131,7 +1210,7 @@ $graph = json_parse(read_file($fixtures .. "/volume-pw-dump.json"))
 $pj = $pw.lists($graph)
 $vs = $audio.from_graph($graph)
 check($vs.ok and length($vs.sinks) == 2 and length($vs.sources) == 2 and length($vs.streams) == 2, "pactl JSON: sinks, sources without the monitor, streams")
-check(deep_eq($vs.sinks[0], {index: 56, name: "alsa_output.usb-Example_Interface-00.pro-output-0", description: "Example Interface Pro", level: 70, muted: false, default: true}), "a sink: the loudest channel's level, the default marked")
+check(deep_eq($vs.sinks[0], {index: 56, name: "alsa_output.usb-Example_Interface-00.pro-output-0", description: "Example Interface Pro", level: 70, muted: false, default: true, plugged: true, chosen: false}), "a sink: the loudest channel's level, the default marked")
 check($vs.sinks[1].level == 125 and $vs.sinks[1].muted and not $vs.sinks[1].default, "a muted sink above 100 %")
 check($vs.sources[0].index == 59 and $vs.sources[0].default and not $vs.sources[1].default and $vs.sources[1].level == 50, "sources: the default input marked, the monitor left out")
 check(deep_eq($vs.streams[0], {index: 4514, name: "Example Browser", media: "Example video", level: 70, muted: false, sink: 56}) and $vs.streams[1].name == "example-player" and $vs.streams[1].muted, "streams: application name, else node name")
@@ -1174,32 +1253,79 @@ check($models.vol_default($vs_many.sinks).name == "output_18" and $models.vol_de
 check($models.volume($vs_many).out.name == "Output 18" and $models.volume($vs_many).inp.name == "Input 20", "the cards show the defaults past the cut")
 check(deep_eq(map($audio.from_devices({default_sink_name: "output_3"}, $many_sinks, [], []).sinks, function ($d) = $d.name), map(slice($many_sinks, 0, 17), function ($d) = $d.name)), "the cap counts the other devices: a default inside it, 16 others beside it")
 check(length($audio.from_devices({}, $many_sinks, [], []).sinks) == 16 and $models.vol_default($audio.from_devices({default_sink_name: "gone"}, $many_sinks, [], []).sinks) == nil, "no default in the read: 16 rows, no control target")
--- The one write guard, from the raw read: either default missing locks
--- every control (no card, no target); a filter cannot hide a missing one.
-check($models.vol_writes_allowed($vs) and $models.vol_stream_target($vs, 4600).index == 4600, "both defaults present: writes allowed, the chosen stream is the target")
+-- The write guard, from the raw read, per kind of write: a missing default
+-- locks its own card only, and its list is there to choose one.
+fn vol_allowed($snap) = map(["out", "in", "stream", "pick"], function ($k) = $models.vol_writes_allowed($snap, $k))
+fn vol_shown($vm) = [$vm.has_out, $vm.has_in, $vm.stream.shown, $vm.has_outputs, $vm.has_inputs]
+check(deep_eq(vol_allowed($vs), [true, true, true, true]) and $models.vol_stream_target($vs, 4600).index == 4600, "both defaults present: writes allowed, the chosen stream is the target")
 $vs_nodef_streams = $audio.from_devices({}, $pj.sinks, $pj.sources, $pj.sink_inputs)
-check(not $models.vol_writes_allowed($vs_nodef_streams) and not $models.volume($vs_nodef_streams).stream.shown and $models.vol_stream_target($vs_nodef_streams, nil) == nil and $models.volume($vs_nodef_streams).has_streams, "no defaults: the streams are listed, none gets controls")
+check(deep_eq(vol_allowed($vs_nodef_streams), [false, false, true, true]) and deep_eq(vol_shown($models.volume($vs_nodef_streams)), [false, false, true, true, true]) and $models.vol_stream_target($vs_nodef_streams, nil).index == 4514, "no defaults: no device card, both lists, the streams keep their controls")
 $vs_nosink = $audio.from_devices({default_sink_name: "gone", default_source_name: $pj.info.default_source_name}, $pj.sinks, $pj.sources, $pj.sink_inputs)
 $vm_nosink = $models.volume($vs_nosink)
-check(not $models.vol_writes_allowed($vs_nosink) and not $vm_nosink.has_out and not $vm_nosink.has_in and not $vm_nosink.stream.shown and $vm_nosink.status == "Default output not found", "only the default sink missing: every card hidden: " .. $vm_nosink.status)
+check(deep_eq(vol_allowed($vs_nosink), [false, true, true, true]) and deep_eq(vol_shown($vm_nosink), [false, true, true, true, true]) and $vm_nosink.status == "Default output not found", "only the default sink missing: only the output card is hidden: " .. $vm_nosink.status)
 $vs_nosrc = $audio.from_devices({default_sink_name: $pj.info.default_sink_name, default_source_name: "gone"}, $pj.sinks, $pj.sources, $pj.sink_inputs)
 $vm_nosrc = $models.volume($vs_nosrc)
-check(not $models.vol_writes_allowed($vs_nosrc) and not $vm_nosrc.has_out and not $vm_nosrc.has_in and not $vm_nosrc.stream.shown and $vm_nosrc.status == "Example Interface Pro · Default input not found", "only the default source missing: every card hidden: " .. $vm_nosrc.status)
+check(deep_eq(vol_allowed($vs_nosrc), [true, false, true, true]) and deep_eq(vol_shown($vm_nosrc), [true, false, true, true, true]) and $vm_nosrc.status == "Example Interface Pro · Default input not found", "only the default source missing: only the input card is hidden: " .. $vm_nosrc.status)
+-- One device, not the default: its list is shown, so that it can be chosen.
+$vm_lone = $models.volume($audio.from_devices({}, [$pj.sinks[0]], [$pj.sources[1]], []))
+check(deep_eq(vol_shown($vm_lone), [false, false, false, true, true]) and length($vm_lone.outputs) == 1 and length($vm_lone.inputs) == 1, "one device of each kind and no default: both lists")
 -- The default source names an absent device and the only sources left are
--- monitors: the filtered list is empty, but the raw read still locks writes.
+-- monitors: the filtered list is empty, and the raw read still says so.
 $vs_monly = $audio.from_devices({default_sink_name: $pj.info.default_sink_name, default_source_name: "gone"}, $pj.sinks, [$pj.sources[0]], $pj.sink_inputs)
-check(length($vs_monly.sources) == 0 and $vs_monly.raw_sources == 1 and not $models.vol_writes_allowed($vs_monly) and $models.vol_stream_target($vs_monly, 4514) == nil and not $models.volume($vs_monly).has_out, "a missing default behind filtered monitors still locks writes")
--- No sources at all: the sink alone allows writes.
-check($models.vol_writes_allowed($audio.from_devices({default_sink_name: $pj.info.default_sink_name}, $pj.sinks, [], [])), "no sources: the default sink alone allows writes")
+$vm_monly = $models.volume($vs_monly)
+check(length($vs_monly.sources) == 0 and $vs_monly.raw_sources == 1 and deep_eq(vol_allowed($vs_monly), [true, false, true, true]) and deep_eq(vol_shown($vm_monly), [true, false, true, true, false]) and contains($vm_monly.status, "Default input not found"), "a missing default behind filtered monitors: no input card, and the status says so")
+-- No sources at all: nothing to say about the input.
+$vs_out = $audio.from_devices({default_sink_name: $pj.info.default_sink_name}, $pj.sinks, [], [])
+check($models.vol_writes_allowed($vs_out, "out") and $models.volume($vs_out).has_out and $models.volume($vs_out).status == "Example Interface Pro", "no sources: the default sink alone allows writes")
 -- Fail closed: no snapshot, a failed read, an unparseable list, a hand-built
--- snapshot without the raw fields.
-check(not $models.vol_writes_allowed(nil) and not $models.vol_writes_allowed({ok: false}) and not $models.vol_writes_allowed($audio.from_devices($pj.info, $pj.sinks, "x", [])) and not $models.vol_writes_allowed($audio.from_devices($pj.info, "x", [], [])) and not $models.vol_writes_allowed({ok: true, sinks: $vs.sinks, sources: [], streams: []}), "the guard fails closed")
+-- snapshot without the raw fields, an unknown kind.
+$no = [false, false, false, false]
+check(deep_eq(vol_allowed(nil), $no) and deep_eq(vol_allowed({ok: false}), $no) and not $models.vol_writes_allowed($vs, "other"), "the guard fails closed without a read")
+check(not $models.vol_writes_allowed($audio.from_devices($pj.info, $pj.sinks, "x", []), "in") and not $models.vol_writes_allowed($audio.from_devices($pj.info, "x", [], []), "out"), "an unparseable list locks its own direction")
+$bare = {ok: true, sinks: $vs.sinks, sources: $vs.sources, streams: []}
+check(not $models.vol_writes_allowed($bare, "out") and not $models.vol_writes_allowed($bare, "in") and not $models.volume($bare).has_out and not $models.volume($bare).has_in, "without the raw fields no device card is shown")
 -- A monitor as the default source is kept and gets the input card.
 $vs_mon = $audio.from_devices({default_sink_name: $pj.info.default_sink_name, default_source_name: $pj.sources[0].name}, $pj.sinks, $pj.sources, [])
 check(length($vs_mon.sources) == 3 and $vs_mon.sources[0].name == $pj.sources[0].name and $vs_mon.sources[0].default, "a default monitor source keeps its row: " .. json_encode(map($vs_mon.sources, function ($d) = $d.name)))
 check($models.volume($vs_mon).has_in and $models.volume($vs_mon).inp.name == "Monitor of Example Interface Pro", "a default monitor source gets the input card")
 check(length($audio.from_devices($pj.info, $pj.sinks, $pj.sources, []).sources) == 2, "a monitor that is not the default stays out")
 check($audio.percent(195, 200) == "150%" and $audio.percent(205, 200) == "150%" and $audio.percent(200, 1000) == "150%", "no write is ever above 150 %")
+-- Empty sockets. The graph has the shape of a real card: a microphone socket
+-- with nothing in it, a built-in microphone beside another empty socket on one
+-- node, headphones with nothing in them, a screen, and a USB interface that
+-- cannot tell.
+fn vol_node($id, $class, $name, $device, $port) = {id: $id, type: "PipeWire:Interface:Node", info: {props: {"media.class": $class, "node.name": $name,
+  "node.description": $name, "device.id": $device, "card.profile.device": $port}, params: {Props: [{channelVolumes: [1, 1], mute: false}]}}}
+fn vol_card($id, $routes) = {id: $id, type: "PipeWire:Interface:Device", info: {params: {EnumRoute: map($routes, function ($r) = {direction: $r[0], devices: $r[1], available: $r[2]})}}}
+fn vol_meta($values) = {id: 1, type: "PipeWire:Interface:Metadata", props: {"metadata.name": "default"}, metadata: map(keys($values), function ($k) = {key: $k, value: {name: $values[$k]}})}
+$sock_cards = [vol_card(42, [["Input", [0], "no"], ["Output", [7], "no"], ["Output", [8], "yes"], ["Output", [9, 10], "no"]]),
+  vol_card(43, [["Input", [0], "unknown"], ["Input", [0], "no"], ["Output", [0], "no"]]), vol_card(44, [["Input", [1], "unknown"]])]
+$sock_nodes = {mic: vol_node(47, "Audio/Source", "Front mic", 42, 0), laptop: vol_node(48, "Audio/Source", "Laptop mic", 43, 0),
+  usb: vol_node(49, "Audio/Source", "USB mic", 44, 1), virtual: vol_node(50, "Audio/Source", "Virtual mic", nil, nil),
+  screen: vol_node(46, "Audio/Sink", "Screen", 42, 8), phones: vol_node(45, "Audio/Sink", "Headphones", 42, 7)}
+fn vol_sockets($nodes, $defaults) = $audio.from_graph(concat($sock_cards, concat([vol_meta($defaults)], map($nodes, function ($n) = $sock_nodes[$n]))))
+fn vol_plugs($rows) = map($rows, function ($d) = $d.plugged)
+$vs_plugs = vol_sockets(["mic", "laptop", "usb", "virtual", "screen", "phones"], {"default.audio.sink": "Screen"})
+check(deep_eq(vol_plugs($vs_plugs.sources), [false, true, true, true]) and deep_eq(vol_plugs($vs_plugs.sinks), [true, false]) and $vs_plugs.sources_plugged and $vs_plugs.sinks_plugged,
+  "only a socket whose every route says no is empty: " .. json_encode([$vs_plugs.sources, $vs_plugs.sinks]))
+check(contains($models.volume($vs_plugs).status, "Default input not found"), "a plugged microphone with no default is still reported")
+$vs_empty = vol_sockets(["mic", "screen", "phones"], {"default.audio.sink": "Screen", "default.audio.source": ""})
+$vm_empty = $models.volume($vs_empty)
+check($vm_empty.status == "Screen" and $vm_empty.has_out and not $vm_empty.has_in and $vm_empty.has_inputs, "an empty microphone socket is not reported, and stays listed: " .. $vm_empty.status)
+check(deep_eq(map(concat($vm_empty.inputs, $vm_empty.outputs), function ($r) = [$r.name, $r.mark, $r.sub, $r.color]),
+  [["Front mic", "○", "Not plugged in", "panel.muted"], ["Screen", "●", "Default", "panel.foreground"], ["Headphones", "○", "Not plugged in", "panel.muted"]]), "an empty socket is dimmed and says so: " .. json_encode([$vm_empty.inputs, $vm_empty.outputs]))
+$note = $audio.pick_note($vs_empty.sources[0])
+check($audio.still_empty(vol_sockets(["mic"], {"default.configured.audio.source": "Front mic"}), $note) and not $audio.still_empty($vs_empty, $note), "the note goes once something else is chosen")
+$vm_silent = $models.volume(vol_sockets(["phones"], {"default.audio.sink": "Headphones"}))
+check($vm_silent.status == "No output plugged in" and $vm_silent.has_out, "an empty output that is still the default: " .. $vm_silent.status)
+-- A monitor in the raw list is not a microphone.
+$vs_beside = $audio.from_devices({default_sink_name: $pj.info.default_sink_name}, $pj.sinks, [$pj.sources[0], merge($pj.sources[1], {plugged: false})], [])
+check(not $vs_beside.sources_plugged and $models.volume($vs_beside).status == "Example Interface Pro", "an empty microphone socket beside a monitor is not reported: " .. $models.volume($vs_beside).status)
+$vm_chosen = $models.volume(vol_sockets(["mic", "screen"], {"default.audio.sink": "Screen", "default.configured.audio.sink": "Screen", "default.configured.audio.source": "Front mic"}))
+check($vm_chosen.inputs[0].sub == "Not plugged in · chosen" and $vm_chosen.outputs[0].sub == "Default", "a chosen empty socket says so; a device in use says Default")
+$vm_silent = $models.volume(vol_sockets(["mic", "phones"], {}))
+check($vm_silent.status == "No output plugged in" and $vm_silent.has_outputs, "every output socket empty: the status says so: " .. $vm_silent.status)
+check($audio.pick_note($vs_empty.sources[0]) == "Front mic isn't plugged in. It will be used when it is." and $audio.pick_note($vs_empty.sinks[0]) == "" and $audio.pick_note(nil) == "", "the note after choosing an empty socket")
 -- One sink: no device list to choose from.
 check(not $models.volume($audio.from_devices($pj.info, [$pj.sinks[0]], [], [])).has_outputs, "a single output shows no device list")
 -- Empty sinks: PipeWire answers but has no device.
@@ -1227,7 +1353,7 @@ for each $h in $on_names
     check(contains($body, "bar_click($event") or contains($body, "ui_step($event") or contains($body, "ui_mute($event") or contains($body, "pick_default($event") or contains($body, "$state.selected ="), "handler reaches the shared write path: " .. $h)
   end
 end
-check(contains($vol_behaviour, "$state.snap = $a.snapshot($PW_RUNTIME)") and contains(before(after($vol_behaviour, "fn apply($argv)"), "\nend\n"), "$a.snapshot("), "every write is read back")
+check(contains($vol_behaviour, "$state.snap = $a.snapshot($PW_RUNTIME)") and contains(before(after($vol_behaviour, "fn apply($kind, $argv, $done = \"\")"), "\nend\n"), "$a.snapshot("), "every write is read back")
 check(contains($vol_behaviour, "\"sink-input\"") and contains($vol_behaviour, "audio_watch({facilities: $FACILITIES"), "stream events are watched too")
 -- Every click handler the scene names exists in the behaviour.
 for each $id, $node in $vol_nodes

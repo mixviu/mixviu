@@ -131,10 +131,10 @@ pub(super) fn record_frame(
             window
         };
         // Resolve in its owning world, even if that world is currently parked.
-        lp.inner.all_world_spaces().iter().find_map(|space| {
-            space.state.element_location(&window)?;
-            space.state.outputs_for_element(&window).first().cloned()
-        })
+        lp.inner
+            .all_world_spaces()
+            .iter()
+            .find_map(|space| world::comp::geometry::window_output(&space.state, &window))
     } else {
         None
     };

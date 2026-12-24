@@ -600,6 +600,11 @@ struct State {
     /// The search menu just opened: give its field the keyboard once the
     /// pointer settles.
     focus_search: bool,
+    /// What had the keyboard when the menus opened. It gets it back when they
+    /// close, unless something else has taken it by then.
+    opener: Option<Id>,
+    /// The menus were open last frame, so `opener` is recorded.
+    opened: bool,
     /// Keyboard events held back to the next frame: a navigation key typed
     /// after text in one frame, and the keys and text after it.
     deferred: Vec<egui::Event>,
@@ -1434,6 +1439,23 @@ pub fn context(
     context_over(ui, response.id, opening, entries)
 }
 
+/// The same menu, with a tooltip on the rows named by command id. Use it to
+/// say why a row is disabled.
+pub fn context_with_tooltips(
+    ui: &mut Ui,
+    response: &egui::Response,
+    entries: &[Entry],
+    tooltips: &[(&'static str, String)],
+) -> Option<Cow<'static, str>> {
+    let ctx = ui.ctx().clone();
+    // The rows read the same place as an anchored menu's.
+    let key = crate::window_id(ctx.viewport_id(), "toolkit.anchored-tooltips");
+    ctx.data_mut(|d| d.insert_temp(key, tooltips.to_vec()));
+    let picked = context(ui, response, entries);
+    ctx.data_mut(|d| d.remove::<Vec<(&'static str, String)>>(key));
+    picked
+}
+
 /// Draw a context menu for a named surface or region. Pass the local pointer
 /// position on the opening frame and call again while the owner is present.
 pub fn context_over(
@@ -2061,6 +2083,13 @@ fn render_picked(
         // gives its search field the keyboard after the pointer settles.
         st.focus_search = !keyed;
     }
+    let search_id = state_key.with("search");
+    if st.nav.open.is_some() && !st.opened {
+        st.opened = true;
+        // Reopened before the last close was settled: keep what it recorded.
+        let focused = ctx.memory(|m| m.focused());
+        st.opener = focused.filter(|id| *id != search_id).or(st.opener);
+    }
     // Focus waits for the pointer to settle: egui hands focus back from a
     // field on the frame of any press or click that lands elsewhere, which
     // the press on the title would be.
@@ -2160,13 +2189,23 @@ fn render_picked(
             } else {
                 level_bottom - origin.y
             };
-            let gutter = if layout.size.y + margin.sum().y > room {
+            // The search menu's field and its separator band sit above the rows.
+            let header = searching(&st).filter(|_| level == search_level);
+            // The field, the separator and their item spacing come to about
+            // one row and a separator band; the no-matches line is a row.
+            let header_height = header.map_or(0.0, |_| {
+                let empty = entries.is_empty() && !st.query.trim().is_empty();
+                metrics.menu_row_height * if empty { 2.0 } else { 1.0 }
+                    + metrics.menu_separator_height
+                    + 6.0
+            });
+            let gutter = if layout.size.y + header_height + margin.sum().y > room {
                 ui.spacing().scroll.allocated_width()
             } else {
                 0.0
             };
             let max_width = max_width.map(|width| width.min(layout.size.x + gutter));
-            let mut outer = layout.size + margin.sum() + vec2(gutter, 0.0);
+            let mut outer = layout.size + margin.sum() + vec2(gutter, header_height);
             if let Some(width) = compact_width {
                 outer.x = outer.x.min(width);
             }
@@ -2194,20 +2233,9 @@ fn render_picked(
                     .max(screen.left());
             }
             let rect = Rect::from_min_size(origin, outer);
-            // The search menu's field and its separator band sit above the rows.
-            let header = searching(&st).filter(|_| level == search_level);
-            // The field, the separator and their item spacing come to about
-            // one row and a separator band; the no-matches line is a row.
-            let header_height = header.map_or(0.0, |_| {
-                let empty = entries.is_empty() && !st.query.trim().is_empty();
-                metrics.menu_row_height * if empty { 2.0 } else { 1.0 }
-                    + metrics.menu_separator_height
-                    + 6.0
-            });
             let max_height = (level_bottom - origin.y)
                 .max(metrics.menu_row_height + margin.sum().y)
-                - margin.sum().y
-                - header_height;
+                - margin.sum().y;
             let deeper = st
                 .frames
                 .get(level + 1)
@@ -2413,12 +2441,43 @@ fn render_picked(
         st.context = None;
         st.query.clear();
         st.popup_anchor = None;
+        st.opened = false;
+        // The caller acts on a fired row first: it may open a dialog or take
+        // the opener away.
+        if fired.is_none() {
+            return_keyboard(&ctx, &mut st, search_id);
+        }
     }
     if st.nav != before || st.focus_search {
         ctx.request_repaint();
     }
     ctx.data_mut(|d| d.insert_temp(state_key, st));
     fired
+}
+
+/// Hand the keyboard back once the menus have closed. The search field takes it
+/// while its menu is open, and egui drops it on Escape. This waits for a click
+/// to finish: a field gives up the keyboard on a click elsewhere, and the
+/// control clicked may want it. An opener that has gone or is disabled does not
+/// keep the keyboard: egui takes it back within a frame.
+fn return_keyboard(ctx: &Context, st: &mut State, search: Id) {
+    if st.opener.is_none() {
+        return;
+    }
+    // A held button wakes egui itself when it is released.
+    if ctx.input(|i| i.pointer.any_down()) {
+        return;
+    }
+    // A press and its release can both fall between two frames.
+    if ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
+        ctx.request_repaint();
+        return;
+    }
+    if let Some(opener) = st.opener.take()
+        && ctx.memory(|m| m.focused().is_none_or(|id| id == search))
+    {
+        ctx.memory_mut(|m| m.request_focus(opener));
+    }
 }
 
 /// A row's laid-out label and shortcut.
@@ -2586,10 +2645,17 @@ fn show_level(
                     // Area size is cached between openings. Grow to this
                     // menu's measured, bounded frame even after a shorter
                     // catalogue, without forcing scrollbars past its edge.
-                    ui.set_min_size(vec2(width, max_height.min(layout.size.y)));
+                    ui.set_min_width(width);
                 }
                 if let Some((search, query)) = header {
                     search_header(ui, chrome, search, query, layout.size.x, entries.is_empty());
+                }
+                // The search field, as drawn, takes its height out of the
+                // level, not out of rows that have room below it.
+                let header = ui.cursor().top() - ui.min_rect().top();
+                let max_height = (max_height - header).max(0.0);
+                if max_width.is_some() {
+                    ui.set_min_height(max_height.min(layout.size.y));
                 }
                 // At least the rows, up to the window: an egui area
                 // starts at the style's default area size (400 pt high),

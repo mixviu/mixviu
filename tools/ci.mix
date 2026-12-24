@@ -33,6 +33,14 @@ end
 --   env-registry needs only the running Mix and git; --mix never bootstraps it.
 --   test-noded-root (in all): run the ignored second-UID noded process test as root.
 --     Measured cost: 0.2 minutes on cbc3. Review: 5 January 2027.
+--   test-headless-input (in all, test and delta): the ignored input tests of
+--     viud's headless backend, which hold the rules for agents on a desktop
+--     (human input wins, Stop, the lock screen, unapproved apps).
+--     Measured cost: 1.2 minutes on cbc3 with warm builds, 2.9 when it had
+--     to build. Owner: the primary session; a red here is fixed, or skipped
+--     with a date, the same day. Expires 21 January 2027, or when the fast gate
+--     moves to GitHub if sooner: unless renewed on evidence it then leaves
+--     delta and stays in all.
 --   release-mix (not in all): release build of mix, refused if it links the test hooks.
 --   stage-install [--dir DIR] (not in all): copy the built debug engine and
 --   service binaries, by name, into DIR/bin (default target/stage-install,
@@ -56,7 +64,7 @@ end
 
 $o = getopt(args(), {engines: {arg: true}, base: {arg: true}, changed: {arg: true}, "no-capture": {}, resume: {arg: true}, manifest: {arg: true}, json: {}, mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}, "pool-jobs": {arg: true}, "pool-test-threads": {arg: true}})
 if len($o.errors) > 0 or len($o.rest) != 1 then
-  eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|test-noded-root|stage-smoke|mix-lint|mix-lint-baseline|release-mix|stage-install|scenes-smoke|delta|all [--mix PATH] [--changed FILE] [--no-capture] [--dir DIR] [--quarantine-dir DIR]")
+  eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|test-noded-root|test-headless-input|stage-smoke|mix-lint|mix-lint-baseline|release-mix|stage-install|scenes-smoke|delta|all [--mix PATH] [--changed FILE] [--no-capture] [--dir DIR] [--quarantine-dir DIR]")
   exit(64)
 end
 $stage = $o.rest[0]
@@ -194,6 +202,44 @@ fn stage_test_noded_root($mix)
   print("test-noded-root duration_ms=" .. to_string(round((monotonic() - $started) * 1000)))
 end
 
+fn has_render_node()
+  return len(glob("/dev/dri/renderD*")) > 0
+end
+
+fn stage_test_headless_input($mix)
+  -- Only GitHub's own runners may lack a render node. On any other worker,
+  -- a self-hosted runner included, its absence is red.
+  if env("RUNNER_ENVIRONMENT") == "github-hosted" and not has_render_node() then
+    print("::notice::Skipping test-headless-input on this GitHub-hosted runner: no DRM render node under /dev/dri")
+    return
+  end
+  $started = monotonic()
+  $input = require("ci/headless_input.mix")
+  -- The tests start these from the debug directory. Build the shell apart from
+  -- the service engine, as everywhere else in this recipe.
+  run_step(["cargo", "build", "--locked", "-p", "mixd"])
+  ensure_mix($mix)
+  run_step(["cargo", "build", "--locked", "-p", "viud", "-p", "testkit", "--bins", "--features", "viud/test-support"])
+  $test_env = mix_test_env(recipe_path($mix))
+  $cargo = concat(["cargo", "test", "--locked", "--color", "never", "-p", "headless", "--test", "input", "--"], $input.selection($input.today()))
+  $list = concat($cargo, ["--list"])
+  print(join($list, " "))
+  $r = run_argv($list, {env: $test_env, stderr: "inherit", timeout: 3600, max_output: 16000000})
+  $count = $input.listed($r)
+  if $count == 0 then
+    raise("HEADLESS_INPUT_TEST", "could not list the ignored tests in headless/input:\n" .. substr($r.stdout, 0, 4000))
+  end
+  $built = monotonic()
+  $argv = concat($cargo, ["--test-threads=1"])
+  print(join($argv, " "))
+  $r = run_argv($argv, {env: $test_env, stderr: "inherit", timeout: 600, max_output: 16000000})
+  print($r.stdout)
+  if not $input.proven($r, $count) then
+    raise("HEADLESS_INPUT_TEST", "expected " .. to_string($count) .. " passing tests from headless/input (exit " .. to_string($r.exit_code) .. "); see the output above")
+  end
+  print("test-headless-input tests=" .. to_string($count) .. " build_ms=" .. to_string(round(($built - $started) * 1000)) .. " run_ms=" .. to_string(round((monotonic() - $built) * 1000)))
+end
+
 fn stage_test($mix)
   stage_mix_hygiene()
   -- Shell process tests hand --serve to the sibling service engine.
@@ -218,6 +264,9 @@ fn stage_test($mix)
   -- --no-fail-fast); a short serial list (tools/ci/serial-tests.conf.mix)
   -- runs alone afterwards.
   run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"]), $test_env)
+  -- Before the workspace tests: this builds viud with its test hooks into
+  -- target/debug, and later stages must find the workspace build there.
+  internal_step("test-headless-input", $test_env)
   run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"]), $test_env)
   -- The workspace pool builds noded for its process tests. Use that exact
   -- binary to check inputd registration on a private broker.
@@ -424,6 +473,11 @@ fn stage_delta($mix)
   -- portald stays in: the test stage runs its default features in the
   -- workspace pool and --no-default-features below, so delta does both.
   $rest = filter($pkgs, fn($p) = $p != "mix")
+  -- The capture lane does not include the input tests, so they run here even
+  -- with --no-capture; before the pool, as in the test stage.
+  if contains($pkgs, "viud") or contains($pkgs, "headless") then
+    internal_step("test-headless-input", $test_env)
+  end
   if len($rest) > 0 then
     $argv = concat([$mix, "tools/ci/test_pool.mix"], concat($pool_options, ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked"]))
     for $p in $rest
@@ -832,6 +886,7 @@ fn stage_mix_lint($mix, $unrun)
   run_step([$mix, "tools/ci/lint_context_test.mix", $mix])
   run_step([$mix, "tools/ci/quarantine_test.mix"])
   run_step([$mix, "tools/ci/noded_root_test.mix"])
+  run_step([$mix, "tools/ci/headless_input_test.mix"])
   run_step([$mix, "tools/ci/retry_scope_check.mix"])
   run_step([$mix, "tools/ci/capture-retry-test.mix"])
   run_step([$mix, "tools/ci/harnesses_test.mix", $mix])
@@ -1172,6 +1227,8 @@ elif $stage == "test" then
   stage_test($mix)
 elif $stage == "test-noded-root" then
   stage_test_noded_root($mix)
+elif $stage == "test-headless-input" then
+  stage_test_headless_input($mix)
 elif $stage == "mix-services" then
   stage_mix_services($mix)
 elif $stage == "delta" then

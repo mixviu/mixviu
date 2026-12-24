@@ -151,6 +151,33 @@ fn disabled_repl_stats_command_prints_the_disabled_message() {
     assert!(!state.join("mix").exists());
 }
 
+/// `mix stats` at the prompt used to drop its exit code, so `$status` kept
+/// the value of the command before it.
+#[test]
+fn a_refused_repl_stats_command_sets_status() {
+    let dir = temp_root("repl-status");
+    let state = dir.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mix"))
+        .env("XDG_STATE_HOME", &state)
+        .env("HOME", &state)
+        .env_remove("MIX_STATS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"$status = 77\nmix stats coverage\nprint(\"status=${status}\")\nexit\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("status=2"), "stdout: {stdout}");
+}
+
 #[test]
 fn records_optimised_builtin_expression_keywords_aliases_and_command_lists() {
     let dir = temp_root("tracking-gaps");

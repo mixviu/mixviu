@@ -444,6 +444,15 @@ pub fn fixture_remove_second_output(state: &mut Loop) {
     });
 }
 
+/// The harness parses the ack as soon as the file exists, so it must appear
+/// whole: write beside it, then rename into place.
+#[cfg(feature = "test-support")]
+fn put_ack(path: &std::path::Path, reply: &serde_json::Value) {
+    let staged = path.with_extension("ack-staged");
+    std::fs::write(&staged, serde_json::to_vec(reply).unwrap()).unwrap();
+    std::fs::rename(&staged, path.with_extension("ack")).unwrap();
+}
+
 /// An atomic output outage at a fullscreen request, using real Space mapping
 /// and the Loop entry point. Restore the output before any frame can run;
 /// the ordinary main-loop fullscreen service, not this fixture, must retry.
@@ -480,7 +489,7 @@ fn fixture_fullscreen_gap(state: &mut Loop) {
         // proves chrome never treats a client protocol hint as authority.
         window.set_activated(activated);
         protocols::window::shell::send_pending(&window);
-        std::fs::write(path.with_extension("ack"), b"{}").unwrap();
+        put_ack(&path, &serde_json::json!({}));
         return;
     }
     if request["observe"] == true
@@ -548,15 +557,14 @@ fn fixture_fullscreen_gap(state: &mut Loop) {
             .get_keyboard()
             .and_then(|keyboard| keyboard.current_focus());
         let target_focused = protocols::window::ident::surface(&window) == focused;
-        std::fs::write(
-            path.with_extension("ack"),
-            serde_json::to_vec(&serde_json::json!({"target_focused":target_focused,
+        put_ack(
+            &path,
+            &serde_json::json!({"target_focused":target_focused,
                 "fullscreen_edge": state.state.seat.fullscreen_edge,
                 "cover_allowed": protocols::window::ident::surface(&window)
                     .is_some_and(|surface| protocols::window::ident::fullscreen_cover_allowed(&surface)),
-                "stack_unchanged": before == state.inner.space_state().state.elements().map(|w| w.uuid()).collect::<Vec<_>>() })).unwrap(),
-        )
-        .unwrap();
+                "stack_unchanged": before == state.inner.space_state().state.elements().map(|w| w.uuid()).collect::<Vec<_>>() }),
+        );
         return;
     }
     let owner = state.inner.world_of_window(&window).unwrap();
@@ -601,11 +609,7 @@ fn fixture_fullscreen_gap(state: &mut Loop) {
             .state
             .map_output(output, *loc);
     }
-    std::fs::write(
-        path.with_extension("ack"),
-        serde_json::to_vec(&deferred).unwrap(),
-    )
-    .unwrap();
+    put_ack(&path, &deferred);
 }
 
 /// Reserve the installed renderer for inactive VT frames only.

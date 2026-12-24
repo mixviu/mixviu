@@ -409,6 +409,11 @@ alpha ~ mix history | wc -l
 mix history: runs inside the interactive shell — pipes, redirects and & are not supported; run it bare
 ```
 
+A line that opens with a flag (`mix -c 'print(1)'`, `mix --no-lint -c …`,
+`mix --help`) is not a meta-command either: it runs as a fresh Mix process, as it
+would from any other shell, and its exit code lands in `$status`. So does the
+exit code of `mix FILE [ARGS]` and of `mix stats`.
+
 Before 0.61.1 the plumbing was silently dropped: `mix stats never | wc -l`
 printed the report and never ran `wc`; `mix stats never > x` created nothing.
 

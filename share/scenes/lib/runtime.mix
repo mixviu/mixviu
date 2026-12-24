@@ -38,6 +38,44 @@ fn call($target, $command, $args)
   return {ok: true, rc: 0, value: $body}
 end
 
+-- The "24-hour time" and "First day of the week" settings, as {h24, first_day}.
+-- nil when settingsd did not answer: the caller keeps what it shows. Read at start, on CLOCK_TOPIC and when arrived().
+$CLOCK_TOPIC = "settingsd.desktop.keys.default.time"
+fn clock_format()
+  $want = {binding: {instance: env("MIX_INSTANCE", "desktop"), profile: "default"}, view: "values", keys: ["time.format.24h", "time.format.first_day"]}
+  try
+    $out = call("settingsd", "settings.get", $want)
+    $context = type($out.value) == "map" ? ($out.value.context ?? {}) : {}
+    $answer = $context.reply
+    if not $out.ok and type($answer) == "map" and $answer.status == "wrong_target" and type($answer.binding) == "map" and $answer.binding.profile == "default" then
+      $want.binding = $answer.binding
+      $out = call("settingsd", "settings.get", $want)
+    end
+    if not $out.ok or type($out.value) != "map" then return nil end
+    $values = $out.value.values ?? {}
+    return {h24: $values["time.format.24h"] == true, first_day: $values["time.format.first_day"] ?? "monday"}
+  catch $message
+    eprint("clock setting: " .. to_string($message))
+    return nil
+  end
+end
+
+-- A scene's clock format, read again: {h24, first_day, owed, changed}. An
+-- unanswered read keeps both and is owed: the clock asks again ($again) at the next three
+-- minutes, for a settingsd that is still starting, and then stops.
+$CLOCK = {h24: false, first_day: "monday", owed: 0, changed: false}
+fn read_clock($clock, $again = false)
+  $new = clock_format()
+  if $new == nil then return merge($clock, {owed: $again ? $clock.owed - 1 : 3, changed: false}) end
+  return merge($new, {owed: 0, changed: $new.h24 != $clock.h24 or $new.first_day != $clock.first_day})
+end
+
+-- Whether a props.changed delivery says that $name has just registered.
+fn arrived($a, $name)
+  if $a.path != "services.registered" or type($a.new) != "list" then return false end
+  return contains($a.new, $name) and not contains(type($a.old) == "list" ? $a.old : [], $name)
+end
+
 fn respond($outcome)
   reply($outcome.rc, json_encode($outcome.value))
 end

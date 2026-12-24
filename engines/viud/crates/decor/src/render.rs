@@ -80,7 +80,16 @@ impl<R: Renderer> Element for Piece<R> {
     }
 
     fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        OpaqueRegions::default()
+        // The buffer is already in physical pixels. A crop of a fully
+        // opaque texture covers exactly the clipped destination. Never
+        // stretch a partial region across a nine-slice shadow or outline.
+        let unit = Scale::from(1.0);
+        let full = Rectangle::from_size(self.inner.geometry(unit).size);
+        if self.alpha() == 1.0 && self.inner.opaque_regions(unit).contains(&full) {
+            OpaqueRegions::from_slice(&[Rectangle::from_size(self.dst.size)])
+        } else {
+            OpaqueRegions::default()
+        }
     }
 
     fn kind(&self) -> Kind {
@@ -375,6 +384,11 @@ pub fn action_tip(
     Some((rect, item.tooltip.clone()))
 }
 
+// Check the uploaded alpha once per raster change, including the corners.
+fn opaque_titlebar(argb: &[u8]) -> bool {
+    !argb.is_empty() && argb.chunks_exact(4).all(|pixel| pixel[3] == 255)
+}
+
 fn ensure_ids<const N: usize>(slot: &mut Option<[Id; N]>) -> [Id; N] {
     slot.get_or_insert_with(|| std::array::from_fn(|_| Id::new()))
         .clone()
@@ -505,13 +519,14 @@ where
             );
             let image = raster::titlebar(deco, &layout, &state, s, mask.as_ref());
             let size = Size::<i32, Buffer>::from((image.width as i32, image.height as i32));
+            let pixels = image.to_argb8888();
             let buffer = MemoryRenderBuffer::from_slice(
-                &image.to_argb8888(),
+                &pixels,
                 Fourcc::Argb8888,
                 size,
                 1,
                 Transform::Normal,
-                None,
+                opaque_titlebar(&pixels).then(|| vec![Rectangle::from_size(size)]),
             );
             wc.titlebar = Some((key, buffer, size));
             wc.commit.increment();
@@ -744,6 +759,17 @@ where
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn a_single_translucent_pixel_disqualifies_the_band() {
+        let mut band = raster::Image::new(3, 2);
+        band.pixels.fill([0.0, 0.0, 0.0, 1.0]);
+        assert!(opaque_titlebar(&band.to_argb8888()));
+        for alpha in [0.0, 0.99] {
+            band.pixels[5][3] = alpha;
+            assert!(!opaque_titlebar(&band.to_argb8888()));
+        }
+    }
 
     #[test]
     fn layout_cache_survives_hover_and_invalidates_for_geometry() {
