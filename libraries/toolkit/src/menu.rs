@@ -2270,6 +2270,12 @@ fn render_picked(
             );
             if level == search_level {
                 st.search_header = shown.search_header;
+                if st.search_header != previous_header {
+                    // Placed from an estimate or from an older style: lay it
+                    // out again, in this frame if egui has a pass left.
+                    ctx.request_discard("menu search header");
+                    ctx.request_repaint();
+                }
             }
             frames.push(shown.frame);
             if standalone.is_some() {
@@ -2773,7 +2779,7 @@ fn paint_scroll_arrow(ui: &Ui, chrome: &Chrome, strip: Rect, up: bool, enabled: 
     ));
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct SearchHeader {
     height: f32,
     gap: f32,
@@ -3086,6 +3092,44 @@ mod tests {
         let height = full.bottom() + Chrome::of(&ctx).metrics.edge_gap;
         let fit = draw_help(&ctx, false, vec2(800.0, height)).unwrap();
         assert_eq!(fit, full, "{field:?}");
+    }
+
+    #[test]
+    fn a_changed_search_header_is_laid_out_again_in_the_same_frame() {
+        let field_height = |ctx: &Context, height: f32| {
+            ctx.global_style_mut(|style| {
+                style.spacing.interact_size.y = height;
+                style.spacing.item_spacing.y = 4.0;
+                style.spacing.scroll = egui::style::ScrollStyle::solid();
+            });
+        };
+        // The style changes while the menu is open.
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        field_height(&ctx, 32.0);
+        let full = open_help(&ctx, false);
+        let fit = vec2(800.0, full.bottom() + Chrome::of(&ctx).metrics.edge_gap);
+        field_height(&ctx, 60.0);
+        draw_help(&ctx, false, fit);
+        let tall = draw_help(&ctx, false, fit).unwrap();
+        assert!(tall.width() > full.width(), "it scrolls: {tall:?} {full:?}");
+        field_height(&ctx, 32.0);
+        assert_eq!(draw_help(&ctx, false, fit).unwrap(), full);
+
+        // The window leaves the drill-in form, which keeps no drawn header.
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        let mut chrome = Chrome::of(&ctx);
+        chrome.narrow_form = NarrowForm::DrillIn;
+        crate::chrome::install(&ctx, &chrome);
+        field_height(&ctx, 32.01);
+        let full = open_help(&ctx, true);
+        let height = full.bottom() + chrome.metrics.edge_gap;
+        for _ in 0..2 {
+            draw_help(&ctx, true, vec2(180.0, height));
+        }
+        let first = draw_help(&ctx, true, vec2(800.0, height)).unwrap();
+        assert_eq!(first, full);
     }
 
     #[test]
