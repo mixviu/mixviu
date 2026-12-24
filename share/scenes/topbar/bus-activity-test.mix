@@ -44,6 +44,23 @@ try
   if not deep_eq($published.bus_activity_down, $expected) or not deep_eq($published.bus_activity, $busy) then
     raise("TEST", "Published topbar model must include the busy activity and the static outage variant")
   end
+  -- A ready bar may already have cached a miss before apps registers.
+  $handler = before(after($source, "on props.changed\n"), "\non bus.connected")
+  write_file($probe, '
+$NODED = "noded"
+$APPS = "apps"
+$state = {ready:true, themed:{miss:true}, pushes:0}
+$r = {event_args:fn($e) = $e.args}
+fn forget_icons() $state.themed = {} end
+fn push_model() $state.pushes = $state.pushes + 1 end
+fn registration($event)
+' .. $handler .. '
+for $pair in [[[],["apps"]],[["apps"],["apps","other"]]]
+  registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:$pair[0],new:$pair[1]}})
+end
+if $state.themed.miss != nil or $state.pushes != 1 then raise("TEST","refresh the ready bar once on apps registration") end
+')
+  run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe], {timeout:4})
 finally
   remove_dir($tmp)
 end
