@@ -3113,10 +3113,11 @@ mod tests {
                 style.spacing.scroll = egui::style::ScrollStyle::solid();
             });
         };
-        // The header is a difference of two places, so it carries rounding.
+        // egui snaps places to 1/32 pt, so two layouts of the same menu can
+        // differ by that. A wrong header costs a whole scrollbar, about 10 pt.
         let same = |a: Rect, b: Rect| {
-            assert!((a.min - b.min).length() < 0.01, "{a:?} {b:?}");
-            assert!((a.max - b.max).length() < 0.01, "{a:?} {b:?}");
+            let off = (a.min - b.min).length().max((a.max - b.max).length());
+            assert!(off < 0.1, "{off} {a:?} {b:?}");
         };
         // The style changes while the menu is open.
         let ctx = Context::default();
