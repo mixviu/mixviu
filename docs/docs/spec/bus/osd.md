@@ -150,7 +150,8 @@ send osd osd.show body={id:"step-2",scene:{kind:"step",text:"2"},anchor:{window:
 `null` removes the deadline. For `osd.hide`, an absent `exit` uses the item's
 configured exit; explicit `exit:null` removes it immediately.
 `pointer_input` defaults to true: the animated drawn bounds consume pointer
-input without changing keyboard focus. `backing` defaults to `"card"`.
+input without changing keyboard focus. A see-through part of the item's box,
+beside or below a short text's backing, lets it through. `backing` defaults to `"card"`.
 Click-through (`pointer_input:false`) requires explicit `backing:"none"`,
 which draws text without a card background. Updates validate the combined
 item, so switching back to a card also requires pointer input. Opaque items retain input through the entire exit until removal, with no opacity threshold.
