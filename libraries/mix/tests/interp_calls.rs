@@ -48,3 +48,34 @@ async fn interpolation_takes_indexes_and_calls() {
         .expect("coalesce");
     assert!(out.contains("d=fallback"), "got: {out}");
 }
+
+/// `"${1}x"` as a regex replacement: the string takes the group reference
+/// for a variable. Both evaluator paths say what a number means there.
+#[tokio::test]
+async fn an_unset_number_in_interpolation_names_the_regex_group_fix() {
+    let fix = "; a number names a script argument; for a regex group, put the whole replacement in \
+               single quotes";
+    for src in [
+        "print(re_replace(\"ab\", \"(a)\", \"${1}x\"))\n",
+        "$to = \"${1}x\"\nprint($to)\n",
+        "fn f() = \"${1}\"\nprint(f())\n",
+        // A call in the string takes the asynchronous path.
+        "fn g() = \"a\"\nprint(\"${g()}${1}\")\n",
+    ] {
+        let err = run(src).await.expect_err("unset");
+        assert!(err.contains("undefined variable '$1'"), "{src}: {err}");
+        assert!(
+            err.contains("(use ${1 ?? default} for a fallback)"),
+            "{src}: {err}"
+        );
+        assert!(err.contains(fix), "{src}: {err}");
+    }
+    let err = run("print(\"${NOPE_NOT_SET_1}\")\n")
+        .await
+        .expect_err("unset");
+    assert!(!err.contains("regex"), "{err}");
+    let out = run("print(re_replace(\"ab\", \"(a)\", '${1}x'))\n")
+        .await
+        .expect("quoted");
+    assert_eq!(out, "axb\n");
+}

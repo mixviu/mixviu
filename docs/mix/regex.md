@@ -372,17 +372,19 @@ true
 ```
 
 **2. `${...}` in double quotes interpolates.** A double-quoted `"${host}"` is a
-scope/env lookup that resolves to `nil` if unset — *before* the regex engine
-runs. This silently corrupts a named-group replacement:
+scope/env lookup that happens *before* the regex engine runs. The replacement
+gets the variable's value, or the script stops if there is no such variable:
 
 ```mix
--- WRONG: "${host}" interpolates to nil at string-build time
+-- WRONG: "${h}" is the variable $h, not the group h
+$h = "H"
+$u = "U"
 print(re_replace('joe@acme', '(?P<u>\w+)@(?P<h>\w+)', "${h}/${u}"))
 -- RIGHT: single quotes keep ${h}/${u} literal for the regex crate
 print(re_replace('joe@acme', '(?P<u>\w+)@(?P<h>\w+)', '${h}/${u}'))
 ```
 ```text
-nil/nil
+H/U
 acme/joe
 ```
 
