@@ -2460,7 +2460,6 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
         Command::Queue { action } => match action {
             QueueAction::Cancel { id } => {
                 run_inspection_verb_cli(
-                    "queue cancel",
                     "maild.queue.cancel",
                     &serde_json::json!({"id":id}).to_string(),
                 )
