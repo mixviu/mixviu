@@ -315,7 +315,6 @@ impl Submission {
     }
 }
 
-
 pub fn activated() {
     ACTIVATED.with_borrow_mut(|t| *t = Some(Instant::now()));
     point("ActivateSession");

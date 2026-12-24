@@ -70,6 +70,10 @@ fields are included (`ts_utc`, `source`, `kind`, `class`, `ref`, `data`);
 `node` is null until a history reader supplies node provenance. Sequence
 numbers restart per process. Recorded rows are private operator data.
 
+`VtWatch` marks session startup. The first watcher readiness reports
+`VtWaiting` or `VtActive`. A background session can wait here indefinitely
+before `SeatAcquired` and the first native output initialisation.
+
 `PauseSession` marks receipt; `CrtcClear` records each disabling attempt,
 including revoked-master errors. `DisplayPaused` and `InputSuspended` mark
 completion. All pause rows stay in memory until the display/input pause

@@ -1864,7 +1864,9 @@ fn present(
             // Fail-soft: this connector's flip failed → drop its scanout target so
             // the render loop skips it (it goes dark) while other outputs keep
             // running. Recovered on the next hotplug reconcile.
-            ctx_ref.outputs[output_idx].submission.cancel("queue failure");
+            ctx_ref.outputs[output_idx]
+                .submission
+                .cancel("queue failure");
             let row = crate::wire::handover::pipe("OutputDrop", &ctx_ref.outputs[output_idx]);
             let _ = crate::wire::handover::run(vec![row], || {
                 ctx_ref.outputs[output_idx].drm_output = None;
