@@ -167,6 +167,9 @@ struct Host {
     error: String,
     tick: Option<Duration>,
     next_tick: Instant,
+    /// The last tick answered `{"rest": true}` and no other event has finished
+    /// since.
+    tick_rests: bool,
     last_viewport: Option<[f32; 3]>,
     notice_command: Option<String>,
     saved: Option<crate::saved_state::Saved>,
@@ -1325,6 +1328,7 @@ impl Host {
             if !self.runtime.accepts(&done) {
                 continue;
             }
+            self.rest_or_resume(&done);
             if !done.stderr.is_empty() {
                 tracing::warn!(callback = done.sequence, message = %done.stderr, "Mix callback diagnostic");
             }
@@ -1999,7 +2003,7 @@ impl Host {
                 Err(e) => (10, json!({"error":e})),
             });
         }
-        if let Some(tick) = self.tick {
+        if let Some(tick) = self.tick.filter(|_| !self.tick_rests) {
             if self.ready && Instant::now() >= self.next_tick && self.inflight.is_empty() {
                 self.dispatch("viu.tick".into(), json!({}), BTreeMap::new(), None);
                 self.next_tick = Instant::now() + tick;
@@ -2007,6 +2011,24 @@ impl Host {
             let wait = self.next_tick.saturating_duration_since(Instant::now());
             ctx.request_repaint_after(if wait.is_zero() { tick } else { wait });
         }
+    }
+    /// A tick that answers `{"rest": true}` has nothing left to wait for, so
+    /// the ticks stop, and with them the redraws. Whatever finishes next (a
+    /// topic, a job, a timer, input) may have given the application work, so
+    /// they start again. Events queue behind a running tick: none is missed.
+    /// `next_tick` stays, so after a rest the first tick is due at once, and
+    /// ticks never come faster than their period.
+    fn rest_or_resume(&mut self, done: &crate::runtime::Completion) {
+        self.tick_rests = done.command == "viu.tick"
+            && done.error.is_none()
+            && done
+                .reply
+                .as_ref()
+                .is_some_and(|r| r.rc == 0 && r.body["rest"] == true);
+    }
+    /// When the next tick is due; `None` without ticks or while they rest.
+    fn tick_due(&self) -> Option<Instant> {
+        (self.tick.is_some() && !self.tick_rests).then_some(self.next_tick)
     }
     fn native_shortcuts(&mut self, ctx: &egui::Context, list_focused: bool) {
         if toolkit::menu::is_open(ctx)
@@ -2901,6 +2923,7 @@ fn create_with_theme(
         error: String::new(),
         tick: bundle.manifest.tick_ms.map(Duration::from_millis),
         next_tick: Instant::now(),
+        tick_rests: false,
         last_viewport: None,
         notice_command: bundle.manifest.notice_command.clone(),
         saved,
@@ -3764,8 +3787,8 @@ fn run_headless(bundle: Bundle) -> eframe::Result {
             .min()
             .unwrap_or(Duration::MAX);
         let delay = host
-            .tick
-            .map(|_| host.next_tick.saturating_duration_since(Instant::now()))
+            .tick_due()
+            .map(|at| at.saturating_duration_since(Instant::now()))
             .unwrap_or(Duration::MAX)
             .min(repaint);
         output.drop_without_applying_deltas();
@@ -3821,9 +3844,8 @@ fn run_terminal_headless(bundle: Bundle) -> Result<(), String> {
             .deadline()
             .into_iter()
             .chain(
-                host.tick
-                    .filter(|_| host.ready && host.inflight.is_empty())
-                    .map(|_| host.next_tick),
+                host.tick_due()
+                    .filter(|_| host.ready && host.inflight.is_empty()),
             )
             .min();
         match deadline {

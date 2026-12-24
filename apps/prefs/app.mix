@@ -422,6 +422,7 @@ on viu.tick
     if $read.prefix==nil then publish_prefs($state) end
   end
   if not $state.busy then $state=queued_prefs($state) end
+  reply(0,json_encode({rest:$core.rests($state)}))
 end
 on prefs.ping
   reply(0,json_encode({schema:"prefs.v1",version:"0.1.2"}))
