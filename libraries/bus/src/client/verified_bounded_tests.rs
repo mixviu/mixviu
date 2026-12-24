@@ -253,8 +253,8 @@ fn queued(id: usize) -> IncomingCommand {
 
 #[tokio::test]
 async fn connection_commands_progress_with_controls_replenished_on_every_poll() {
-    use crate::native_client::{Refusal, RefusalReason};
     use crate::native_client::unix::{VerifiedCommand, VerifiedIncoming};
+    use crate::native_client::{Refusal, RefusalReason};
     use std::sync::atomic::AtomicBool;
     for (gaps, losses, refusals) in [
         (true, false, false),
