@@ -186,7 +186,7 @@ fn fold_cases($props, $fetch, $read, $confirm, $workspace)
   check($state.windows_dirty, "a failed workspace read lists again")
 
   -- A window closes before the lists are made; its record comes during them.
-  $seen.during = fn() = changed("windows.s99", nil)
+  $seen.during = fn() = close_gone()
   check($fetch() and deep_eq(titles(), ["One"]), "closing a window that the lists already lack does no harm")
   $seen.during = nil
   print("PASS panel applies compositor changes; only a start, a lost record, an unknown window or a dense run lists again")
@@ -196,6 +196,11 @@ fn relist()
   $seen.between = nil
   $spaces.current = 2
   $seen.fetch()
+  return nil
+end
+
+fn close_gone()
+  changed("windows.s99", nil)
   return nil
 end
 
