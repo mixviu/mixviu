@@ -156,7 +156,18 @@ pub struct DialogResponse<R> {
 struct Placement {
     at: Option<Pos2>,
     shown: bool,
+    /// The frame it was last drawn in: a gap means it has been closed since.
+    last_frame: u64,
     opened_at: Option<std::time::Instant>,
+}
+
+/// Put the scroll area shown on `ui` with this salt back at its top and at
+/// rest, for a dialog that opens again. egui keeps the offset and the speed by
+/// id, and `ScrollArea::scroll_offset` replaces only the offset.
+pub fn rewind(ui: &Ui, salt: impl egui::AsIdSalt) {
+    // The same id as `ScrollArea` makes, which hashes its salt first.
+    let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+    egui::scroll_area::State::default().store(ui.ctx(), id);
 }
 
 /// A modal dialog.
@@ -217,7 +228,8 @@ impl Dialog {
         self
     }
 
-    /// Forget where the dialog was, so it opens centred next time.
+    /// Forget where the dialog was, so it opens centred next time. Its body
+    /// opens at the top with or without this.
     pub fn reset(ctx: &Context, id: impl Into<Id>) {
         ctx.data_mut(|d| d.remove::<Placement>(id.into()));
     }
@@ -270,6 +282,8 @@ impl Dialog {
             width.min = width.min.min(width.max);
         }
         let mut place: Placement = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+        let frame_nr = ctx.cumulative_frame_nr();
+        let opening = !place.shown || frame_nr > place.last_frame + 1;
         let mut area = Area::new(id)
             .accessible_name(title.clone())
             .kind(UiKind::Modal)
@@ -362,12 +376,12 @@ impl Dialog {
                     if resize.is_some() && !compact {
                         return body(ui, &mut choices);
                     }
-                    let mut area = egui::ScrollArea::new([compact, true]);
-                    if !place.shown {
-                        // egui keeps the offset by id, also from the last question.
-                        area = area.scroll_offset(Vec2::ZERO);
+                    let salt = id.with("scrolled-body");
+                    if opening {
+                        rewind(ui, salt);
                     }
-                    area.id_salt(id.with("scrolled-body"))
+                    egui::ScrollArea::new([compact, true])
+                        .id_salt(salt)
                         .max_height(body_max.y)
                         // The dialog may have been shorter when last drawn.
                         .min_scrolled_height(if compact { 0.0 } else { body_max.y })
@@ -422,6 +436,7 @@ impl Dialog {
             place.at = Some(at.clamp(screen.min, max));
         }
         place.shown = true;
+        place.last_frame = frame_nr;
         ctx.data_mut(|d| d.insert_temp(id, place));
 
         let mut dismissed = false;
@@ -718,6 +733,14 @@ mod tests {
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, height))
     }
 
+    fn empty_frame(ctx: &Context) {
+        let input = egui::RawInput {
+            screen_rect: Some(window(720.0)),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |_| {}).drop_without_applying_deltas();
+    }
+
     fn tall_dialog(ctx: &Context, height: f32, body: Body, events: Vec<egui::Event>) -> Tall {
         let screen = window(height);
         let mut shown = None;
@@ -838,7 +861,8 @@ mod tests {
         );
         assert_eq!(after.dialog.buttons, before.dialog.buttons);
 
-        Dialog::reset(&ctx, Id::unique("tall-body"));
+        // Closed for one frame, with no reset.
+        empty_frame(&ctx);
         for _ in 0..3 {
             after = tall_dialog(&ctx, 720.0, body, vec![]);
         }
@@ -846,6 +870,63 @@ mod tests {
             after.last, before.last,
             "opened again, it starts at the top"
         );
+    }
+
+    #[test]
+    fn a_dialog_closed_during_a_fling_opens_at_rest() {
+        let ctx = Context::default();
+        let body = Body::Lines(60);
+        for _ in 0..4 {
+            tall_dialog(&ctx, 720.0, body, vec![]);
+        }
+        let top = tall_dialog(&ctx, 720.0, body, vec![]);
+        let at = top.clip.center();
+        let touch = |phase, pos| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let down = vec![
+            touch(egui::TouchPhase::Start, at),
+            egui::Event::PointerMoved(at),
+            button(at, true),
+        ];
+        tall_dialog(&ctx, 720.0, body, down);
+        let mut pos = at;
+        for _ in 0..6 {
+            pos.y -= 30.0;
+            let moved = vec![
+                touch(egui::TouchPhase::Move, pos),
+                egui::Event::PointerMoved(pos),
+            ];
+            tall_dialog(&ctx, 720.0, body, moved);
+        }
+        let up = vec![touch(egui::TouchPhase::End, pos), button(pos, false)];
+        let released = tall_dialog(&ctx, 720.0, body, up);
+        let moving = tall_dialog(&ctx, 720.0, body, vec![]);
+        assert!(
+            moving.last.top() < released.last.top(),
+            "the fling is over: {:?} then {:?}",
+            released.last,
+            moving.last
+        );
+
+        Dialog::reset(&ctx, Id::unique("tall-body"));
+        for frame in 0..10 {
+            let tall = tall_dialog(&ctx, 720.0, body, vec![]);
+            // The first two frames find the size and the place.
+            if frame > 1 {
+                assert_eq!(tall.last, top.last, "frame {frame}");
+            }
+        }
     }
 
     #[test]

@@ -121,8 +121,8 @@ fn a_long_list_of_items_scrolls_in_one_place_above_the_buttons() {
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
     let save = h.get_by_label("Save").rect();
     assert!(window.contains_rect(save), "{save:?}");
-    let row = h.state().widgets.geometry["dialog.choice.open-3"].center();
-    h.hover_at(row);
+    let row = h.state().widgets.geometry["dialog.choice.open-3"];
+    h.hover_at(row.center());
     h.event(Event::MouseWheel {
         source: egui::MouseWheelSource::Unknown,
         unit: egui::MouseWheelUnit::Point,
@@ -134,6 +134,40 @@ fn a_long_list_of_items_scrolls_in_one_place_above_the_buttons() {
     let last = h.state().widgets.geometry["dialog.choice.open-59"];
     assert!(last.bottom() <= save.top(), "{last:?} under {save:?}");
     assert_eq!(h.get_by_label("Save").rect(), save);
+
+    h.state_mut().widget.initial["open"] = json!(false);
+    h.run_steps(3);
+    h.state_mut().widget.initial["open"] = json!(true);
+    h.run_steps(4);
+    let again = h.state().widgets.geometry["dialog.choice.open-3"];
+    assert_eq!(again, row, "opened again, it starts at the top");
+}
+
+#[test]
+fn a_long_grid_or_text_scrolls_in_one_place() {
+    let rows: Value = (0..60)
+        .map(|i| json!({"label":format!("Row {i}"),"shortcut":"F1"}))
+        .collect();
+    let lines = (0..60).map(|i| format!("Line {i}\n")).collect::<String>();
+    for (key, value) in [("grid", rows), ("lines", json!(lines))] {
+        let mut h = fixture("gold", "", Value::Null, choices());
+        h.state_mut().widget.initial[key] = value;
+        h.state_mut().widget.initial["footer"] = json!("The end");
+        h.run_steps(4);
+        let save = h.get_by_label("Save").rect();
+        h.hover_at(egui::pos2(400.0, 300.0));
+        h.event(Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -9000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(90);
+        let end = h.get_by_label("The end").rect();
+        assert!(end.bottom() <= save.top(), "{key}: {end:?} under {save:?}");
+        assert_eq!(h.get_by_label("Save").rect(), save, "{key}");
+    }
 }
 
 #[test]
