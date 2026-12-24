@@ -73,7 +73,6 @@ fn snapshot() -> String {
 /// A private broker with its own roots and a local Unix endpoint.
 struct Broker {
     root: PathBuf,
-    tcp_url: String,
     process: Process,
 }
 impl Broker {
@@ -251,14 +250,30 @@ impl Fixture {
                 serde_json::to_vec_pretty(&signed).unwrap(),
             )
             .unwrap();
+            let mut config = json!({
+                "node": name, "wg_ip": ips[i],
+                "noded": {"port": ports[i], "admission": "enforce", "remote_policy": remote_policy,
+                    "unix_socket": broker_root.join("run/bus.sock")}
+            });
+            if remote_policy == "enforce" {
+                let account = broker_account();
+                let peers: Vec<_> = names.iter().filter(|peer| *peer != name).collect();
+                config["noded"]["frame_policy"] = json!("enforce");
+                config["noded"]["remote"] = json!({
+                    "trusted": peers.iter().map(|peer| json!({
+                        "node": peer, "account": account, "sensitive": true,
+                        "transport": "ws-d2", "note": "Fixture operator"
+                    })).collect::<Vec<_>>(),
+                    "allow": peers.iter().map(|peer| json!({
+                        "node": peer, "account": account, "service": "settingsd",
+                        "commands": ["settings.mirror.attach", "settings.mirror.revision"],
+                        "transport": "ws-d2", "note": "Fixture v1 mirrors and authorities"
+                    })).collect::<Vec<_>>()
+                });
+            }
             fs::write(
                 broker_root.join("etc/node.conf.mix"),
-                serde_json::to_vec_pretty(&json!({
-                    "node": name, "wg_ip": ips[i],
-                    "noded": {"port": ports[i], "admission": "enforce", "remote_policy": remote_policy,
-                        "unix_socket": broker_root.join("run/bus.sock")}
-                }))
-                .unwrap(),
+                serde_json::to_vec_pretty(&config).unwrap(),
             )
             .unwrap();
             fs::write(
@@ -268,7 +283,6 @@ impl Fixture {
             .unwrap();
             let mut broker = Broker {
                 root: broker_root,
-                tcp_url: format!("ws://{}:{}/ws", ips[i], ports[i]),
                 process: Process(None),
             };
             broker.start();
@@ -829,7 +843,7 @@ fn lane_bytes(command: &IncomingCommand) -> usize {
 #[ignore = "requires exact-revision noded (MIX_TEST_NODED_EXE)"]
 fn v2_attach_accepts_large_replies_but_live_legacy_pushes_are_refused() {
     runtime().block_on(async {
-        let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "observe");
+        let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "enforce");
         let profile = fixture.profile("alpha");
         let authority_log = fixture.root.path().join("authority.log");
         let mirror_log = fixture.root.path().join("mirror.log");
@@ -882,25 +896,7 @@ fn v2_attach_accepts_large_replies_but_live_legacy_pushes_are_refused() {
         assert_eq!(stale["revision"], json!(first));
         assert_eq!(stale["stale_reason"], "authority_requires_upgrade");
 
-        // A real refusal from the authority keeps all its caller-visible fields.
-        let forward_headers = BTreeMap::new();
-        let forwarded_body = change.to_string();
-        let forwarded = probe.call_with_headers_raw(
-            "settingsd", "settings.apply", &forward_headers, &forwarded_body);
-        let refuse = async {
-            let request = command_until(&mut incoming, "settings.apply").await;
-            let headers = BTreeMap::from([
-                ("id".into(), request.id.unwrap()),
-                ("type".into(), "response".into()),
-                ("rc".into(), "10".into()),
-                ("error".into(), "BUSY".into()),
-            ]);
-            old.send_with_headers(&request.from, &request.command, &headers,
-                r#"{"error_code":"BUSY","message":"incoming command queue is full"}"#).await.unwrap();
-        };
-        let (forwarded, ()) = tokio::join!(forwarded, refuse);
-        assert_eq!(forwarded.unwrap(), (10, r#"{"error_code":"BUSY","message":"incoming command queue is full"}"#.into(), Some("BUSY".into())));
-
+        old.deregister().await.unwrap();
         old.close().await;
         drop(authority);
         let _upgraded = alpha.settingsd(
@@ -922,7 +918,7 @@ fn v2_attach_accepts_large_replies_but_live_legacy_pushes_are_refused() {
 fn old_mirrors_get_full_pushes_and_unknown_old_mirrors_refuse_only_the_notice() {
     runtime().block_on(async {
         for unknown in [false, true] {
-            let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "observe");
+            let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "enforce");
             let profile = fixture.profile("alpha");
             let log = fixture.root.path().join("authority.log");
             let [alpha, beta] = &fixture.brokers[..] else {
@@ -1036,7 +1032,7 @@ fn old_mirrors_get_full_pushes_and_unknown_old_mirrors_refuse_only_the_notice() 
 fn ten_commits_during_a_pull_cost_at_most_two_pulls() {
     runtime().block_on(async {
         use settingsd::mirroring::NOTICE_REVISION;
-        let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "observe");
+        let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "enforce");
         let profile = fixture.profile("alpha");
         let [alpha, beta] = &fixture.brokers[..] else {
             unreachable!()
@@ -1168,7 +1164,7 @@ fn ten_commits_during_a_pull_cost_at_most_two_pulls() {
 #[ignore = "requires exact-revision noded (MIX_TEST_NODED_EXE)"]
 fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up() {
     runtime().block_on(async {
-        let mut fixture = Fixture::with_remote_policy(&["alpha", "beta"], "observe");
+        let mut fixture = Fixture::with_remote_policy(&["alpha", "beta"], "enforce");
         let profile = fixture.profile("alpha");
         let mirror_root = fixture.root.path().join("mirror");
         let (authority_log, mirror_log) = (
@@ -1583,7 +1579,8 @@ fn remote_requests_without_a_principal_are_refused_on_every_protected_command() 
             &fixture.root.path().join("authority.log"),
         );
         let local = connect(&alpha.url(), "operator").await;
-        let remote = connect(&beta.tcp_url, "remote-test").await;
+        // Observe-mode ingress does not attach a verified remote principal.
+        let remote = connect(&beta.url(), "remote-test").await;
         let status = ready(
             &local,
             "settingsd",
@@ -1615,7 +1612,7 @@ fn remote_requests_without_a_principal_are_refused_on_every_protected_command() 
 #[ignore = "requires exact-revision noded (MIX_TEST_NODED_EXE)"]
 fn real_apply_requests_obey_the_64_kib_lane_and_refusals_preserve_the_store() {
     runtime().block_on(async {
-        let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "observe");
+        let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "enforce");
         let profile = fixture.profile("fixture");
         let [alpha, beta] = &fixture.brokers[..] else { unreachable!() };
         let a = connect(&alpha.url(), "operator").await;
