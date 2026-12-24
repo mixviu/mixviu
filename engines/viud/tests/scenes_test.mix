@@ -419,6 +419,48 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
     launch:fn($a,$b,$c,$d,$e) = launch($a,$b,$c,$d,$e),
     stop:fn($a,$b) = stop($a,$b), notify:fn($a) = notify($a), upgrade_guard:fn($a) = upgrade_guard($a),
     upgrade_swapped:fn($a) = upgrade_swapped($a), upgrade_verified:fn($a) = upgrade_verified($a)}
+  -- Recreate the loader across boots, retaining only its on-disk records.
+  $catalogue = $tmp .. "/boot-templates"
+  mkdir($catalogue)
+  $boot = se_fresh("boot", $catalogue)
+  for $n in ["changed", "steady", "edited", "broken"]
+    install_fixture($catalogue, $n, true)
+    $boot = $l.request($boot, "install", {template:$n})
+    $boot = $l.request($boot, "enable", {name:$n})
+    check($boot.rc == 0, "boot fixture enabled " .. $n)
+  end
+  for $round in [1, 2, 3]
+    if $round == 2 then
+      for $n in ["changed", "edited", "broken"]
+        write_file($catalogue .. "/" .. $n .. "/scene.mix", fixture_source($n, $n == "broken" ? "BROKEN" : "updated"))
+      end
+      write_file($boot.root .. "/edited/scene.mix", fixture_source("edited", "local"))
+    elif $round == 3 then
+      mkdir($catalogue .. "/lib")
+      write_file($catalogue .. "/lib/helper.mix", "-- shared change\n")
+    end
+    $boot = $l.initial($boot.root, $catalogue, "test-shell", "test-scenes", $io)
+    $boot.upgrade_boot = true
+    $boot.first_run_enabled = false
+    $mark = log_mark()
+    $boot = $l.services($boot, ["test-shell"], false)
+    $early = map(since($mark, "launch"), fn($r) = $r.body.name)
+    $boot.upgrade_boot = false
+    $boot = $l.upgrade($boot)
+    $starts = map(since($mark, "launch"), fn($r) = $r.body.name)
+    $staged = map(since($mark, "shell.scene.validate"), fn($r) = $l.document($r.body.source).name)
+    if $round == 2 then
+      check(deep_eq($early, ["steady"]), "only unchanged behaviour starts before upgrade " .. json_encode($early))
+      check(not contains($staged, "steady"), "unchanged scene bypasses staging")
+      check(deep_eq(sort($starts), ["broken","changed","edited","steady"]) and len(since($mark,"stop")) == 0, "one launch per settled scene")
+      check(contains($boot.scenes.changed.source, "updated"), "changed scene mounted")
+      check($boot.upgrades.edited.error_code == "SCENES_EDITED" and contains($boot.upgrades.edited.reason, "Reset or Keep"), "edited scene flagged")
+      check($boot.upgrades.broken != nil and contains($boot.scenes.broken.source, "hello"), "failed upgrade runs prior scene")
+    elif $round == 3 then
+      check(contains($staged, "steady"), "changed shared library invalidates validation")
+    end
+  end
+  write_file($log, "")
   -- All shipped templates use the desk loader's admission. The host RPC is
   -- injected above; the Rust store tests independently exercise its real port.
   $shipped = dirname(script_path()) .. "/../../../share/scenes"
