@@ -459,6 +459,7 @@ end
       write_file($dir .. "/scene.mix", fixture_source("probe", "original"))
       write_file($dir .. "/behaviour.mix", "on fixture.probe\n  reply(0, \"alive\")\nend\n")
     end
+    write_file($root .. "/probe/template.conf.mix", "{title:'Probe'}\n")
     write_file($tmp .. "/templates/probe/template.conf.mix", "{title:'Probe'}\n")
     write_file($root .. "/state.conf.mix", data_encode({schema_version:1, enabled:["probe"], origins:{probe:"probe"}, recovery:{}}, true))
     $fixture = replace(read_file($loader_script), 'require("lib/', 'require("' .. dirname($loader_script) .. '/lib/')
@@ -495,8 +496,8 @@ end
       $row = rows().probe
       $ok = $ok and $now.generation == $row.generation
     end
-    print("boot task " .. $case .. " " .. json_encode($row))
-    if not $ok or $row.boot_held != false or ($row.generation ?? 0) != 1 then push($failures, $case) end
+    print("boot task " .. $case .. " " .. json_encode({held:$row.boot_held, mounted:$row.mounted, generation:$row.generation, behaviour:$row.behaviour, diagnostic:$row.diagnostic}))
+    if not $ok or not $row.mounted or $row.boot_held != false or ($row.generation ?? 0) != 1 then push($failures, $case) end
   end
   check(len($failures) == 0, "boot task failures: " .. json_encode($failures))
 catch $message, $error
