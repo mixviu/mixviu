@@ -385,6 +385,11 @@ impl State {
         present || gap
     }
 
+    fn sync_outputs(&mut self, outputs: Value) {
+        self.outputs = outputs;
+        self.outputs_changed();
+    }
+
     fn outputs_changed(&mut self) {
         self.engaged_corners.retain(|_, (output, _)| {
             self.outputs
@@ -2335,8 +2340,7 @@ async fn worker_connected(
                     .as_u64()
                     .unwrap_or(250);
                 drop(previews);
-                shared.outputs = outputs;
-                shared.outputs_changed();
+                shared.sync_outputs(outputs);
                 Ok::<_, bus::SupervisedError>(())
             };
             comp_dirty = !matches!(
@@ -2650,7 +2654,8 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
             return;
         };
         if path == "outputs" {
-            shared.outputs = body["new"].clone();
+            shared.sync_outputs(body["new"].clone());
+            return;
         } else if let Some(rest) = path.strip_prefix("outputs.") {
             if rest.contains('.') {
                 let pointer = format!("/{}", rest.replace('.', "/"));

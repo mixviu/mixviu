@@ -195,6 +195,64 @@ fn corner(program: &TooltipProgram, event: &str, seat: &str) {
     );
 }
 
+fn count_wakes(program: &mut TooltipProgram) -> impl Fn() -> usize + use<> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let count = Arc::new(AtomicUsize::new(0));
+    let wakes = count.clone();
+    program.set_waker(Arc::new(move || {
+        wakes.fetch_add(1, Ordering::Relaxed);
+    }));
+    move || count.load(Ordering::Relaxed)
+}
+
+#[test]
+fn output_resync_wakes_only_for_changed_outputs() {
+    let mut program = panel_tips();
+    corner(&program, "entered", "human");
+    let wakes = count_wakes(&mut program);
+    let mut state = program.state.lock().unwrap();
+    let mut outputs = state.outputs.clone();
+    state.sync_outputs(outputs.clone());
+    assert_eq!(wakes(), 0);
+
+    let notice = json!({"path":"services.registered","old":["comp"],"new":["comp","other"]});
+    assert!(state.registry_changed("comp", &notice, false));
+    state.sync_outputs(outputs.clone());
+    assert_eq!(wakes(), 0);
+    outputs["o_dp_1"]["width"] = json!(1920);
+    state.sync_outputs(outputs);
+    assert_eq!(wakes(), 1);
+    drop(state);
+    assert!(!tip_visible(&mut program, "DP-1"));
+}
+
+#[test]
+fn corner_crossing_without_a_tip_does_not_wake() {
+    let mut program = panel_tips();
+    program.state.lock().unwrap().tips.remove("DP-1");
+    let wakes = count_wakes(&mut program);
+    corner(&program, "entered", "human");
+    corner(&program, "left", "human");
+    assert_eq!(wakes(), 0);
+    corner(&program, "entered", "agent");
+    program.state.lock().unwrap().clear_corners();
+    assert_eq!(wakes(), 0);
+}
+
+#[test]
+fn only_the_first_entry_and_last_leave_wake_a_waiting_tip() {
+    let mut program = panel_tips();
+    let wakes = count_wakes(&mut program);
+    corner(&program, "entered", "human");
+    assert_eq!(wakes(), 1);
+    corner(&program, "entered", "human");
+    corner(&program, "entered", "agent");
+    corner(&program, "left", "human");
+    assert_eq!(wakes(), 1);
+    corner(&program, "left", "agent");
+    assert_eq!(wakes(), 2);
+}
+
 #[test]
 fn corner_hides_panel_tips_only_on_its_output() {
     let mut program = panel_tips();
