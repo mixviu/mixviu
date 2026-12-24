@@ -122,6 +122,21 @@ fn process_task(task: Task, file: &mut Option<(PathBuf, Option<String>)>) -> Opt
     }
 }
 
+/// The next task, or a timeout when there is a file to look at again. With no
+/// file, the worker sleeps until it is given a source.
+fn next_task(
+    tasks: &mpsc::Receiver<Task>,
+    has_file: bool,
+) -> Result<Task, mpsc::RecvTimeoutError> {
+    if has_file {
+        tasks.recv_timeout(std::time::Duration::from_millis(500))
+    } else {
+        tasks
+            .recv()
+            .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+    }
+}
+
 impl Validation {
     pub fn observe(&mut self, theme: &toolkit::Theme) {
         if let Some(error) = theme.load_error() {
@@ -170,8 +185,7 @@ impl Validation {
                 .spawn(move || {
                     let mut file: Option<(PathBuf, Option<String>)> = None;
                     loop {
-                        let report = match tasks.recv_timeout(std::time::Duration::from_millis(500))
-                        {
+                        let report = match next_task(&tasks, file.is_some()) {
                             Ok(task) => process_task(task, &mut file),
                             Err(mpsc::RecvTimeoutError::Timeout) => file
                                 .as_mut()
@@ -509,6 +523,38 @@ mod tests {
         v.poll();
         assert!(v.errors.is_empty());
         assert_eq!(v.info()["pending"], 0);
+    }
+
+    #[test]
+    fn the_worker_sleeps_until_there_is_a_file_to_look_at() {
+        use mpsc::RecvTimeoutError::{Disconnected, Timeout};
+        let limit = std::time::Duration::from_secs(30);
+        let (tx, tasks) = mpsc::sync_channel::<Task>(4);
+        let (done, woke) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            done.send(next_task(&tasks, false).is_ok()).unwrap();
+            let again = next_task(&tasks, true);
+            done.send(matches!(again, Err(Timeout))).unwrap();
+            let closed = next_task(&tasks, false);
+            done.send(matches!(closed, Err(Disconnected))).unwrap();
+        });
+        assert!(
+            woke.recv_timeout(std::time::Duration::from_millis(700))
+                .is_err(),
+            "it woke with nothing to look at"
+        );
+        let theme = toolkit::Theme::embedded();
+        tx.send((
+            (theme.source_digest().into(), None),
+            theme.source_document(),
+            theme.context().clone(),
+        ))
+        .unwrap();
+        assert_eq!(woke.recv_timeout(limit), Ok(true), "a task wakes it");
+        assert_eq!(woke.recv_timeout(limit), Ok(true), "a file is read again");
+        drop(tx);
+        assert_eq!(woke.recv_timeout(limit), Ok(true), "it ends with the app");
+        worker.join().unwrap();
     }
 
     #[test]
